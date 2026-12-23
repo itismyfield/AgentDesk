@@ -74,6 +74,7 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
                 assert_eq!(result["replies"][0]["data"]["flags"], 64);
                 let reply = result["messages"].as_array().unwrap().last().unwrap();
                 assert_eq!(reply["content"], expected);
+                assert_eq!(reply["flags"], 68);
             }
         };
         let off = "이 채널의 턴 푸터 쿼터 표시를 껐어요.";

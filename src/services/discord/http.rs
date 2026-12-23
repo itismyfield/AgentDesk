@@ -535,6 +535,7 @@ mod tests {
                 if response.status_code.as_u16() == 400 && response.error.code == 50035
         ));
         assert_eq!(body["content"], content);
+        assert_eq!(body["flags"], poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS.bits());
         assert_eq!(original.content, "!restart original command");
         assert_eq!(body["message_reference"]["message_id"], "90062");
         assert_eq!(body["message_reference"]["channel_id"], "4055");

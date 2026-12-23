@@ -463,6 +463,7 @@ mod tests {
         assert_eq!(path, &format!("/api/v10/channels/{CHANNEL}/messages"));
         for expected in [
             b"payload_json".as_slice(),
+            br#""flags":4"#,
             b"caption",
             b"files[0]",
             b"sample.png",

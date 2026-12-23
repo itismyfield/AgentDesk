@@ -266,6 +266,7 @@ impl DeliveryLease for Delivery {
 
 #[derive(Default)]
 pub(super) struct Effects {
+    usage_pool: Option<sqlx::PgPool>,
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
@@ -285,6 +286,10 @@ impl Effects {
 }
 
 impl Projection for Effects {
+    fn usage_pool(&self) -> Option<&sqlx::PgPool> {
+        self.usage_pool.as_ref()
+    }
+
     fn apply(
         &self,
         lease: TurnLease,
@@ -1583,6 +1588,52 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
 
 #[tokio::test]
 async fn recorded_recovery_waits_for_the_live_controller_and_replies_to_its_pending_permission() {
+    let footer = recover_permission_turn(None, &Effects::default()).await;
+    assert_eq!(footer, "-# ✅ · Gemini (high) · 📦 37%");
+}
+
+#[tokio::test]
+async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quota_pg() {
+    use crate::services::discord::runtime_store::usage_footer;
+    use crate::services::turn_summary_line::{assert_completed_footer, quota::antigravity};
+    use chrono::{Duration, Local, Utc};
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let effects = Effects {
+        usage_pool: Some(db.connect_and_migrate().await),
+        ..Default::default()
+    };
+    for (default_usage_profile, enabled) in [(true, true), (true, false), (false, true)] {
+        let now = Utc::now();
+        let buckets = [serde_json::json!({"name":"5h Gemini","limit":100,"used":31,
+            "reset":(now + Duration::hours(2)).timestamp()})];
+        antigravity::publish(Some("default"), Some(&buckets), now);
+        usage_footer::update(effects.usage_pool.as_ref(), 7, Some(enabled)).await.unwrap();
+        let started = now - Duration::minutes(8);
+        let source = TranscriptSource {
+            session_key: "fixture".into(),
+            logical_channel: 7,
+            channel_name: None,
+            dispatch_id: None,
+            user_text: "original".into(),
+            started_at: if enabled {
+                started.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()
+            } else {
+                started.to_rfc3339()
+            },
+            channel_context: true,
+            default_usage_profile,
+        };
+        let footer = recover_permission_turn(Some(source), &effects).await;
+        assert_completed_footer(&footer);
+        assert!(footer.starts_with("-# ⏱️ 8분"), "{footer}");
+        assert!(footer.contains(" · Gemini (high) · 📦 37%"), "{footer}");
+        assert_eq!(footer.contains("\n-# 5h 31%"), default_usage_profile && enabled, "{footer}");
+    }
+    db.drop().await;
+}
+
+async fn recover_permission_turn(source: Option<TranscriptSource>, effects: &Effects) -> String {
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::session_host::HostRecovery;
     use std::process::Stdio;
@@ -1599,6 +1650,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":"permission","method":"session/request_perm
 IFS= read -r reply || exit 2
 case "$reply" in
   *'"id":"permission"'*'"optionId":"once"'*)
+    printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","type":"select","currentValue":"gemini-demo-high","options":[{"value":"gemini-demo-high","name":"Gemini"}]}]}}}'
+    printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"usage_update","used":37,"size":100}}}'
     printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}}}}'
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}'
     ;;
@@ -1621,7 +1674,7 @@ esac"#])
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         drop(LiveReplay::reserve_recorded(
-            root.path(), &gate, epoch, lease, (execution, &[], None), None,
+            root.path(), &gate, epoch, lease, (execution, &[], source.as_ref()), None,
         ).unwrap());
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
         let cause = controller.intent(output::prompt_intent(lease.key)).await.unwrap().start;
@@ -1648,16 +1701,17 @@ esac"#])
         }
 
         let port = Wire::default();
-        let effects = Effects::default();
+        let releases = effects.releases.get();
+        let calls = effects.calls.borrow().len();
         effects.session.set(Some(lease));
         effects.active.set(Some(lease));
         record_custody_scan(root.path(), [7]);
         let recover = || recover_custody(
             root.path(), 7, (&relay_dir, &header, Some(HostRecovery::SameExecution), None),
-            &gate, &port, &Delivery, &effects,
+            &gate, &port, &Delivery, effects,
         );
         assert!(!recover().await.unwrap(), "live controller was stolen");
-        assert!(effects.calls.borrow().is_empty());
+        assert_eq!(effects.calls.borrow().len(), calls);
         drop(controller);
         loop {
             if recover().await.unwrap() {
@@ -1669,8 +1723,9 @@ esac"#])
         let messages = port.messages.lock().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].content, "recovered answer");
-        assert_eq!(effects.releases.get(), 1);
-    }, WAIT_CAP).await;
+        assert_eq!(effects.releases.get(), releases + 1);
+        messages[1].content.clone()
+    }, WAIT_CAP).await
 }
 
 fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) {
@@ -1947,10 +2002,14 @@ async fn no_reply_only_turn_posts_only_its_footer() {
     use std::process::Stdio;
 
     let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
-    for (body, visible) in [
-        ("NO_REPLY", false),
-        (" no_reply\nNO_REPLY\n", false),
-        ("NO_REPLY 이유", true),
+    for (body, rendered) in [
+        ("NO_REPLY", None),
+        (" no_reply\nNO_REPLY\n", None),
+        ("NO_REPLY 이유", Some("NO_REPLY 이유")),
+        (
+            "[설계](file:///tmp/design.md), [코드](file:///tmp/a(b).rs#L8) · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`",
+            Some("`설계`, `코드:8` · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`"),
+        ),
     ] {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let relay_dir = root.path().join("relay");
@@ -2055,11 +2114,7 @@ async fn no_reply_only_turn_posts_only_its_footer() {
         let messages = wire.messages.lock().unwrap();
         let posts: Vec<_> = messages.iter().map(|m| m.content.as_str()).collect();
         let footer = plan.footer.payload.as_str();
-        let expected = if visible {
-            vec![body, footer]
-        } else {
-            vec![footer]
-        };
+        let expected: Vec<_> = rendered.into_iter().chain([footer]).collect();
         assert_eq!(posts, expected, "{body:?}");
         running.abort();
     }
@@ -3057,6 +3112,7 @@ IFS= read -r stop
                 channel_name: None,
                 dispatch_id: None,
                 user_text: request.prompt.clone(),
+                default_usage_profile: request.auth_overlay.is_default(),
                 started_at: chrono::Utc::now().to_rfc3339(),
                 channel_context: true,
             };

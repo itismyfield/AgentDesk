@@ -379,6 +379,8 @@ mod truthful_tests {
             content.contains("`sonnet`") && content.contains("새 세션"),
             "{content}"
         );
+        assert!(content.contains("/restart") && content.contains("바로"), "{content}");
+        assert_eq!(response["data"]["flags"], 4);
         assert!(!pending_at_save);
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
         assert_eq!(
@@ -441,7 +443,7 @@ mod truthful_tests {
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
         assert_eq!(response["type"], 4);
         let flags = response["data"]["flags"].as_u64().unwrap();
-        assert_eq!(flags & 64, 64, "{response}");
+        assert_eq!(flags, 68, "{response}");
         let content = response["data"]["content"].as_str().unwrap();
         assert!(content.contains("저장하지 못했습니다"), "{response}");
         assert!(!content.contains("저장했습니다"), "{response}");
