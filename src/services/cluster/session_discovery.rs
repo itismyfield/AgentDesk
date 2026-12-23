@@ -746,8 +746,9 @@ mod tests {
     const NODE_B: &str = "mac-book";
 
     fn registered(registry: &SessionRegistry, name: &str) -> Option<MatchedChannel> {
-        let mut entries = registry.list_matched().into_iter();
-        entries
+        registry
+            .list_matched()
+            .into_iter()
             .map(|entry| entry.matched)
             .find(|matched| matched.expected_session_name == name)
     }

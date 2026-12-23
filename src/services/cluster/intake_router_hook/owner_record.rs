@@ -101,14 +101,12 @@ pub async fn read_latest_owner_in_tx(
 
 #[derive(sqlx::FromRow)]
 struct LatestOwnerAndCount {
-    owner_instance_id: String,
     generation: i64,
     status: String,
     active_count: i64,
 }
 
-/// Acquire ownership for `id`, keying on the latest generation
-/// (§3.3.1). The caller MUST already hold `pg_advisory_xact_lock(id.advisory_key())`
+/// Acquire ownership for `id`, keying on the latest generation (§3.3.1). The caller MUST already hold `pg_advisory_xact_lock(id.advisory_key())`
 /// on `tx` so this runs serially against transfer/reclaim for the same channel.
 pub async fn acquire_owner_in_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -116,7 +114,7 @@ pub async fn acquire_owner_in_tx(
     self_instance_id: &str,
 ) -> Result<AcquireOutcome, sqlx::Error> {
     let latest = sqlx::query_as::<_, LatestOwnerAndCount>(
-        "SELECT o.owner_instance_id, o.generation, o.status,
+        "SELECT o.generation, o.status,
                 (SELECT COUNT(*) FROM intake_session_owners a
                   WHERE a.provider = $1 AND a.raw_channel_id = $2 AND a.status = 'active')
                     AS active_count
