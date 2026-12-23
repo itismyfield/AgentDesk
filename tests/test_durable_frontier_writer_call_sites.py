@@ -1476,12 +1476,6 @@ class DiscriminationTests(unittest.TestCase):
         self.assertTrue(ok, message)
 
     def test_comments_and_string_literals_do_not_count(self):
-        """Declared boundary; this is where the gate differs from the model gate.
-
-        `check_delivery_journal_raw_writer.py` strips only the `//` suffix, so a
-        symbol inside a string or a `/* */` block makes it go red. This one runs
-        the cross-line stripper first, so neither does.
-        """
         root = self.fixture()
         write(
             root,

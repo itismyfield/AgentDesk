@@ -177,4 +177,6 @@ seconds with content comparison, independently of native filesystem notification
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/tui_o/writer/agy_delivery/translate.rs` configured_endpoint (current()) |
 | `session_hosts` | restart | `src/config/session_hosts.rs` install_selected (BOOT OnceLock; bootstrap::install_boot_snapshots) |
+| `projects` | live | `src/server/routes/projects/mod.rs` Scope (validated snapshot per request) |
+| `workspaces` | live | `src/server/routes/projects/mod.rs` Scope (validated snapshot per request) |
 | `config_hot_reload` | restart | `src/bootstrap.rs` prepare_dcserver_boot + `src/launch.rs` after_database_ready (watcher guard owned by bot/server lifetime) |

@@ -111,12 +111,6 @@ fn compact_forged_nonce_is_denied_at_the_direct_send_seam_5175() {
 
 // ---------------------------------------------------------------------------
 // #5464 T5 C1 — `no_inflight_row` is a STRUCTURAL signal, not a delivery verdict.
-//
-// T5 AC1: the absence of a durable inflight row does not end Discord delivery
-// authority; authority is derived from the DeliveryJournal's OutputObligation
-// and the delivery lease. The 27-hour live sample that opened C1 counted 150
-// `soft_terminal_denial="no_inflight_row"` frames (of 753 `NO delivery owner`)
-// with `inflight_present=false` — terminal bodies that reached no channel.
 // ---------------------------------------------------------------------------
 
 /// Both AC1 operands present.

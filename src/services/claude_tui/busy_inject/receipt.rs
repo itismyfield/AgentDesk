@@ -16,7 +16,7 @@ pub fn exact(body: &str, expected: &str) -> bool {
 }
 
 /// The inside of one whole paste block, bare or with Claude's measured outer separators.
-pub(crate) fn pasted_inner(body: &str) -> Option<&str> {
+pub fn pasted_inner(body: &str) -> Option<&str> {
     unwrap_paste(body).or_else(|| {
         // Claude writes exactly two leading LFs and one trailing LF around a folded paste.
         body.strip_prefix("\n\n")

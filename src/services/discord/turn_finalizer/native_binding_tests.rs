@@ -1004,6 +1004,158 @@ async fn finish_with_o(f: &Fixture) {
     assert!(f.intent().await.is_none());
 }
 
+#[tokio::test]
+async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receipts_and_completes() {
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::claude_tui::owner_input;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let f = Fixture::for_host(root, Some(pool.clone()), "herdr").await;
+    let channel = f.ticket.channel_id;
+    f.pin().await;
+    key_witness::start_primary(&f).await;
+    f.keyed().await;
+    f.transcript();
+
+    let pin = f.intent().await.unwrap().pin;
+    assert_eq!(pin.offset, 0);
+    assert_eq!(pin.binding_seq, 1);
+    let bindings = f.bindings();
+    resolve_pending(channel, &bindings, &f.ticket, &pin).unwrap();
+    let events = bindings.binding_events_since(channel, 0).unwrap();
+    let verified = bound_source(&events, &f.ticket, &pin).unwrap();
+    let resolved = events.last().unwrap();
+    assert!(matches!(
+        &resolved.record,
+        BindingRecord::Resolved { resolves_seq: 1, source } if *source == verified
+    ));
+    let ordinal = resolved.seq;
+    assert_eq!(ordinal, 2);
+    let source = Source {
+        target: f.ticket.key.target(),
+        provider: "claude".into(),
+        session_id: verified.session_id,
+        transcript: verified.path,
+        file: [verified.dev, verified.ino],
+        offset: std::fs::metadata(&f.path).unwrap().len(),
+        binding_watermark: None,
+    };
+    assert!(source.offset > 0);
+    assert!(matches!(
+        f.phase().await,
+        AttemptPhase::Keyed { source: None, .. }
+    ));
+
+    let message = f.ticket.owning_episode.as_ref().unwrap().user_message_id + 1;
+    let original: PendingQueueItem = serde_json::from_value(json!({
+        "author_id": 7, "message_id": message, "channel_id": channel,
+        "source_message_ids": [message], "queued_generation": 1, "text": "busy request"
+    }))
+    .unwrap();
+    let attempt = serde_json::from_value(json!({
+        "nonce": "busy-attempt", "provider": "claude", "target": source.target,
+        "source": {"kind": "existing", "session_id": source.session_id,
+            "transcript": source.transcript, "file": source.file, "offset": source.offset}
+    }))
+    .unwrap();
+    let mailbox = f.mailbox();
+    let item = original.clone();
+    let key = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().unwrap();
+            assert!(owner.enqueue(&item)?);
+            owner.reserve(
+                attempt,
+                PreparedPayload {
+                    frame: "busy request".into(),
+                    digest: hex::encode(Sha256::digest(b"busy request")),
+                    attribution: Intent::Follower.attribution(&[message.to_string()]),
+                    followers: Vec::new(),
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let (busy, permit) = f
+        .owner
+        .lock()
+        .await
+        .prepare_first_key(&mailbox, &key, &original, 1)
+        .await
+        .unwrap();
+    drop(permit.consume(&key).unwrap());
+    f.owners()
+        .bind_source(channel, &busy, source.clone(), ordinal)
+        .await
+        .unwrap();
+    let (physical, binding) =
+        SourceBinding::for_source(&f.id.namespace, channel, &source, ordinal).unwrap();
+    {
+        let owner = f.owner.lock().await;
+        let route = owner.source_route(&physical).unwrap();
+        assert_eq!(route.serial, 1);
+        assert_eq!(route.binding, binding);
+        assert!(route.from.is_none());
+        assert!(matches!(
+            owner.settlement().attempt(&busy).unwrap().phase,
+            AttemptPhase::Bound { .. }
+        ));
+    }
+
+    let mut target = source.target;
+    target["_attempt"] = serde_json::to_value(&key).unwrap();
+    let (_, proof) = owner_input::capture_scope(
+        "claude".into(),
+        target,
+        channel,
+        Arc::new(|_| Ok(())),
+        Arc::new(|_, _| Ok(())),
+        Arc::new(|_| Ok(())),
+        || owner_input::vetoed("Modal"),
+    );
+    let proof = proof.unwrap();
+    assert_eq!(proof.reason(), "vetoed: Modal");
+    f.owner
+        .lock()
+        .await
+        .confirm_no_first_key(&busy, &proof)
+        .await
+        .unwrap();
+    let busy_key = key.clone();
+    mailbox
+        .v2_request(move |slot| slot.as_mut().unwrap().hold_not_sent(&busy_key, proof))
+        .await
+        .unwrap();
+    f.owner.lock().await.ack_no_first_key(&busy).await.unwrap();
+    assert!(f.owner.lock().await.settlement().input_not_sent(message));
+    assert!(f.saved().await.source.is_none());
+
+    finish_with_o(&f).await;
+
+    {
+        let owner = f.owner.lock().await;
+        let route = owner.source_route(&physical).unwrap();
+        assert_eq!(route.floor, 0);
+        assert_eq!(route.binding, binding);
+        assert!(owner.settlement().input_not_sent(message));
+        assert!(matches!(
+            owner.settlement().attempt(&busy).unwrap().phase,
+            AttemptPhase::NotSent { .. }
+        ));
+        let inputs = owner.native_evidence_registrations();
+        let busy_key = serde_json::to_value(&key).unwrap();
+        let not_sent = inputs
+            .iter()
+            .find(|input| input.ticket.key.to_value() == busy_key)
+            .unwrap();
+        assert!(not_sent.not_sent && not_sent.receipts.is_empty());
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 mod activation {
     use super::*;
     use crate::services::discord::{inflight, turn_finalizer::native_prepare::adopt_legacy};

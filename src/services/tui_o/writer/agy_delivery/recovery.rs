@@ -4,11 +4,9 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use uuid::Uuid;
 
-use super::live::{CardChanges, VisibleCard, visible_cards};
+use super::live::{CardChanges, LatePort, VisibleCard, finish_translations, visible_cards};
 use super::translate::{ThoughtPiece, Translations};
-use super::{
-    Effect, Error, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease,
-};
+use super::{Error, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease};
 use crate::services::agy_acp::relay::{
     Header,
     launch::{RecordedObserver, recover_prompt},
@@ -23,26 +21,8 @@ use crate::services::tui_o::writer::DeliveryLease;
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
-type OpenTurn = (TurnKey, Uuid);
-type TurnTranslations = Arc<tokio::sync::Mutex<Translations>>;
-
-static TRANSLATIONS: Mutex<Vec<(OpenTurn, TurnTranslations)>> = Mutex::new(Vec::new());
-
-pub(super) fn translations_of(turn: OpenTurn) -> TurnTranslations {
-    let mut turns = TRANSLATIONS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, translations)) = turns.iter().find(|(open, _)| *open == turn) {
-        return translations.clone();
-    }
-    let translations = TurnTranslations::new(Translations::new().into());
-    turns.push((turn, translations.clone()));
-    translations
-}
-
-fn end_translations(turn: OpenTurn) {
-    TRANSLATIONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|(open, _)| *open != turn);
+fn failed(step: &str) -> impl FnOnce(Error) -> StoreError + '_ {
+    move |error| StoreError::Rejected(format!("agy {step}: {error:?}"))
 }
 
 pub fn record_custody_scan(root: &Path, channels: impl IntoIterator<Item = u64>) {
@@ -113,7 +93,7 @@ pub async fn recover_custody(
         Option<&Arc<CancelToken>>,
     ),
     gate: &OwnershipGate,
-    port: &impl LiveTransport,
+    port: &impl LatePort,
     delivery: &impl DeliveryLease,
     projection: &impl Projection,
 ) -> Result<bool, StoreError> {
@@ -139,16 +119,11 @@ pub async fn recover_custody(
         if state.is_terminal() {
             continue;
         }
-        let mut plan = None;
-        if state.sealed() {
-            plan = Some(state.restore_plan()?);
-        }
+        let mut plan = state.sealed().then(|| state.restore_plan()).transpose()?;
         let origin = live.origin.as_ref();
         let mut activity =
             LiveReplay::open_recorded(root, gate, epoch, state.lease(), execution, origin)
-                .map_err(|error| {
-                    StoreError::Rejected(format!("agy activity custody held: {error:?}"))
-                })?;
+                .map_err(failed("activity custody held"))?;
         if plan.is_none() {
             let key = state.lease().key;
             let (mut prompt, unsent) =
@@ -159,7 +134,7 @@ pub async fn recover_custody(
                     .and_then(|nonce| Uuid::parse_str(nonce).ok())
                     == Some(key.nonce)
             });
-            let translations = translations_of((key, execution));
+            let translations = Translations::of((key, execution));
             let mut translations = translations.lock().await;
             if same_turn
                 && host == Some(HostRecovery::SameExecution)
@@ -180,9 +155,7 @@ pub async fn recover_custody(
                     },
                     deliver_resumed(&mut activity, observed, port, delivery),
                 );
-                delivered.map_err(|error| {
-                    StoreError::Rejected(format!("agy resumed activity held: {error:?}"))
-                })?;
+                delivered.map_err(failed("resumed activity held"))?;
                 match recovered {
                     Ok(Some(terminal)) => prompt = Some(terminal),
                     Ok(None) => prompt = snapshot(dir, header, key, false).await?.0,
@@ -195,26 +168,18 @@ pub async fn recover_custody(
             if let Some(prompt) = prompt {
                 activity
                     .capture(root, &prompt.output, prompt.terminal.as_ref())
-                    .map_err(|error| {
-                        StoreError::Rejected(format!("agy activity capture held: {error:?}"))
-                    })?;
-                activity
-                    .apply_translations(&mut translations)
-                    .map_err(|error| {
-                        StoreError::Rejected(format!("agy thinking edit held: {error:?}"))
-                    })?;
-                if prompt.terminal.is_some() {
+                    .map_err(failed("activity capture held"))?;
+                if prompt.terminal.is_none() {
+                    activity
+                        .apply_translations(&mut translations)
+                        .map_err(failed("thinking edit held"))?;
+                } else {
                     let members = projection
                         .steering_members(key, execution)
                         .await
                         .map_err(StoreError::Rejected)?;
-                    plan = Some(
-                        activity
-                            .seal(&prompt, None, &members, None)
-                            .map_err(|error| {
-                                StoreError::Rejected(format!("agy source seal held: {error:?}"))
-                            })?,
-                    );
+                    let sealed = activity.seal(&prompt, None, &members, None);
+                    plan = Some(sealed.map_err(failed("source seal held"))?);
                 }
             } else {
                 let vacant = if !unsent
@@ -228,14 +193,12 @@ pub async fn recover_custody(
                     None
                 };
                 if unsent || vacant.is_some() {
-                    plan = Some(activity.seal_unsent().map_err(|error| {
-                        StoreError::Rejected(format!("agy unsent seal held: {error:?}"))
-                    })?);
+                    plan = Some(activity.seal_unsent().map_err(failed("unsent seal held"))?);
                 }
                 drop(vacant);
             }
-            if plan.is_some() {
-                end_translations((key, execution));
+            if plan.as_ref().is_some_and(|plan| plan.done_body().is_none()) {
+                drop(Translations::take((key, execution)));
             }
         }
         match activity.drain_all(port, delivery).await {
@@ -381,6 +344,29 @@ pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreErr
         .collect())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettledInput {
+    Reported,
+    Cleared,
+}
+
+pub fn settled_input(
+    root: &Path,
+    channel: u64,
+    id: std::num::NonZeroU64,
+) -> Result<Option<SettledInput>, StoreError> {
+    Ok(survey(root, channel)?
+        .iter()
+        .find(|state| state.lease().key.id == id && state.is_terminal() && !state.unsent_failure())
+        .map(|state| {
+            if state.cleared() {
+                SettledInput::Cleared
+            } else {
+                SettledInput::Reported
+            }
+        }))
+}
+
 pub fn has_clear_work(root: &Path, channel: u64) -> Result<bool, StoreError> {
     Ok(survey(root, channel)?
         .iter()
@@ -409,7 +395,7 @@ pub(super) fn close_turn(
         (current == epoch).then(|| {
             let closed = Journal::close_cleared(root, turn.lease, turn.execution, only_unsealed)?;
             if closed {
-                end_translations((turn.lease.key, turn.execution));
+                drop(Translations::take((turn.lease.key, turn.execution)));
                 crate::services::tui_o::alarm::AlarmRouter::for_process(None, None)
                     .clear_agy_post(turn.lease.key, None);
             }
@@ -488,8 +474,8 @@ pub(super) fn seal_unbound(
     };
     LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
         .and_then(|mut activity| activity.seal_unsent())
-        .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;
-    end_translations((lease.key, execution));
+        .map_err(failed("unbound seal held"))?;
+    drop(Translations::take((lease.key, execution)));
     Ok(())
 }
 
@@ -501,41 +487,21 @@ pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, Store
         .collect()
 }
 
-pub async fn finish_unreserved(
-    gate: &OwnershipGate,
-    epoch: u64,
-    (lease, execution): (TurnLease, Option<Uuid>),
-    projection: &impl Projection,
-) -> Result<(), String> {
-    let finish = async {
-        projection.recorded_prompt_ended(lease);
-        projection
-            .apply(lease, Effect::SettleSession(execution))
-            .await?;
-        projection.apply(lease, Effect::ReleaseLease).await?;
-        projection.wake_queue(lease).await?;
-        Ok(())
-    };
-    super::guarded(gate, epoch, finish, || Ok(()))
-        .await
-        .map_err(|error| format!("agy unreserved settlement held: {error:?}"))?
-}
-
 pub async fn finish_recorded(
     root: &Path,
     gate: &OwnershipGate,
     epoch: u64,
     plan: &Plan,
-    port: &impl LiveTransport,
+    port: &impl LatePort,
     delivery: &impl DeliveryLease,
     projection: &impl Projection,
 ) -> Result<bool, StoreError> {
-    let replay = Replay::recover_recorded(root, gate, epoch, plan)
-        .map_err(|error| StoreError::Rejected(format!("agy replay custody held: {error:?}")))?;
+    let replay =
+        Replay::recover_recorded(root, gate, epoch, plan).map_err(failed("replay custody held"))?;
     projection.recorded_prompt_ended(replay.lease);
     let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
         .await
-        .map_err(|error| StoreError::Rejected(format!("agy activity drain held: {error:?}")))?;
+        .map_err(failed("activity drain held"))?;
     if progress != Progress::Complete {
         return Ok(false);
     }
@@ -543,6 +509,7 @@ pub async fn finish_recorded(
         match replay.advance(port, delivery, projection).await {
             Ok(Progress::More) => {}
             Ok(Progress::Complete) => {
+                finish_translations(&replay, port);
                 super::clear_post_alarm(port, plan.key, None);
                 return Ok(true);
             }
@@ -558,11 +525,7 @@ pub async fn finish_recorded(
                 tracing::warn!(channel=plan.key.destination.get(), %reason, "agy terminal delivery held");
                 return Ok(false);
             }
-            Err(error) => {
-                return Err(StoreError::Rejected(format!(
-                    "agy replay failed: {error:?}"
-                )));
-            }
+            Err(error) => return Err(failed("replay failed")(error)),
         }
     }
     Ok(false)

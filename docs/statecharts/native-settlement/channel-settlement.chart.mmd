@@ -168,11 +168,11 @@ stateDiagram-v2
     b4 --> b3: Wrong lineage or unconfirmed flush
   }
   state "Same transcript, consecutive channel owners" as route {
-    r0: A owns the prefix
+    r0: A owns the initial route (serial 1, floor 0, no predecessor)
     r1: A records exact EOF and digest
     r2: B stores its scoped grant without ownership
     r3: A releases only to the named B attempt
-    r4: B binds with floor at the checkpoint
+    r4: B binds at serial greater than 1 with floor at the checkpoint
     [*] --> r0
     r0 --> r1: Seal exact execution
     r1 --> r2: Reopen prefix, no outstanding A debt
@@ -182,6 +182,22 @@ stateDiagram-v2
     r3 --> r3: Reopen release, no reentry by A
     r4 --> r4: Admit only rows at or above the floor
   }
+  state "Same channel, out-of-order binding (#9737)" as outOfOrder {
+    ob0: Earlier PreSource keyed, offset 0, not yet bound
+    ob1: Later Existing offset N binds first, initial serial 1
+    ob2: Later becomes Keyed or NotSent, route remains
+    ob3: Earlier BindExactSource rejected as ForeignSource
+    ob4: Earlier binds at offset 0 without replacing latest ordinal
+    ob5: Earlier receipts row 0
+    [*] --> ob0
+    ob0 --> ob1: BindAttempt(2)
+    ob1 --> ob2: ResolveLater
+    ob2 --> ob3: Before, floor N forbids offset 0
+    ob3 --> ob3: Binding retry cannot change the route
+    ob2 --> ob4: After, initial floor 0
+    ob4 --> ob5: Exact bound evidence and own offset guard
+  }
+  class ob3 breaks
   class s1 breaks
   class h3 breaks
   class f3 breaks

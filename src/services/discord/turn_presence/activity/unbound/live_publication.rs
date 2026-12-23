@@ -11,7 +11,7 @@ use super::*;
 pub(super) type UnboundDbDigest = (Vec<String>, Index);
 type Index = HashMap<String, String>;
 
-type DigestDbKey = (String, u16, String);
+use crate::services::discord::pg_wakeup::PoolKey;
 type DigestSlot = Arc<tokio::sync::Mutex<Option<Digest>>>;
 
 struct Digest {
@@ -21,22 +21,13 @@ struct Digest {
     index: Index,
 }
 
-static UNBOUND_DB_DIGESTS: LazyLock<Mutex<HashMap<DigestDbKey, DigestSlot>>> =
+static UNBOUND_DB_DIGESTS: LazyLock<Mutex<HashMap<PoolKey, DigestSlot>>> =
     LazyLock::new(Default::default);
 
-fn digest_db_key(pool: &sqlx::PgPool) -> DigestDbKey {
-    let options = pool.connect_options();
-    let db = options
-        .get_database()
-        .unwrap_or_else(|| options.get_username());
-    (
-        options.get_host().to_owned(),
-        options.get_port(),
-        db.to_owned(),
-    )
-}
-
-async fn query_index(pool: &sqlx::PgPool, keys: Option<&[String]>) -> Result<Index, sqlx::Error> {
+pub(super) async fn query_index(
+    pool: &sqlx::PgPool,
+    keys: Option<&[String]>,
+) -> Result<Index, sqlx::Error> {
     let sql = "WITH evidence(k, v) AS (
             SELECT unnest(ARRAY[s.channel_id, s.thread_channel_id, s.session_key, a.session_key]),
                    jsonb_build_array(s.id, s.session_key, s.provider, s.identity_kind,
@@ -127,40 +118,52 @@ impl Stamp {
         let (keys, expected) = self.snapshot.as_ref()?.db_digest.as_ref()?;
         let shared = self.shared.upgrade()?;
         let pool = shared.pg_pool.as_ref()?;
-        let slot = {
-            let mut cache = lock(&UNBOUND_DB_DIGESTS);
-            if cache.len() > 64 {
-                cache.clear();
-            }
-            Arc::clone(cache.entry(digest_db_key(pool)).or_default())
-        };
-        let mut guard = slot.lock().await;
-        let listener = wake.listener();
-        let wake_gen = wake.generation();
-        if guard.as_ref().is_none_or(|digest| {
-            !digest.listener.ptr_eq(&listener)
-                || digest.wake_gen != wake_gen
-                || now.saturating_duration_since(digest.at) >= FALLBACK
-        }) {
-            let fresh = query_index(pool, None)
-                .instrument(crate::logging::pg_census::path(
-                    "turn_presence.supervisor.digest",
-                ))
-                .await
-                .ok()?;
-            *guard = Some(Digest {
-                listener,
-                wake_gen,
-                at: now,
-                index: fresh,
-            });
-        }
-        let digest = guard.as_ref()?;
-        keys.iter()
-            .all(|key| digest.index.get(key) == expected.get(key))
-            .then_some((digest.at, digest.wake_gen))
+        channel_digest_unchanged(pool, wake, now, keys, expected).await
     }
+}
 
+pub(super) async fn channel_digest_unchanged(
+    pool: &sqlx::PgPool,
+    wake: &Subscription,
+    now: Instant,
+    keys: &[String],
+    expected: &Index,
+) -> Option<(Instant, u64)> {
+    let slot = {
+        let mut cache = lock(&UNBOUND_DB_DIGESTS);
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        Arc::clone(cache.entry(Subscription::pool_key(pool)).or_default())
+    };
+    let mut guard = slot.lock().await;
+    let listener = wake.listener();
+    let wake_gen = wake.generation();
+    if guard.as_ref().is_none_or(|digest| {
+        !digest.listener.ptr_eq(&listener)
+            || digest.wake_gen != wake_gen
+            || now.saturating_duration_since(digest.at) >= FALLBACK
+    }) {
+        let fresh = query_index(pool, None)
+            .instrument(crate::logging::pg_census::path(
+                "turn_presence.supervisor.digest",
+            ))
+            .await
+            .ok()?;
+        *guard = Some(Digest {
+            listener,
+            wake_gen,
+            at: now,
+            index: fresh,
+        });
+    }
+    let digest = guard.as_ref()?;
+    keys.iter()
+        .all(|key| digest.index.get(key) == expected.get(key))
+        .then_some((digest.at, digest.wake_gen))
+}
+
+impl Stamp {
     pub async fn publish<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {
         self.publish_checked(watch, || ())?;
         if let Some(snapshot) = &self.snapshot {

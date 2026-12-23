@@ -1000,6 +1000,42 @@ fn a_full_lane_gives_the_work_away_and_a_waiting_tool_gives_up_its_resource() {
 }
 
 #[test]
+fn a_run_that_never_started_does_not_outlive_its_reservation() {
+    type Wait = fn(&mut Run);
+    let waits: [(Wait, [bool; 2]); 5] = [
+        (|run| run.state = State::Reserved, [true, true]),
+        (|run| run.check_after = Some(run.reserved_at), [true, true]),
+        (|_| {}, [false, true]),
+        (
+            |run| {
+                run.state = State::Unknown;
+                run.check_after = Some(run.reserved_at);
+            },
+            [false, true],
+        ),
+        (
+            |run| {
+                run.state = State::Started;
+                run.started_at = Some(run.reserved_at);
+                run.check_after = run.started_at;
+            },
+            [false, false],
+        ),
+    ];
+    for (wait, closed) in waits {
+        let mut flow = until(Flow::new("code", 0), "deploy");
+        let deploy = flow.only("deploy");
+        let run = flow.case.runs.last_mut().unwrap();
+        (run.state, run.started_at) = (State::Consumed, None);
+        wait(run);
+        flow.case.release(|_| false);
+        assert_eq!(flow.run(deploy).ended(Outcome::NotStarted), closed[0]);
+        flow.settle(deploy, full_lane()).unwrap();
+        assert_eq!(flow.run(deploy).ended(Outcome::NotStarted), closed[1]);
+    }
+}
+
+#[test]
 fn a_repinned_item_redoes_only_what_read_the_change() {
     let mut flow = until(Flow::new("code", 0), "land");
     let land = flow.only("land");

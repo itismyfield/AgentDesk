@@ -68,6 +68,8 @@ pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifes
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
+pub mod workspaces;
+pub use workspaces::{ProjectsConfig, WorkspaceConfig};
 
 /// The last validated daemon config; absent until boot installs it.
 /// This read never loads a file or installs fallback defaults.
@@ -157,6 +159,10 @@ pub struct Config {
         skip_serializing_if = "crate::services::agy_acp::AgyAcpConfig::is_default"
     )]
     pub agy_acp: crate::services::agy_acp::AgyAcpConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub projects: ProjectsConfig,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspaces: BTreeMap<String, WorkspaceConfig>,
     /// Validated file edits update the snapshot when true (default); false keeps the boot value.
     /// Failed edits/watchers retain the last value; `reload_classes::FIELDS` lists when fields act.
     #[serde(default = "default_true")]
@@ -500,8 +506,6 @@ mod runtime_hook_registry_config_tests {
                 "escalation: {mode: scheduled, schedule: {timezone: Mars/Olympus}}\n",
                 "providers:\n  codex: {remote_ssh_enabled: true, remoteSshEnabled: true}\n",
                 "runtime:\n  relay_authority_mode: enforce\n  relay_authority_cohort_percent: 100\n",
-                "  delivery_journal_mode: authority\n  delivery_journal_cohort_percent: 100\n",
-                "  delivery_journal_internal_channel_ids: ['123']\n",
                 "  intake_delivery_settlement: enforce\n  active_session_audit_enabled: true\n",
                 "  active_session_audit_stale_secs: invalid\n  active_session_audit_max_candidates: invalid\n",
                 "  native_clear_enabled: true\n  native_clear_channels: [42]\n",
@@ -789,6 +793,8 @@ impl Default for Config {
             session_hosts: SessionHostsConfig::default(),
             remote_agents: Default::default(),
             agy_acp: Default::default(),
+            projects: ProjectsConfig::default(),
+            workspaces: BTreeMap::new(),
             config_hot_reload: default_true(),
         }
         .apply_runtime_defaults()
@@ -826,6 +832,7 @@ pub fn validate_config(config: &Config) -> Result<()> {
     writer.validate_remote_agents(config)?;
     config.cluster.runtime_profile.validate(&config.cluster)?;
     session_hosts::validate(config)?;
+    workspaces::validate(&config.projects, &config.workspaces)?;
     config.onboarding.warn_invalid_rules();
     transcript_homes::warn_unusable_transcript_homes(config);
     Ok(())

@@ -25,6 +25,7 @@ interface WorkspaceContextValue {
   /** Live session-aware agent roster. */
   agentsWithDispatched: Agent[];
   refreshAgents: () => void;
+  refreshSessions: () => void;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -74,6 +75,10 @@ export function WorkspaceProvider({
 
   const refreshAgents = useCallback(() => {
     api.getAgents().then(setAgents).catch(() => {});
+  }, []);
+
+  const refreshSessions = useCallback(() => {
+    api.getDispatchedSessions("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false }).then(setSessions).catch(() => {});
   }, []);
 
   const pushNotificationRef = useRef(pushNotification);
@@ -178,8 +183,9 @@ export function WorkspaceProvider({
       visibleDispatchedSessions,
       agentsWithDispatched: sessionAwareAgents,
       refreshAgents,
+      refreshSessions,
     }),
-    [sessionAwareAgents, sessions, sessionsFailed, visibleDispatchedSessions, refreshAgents],
+    [sessionAwareAgents, sessions, sessionsFailed, visibleDispatchedSessions, refreshAgents, refreshSessions],
   );
 
   return (
