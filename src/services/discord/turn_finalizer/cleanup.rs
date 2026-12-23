@@ -30,18 +30,10 @@ pub(super) fn finalized_reaction_lifecycle(
     provider: &ProviderKind,
     snapshot: Option<&SyntheticClaimSnapshot>,
 ) {
-    if key.user_msg_id == 0 {
-        return;
-    }
-    let message_id = serenity::model::id::MessageId::new(key.user_msg_id);
-    if !super::super::formatting::is_real_discord_message_id(message_id) {
+    if !super::super::reaction_lifecycle::is_real_discord_message_id_value(key.user_msg_id) {
         return;
     }
     let backstop_cleanup = ctx.clear_inflight && ctx.kickoff_queue && !ctx.allow_completion_cleanup;
-    #[cfg(unix)]
-    let host_terminated = matches!(event, TerminalEvent::HostTerminated);
-    #[cfg(not(unix))]
-    let host_terminated = false;
     let (relay_only, relay_owner, completed_input_generation) =
         if let Some(snapshot) = snapshot.filter(|row| row.user_msg_id == key.user_msg_id) {
             (
@@ -62,41 +54,35 @@ pub(super) fn finalized_reaction_lifecycle(
         };
     let completed = matches!(event, TerminalEvent::Complete)
         && (completed_input_generation.is_some() || relay_owner == RelayOwnerKind::StandbyRelay);
-    if relay_only || !(backstop_cleanup || completed || host_terminated) {
-        return;
-    }
-    schedule_reaction_cleanup(
-        shared.clone(),
-        ReactionCleanupRequest {
-            channel_id: key.channel_id,
-            message_id,
-            generation: completed_input_generation.unwrap_or(key.generation),
-            add_checkmark: !host_terminated && !matches!(event, TerminalEvent::Cancel),
-            source,
-        },
-    );
+    let add_checkmark = match event {
+        _ if relay_only => return,
+        #[cfg(unix)]
+        TerminalEvent::HostTerminated => false,
+        _ if backstop_cleanup || completed => !matches!(event, TerminalEvent::Cancel),
+        _ => return,
+    };
+    let key = TurnKey { generation: completed_input_generation.unwrap_or(key.generation), ..key };
+    schedule_input_reaction(shared, key, add_checkmark, source);
 }
 
-#[cfg(unix)]
-pub(super) fn clear_cancelled_input_reaction(
+pub(super) fn schedule_input_reaction(
     shared: &Arc<SharedData>,
-    channel_id: serenity::model::id::ChannelId,
-    episode: &crate::services::tui_input::human_frame::history::v2::native::Episode,
+    key: TurnKey,
+    add_checkmark: bool,
+    source: &'static str,
 ) {
-    if !super::super::reaction_lifecycle::is_real_discord_message_id_value(episode.user_message_id)
-    {
-        return;
+    if super::super::reaction_lifecycle::is_real_discord_message_id_value(key.user_msg_id) {
+        schedule_reaction_cleanup(
+            shared.clone(),
+            ReactionCleanupRequest {
+                channel_id: key.channel_id,
+                message_id: serenity::model::id::MessageId::new(key.user_msg_id),
+                generation: key.generation,
+                add_checkmark,
+                source,
+            },
+        );
     }
-    schedule_reaction_cleanup(
-        shared.clone(),
-        ReactionCleanupRequest {
-            channel_id,
-            message_id: serenity::model::id::MessageId::new(episode.user_message_id),
-            generation: episode.generation,
-            add_checkmark: false,
-            source: "native_cancelled_release",
-        },
-    );
 }
 
 /// #4024 E19: remove every dispatch-thread parent mapping whose thread points

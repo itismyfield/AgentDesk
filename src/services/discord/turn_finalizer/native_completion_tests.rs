@@ -1479,6 +1479,8 @@ mod work_dispatch {
             let progress = state.settlement().clear_fence().unwrap();
             assert!(progress.cancelled());
             assert!(!progress.confirmed());
+            assert!(take_reaction_cleanup_records().is_empty());
+            begin_reaction_cleanup_recording();
             assert!(
                 state
                     .record_exact_receipt(

@@ -490,23 +490,19 @@ impl<'a> NativeEffectPorts<'a> {
             }
             let drain = {
                 let mut state = channel.lock().await;
-                let cancelled = state.settlement().attempt(id).is_some_and(|attempt| {
-                    matches!(attempt.phase.control(), Some(Control::Cancelled { .. }))
-                });
-                if cancelled
-                    && result == EffectConfirmation::LeaseReleased
-                    && let Some(episode) = claim.episode()
-                {
-                    super::cleanup::clear_cancelled_input_reaction(
-                        self.shared,
-                        ChannelId::new(channel_id),
-                        episode,
-                    );
-                }
+                let released = result == EffectConfirmation::LeaseReleased && !claim.superseded();
                 state
                     .ack_effect(claim, result)
                     .await
                     .map_err(|error| format!("{error:?}"))?;
+                if released
+                    && let Some(attempt) = state.settlement().attempt(id)
+                    && matches!(attempt.phase.control(), Some(Control::Cancelled { .. }))
+                    && let Some(episode) = attempt.attribution.as_ref().and_then(|a| a.owning_episode.as_ref())
+                {
+                    let key = super::TurnKey::new(ChannelId::new(channel_id), episode.user_message_id, episode.generation);
+                    super::cleanup::schedule_input_reaction(self.shared, key, false, "native_cancelled_release");
+                }
                 !ended && can_receive && state.has_pending_reactions()
             };
             if drain
