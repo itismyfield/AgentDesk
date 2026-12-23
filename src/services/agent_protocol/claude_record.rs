@@ -50,20 +50,6 @@ impl ClaudeKind {
             Some("file-history-snapshot") => Self::FileHistory,
             Some("last-prompt") => Self::LastPrompt,
             Some("queue-operation") => Self::QueueOperation,
-            Some(
-                "ai-title"
-                | "session-owner"
-                | "atis-latch"
-                | "cost-state"
-                | "tools-used"
-                | "pr-link"
-                | "frame-link"
-                | "repl-mode"
-                | "api-request-route"
-                | "data-flow-incomplete"
-                | "data-flow-records"
-                | "derived-from",
-            ) => Self::Metadata,
             Some(_) => Self::Other,
             None => Self::Missing,
         }

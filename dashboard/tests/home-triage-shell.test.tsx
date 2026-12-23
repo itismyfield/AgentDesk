@@ -235,7 +235,8 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     expect(formatKstReset(resetEpochSec * 1000, tr)).toBe("11/25 09:00 KST 초기화");
 
     const staleSession = makeSession("camping-ag", {
-      status: "turn_active",
+      status: "idle",
+      status_raw: "turn_active",
       last_seen_at: now - 9 * 86_400_000,
     });
     const health: HomeHealth = {
@@ -246,7 +247,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     const alerts = buildTriageAlerts({
       usageRows,
       rule: { enabled: true, pct: 95 },
-      sessions: [staleSession, makeSession("resting-ag", { status: "idle", last_seen_at: now - 9 * 86_400_000 })],
+      sessions: [staleSession, makeSession("resting-ag", { status: "idle", status_raw: "idle", last_seen_at: now - 9 * 86_400_000 })],
       health,
       tr,
       isKo: true,

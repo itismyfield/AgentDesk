@@ -351,13 +351,13 @@ def build_org(root: Path, profile: dict, claude_login=None, agy_login=None) -> d
         "agents": {
             provider: {"display_name": f"Test {provider.title()}", "provider": provider,
                        "prompt_file": str(root / "config/agents" / f"{provider}.md"),
-                       "workspace": str(root / "workspaces" / provider),
+                       "workspace": str(root / "home/workspaces" / provider),
                        "peer_agents": False, "auth_profile": f"test-{provider}"}
             for provider in providers
         },
         "channels": {"by_id": {
             channel: {"agent": provider, "provider": provider, "peer_agents": False,
-                      "workspace": str(root / "workspaces" / provider), "auth_profile": f"test-{provider}"}
+                      "workspace": str(root / "home/workspaces" / provider), "auth_profile": f"test-{provider}"}
             for provider, channel in zip(providers, profile["channels"])
         }},
     }
@@ -406,7 +406,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 "auth_profile": f"test-{provider}",
                 **runtime_entry(provider),
                 "peer_agents": False,
-                "workspace": str(root / "workspaces" / provider),
+                "workspace": str(root / "home/workspaces" / provider),
                 **CHANNEL_MODELS[provider],
                 "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
             }},

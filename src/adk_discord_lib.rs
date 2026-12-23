@@ -315,6 +315,7 @@ pub mod services {
         pub mod terminal_delivery_custody;
         #[cfg(any(test, feature = "test-support"))]
         pub mod test_fixtures;
+        pub mod thread_api;
         #[cfg(unix)]
         pub mod tmux;
         #[cfg(unix)]

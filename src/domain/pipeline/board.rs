@@ -57,7 +57,7 @@ impl Board {
 impl Case {
     pub(super) fn skipped(&self, stage: &Stage) -> bool {
         let maker = self.definition.made_by(stage);
-        let optional = maker.filter(|maker| maker.maker().is_some_and(|maker| maker.optional));
+        let optional = maker.filter(|maker| maker.optional());
         optional.is_some_and(|maker| self.spec.skip.contains(&maker.id))
     }
 

@@ -79,7 +79,7 @@ impl Owner {
             .map(|item| item.message_id);
         if let Some(id) = queued {
             let id = poise::serenity_prelude::MessageId::new(id);
-            if let Some(error) = control::cancel(self, id, false).persistence_error {
+            if let Some(error) = control::cancel_first(self, id).persistence_error {
                 return Err(error);
             }
         }

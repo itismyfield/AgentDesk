@@ -468,3 +468,85 @@ The primary's own cancellation and receipt protocol remains in the Clear and Eff
 | `src/services/turn_orchestrator/queued_head/v2/clear.rs:309–373,471–495` and `src/services/turn_orchestrator/native_settlement/control.rs:242–320` | An exact original listed as settled requires CleanupDone or Retired. Otherwise the fence refuses ControlMismatch. |
 | `src/services/turn_orchestrator/native_settlement/state.rs` (`AttemptPhase::apply`) and `src/services/turn_orchestrator/native_settlement/effects_and_delivery.rs` (`apply_effect`, `apply_outcome`) | Keyed can commit a control outcome. OutcomeCommitted retains its first outcome. A pending withdrawal can emit a notice. ObserveAck completes follower cleanup before retirement. |
 | `src/services/discord/turn_finalizer/native_effects.rs:385–448,507–510,538–547,660–690` and `src/services/turn_orchestrator/queued_head/v2/retained.rs:246–276,324–350,380–408` | Settlement replaces held originals with terminal identities. A queue retry would reissue an input. Withdrawal sends a notice. Neither effect is permitted during stale cleanup. |
+
+## #9737: same-channel out-of-order initial binding
+
+Code baseline: `75c328c256a0c383fc69c1698d2e289191ce7ab9`.
+The initial route floor is a channel ownership boundary, not the offset of
+the first attempt that happens to bind.
+
+| Entry point at baseline | Transition |
+|---|---|
+| `src/services/discord/turn_finalizer/native_binding.rs:222–239,394–395,423–425` | The keyed PreSource at offset 0 can defer its bind until the first row exists. An Existing attempt binds immediately. |
+| `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:98–111` | Preparation, including that bind, precedes the leaf's modal NotSent decision. |
+| `src/services/turn_orchestrator/native_settlement/state.rs:143–146,1457–1515` | With no predecessor, create serial 1 at floor 0. An earlier ordinal may bind beneath the latest ordinal without replacing it, but cannot bind beneath the route floor. The released-owner branch still sets the floor to `from.through`. |
+| `src/services/discord/turn_finalizer/active_supply.rs:942`, `src/services/tui_o/writer/input_facts/native/receipt.rs:199–215` | Progress retries the deferred bind. A ticket without matching binding proof must still hold its receipt; a specific attempt's own offset is also checked. |
+| `src/services/turn_orchestrator/native_settlement.rs:825–846`, `src/services/turn_orchestrator/native_settlement/store.rs:943–965` | Receipt admission checks the exact row's owner and source range, and the channel route independently. |
+
+The new `BindingCaseSpec` isolates two scenarios: `SameChannelOutOfOrderBind`
+and the unchanged `SourceNext` cross-channel handoff. In the former, ordinal 1
+is already Keyed without source binding at offset 0; ordinal 2 starts
+Planned at offset 2 (an abstract positive byte offset). Either may bind first.
+The later attempt may key or become NotSent after binding. The model holds
+the source and channel identities fixed, abstracts authenticated candidate rows
+and checks their lower bounds. A successful earlier bind changes the attempt's
+phase data without lowering the route's latest ordinal.
+
+| Rule | Before | After |
+|---|---|---|
+| `InitialRouteFloorIsZero` | RED | GREEN |
+| `AttemptOffsetGuardsOwnReceipt` | GREEN | GREEN |
+| `LatestRouteBindingPreserved` | GREEN | GREEN |
+| `SourceReleaseIsExact`, `NoPriorReceiptAfterHandoff` | GREEN | GREEN |
+| `EarlierPreSourceEventuallyBindsAndReceipts` | RED | GREEN |
+
+Liveness assumes the earlier source and row evidence are available for
+verification and the applicable actions are weakly fair: earlier bind,
+later key/refusal decision and earlier receipt. It does not make a missing,
+foreign or unverified source admissible. NotSent keeps a route binding but
+does not authorize a receipt. Closing/reopening in the separate handoff case
+retains the handoff floor. The model does not exercise a pre-existing
+persisted wrong initial floor, real storage, Discord or provider readiness.
+
+### Scoped TLC evidence
+
+2026-12-23, pinned TLC 1.7.4 (JAR SHA-256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
+Only `ChannelSettlementBindBefore.cfg` and `ChannelSettlementBindAfter.cfg`
+were checked through `scripts/ci/statecharts_tlc.py::check_cfg`, with
+the fairness precheck and one worker. The other configurations were not run.
+The two new configurations match the per-model expectations (final `STEP_RC=0`).
+
+| Configuration and check | Generated / distinct | TLC exit |
+|---|---:|---:|
+| BindBefore, all safety rules | 10 / 9 (stopped at counterexample) | 12 |
+| BindBefore, remaining safety rules | 124 / 78 | 0 |
+| BindBefore, liveness alone | 124 / 78 | 13 |
+| BindAfter, all safety rules | 152 / 94 | 0 |
+| BindAfter, liveness alone | 152 / 94 | 0 |
+
+Before's safety counterexample chooses ordinal 2 first: serial 1,
+floor 2, earlier attempt still Keyed and unbound. The liveness trace
+allows ordinal 2 to receipt row 2 while ordinal 1 remains unbound forever.
+For the actual modal case, a separate temporary probe restricting the
+later decision to NotSent gave the same liveness failure (108 / 66 states,
+exit 13): late bind, NotSent, infinite stuttering with earlier unbound.
+
+Non-vacuity probes on temporary copies of the same model:
+
+- After, restrict a late-first schedule to deciding the later attempt before
+  binding the earlier one. Negating the reachability of earlier Receipted
+  with later NotSent fails as expected (82 / 59 states, exit 12). With later
+  Receipted, the analogous probe fails with rows `<<1, 0>>` and `<<2, 2>>`
+  (106 / 73 states, exit 12). Both retain serial 1, floor 0 and latest ordinal 2.
+- After, negate reachability of the successor's receipt at handoff floor 2.
+  The witness contains both the prior row and the successor row at 2
+  (133 / 85 states, exit 12).
+- After, remove only the per-attempt lower-bound guard in
+  `RecordBoundReceipt`. The mutant violates `AttemptOffsetGuardsOwnReceipt`
+  when ordinal 2 takes row 0 (56 / 43 states, exit 12). Lowering the
+  initial route floor alone is therefore not sufficient to bypass a
+  resumed attempt's own offset.
+
+These probes are not added to CI configurations. Rust regression and E2E
+execution are separate evidence from TLC and were not run in this lane.

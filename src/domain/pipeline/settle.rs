@@ -112,7 +112,8 @@ impl Case {
             run.resource_held = false;
             run.batch_id = None;
             let lane = run.agent().is_some_and(|by| by.lane.is_some());
-            return (lane && run.started_at.is_none()).then_some(Outcome::NotStarted);
+            let leaves = lane || run.evidence["released"] == true;
+            return (leaves && run.started_at.is_none()).then_some(Outcome::NotStarted);
         }
         run.state = State::Started;
         None
@@ -248,8 +249,14 @@ impl Case {
 
     pub fn release(&mut self, keep: impl Fn(&Run) -> bool) {
         for index in 0..self.runs.len() {
-            if self.runs[index].state == State::Reserved && !keep(&self.runs[index]) {
+            let run = &mut self.runs[index];
+            let waits = run.state == State::Consumed && run.check_after.is_some();
+            if !run.open() || run.executor == Executor::Decision || keep(run) {
+                continue;
+            } else if run.state == State::Reserved || waits && run.started_at.is_none() {
                 self.close(index, Outcome::NotStarted);
+            } else if run.started_at.is_none() {
+                run.evidence["released"] = json!(true);
             }
         }
     }
