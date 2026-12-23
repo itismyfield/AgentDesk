@@ -2,7 +2,6 @@ mod native_stop;
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
-use super::super::turn_stop::CommandStop;
 use super::super::*;
 use super::command_policy::{TextCommand, TextCommandMatch, match_text_command};
 
@@ -26,18 +25,9 @@ pub(in crate::services::discord) async fn clear_from_component(
         .await
     {
         Ok(report) if report.confirmed() => report.reply(),
+        Err(error) => super::control::clear_audit::failure_reply(&error),
         _ => "세션 초기화를 확인하지 못했어요. 직접 `/clear`를 입력해 주세요.".to_owned(),
     }
-}
-
-/// A text stop judges the turn, by its inflight row when the token has no name, before any write.
-async fn cancel_text_stop_token_mailbox(
-    shared: &Arc<SharedData>,
-    provider: &crate::services::provider::ProviderKind,
-    channel_id: serenity::ChannelId,
-    reason: &str,
-) -> CommandStop {
-    super::super::turn_stop::begin_user_stop(shared, provider, channel_id, true, reason).await
 }
 
 /// After `!stop`, kicks the deferred idle-queue drain so input preserved across the cancel
@@ -151,7 +141,7 @@ pub(in crate::services::discord) async fn handle_text_command(
                 let _ = crate::services::discord::http::send_channel_message_reply(
                     &ctx.http,
                     msg,
-                    super::control::clear_audit::SESSION_CLEAR_FAILED_RESPONSE,
+                    super::control::clear_audit::failure_reply(&error),
                 )
                 .await;
             }

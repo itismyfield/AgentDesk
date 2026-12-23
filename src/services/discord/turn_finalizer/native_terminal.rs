@@ -104,7 +104,7 @@ async fn ended(
     let host = crate::services::session_host::herdr_endpoints()
         .target(&record)
         .ok_or_else(unconfirmed)?;
-    match execution_end(host, record).await {
+    match execution_end(host, *record).await {
         ExecutionEnd::Ended => Ok(()),
         _ => Err(unconfirmed()),
     }

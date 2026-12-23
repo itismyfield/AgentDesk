@@ -180,7 +180,7 @@ pub fn execute_planned(
                 && matches!(record.state, HostedState::Bound | HostedState::Pending)
                 && let Some(record) = input_hold::admit_next(&turn, &runtime, ports, record)?
             {
-                bound = HostedRecord::Known(record);
+                bound = HostedRecord::Known(Box::new(record));
                 turn.row = Some(&bound);
             }
             let settings = TurnSettings::new(&turn);

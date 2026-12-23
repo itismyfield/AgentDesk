@@ -1,6 +1,7 @@
 //! Initial adoption retains the original local binding; it never stamps old artifacts.
 use super::OwnerIdentity;
 use crate::db::channel_custody_lock;
+use crate::db::dispatched_sessions::hosted_execution::external;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
@@ -30,6 +31,10 @@ pub(crate) async fn adopt_on_tx(
     )
     .map_err(Error::Native)?;
     channel_custody_lock::lock(tx, id).await?;
+    external::lock_thread_claim(tx, id.raw_channel_id()).await?;
+    if external::thread_is_external_pg(&mut **tx, id.raw_channel_id()).await? {
+        return Ok(false);
+    }
     let sessions: Vec<(i64, String, String)> = sqlx::query_as("SELECT id,session_key,instance_id FROM sessions WHERE LOWER(BTRIM(provider))=$1 AND channel_id=$2 AND COALESCE(LOWER(BTRIM(status)),'') NOT IN ('disconnected','aborted') ORDER BY id FOR UPDATE")
         .bind(id.provider()).bind(id.raw_channel_id()).fetch_all(&mut **tx).await?;
     let [(session_id, locator, instance)] = sessions.as_slice() else {
