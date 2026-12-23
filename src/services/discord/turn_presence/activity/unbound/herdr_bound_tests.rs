@@ -308,18 +308,7 @@ fn the_next_quiet_supervisor_tick_sees_the_reconnected_run_without_input_pg() {
     use tokio::time::Instant;
 
     let id = 71_340_598;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(move || {
-            std::mem::forget(crate::config::session_hosts::force_for_test(
-                Some("test-node"),
-                &[(id, "test-node")],
-            ));
-            let root = crate::config::runtime_root();
-            crate::services::tui_prompt_dedupe::binding_events::set_test_root(root.as_deref());
-        })
-        .build()
-        .unwrap();
+    let runtime = presence_runtime(id);
     runtime.block_on(async {
         let make = crate::services::discord::make_shared_data_for_tests_with_storage;
         let rig = Rig::new_on(make, id, true, false).await;
@@ -791,3 +780,159 @@ mod chain;
 
 #[path = "herdr_unsent_retire_tests.rs"]
 mod unsent_retire;
+
+fn presence_runtime(id: u64) -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .on_thread_start(move || {
+            std::mem::forget(crate::config::session_hosts::force_for_test(
+                Some("test-node"),
+                &[(id, "test-node")],
+            ));
+            use crate::services::session_host::herdr_registry_for_test as registry;
+            let endpoints = crate::config::session_hosts::with_boot(|boot| {
+                registry::HerdrRegistry::build(boot.unwrap())
+            });
+            std::mem::forget(registry::force_for_test(endpoints));
+            let root = crate::config::runtime_root();
+            crate::services::tui_prompt_dedupe::binding_events::set_test_root(root.as_deref());
+        })
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_pg() {
+    use crate::logging::pg_census::test_access::acquire_census;
+    use crate::services::discord::{
+        host_defer_gate::{MirrorHost, mirror_evict_admitted, with_mirror_timeout_summary},
+        pg_wakeup::{FALLBACK, Topic, subscribe},
+        recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared,
+        turn_presence::{activity::activity_now, supervisor::tests::LiveSupervisor},
+    };
+    use tokio::time::{Duration, Instant, timeout};
+
+    let id = 71_340_597;
+    presence_runtime(id).block_on(async {
+        let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+        let rig = Rig::new_on(make, id, true, false).await;
+        let provider = ProviderKind::Claude;
+        let name = rig.name();
+        let pool = rig.shared.pg_pool.as_ref().unwrap();
+        seed_row(&rig, &name, Case::Admitted).await;
+        let total = Arc::new(AtomicUsize::new(0));
+        let counter = total.clone();
+        let measured = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_time_level(log::LevelFilter::Debug)
+            .before_acquire(move |_, _| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut wake = subscribe(&measured, Topic::PresenceUnbound);
+        let limit = Duration::from_secs(5);
+        timeout(limit, wake.changed()).await.unwrap();
+        let shared = make(Some(measured));
+        let path = rig.root.path().join("parent.jsonl");
+        std::fs::write(&path, concat!(
+            r#"{"type":"user","uuid":"a","message":{"content":"turn"}}"#,
+            "\n",
+            r#"{"type":"system","subtype":"turn_duration"}"#,
+            "\n",
+        )).unwrap();
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        admit_herdr_execution(&name, "restarted");
+        publish_restarted_source(id, &name, &path);
+        let mirror = provider.build_tmux_session_name(&format!("s1e-{}", id + 1));
+        ended_markers(&mirror);
+        let (dispatch, counts) = acquire_census();
+        let _capture = tracing::dispatcher::set_default(&dispatch);
+        let pass = |scheduled: bool| {
+            let mirror = mirror.clone();
+            let shared = shared.clone();
+            let dispatch = dispatch.clone();
+            tokio::task::spawn_blocking(move || {
+                let _capture = tracing::dispatcher::set_default(&dispatch);
+                let provider = ProviderKind::Claude;
+                let check = || assert!(matches!(
+                    mirror_evict_admitted(&shared, &provider, &mirror, Some(id+1)),
+                    MirrorHost::Tmux(_)
+                ));
+                if scheduled {
+                    with_mirror_timeout_summary(&provider, || {
+                        reconnect_restarted_herdr_with_shared(&shared, &provider);
+                        check();
+                    });
+                } else {
+                    check();
+                }
+            })
+        };
+        assert_eq!(settled_reason(&shared,&provider,id).await,"closed");
+        pass(true).await.unwrap();
+        let worker = LiveSupervisor::new(shared.clone(), provider.clone(), id);
+        let at = Instant::now();
+        let tick = LiveSupervisor::SUPERVISOR_TICK;
+        worker.tick_at(at).await;
+        assert_eq!(worker.state()["reason"], "closed");
+        let labels = ["turn_presence.supervisor", "turn_presence.rehydrate", "host_defer.mirror.rehydrate"];
+        let warm = labels.map(&counts);
+        assert!(warm.iter().all(|n| *n > 0), "{warm:?}");
+        let before = total.load(Ordering::SeqCst);
+        for i in 1..=5 {
+            worker.tick_at(at + tick * i).await;
+            assert_eq!(worker.state()["reason"], "closed");
+            if i % 2 == 0 {
+                pass(true).await.unwrap();
+            }
+        }
+        let delta_acquires = total.load(Ordering::SeqCst) - before;
+        assert_eq!(delta_acquires, 0, "{warm:?} -> {:?}", labels.map(&counts));
+        assert_eq!(labels.map(&counts), warm);
+        let reads = counts("turn_presence.read");
+        assert_eq!(activity_now(&shared, &provider, rig.channel).await.reason, "closed");
+        assert!(counts("turn_presence.read") > reads);
+        let mirror_reads=counts(labels[2]);
+        pass(false).await.unwrap();
+        assert!(counts("host_defer.mirror") > 0);
+        std::fs::write(marker_path(&mirror, "spawn_nonce"), "next").unwrap();
+        pass(true).await.unwrap();
+        assert!(counts(labels[2]) > mirror_reads);
+        let mirror_after_epoch=counts(labels[2]);
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, r#"{{"type":"user","uuid":"b","message":{{"content":"next"}}}}"#).unwrap();
+        worker.tick_at(at + tick * 6).await;
+        if worker.state()["reason"]=="catching_up" {
+            assert_eq!(settled_reason(&shared,&provider,id).await,"open");
+            worker.tick_at(at + tick * 6).await;
+        }
+        assert_eq!(worker.state()["reason"], "open");
+        for (i, state, expected) in [(7, "retired", false), (8, "bound", true), (9, "retired", true)] {
+            let mut tx = pool.begin().await.unwrap();
+            if i == 9 {
+                sqlx::query("ALTER TABLE sessions DISABLE TRIGGER adk_presence_sessions_wakeup").execute(&mut *tx).await.unwrap();
+            }
+            let change = sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{state}', to_jsonb($1::text)) WHERE channel_id = $2")
+                .bind(state).bind(id.to_string()).execute(&mut *tx).await.unwrap();
+            assert_eq!(change.rows_affected(), 1);
+            if i == 9 {
+                sqlx::query("ALTER TABLE sessions ENABLE TRIGGER adk_presence_sessions_wakeup").execute(&mut *tx).await.unwrap();
+            }
+            tx.commit().await.unwrap();
+            if i != 9 {
+                timeout(limit, wake.changed()).await.unwrap();
+            }
+            worker.tick_at(at + tick * i).await;
+            assert_eq!(worker.state()["reason"] == "open", expected);
+        }
+        worker.tick_at(at + tick * 8 + FALLBACK).await;
+        assert_ne!(worker.state()["reason"], "open");
+        pass(true).await.unwrap();
+        assert!(counts(labels[1]) > warm[1]);
+        assert!(counts(labels[2]) > mirror_after_epoch);
+    });
+}
