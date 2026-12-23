@@ -1344,8 +1344,9 @@ mod tests {
                 .unwrap();
             assert_eq!(receipt.turn_id, turn_id);
         }
+        let expected_delivery = ["recovered answer", "-# ✅ 완료"];
         if answered {
-            assert_eq!(*sink.0.lock().unwrap(), ["recovered answer", "-# ✅ 완료"]);
+            assert_eq!(*sink.0.lock().unwrap(), expected_delivery);
         } else {
             assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
         }
@@ -1397,7 +1398,7 @@ mod tests {
                     reenter(&shared, root.path(), &gate, (channel, original), logical).await;
                 assert_eq!(outcome, IntakeExecution::ConsumedProtected);
                 assert!(notices.is_empty(), "{notices:?}");
-                assert_eq!(sink.0.lock().unwrap().len(), 2);
+                assert_eq!(*sink.0.lock().unwrap(), expected_delivery);
             }
             let next = MessageId::new(original.get() + 1);
             if restart_live.is_some() {
