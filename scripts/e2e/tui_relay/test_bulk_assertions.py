@@ -204,14 +204,13 @@ class CompletionContracts(unittest.TestCase):
             a.completion_per_turn(value, marker="[E2E:T:ONE]")
 
     def test_shared_history_helper_preserves_e36_scope_and_semantics(self):
-        from tui_relay import normal_intake_evidence as e36
         value = window(message(101, "✅ 완료"), message(102, "✅ 완료"),
                        message(103, "✅ 완료", author=a.OUR_BOT_ID))
         for mid in (101, 102, 103):
             value.add(message(mid, "ordinary text", author=a.OUR_BOT_ID if mid == 103 else "relay"))
         observed = {row["id"]: row for row in value.raw_messages}
-        self.assertEqual(e36.edited_completion_candidates(value, observed, 101), {"102"})
-        self.assertEqual(e36.edited_completion_candidates(value, {"101": observed["101"]}, 100), {"101"})
+        self.assertEqual(a.edited_completion_candidates(value, observed, 101), {"102"})
+        self.assertEqual(a.edited_completion_candidates(value, {"101": observed["101"]}, 100), {"101"})
 
     def test_ambiguous_fallback_and_missing_timestamp_fail_closed(self):
         for value in (window(message(101, "[E2E:T:PRE] [E2E:T:POST]")),

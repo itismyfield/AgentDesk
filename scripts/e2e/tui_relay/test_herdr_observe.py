@@ -366,7 +366,6 @@ class HerdrDegradedWaiver(unittest.TestCase):
         cases = (("agent mode", dict(plain, agent_mode="controlled"), {"required_agent_mode": "real_live"}, "fail"),
                  ("coverage", dict(plain, coverage_class="fixture"), {"required_coverage_class": "live"}, "fail"),
                  ("restart binding", dict(plain, steps=[{"restart_dcserver": {"target": "release"}}]), {}, "fail"),
-                 ("hard reset", plain, {"hard_reset_session_each": True}, "fail"),
                  ("destructive skip", dict(plain, destructive=True), {}, "skipped"),
                  ("destructive skip under required live", dict(plain, destructive=True), {"required_coverage_class": "live"}, "fail"),
                  ("destructive skip under required agent mode", dict(plain, destructive=True), {"required_agent_mode": "real_live"}, "fail"),
@@ -415,7 +414,7 @@ class HerdrDegradedWaiver(unittest.TestCase):
         for pattern in ("*", "", " * "):
             with self.subTest(pattern=pattern), self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
                 arguments("--herdr-allowed-degraded-reason", pattern)
-        argv = ["driver", "--cell", "claude-tui", "--channel-id", "41", "--herdr-allowed-degraded-reason", "tui_o:released*"]
+        argv = ["driver", "--cell", "claude-pipe", "--channel-id", "41", "--herdr-allowed-degraded-reason", "tui_o:released*"]
         with patch.object(sys, "argv", argv), self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()) as err:
             driver.parse_args()
         self.assertIn("only to Herdr cells", err.getvalue())
@@ -710,58 +709,6 @@ class HerdrTextClear(unittest.TestCase):
                 self.assertNotIn(f'"{prefix}', source)
 
 
-def pane(pane_id, cwd, agent="claude"):
-    return {"pane_id": pane_id, "cwd": cwd, **({"agent": agent} if agent else {})}
-
-
-class HerdrLocalKeys(unittest.TestCase):
-    """Scenario keys typed into a Herdr-hosted cell reach exactly one agent pane, or none at all."""
-
-    WORKSPACE = "/Users/u/.adk/release/workspaces/adk-claude-tui-2-e2e"
-
-    def send(self, panes, keys):
-        calls = []
-
-        def run(argv, **_):
-            calls.append(argv)
-            return Namespace(stdout=json.dumps({"result": {"panes": panes}}) if argv[2] == "list" else "")
-        try:
-            return herdr.send_key_sequence(keys, agent_workspace="adk-claude-tui-2-e2e", agent="claude",
-                                           herdr_bin="herdr", run=run), calls
-        except driver.assertions.AssertionError as error:
-            return error, calls
-
-    def test_text_and_keys_go_to_the_agent_pane(self):
-        panes = [pane("w6:p1", self.WORKSPACE, agent=None), pane("w7:p1", self.WORKSPACE + "-other"),
-                 pane("w1A:p1", self.WORKSPACE + "/")]
-        result, calls = self.send(panes, ["/model default", "C-m"])
-        self.assertEqual(calls, [["herdr", "pane", "list"],
-                                 ["herdr", "pane", "send-text", "w1A:p1", "/model default"],
-                                 ["herdr", "pane", "send-keys", "w1A:p1", "enter"]])
-        self.assertEqual((result["pane"], result["count"]), ("w1A:p1", 2))
-
-    def test_missing_ambiguous_pane_or_unmapped_key_writes_nothing(self):
-        two = [pane("w1A:p1", self.WORKSPACE), pane("w1B:p1", self.WORKSPACE)]
-        for label, panes, keys, reason in (
-                ("no agent pane", [pane("w6:p1", self.WORKSPACE, agent=None)], ["x", "C-m"], "missing or ambiguous"),
-                ("codex pane only", [pane("w6:p1", self.WORKSPACE, agent="codex")], ["x", "C-m"], "missing or ambiguous"),
-                ("two agent panes", two, ["x", "C-m"], "missing or ambiguous"),
-                ("unmapped tmux key", two[:1], ["x", "C-z"], "has no Herdr mapping")):
-            with self.subTest(label=label):
-                error, calls = self.send(panes, keys)
-                self.assertIsInstance(error, driver.assertions.AssertionError)
-                self.assertIn(reason, str(error))
-                self.assertEqual(calls, [["herdr", "pane", "list"]])
-
-    def test_text_with_control_characters_writes_nothing(self):
-        for text in ("\x03", "x\r/model default", "\x1b", "\x00", "\x7f"):
-            with self.subTest(text=repr(text)):
-                error, calls = self.send([pane("w1A:p1", self.WORKSPACE)], ["ok", text, "C-m"])
-                self.assertIsInstance(error, driver.assertions.AssertionError)
-                self.assertIn("control character", str(error))
-                self.assertEqual(calls, [["herdr", "pane", "list"]])
-
-
 class RestartObserveOnly(unittest.TestCase):
     def setUp(self):
         self.temp = self.enterContext(tempfile.TemporaryDirectory())
@@ -1004,11 +951,11 @@ class RestartObserveOnly(unittest.TestCase):
     @patch.object(time, "time", return_value=1001)
     def test_held_cell_lease_refuses_before_observation_or_client(self, _clock):
         self.marked()
-        self.lease_file.write_text("claude-tui-other|1000\n")
+        self.lease_file.write_text("claude-herdr-other|1000\n")
         self.http.reset_mock()
         self.assert_refused("existing lease")
         self.http.assert_not_called()
-        self.assertTrue(self.lease_file.read_text().startswith("claude-tui-other|"))
+        self.assertTrue(self.lease_file.read_text().startswith("claude-herdr-other|"))
 
     def test_missing_broken_mark_and_discontinuity_block_followup(self):
         for content in (None, "{broken", "{}"):

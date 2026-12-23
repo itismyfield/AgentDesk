@@ -5,12 +5,10 @@ from .assertion_registry import ASSERTION_OPTIONS
 
 
 STEP_OPTIONS = {
-    "send_prompt": None, "send_discord_prompt": None, "send_keys": None, "send_keys_no_enter": None,
+    "send_prompt": None, "send_discord_prompt": None,
     "wait_for_discord_text": None, "wait_for_raw_discord_text": None, "wait_idle_s": None,
     "deliver_prompt": {"text", "source"}, "restart_dcserver": {"target", "require_status", "allowed_degraded_reasons", "allowed_target_queue_depth"},
     "kill_tui_process": {"timeout_s"}, "observe_provider_exit": {"timeout_s"},
-    "kill_pane": {"reverify_session_name_substring"}, "poison_claude_tui_relay_offset": set(),
-    "capture_session_identity": {"label"}, "assert_session_preserved": {"label"},
     "capture_provider_session": {"label"},
     "send_prompts_concurrent": {"prompts"}, "fixture_followup_probe": {"prompt"}, "replay_fixture": {"kind", "provider", "frames"},
     "local_control_then_prompt": {"control", "notice", "prompt", "notice_timeout_s", "admission_timeout_s", "quiet_s", "poll_interval_s"},
@@ -18,7 +16,6 @@ STEP_OPTIONS = {
     "wait_for_provider_hold_state": {"ok_marker", "marker", "late_marker", "timeout_s", "poll_interval_s"},
     "cancel_turn": {"force", "timeout_s"}, "delete_status_panel": {"panel_regex"},
     "inject_discord_failure": {"operation", "count"}, "clear_discord_failure": {"operation"},
-    "send_keys_sequence": {"keys", "key_interval_s", "interval_s", "mark_prompt_sent", "diagnostic_prompt", "sleep_s"},
     "assert_health": {"timeout_s", "poll_interval_s", "global_active_max", "global_finalizing_max", "forbid_degraded_reasons", "require_status", "allowed_degraded_reasons"},
     "assert_turn_active": {"prompt_sends", "marker_absent"},
 }
@@ -59,10 +56,10 @@ def validate_scenario_schema(scenario):
                 raise ValueError(f"unsupported {action} options: {value!r}")
             if kind == "assertions":
                 surface_assertions.validate(entry)
-            scalar_or_mapping = {"deliver_prompt", "assert_session_preserved", "provider_hold_marker_seen", "raw_text_absent", "marker_absent", "relay_latency_within", "completion_chrome_after_body", "single_status_panel"}
+            scalar_or_mapping = {"deliver_prompt", "provider_hold_marker_seen", "raw_text_absent", "marker_absent", "relay_latency_within", "completion_chrome_after_body", "single_status_panel"}
             if allowed is not None and action not in scalar_or_mapping and not isinstance(value, dict):
                 raise ValueError(f"{action} requires mapping options")
-            if action in {"send_prompt", "send_discord_prompt", "send_keys", "send_keys_no_enter", "wait_for_discord_text", "wait_for_raw_discord_text", "provider_text_present"} and not isinstance(value, str):
+            if action in {"send_prompt", "send_discord_prompt", "wait_for_discord_text", "wait_for_raw_discord_text", "provider_text_present"} and not isinstance(value, str):
                 raise ValueError(f"{action} requires text")
             if action in {"no_placeholder_left", "no_duplicate_content", "no_control_chars", "no_resume_prompt_chrome", "no_suppressed_label_chrome", "no_status_chrome"} and value is not True:
                 raise ValueError(f"{action} must be true")

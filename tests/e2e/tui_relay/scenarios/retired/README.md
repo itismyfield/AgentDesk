@@ -17,7 +17,7 @@ Herdr evidence:
 | E-10, E-16 | Stranded-draft drain and quiescence release as measured by the legacy writer/watcher. |
 | E-12, E-14 | Explicit tmux pane death and stale tmux thread reattachment. Herdr restart continuity instead uses the exact pane and nonce in E-9/E-19. |
 | E-25 | Legacy Codex rollout fixture registration. Parser coverage remains in the Codex rollout tests. |
-| E-30 | Warm Codex follow-up reused the tmux pane; this is not a Herdr execution-identity witness. |
+| E-30, E-31 | Warm Codex follow-up on the tmux pane and its fallback past a stranded draft; neither is a Herdr execution-identity witness. |
 | E-64, E-68 | Local control and concurrent terminal/Discord input calibrated to old named panes and the watcher log. |
 
 Some hermetic harness tests replay these definitions as fixture data without

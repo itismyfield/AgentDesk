@@ -117,7 +117,7 @@ class LocalReplayFixtures(unittest.TestCase):
                     },
                 ],
             },
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             scenario_id="E-25",
             run_id="unit",

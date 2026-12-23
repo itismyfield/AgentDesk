@@ -42,8 +42,7 @@ SOURCES = {"human", "allowed_bot", "legacy_automation"}
 QUALIFIERS = {"turn_origin": {"managed", "native"},
               "output_path": {"legacy", "tui_o", "unspecified"}, "input_source": SOURCES,
               "execution_node": {"default", "preferred"}, "ownership": {"unowned", "bound"}}
-CELLS = {"claude-tui": ("tmux", "claude"), "claude-herdr": ("herdr", "claude"),
-         "codex-tui": ("tmux", "codex"), "codex-herdr": ("herdr", "codex")}
+CELLS = {"claude-herdr": ("herdr", "claude"), "codex-herdr": ("herdr", "codex")}
 CLASSES = {"live", "fixture", "unsupported-known-gap", "retired"}
 
 
@@ -380,13 +379,11 @@ def scenario_claims(root, index, assertion_options):
                     fixture = fixture or any("replay_fixture" in step or "fixture_followup_probe" in step for step in steps)
                     require(not fixture, "class: fixture execution cannot cover live")
                     input_steps = {"send_prompt", "send_discord_prompt", "deliver_prompt", "send_provider_hold_prompt",
-                                   "send_timed_response_prompt", "send_prompts_concurrent", "send_keys", "local_control_then_prompt"}
-                    contact = any(input_steps & step.keys() or ("send_keys_sequence" in step and
-                                  isinstance(step["send_keys_sequence"], dict) and
-                                  step["send_keys_sequence"].get("mark_prompt_sent", True)) for step in steps)
+                                   "send_timed_response_prompt", "send_prompts_concurrent", "local_control_then_prompt"}
+                    contact = any(input_steps & step.keys() for step in steps)
                     require(contact, "class: live claim needs an executable provider input step")
-                    require(not any(op.startswith("fixture_") or op == "no_duplicate_marker_with_known_gap"
-                                    for op in claim["assertion_ids"]), "class: fixture/known-gap assertion cannot cover live")
+                    require(not any(op.startswith("fixture_") for op in claim["assertion_ids"]),
+                            "class: fixture assertion cannot cover live")
                 claims.setdefault((fid, key), []).append((sid, live))
     return claims, counts, paths, references
 

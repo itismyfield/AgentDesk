@@ -3,7 +3,7 @@ title: S4 Claude TUI background completion starts one autonomous relay turn
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-tui]
+cells: [claude-herdr]
 isolation: required
 acceptance_criteria:
   - Launch one background command and finish the initiating Discord turn.
@@ -12,8 +12,7 @@ acceptance_criteria:
 notes: |
   This is the live S4 probe. Reproduction depends on Claude honoring
   run_in_background and handling its task-notification after the first turn.
-  The existing known_gap profile is bound to E-22 cumulative republication;
-  it cannot classify S4. A missing or duplicate AUTO therefore fails this probe.
+  A missing or duplicate AUTO fails this probe.
   Row/lease absence during the autonomous turn requires separate observation.
   Native autonomous_background_turn evidence must prove one background Bash,
   terminal ARMED, its identified completion notice, and terminal AUTO in a

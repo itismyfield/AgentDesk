@@ -203,20 +203,16 @@ class CellHelpers(unittest.TestCase):
     def test_supported_cells_cover_provider_runtime_matrix(self):
         self.assertEqual(
             set(driver.SUPPORTED_CELLS),
-            {"claude-pipe", "claude-tui", "codex-pipe", "codex-tui", "claude-herdr", "codex-herdr"},
+            {"claude-pipe", "codex-pipe", "claude-herdr", "codex-herdr"},
         )
 
     def test_cell_provider(self):
         self.assertEqual(driver.cell_provider("claude-pipe"), "claude")
-        self.assertEqual(driver.cell_provider("claude-tui"), "claude")
         self.assertEqual(driver.cell_provider("codex-pipe"), "codex")
-        self.assertEqual(driver.cell_provider("codex-tui"), "codex")
 
     def test_cell_runtime(self):
         self.assertEqual(driver.cell_runtime("claude-pipe"), "pipe")
-        self.assertEqual(driver.cell_runtime("claude-tui"), "tui")
         self.assertEqual(driver.cell_runtime("codex-pipe"), "pipe")
-        self.assertEqual(driver.cell_runtime("codex-tui"), "tui")
 
     def test_session_name_uses_cell_workspace(self):
         self.assertEqual(
@@ -224,19 +220,17 @@ class CellHelpers(unittest.TestCase):
             "AgentDesk-claude-adk-claude-pipe-e2e",
         )
         self.assertEqual(
-            driver.cell_session_name("codex-tui"),
-            "AgentDesk-codex-adk-codex-tui-e2e",
+            driver.cell_session_name("codex-pipe"),
+            "AgentDesk-codex-adk-codex-pipe-e2e",
         )
 
     def test_default_agent_id(self):
         self.assertEqual(driver.cell_default_agent("claude-pipe"), "adk-claude-pipe-e2e")
-        self.assertEqual(driver.cell_default_agent("codex-tui"), "adk-codex-tui-e2e")
+        self.assertEqual(driver.cell_default_agent("codex-pipe"), "adk-codex-pipe-e2e")
 
     def test_channel_kind_matches_provider(self):
         self.assertEqual(driver.cell_channel_kind("claude-pipe"), "cc")
-        self.assertEqual(driver.cell_channel_kind("claude-tui"), "cc")
         self.assertEqual(driver.cell_channel_kind("codex-pipe"), "cdx")
-        self.assertEqual(driver.cell_channel_kind("codex-tui"), "cdx")
 
     def test_workspace_substring_safety(self):
         for cell in driver.SUPPORTED_CELLS:
@@ -247,7 +241,6 @@ class CellHelpers(unittest.TestCase):
             self.assertNotIn("dash", sub)
 
     def test_herdr_cells_keep_their_cell_named_workspace_tag(self):
-        # claude-tui's agent move must not retarget the Herdr harness's path tag.
         self.assertEqual(driver.cell_workspace_substring("claude-herdr"), "adk-claude-herdr-e2e")
         self.assertEqual(driver.cell_workspace_substring("codex-herdr"), "adk-codex-herdr-e2e")
 
@@ -259,8 +252,6 @@ class ScenarioFilter(unittest.TestCase):
     def test_claude_pipe_scenarios(self):
         scenarios = driver.load_scenarios(self.scenarios_dir, cell="claude-pipe")
         ids = {str(s.get("id")) for s in scenarios}
-        # claude-pipe gets the basic + compact + restart scenarios but NOT
-        # TUI-keystroke ones (E-4, E-10, E-12).
         self.assertNotIn("E-1", ids)
         self.assertIn("E-6", ids)
         self.assertIn("E-13", ids)
@@ -276,25 +267,13 @@ class ScenarioFilter(unittest.TestCase):
         # codex-only scenario excluded
         self.assertNotIn("E-7", ids)
 
-    def test_claude_tui_scenarios(self):
-        scenarios = driver.load_scenarios(self.scenarios_dir, cell="claude-tui")
-        ids = {str(s.get("id")) for s in scenarios}
-        self.assertNotIn("E-1", ids)
-        self.assertIn("E-18", ids)
-        self.assertNotIn("E-19", ids)
-        self.assertNotIn("E-20", ids)
-        self.assertIn("E-22", ids)
-        self.assertNotIn("E-23", ids)
-        self.assertNotIn("E-13", ids)
-        self.assertNotIn("E-7", ids)
-
     def test_interrupted_tool_result_live_selection_preserves_synthetic_observation(self):
         draft = (self.scenarios_dir / "drafts" / "8322-interrupted-tool-result.md").read_text(encoding="utf-8")
         observed = next(line for line in draft.splitlines() if "SealOutcome::Conflict" in line)
         self.assertTrue("900000000000008322" in observed, "draft observation does not cite the synthetic channel")
         self.assertIn("09:54 KST", draft)
         self.assertIn("WriterAlarm::SchemaBlocked", observed)
-        ids = {str(s.get("id")) for s in driver.load_scenarios(self.scenarios_dir, cell="claude-tui")}
+        ids = {str(s.get("id")) for s in driver.load_scenarios(self.scenarios_dir, cell="claude-pipe")}
         self.assertNotIn("E-8322", ids)
         scenarios = [s for s in driver.load_scenarios(self.scenarios_dir, cell="claude-herdr")
                      if s["id"] == "E-8322"]
@@ -346,26 +325,8 @@ class ScenarioFilter(unittest.TestCase):
         self.assertNotIn("E-6", ids)
         self.assertNotIn("E-4", ids)
 
-    def test_codex_tui_scenarios(self):
-        scenarios = driver.load_scenarios(self.scenarios_dir, cell="codex-tui")
-        ids = {str(s.get("id")) for s in scenarios}
-        self.assertIn("E-7", ids)
-        # #3797: E-17 is now an orchestrator-owned restart-guard scenario
-        # (cells: []), so the single-cell codex-tui driver no longer loads it
-        # — same convention as the E-11 cross-channel scenario.
-        self.assertNotIn("E-17", ids)
-        self.assertNotIn("E-11", ids)
-        self.assertIn("E-18", ids)
-        self.assertNotIn("E-19", ids)
-        self.assertNotIn("E-20", ids)
-        self.assertNotIn("E-22", ids)
-        self.assertNotIn("E-23", ids)
-        e18 = next(s for s in scenarios if s.get("id") == "E-18")
-        self.assertNotIn("skip_reason", e18)
-        self.assertIn("acceptance_criteria", e18)
-
     def test_e18_is_unskipped_and_uses_provider_hold_fixture(self):
-        for cell in {"claude-pipe", "claude-tui", "codex-pipe", "codex-tui"}:
+        for cell in driver.SUPPORTED_CELLS:
             scenarios = driver.load_scenarios(self.scenarios_dir, cell=cell)
             e18 = next(s for s in scenarios if s.get("id") == "E-18")
             self.assertNotIn("skip_reason", e18)
@@ -465,7 +426,7 @@ class ScenarioFilter(unittest.TestCase):
         for cell in driver.SUPPORTED_CELLS:
             scenarios = driver.load_scenarios(self.scenarios_dir, cell=cell)
             ids = {str(s.get("id")) for s in scenarios}
-            if cell not in {"claude-pipe", "claude-tui", "claude-herdr"}:
+            if cell not in {"claude-pipe", "claude-herdr"}:
                 self.assertNotIn("E-22", ids)
                 continue
             e22 = next(s for s in scenarios if s.get("id") == "E-22")
@@ -590,6 +551,7 @@ class ScenarioFilter(unittest.TestCase):
                 ids,
                 f"E-11 (cross-cell concurrency) should be excluded from cell {cell}",
             )
+            self.assertNotIn("E-17", ids)
 
     def test_e9_restart_waits_for_deterministic_end_marker(self):
         scenarios = driver.load_scenarios(self.scenarios_dir, cell="codex-herdr")
@@ -608,12 +570,6 @@ class ScenarioFilter(unittest.TestCase):
         self.assertIn({"text_present": "[E2E:E9:END]"}, e9["assertions"])
 
     def test_no_legacy_adk_dash_residue_in_scenarios(self):
-        """Scenarios must not embed the legacy `adk-dash` reverify substring.
-
-        New session names are AgentDesk-{provider}-{worker agent}, so any
-        kill_pane / destructive guard that reverifies against `adk-dash`
-        would fail closed under the cell driver.
-        """
         for path in sorted(self.scenarios_dir.glob("*.yaml")):
             text = path.read_text(encoding="utf-8")
             self.assertNotIn(
@@ -623,79 +579,17 @@ class ScenarioFilter(unittest.TestCase):
             )
 
 
-class E64LocalControl(unittest.TestCase):
-    def scenario(self):
-        path = next((ROOT / "tests/e2e/tui_relay/scenarios/retired").glob("E-64-*.yaml"))
-        return driver.yaml.safe_load(path.read_text())
-
-    def test_local_command_is_readonly_and_registered(self):
-        import re
-        scenario = self.scenario()
-        sequences = [step["send_keys_sequence"] for step in scenario["steps"] if "send_keys_sequence" in step]
-        self.assertEqual(len(sequences), 1)
-        commands = [key for key in sequences[0]["keys"] if key.startswith("/")]
-        self.assertEqual(len(commands), 1)
-        command = commands[0].split()[0]
-        self.assertNotIn(command, {"/model", "/effort", "/fast", "/config", "/settings",
-                                   "/permissions", "/compact", "/clear", "/reset", "/new"})
-        self.assertEqual(commands, ["/context"])
-        registry = (ROOT / "src/services/tui_prompt_control.rs").read_text()
-        local = re.search(r"const LOCAL_ONLY_SLASH_COMMANDS:[^=]+=(.*?);", registry, re.S)
-        self.assertIsNotNone(local)
-        self.assertIn(f'"{command}"', local.group(1))
-        self.assertFalse(sequences[0]["mark_prompt_sent"])
-
-    def test_followup_keeps_deadline_and_exactly_once_checks(self):
-        scenario = self.scenario()
-        steps = scenario["steps"]
-        control = next(i for i, step in enumerate(steps) if "send_keys_sequence" in step)
-        probe = next(i for i, step in enumerate(steps) if "PROBE]" in step.get("send_discord_prompt", ""))
-        self.assertLess(control, probe)
-        self.assertEqual(steps[probe]["post_send_sleep_s"], 0)
-        wait = steps[probe + 1]
-        self.assertEqual((wait["relay_author"], wait["timeout_s"]), ("provider", 55))
-        marker = wait["wait_for_discord_text"]
-        self.assertIn({"provider_text_present": marker}, scenario["assertions"])
-        self.assertIn({"no_duplicate_marker": marker}, scenario["assertions"])
-        self.assertTrue(any(spec.get("chrome_count", {}).get("exact") == 0 for spec in scenario["assertions"]))
-        self.assertEqual(steps[-1]["assert_health"]["global_active_max"], 0)
-        self.assertEqual(steps[-1]["assert_health"]["global_finalizing_max"], 0)
-
-
-class HerdrDialogKeys(unittest.TestCase):
-    def test_space_and_escape_are_keys_and_existing_names_keep_meaning(self):
-        for key, expected in (("Space", "space"), ("Esc", "esc"), ("Escape", "esc"), ("C-m", "enter")):
-            with self.subTest(key=key):
-                self.assertEqual(driver.herdr.key_argv("pane", key, herdr_bin="herdr"),
-                                 ["herdr", "pane", "send-keys", "pane", expected])
-        self.assertEqual(driver.herdr.key_argv("pane", " ", herdr_bin="herdr"),
-                         ["herdr", "pane", "send-text", "pane", " "])
-
-    def test_unsupported_key_refuses_before_any_input(self):
-        import json
-        from argparse import Namespace
-        from unittest.mock import Mock
-        run = Mock(return_value=Namespace(stdout=json.dumps({"result": {"panes": [
-            {"pane_id": "pane", "agent": "claude", "cwd": "/workspaces/cell"}]}})))
-        with self.assertRaisesRegex(driver.assertions.AssertionError, "has no Herdr mapping"):
-            driver.herdr.send_key_sequence(["/context", "Down"], agent_workspace="cell", agent="claude",
-                                           herdr_bin="herdr", run=run)
-        self.assertEqual([call.args[0] for call in run.call_args_list], [["herdr", "pane", "list"]])
-
-
 if __name__ == "__main__":
     unittest.main()
 
 
 class HerdrCells(unittest.TestCase):
-    def test_resolution_and_no_tmux_session(self):
+    def test_herdr_cells_use_the_tui_worker_agents(self):
         for provider in ('claude', 'codex'):
             cell = provider + '-herdr'
             self.assertEqual(driver.cell_provider(cell), provider)
             self.assertEqual(driver.cell_runtime(cell), 'herdr')
             self.assertEqual(driver.cell_default_agent(cell), f'adk-{provider}-tui-e2e')
-            with self.assertRaisesRegex(ValueError, 'no tmux'):
-                driver.cell_session_name(cell)
 
     def test_required_scenarios(self):
         for cell in ('claude-herdr', 'codex-herdr'):
@@ -715,14 +609,11 @@ class HerdrCells(unittest.TestCase):
             with patch.object(driver.sys, 'argv', ['driver', '--cell', cell, '--channel-id', '41', '--base-url', 'http://unused.test', '--dry-run']):
                 args = driver.parse_args()
             args.reset_before_each = True
-            args.hard_reset_session_each = True
             for scenario in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell=cell):
                 with self.subTest(cell=cell, scenario=scenario['id']), \
-                     patch.object(driver, 'tmux', Forbidden()), \
                      patch.object(driver.urllib.request, 'urlopen', side_effect=AssertionError('network')), \
                      patch.object(driver.subprocess, 'run', side_effect=AssertionError('process')), \
                      patch.object(driver, 'reset_channel_state', side_effect=AssertionError('reset')), \
-                     patch.object(driver, 'hard_reset_provider_session', side_effect=AssertionError('kill')), \
                      redirect_stdout(io.StringIO()) as output:
                     result = driver.run_scenario(scenario, args=args, client=Forbidden(), run_id='dry')
                 self.assertFalse(result['real_provider_contacted'])
@@ -761,7 +652,7 @@ class HerdrCells(unittest.TestCase):
                   'configured_channels': ['41'], 'endpoints': {'test': {'local': True}}, 'input_holds': 0,
                   'reconnect': dict(channels=1, published=1, withheld=0, unknown=0, pending=0)}}
         args = Namespace(cell='claude-herdr', channel_id='41', base_url='http://127.0.0.1:8797', dry_run=False,
-                         hard_reset_session_each=False, reset_before_each=False, allow_destructive=True,
+                         reset_before_each=False, allow_destructive=True,
                          restart_script=None, restart_target_override='dev', herdr_isolated_server=True,
                          herdr_endpoint='test', herdr_status_bin='/test/agentdesk', final_refetches=1)
         rows, kicked = [], []
@@ -780,7 +671,7 @@ class HerdrCells(unittest.TestCase):
         client.wait_for_message.side_effect = wait
         client.fetch_messages.side_effect = lambda *a, **k: list(rows)
         clock = iter(range(0, 10_000, 30))
-        with patch.object(driver, 'tmux', None), patch.object(driver, '_read_api_json', side_effect=read) as get, \
+        with patch.object(driver, '_read_api_json', side_effect=read) as get, \
              patch.object(driver.herdr.subprocess, 'run', side_effect=process) as run, \
              patch.object(driver.herdr.time, 'monotonic', side_effect=lambda: next(clock)), \
              patch.object(driver.herdr.time, 'sleep'), patch.dict('os.environ', {'AGENTDESK_E2E_ALLOW_DESTRUCTIVE': '1'}):
@@ -821,7 +712,7 @@ class HerdrCells(unittest.TestCase):
         scenario = next(s for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell=cell)
                         if s["id"] == "E-20")
         args = Namespace(cell=cell, channel_id="41", base_url="http://unused.test", dry_run=False,
-                         hard_reset_session_each=False, reset_before_each=False, allow_destructive=False,
+                         reset_before_each=False, allow_destructive=False,
                          final_refetches=1)
         actor = driver.assertions.provider_bot_id("codex")
         replies = [{"id": str(index), "content": f"[E2E:E20:{label}]",
@@ -854,7 +745,7 @@ class HerdrCells(unittest.TestCase):
         from argparse import Namespace
         scenario = next(s for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='claude-herdr') if s['id'] == 'E-36')
         args = Namespace(cell='claude-herdr', channel_id='41', base_url='http://unused.test', dry_run=False,
-                         hard_reset_session_each=False, reset_before_each=False, allow_destructive=False,
+                         reset_before_each=False, allow_destructive=False,
                          phase_deadline_s=3540, final_refetches=1)
         rows, sent = [], []
         client = Mock()
@@ -873,8 +764,7 @@ class HerdrCells(unittest.TestCase):
         client.send.side_effect = send
         client.wait_for_message.side_effect = lambda channel, **k: (next((r for r in rows if k['predicate'](r)), None), list(rows))
         client.fetch_messages.side_effect = lambda *a, **k: list(rows)
-        with patch.object(driver, 'tmux', None), patch.object(driver.herdr, 'observe', return_value={'herdr': {}}), \
-             patch.object(driver.normal_intake_evidence, 'validate', side_effect=AssertionError('legacy intake')):
+        with patch.object(driver.herdr, 'observe', return_value={'herdr': {}}):
             result = driver.run_scenario(scenario, args=args, client=client, run_id='phase')
         return result, client
 

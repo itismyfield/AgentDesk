@@ -7,7 +7,6 @@ import errno
 import http.client
 import io
 import json
-import re
 import stat
 import subprocess
 import sys
@@ -24,274 +23,11 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 
 import run_tui_relay as driver  # noqa: E402
-from tui_relay import assertions, normal_intake_evidence as e36  # noqa: E402
+from tui_relay import assertions  # noqa: E402
 from tui_relay.tests.restart_guard_cases import RestartObservationGuard  # noqa: E402, F401
 from tui_relay.tests.marker_identity_cases import MarkerIdentity, MarkerMismatch  # noqa: E402, F401
 PROVIDER = assertions.provider_bot_id("claude")
 NOTIFY = "1481946848290000000"
-
-
-class E36DriverContract(unittest.TestCase):
-    def run_e36(self, *, fault=None, mutate=None):
-        scenario = driver.wait_timeout.expand_markers(driver.yaml.safe_load((ROOT / "tests/e2e/tui_relay/scenarios/E-36-normal-intake-sequential-ten.yaml").read_text()), "offline")
-        clock, trace, sent, first, sink = [92.0], [], [], {}, {}
-        state = {"qa_done": False, "qb_done": False}
-        args = Namespace(cell="claude-tui", channel_id="42", thread_channel_id=None, base_url="http://offline.invalid",
-                         dry_run=False, reset_before_each=False, hard_reset_session_each=False, allow_destructive=False,
-                         phase_deadline_s=3540, filter="E-36", _e36_phase_started=92.0,
-                         final_refetches=2, final_refetch_interval_s=1, e36_intake_log="/offline/log")
-        if mutate:
-            mutate(args)
-        outer = self
-
-        class InertEvidence(e36.Evidence):
-            def __init__(self, d, a, channel, record):
-                self.d, self.args, self.channel, self.record = d, a, channel, record
-                self.path, self.root = Path(a.queue_runtime_root) / "source", Path(a.queue_runtime_root)
-                self.log, self.session = self.path, "offline-session"
-                state["record"] = record
-                if fault == "unreadable":
-                    raise ValueError("INFO unavailable")
-            def admission(self, request):
-                request["admission"] = {"user_msg_id": int(request["inbound_message_id"])}
-            def idle(self):
-                return {"status": "idle"}
-            def watcher(self):
-                return {"unread_bytes": 0, "has_pending_queue": False}
-            def join(self, request):
-                key = request["request_key"]
-                outer.assertIn(("completion_pass", key), trace)
-                trace.append(("join", key))
-                clock[0] += 12
-                if fault == "idle_native_replay" and state.get("idle_returned"):
-                    e36.native_chain(self.path, request["native_before"], request, "offline-session")
-                if key == "S10" and fault in {"deadline", "handler_deadline"}:
-                    if fault == "handler_deadline":
-                        raise assertions.AssertionError("observed product failure before handler deadline")
-                    raise driver.PhaseDeadlineExpired("offline E36 deadline")
-                request["native"] = {"input_id": request["inbound_message_id"], "input_locator": {"start": len(sent)}}
-                state["qa_done"] |= key == "QA"
-                state["qb_done"] |= key == "QB"
-            def hold_input(self, request):
-                request["hold_native"] = {"input": request["inbound_message_id"]}
-            def queue(self, request, prior):
-                outer.assertIn(("hold", prior["inbound_message_id"]), trace)
-                if fault == "queue_unknown":
-                    raise ValueError("exact QB commit unavailable")
-                request["queue"] = {"active_prior_message_id": prior["inbound_message_id"]}
-
-        def native(kind, text):
-            return json.dumps({"type": kind, "sessionId": "offline-session", "message": {"content": text}}) + "\n"
-
-        def send(client, channel, prompt):
-            index = len(sent)
-            trace.append(("send", scenario["steps"][index]["request_key"]))
-            sent.append(prompt)
-            if index == 11 and fault in {"sequential_late_poll", "queue_bypass"}:
-                # QA's own turn transcript decides attribution: the bypass fixture injects QB's
-                # input before QA's terminal body, the late-poll fixture leaves them ordered.
-                qa_step, qb_step = scenario["steps"][10], scenario["steps"][11]
-                text = lambda step, key: step[key].replace("{run_id}", "offline")  # noqa: E731
-                turns = {"qa_in": native("user", text(qa_step, "send_discord_prompt")),
-                         "qa_body": native("assistant", text(qa_step, "body_marker")),
-                         "qb_in": native("user", text(qb_step, "send_discord_prompt")),
-                         "qb_body": native("assistant", text(qb_step, "body_marker"))}
-                order = (("qa_in", "qa_body", "qb_in", "qb_body") if fault == "sequential_late_poll"
-                         else ("qa_in", "qb_in", "qb_body", "qa_body"))
-                (Path(args.queue_runtime_root) / "source").write_text("".join(turns[k] for k in order))
-            if fault == "ack" and index == 9:
-                raise OSError("ack unknown")
-            return {"id": str(100 + 10 * index)}
-
-        def fetch(client, channel, **kwargs):
-            rows = []
-            for index, prompt in enumerate(sent):
-                key = scenario["steps"][index]["request_key"]
-                mid = 100 + 10 * index
-                rows.append({"id": str(mid), "content": prompt, "author": {"id": assertions.OUR_BOT_ID, "bot": True}})
-                if ((key == "QA" and len(sent) < 12)
-                        or (key == "QB" and not state["qa_done"]
-                            and fault not in {"sequential_late_poll", "queue_bypass"})):
-                    continue
-                marker = scenario["steps"][index]["body_marker"].replace("{run_id}", "offline")
-                hold = (scenario["steps"][index].get("hold_marker") or "").replace("{run_id}", "offline")
-                if key not in first:
-                    first[key] = clock[0]
-                    trace.append(("body", key))
-                if not (fault == "deleted" and state["qb_done"] and key == "S01"):
-                    rows.append({"id": str(mid + 1), "content": f"{hold}\n{marker}" if hold else marker,
-                                 "author": {"id": NOTIFY if fault == "notify_author" else PROVIDER, "bot": True}})
-                if fault == "page_duplicate" and key == "S01":
-                    seen = state.get("page_dup_fetches", 0)
-                    state["page_dup_fetches"] = seen + 1
-                    rows.append({"id": str(mid + 9), "content": marker if seen == 0 else "edited away",
-                                 "author": {"id": PROVIDER, "bot": True}})
-                if clock[0] >= first[key] + 6:
-                    rows.append({"id": str(mid + 2), "content": "✅ 응답 완료", "author": {"id": PROVIDER, "bot": True}})
-            if fault == "idle_publication_replay" and state.get("idle_returned"):
-                marker = scenario["steps"][0]["body_marker"].replace("{run_id}", "offline")
-                rows.append({"id": "9999", "content": "late header\n" + marker, "author": {"id": PROVIDER, "bot": True}})
-            if client.body_observations is not None:
-                for row in rows:
-                    if (body := assertions.relay_body(row)) is not None:
-                        client.body_observations.setdefault(body, clock[0])
-            return [r for r in rows if int(r["id"]) > int(kwargs.get("after_id") or 0)]
-
-        original_assert, original_wait = driver.run_assertion, driver.wait_for_discord_text_with_tui_idle_draft_guard
-        def scoped(spec, **kwargs):
-            result = original_assert(spec, **kwargs)
-            if "completion_chrome_after_body" in spec:
-                marker = spec["completion_chrome_after_body"]["body_marker"]
-                trace.append(("completion_pass", re.search(r":(S\d+|QA|QB)(?:\]|:)", marker)[1]))
-            return result
-        def wait(**kwargs):
-            result = original_wait(**kwargs)
-            if fault == "join_before_completion":
-                trace.append(("forbidden_join", "S01"))
-                clock[0] += 12
-            return result
-        def hold(**kwargs):
-            trace.append(("hold", kwargs["expected_identity"]["user_msg_id"]))
-            return {"provider_hold_observed": fault != "fast_terminal", "terminal_delivery_committed": fault == "fast_terminal"}
-        def control(client, *args, **kwargs):
-            state["controls"] = state.get("controls", 0) + 1
-            if fault == "handler_deadline" and state["controls"] > 1:
-                raise driver.PhaseDeadlineExpired("offline deadline inside existing handler")
-            return {"id": "1"}
-
-        def idle(**kwargs):
-            state["idle_returned"] = True
-            trace.append(("idle_return", None))
-            if fault == "idle_native_replay":
-                request = state["record"]["discord_prompt_records"][0]
-                user = {"type": "user", "sessionId": "offline-session", "uuid": "input-1",
-                        "message": {"content": request["prompt"]}}
-                work = {"type": "assistant", "sessionId": "offline-session", "uuid": "work-1",
-                        "message": {"content": request["body_marker"]}}
-                rows = [user, work, {**user, "uuid": "input-2"}, {**work, "uuid": "work-2"}]
-                (Path(args.queue_runtime_root) / "source").write_text("".join(json.dumps(row) + "\n" for row in rows))
-            return {"status": "idle"}
-
-        with tempfile.TemporaryDirectory() as root:
-            args.queue_runtime_root = root
-            (Path(root) / "source").write_text("")
-            with (patch("socket.socket", side_effect=AssertionError("network forbidden")),
-                  patch.object(e36, "Evidence", InertEvidence), patch.object(driver.time, "monotonic", side_effect=lambda: clock[0]),
-                  patch.object(driver.time, "sleep", side_effect=lambda t: clock.__setitem__(0, clock[0] + t)),
-                  patch.object(driver.discord.DiscordClient, "send", send), patch.object(driver.discord.DiscordClient, "fetch_messages", fetch),
-                  patch.object(driver.discord.DiscordClient, "send_control", control),
-                  patch.object(driver.discord.DiscordClient, "send_prompt", side_effect=AssertionError("headless forbidden")),
-                  patch.object(driver, "wait_for_provider_hold_state", side_effect=hold), patch.object(driver, "run_assertion", side_effect=scoped),
-                  patch.object(driver, "wait_for_discord_text_with_tui_idle_draft_guard", side_effect=wait),
-                  patch.object(driver, "assert_cell_idle", side_effect=idle),
-                  patch.object(driver, "reset_channel_state", side_effect=AssertionError("reset forbidden"))):
-                try:
-                    result = driver.run_scenario(scenario, args=args, run_id="offline",
-                        client=driver.discord.DiscordClient(args.base_url), partial_result_sink=sink)
-                except driver.PhaseDeadlineExpired:
-                    result = sink["result"]
-        return result, trace, sent, state
-
-    def test_actual_yaml_twelve_normal_inputs_and_immediate_completion(self):
-        result, trace, sent, state = self.run_e36()
-        self.assertEqual(result["status"], "pass", result)
-        self.assertEqual(len(sent), 12)
-        self.assertTrue(all("{run_id}" not in text for text in sent))
-        self.assertIs(result["discord_prompt_records"], state["record"]["discord_prompt_records"])
-        self.assertLess(trace.index(("hold", "200")), trace.index(("send", "QB")))
-        self.assertLess(trace.index(("completion_pass", "S01")), trace.index(("join", "S01")))
-        self.assertEqual(result["completion_rechecks"][0]["refetches"], 3)
-        self.assertEqual(result["completion_rechecks"][0]["deadline_at"], 110)
-
-    def test_final_idle_replays_are_revalidated_before_acceptance(self):
-        for fault, reason in (("idle_publication_replay", "publication"), ("idle_native_replay", "repeated native")):
-            with self.subTest(fault=fault):
-                result, trace, sent, _ = self.run_e36(fault=fault)
-                self.assertEqual(len(sent), 12)
-                self.assertIn(("idle_return", None), trace)
-                self.assertIn(("join", "S01"), trace[trace.index(("idle_return", None)) + 1:])
-                self.assertEqual(result["status"], "fail", result)
-                self.assertEqual(result["failure_attribution"]["source"], "assertion")
-                self.assertIn(reason, result["reason"])
-                self.assertNotEqual(result["e36_acceptance"]["queued_followup"], "pass")
-
-    def test_notify_bot_body_never_completes_an_e36_request(self):
-        with patch.object(driver, "_raise_if_tui_prompt_stuck_while_idle"):
-            result, trace, sent, _ = self.run_e36(fault="notify_author")
-        self.assertEqual(result["status"], "fail", result)
-        self.assertEqual(result["failure_attribution"]["source"], "assertion")
-        self.assertIn("E36 response missing", result["reason"])
-        self.assertEqual(len(sent), 1)
-        self.assertNotIn(("join", "S01"), trace)
-
-    def test_swapped_join_order_is_real_driver_zero_refetch_red(self):
-        result, _, sent, _ = self.run_e36(fault="join_before_completion")
-        self.assertEqual(result["status"], "fail")
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(result["completion_rechecks"][0]["refetches"], 0)
-        self.assertEqual(result["completion_rechecks"][0]["outcome"], "EXHAUSTED")
-
-    def test_late_poll_of_two_ordered_turns_passes_but_early_qb_execution_fails(self):
-        # Both fixtures show QA's and QB's completions on the same poll, before the harness
-        # joined QA; only native order separates the product defect from a slow observation.
-        passing, trace, sent, state = self.run_e36(fault="sequential_late_poll")
-        self.assertEqual(len(sent), 12)
-        self.assertLess(trace.index(("body", "QB")), trace.index(("join", "QA")))
-        self.assertEqual(passing["status"], "pass", passing)
-        self.assertEqual(passing["e36_acceptance"]["queued_followup"], "pass")
-        requests = passing["discord_prompt_records"]
-        self.assertEqual(requests[10]["queued_followup_order"]["qb_first_body_id"], 211)
-        self.assertEqual([requests[10]["completion_message_id"], requests[11]["completion_message_id"]],
-                         ["202", "212"])
-        result, trace, sent, state = self.run_e36(fault="queue_bypass")
-        self.assertEqual((len(sent), state["qa_done"]), (12, False))
-        self.assertNotIn(("join", "QA"), trace)
-        self.assertEqual(result["status"], "fail", result)
-        self.assertEqual(result["failure_attribution"]["source"], "assertion")
-        self.assertNotEqual(result["failure_attribution"].get("classification"), "unevaluable")
-        self.assertIn("ownership ambiguous", result["reason"])
-        bypass = result["discord_prompt_records"]
-        self.assertLess(bypass[10]["queued_followup_order"]["qb_input_start"],
-                        bypass[10]["queued_followup_order"]["qa_body_end"])
-        self.assertTrue(bypass[10]["hold_native"])
-        self.assertEqual(bypass[11]["queue"]["active_prior_message_id"], bypass[10]["inbound_message_id"])
-        self.assertNotEqual(result["e36_acceptance"]["queued_followup"], "pass")
-
-    def test_duplicate_in_the_matched_fetch_page_survives_a_later_edit(self):
-        result, _, sent, _ = self.run_e36(fault="page_duplicate")
-        self.assertEqual(len(sent), 12)
-        self.assertEqual(result["status"], "fail", result)
-        self.assertEqual(result["failure_attribution"]["source"], "assertion")
-        self.assertIn("edited duplicate", result["reason"])
-
-    def test_unknown_ack_deadline_and_queue_keep_bound_partial_records(self):
-        for fault, attempts in (("ack", 10), ("deadline", 10), ("handler_deadline", 10), ("queue_unknown", 12)):
-            with self.subTest(fault=fault):
-                result, _, sent, state = self.run_e36(fault=fault)
-                self.assertEqual(result["failure_attribution"]["classification"], "unevaluable", result)
-                self.assertEqual(len(sent), attempts)
-                self.assertIs(result["discord_prompt_records"], state["record"]["discord_prompt_records"])
-                if fault == "ack":
-                    self.assertNotIn("inbound_message_id", result["discord_prompt_records"][-1])
-                if fault == "handler_deadline":
-                    self.assertIn("prior:", result["reason"])
-
-    def test_exhausted_whole_phase_reserve_stops_before_next_send(self):
-        result, _, sent, _ = self.run_e36(mutate=lambda args: setattr(args, "_e36_phase_started", -3300))
-        self.assertEqual(result["failure_attribution"]["classification"], "unevaluable")
-        self.assertEqual(sent, [])
-        self.assertEqual(result["e36_acceptance"]["budget_exhausted_stage"], "S01")
-
-    def test_guard_fast_terminal_and_deleted_final_body_do_not_pass(self):
-        for fault in ("unreadable", "fast_terminal", "deleted"):
-            with self.subTest(fault=fault):
-                result, _, sent, _ = self.run_e36(fault=fault)
-                self.assertEqual(result["status"], "fail", result)
-                self.assertEqual(len(sent), 0 if fault == "unreadable" else 11 if fault == "fast_terminal" else 12)
-        for name, value in (("reset_before_each", True), ("phase_deadline_s", None), ("phase_deadline_s", 3600)):
-            result, _, sent, _ = self.run_e36(mutate=lambda args: setattr(args, name, value))
-            self.assertEqual(result["status"], "fail")
-            self.assertEqual(sent, [])
 
 
 class FakeResponse:
@@ -421,7 +157,7 @@ class AgentModeContract(unittest.TestCase):
             path.write_text(
                 """
 id: E-X
-cells: [codex-tui]
+cells: [codex-pipe]
 steps: []
 assertions: []
 """,
@@ -429,7 +165,7 @@ assertions: []
             )
 
             with self.assertRaises(ValueError) as ctx:
-                driver.load_scenarios(Path(tmp), cell="codex-tui")
+                driver.load_scenarios(Path(tmp), cell="codex-pipe")
 
         self.assertIn("agent_mode", str(ctx.exception))
 
@@ -440,7 +176,7 @@ assertions: []
                 """
 id: E-X
 agent_mode: none
-cells: [codex-tui]
+cells: [codex-pipe]
 steps:
   - send_prompt: "hello"
 assertions: []
@@ -449,7 +185,7 @@ assertions: []
             )
 
             with self.assertRaises(ValueError) as ctx:
-                driver.load_scenarios(Path(tmp), cell="codex-tui")
+                driver.load_scenarios(Path(tmp), cell="codex-pipe")
 
         self.assertIn("declares agent_mode='none'", str(ctx.exception))
         self.assertIn("plan 'real_live'", str(ctx.exception))
@@ -461,7 +197,7 @@ assertions: []
                 """
 id: E-X
 agent_mode: real_live
-cells: [codex-tui]
+cells: [codex-pipe]
 steps:
   - send_prompt: "hello"
 assertions: []
@@ -470,7 +206,7 @@ assertions: []
             )
 
             with self.assertRaises(ValueError) as ctx:
-                driver.load_scenarios(Path(tmp), cell="codex-tui")
+                driver.load_scenarios(Path(tmp), cell="codex-pipe")
 
         self.assertIn("coverage_class", str(ctx.exception))
 
@@ -482,7 +218,7 @@ assertions: []
 id: E-X
 agent_mode: none
 coverage_class: live
-cells: [codex-tui]
+cells: [codex-pipe]
 execution: fixture
 steps:
   - replay_fixture:
@@ -495,7 +231,7 @@ assertions: []
             )
 
             with self.assertRaises(ValueError) as ctx:
-                driver.load_scenarios(Path(tmp), cell="codex-tui")
+                driver.load_scenarios(Path(tmp), cell="codex-pipe")
 
         self.assertIn("declares coverage_class='live'", str(ctx.exception))
         self.assertIn("plan 'fixture'", str(ctx.exception))
@@ -505,13 +241,12 @@ assertions: []
             base_url = "http://agentdesk.test"
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_agent_mode="controlled",
         )
@@ -544,13 +279,12 @@ assertions: []
             }
             for allow_flag, allow_env in ((False, "1"), (True, None)):
                 args = Namespace(
-                    cell="claude-tui",
+                    cell="claude-pipe",
                     channel_id="42",
                     thread_channel_id=None,
                     reset_before_each=False,
                     dry_run=False,
                     queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-                    hard_reset_session_each=False,
                     allow_destructive=allow_flag,
                     required_agent_mode=None,
                     required_coverage_class=None,
@@ -580,13 +314,12 @@ assertions: []
             base_url = "http://agentdesk.test"
 
         args = Namespace(
-            cell="claude-tui",
+            cell="claude-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=True,
             required_agent_mode=None,
             required_coverage_class=None,
@@ -619,13 +352,12 @@ assertions: []
             base_url = "http://agentdesk.test"
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=True,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_coverage_class="live",
         )
@@ -655,13 +387,12 @@ assertions: []
             base_url = "http://agentdesk.test"
 
         args = Namespace(
-            cell="claude-tui",
+            cell="claude-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_agent_mode="controlled",
         )
@@ -714,7 +445,7 @@ assertions: []
         ):
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="codex-tui",
+                cell="codex-pipe",
                 channel_id="42",
                 client=FakeClient(),  # type: ignore[arg-type]
                 run_id="run-1",
@@ -759,7 +490,7 @@ assertions: []
         ):
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="codex-tui",
+                cell="codex-pipe",
                 channel_id="42",
                 client=FakeClient(),  # type: ignore[arg-type]
                 run_id="run-1",
@@ -854,37 +585,6 @@ class HealthWait(unittest.TestCase):
         self.assertIn("non-JSON", message)
         self.assertIn("not-json-body", message)
 
-    def test_wait_for_discord_text_accepts_direct_input_reply_body(self):
-        class FakeClient:
-            base_url = "http://agentdesk.test"
-
-            def fetch_messages(self, channel_id, *, after_id=None, limit=100):  # noqa: ARG002
-                return [
-                    {
-                        "id": "2",
-                        "content": "[E2E:E21:HEAD]\nDIRECT_E21_OK\n[E2E:E21:TAIL]",
-                        "author": {"id": "999", "bot": True},
-                        "type": 19,
-                    }
-                ]
-
-        found, observed = driver.wait_for_discord_text_with_tui_idle_draft_guard(
-            client=FakeClient(),  # type: ignore[arg-type]
-            channel_id="42",
-            cell="claude-tui",
-            after_id="1",
-            needle="[E2E:E21:TAIL]",
-            prompt="direct input prompt",
-            thread_channel_id=None,
-            timeout_s=1,
-            debug_label="E-21::wait_for_tail",
-        )
-
-        self.assertIsNotNone(found)
-        self.assertEqual(found["type"], 19)
-        self.assertEqual(len(observed), 1)
-
-
 class RestartGuard(unittest.TestCase):
     def test_foreign_active_mailbox_blocks_restart_even_when_sessions_empty(self):
         payloads = {
@@ -897,7 +597,7 @@ class RestartGuard(unittest.TestCase):
                 driver._guard_no_foreign_active_turns(  # noqa: SLF001
                     "http://agentdesk.test",
                     "42",
-                    "codex-tui",
+                    "codex-pipe",
                 )
         message = str(ctx.exception)
         self.assertIn("claude:99", message)
@@ -914,7 +614,7 @@ class RestartGuard(unittest.TestCase):
                 driver._guard_no_foreign_active_turns(  # noqa: SLF001
                     "http://agentdesk.test",
                     "42",
-                    "codex-tui",
+                    "codex-pipe",
                 )
         message = str(ctx.exception)
         self.assertIn("unable to read /api/health/detail", message)
@@ -938,7 +638,7 @@ class RestartGuard(unittest.TestCase):
             driver._guard_no_foreign_active_turns(  # noqa: SLF001
                 "http://agentdesk.test",
                 "42",
-                "codex-tui",
+                "codex-pipe",
             )
 
     def test_current_cell_transient_global_finalizing_is_polled_until_drained(self):
@@ -966,7 +666,7 @@ class RestartGuard(unittest.TestCase):
             driver._guard_no_foreign_active_turns(  # noqa: SLF001
                 "http://agentdesk.test",
                 "42",
-                "codex-tui",
+                "codex-pipe",
                 finalizing_drain_timeout_s=1,
                 poll_interval_s=0,
             )
@@ -995,7 +695,7 @@ class RestartGuard(unittest.TestCase):
                 driver._guard_no_foreign_active_turns(  # noqa: SLF001
                     "http://agentdesk.test",
                     "42",
-                    "codex-tui",
+                    "codex-pipe",
                     finalizing_drain_timeout_s=0,
                     poll_interval_s=0,
                 )
@@ -1031,7 +731,7 @@ class PostScenarioIdle(unittest.TestCase):
                 result = driver.assert_cell_idle(
                     base_url="http://agentdesk.test",
                     channel_id="42",
-                    cell="codex-tui",
+                    cell="codex-pipe",
                     runtime_root=Path(tmpdir),
                     timeout_s=1,
                     poll_interval_s=0,
@@ -1053,7 +753,7 @@ class PostScenarioIdle(unittest.TestCase):
                 result = driver.assert_cell_idle(
                     base_url="http://agentdesk.test",
                     channel_id="42",
-                    cell="claude-tui",
+                    cell="claude-pipe",
                     runtime_root=Path(tmpdir),
                     timeout_s=1,
                     poll_interval_s=0,
@@ -1082,7 +782,7 @@ class PostScenarioIdle(unittest.TestCase):
                     mailbox = {**_idle_mailbox("42", provider="claude"), "queue_holds_input": verdict}
                     payloads = {"/api/health/detail": [(200, _health_detail(mailbox))]}
                     with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-                        args = dict(base_url="http://agentdesk.test", channel_id="42", cell="claude-tui",
+                        args = dict(base_url="http://agentdesk.test", channel_id="42", cell="claude-pipe",
                                     runtime_root=runtime_root, timeout_s=0.01, poll_interval_s=0)
                         if error is None:
                             self.assertEqual(driver.assert_cell_idle(**args)["status"], "idle")
@@ -1090,60 +790,6 @@ class PostScenarioIdle(unittest.TestCase):
                             with self.assertRaisesRegex(error, "queue_holds_input") as raised:
                                 driver.assert_cell_idle(**args)
                             self.assertIs(type(raised.exception), error)
-
-    def test_claude_tui_idle_draft_guard_detects_stuck_prompt(self):
-        pane = "\n".join(
-            [
-                "✻ Baked for 10m 9s",
-                "────────────────────────────────────────────────────────────────────────────",
-                "❯\u00a0응답에 정확히 한 줄로 [E2E:E6:AFTER] 만 출력해줘.",
-                "────────────────────────────────────────────────────────────────────────────",
-                "  CLAUDE.md: 1, MCP: 2 │ Tools: 5 done",
-                "  ⏵⏵ bypass permissions on",
-            ]
-        )
-        payloads = {
-            "/api/health/detail": [
-                (200, _health_detail(_idle_mailbox("42", provider="claude")))
-            ]
-        }
-
-        with (
-            patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)),
-            patch("run_tui_relay.tmux.capture_pane", return_value=pane),
-        ):
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                driver._raise_if_tui_prompt_stuck_while_idle(  # noqa: SLF001
-                    base_url="http://agentdesk.test",
-                    channel_id="42",
-                    cell="claude-tui",
-                    prompt="응답에 정확히 한 줄로 [E2E:E6:AFTER] 만 출력해줘.",
-                    thread_channel_id=None,
-                )
-
-        self.assertIn("prompt remained in Claude TUI input buffer", str(ctx.exception))
-        self.assertIn("mailbox", str(ctx.exception))
-
-    def test_claude_tui_idle_draft_guard_ignores_busy_mailbox(self):
-        payloads = {
-            "/api/health/detail": [
-                (503, _health_detail(_busy_mailbox("42", provider="claude")))
-            ]
-        }
-
-        with (
-            patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)),
-            patch("run_tui_relay.tmux.capture_pane") as capture,
-        ):
-            driver._raise_if_tui_prompt_stuck_while_idle(  # noqa: SLF001
-                base_url="http://agentdesk.test",
-                channel_id="42",
-                cell="claude-tui",
-                prompt="응답에 정확히 한 줄로 [E2E:E6:AFTER] 만 출력해줘.",
-                thread_channel_id=None,
-            )
-
-        capture.assert_not_called()
 
     def test_wait_timeout_diagnostics_preserve_body_truncation_evidence(self):
         window = assertions.Window(setup_marker_id="1")
@@ -1182,18 +828,15 @@ class PostScenarioIdle(unittest.TestCase):
 
         with (
             patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)),
-            patch("run_tui_relay.tmux.capture_pane", return_value="❯\u00a0"),
         ):
             diagnostic = driver._collect_wait_timeout_diagnostics(  # noqa: SLF001
                 base_url="http://agentdesk.test",
                 channel_id="42",
-                cell="claude-tui",
+                cell="claude-pipe",
                 scenario=scenario,
-                thread_channel_id=None,
                 after_id="1",
                 wait_kind="relay",
                 needle="[E2E:E21:TAIL]",
-                prompt="final prompt",
                 window=window,
             )
 
@@ -1207,7 +850,6 @@ class PostScenarioIdle(unittest.TestCase):
         self.assertFalse(
             diagnostic["marker_presence"]["[E2E:E21:TAIL]"]["relay"]
         )
-        self.assertEqual(diagnostic["tmux"]["prompt_draft_present"], False)
 
     @patch("run_tui_relay.time.monotonic", side_effect=(0, 0, 1))
     @patch("run_tui_relay.time.sleep")
@@ -1220,7 +862,7 @@ class PostScenarioIdle(unittest.TestCase):
                     driver.assert_cell_idle(
                         base_url="http://agentdesk.test",
                         channel_id="42",
-                        cell="codex-tui",
+                        cell="codex-pipe",
                         runtime_root=Path(tmpdir),
                         timeout_s=0.01,
                         poll_interval_s=0.01,
@@ -1240,7 +882,7 @@ class PostScenarioIdle(unittest.TestCase):
                 result = driver.assert_cell_idle(
                     base_url="http://agentdesk.test",
                     channel_id="42",
-                    cell="codex-tui",
+                    cell="codex-pipe",
                     runtime_root=Path(tmpdir),
                     timeout_s=1,
                     poll_interval_s=0,
@@ -1269,7 +911,7 @@ class PostScenarioIdle(unittest.TestCase):
                     driver.assert_cell_idle(
                         base_url="http://agentdesk.test",
                         channel_id="42",
-                        cell="codex-tui",
+                        cell="codex-pipe",
                         runtime_root=Path(tmpdir),
                         timeout_s=0.01,
                         poll_interval_s=0.01,
@@ -1314,7 +956,6 @@ class WaitTimeoutClassification(unittest.TestCase):
         with (
             patch.object(assertions, "OUR_BOT_ID", self.PROMPT["author_id"]),
             patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)),
-            patch("run_tui_relay.tmux.capture_pane", return_value="›"),
         ):
             window = assertions.Window(setup_marker_id="1")
             for message in messages:
@@ -1324,11 +965,9 @@ class WaitTimeoutClassification(unittest.TestCase):
                 channel_id=E51_TIMEOUT["channel_id"],
                 cell=E51_TIMEOUT["cell"],
                 scenario={"id": "E-51"},
-                thread_channel_id=None,
                 after_id=E51_TIMEOUT["after_id"],
                 wait_kind="relay",
                 needle=self.NEEDLE,
-                prompt=None,
                 window=window,
             )
         return diagnostic["classification"]
@@ -1439,7 +1078,7 @@ class ScenarioHealthProbe(unittest.TestCase):
                     "global_active_max": 0,
                     "global_finalizing_max": 0,
                 },
-                channel_id="42", cell="codex-tui",
+                channel_id="42", cell="codex-pipe",
             )
 
         self.assertEqual(result["status"], "healthy")
@@ -1524,7 +1163,7 @@ class ScenarioHealthProbe(unittest.TestCase):
                         "global_active_max": 0,
                         "global_finalizing_max": 0,
                     },
-                    channel_id="42", cell="codex-tui",
+                    channel_id="42", cell="codex-pipe",
                 )
 
         self.assertIn("global_active=-1 < 0", str(ctx.exception))
@@ -1577,7 +1216,7 @@ class ScenarioHealthProbe(unittest.TestCase):
                     "global_active_max": 0,
                     "global_finalizing_max": 0,
                 },
-                channel_id="42", cell="codex-tui",
+                channel_id="42", cell="codex-pipe",
             )
 
         self.assertEqual(result["global_active"], 0)
@@ -1631,7 +1270,7 @@ class ScenarioHealthProbe(unittest.TestCase):
                     "global_active_max": 0,
                     "global_finalizing_max": 0,
                 },
-                channel_id="42", cell="codex-tui",
+                channel_id="42", cell="codex-pipe",
             )
 
         self.assertEqual(result["status"], "healthy")
@@ -1669,7 +1308,7 @@ class ScenarioHealthProbe(unittest.TestCase):
                         "global_active_max": 0,
                         "global_finalizing_max": 0,
                     },
-                    channel_id="42", cell="codex-tui",
+                    channel_id="42", cell="codex-pipe",
                 )
 
         message = str(ctx.exception)
@@ -1912,7 +1551,7 @@ class ControlFlowPrimitives(unittest.TestCase):
                 return {"turn_id": "discord:42:9100000000000000123", "status": "started"}
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
@@ -1942,7 +1581,7 @@ class ControlFlowPrimitives(unittest.TestCase):
         ):
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="codex-tui",
+                cell="codex-pipe",
                 channel_id="42",
                 client=client,  # type: ignore[arg-type]
                 run_id="run-1",
@@ -1975,7 +1614,7 @@ class ControlFlowPrimitives(unittest.TestCase):
                 raise AssertionError("local fixture must not send prompts")
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
@@ -2026,7 +1665,7 @@ class ControlFlowPrimitives(unittest.TestCase):
         with patch("run_tui_relay.assert_cell_idle") as idle:
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="codex-tui",
+                cell="codex-pipe",
                 channel_id="42",
                 client=ForbiddenClient(),  # type: ignore[arg-type]
                 run_id="run-1",
@@ -2062,7 +1701,7 @@ class ControlFlowPrimitives(unittest.TestCase):
                 return {"turn_id": "discord:42:9100000000000000123", "status": "started"}
 
         args = Namespace(
-            cell="claude-tui",
+            cell="claude-pipe",
             channel_id="42",
             thread_channel_id=None,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
@@ -2121,7 +1760,7 @@ class ControlFlowPrimitives(unittest.TestCase):
         ):
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="claude-tui",
+                cell="claude-pipe",
                 channel_id="42",
                 client=FakeClient(),  # type: ignore[arg-type]
                 run_id="run-1",
@@ -2225,7 +1864,7 @@ class ControlFlowPrimitives(unittest.TestCase):
                 return {"id": str(len(self.sent))}
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
@@ -2253,7 +1892,7 @@ class ControlFlowPrimitives(unittest.TestCase):
         ):
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="codex-tui",
+                cell="codex-pipe",
                 channel_id="42",
                 client=client,  # type: ignore[arg-type]
                 run_id="run-1",
@@ -2269,252 +1908,6 @@ class ControlFlowPrimitives(unittest.TestCase):
             [0, 1],
         )
 
-    def test_send_keys_sequence_sends_control_keys_as_tmux_key_args(self):
-        class FakeClient:
-            base_url = "http://agentdesk.test"
-
-            def send_control(self, channel_id, content):  # noqa: ARG002
-                return {"id": "1"}
-
-            def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
-                return []
-
-        args = Namespace(
-            cell="codex-tui",
-            channel_id="42",
-            thread_channel_id=None,
-            queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-        )
-        scenario = {
-            "id": "E-X",
-            "agent_mode": "real_live",
-            "steps": [
-                {
-                    "send_keys_sequence": {
-                        "keys": ["STALE_DRAFT", "C-u", "final prompt", "C-m"]
-                    }
-                }
-            ],
-            "assertions": [],
-        }
-        sent: list[tuple[str, tuple[str, ...]]] = []
-
-        def fake_send_keys(session_name, *keys):
-            sent.append((session_name, keys))
-            return True
-
-        with (
-            patch("run_tui_relay.time.sleep", return_value=None),
-            patch("run_tui_relay.tmux.send_keys", side_effect=fake_send_keys),
-            patch("run_tui_relay._read_api_json", return_value=(200, {})),
-            patch(
-                "run_tui_relay.assert_cell_idle",
-                return_value={"status": "idle", "mailboxes_seen": 1},
-            ),
-        ):
-            record = driver.run_one_cell(
-                scenario=scenario,
-                cell="codex-tui",
-                channel_id="42",
-                client=FakeClient(),  # type: ignore[arg-type]
-                run_id="run-1",
-                dry_run=False,
-                args=args,
-            )
-
-        self.assertEqual(
-            sent,
-            [
-                (
-                    "AgentDesk-codex-adk-codex-tui-e2e",
-                    ("STALE_DRAFT", "C-u", "final prompt", "C-m"),
-                )
-            ],
-        )
-        self.assertEqual(
-            record["tmux_key_sequences"],
-            [{"session": sent[0][0], "count": 4, "mode": "single_call"}],
-        )
-        self.assertEqual(
-            record["direct_input_prompts"],
-            [{"mode": "send_keys_sequence", "prompt_preview": "final prompt"}],
-        )
-        self.assertTrue(record["real_provider_contacted"])
-
-    def test_send_keys_sequence_can_pause_between_control_keys(self):
-        class FakeClient:
-            base_url = "http://agentdesk.test"
-
-            def send_control(self, channel_id, content):  # noqa: ARG002
-                return {"id": "1"}
-
-            def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
-                return []
-
-        args = Namespace(
-            cell="claude-tui",
-            channel_id="42",
-            thread_channel_id=None,
-            queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-        )
-        scenario = {
-            "id": "E-21",
-            "agent_mode": "real_live",
-            "steps": [
-                {
-                    "send_keys_sequence": {
-                        "keys": ["STALE_DRAFT", "C-u", "final prompt", "C-m"],
-                        "key_interval_s": 0.35,
-                    }
-                }
-            ],
-            "assertions": [],
-        }
-        sent: list[tuple[str, tuple[str, ...]]] = []
-        sleeps: list[float] = []
-
-        def fake_send_keys(session_name, *keys):
-            sent.append((session_name, keys))
-            return True
-
-        with (
-            patch("run_tui_relay.time.sleep", side_effect=lambda seconds: sleeps.append(seconds)),
-            patch("run_tui_relay.tmux.send_keys", side_effect=fake_send_keys),
-            patch("run_tui_relay._read_api_json", return_value=(200, {})),
-            patch(
-                "run_tui_relay.assert_cell_idle",
-                return_value={"status": "idle", "mailboxes_seen": 1},
-            ),
-        ):
-            record = driver.run_one_cell(
-                scenario=scenario,
-                cell="claude-tui",
-                channel_id="42",
-                client=FakeClient(),  # type: ignore[arg-type]
-                run_id="run-1",
-                dry_run=False,
-                args=args,
-            )
-
-        self.assertEqual(
-            sent,
-            [
-                ("AgentDesk-claude-adk-claude-tui-2-e2e", ("STALE_DRAFT",)),
-                ("AgentDesk-claude-adk-claude-tui-2-e2e", ("C-u",)),
-                ("AgentDesk-claude-adk-claude-tui-2-e2e", ("final prompt",)),
-                ("AgentDesk-claude-adk-claude-tui-2-e2e", ("C-m",)),
-            ],
-        )
-        self.assertEqual([sleep for sleep in sleeps if sleep == 0.35], [0.35, 0.35, 0.35])
-        self.assertEqual(
-            record["tmux_key_sequences"],
-            [
-                {
-                    "session": "AgentDesk-claude-adk-claude-tui-2-e2e",
-                    "count": 4,
-                    "mode": "per_key",
-                    "key_interval_s": 0.35,
-                }
-            ],
-        )
-
-    def test_send_keys_sequence_wait_guard_uses_inferred_direct_prompt(self):
-        class FakeClient:
-            base_url = "http://agentdesk.test"
-
-            def send_control(self, channel_id, content):  # noqa: ARG002
-                return {"id": "1"}
-
-            def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
-                return []
-
-        args = Namespace(
-            cell="claude-tui",
-            channel_id="42",
-            thread_channel_id=None,
-            queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-        )
-        scenario = {
-            "id": "E-21",
-            "agent_mode": "real_live",
-            "steps": [
-                {
-                    "send_keys_sequence": {
-                        "keys": ["STALE_DRAFT", "C-u", "final prompt", "C-m"],
-                    }
-                },
-                {"wait_for_discord_text": "TAIL", "timeout_s": 1},
-            ],
-            "assertions": [],
-        }
-        prompts: list[str | None] = []
-
-        def fake_wait(**kwargs):
-            prompts.append(kwargs.get("prompt"))
-            return {"id": "2", "content": "TAIL", "author": {"bot": True}}, []
-
-        with (
-            patch("run_tui_relay.time.sleep", return_value=None),
-            patch("run_tui_relay.tmux.send_keys", return_value=True),
-            patch("run_tui_relay._read_api_json", return_value=(200, {})),
-            patch(
-                "run_tui_relay.wait_for_discord_text_with_tui_idle_draft_guard",
-                side_effect=fake_wait,
-            ),
-            patch(
-                "run_tui_relay.assert_cell_idle",
-                return_value={"status": "idle", "mailboxes_seen": 1},
-            ),
-        ):
-            driver.run_one_cell(
-                scenario=scenario,
-                cell="claude-tui",
-                channel_id="42",
-                client=FakeClient(),  # type: ignore[arg-type]
-                run_id="run-1",
-                dry_run=False,
-                args=args,
-            )
-
-        self.assertEqual(prompts, ["final prompt"])
-
-    def test_assert_session_preserved_detects_recreated_tmux_session(self):
-        before = {
-            "session_name": "AgentDesk-codex-adk-codex-tui-e2e",
-            "pane_count": 1,
-            "panes": [
-                {
-                    "pane_id": "%1",
-                    "pid": 100,
-                    "cwd": "/tmp/adk-codex-tui-e2e",
-                    "session_name": "AgentDesk-codex-adk-codex-tui-e2e",
-                }
-            ],
-        }
-        after_identity = driver.tmux.SessionIdentity(
-            session_name="AgentDesk-codex-adk-codex-tui-e2e",
-            panes=(
-                driver.tmux.PaneInfo(
-                    pane_id="%1",
-                    pid=200,
-                    cwd="/tmp/adk-codex-tui-e2e",
-                    session_name="AgentDesk-codex-adk-codex-tui-e2e",
-                ),
-            ),
-        )
-
-        with patch("run_tui_relay.tmux.session_identity", return_value=after_identity):
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                driver.assert_session_preserved(
-                    before=before,
-                    cell="codex-tui",
-                    channel_id="42",
-                    scenario={"id": "E-X"},
-                )
-
-        self.assertIn("tmux session identity changed", str(ctx.exception))
-
-
 class ScenarioTeardown(unittest.TestCase):
     def test_run_scenario_includes_provider_hold_evidence_in_report_record(self):
         class FakeClient:
@@ -2524,13 +1917,12 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "1"}
 
         args = Namespace(
-            cell="claude-tui",
+            cell="claude-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
         )
         scenario = {
@@ -2611,13 +2003,12 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": str(len(self.control_messages))}
 
         args = Namespace(
-            cell="claude-tui",
+            cell="claude-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
         )
         scenario = {"id": "E-21", "agent_mode": "real_live", "steps": [], "assertions": []}
@@ -2625,7 +2016,6 @@ class ScenarioTeardown(unittest.TestCase):
             "assertions": [],
             "relay_count": 1,
             "raw_count": 2,
-            "tmux_key_sequences": [{"mode": "per_key", "count": 4}],
             "wait_timeouts": [{"classification": "direct_input_notified_no_tail_observed"}],
             "agent_mode": "real_live",
             "agent_mode_actual": "real_live",
@@ -2649,7 +2039,6 @@ class ScenarioTeardown(unittest.TestCase):
         self.assertEqual(result["status"], "fail")
         self.assertEqual(result["relay_count"], 1)
         self.assertEqual(result["raw_count"], 2)
-        self.assertEqual(result["tmux_key_sequences"], partial["tmux_key_sequences"])
         self.assertEqual(result["wait_timeouts"], partial["wait_timeouts"])
         self.assertEqual(
             result["failure_attribution"]["wait_timeout_classifications"],
@@ -2674,13 +2063,12 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "101"}
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_agent_mode="real_live",
         )
@@ -2734,13 +2122,12 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "101"}
 
         args = Namespace(
-            cell="claude-tui",
+            cell="claude-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_agent_mode="real_live",
         )
@@ -2808,13 +2195,12 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "101"}
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_agent_mode="real_live",
         )
@@ -2872,13 +2258,12 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "101"}
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_agent_mode="real_live",
         )
@@ -2927,13 +2312,12 @@ class ScenarioTeardown(unittest.TestCase):
                 raise RuntimeError("dispatch refused before provider contact")
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_agent_mode="real_live",
         )
@@ -2964,61 +2348,6 @@ class ScenarioTeardown(unittest.TestCase):
             client.control_messages,
         )
 
-    def test_run_scenario_does_not_mark_real_provider_when_direct_input_send_fails(self):
-        class FakeClient:
-            base_url = "http://agentdesk.test"
-
-            def __init__(self):
-                self.control_messages: list[str] = []
-
-            def send_control(self, channel_id, content):  # noqa: ARG002
-                self.control_messages.append(content)
-                return {"id": str(len(self.control_messages))}
-
-            def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
-                return []
-
-        args = Namespace(
-            cell="claude-tui",
-            channel_id="42",
-            thread_channel_id=None,
-            reset_before_each=False,
-            dry_run=False,
-            queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
-            allow_destructive=False,
-            required_agent_mode="real_live",
-        )
-        scenario = {
-            "id": "E-X",
-            "agent_mode": "real_live",
-            "steps": [{"send_keys": "hello"}],
-            "assertions": [],
-        }
-        client = FakeClient()
-
-        with (
-            patch("run_tui_relay.time.sleep", return_value=None),
-            patch("run_tui_relay.tmux.send_keys", return_value=False),
-        ):
-            result = driver.run_scenario(
-                scenario,
-                args=args,
-                run_id="run-1",
-                client=client,  # type: ignore[arg-type]
-            )
-
-        self.assertEqual(result["status"], "fail")
-        self.assertFalse(result["real_provider_contacted"])
-        self.assertEqual(result["agent_mode_actual"], "none")
-        self.assertFalse(result["agent_mode_contract"]["satisfied"])
-        self.assertEqual(result["failure_attribution"]["source"], "assertion")
-        self.assertIn("tmux send-keys failed", result["reason"])
-        self.assertTrue(
-            any(message.startswith("### E2E TEARDOWN") for message in client.control_messages),
-            client.control_messages,
-        )
-
     def test_run_scenario_preserves_partial_concurrent_send_success(self):
         class FakeClient:
             base_url = "http://agentdesk.test"
@@ -3039,13 +2368,12 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "101"}
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_agent_mode="real_live",
         )
@@ -3095,13 +2423,12 @@ class ScenarioTeardown(unittest.TestCase):
                 return []
 
         args = Namespace(
-            cell="codex-tui",
+            cell="codex-pipe",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
             dry_run=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-            hard_reset_session_each=False,
             allow_destructive=False,
         )
         scenario = {"id": "E-X", "agent_mode": "none", "steps": [], "assertions": []}
@@ -3128,149 +2455,16 @@ class ScenarioTeardown(unittest.TestCase):
         )
 
 
-class Issue3797E16QuiescenceRelease(unittest.TestCase):
-    """#3797: E-16 is an executable live scenario, not a #2935 stub."""
-
-    def setUp(self):
-        self.scenarios_dir = ROOT / "tests" / "e2e" / "tui_relay" / "scenarios"
-        self.e16 = next(
-            scenario
-            for scenario in driver.load_scenarios(self.scenarios_dir / "retired", cell="claude-tui")
-            if scenario.get("id") == "E-16"
-        )
-
-    def test_e16_metadata_is_executable_live_real_provider(self):
-        self.assertNotIn("skip_reason", self.e16)
-        self.assertEqual(driver.scenario_agent_mode(self.e16), "real_live")
-        self.assertEqual(driver.scenario_coverage_class(self.e16), "live")
-        # The second prompt must be sent before the second marker wait, with no
-        # intervening wait_idle_s — that is the post-delivery release window.
-        step_keys = [next(iter(step)) for step in self.e16["steps"]]
-        self.assertEqual(
-            step_keys,
-            [
-                "send_prompt",
-                "wait_for_discord_text",
-                "send_prompt",
-                "wait_for_discord_text",
-                "wait_idle_s",
-                "assert_health",
-            ],
-        )
-
-    def test_e16_immediate_followup_relays_both_markers_and_returns_idle(self):
-        class FakeClient:
-            base_url = "http://agentdesk.test"
-
-            def __init__(self):
-                self.next_id = 5000
-                self.prompts: list[str] = []
-                self.rows: list[dict] = []
-
-            def _id(self) -> str:
-                self.next_id += 1
-                return str(self.next_id)
-
-            def send_control(self, channel_id, content):  # noqa: ARG002
-                return {"id": self._id()}
-
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
-                self.prompts.append(content)
-                return {"id": self._id()}
-
-            def fetch_messages(self, channel_id, *, after_id=None, limit=100):  # noqa: ARG002
-                return [row for row in self.rows
-                        if after_id is None or int(row["id"]) > int(after_id)][:limit]
-
-        client = FakeClient()
-        idle_calls: list[dict] = []
-
-        def fake_wait(**kwargs):
-            needle = str(kwargs.get("needle"))
-            message = {
-                "id": client._id(),
-                "content": needle,
-                "author": {"id": "adk-relay-bot", "bot": True},
-                "type": 0,
-                "timestamp": "2026-05-31T00:00:00Z",
-            }
-            client.rows.append(message)
-            return message, [message]
-
-        def fake_idle(**kwargs):
-            idle_calls.append(kwargs)
-            return {
-                "status": "idle",
-                "channel_id": kwargs.get("channel_id"),
-                "mailboxes_seen": 1,
-                "queue_files_clear": True,
-                "mailbox_idle_evidence": {
-                    "agent_turn_status": "idle",
-                    "queue_depth": 0,
-                    "has_cancel_token": False,
-                    "active_user_message_id": None,
-                    "relay_health": {"pending_discord_callback_msg_id": None},
-                },
-            }
-
-        args = Namespace(
-            cell="claude-tui",
-            channel_id="42",
-            thread_channel_id=None,
-            queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
-        )
-
-        with (
-            patch("run_tui_relay.time.sleep", return_value=None),
-            patch(
-                "run_tui_relay.wait_for_discord_text_with_tui_idle_draft_guard",
-                side_effect=fake_wait,
-            ),
-            patch("run_tui_relay.assert_health", return_value={"status": "healthy"}),
-            patch("run_tui_relay.assert_cell_idle", side_effect=fake_idle),
-            patch("run_tui_relay.send_teardown_marker", return_value=None),
-        ):
-            record = driver.run_one_cell(
-                scenario=self.e16,
-                cell="claude-tui",
-                channel_id="42",
-                client=client,  # type: ignore[arg-type]
-                run_id="run-1",
-                dry_run=False,
-                args=args,
-            )
-
-        # Two real prompts dispatched, both markers relayed, all scenario
-        # assertions plus the post-scenario idle invariant passed.
-        self.assertEqual(len(client.prompts), 2)
-        self.assertIn("[E2E:E16:ONE]", client.prompts[0])
-        self.assertIn("[E2E:E16:TWO]", client.prompts[1])
-        self.assertTrue(record["real_provider_contacted"])
-        self.assertEqual(record["agent_mode_actual"], "real_live")
-        self.assertEqual(record["coverage_class_actual"], "live")
-        self.assertEqual(len(idle_calls), 1)
-        idle_specs = [
-            entry
-            for entry in record["assertions"]
-            if entry.get("spec", {}).get("post_scenario_cell_idle")
-        ]
-        self.assertEqual(len(idle_specs), 1)
-        self.assertTrue(idle_specs[0]["passed"])
-        self.assertEqual(
-            idle_specs[0]["details"]["mailbox_idle_evidence"]["queue_depth"], 0
-        )
-
-
 class _OutcomeFixture:
     def setUp(self):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.args = Namespace(
-            cell="claude-tui", channel_id="99", thread_channel_id=None,
+            cell="claude-pipe", channel_id="99", thread_channel_id=None,
             base_url="http://agentdesk.test", scenarios=str(self.root), filter=None,
             output=str(self.root / "run"), phase_deadline_s=None, dry_run=False,
-            reset_before_each=False, hard_reset_session_each=False, allow_destructive=True,
+            reset_before_each=False, allow_destructive=True,
             required_agent_mode=None, required_coverage_class=None,
             queue_runtime_root=str(self.root / "runtime"), restart_target_override=None,
             restart_script=None, handoff_to_agent=None, handoff_from_agent=None,
@@ -3281,18 +2475,18 @@ class _OutcomeFixture:
             send_prompt=Mock(return_value={"id": "111"}),
             send_control=Mock(return_value={"id": "100"}), fetch_messages=Mock(return_value=[]),
         )
+        self.client.wait_for_message = driver.discord.DiscordClient.wait_for_message.__get__(self.client)
         self.real_idle = driver.assert_cell_idle
         self.real_api = driver._read_api_json
         self.real_detail = driver._read_health_detail
         self.blocked = self.stub(driver.subprocess, "run", side_effect=AssertionError("real process forbidden"))
         self.stub(driver.urllib.request, "urlopen", side_effect=AssertionError("real network forbidden"))
         self.stub(driver.lease, "acquire", side_effect=lambda *a, **k: contextlib.nullcontext())
-        self.stub(driver.lease, "_read_lease", return_value={"run_id": "claude-tui-run"})
+        self.stub(driver.lease, "_read_lease", return_value={"run_id": "claude-pipe-run"})
         self.stub(driver, "_arm_phase_deadline", return_value="inert")
         self.stub(driver, "_disarm_phase_deadline")
         self.stub(driver.time, "sleep")
         self.stub(driver, "reset_channel_state", side_effect=AssertionError("reset forbidden"))
-        self.stub(driver, "hard_reset_provider_session", side_effect=AssertionError("hard reset forbidden"))
         self.idle = self.stub(driver, "assert_cell_idle", return_value={"status": "idle"})
         self.detail = self.stub(driver, "_read_health_detail", return_value=_health_detail(_idle_mailbox("99", "claude")))
         self.api = self.stub(driver, "_read_api_json", side_effect=lambda base, path, **k: (200, {"cluster_standby": False, "status": "healthy", "ok": True, "fully_recovered": True}) if path == "/api/health" else (200, {"sessions": []}))
@@ -3312,7 +2506,7 @@ class _OutcomeFixture:
         output = io.StringIO()
         with patch.object(driver, "load_scenarios", return_value=list(scenarios)), contextlib.redirect_stdout(output):
             rc = driver.main()
-        report = json.loads((self.root / "run/report.claude-tui.json").read_text())
+        report = json.loads((self.root / "run/report.claude-pipe.json").read_text())
         self.blocked.assert_not_called()
         return rc, report, output.getvalue()
 
@@ -3541,7 +2735,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
             rc, report, output = self.main_result(self.scenario("E-SELECTED"), self.scenario("E-NEXT"))
         self.assertEqual((rc, [row["id"] for row in report["scenarios"]]), (1, ["E-SELECTED"]))
         row = report["scenarios"][0]
-        self.assertEqual((row["cell"], row["provider"], row["runtime"]), ("claude-tui", "claude", "tui"))
+        self.assertEqual((row["cell"], row["provider"], row["runtime"]), ("claude-pipe", "claude", "pipe"))
         self.assertIn("E-SELECTED phase unevaluable", row["reason"])
         self.assertEqual(report["totals"]["unevaluable"], 1)
         self.assert_unevaluable(row)
@@ -3688,18 +2882,11 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
 
     def test_invalid_operator_policy_fails_before_discord(self):
         baseline = self.scenario(steps=[{"assert_health": {"allowed_degraded_reasons": "operator_baseline"}}])
-        e22 = self.scenario("E-22")
-        e22["assertions"] = [{"no_duplicate_marker_with_known_gap": {
-            "marker": driver.known_gap.PRE, "known_gap": driver.known_gap.PROFILE,
-        }}]
         cases = (
             (baseline, "null", "AGENTDESK_E2E_RELAY_POLICY"),
             (baseline, '{"allowed_degraded_reasons":["tui_o:released:*"]}', "allowed_degraded_reasons"),
             (baseline, '{"allowed_degraded_reasons":["target_mailbox:claude:pending_queue_depth<=2"]}',
              "allowed_degraded_reasons"),
-            (e22, '{}', "e22_channel_id"),
-            (e22, '{"e22_channel_id":42}', "e22_channel_id"),
-            (e22, '{"e22_channel_id":"042"}', "e22_channel_id"),
         )
         for scenario, policy, error_field in cases:
             with self.subTest(policy=policy), patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": policy}):
@@ -3788,9 +2975,9 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
             with self.subTest(refused=refused, finalizing=detail["global_finalizing"]), patch.object(driver, "_read_health_detail", side_effect=self.real_detail), patch.object(driver, "_read_api_json", side_effect=self.real_api), patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({"/api/health/detail": [(503, detail)], "/api/sessions": [(200, {"sessions": []})]})):
                 if refused:
                     with self.assertRaises(assertions.AssertionError) as caught:
-                        driver._guard_no_foreign_active_turns(self.args.base_url, "99", "claude-tui", finalizing_drain_timeout_s=0)
+                        driver._guard_no_foreign_active_turns(self.args.base_url, "99", "claude-pipe", finalizing_drain_timeout_s=0)
                     self.assertNotIsInstance(caught.exception, driver.HarnessEvidenceError)
-                else: driver._guard_no_foreign_active_turns(self.args.base_url, "99", "claude-tui")
+                else: driver._guard_no_foreign_active_turns(self.args.base_url, "99", "claude-pipe")
         for status, payload, path in ((503, {"error": "offline"}, "/api/health"), (503, {"status": "healthy", "ok": True, "fully_recovered": True}, "/api/health/detail"), (502, idle, "/api/health/detail"), (503, idle, "/api/sessions")):
             with self.subTest(status=status, path=path), patch.object(driver.urllib.request, "urlopen", return_value=FakeResponse(status, payload)):
                 with self.assertRaises(driver.HarnessEvidenceError): self.real_api(self.args.base_url, path)
@@ -3805,7 +2992,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
                     with patch.object(driver.time, "monotonic", side_effect=lambda: next(ticks)), patch.object(driver, "_read_api_json", side_effect=sequence), patch.object(driver, "_read_health_detail", side_effect=sequence):
                         with self.assertRaises(expected) as caught:
                             if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0)
-                            else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-tui", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
+                            else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-pipe", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
                         self.assertEqual(isinstance(caught.exception, driver.HarnessEvidenceError), expected is driver.HarnessEvidenceError)
         with patch.object(driver.time, "monotonic", return_value=0), patch.object(driver, "_assert_health_once", side_effect=bad) as attempt:
             with self.assertRaises(assertions.AssertionError) as caught: driver.assert_health(self.args.base_url, {"timeout_s": 1, "poll_interval_s": 0})
@@ -3815,7 +3002,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         for probe in ("health", "idle"):
             with patch.object(driver, "_read_api_json", side_effect=[bad, (200, {"status": "healthy", "ok": True, "fully_recovered": True})]), patch.object(driver, "_read_health_detail", side_effect=[bad, _health_detail(_idle_mailbox("99", "claude"))]):
                 if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0)
-                else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-tui", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
+                else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-pipe", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
 
 
 class PhasePartialEvidenceContract(_OutcomeFixture, unittest.TestCase):
@@ -3916,7 +3103,7 @@ class PhasePartialEvidenceContract(_OutcomeFixture, unittest.TestCase):
         original_print = print
         def observe(*parts, **kwargs):
             if "→ fail" in " ".join(map(str, parts)):
-                self.assertEqual(json.loads((self.root / "run/report.claude-tui.json").read_text())["totals"]["fail"], 1)
+                self.assertEqual(json.loads((self.root / "run/report.claude-pipe.json").read_text())["totals"]["fail"], 1)
             original_print(*parts, **kwargs)
         with patch("builtins.print", side_effect=observe):
             rc, report, _ = self.main_result(self.scenario("E-FIRST"), self.scenario("E-SECOND"))
@@ -4047,11 +3234,11 @@ class E37CodexModelLocalControl(unittest.TestCase):
                         turn(sent["/model"], now + 0.3, now + 0.8)
                 return seen
 
-        client = Client()
+            def wait_for_message(self, channel_id, *, predicate, after_id=None, **_):
+                observed = self.fetch_messages(channel_id, after_id=after_id)
+                return next((m for m in observed if predicate(m)), None), observed
 
-        def fake_wait(**kwargs):
-            observed = client.fetch_messages(kwargs["channel_id"], after_id=kwargs["after_id"])
-            return next((m for m in observed if kwargs["needle"] in m["content"]), None), observed
+        client = Client()
 
         def fake_api(base_url, path, *, timeout=5.0):  # noqa: ARG001
             now = request()
@@ -4083,7 +3270,6 @@ class E37CodexModelLocalControl(unittest.TestCase):
             patch("run_tui_relay.time.sleep", side_effect=sleep),
             patch("run_tui_relay.time.monotonic", side_effect=lambda: clock[0]),
             patch("run_tui_relay._read_api_json", side_effect=fake_api),
-            patch("run_tui_relay.wait_for_discord_text_with_tui_idle_draft_guard", side_effect=fake_wait),
             patch("run_tui_relay.assert_cell_idle", return_value={"status": "idle", "mailboxes_seen": 1}),
         ):
             return driver.run_one_cell(scenario=scenario, cell="codex-pipe", channel_id="42", client=client,
@@ -4130,7 +3316,7 @@ class TurnActiveProbe(unittest.TestCase):
     def test_busy_on_listed_send_passes_idle_or_other_turn_fails(self):
         hold = "1513677517250000000"
         probe = lambda box, ids: driver._assert_target_turn_active(  # noqa: E731
-            {"mailboxes": [box]}, channel_id="99", cell="claude-tui", allowed_ids=ids)
+            {"mailboxes": [box]}, channel_id="99", cell="claude-pipe", allowed_ids=ids)
         self.assertEqual(probe(_busy_mailbox(), {hold})["active_user_message_id"], hold)
         for label, box, ids, reason in (
                 ("turn already ended", _idle_mailbox("99", "claude"), {hold}, "is idle"),

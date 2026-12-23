@@ -47,14 +47,14 @@ Every scenario must declare `agent_mode`:
 | --- | --- | --- |
 | `none` | No AgentDesk agent/provider is contacted; the harness checks local state-machine or replay fixtures only. | `E-24` local fixture replay. These can prove parser/finalization contracts, but cannot satisfy live relay gates. |
 | `controlled` | A deterministic test agent, fake provider, scripted responder, or controlled runtime hook owns completion. | Future fake-provider / production-parser injection. A deterministic forced quiescence timeout would also land here once a runtime hook exists. |
-| `real_live` | The scenario sends work through a real provider/cell and live Discord/runtime boundary. | Normal relay matrix prompts, direct TUI input, cross-channel `E-11`, restart-guard `E-17`, and post-deploy relay continuity smoke. |
+| `real_live` | The scenario sends work through a real provider/cell and live Discord/runtime boundary. | Normal relay matrix prompts, cross-channel `E-11`, restart-guard `E-17`, and post-deploy relay continuity smoke. |
 
 Every scenario must also declare `coverage_class`:
 
 | `coverage_class` | Use when | Gate behavior |
 | --- | --- | --- |
 | `live` | The row exercises the live Discord/runtime/provider path, or a controlled production-parser/hook path that is allowed to count as live coverage while `agent_mode` records whether a real provider was contacted. | Can satisfy `--required-coverage-class live` if its actual class remains live. |
-| `fixture` | The row replays deterministic local data without Discord, tmux, dcserver, or provider contact. | Useful parser/finalization coverage, but fails `--required-coverage-class live`. |
+| `fixture` | The row replays deterministic local data without Discord, dcserver, or provider contact. | Useful parser/finalization coverage, but fails `--required-coverage-class live`. |
 | `unsupported-known-gap` | The row is a machine-readable gap placeholder with `skip_reason` and acceptance criteria. | Excluded from green live-gate claims and fails `--required-coverage-class live`. |
 
 `agent_mode` and `coverage_class` are independent axes. A future safe
@@ -131,7 +131,6 @@ setup/send/fetch HTTP, response wait, record poll, final refetch, idle check, an
 teardown, but it is deliberately not the component sum. Expiry is a fail-open
 finding after `DEPLOY_OK`.
 
-#5264 is a hard prerequisite only for default `claude-tui` live acceptance.
 `claude-pipe` is allowed as `partial coverage`, but is not S8 TUI-surface
 evidence. The minimum positive claim is: 이 노드의 이번 배포 세대에서 E-35의
 한 short-response normal Discord turn이 confirmed durable record funnel을
@@ -162,8 +161,7 @@ independent enforcement stages**:
 
 When `.generation` remains absent, ledger-only state cannot satisfy the
 receipt/frontier conjunct. Adoption can create the marker first and allow the
-redundant current-generation defenses to pass together, so without #5264 default
-`claude-tui` acceptance can be a nondeterministic green. An E-35 PASS also includes
+redundant current-generation defenses to pass together. An E-35 PASS also includes
 post-scenario mailbox/queue idle evidence. The safety gate depends directly on
 private `lease._read_lease` because no public read API exists; an underscore-
 function refactor can leave E-35 fail-closed and `unevaluable` until the coupling
@@ -178,8 +176,8 @@ durability evidence or broaden E-35 to the excluded paths.
 
 Covered P0/P1 backlog items:
 
-- `tool_use->text completeness`: `E-22`, Claude relay-backed pipe/TUI cells.
-- `stop-mid-turn`: `E-18`, relay-backed pipe/TUI cells, destructive-gated.
+- `tool_use->text completeness`: `E-22`, the Claude pipe and Herdr cells.
+- `stop-mid-turn`: `E-18`, the pipe and Herdr cells, destructive-gated.
 - `cron self-prompt relay`: `E-13` covers the available Claude Code
   `ScheduleWakeup`/monitor self-prompt path on `claude-pipe`; `E-24` adds the
   deterministic local `CronCreate`/`Background` fixture primitive.
@@ -208,7 +206,7 @@ feature_coverage:
   schema: 1
   claims:
     - feature_id: message-delivery
-      host: tmux
+      host: herdr
       provider: claude
       surface: channel
       state: idle
@@ -232,7 +230,7 @@ features:
     needs_live: true
     test_names: []
     applicable:
-      - host: tmux
+      - host: herdr
         provider: claude
         surface: channel
         state: idle
@@ -291,8 +289,7 @@ also be actual action keys in that scenario's `assertions`. They are not
 invocation IDs, and assertion entries still accept only `requires_feature`
 as sibling metadata. `wait_for_*` steps do not count as assertion operations.
 
-Supported claim cell mappings are `claude-tui` → `tmux/claude`,
-`codex-tui` → `tmux/codex`, `claude-herdr` → `herdr/claude`, and
+Supported claim cell mappings are `claude-herdr` → `herdr/claude` and
 `codex-herdr` → `herdr/codex`. Pipe and empty orchestration cell lists do not
 establish a TUI combination. A claim must include every matching row's
 `required_assertion_ids`; thread and busy combinations also automatically need
@@ -341,7 +338,7 @@ with `--check`.
 Full matrix baseline:
 
 ```bash
-scripts/e2e/run_multi_provider_matrix.py --twice
+scripts/e2e/run_multi_provider_matrix.py --twice --herdr-endpoint "$E2E_HERDR_ENDPOINT"
 ```
 
 The matrix runner looks up channel ids from
@@ -375,7 +372,7 @@ runtime, worker agent, channel id, run id, raw failure attribution,
 Cell report schema version 2 adds feature accounting while retaining the existing
 `pass`/`fail`/`skipped` scenario totals. Consumers must ignore unknown fields and
 must not sum every value in `totals`: the additional counts describe coverage.
-For the pipe/TUI driver, `AGENTDESK_E2E_FEATURES` is an explicit operator attestation
+For the pipe cells, `AGENTDESK_E2E_FEATURES` is an explicit operator attestation
 of the target's enabled features. Set it to an empty string to attest that all
 gated features are disabled, or to a comma-separated list such as
 `two_message_panel,e2e_discord_control`. An unset, unreadable or malformed list
@@ -416,14 +413,14 @@ configuration before the live invocation.
 python3 scripts/e2e/post_deploy_relay_continuity.py --self-check
 python3 scripts/e2e/post_deploy_relay_continuity.py --fixture pass
 python3 scripts/e2e/post_deploy_relay_continuity.py \
-    --cell claude-tui \
+    --cell claude-herdr \
     --dry-run \
     --deploy-command 'AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1 scripts/deploy-release.sh'
 ```
 
-The live form adds `--confirm-live` and runs only TUI cells (`claude-tui` or
-`codex-tui`) through `E-9,E-19` with the release deploy command as the restart
-boundary. See
+The live form adds `--confirm-live`, `--herdr-endpoint` and
+`--herdr-isolated-server`, and runs only `claude-herdr` or `codex-herdr` through
+`E-9,E-19` with the release deploy command as the restart boundary. See
 [`docs/runbooks/post-deploy-relay-continuity-smoke.md`](../runbooks/post-deploy-relay-continuity-smoke.md)
 for the full runbook and pass/fail evidence.
 
@@ -431,53 +428,12 @@ Auto-queue harnesses use the same lane vocabulary. The sandbox
 auto-queue preflight defaults to `agent_mode=none` or a controlled finalizer
 because it validates generate/dispatch/slot/entry/run truth, not LLM behavior.
 
-Destructive steps (`restart_dcserver`, `kill_pane`, `send_keys_no_enter`,
-`cancel_turn`) are gated by both `--allow-destructive` and
-`AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1`.
+Destructive steps (`restart_dcserver`, `cancel_turn`) are gated by both
+`--allow-destructive` and `AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1`.
 Before a destructive restart, the driver now fails closed if
 `/api/health/detail.mailboxes` shows any foreign channel/provider with active
 mailbox state, cancel token, inflight state, queue depth, recovery/finalizing
 state, pending Discord callback, stale thread proof, or relay stall state.
-
-### Mid-turn provider SIGKILL (`--midturn-kill`)
-
-`run_tui_relay.py --cell codex-tui|claude-tui --midturn-kill --allow-destructive`
-(with `AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1`) runs only scenario `MK-1` from
-`scripts/e2e/tui_relay/midturn_kill.py`. It is not a YAML scenario, so default
-and `--filter` sweeps never select it, and YAML cannot use its steps.
-
-- Target: the cell's provider process only. The harness follows the runtime
-  session record (`sessions/*-<session>.owner`, `runtime-kind`, launch script
-  `AGENTDESK_BINDING_CONTEXT`) to a binding whose `tmux_session`, `channel_id`,
-  provider and owner match the run, then the session's single live pane. A
-  wrapper pane process (Codex `node`) is never signalled; its one native
-  `codex` child is. The agent must end in `-e2e`; Herdr and pipe cells are
-  refused. dcserver, the tmux server and the harness itself are protected.
-- Before any send, the newest runtime binding of the cell's session must name
-  `--channel-id` and the target mailbox must have no busy reason. The mode
-  turns off the pre-scenario force-cancel reset, which tears down an idle tmux
-  session.
-- Hold: the E2E worker roles forbid shell commands, so Claude keeps the turn
-  running with a fixed chain of `Read` calls after the early marker. Codex has
-  only the shell command; on `codex-tui` it answers the early marker as its
-  final answer, and the run fails before any kill (`provider not observed
-  mid-turn`).
-- Kill: the identity is first read once the hold prompt's early marker is in
-  the provider inflight row with a tool running (`provider_hold_observed`) and
-  the mailbox is busy. Right before `SIGKILL` it is read again; any change of
-  pid, start time, cmdline, parent, pane or binding refuses without a signal.
-  The turn's inflight row is also read again: it must still be this turn, hold
-  the early marker without the final one, and have no committed terminal
-  delivery. A delivery-only busy mailbox does not license the kill.
-- Verdicts (`midturn_kill.capabilities` in the report): `provider_killed`,
-  `turn_settled` (two polls in a row with a readable idle mailbox, empty queue
-  files and no live processing status as any message's current text, within
-  300 s; a first idle poll at the deadline is not enough),
-  `pre_kill_output_delivered` (the early marker in a provider-bot body within
-  30 s of settlement; otherwise the run fails before the follow-up is sent),
-  `next_turn_new_provider` (a fresh marker answered by the provider bot after
-  the follow-up, by a process other than the killed pid/start time). Each
-  failing capability fails its own step, so the run cannot pass with one.
 
 Health waits parse the JSON payload, not just HTTP 2xx. By default a run is
 considered ready only when the health body is healthy (`status: healthy`, `ok`
@@ -535,20 +491,10 @@ the provider must not yet have relayed `marker_absent`. `E-63` uses it to prove
 A, B and the restart land while the HOLD turn is still running.
 
 Control-flow steps include `cancel_turn` (POSTs
-`/api/turns/<channel_id>/cancel?force=<bool>` and remains destructive-gated),
+`/api/turns/<channel_id>/cancel?force=<bool>` and remains destructive-gated) and
 `send_prompts_concurrent` (starts multiple prompt dispatches without the normal
-per-step sleep), `capture_session_identity`, and `assert_session_preserved`
-(compares tmux session name, pane ids, pane pids, and cwd after restart).
-`send_keys_sequence` sends explicit tmux key args such as `C-u` and `C-m`.
-By default it uses one tmux `send-keys` call; scenarios can set
-`key_interval_s` to send the same ordered key list one key at a time when a TUI
-composer must process a control key before Enter. When `/api/health/detail` lists the
-channel under `herdr.configured_channels`, the same keys go to the one Herdr
-pane running the cell's provider in `workspaces/<cell agent>`
-(`herdr pane send-keys` for mapped key names, `herdr pane send-text` for text);
-no such pane or more than one fails the step. `wait_for_raw_discord_text` with
-`required: false` records the text under `observed_notices` instead of failing
-when it does not arrive.
+per-step sleep). `wait_for_raw_discord_text` with `required: false` records the
+text under `observed_notices` instead of failing when it does not arrive.
 
 Observation assertions now include negative and edit-aware primitives:
 `raw_text_absent`, `marker_absent`, `chrome_count`,
@@ -567,7 +513,7 @@ Latency budgets use the first prompt timestamp to make
 timestamp exists but no later timestamped relay body is observed, the assertion
 fails instead of silently no-oping. Current baselines are deliberately loose:
 simple/turn-separation cases use 240s, restart/compact/long-response cases use
-300s, scheduled wakeup uses 360s, and the tmux-kill/cancel guards use 180s to
+300s, scheduled wakeup uses 360s, and the cancel guard uses 180s to
 bound the prompt-to-first-relay phase before the destructive step. Raw-message
 budgets count status chrome but exclude harness-sent control/prompt messages
 unless a scenario opts into `include_our_send`.
@@ -596,7 +542,7 @@ falls inside one read gap is unevaluable, never a pass. The final JSON report ke
 `send_discord_prompt` (the direct turn API does not exercise Discord intake);
 it probes hosts before that send and right after the first awaited answer: no
 session before and one after passes; a session already present is
-`not_applicable` (use a fresh thread or `--hard-reset-session-each`).
+`not_applicable` (use a fresh thread).
 `session_host: {expect: configured|tmux|herdr}` requires the session on exactly
 the expected host; `configured` means Herdr when `/api/health/detail` lists the
 channel (for a thread, its parent) under `herdr.configured_channels`. Hosts are
@@ -605,17 +551,17 @@ only on a clean "can't find session"/"no server running") and the target's
 non-retired row in `agentdesk herdr status` (present only when bound, same
 provider, `pane: provider_running` and `launch_evidence: recorded`; absent only
 with no row or a pane reported missing/exited/replaced). Any other tmux error,
-an unreadable or duplicate row, or an unverified pane is unevaluable. Only the single-cell runner wires these; on the Herdr runner they
-are unevaluable. Historical E-14 used these checks for its old tmux thread; it is not fresh-thread Herdr evidence.
+an unreadable or duplicate row, or an unverified pane is unevaluable. The Herdr
+runner wires the reaction assertions but not the host probes. Historical E-14 used these checks for its old tmux thread; it is not fresh-thread Herdr evidence.
 
 ## Orchestrator (`adk-e2e-orchestrator`)
 
 The orchestrator agent owns the dedicated channel and parses natural-language
 commands:
 
-- `전체 e2e 시작` → runs all 4 cells sequentially (claude-pipe → claude-tui →
-  codex-pipe → codex-tui).
-- `claude의 tui 테스트 시작`, `codex의 pipe 테스트 시작`, ... → single cell.
+- `전체 e2e 시작` → runs all 4 cells sequentially (claude-pipe → codex-pipe →
+  claude-herdr → codex-herdr).
+- `claude의 herdr 테스트 시작`, `codex의 pipe 테스트 시작`, ... → single cell.
 - `claude-pipe 시작` (explicit cell name) → single cell.
 
 The orchestrator creates a result thread on the orchestrator channel (named
@@ -677,8 +623,8 @@ release.
    invocations by parent/name. Forum and media parents require `--message`;
    pass repeatable `--tag-id <ID>` values when the parent requires or accepts
    forum tags. News parents create announcement (`NewsThread`) threads.
-2. Confirm the operator's Obsidian vault has the 7 prompt files
-   (`adk-claude-pipe-e2e.prompt.md` ... `adk-e2e-orchestrator.prompt.md`)
+2. Confirm the operator's Obsidian vault has a prompt file for each worker
+   (`adk-claude-pipe-e2e.prompt.md` ...) and `adk-e2e-orchestrator.prompt.md`
    under `~/ObsidianVault/RemoteVault/adk-config/agents/`. Re-run
    `scripts/deploy-release.sh` if the release `config/agents/` mirror is
    missing them.
@@ -720,9 +666,8 @@ yq '.agents[] | select(.id == "adk-claude-pipe-e2e") | .channels.claude.id' \
     ~/.adk/release/config/agentdesk.yaml
 ```
 
-Substitute the cell's worker agent id (`adk-<cell>-e2e`, except
-`claude-tui`, which uses `adk-claude-tui-2-e2e`). The
-orchestrator entry follows the same shape with id `adk-e2e-orchestrator`.
+Substitute the cell's worker agent id: `adk-<cell>-e2e` for a pipe cell and
+`adk-<provider>-tui-e2e` for a Herdr cell. The orchestrator entry follows the same shape with id `adk-e2e-orchestrator`.
 
 ## Health check after restart
 

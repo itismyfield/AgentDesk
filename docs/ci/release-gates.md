@@ -338,7 +338,9 @@ the live invocation. [Relay continuity runbook](../runbooks/post-deploy-relay-co
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py \
-  --cell claude-tui \
+  --cell claude-herdr \
+  --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
+  --herdr-isolated-server \
   --confirm-live \
   --deploy-command 'AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1 scripts/deploy-release.sh'
 ```

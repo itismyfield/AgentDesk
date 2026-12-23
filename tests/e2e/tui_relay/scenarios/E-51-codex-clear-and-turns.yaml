@@ -3,18 +3,11 @@ title: Codex 연속 턴 → !clear → 새 세션 턴, 턴마다 본문 정확�
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [codex-tui, codex-pipe, codex-herdr]
+cells: [codex-pipe, codex-herdr]
 isolation: required
 feature_coverage:
   schema: 1
   claims:
-    - feature_id: message-delivery
-      host: tmux
-      provider: codex
-      surface: channel
-      state: idle
-      qualifiers: {turn_origin: managed, output_path: unspecified, input_source: legacy_automation}
-      assertion_ids: [provider_text_present, no_duplicate_marker, no_duplicate_content]
     - feature_id: message-delivery
       host: herdr
       provider: codex
@@ -24,24 +17,21 @@ feature_coverage:
       assertion_ids: [provider_text_present, no_duplicate_marker, no_duplicate_content]
   references:
     - feature_id: reset-clear
-      scope: Codex TUI·Herdr 칸은 새 native 세션의 첫 프롬프트에서 직전 대화 복원과 이전 세션 ID·파일 경로를 확인한다. pipe 칸은 기존 전달 검사만 유지한다.
+      scope: Codex Herdr 칸은 새 native 세션의 첫 프롬프트에서 직전 대화 복원과 이전 세션 ID·파일 경로를 확인한다. pipe 칸은 기존 전달 검사만 유지한다.
       needs_live: true
 acceptance_criteria:
   - T1·T2 are consecutive turns; T2 is a warm follow-up on the live pane and each marker arrives exactly once
   - "!clear goes through the normal Discord text-command path and is acknowledged"
   - The first turn after !clear (AFTER_CLEAR) arrives exactly once (0 = withheld, 2+ = duplicate)
-  - Codex TUI and Herdr capture distinct native session IDs before and after clear
+  - The Codex Herdr cell captures distinct native session IDs before and after clear
   - The first post-clear rollout prompt contains AFTER_CLEAR, the restored T1 secret and a reference to the pre-clear session and its existing file
-  - The post-deploy smoke judge also requires zero composer_not_detected readiness timeouts, unexpected tmux kills and cold-resume fallbacks in the dcserver log
+  - On codex-herdr the post-deploy smoke judge also requires consecutive turns on the same pane and execution nonce
 notes: |
   Post-deploy smoke scenario. Turn inputs carry markers and the reset sends
   exactly !clear, all through the same Discord path an operator uses.
-  T1/T2 waits exceed the 45 s warm follow-up readiness timeout so a
-  failed warm follow-up still logs its kill and cold-resume fallback before
-  the run ends.
-  TUI and Herdr read the first user input in the new Codex rollout; pipe keeps its delivery checks.
+  Herdr reads the first user input in the new Codex rollout; pipe keeps its delivery checks.
 fresh_session_after_clear:
-  cells: [codex-tui, codex-herdr]
+  cells: [codex-herdr]
   secret: "[E2E:E51:{run_id}:PRIOR_SECRET]"
   remember_prompt: "응답에는 정확히 한 줄로 [E2E:E51:{run_id}:T1]만 출력해줘. 이 대화에서만 비밀 문자열 [E2E:E51:{run_id}:PRIOR_SECRET]를 기억하고 응답에는 비밀을 쓰지 마."
   assertions:

@@ -124,9 +124,9 @@ provision:
 1. A running dcserver exposing `/api/health` and `/api/health/detail` with mailbox
    evidence. Discord POSTs go through that server; Discord credentials belong
    to the server, not the Python runner.
-2. `tmux` on the runner for pipe/TUI session inspection and key injection.
-3. Authenticated real model sessions for the original four-cell matrix:
-   `claude-pipe`, `claude-tui`, `codex-pipe`, `codex-tui`. Later Herdr scenarios
+2. A Herdr server and its matching CLI for session inspection on the Herdr cells.
+3. Authenticated real model sessions for the four-cell matrix:
+   `claude-pipe`, `codex-pipe`, `claude-herdr`, `codex-herdr`. Herdr scenarios
    additionally need their declared backend and isolated-server prerequisites.
 4. Dedicated Claude/Codex E2E channels bound to the tested workers, plus a
    thread channel for `requires_thread_channel` scenarios.
@@ -149,7 +149,8 @@ runtime directory first. The variables below must identify that E2E environment:
 ```bash
 python3 scripts/e2e/run_tui_relay.py \
   --base-url "$E2E_BASE_URL" \
-  --cell claude-tui --channel-id "$E2E_CHANNEL_ID" \
+  --cell claude-herdr --channel-id "$E2E_CHANNEL_ID" \
+  --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
   --queue-runtime-root "$E2E_RUNTIME_ROOT" \
   --scenarios tests/e2e/tui_relay/scenarios --filter E-1 \
   --required-agent-mode real_live --required-coverage-class live \
@@ -176,17 +177,13 @@ List the exact approved health reasons, including any channel suffixes, in
 readiness and final health checks use the same list when they request the
 baseline.
 
-Live `claude-tui` E-22 reads `e22_channel_id` from the same JSON object. Set
-it to the channel approved for the duplicate-marker exception. The exception
-requires that ID to match the scenario target passed via `--channel-id`. This
-example uses fictional IDs.
+This example uses a fictional channel ID.
 
 ```bash
-export AGENTDESK_E2E_RELAY_POLICY='{"allowed_degraded_reasons":["tui_o:released:42"],"e22_channel_id":"43"}'
+export AGENTDESK_E2E_RELAY_POLICY='{"allowed_degraded_reasons":["tui_o:released:42"]}'
 ```
 
-Dry runs show the planned steps. Herdr uses row health and applies the
-standard duplicate-marker assertion to E-22.
+Dry runs show the planned steps. Herdr uses row health.
 
 `E-11` and `E-17` have `cells: []` and are owned by the matrix orchestrator;
 the single-cell driver does not execute them. For that matrix, pass the isolated
@@ -199,7 +196,7 @@ python3 scripts/e2e/run_multi_provider_matrix.py \
   --output out/e2e/tui_relay/manual-matrix --dry-run
 ```
 
-`E-54` also lists `claude-herdr`. A Herdr cell does not run its tmux steps but
+`E-54` runs only on `claude-herdr`, which does not run the YAML steps but
 the cases in [`herdr_stop.py`](../../../../scripts/e2e/tui_relay/herdr_stop.py):
 `E-54-AB` stops a hold with `!stop`, sends an idle `!stop` 15s later whose single
 no-active-turn reply is the early-idle witness, and requires the late sentinel to
@@ -242,8 +239,8 @@ Herdr event, or missing same-session tool-result evidence does not count as
 live GREEN. YAML registration is not evidence that the live run happened.
 
 Inspect each selected YAML's prerequisites and acceptance criteria before live
-execution. In particular, `E-36` needs exclusive `--filter E-36`,
-`--phase-deadline-s 3540`, and `--e36-intake-log`; unfiltered sweeps omit it.
+execution. In particular, `E-36` needs exclusive `--filter E-36` and
+`--phase-deadline-s 3540`; unfiltered sweeps omit it.
 `E-63` restarts while its turn is busy, so it needs the default kickstart restart;
 a `--restart-script` that drains live turns first would move the restart past the turn.
 Feature-gated scenarios also require an accurate `AGENTDESK_E2E_FEATURES`
@@ -261,10 +258,10 @@ conditionally selects these live specifications:
 
 | Scenario | Operational check and selection | Source function |
 | --- | --- | --- |
-| `E-1` | Headless relay round-trip on the configured relay cell (default `claude-tui`); not applicable when Herdr owns that channel. | `_post_deploy_smoke_check_relay_round_trip`, `--filter E-1` |
+| `E-1` | Headless relay round-trip on the configured relay cell (default `claude-herdr`); not applicable when Herdr owns that channel. | `_post_deploy_smoke_check_relay_round_trip`, `--filter E-1` |
 | `E-35` | Normal Discord short turn with exact durable receipt and covering frontier on the resolved relay cell; not applicable when Herdr owns that channel. | `_post_deploy_smoke_check_durable_record`, `--filter E-35` |
 | `E-50` | Consecutive Claude turns, `!clear`, then a new-session turn; selected only for a `claude-*` relay cell. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_run_turn_scenario E-50` |
-| `E-51` | Consecutive Codex turns, `!clear`, then a new-session turn; configured Codex cell defaults to `codex-tui`. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_run_turn_scenario E-51` |
+| `E-51` | Consecutive Codex turns, `!clear`, then a new-session turn; configured Codex cell defaults to `codex-herdr`. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_run_turn_scenario E-51` |
 
 Defaults are declared by `POST_DEPLOY_SMOKE_SCOPE`, `POST_DEPLOY_SMOKE_RELAY_CELL`
 and `POST_DEPLOY_SMOKE_CODEX_TURNS_CELL` in the deploy script's initialization.
@@ -272,8 +269,8 @@ To override the defaults, set these variables before deployment:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL` | `claude-tui` | Selects the E-1 relay cell and, for a Claude cell, E-50 (60 seconds per prompt turn). |
-| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL` | `codex-tui` | Selects the E-51 cell. An unconfigured cell is skipped. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL` | `claude-herdr` | Selects the E-1 relay cell and, for a Claude cell, E-50 (60 seconds per prompt turn). |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL` | `codex-herdr` | Selects the E-51 cell. An unconfigured cell is skipped. |
 | `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S` | 150 | Caps the entire E-51 run, including `!clear`, in seconds. |
 | `AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S` | 600 | Bounds the wait for startup recovery in seconds. A timeout records a coverage gap, not a failure. |
 | `AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES` | 500 | Limits the [post-restart log sample](../../../../scripts/e2e/post_deploy_smoke_log.sh) to this many recent lines. |
@@ -289,7 +286,7 @@ disabled gateway, missing channels and unproven/busy target state.
 make `E-35/E-50/E-51` depend on the relay channel resolved during `E-1`.
 `_post_deploy_smoke_run_turn_scenario` performs a fresh `post_deploy_turn_smoke.py preflight`.
 Before the first scenario message the smoke records the relay cell's session host
-(`relay cell=… path=herdr|tui`, from `session_hosts.herdr.channels`) and waits, at most
+(`relay cell=… path=herdr|pipe`, from `session_hosts.herdr.channels`) and waits, at most
 `AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S` seconds, until `/api/health/detail` shows a
 recovered, connected gateway and a Discord read of the channel answers; not ready by then is
 one FAIL and no scenario runs. On a Herdr-owned relay channel `E-1` (headless `turn/start`

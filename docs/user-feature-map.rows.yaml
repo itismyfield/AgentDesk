@@ -13,30 +13,6 @@ features:
   test_names:
   - scripts/e2e/tui_relay/test_assertions.py::ProviderAuthorScenarios.test_every_turn_wait_and_e36_request_is_provider_scoped
   applicable:
-  - host: tmux
-    provider: claude
-    surface: channel
-    state: idle
-    qualifiers:
-      turn_origin: managed
-      output_path: unspecified
-      input_source: legacy_automation
-    required_assertion_ids:
-    - provider_text_present
-    - no_duplicate_marker
-    - no_duplicate_content
-  - host: tmux
-    provider: codex
-    surface: channel
-    state: idle
-    qualifiers:
-      turn_origin: managed
-      output_path: unspecified
-      input_source: legacy_automation
-    required_assertion_ids:
-    - provider_text_present
-    - no_duplicate_marker
-    - no_duplicate_content
   - host: herdr
     provider: claude
     surface: channel
@@ -65,7 +41,7 @@ features:
   pending_assertions: []
 - feature_id: busy-input
   title: busy 중 입력 주입
-  visible_contract: 현재 턴 종료 전 후속 입력이 실제 host에 정확히 한 번 주입되고 수신→submit 지연이 상한 안이다. Claude Herdr 우선, tmux·Codex 대응군.
+  visible_contract: 현재 턴 종료 전 후속 입력이 실제 host에 정확히 한 번 주입되고 수신→submit 지연이 상한 안이다. Claude Herdr 우선, Codex 대응군.
   verification: '독립 instance receipt 지정 E2E: busy-input; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/discord/router/intake_gate/busy_inject.rs
@@ -86,30 +62,6 @@ features:
     - injection_latency_within
     - reaction_history_matches
   - host: herdr
-    provider: codex
-    surface: channel
-    state: busy
-    qualifiers:
-      turn_origin: managed
-      output_path: tui_o
-      input_source: human
-    required_assertion_ids:
-    - busy_injected_before_turn_end
-    - injection_latency_within
-    - reaction_history_matches
-  - host: tmux
-    provider: claude
-    surface: channel
-    state: busy
-    qualifiers:
-      turn_origin: managed
-      output_path: tui_o
-      input_source: human
-    required_assertion_ids:
-    - busy_injected_before_turn_end
-    - injection_latency_within
-    - reaction_history_matches
-  - host: tmux
     provider: codex
     surface: channel
     state: busy
@@ -145,7 +97,7 @@ features:
     - human
 - feature_id: reaction-display
   title: 입력 반응 표시
-  visible_contract: tmux/Claude managed busy 입력의 ➕ 반응은 한 번이고 📬 추가·제거는 없다. Herdr·Codex를 대응군으로 유지한다.
+  visible_contract: Herdr/Claude managed busy 입력의 ➕ 반응은 한 번이고 📬 추가·제거는 없다. Codex를 대응군으로 유지한다.
   verification: '독립 instance receipt 지정 E2E: reaction-display; 선언 검사: python3 scripts/generate_user_feature_map.py
     --validate --base-ref origin/main'
   owner: src/services/discord/router/intake_queue_transaction.rs
@@ -153,26 +105,6 @@ features:
   needs_live: true
   test_names: []
   applicable:
-  - host: tmux
-    provider: claude
-    surface: channel
-    state: busy
-    qualifiers:
-      turn_origin: managed
-      output_path: tui_o
-      input_source: human
-    required_assertion_ids:
-    - reaction_history_matches
-  - host: tmux
-    provider: codex
-    surface: channel
-    state: busy
-    qualifiers:
-      turn_origin: managed
-      output_path: tui_o
-      input_source: human
-    required_assertion_ids:
-    - reaction_history_matches
   - host: herdr
     provider: claude
     surface: channel
@@ -216,7 +148,7 @@ features:
   test_names:
   - src/services/discord/router/message_handler/provider_dispatch_codex_herdr_http_cancel_tests.rs::a_non_forced_http_cancel_settles_a_live_turn_on_its_own_abort_pg
   applicable:
-  - host: tmux
+  - host: herdr
     provider: claude
     surface: channel
     state: idle
@@ -256,7 +188,7 @@ features:
   - src/services/discord/commands/control/herdr_recovery_tests.rs::live_clear_forgets_the_retired_selector_pg
   - scripts/e2e/tui_relay/test_herdr_observe.py::HerdrTextClear.test_clear_completion_shares_the_refusal_boundary
   applicable:
-  - host: tmux
+  - host: herdr
     provider: claude
     surface: channel
     state: idle
@@ -292,34 +224,6 @@ features:
   needs_live: true
   test_names: []
   applicable:
-  - host: tmux
-    provider: claude
-    surface: thread
-    state: idle
-    qualifiers:
-      turn_origin: managed
-      output_path: tui_o
-      input_source: human
-      execution_node: preferred
-      ownership: unowned
-    required_assertion_ids:
-    - fresh_thread_node_observed
-    - actual_host_observed
-    - output_binding_observed
-  - host: tmux
-    provider: claude
-    surface: thread
-    state: busy
-    qualifiers:
-      turn_origin: managed
-      output_path: tui_o
-      input_source: human
-      execution_node: preferred
-      ownership: bound
-    required_assertion_ids:
-    - fresh_thread_node_observed
-    - actual_host_observed
-    - output_binding_observed
   - host: herdr
     provider: claude
     surface: thread
@@ -396,7 +300,7 @@ features:
   - tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_no_discord_dm_channel_resolution
   - tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_restart_reports_have_no_dm_routing
   applicable:
-  - host: tmux
+  - host: herdr
     provider: claude
     surface: dm
     state: idle
@@ -426,7 +330,7 @@ features:
   - src/services/routines/reliability_pg_tests.rs::logged_unicode_object_completion_and_next_due_run_persist_pg
   - src/services/routines/discord_log.rs::render_run_log_sections_keeps_stable_order_and_sanitizes_code_fences
   applicable:
-  - host: tmux
+  - host: herdr
     provider: claude
     surface: channel
     state: idle
@@ -487,7 +391,7 @@ features:
   - src/services/claude_tui/session/effort_launch_tests.rs::ultra_persists_and_normal_effort_turns_ultracode_off
   - scripts/e2e/tui_relay/test_driver_health.py::E37CodexModelLocalControl.test_passes_when_model_stays_local_and_prompt_with_empty_sources_is_admitted
   applicable:
-  - host: tmux
+  - host: herdr
     provider: claude
     surface: channel
     state: idle
@@ -517,7 +421,7 @@ features:
   - src/db/campaigns/tests.rs::postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg
   - src/server/web_surface/tests.rs::retired_server_campaign_routes_are_not_found_including_with_spa_installed
   applicable:
-  - host: tmux
+  - host: herdr
     provider: claude
     surface: channel
     state: idle
@@ -531,11 +435,109 @@ features:
   pending_assertions:
   - assertion_id: campaign_progress_observed
     issue: '#8120'
-    reason: legacy live-status와 상태 projection 시험은 main에 있다. server execution은 Unavailable이며 API/view 시험은 tmux/Claude/human/tui_o
+    reason: legacy live-status와 상태 projection 시험은 main에 있다. server execution은 Unavailable이며 API/view 시험은 Herdr/Claude/human/tui_o
       실행을 증명하지 않으므로 실제 campaign 진행 관측은 pending이다.
     input_sources:
     - human
-removal_reasons: []
+removal_reasons:
+- key: 'applicable:busy-input:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:busy-input:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:campaigns:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:cancel-stop:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:dm:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"dm"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:effort-model:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:message-delivery:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:message-delivery:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:reaction-display:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:reaction-display:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:reset-clear:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:routines:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:busy-input:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:busy_injected_before_turn_end'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:busy-input:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:injection_latency_within'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:busy-input:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:reaction_history_matches'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:busy-input:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:state_busy_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:busy-input:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:busy_injected_before_turn_end'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:busy-input:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:injection_latency_within'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:busy-input:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:reaction_history_matches'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:busy-input:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:state_busy_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:campaigns:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:campaign_progress_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:cancel-stop:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:cancel_effect_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:cancel-stop:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:cancel_preservation_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:dm:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"dm"}:dm_surface_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:effort-model:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:effort_model_effect_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:message-delivery:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:no_duplicate_content'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:message-delivery:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:no_duplicate_marker'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:message-delivery:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:provider_text_present'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:message-delivery:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:no_duplicate_content'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:message-delivery:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:no_duplicate_marker'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:message-delivery:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:provider_text_present'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:reaction-display:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:reaction_history_matches'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:reaction-display:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:state_busy_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:reaction-display:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:reaction_history_matches'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:reaction-display:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:state_busy_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:reset-clear:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:clear_ack_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:reset-clear:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:fresh_session_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:routines:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:routine_fired_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}:actual_host_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}:fresh_thread_node_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}:output_binding_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}:state_busy_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}:surface_thread_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}:actual_host_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}:fresh_thread_node_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}:output_binding_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'required:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}:surface_thread_observed'
+  reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
 
 # 호스트 비교는 기존 명세 적용 조합과 별도로 관리한다.
 host_parity:
@@ -550,22 +552,6 @@ host_parity:
     evidence: '`src/services/discord/router/message_handler/intake_turn.rs:161`, `src/services/turn_host.rs:212`, `src/services/herdr_launch.rs:410`.
       Cancel·clear는 아래 행. Claude/Codex의 E-50/E-51은 양쪽 4개 전달 명세'
     coverage_tuples:
-    - host: tmux
-      provider: claude
-      surface: channel
-      state: idle
-      qualifiers:
-        turn_origin: managed
-        output_path: unspecified
-        input_source: legacy_automation
-    - host: tmux
-      provider: codex
-      surface: channel
-      state: idle
-      qualifiers:
-        turn_origin: managed
-        output_path: unspecified
-        input_source: legacy_automation
     - host: herdr
       provider: claude
       surface: channel
@@ -638,22 +624,6 @@ host_parity:
         turn_origin: managed
         output_path: tui_o
         input_source: human
-    - host: tmux
-      provider: claude
-      surface: channel
-      state: busy
-      qualifiers:
-        turn_origin: managed
-        output_path: tui_o
-        input_source: human
-    - host: tmux
-      provider: codex
-      surface: channel
-      state: busy
-      qualifiers:
-        turn_origin: managed
-        output_path: tui_o
-        input_source: human
   - feature_id: busy-input
     scope: 사람이 터미널에서 먼저 시작한 턴
     tmux: native source를 관측한 뒤 busy owner 합류
@@ -671,22 +641,6 @@ host_parity:
     evidence: '`src/services/discord/router/intake_queue_transaction.rs:331,339`, `src/services/discord/router/intake_gate/busy_inject.rs`.
       [#8114 종료 댓글](https://github.com/itismyfield/AgentDesk/issues/8114)과 #8113 참조'
     coverage_tuples:
-    - host: tmux
-      provider: claude
-      surface: channel
-      state: busy
-      qualifiers:
-        turn_origin: managed
-        output_path: tui_o
-        input_source: human
-    - host: tmux
-      provider: codex
-      surface: channel
-      state: busy
-      qualifiers:
-        turn_origin: managed
-        output_path: tui_o
-        input_source: human
     - host: herdr
       provider: claude
       surface: channel
@@ -846,16 +800,6 @@ host_parity:
     evidence: '`src/services/discord/session_runtime.rs:484`, `src/services/cluster/intake_router_hook/placement.rs:16`,
       `src/services/discord/runtime_bootstrap/owner_execution.rs:70`'
     coverage_tuples:
-    - host: tmux
-      provider: claude
-      surface: thread
-      state: idle
-      qualifiers:
-        turn_origin: managed
-        output_path: tui_o
-        input_source: human
-        execution_node: preferred
-        ownership: unowned
     - host: herdr
       provider: claude
       surface: thread
@@ -875,16 +819,6 @@ host_parity:
     evidence: '`src/services/discord/session_runtime.rs:484,513`, `src/services/tui_o/channel_policy.rs:74,346`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`,
       `src/services/discord/router/intake_gate/busy_inject.rs:187`. Cancel·clear·부팅을 동일 actual child로 확인'
     coverage_tuples:
-    - host: tmux
-      provider: claude
-      surface: thread
-      state: busy
-      qualifiers:
-        turn_origin: managed
-        output_path: tui_o
-        input_source: human
-        execution_node: preferred
-        ownership: bound
     - host: herdr
       provider: claude
       surface: thread

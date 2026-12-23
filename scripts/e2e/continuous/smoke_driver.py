@@ -3,11 +3,10 @@
 It runs the same harness and judge as the post-deploy smoke, then reports the continuous driver
 schema. The harness runs inside this process, so the input writer lives and dies with the channel
 lease holder, and every input passes the turn budget gate first. A lost observation (transport
-timeout, rotated server log) is UNEVALUABLE, never FAIL.
+timeout) is UNEVALUABLE, never FAIL.
 """
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,7 +24,6 @@ SCENARIOS = REPO / "tests/e2e/tui_relay/scenarios"
 ASSERTION = "turns_delivered_once"
 TRANSPORT = re.compile(r"^(TimeoutError|socket\.timeout)\b|URL error|\bHTTP 5\d\d\b|retry budget exhausted"
                        r"|fetch transport timeout")
-FINGERPRINT_BYTES = 65536
 # Every input of these steps is a channel post that passes the turn gate; nothing else is driven here.
 GATED_STEPS = {"send_discord_prompt", "wait_for_discord_text", "wait_for_raw_discord_text", "wait_idle_s",
                "relay_author", "timeout_s"}
@@ -41,7 +39,7 @@ def _smoke():
     return post_deploy_turn_smoke, source_compare
 
 
-def observation(outcome, row, only_log_missing, withheld=None):
+def observation(outcome, row, withheld=None):
     """Map the smoke verdict; a seen duplicate or refusal stays FAIL even when an observation was also lost."""
     if outcome["classification"] == "PASS":
         return "PASS", None
@@ -52,32 +50,10 @@ def observation(outcome, row, only_log_missing, withheld=None):
     if not seen and withheld:
         # The budget gate refused an input, so the turns it kept back are not a product failure.
         return "UNEVALUABLE", withheld
-    if not seen and only_log_missing:
-        return "UNEVALUABLE", "UNOBSERVED_SERVER_LOG"
     # Only a lookup that could not be sent is unobserved; a prompt that could not be sent is not.
     if not seen and str(last).startswith("wait_for_") and TRANSPORT.search(str(row.get("reason") or "")):
         return "UNEVALUABLE", "UNOBSERVED_TRANSPORT"
     return "FAIL", outcome["observed_reason"]
-
-
-def _log_mark(path):
-    with open(path, "rb") as stream:
-        size = stream.seek(0, 2)
-        stream.seek(0)
-        return size, hashlib.sha256(stream.read(min(size, FINGERPRINT_BYTES))).hexdigest()
-
-
-def _log_excerpt(path, mark, target):
-    """Bytes the server appended during the run; a rotated log has no excerpt."""
-    try:
-        with open(path, "rb") as stream:
-            if hashlib.sha256(stream.read(min(mark[0], FINGERPRINT_BYTES))).hexdigest() != mark[1]:
-                return False
-            stream.seek(mark[0])
-            target.write_bytes(stream.read())
-        return True
-    except OSError:
-        return False
 
 
 def _transcripts(compare, host, provider, channel_id):
@@ -146,18 +122,17 @@ def run(args, config, spawn=subprocess.run):
         return refuse("SERVER_UNOBSERVABLE")
     # Idle proof, harness and judge all follow the host the server runs this channel on, not a config name.
     seen = release_host.session_host(before, channel)
-    if seen not in ("herdr", "tmux") or seen != planned.get("host"):
+    if seen != "herdr" or seen != planned.get("host"):
         return refuse(f"HOST_MISMATCH: planned={planned.get('host')} observed={seen}")
-    harness_cell, host_args = f"{provider}-{'herdr' if seen == 'herdr' else 'tui'}", []
-    if seen == "herdr":
-        endpoints = (before.get("herdr") or {}).get("endpoints")
-        if not isinstance(endpoints, dict) or len(endpoints) != 1:
-            return refuse("HERDR_ENDPOINT_AMBIGUOUS")
-        host_args = ["--herdr-endpoint", next(iter(endpoints)), "--herdr-status-bin", host["binary"]]
-        if (args.profile, args.scenario, args.cell) in RELEASE_HERDR_CELLS:
-            host_args += ["--herdr-foreign-degraded-only"]
-            for pattern in RELEASE_HERDR_REASONS:
-                host_args += ["--herdr-allowed-degraded-reason", pattern]
+    harness_cell = f"{provider}-herdr"
+    endpoints = (before.get("herdr") or {}).get("endpoints")
+    if not isinstance(endpoints, dict) or len(endpoints) != 1:
+        return refuse("HERDR_ENDPOINT_AMBIGUOUS")
+    host_args = ["--herdr-endpoint", next(iter(endpoints)), "--herdr-status-bin", host["binary"]]
+    if (args.profile, args.scenario, args.cell) in RELEASE_HERDR_CELLS:
+        host_args += ["--herdr-foreign-degraded-only"]
+        for pattern in RELEASE_HERDR_REASONS:
+            host_args += ["--herdr-allowed-degraded-reason", pattern]
     run_id = f"{args.run_id}-{args.scenario}-{harness_cell}"
     markers = smoke.expected_markers(SCENARIOS, args.scenario, run_id)
     remaining, limit = json.loads(args.budget), cell["turn_tokens"]
@@ -177,9 +152,7 @@ def run(args, config, spawn=subprocess.run):
         report["preflight_failure"] = failure or {"stage": "preflight"}
         return refuse("CELL_NOT_IDLE: " + report["preflight_failure"]["stage"])
     out = Path(config["state_dir"]) / "outputs" / "e2e" / args.run_id / f"{args.scenario}.{args.cell}"
-    needs_log = seen != "herdr"
     try:
-        log_mark = _log_mark(host["server_log"]) if needs_log else None
         write_json(out / "plan.json", {"run_id": run_id, "markers": markers, "channel_id": channel})
     except (OSError, channel_lock.LeaseError):
         return refuse("EVIDENCE_UNWRITABLE")
@@ -192,26 +165,12 @@ def run(args, config, spawn=subprocess.run):
         "--queue-runtime-root", host["runtime_root"], "--required-agent-mode", "real_live",
         "--required-coverage-class", "live", *host_args])
     gate.settle()
-    log_read = needs_log and _log_excerpt(host["server_log"], log_mark, out / "server.log")
-    counts, options = None, []
-    if log_read:
-        with open(out / "server.log", encoding="utf-8", errors="replace") as lines:
-            counts = smoke.scan_log(lines, session=smoke.cell_driver.cell_session_name(harness_cell),
-                                    channel_id=channel, launch_options=options)
-    # The excerpt holds every channel's server lines from the run window; only its counters are kept.
-    (out / "server.log").unlink(missing_ok=True)
     result = smoke._load_report(out / f"report.{harness_cell}.json")  # noqa: SLF001
-    def judged(log_counts):
-        return smoke.classify(report=result, scenario_id=args.scenario, cell=harness_cell, channel_id=channel,
-                              run_id=run_id, driver_rc=driver_rc, markers=markers, log_counts=log_counts,
-                              launch_options=options)
-
-    outcome = judged(counts)
+    outcome = smoke.classify(report=result, scenario_id=args.scenario, cell=harness_cell, channel_id=channel,
+                             run_id=run_id, driver_rc=driver_rc, markers=markers, log_counts=None)
     rows = result.get("scenarios") if isinstance(result, dict) else None
     row = rows[0] if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) else {}
-    # The log alone is missing when the same evidence passes with a clean excerpt of this cell.
-    only_log = needs_log and not log_read and judged({"cell_lines": 1})["classification"] == "PASS"
-    status, reason = observation(outcome, row, only_log, gate.withheld)
+    status, reason = observation(outcome, row, gate.withheld)
     if status == "PASS" and gate.stopped:
         # The last turn went over its limit or left no usage after the scenario had passed.
         status, reason = "UNEVALUABLE", gate.stopped

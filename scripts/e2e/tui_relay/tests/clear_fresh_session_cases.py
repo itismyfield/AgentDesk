@@ -165,11 +165,10 @@ class AfterClearCaptureTests(unittest.TestCase):
         scenario = yaml.safe_load((scenarios / "E-51-codex-clear-and-turns.yaml").read_text())
         ops = ["provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
                "previous_session_reference"]
-        for cell in ("codex-tui", "codex-herdr"):
-            planned = clear_fresh_session.plan(scenario, cell=cell)
-            self.assertEqual([s["capture_provider_session"]["label"] for s in planned["steps"]
-                              if clear_fresh_session.owns(s)], ["before_clear", "after_clear"])
-            self.assertEqual([next(iter(s)) for s in planned["assertions"][-4:]], ops)
+        planned = clear_fresh_session.plan(scenario, cell="codex-herdr")
+        self.assertEqual([s["capture_provider_session"]["label"] for s in planned["steps"]
+                          if clear_fresh_session.owns(s)], ["before_clear", "after_clear"])
+        self.assertEqual([next(iter(s)) for s in planned["assertions"][-4:]], ops)
         self.assertEqual(clear_fresh_session.plan(scenario, cell="codex-pipe"), scenario)
 
     def test_codex_first_prompt_reads_rollout_user_input(self):

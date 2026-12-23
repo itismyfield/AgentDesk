@@ -136,8 +136,7 @@ def main(args, driver, *, admit=None, run=run) -> int:
     from . import cli_cell_context
 
     scenario = cli_cell_context.SCENARIO
-    if (driver.cell_runtime(args.cell) != "herdr" or args.filter or args.midturn_kill
-            or args.herdr_restart_observe_only or args.hard_reset_session_each):
+    if driver.cell_runtime(args.cell) != "herdr" or args.filter or args.herdr_restart_observe_only:
         print("[e2e] CLI smoke is a standalone Herdr cell scenario", file=sys.stderr)
         return 2
     if args.dry_run:

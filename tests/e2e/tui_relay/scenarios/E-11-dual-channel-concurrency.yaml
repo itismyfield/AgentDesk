@@ -20,12 +20,12 @@ cross_channel:
   wait_timeout_s: 240
   participants:
     - name: cc
-      cell: claude-tui
+      cell: claude-herdr
       channel_kind: cc
       marker: "[E2E:E11:CC-MARKER]"
       prompt: "응답에 정확히 한 줄로 [E2E:E11:CC-MARKER] 만 출력해줘."
     - name: cdx
-      cell: codex-tui
+      cell: codex-herdr
       channel_kind: cdx
       marker: "[E2E:E11:CDX-MARKER]"
       prompt: "응답에 정확히 한 줄로 [E2E:E11:CDX-MARKER] 만 출력해줘."

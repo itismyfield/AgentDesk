@@ -1,4 +1,4 @@
-"""Herdr cells: Discord stimuli, health/status observations, no tmux or runtime files."""
+"""Herdr cells: Discord stimuli, health/status observations, no runtime files."""
 
 from __future__ import annotations
 
@@ -13,11 +13,8 @@ import urllib.error
 
 from . import assertions, channel_reset, clear_fresh_session, discord, health_readiness, herdr_stop, http_auth, known_gap, preflight_evidence, restart_guard
 
-TMUX_STEPS = {
-    "kill_pane", "capture_session_identity", "assert_session_preserved",
-    "poison_claude_tui_relay_offset", "send_keys", "send_keys_no_enter",
-    "send_keys_sequence", "local_control_then_prompt",
-}
+RESTART_SCENARIOS = {"E-8", "E-9", "E-19", "E-63"}
+DRAINED_SCENARIOS = RESTART_SCENARIOS | {"E-20", "E-53"}
 # Server reasons name a channel only as its raw Discord id; provider and counter aggregates never do.
 AGGREGATE_REASON_PREFIXES = ("provider:", "global_active_counter_", "no_providers_registered")
 CHANNEL_ID = re.compile(r"\d{17,}")
@@ -33,60 +30,16 @@ CLEAR_INCOMPLETE_WARNINGS = (
     "진행 중인 세션 작업의 완료를 확인하지 못했어요.",
     "입력 보관 파일은 읽기 전용이라 비우지 않았어요.",
 )
-HERDR_BIN = "/opt/homebrew/bin/herdr"
-# tmux key names a scenario may use, as Herdr names them (session_host/herdr_gate.rs herdr_key).
-HERDR_KEYS = {"C-m": "enter", "Enter": "enter", "Escape": "esc", "Esc": "esc", "Space": "space", "C-c": "ctrl+c", "C-u": "ctrl+u",
-              "C-e": "ctrl+e", "C-s": "ctrl+s", "Left": "left", "Right": "right", "BSpace": "backspace"}
-TMUX_KEY_NAME = re.compile(r"^(?:[CMS]-\S+|BTab|DC|Delete|Down|End|Home|IC|NEnter|PageDown|PageUp|Space|Tab|Up)$")
-# send-text hands bytes to the PTY verbatim, so a raw CR/ESC/Ctrl-C in text would act as a key.
-CONTROL_CHAR = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def hosts_channel(health, channel_id):
-    """True when detail health lists the channel as Herdr-hosted; a missing Herdr block means tmux."""
+    """True when detail health lists the channel as Herdr-hosted."""
     block = health.get("herdr") if isinstance(health, dict) else None
     if block is None:
         return False
     configured = block.get("configured_channels") if isinstance(block, dict) else None
     return channel_reset.preserve_herdr_session(channel_id=channel_id, configured_channels=configured,
                                                 log=lambda _action: None)
-
-
-def agent_pane(panes, *, agent_workspace, agent):
-    """The one pane running `agent` whose cwd is `.../workspaces/<agent_workspace>`; zero or several fail."""
-    matches = [p.get("pane_id") for p in panes if isinstance(p, dict) and p.get("agent") == agent
-               and isinstance(p.get("cwd"), str) and p["cwd"].rstrip("/").split("/")[-2:] == ["workspaces", agent_workspace]]
-    if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0]:
-        raise assertions.AssertionError(
-            f"Herdr pane for workspaces/{agent_workspace} agent={agent} missing or ambiguous: {matches}")
-    return matches[0]
-
-
-def key_argv(pane_id, key, *, herdr_bin=HERDR_BIN):
-    """One Herdr call per scenario key: known key names as keys, other control-free text as literal text."""
-    if key in HERDR_KEYS:
-        return [herdr_bin, "pane", "send-keys", pane_id, HERDR_KEYS[key]]
-    if TMUX_KEY_NAME.match(key):
-        raise assertions.AssertionError(f"tmux key {key!r} has no Herdr mapping")
-    if CONTROL_CHAR.search(key):
-        raise assertions.AssertionError(f"text {key!r} carries a control character; send it as a key name")
-    return [herdr_bin, "pane", "send-text", pane_id, key]
-
-
-def send_key_sequence(keys, *, agent_workspace, agent, key_interval_s=0.0, herdr_bin=HERDR_BIN, run=subprocess.run):
-    """Type `keys` into the cell's Herdr pane; every key is validated before the first write."""
-    listed = run([herdr_bin, "pane", "list"], capture_output=True, text=True, check=True, timeout=30)
-    panes = (json.loads(listed.stdout).get("result") or {}).get("panes")
-    if not isinstance(panes, list):
-        raise assertions.AssertionError("herdr pane list returned no pane array")
-    pane_id = agent_pane(panes, agent_workspace=agent_workspace, agent=agent)
-    calls = [key_argv(pane_id, str(key), herdr_bin=herdr_bin) for key in keys]
-    for index, argv in enumerate(calls):
-        run(argv, capture_output=True, text=True, check=True, timeout=30)
-        if key_interval_s > 0 and index < len(calls) - 1:
-            time.sleep(key_interval_s)
-    return {"host": "herdr", "pane": pane_id, "count": len(calls), "calls": [argv[2] for argv in calls],
-            "key_interval_s": key_interval_s}
 
 
 def add_degraded_reason_arguments(parser):
@@ -144,7 +97,8 @@ def detail_ready(driver, http_status, payload, *, allowed, channel, foreign_only
         raise assertions.AssertionError(f"Herdr detail degraded_reasons never_waived: {error}")
     hard = [r for r in reasons if not health_readiness.unknown_family(r)
             and ("herdr" in r.lower() or str(channel) in r)]
-    unmatched = [r for r in reasons if r not in hard and not driver._health_reason_allowed(r, tuple(allowed))]
+    unmatched = [r for r in reasons if r not in hard and not driver._health_reason_allowed(r, tuple(allowed))
+                 and not health_readiness.target_queue_waived(payload, r, allowed, channel)]
     if hard or unmatched:
         raise assertions.AssertionError(
             f"Herdr detail degraded_reasons not waived: never_waived={hard} unmatched={unmatched}")
@@ -297,11 +251,11 @@ def validate_restart_continuity(before, after, *, channel, provider):
                   channel=channel, provider=provider)
 
 
-def observe(driver, args, *, reconnected=False, cold=False, waivable=True):
+def observe(driver, args, *, reconnected=False, cold=False, waivable=True, target_queue=()):
     # Scenario-declared health steps keep their strict meaning; the waiver is withheld there.
     operator = list(getattr(args, "herdr_allowed_degraded_reason", None) or [])
-    allowed = operator if waivable else []
-    foreign_only = getattr(args, "herdr_foreign_degraded_only", False)
+    allowed = operator if waivable else list(target_queue)
+    foreign_only = waivable and getattr(args, "herdr_foreign_degraded_only", False)
     # Waiver metadata precedes the request so refused or failed requests still record it.
     evidence = {"surface": "GET /api/health/detail", "status_surface": "agentdesk herdr status",
                 "observed_at": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -425,8 +379,6 @@ def validate_restart_binding(scenario, args):
 def omissions(scenario):
     items = []
     for step in scenario.get("steps", []):
-        for key in TMUX_STEPS.intersection(step):
-            items.append({"check": key, "status": "not_applicable", "reason": "tmux-only step; Herdr has no tmux session"})
         if "wait_for_provider_hold_state" in step:
             items.append({"check": "durable_provider_hold", "status": "not_applicable",
                           "reason": "Herdr observes provider output and host status"})
@@ -438,10 +390,10 @@ def omissions(scenario):
                       "reason": "durable provider hold witness is not exposed by health/status"})
     if scenario.get("e36_normal_intake"):
         items.append({"check": "native_intake_queue_join", "status": "not_applicable",
-                      "reason": "Claude JSONL, intake log and tmux watcher join is not a Herdr observation"})
+                      "reason": "Claude JSONL and intake log join is not a Herdr observation"})
         items.append({"check": "queued_followup_commit_order", "status": "not_applicable",
                       "reason": "Discord publication cannot prove queued intake commit/native execution order"})
-    if scenario.get("id") not in {"E-8", "E-9", "E-19", "E-20"} and any("assert_health" in s for s in scenario.get("steps", [])):
+    if scenario.get("id") not in DRAINED_SCENARIOS and any("assert_health" in s for s in scenario.get("steps", [])):
         items.append({"check": "legacy_global_mailbox_idle", "status": "not_applicable",
                       "reason": "legacy global/detail mailbox counters are not Herdr row health"})
     return items
@@ -467,10 +419,8 @@ def run(driver, scenario, args, client, run_id, result):
         # The phase handler reads only this dict, so carry the subcases' evidence up.
         merge_cases(driver, scenario, args, result, cases)
         raise
-    # As on tmux, a skip or pass without the observed mode/class fails a required gate.
     if not args.dry_run and result["status"] != "fail":
         gate = {"scenario_id": str(scenario.get("id"))}
-        # Both run in order, like the tmux early skips, so a class violation is still recorded.
         driver._apply_observed_required_agent_mode_gate(
             result, required=getattr(args, "required_agent_mode", None), declared=result["agent_mode"], **gate)
         driver._apply_observed_required_coverage_class_gate(
@@ -554,23 +504,17 @@ def _run_checked(driver, scenario, args, client, run_id, result):
     if args.dry_run:
         print(f"[dry-run] {scenario['id']} ({args.cell}): GET /api/health/detail + local CLI status preflight; setup")
         for step in scenario.get("steps", []):
-            state = "not_applicable" if TMUX_STEPS.intersection(step) else "planned"
-            print(f"[dry-run] {state}: {json.dumps(step, ensure_ascii=False)}")
-        if scenario["id"] == "E-12":
-            print("[dry-run] planned: force cancel via turn API")
+            print(f"[dry-run] planned: {json.dumps(step, ensure_ascii=False)}")
         if profile:
             print(f"[dry-run] expected-fail (execute, do not skip): {profile['issue']}")
         for item in result["not_applicable"]:
             print(f"[dry-run] not_applicable: {item['check']}: {item['reason']}")
         print("[dry-run] planned: assertions; input_holds=0; teardown (no actions executed)")
         if scenario["id"] == "E-18":
-            print("[dry-run] Herdr override: HTTP cancel force=false (HostOwned follow-up, not P10-3); P11 force=true is E-12")
+            print("[dry-run] Herdr override: HTTP cancel force=false (HostOwned follow-up, not P10-3)")
         if any("restart_dcserver" in step for step in scenario.get("steps", [])):
             print("[dry-run] restart: isolated-server attestation; boot_incarnation before != after; same nonce; all rows published")
         result.update(status="dry_run", reason="plan only; no observed passes")
-        return result
-    if args.hard_reset_session_each:
-        result.update(status="fail", reason="Herdr forbids --hard-reset-session-each (tmux)")
         return result
     if driver.is_destructive(scenario) and not (
             args.allow_destructive and os.environ.get("AGENTDESK_E2E_ALLOW_DESTRUCTIVE") == "1"):
@@ -589,6 +533,11 @@ def _run_checked(driver, scenario, args, client, run_id, result):
 
         return interrupted_run.Run(driver, args, scenario, client, run_id, result).execute()
     window = assertions.Window("")
+    observation_context = driver.ObservationContext(
+        api_base=args.base_url, channel_id=args.channel_id, provider=driver.cell_provider(args.cell),
+        transcript_root=getattr(args, "transcript_root", None))
+    reaction_watch = driver.surface_assertions.ReactionWatch.for_scenario(
+        scenario, client, args.channel_id, result, run_id=run_id)
     gap_token = None
     gap_trials = []
     gap_failure = False
@@ -615,11 +564,9 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                 window.add(row)
             window.reconcile_snapshot(rows, after_id=after_id)
 
-        def wait(marker, timeout, *, raw=False, author=None):
+        def wait(marker, timeout, *, author=None):
             nonlocal first_response, gap_failure, gap_token
             def body(row):
-                if raw and (row.get("author") or {}).get("bot"):
-                    return row.get("content", "")
                 return assertions.relay_body(row) if author is None else assertions.author_relay_body(row, author)
             try:
                 found, rows = client.wait_for_message(
@@ -660,18 +607,6 @@ def _run_checked(driver, scenario, args, client, run_id, result):
             gap_trials.append(dict(gap_token))
 
         for step_index, step in enumerate(scenario.get("steps", [])):
-            if "kill_pane" in step and scenario["id"] == "E-12" and not first_response:
-                raise assertions.AssertionError("force termination requires observed running prompt")
-            if TMUX_STEPS.intersection(step):
-                if "kill_pane" in step and scenario["id"] == "E-12":
-                    phase = "force_cancel"
-                    open_gap(step_index)
-                    try:
-                        driver.cancel_turn(base_url=args.base_url, channel_id=args.channel_id, force=True)
-                    except assertions.AssertionError as error:
-                        gap_failure = expected_cancel_refusal(error)
-                        raise
-                continue
             phase = next(iter(step))
             if "deliver_prompt" in step:
                 gap_token = None
@@ -703,9 +638,7 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                 result["real_provider_contacted"] = True
                 result["agent_mode_actual"] = "real_live"
             elif "send_prompt" in step or "send_discord_prompt" in step or "send_provider_hold_prompt" in step:
-                if scenario["id"] == "E-12":
-                    prompt = driver.build_provider_hold_prompt({"ok_marker": "[E2E:E12:OK]", "late_marker": "[E2E:E12:LATE]", "hold_seconds": 60}, scenario_id="E-12")
-                elif "send_provider_hold_prompt" in step:
+                if "send_provider_hold_prompt" in step:
                     prompt = driver.build_provider_hold_prompt(step["send_provider_hold_prompt"], scenario_id=scenario["id"])
                 else:
                     prompt = str(step.get("send_prompt", step.get("send_discord_prompt"))).replace("{run_id}", run_id)
@@ -725,6 +658,8 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                 try:
                     sent = client.send(args.channel_id, prompt)
                     driver._ack_send(entry, sent)
+                    if reaction_watch is not None:
+                        reaction_watch.on_send(result, read_after=after_id)
                     result["real_provider_contacted"] = True
                     result["agent_mode_actual"] = "real_live"
                 except Exception:
@@ -755,9 +690,7 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                                              channel_id=args.channel_id, cell=args.cell, record=result)
             elif "wait_for_discord_text" in step:
                 marker = str(step["wait_for_discord_text"]).replace("{run_id}", run_id)
-                wait(marker, float(step.get("timeout_s", 240)),
-                     raw=scenario["id"] == "E-12" and marker == "session ended",
-                     author=provider_author(step))
+                wait(marker, float(step.get("timeout_s", 240)), author=provider_author(step))
                 if scenario["id"] in {"E-50", "E-51"} and marker in result.get("marker_counts", {}):
                     label = marker.rstrip("]").rsplit(":", 1)[-1]
                     result.setdefault("herdr_turn_lineage", {})[label] = observe(driver, args)
@@ -831,7 +764,9 @@ def _run_checked(driver, scenario, args, client, run_id, result):
             elif "restart_dcserver" in step:
                 if not getattr(args, "herdr_isolated_server", False):
                     raise ValueError("Herdr restart requires --herdr-isolated-server; never use a shared production server")
-                before = observe(driver, args, waivable=False)
+                target_queue = health_readiness.target_queue_allowance(
+                    step["restart_dcserver"] or {}, driver.cell_provider(args.cell))
+                before = observe(driver, args, waivable=False, target_queue=target_queue)
                 proc = subprocess.run([getattr(args, "herdr_status_bin", "agentdesk"), "herdr", "status"],
                                       capture_output=True, text=True, check=True, timeout=30)
                 rows = json.loads(proc.stdout).get("executions")
@@ -840,20 +775,28 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                         for row in rows):
                     raise assertions.AssertionError("Herdr restart requires an isolated test server with only the target row")
                 target = restart_guard.target(step["restart_dcserver"], args)
-                running_restart = driver.restart_dcserver_for_e2e(target=target, args=args, cell=args.cell,
-                                               base_url=args.base_url, channel_id=args.channel_id)
-                after = observe(driver, args, reconnected=True, waivable=False)
+                running_restart = driver.restart_dcserver_for_e2e(
+                    target=target, args=args, cell=args.cell, base_url=args.base_url, channel_id=args.channel_id,
+                    require_status=("healthy", "degraded") if target_queue else ("healthy",),
+                    allowed_degraded_reasons=target_queue)
+                after = observe(driver, args, reconnected=True, waivable=False, target_queue=target_queue)
                 validate_restart_continuity(before, after, channel=args.channel_id,
                                             provider=driver.cell_provider(args.cell))
-                if running_restart["before"] != before["server_values"]["boot_incarnation"]                         or running_restart["after"] != after["server_values"]["boot_incarnation"]:
+                if (running_restart["before"] != before["server_values"]["boot_incarnation"]
+                        or running_restart["after"] != after["server_values"]["boot_incarnation"]):
                     raise assertions.AssertionError("restart observations did not bracket one boot change")
                 result.setdefault("restart_incarnations", []).append(running_restart)
                 result["herdr_restart_continuity"] = {"before": before, "after": after}
                 result["herdr_observations"].extend((before, after))
             elif "assert_health" in step:
                 result["herdr_observations"].append(observe(driver, args, waivable=False))
+            elif "assert_turn_active" in step:
+                driver.assert_turn_active_step(client, step, cell=args.cell, run_id=run_id, channel_id=args.channel_id,
+                                               record=result, after_id=after_id, ingest=ingest)
             else:
                 raise ValueError(f"unsupported Herdr step: {step}")
+        if reaction_watch is not None:
+            reaction_watch.stop()
         phase = "assertions"
         for attempt in range(int(getattr(args, "final_refetches", 2))):
             ingest(client.fetch_messages(args.channel_id, after_id=after_id, limit=100))
@@ -864,14 +807,12 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                 result["assertions"].append({"spec": spec, "status": "not_applicable",
                                              "reason": "durable provider hold not exposed by health/status"})
                 continue
-            if "no_duplicate_marker_with_known_gap" in spec:
-                spec = {"no_duplicate_marker": spec["no_duplicate_marker_with_known_gap"]["marker"]}
             try:
                 if spec.get("requires_feature") and spec["requires_feature"] not in enabled:
                     result["assertions"].append({"spec": spec, "status": "skipped", "reason": "feature not enabled"})
                     continue
                 driver.run_assertion(spec, window=window, record=result, enabled_features=enabled, run_id=run_id,
-                                     provider=driver.cell_provider(args.cell))
+                                     provider=driver.cell_provider(args.cell), observation_context=observation_context)
             except assertions.AssertionError:
                 gap_failure = bool(result.get("text_stop_ack")) and "marker_absent" in spec and scenario["id"] == "E-18-stop"
                 raise
@@ -889,25 +830,19 @@ def _run_checked(driver, scenario, args, client, run_id, result):
             result["e36_acceptance"] = {"discord_markers": "pass", "native_intake_queue_join": "not_applicable"}
         phase = "clean_turn"
         result["herdr_observations"].append(observe(driver, args))
-        if scenario["id"] in {"E-50", "E-51"}:
-            validate_warm_turn_lineage(result.get("herdr_turn_lineage"), channel=args.channel_id,
-                                       provider=driver.cell_provider(args.cell))
-        if scenario["id"] in {"E-8", "E-9", "E-19"}:
-            provider = driver.cell_provider(args.cell)
-            idle = driver._target_mailbox_idle_snapshot(base_url=args.base_url,
-                                                        channel_id=args.channel_id, provider=provider)
-            if not idle:
-                raise assertions.AssertionError("Herdr target mailbox isn't idle after restart")
-            continuity = result.get("herdr_restart_continuity", {})
-            validate_restart_continuity(continuity.get("before"), result["herdr_observations"][-1],
-                                        channel=args.channel_id, provider=provider)
-            result["post_scenario_idle"] = idle
-        if scenario["id"] == "E-20":
+        if scenario["id"] in DRAINED_SCENARIOS:
             idle = driver._target_mailbox_idle_snapshot(base_url=args.base_url, channel_id=args.channel_id,
                                                         provider=driver.cell_provider(args.cell))
             if not idle:
-                raise assertions.AssertionError("Herdr target mailbox did not drain after concurrent requests")
+                raise assertions.AssertionError("Herdr target mailbox isn't idle after the scenario")
             result["post_scenario_idle"] = idle
+        if scenario["id"] in {"E-50", "E-51"}:
+            validate_warm_turn_lineage(result.get("herdr_turn_lineage"), channel=args.channel_id,
+                                       provider=driver.cell_provider(args.cell))
+        if scenario["id"] in RESTART_SCENARIOS:
+            validate_restart_continuity(result.get("herdr_restart_continuity", {}).get("before"),
+                                        result["herdr_observations"][-1], channel=args.channel_id,
+                                        provider=driver.cell_provider(args.cell))
         result.update(status="not_applicable" if result["not_applicable"] else "pass",
                       reason="partial coverage: see not_applicable checks" if result["not_applicable"] else None)
         if profile and gap_trials:

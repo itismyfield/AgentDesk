@@ -45,7 +45,7 @@ def occurrence_key(row, profile="default"):
     if isinstance(cell, str) and "-" in cell:
         provider, host = cell.split("-", 1)
         data.setdefault("provider", provider)
-        data.setdefault("host", "tmux" if host == "tui" else host)
+        data.setdefault("host", host)
     data.setdefault("output_profile", profile)
     for key in KEY_FIELDS:
         value = data.get(key)

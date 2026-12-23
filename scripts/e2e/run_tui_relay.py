@@ -6,8 +6,8 @@ against a single (provider, runtime) cell — e.g. ``claude-pipe`` against the
 ``adk-claude-pipe-e2e`` channel. Multi-cell runs are orchestrated by the
 ``adk-e2e-orchestrator`` agent, which invokes this script once per cell.
 
-Cell format: ``<provider>-<runtime>`` (e.g. ``claude-pipe``, ``claude-tui``,
-``codex-pipe``, ``codex-tui``, ``claude-herdr``, ``codex-herdr``). A scenario is executed only when
+Cell format: ``<provider>-<runtime>`` (``claude-pipe``, ``codex-pipe``,
+``claude-herdr``, ``codex-herdr``). A scenario is executed only when
 its ``cells:`` list includes the requested cell.
 
 Safety guards:
@@ -52,8 +52,8 @@ import yaml  # type: ignore[import-untyped]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, herdr, known_gap, lease, normal_intake_evidence, run_marker_evidence, source_compare, tmux  # noqa: E402
-from tui_relay import channel_reset, health_readiness, herdr_restart, http_auth, midturn_kill, provider_hold, restart_guard, surface_assertions, wait_timeout  # noqa: E402
+from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, herdr, known_gap, lease, run_marker_evidence, source_compare  # noqa: E402
+from tui_relay import channel_reset, health_readiness, herdr_restart, http_auth, provider_hold, restart_guard, surface_assertions, wait_timeout  # noqa: E402
 from tui_relay import clear_fresh_session, cli_cell_smoke  # noqa: E402
 from tui_relay.scenario_schema import validate_scenario_schema  # noqa: E402
 from tui_relay.mailbox_evidence import (  # noqa: E402
@@ -69,9 +69,7 @@ from tui_relay.mailbox_evidence import (  # noqa: E402
 
 SUPPORTED_CELLS: tuple[str, ...] = (
     "claude-pipe",
-    "claude-tui",
     "codex-pipe",
-    "codex-tui",
     "claude-herdr",
     "codex-herdr",
 )
@@ -90,21 +88,15 @@ REAL_PROVIDER_STEP_KEYS: tuple[str, ...] = (
     "send_provider_hold_prompt",
     "send_timed_response_prompt",
     "send_prompts_concurrent",
-    "send_keys",
     "local_control_then_prompt",
 )
 CONTROLLED_HARNESS_STEP_KEYS: tuple[str, ...] = (
     "restart_dcserver",
-    "poison_claude_tui_relay_offset",
-    "capture_session_identity",
-    "assert_session_preserved",
     "cancel_turn",
     "delete_status_panel",
     "inject_discord_failure",
     "clear_discord_failure",
     "assert_health",
-    "kill_pane",
-    "send_keys_no_enter",
 )
 # Orchestration kinds owned by run_multi_provider_matrix.py that contact a real
 # provider/cell across channels (so they plan agent_mode=real_live even though
@@ -126,18 +118,9 @@ E2E_TURN_START_TIMEOUT_MAX_S = 180.0
 # one second and the default two observations may be raised to at most three.
 E2E_FINAL_REFETCH_INTERVAL_MAX_S = 60.0
 E2E_FINAL_REFETCHES_MAX = 3
-TUI_IDLE_DRAFT_GUARD_AFTER_S = float(
-    os.environ.get("AGENTDESK_E2E_TUI_IDLE_DRAFT_GUARD_AFTER_S", "15")
-)
-TUI_IDLE_DRAFT_GUARD_POLL_S = float(
-    os.environ.get("AGENTDESK_E2E_TUI_IDLE_DRAFT_GUARD_POLL_S", "2")
-)
 REPORT_RECORD_KEYS: tuple[str, ...] = (
     "deliver_results",
-    "discord_prompt_records",
-    "e36_acceptance",
     "known_gaps",
-    "known_gap_rechecks",
     "completion_rechecks",
     "revalidated_after_recheck",
     "revalidated_after_idle",
@@ -152,10 +135,7 @@ REPORT_RECORD_KEYS: tuple[str, ...] = (
     "input_refusals",
     "clear_refusal",
     "clear_provider_sessions",
-    "tmux_key_sequences",
-    "herdr_key_sequences",
     "observed_notices",
-    "direct_input_prompts",
     "concurrent_prompt_batches",
     "wait_timeouts",
     "step_timings",
@@ -189,7 +169,6 @@ REPORT_RECORD_KEYS: tuple[str, ...] = (
     "restart_incarnations",
     "herdr_restart_continuity",
     "prompt_sends",
-    "midturn_kill",
     "interrupted_tool_result",
     "provider_interruption",
     "reaction_watch",
@@ -269,12 +248,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-id", default=uuid.uuid4().hex, help="Explicit run identity shared with source comparison")
     parser.add_argument("--base-url", default="http://127.0.0.1:8791")
     herdr_restart.add_arguments(parser)
-    midturn_kill.add_arguments(parser)
     parser.add_argument("--herdr-isolated-server", action="store_true", help="Operator attests restart target is a dedicated E2E server with no other channels.")
     parser.add_argument("--herdr-endpoint", help="Boot endpoint key for this channel; required for live Herdr observations.")
     parser.add_argument("--herdr-status-bin", default="agentdesk", help="AgentDesk CLI on the target node (read-only herdr status).")
     herdr.add_degraded_reason_arguments(parser)
-    parser.add_argument("--e36-intake-log", help="Explicit readable adk-tracing-text-v1 dcserver log for E36")
     parser.add_argument(
         "--cell",
         required=True,
@@ -330,19 +307,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--queue-runtime-root",
         default=str(Path.home() / ".adk" / "release" / "runtime"),
-        help="ADK runtime root used for runtime evidence and optional hard session reset.",
-    )
-    parser.add_argument(
-        "--hard-reset-session-each",
-        action="store_true",
-        default=False,
-        help="Kill the cell's tmux session before each scenario (claude TUI context burn).",
+        help="ADK runtime root used for runtime evidence.",
     )
     parser.add_argument(
         "--handoff-to-agent",
         default=None,
         help="Worker agent id whose channel binding receives send-to-agent prompts. "
-        "Defaults to the cell's worker agent (claude-tui: adk-claude-tui-2-e2e).",
+        "Defaults to the cell's worker agent.",
     )
     parser.add_argument(
         "--handoff-from-agent",
@@ -398,7 +369,6 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     herdr_restart.validate_arguments(parser, args)
     herdr.validate_arguments(parser, args)
-    midturn_kill.validate_arguments(parser, args)
     args.turn_start_timeout_s = _bounded_value(
         args.turn_start_timeout_s,
         source="--turn-start-timeout-s",
@@ -476,25 +446,14 @@ def cell_runtime(cell: str) -> str:
     return cell.split("-", 1)[1]
 
 
-# claude-tui has its own tmux-hosted agent; adk-claude-tui-e2e's channel stays with claude-herdr.
-CELL_AGENT_OVERRIDES: dict[str, str] = {"claude-tui": "adk-claude-tui-2-e2e"}
-
-
 def cell_session_name(cell: str, *, thread_channel_id: str | None = None) -> str:
-    """tmux session the runtime names after the worker's channel, which is named after its agent."""
-    if cell_runtime(cell) == "herdr":
-        raise ValueError("Herdr cells have no tmux session")
+    """Session the runtime names after the worker's channel, which is named after its agent."""
     suffix = f"-t{thread_channel_id}" if thread_channel_id else ""
     return f"AgentDesk-{cell_provider(cell)}-{cell_default_agent(cell)}{suffix}"
 
 
 def cell_default_agent(cell: str) -> str:
-    return CELL_AGENT_OVERRIDES.get(cell) or f"adk-{cell.replace('-herdr', '-tui')}-e2e"
-
-
-def cell_replaced_agent(cell: str) -> str | None:
-    """The agent an overridden cell used before; a config holding only it predates the move."""
-    return f"adk-{cell}-e2e" if cell in CELL_AGENT_OVERRIDES else None
+    return f"adk-{cell.replace('-herdr', '-tui')}-e2e"
 
 
 def cell_channel_kind(cell: str) -> str:
@@ -503,10 +462,7 @@ def cell_channel_kind(cell: str) -> str:
 
 def cell_workspace_substring(cell: str) -> str:
     """Substring tagged onto runtime/jsonl paths to safely target this cell."""
-    # A tmux cell runs in its agent's workspace; Herdr cells keep their cell-named tag.
-    if cell_runtime(cell) == "herdr":
-        return f"adk-{cell}-e2e"
-    return cell_default_agent(cell)
+    return f"adk-{cell}-e2e"
 
 
 def normalize_agent_mode(value: Any, *, scenario_id: str | None = None) -> str:
@@ -571,18 +527,8 @@ def provider_identity(cell: str, channel_id: str | None = None) -> dict[str, Any
     return identity
 
 
-def _send_keys_sequence_contacts_provider(params: Any) -> bool:
-    if isinstance(params, dict):
-        return bool(params.get("mark_prompt_sent", True))
-    return True
-
-
 def _step_contacts_real_provider(step: dict[str, Any]) -> bool:
-    if any(key in step for key in REAL_PROVIDER_STEP_KEYS):
-        return True
-    if "send_keys_sequence" in step:
-        return _send_keys_sequence_contacts_provider(step["send_keys_sequence"])
-    return False
+    return any(key in step for key in REAL_PROVIDER_STEP_KEYS)
 
 
 def _controlled_harness_step_evidence(step: dict[str, Any]) -> str | None:
@@ -591,8 +537,6 @@ def _controlled_harness_step_evidence(step: dict[str, Any]) -> str | None:
     for key in CONTROLLED_HARNESS_STEP_KEYS:
         if key in step:
             return key
-    if "send_keys_sequence" in step:
-        return "send_keys_sequence"
     return None
 
 
@@ -1097,8 +1041,8 @@ def load_scenarios(scenarios_dir: Path, *, cell: str) -> list[dict[str, Any]]:
     return scenarios
 
 
-def resolve_live_scenario_policy(scenario: dict[str, Any], *, cell: str) -> dict[str, Any]:
-    """Resolve the operator's readiness waivers and E-22 exception channel."""
+def resolve_live_scenario_policy(scenario: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the operator's readiness waivers."""
     steps = scenario.get("steps", [])
     baseline_steps = [
         (index, action)
@@ -1107,8 +1051,7 @@ def resolve_live_scenario_policy(scenario: dict[str, Any], *, cell: str) -> dict
         if isinstance(options := step.get(action), dict)
         and options.get("allowed_degraded_reasons") == "operator_baseline"
     ]
-    needs_e22_channel = cell == "claude-tui" and known_gap.captures_e22(scenario)
-    if not baseline_steps and not needs_e22_channel:
+    if not baseline_steps:
         return scenario
 
     setting = "AGENTDESK_E2E_RELAY_POLICY"
@@ -1119,27 +1062,18 @@ def resolve_live_scenario_policy(scenario: dict[str, Any], *, cell: str) -> dict
     if not isinstance(policy, dict):
         raise ValueError(f"{setting} must be set to a JSON object")
 
-    resolved = dict(scenario)
-    if baseline_steps:
-        reasons = policy.get("allowed_degraded_reasons")
-        # Queue depth bounds come from the scenario's allowed_target_queue_depth.
-        if not isinstance(reasons, list) or any(
-            not isinstance(reason, str) or not reason or reason.strip() != reason
-            or "*" in reason or health_readiness.TARGET_QUEUE.fullmatch(reason)
-            for reason in reasons
-        ):
-            raise ValueError(f"{setting}.allowed_degraded_reasons must be an array of exact nonempty reasons")
-        resolved_steps = list(steps)
-        for index, action in baseline_steps:
-            step = steps[index]
-            resolved_steps[index] = {**step, action: {**step[action], "allowed_degraded_reasons": reasons}}
-        resolved["steps"] = resolved_steps
-    if needs_e22_channel:
-        channel_id = policy.get("e22_channel_id")
-        if not isinstance(channel_id, str) or health_readiness.channel_id(channel_id) is None:
-            raise ValueError(f"{setting}.e22_channel_id must be a Discord channel ID string")
-        resolved["_e22_expected_channel_id"] = channel_id
-    return resolved
+    reasons = policy.get("allowed_degraded_reasons")
+    if not isinstance(reasons, list) or any(
+        not isinstance(reason, str) or not reason or reason.strip() != reason
+        or "*" in reason or health_readiness.TARGET_QUEUE.fullmatch(reason)
+        for reason in reasons
+    ):
+        raise ValueError(f"{setting}.allowed_degraded_reasons must be an array of exact nonempty reasons")
+    resolved_steps = list(steps)
+    for index, action in baseline_steps:
+        step = steps[index]
+        resolved_steps[index] = {**step, action: {**step[action], "allowed_degraded_reasons": reasons}}
+    return {**scenario, "steps": resolved_steps}
 
 
 def is_destructive(scenario: dict[str, Any]) -> bool:
@@ -1150,11 +1084,7 @@ def is_destructive(scenario: dict[str, Any]) -> bool:
             continue
         for key in (
             "restart_dcserver",
-            "kill_pane",
             "kill_tui_process",
-            "kill_provider_process",
-            "send_keys_no_enter",
-            "poison_claude_tui_relay_offset",
             "cancel_turn",
             "delete_status_panel",
             "inject_discord_failure",
@@ -1178,64 +1108,10 @@ def is_local_fixture_scenario(scenario: dict[str, Any]) -> bool:
     return False
 
 
-def _scenario_thread_channel_id(
-    scenario: dict[str, Any], channel_id: str
-) -> str | None:
-    return channel_id if scenario.get("requires_thread_channel") else None
-
-
 def scenario_channel_id(scenario: dict[str, Any], args: argparse.Namespace) -> str | None:
     if scenario.get("requires_thread_channel"):
         return str(args.thread_channel_id).strip() if args.thread_channel_id else None
     return str(args.channel_id)
-
-
-def hard_reset_provider_session(
-    *,
-    cell: str,
-    channel_id: str,
-    runtime_root: Path,
-    thread_channel_id: str | None = None,
-) -> dict[str, Any]:
-    """Burn the cell's TUI session so the next prompt starts fresh."""
-    session_name = cell_session_name(cell, thread_channel_id=thread_channel_id)
-    workspace_substring = cell_workspace_substring(cell)
-    summary: dict[str, Any] = {
-        "cell": cell,
-        "session_name": session_name,
-        "actions": [],
-    }
-    if tmux.kill_session(session_name, reverify_substring=workspace_substring):
-        summary["actions"].append("tmux_session_killed")
-
-    sessions_root = runtime_root / "sessions"
-    if sessions_root.is_dir():
-        removed: list[str] = []
-        for artefact in sessions_root.glob(f"*{session_name}*"):
-            try:
-                artefact.unlink()
-                removed.append(artefact.name)
-            except OSError:
-                pass
-        if removed:
-            summary["actions"].append({"runtime_session_files_removed": removed})
-
-    provider = cell_provider(cell)
-    if provider == "claude":
-        archived: list[str] = []
-        for workspace in Path.home().joinpath(".claude/projects").glob(
-            f"*{workspace_substring}*"
-        ):
-            for jsonl in workspace.glob("*.jsonl"):
-                try:
-                    target = Path("/tmp") / f"archived-{jsonl.name}-{int(time.time())}"
-                    jsonl.rename(target)
-                    archived.append(str(target))
-                except OSError:
-                    pass
-        if archived:
-            summary["actions"].append({"claude_jsonl_archived": archived})
-    return summary
 
 
 def reset_channel_state(
@@ -1333,70 +1209,6 @@ def cancel_turn(
     }
 
 
-def poison_claude_tui_relay_offset(
-    *,
-    cell: str,
-    channel_id: str,
-    runtime_root: Path,
-) -> dict[str, Any]:
-    """Force a stale Claude TUI offset so restart rehydrate must prefer launch state."""
-    if cell_provider(cell) != "claude" or cell_runtime(cell) != "tui":
-        raise assertions.AssertionError("poison_claude_tui_relay_offset requires claude-tui")
-    session_name = cell_session_name(cell, thread_channel_id=channel_id)
-    sessions_root = runtime_root / "sessions"
-    sessions_root.mkdir(parents=True, exist_ok=True)
-    matches = sorted(sessions_root.glob(f"*{session_name}.claude-tui-relay-offset.json"))
-    offset_path = matches[0] if matches else sessions_root / (
-        f"agentdesk-e2e-{session_name}.claude-tui-relay-offset.json"
-    )
-    stale_path = Path("/tmp") / f"agentdesk-e2e-stale-{session_name}.jsonl"
-    try:
-        stale_path.unlink()
-    except OSError:
-        pass
-    payload = {"last_offset": 999_999_999, "output_path": str(stale_path)}
-    offset_path.write_text(json.dumps(payload), encoding="utf-8")
-    return {
-        "session_name": session_name,
-        "offset_path": str(offset_path),
-        "stale_output_path": str(stale_path),
-    }
-
-
-def capture_session_identity(
-    *,
-    cell: str,
-    channel_id: str,
-    scenario: dict[str, Any],
-) -> dict[str, Any]:
-    session_name = cell_session_name(
-        cell,
-        thread_channel_id=_scenario_thread_channel_id(scenario, channel_id),
-    )
-    identity = tmux.session_identity(session_name)
-    if identity is None:
-        raise assertions.AssertionError(
-            f"no tmux session identity for {session_name!r}"
-        )
-    return identity.as_dict()
-
-
-def assert_session_preserved(
-    *,
-    before: dict[str, Any],
-    cell: str,
-    channel_id: str,
-    scenario: dict[str, Any],
-) -> dict[str, Any]:
-    after = capture_session_identity(cell=cell, channel_id=channel_id, scenario=scenario)
-    if after != before:
-        raise assertions.AssertionError(
-            "tmux session identity changed: "
-            f"before={_payload_summary(before)} after={_payload_summary(after)}"
-        )
-    return after
-
-
 def _normalize_concurrent_prompt_specs(
     params: Any,
     *,
@@ -1492,81 +1304,6 @@ def send_prompts_concurrent(
             partial_results=sorted(results, key=lambda item: int(item["index"])),
         )
     return sorted(results, key=lambda item: int(item["index"]))
-
-
-def send_tmux_key_sequence(
-    session_name: str,
-    keys: list[str],
-    *,
-    key_interval_s: float = 0.0,
-) -> dict[str, Any]:
-    if not keys:
-        raise assertions.AssertionError("send_tmux_key_sequence requires keys")
-    if key_interval_s <= 0:
-        if not tmux.send_keys(session_name, *keys):
-            raise assertions.AssertionError(
-                f"tmux send-keys sequence failed for session {session_name!r}"
-            )
-        return {"session": session_name, "count": len(keys), "mode": "single_call"}
-
-    sent = 0
-    for idx, key in enumerate(keys):
-        if not tmux.send_keys(session_name, key):
-            raise assertions.AssertionError(
-                "tmux send-keys sequence failed "
-                f"for session {session_name!r} at index={idx} key={key!r}"
-            )
-        sent += 1
-        if idx < len(keys) - 1:
-            time.sleep(key_interval_s)
-    return {
-        "session": session_name,
-        "count": sent,
-        "mode": "per_key",
-        "key_interval_s": key_interval_s,
-    }
-
-
-def _looks_like_tmux_control_key(key: str) -> bool:
-    normalized = key.strip()
-    if not normalized:
-        return True
-    if normalized in {
-        "BSpace",
-        "BTab",
-        "DC",
-        "Delete",
-        "Down",
-        "End",
-        "Enter",
-        "Escape",
-        "Home",
-        "IC",
-        "Left",
-        "NEnter",
-        "PageDown",
-        "PageUp",
-        "Right",
-        "Space",
-        "Tab",
-        "Up",
-    }:
-        return True
-    return len(normalized) <= 16 and normalized.startswith(("C-", "M-", "S-"))
-
-
-def _infer_direct_input_prompt_from_keys(keys: list[str]) -> str | None:
-    submit_indexes = [
-        idx for idx, key in enumerate(keys) if key.strip() in {"C-m", "Enter", "NEnter"}
-    ]
-    search_end = submit_indexes[-1] if submit_indexes else len(keys)
-    for key in reversed(keys[:search_end]):
-        if not _looks_like_tmux_control_key(key):
-            return key
-    for key in reversed(keys):
-        if not _looks_like_tmux_control_key(key):
-            return key
-    return None
 
 
 def build_timed_response_prompt(params: Any, *, scenario_id: str) -> str:
@@ -2462,22 +2199,6 @@ def _target_mailbox_idle_snapshot(
     }
 
 
-def _pane_tail_contains_prompt_draft(pane: str, prompt: str) -> bool:
-    prompt = prompt.strip()
-    if not prompt:
-        return False
-    for line in reversed(pane.splitlines()[-40:]):
-        trimmed = line.strip().strip("\u00a0")
-        if not trimmed.startswith("\u276f"):
-            continue
-        rest = trimmed[1:].strip().strip("\u00a0")
-        if rest.lower().startswith("[user:"):
-            continue
-        if prompt in rest:
-            return True
-    return False
-
-
 def _body_complete_head_for_tail(scenario: dict[str, Any], tail: str) -> str | None:
     for spec in scenario.get("assertions") or []:
         if not isinstance(spec, dict):
@@ -2615,11 +2336,9 @@ def _collect_wait_timeout_diagnostics(
     channel_id: str,
     cell: str,
     scenario: dict[str, Any],
-    thread_channel_id: str | None,
     after_id: str,
     wait_kind: str,
     needle: str,
-    prompt: str | None,
     window: assertions.Window,
 ) -> dict[str, Any]:
     markers = _expected_markers_for_wait(scenario, needle)
@@ -2629,22 +2348,6 @@ def _collect_wait_timeout_diagnostics(
         channel_id=channel_id,
         provider=cell_provider(cell),
     )
-    tmux_snapshot: dict[str, Any] = {}
-    prompt_draft_present: bool | None = None
-    if cell_runtime(cell) == "tui":
-        session_name = cell_session_name(cell, thread_channel_id=thread_channel_id)
-        pane = tmux.capture_pane(session_name, -120)
-        pane_tail = "\n".join(pane.splitlines()[-40:])
-        prompt_draft_present = (
-            _pane_tail_contains_prompt_draft(pane, prompt) if prompt else None
-        )
-        tmux_snapshot = {
-            "session_name": session_name,
-            "pane_tail": _truncate_text(pane_tail, max_chars=4000),
-            "prompt_draft_present": prompt_draft_present,
-            "diagnostic_prompt": _truncate_text(prompt or "", max_chars=700),
-        }
-
     return {
         "wait_kind": wait_kind,
         "needle": needle,
@@ -2653,7 +2356,6 @@ def _collect_wait_timeout_diagnostics(
         "cell": cell,
         "classification": wait_timeout.classify(
             window=window, needle=needle, after_id=after_id, head=head,
-            prompt_draft_present=prompt_draft_present,
             health=health, provider=cell_provider(cell),
         ),
         "expected_marker": needle,
@@ -2670,103 +2372,8 @@ def _collect_wait_timeout_diagnostics(
             _message_debug_summary(message) for message in window.raw_messages[-8:]
         ],
         "input_refusals": _input_refusals(window),
-        "tmux": tmux_snapshot,
         "health": health,
     }
-
-
-def _raise_if_tui_prompt_stuck_while_idle(
-    *,
-    base_url: str,
-    channel_id: str,
-    cell: str,
-    prompt: str | None,
-    thread_channel_id: str | None,
-) -> None:
-    if cell != "claude-tui" or not prompt:
-        return
-    idle = _target_mailbox_idle_snapshot(
-        base_url=base_url,
-        channel_id=channel_id,
-        provider=cell_provider(cell),
-    )
-    if idle is None:
-        return
-    session_name = cell_session_name(cell, thread_channel_id=thread_channel_id)
-    pane = tmux.capture_pane(session_name, -80)
-    if not _pane_tail_contains_prompt_draft(pane, prompt):
-        return
-    pane_tail = "\n".join(pane.splitlines()[-24:])
-    raise assertions.AssertionError(
-        "Discord marker wait would stall: prompt remained in Claude TUI input "
-        "buffer while mailbox was idle; "
-        f"cell={cell}; channel_id={channel_id}; tmux_session={session_name}; "
-        f"mailbox={idle}; prompt={prompt!r}; pane_tail={pane_tail!r}"
-    )
-
-
-def wait_for_discord_text_with_tui_idle_draft_guard(
-    *,
-    client: discord.DiscordClient,
-    channel_id: str,
-    cell: str,
-    after_id: str,
-    needle: str,
-    prompt: str | None,
-    thread_channel_id: str | None,
-    timeout_s: float,
-    debug_label: str,
-    author_id: str | None = None,
-) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-    deadline = time.monotonic() + timeout_s
-    guard_after_s = min(TUI_IDLE_DRAFT_GUARD_AFTER_S, max(timeout_s, 0.0))
-    next_guard_at = time.monotonic() + max(guard_after_s, 0.0)
-    observed: list[dict[str, Any]] = []
-    observed_by_id: dict[str, dict[str, Any]] = {}
-    predicate = lambda message: (  # noqa: E731
-        (body := assertions.relay_body(message) if author_id is None
-         else assertions.author_relay_body(message, author_id)) is not None and needle in body
-    )
-    retry = discord.TransportRetry()
-    while time.monotonic() < deadline:
-        messages = retry.fetch(lambda: client.fetch_messages(channel_id, after_id=after_id, limit=100))
-        if messages is None:
-            time.sleep(min(5.0, max(0.0, deadline - time.monotonic())))
-            continue
-        matched: dict[str, Any] | None = None
-        for message in sorted(messages, key=lambda m: int(m.get("id", "0"))):
-            mid = str(message.get("id") or "")
-            previous = observed_by_id.get(mid)
-            if mid and previous is not None and not discord._message_changed(previous, message):
-                continue
-            if mid:
-                observed_by_id[mid] = message
-            observed.append(message)
-            if matched is None and predicate(message):
-                matched = message
-        # A duplicate later in this same page is evidence we already hold; returning on the
-        # first match would discard it before the caller can record it (#5705 E36 P1).
-        if matched is not None:
-            return matched, observed
-
-        now = time.monotonic()
-        if now >= next_guard_at:
-            _raise_if_tui_prompt_stuck_while_idle(
-                base_url=client.base_url,
-                channel_id=channel_id,
-                cell=cell,
-                prompt=prompt,
-                thread_channel_id=thread_channel_id,
-            )
-            next_guard_at = now + max(TUI_IDLE_DRAFT_GUARD_POLL_S, 0.1)
-        time.sleep(min(5.0, max(0.1, deadline - time.monotonic())))
-    if os.environ.get("AGENTDESK_E2E_WAIT_DEBUG"):
-        print(
-            f"[wait_for_message] timeout label={debug_label!r} "
-            f"after_id={after_id!r} observed_total={len(observed)}"
-        )
-    retry.raise_if_unobserved(observed)
-    return None, observed
 
 
 def run_scenario(
@@ -2868,14 +2475,6 @@ def run_scenario(
         return result
     result["channel_id"] = target_channel_id
     result["provider_identity"] = provider_identity(cell, target_channel_id)
-
-    if scenario.get("e36_normal_intake"):
-        try:
-            normal_intake_evidence.validate(scenario, args)
-        except assertions.AssertionError as error:
-            result.update(status="fail", reason=str(error), discord_prompt_records=[])
-            result["failure_attribution"] = _failure_attribution("config", str(error))
-            return result
 
     gate_violation = required_agent_mode_violation(
         declared=declared_agent_mode,
@@ -2986,7 +2585,7 @@ def run_scenario(
     try:
         restart_guard.validate_binding(scenario, args)
         if not args.dry_run:
-            scenario = resolve_live_scenario_policy(scenario, cell=cell)
+            scenario = resolve_live_scenario_policy(scenario)
     except ValueError as error:
         result.update(status="fail", reason=str(error))
         result["failure_attribution"] = _failure_attribution("config", str(error))
@@ -3017,25 +2616,11 @@ def run_scenario(
                 runtime_root=runtime_root,
                 provider=cell_provider(cell),
             )
-            if args.hard_reset_session_each and reset.get("host") == "herdr":
-                reset.update(status="fail", error="Herdr forbids hard session reset")
-                raise ChannelResetError(reset["error"], summary=reset)
         except ChannelResetError as error:
             result.update(status="fail", reason=str(error), resets=[error.summary])
             result["failure_attribution"] = _failure_attribution("harness", str(error))
             return result
         result["resets"] = [reset]
-        if args.hard_reset_session_each:
-            result["hard_resets"] = [
-                hard_reset_provider_session(
-                    cell=cell,
-                    channel_id=target_channel_id,
-                    runtime_root=runtime_root,
-                    thread_channel_id=(
-                        target_channel_id if scenario.get("requires_thread_channel") else None
-                    ),
-                )
-            ]
         time.sleep(2.0)
 
     try:
@@ -3291,6 +2876,27 @@ def deliver_step(client, step, *, cell, run_id, channel_id, record, args=None, s
     return response
 
 
+def assert_turn_active_step(client, step, *, cell, run_id, channel_id, record, after_id, ingest):
+    params = step["assert_turn_active"]
+    sends = record.get("prompt_sends") or []
+    allowed: set[str] = set()
+    for number in params["prompt_sends"]:
+        if number > len(sends) or not sends[number - 1].get("message_id"):
+            raise assertions.AssertionError(
+                f"assert_turn_active: prompt send {number} has no acknowledged message id")
+        allowed.add(str(sends[number - 1]["message_id"]))
+    check = _assert_target_turn_active(
+        _read_health_detail(client.base_url), channel_id=channel_id, cell=cell, allowed_ids=allowed)
+    marker = str(params["marker_absent"]).replace("{run_id}", run_id)
+    rows = client.fetch_messages(channel_id, after_id=after_id, limit=100)
+    ingest(rows)
+    author = assertions.provider_bot_id(cell_provider(cell))
+    if any(marker in (assertions.author_relay_body(row, author) or "") for row in rows):
+        raise assertions.AssertionError(
+            f"assert_turn_active: {marker} already relayed; the held turn ended")
+    record.setdefault("turn_active_checks", []).append(check)
+
+
 def run_one_cell(
     *,
     scenario: dict[str, Any],
@@ -3361,10 +2967,6 @@ def run_one_cell(
             "status": "unevaluable", "reason": "response not observed",
         }
         record["dirty_active_residue"] = {"possible": True, "cleanup_attempted": False}
-    e36 = None
-    if scenario.get("e36_normal_intake"):
-        record["discord_prompt_records"] = []
-        record["e36_acceptance"] = {"sequential10": "pending", "queued_followup": "pending"}
     if partial_record_sink is not None:
         partial_record_sink["record"] = record
 
@@ -3378,25 +2980,10 @@ def run_one_cell(
     except (OSError, ValueError) as error:
         raise HarnessEvidenceError(str(error)) from error
 
-    if scenario.get("e36_normal_intake"):
-        try:
-            e36 = normal_intake_evidence.Evidence(sys.modules[__name__], args, channel_id, record)
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            raise HarnessEvidenceError(f"E36 required source unavailable: {error}") from error
-
     setup_resp = client.send_control(channel_id, setup_marker)
     setup_marker_id = str(setup_resp.get("message_id") or setup_resp.get("id") or "")
     after_id = setup_marker_id
     window = assertions.Window(setup_marker_id=setup_marker_id)
-    if known_gap.captures_e22(scenario):
-        record["_known_gap_captures"] = []
-        record["_known_gap_binding"] = {
-            "scenario": scenario_id, "cell": cell, "channel_id": channel_id,
-            "expected_channel_id": scenario.get("_e22_expected_channel_id"),
-            "bot_id": known_gap.BOT_ID, "after_id": str(int(setup_marker_id) - 1),
-        }
-        client = replace(client, captures=record["_known_gap_captures"],
-                         capture_after_id=record["_known_gap_binding"]["after_id"])
     try:
         client = replace(client, body_observations=record.setdefault("_body_observations", {}))
     except TypeError:
@@ -3422,13 +3009,7 @@ def run_one_cell(
                 raise HarnessEvidenceError("Discord snapshot pagination did not advance")
             _ingest_observed(page)
             rows.extend(page)
-            captures = getattr(client, "captures", None)
-            page_size = len(page)
-            if isinstance(captures, list) and captures:
-                page_size = len(captures[-1]["pages"][0]["messages"])
-                if page_size >= 100:
-                    raise HarnessEvidenceError("Discord captured snapshot incomplete: fixed capture cursor cannot paginate")
-            if page_size < 100:
+            if len(page) < 100:
                 window.reconcile_snapshot(rows, after_id=after_id, complete=True)
                 return rows
             cursor = str(max(ids))
@@ -3493,19 +3074,9 @@ def run_one_cell(
         base_url=client.base_url, provider=cell_provider(cell), agent=cell_default_agent(cell), channel_id=channel_id,
         parent_channel_id=args.channel_id, thread=bool(scenario.get("requires_thread_channel")),
         herdr_status_bin=getattr(args, "herdr_status_bin", "agentdesk")), _read_api_json)
-    last_sent_prompt: str | None = None
     clear_after: str | None = None
 
-    if e36 is not None:
-        _prepare_first_prompt_window()
-        try:
-            normal_intake_evidence.run(e36, scenario, client, window, record, run_id, after_id)
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            raise HarnessEvidenceError(f"E36 required source unavailable: {error}") from error
-        _refresh_agent_mode_record(record, scenario=scenario, declared_agent_mode=declared_agent_mode, dry_run=False)
-        _refresh_coverage_class_record(record, scenario=scenario, declared_coverage_class=declared_coverage_class, dry_run=False)
-
-    for step in ([] if e36 is not None else scenario.get("steps") or []):
+    for step in scenario.get("steps") or []:
         if not isinstance(step, dict):
             continue
         _note_step_start(record, next(iter(step), "?"))
@@ -3535,13 +3106,13 @@ def run_one_cell(
                     record["failure_attribution"] = safety.get("failure_attribution") or _failure_attribution("safety", "E-35 safety gate refused injection")
                     return record
             window.mark_prompt_sent()
-            last_sent_prompt = str(step["send_discord_prompt"]).replace("{run_id}", run_id)
-            sent = _record_send(record, "send_discord_prompt", last_sent_prompt)
-            response = client.send(channel_id, last_sent_prompt)
+            prompt = str(step["send_discord_prompt"]).replace("{run_id}", run_id)
+            sent = _record_send(record, "send_discord_prompt", prompt)
+            response = client.send(channel_id, prompt)
             _ack_send(sent, response)
             if reaction_watch is not None:
                 reaction_watch.on_send(record, read_after=after_id)
-            if scenario_id == "E-50" and last_sent_prompt.strip() == "!clear":
+            if scenario_id == "E-50" and prompt.strip() == "!clear":
                 clear_after = str(response.get("message_id") or response.get("id") or "")
             if scenario.get("durable_delivery_probe"):
                 record["durable_record_probe"]["inbound_prompt_id"] = str(
@@ -3552,11 +3123,11 @@ def run_one_cell(
         elif "send_prompt" in step:
             _prepare_first_prompt_window()
             window.mark_prompt_sent()
-            last_sent_prompt = str(step["send_prompt"])
-            sent = _record_send(record, "send_prompt", last_sent_prompt)
+            prompt = str(step["send_prompt"])
+            sent = _record_send(record, "send_prompt", prompt)
             response = client.send_prompt(
                 channel_id,
-                last_sent_prompt,
+                prompt,
                 channel_kind=cell_channel_kind(cell),
             )
             _ack_send(sent, response)
@@ -3583,7 +3154,6 @@ def run_one_cell(
             )
             window.mark_prompt_sent()
             prompt = f"{prompt}\nRun ID {run_id}"
-            last_sent_prompt = prompt
             sent = _record_send(record, "send_timed_response_prompt" if timed_response else "send_provider_hold_prompt")
             response = client.send_prompt(
                 channel_id,
@@ -3653,7 +3223,6 @@ def run_one_cell(
                 mark_sent=window.mark_prompt_sent,
                 evidence=record.setdefault("local_control", {}),
             )
-            last_sent_prompt = str(params["prompt"])
             _mark_real_provider_contacted(record, declared_agent_mode=declared_agent_mode, dry_run=dry_run)
         elif "wait_idle_s" in step:
             time.sleep(float(step["wait_idle_s"]))
@@ -3662,17 +3231,13 @@ def run_one_cell(
             author_id = (assertions.provider_bot_id(cell_provider(cell))
                          if step.get("relay_author") == "provider" else None)
             try:
-                found, observed = wait_for_discord_text_with_tui_idle_draft_guard(
-                    author_id=author_id,
-                    client=client,
-                    channel_id=channel_id,
-                    cell=cell,
-                    after_id=after_id,
-                    needle=str(needle),
-                    prompt=last_sent_prompt,
-                    thread_channel_id=(
-                        channel_id if scenario.get("requires_thread_channel") else None
+                found, observed = client.wait_for_message(
+                    channel_id,
+                    predicate=lambda message: (
+                        (body := assertions.relay_body(message) if author_id is None
+                         else assertions.author_relay_body(message, author_id)) is not None and needle in body
                     ),
+                    after_id=after_id,
                     timeout_s=float(step.get("timeout_s", 240)),
                     debug_label=f"{scenario.get('id')}::{cell}::wait_for_text:{needle[:32]}",
                 )
@@ -3690,13 +3255,9 @@ def run_one_cell(
                     channel_id=channel_id,
                     cell=cell,
                     scenario=scenario,
-                    thread_channel_id=(
-                        channel_id if scenario.get("requires_thread_channel") else None
-                    ),
                     after_id=after_id,
                     wait_kind="relay",
                     needle=str(needle),
-                    prompt=last_sent_prompt,
                     window=window,
                 )
                 record.setdefault("wait_timeouts", []).append(diagnostic)
@@ -3715,11 +3276,7 @@ def run_one_cell(
                     channel_id=channel_id,
                     message_id=response_id,
                 )
-                record["durable_record_probe"]["coverage_scope"] = (
-                    "partial coverage; not S8 TUI-surface evidence"
-                    if cell == "claude-pipe"
-                    else "default claude-tui live acceptance"
-                )
+                record["durable_record_probe"]["coverage_scope"] = "partial coverage; not S8 TUI-surface evidence"
                 if record["durable_record_probe"]["status"] != "evaluated":
                     _update_record_window_snapshot(record, window)
                     raise ScenarioStepAssertionError(
@@ -3767,13 +3324,9 @@ def run_one_cell(
                     channel_id=channel_id,
                     cell=cell,
                     scenario=scenario,
-                    thread_channel_id=(
-                        channel_id if scenario.get("requires_thread_channel") else None
-                    ),
                     after_id=after_id,
                     wait_kind="raw",
                     needle=str(needle),
-                    prompt=last_sent_prompt,
                     window=window,
                 )
                 record.setdefault("wait_timeouts", []).append(diagnostic)
@@ -3845,40 +3398,9 @@ def run_one_cell(
                     restart_options.get("allowed_degraded_reasons")
                 ) + health_readiness.target_queue_allowance(restart_options, cell_provider(cell)),
             ))
-        elif "poison_claude_tui_relay_offset" in step:
-            record.setdefault("poisoned_offsets", []).append(
-                poison_claude_tui_relay_offset(
-                    cell=cell,
-                    channel_id=channel_id,
-                    runtime_root=Path(args.queue_runtime_root),
-                )
-            )
         elif clear_fresh_session.owns(step):
             clear_fresh_session.run_step(sys.modules[__name__], step, base_url=client.base_url,
                                          channel_id=channel_id, cell=cell, record=record)
-        elif "capture_session_identity" in step:
-            params = step["capture_session_identity"] or {}
-            label = str(params.get("label") or "default")
-            record.setdefault("session_identities", {})[label] = capture_session_identity(
-                cell=cell,
-                channel_id=channel_id,
-                scenario=scenario,
-            )
-        elif "assert_session_preserved" in step:
-            raw_params = step["assert_session_preserved"]
-            params = raw_params if isinstance(raw_params, dict) else {}
-            label = str(params.get("label") or raw_params or "default")
-            before = record.get("session_identities", {}).get(label)
-            if not isinstance(before, dict):
-                raise assertions.AssertionError(
-                    f"assert_session_preserved missing captured label {label!r}"
-                )
-            record.setdefault("session_preserved", {})[label] = assert_session_preserved(
-                before=before,
-                cell=cell,
-                channel_id=channel_id,
-                scenario=scenario,
-            )
         elif "cancel_turn" in step:
             params = step["cancel_turn"] or {}
             record.setdefault("cancel_turns", []).append(
@@ -3955,135 +3477,8 @@ def run_one_cell(
                 assert_health(client.base_url, params, channel_id=channel_id, cell=cell)
             )
         elif "assert_turn_active" in step:
-            params = step["assert_turn_active"]
-            sends = record.get("prompt_sends") or []
-            allowed: set[str] = set()
-            for number in params["prompt_sends"]:
-                if number > len(sends) or not sends[number - 1].get("message_id"):
-                    raise assertions.AssertionError(
-                        f"assert_turn_active: prompt send {number} has no acknowledged message id")
-                allowed.add(str(sends[number - 1]["message_id"]))
-            check = _assert_target_turn_active(
-                _read_health_detail(client.base_url), channel_id=channel_id, cell=cell, allowed_ids=allowed)
-            # Read Discord after the busy witness so a marker relayed in between still fails the check.
-            marker = str(params["marker_absent"]).replace("{run_id}", run_id)
-            rows = client.fetch_messages(channel_id, after_id=after_id, limit=100)
-            _ingest_observed(rows)
-            author = assertions.provider_bot_id(cell_provider(cell))
-            if any(marker in (assertions.author_relay_body(row, author) or "") for row in rows):
-                raise assertions.AssertionError(
-                    f"assert_turn_active: {marker} already relayed; the held turn ended")
-            record.setdefault("turn_active_checks", []).append(check)
-        elif "kill_pane" in step:
-            thread_channel_id = channel_id if scenario.get("requires_thread_channel") else None
-            session_name = cell_session_name(cell, thread_channel_id=thread_channel_id)
-            workspace_substring = cell_workspace_substring(cell)
-            panes = tmux.list_panes(session_name)
-            reverify = (step["kill_pane"] or {}).get(
-                "reverify_session_name_substring"
-            ) or workspace_substring
-            if reverify not in session_name:
-                raise assertions.AssertionError(
-                    f"refusing kill_pane: session {session_name!r} does not contain {reverify!r}"
-                )
-            if not panes:
-                raise assertions.AssertionError(f"no panes for session {session_name!r}")
-            target_pane = panes[0]
-            cwd = target_pane.cwd or ""
-            if "e2e" not in cwd and reverify and reverify not in cwd:
-                raise assertions.AssertionError(
-                    f"refusing kill_pane: pane cwd {cwd!r} does not look like an e2e worktree"
-                )
-            tmux.kill_pane(target_pane.pane_id)
-        elif "send_keys_no_enter" in step:
-            thread_channel_id = channel_id if scenario.get("requires_thread_channel") else None
-            session_name = cell_session_name(cell, thread_channel_id=thread_channel_id)
-            if not tmux.send_keys(session_name, step["send_keys_no_enter"]):
-                raise assertions.AssertionError(
-                    f"tmux send-keys failed for session {session_name!r}"
-                )
-        elif "send_keys_sequence" in step:
-            thread_channel_id = channel_id if scenario.get("requires_thread_channel") else None
-            session_name = cell_session_name(cell, thread_channel_id=thread_channel_id)
-            raw_params = step["send_keys_sequence"]
-            params = raw_params if isinstance(raw_params, dict) else {"keys": raw_params}
-            keys = params.get("keys")
-            if not isinstance(keys, list) or not keys:
-                raise assertions.AssertionError(
-                    f"send_keys_sequence requires a non-empty keys list: {step!r}"
-                )
-            mark_prompt_sent = bool(params.get("mark_prompt_sent", True))
-            if mark_prompt_sent:
-                window.mark_prompt_sent()
-            key_args = [str(key) for key in keys]
-            last_sent_prompt = (
-                str(params["diagnostic_prompt"])
-                if "diagnostic_prompt" in params
-                else _infer_direct_input_prompt_from_keys(key_args)
-            )
-            if last_sent_prompt:
-                record.setdefault("direct_input_prompts", []).append(
-                    {
-                        "mode": "send_keys_sequence",
-                        "prompt_preview": _truncate_text(
-                            last_sent_prompt,
-                            max_chars=700,
-                        ),
-                    }
-                )
-            key_interval_s = float(
-                params.get("key_interval_s", params.get("interval_s", 0.0))
-            )
-            # A Herdr-hosted channel has no tmux session; its keys go to the agent's Herdr pane.
-            _, detail = _read_api_json(client.base_url, "/api/health/detail")
-            if herdr.hosts_channel(detail, channel_id):
-                record.setdefault("herdr_key_sequences", []).append(
-                    herdr.send_key_sequence(key_args, agent_workspace=cell_default_agent(cell),
-                                            agent=cell_provider(cell), key_interval_s=key_interval_s)
-                )
-            else:
-                record.setdefault("tmux_key_sequences", []).append(
-                    send_tmux_key_sequence(
-                        session_name,
-                        key_args,
-                        key_interval_s=key_interval_s,
-                    )
-                )
-            if mark_prompt_sent:
-                _mark_real_provider_contacted(
-                    record,
-                    declared_agent_mode=declared_agent_mode,
-                    dry_run=dry_run,
-                )
-            time.sleep(float(params.get("sleep_s", 0.2)))
-        elif "send_keys" in step:
-            thread_channel_id = channel_id if scenario.get("requires_thread_channel") else None
-            session_name = cell_session_name(cell, thread_channel_id=thread_channel_id)
-            window.mark_prompt_sent()
-            last_sent_prompt = str(step["send_keys"])
-            record.setdefault("direct_input_prompts", []).append(
-                {
-                    "mode": "send_keys",
-                    "prompt_preview": _truncate_text(last_sent_prompt, max_chars=700),
-                }
-            )
-            if not tmux.send_keys(session_name, step["send_keys"]):
-                raise assertions.AssertionError(
-                    f"tmux send-keys failed for session {session_name!r}"
-                )
-            time.sleep(0.2)
-            if not tmux.send_keys(session_name, "C-m"):
-                raise assertions.AssertionError(
-                    f"tmux submit failed for session {session_name!r}"
-                )
-            _mark_real_provider_contacted(
-                record,
-                declared_agent_mode=declared_agent_mode,
-                dry_run=dry_run,
-            )
-        elif midturn_kill.owns(step):
-            midturn_kill.run_step(sys.modules[__name__], step, cell=cell, channel_id=channel_id, args=args,
-                                  record=record, window=window, refresh=_ingest_snapshot)
+            assert_turn_active_step(client, step, cell=cell, run_id=run_id, channel_id=channel_id,
+                                    record=record, after_id=after_id, ingest=_ingest_observed)
         else:
             raise assertions.AssertionError(f"unknown step shape: {step!r}")
     if record.get("step_timings"):
@@ -4093,24 +3488,15 @@ def run_one_cell(
 
     final_refetches = int(getattr(args, "final_refetches", 2))
     final_refetch_interval_s = float(getattr(args, "final_refetch_interval_s", 1.0))
-    final_rows = []
     for attempt in range(final_refetches):
         if attempt > 0:
             time.sleep(final_refetch_interval_s)
-        final_rows = _ingest_snapshot()
+        _ingest_snapshot()
 
     _update_record_window_snapshot(record, window)
     _record_marker_counts(record, window, marker_targets)
 
     try:
-        if e36 is not None:
-            try:
-                normal_intake_evidence.final_assertion(window, record, final_rows)
-                for request in record["discord_prompt_records"]:
-                    e36.join(request)
-                normal_intake_evidence.drained(e36.watcher())
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                raise HarnessEvidenceError(f"E36 final evidence unavailable: {error}") from error
         for assertion_spec in scenario.get("assertions") or []:
             try:
                 outcome = run_assertion(
@@ -4132,23 +3518,7 @@ def run_one_cell(
             runtime_root=Path(args.queue_runtime_root),
         )
         record["post_scenario_idle"] = idle_check
-        settled_rows = _pending_refetch(post_idle=True)
-        if e36 is not None:
-            try:
-                settled = normal_intake_evidence.drained(e36.watcher())
-            except ValueError as error:
-                raise HarnessEvidenceError(f"E36 final watcher unmeasured: {error}") from error
-            if not settled:
-                raise assertions.AssertionError("E36 final watcher queue/input not empty")
-            try:
-                # The idle wait is part of the observed run, not a blind acceptance gap.
-                for request in record["discord_prompt_records"]:
-                    e36.join(request)
-                normal_intake_evidence.final_assertion(window, record, settled_rows)
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                raise HarnessEvidenceError(f"E36 post-idle evidence unavailable: {error}") from error
-            _update_record_window_snapshot(record, window)  # the accepted summary is the last one observed
-            record["e36_acceptance"].update(sequential10="pass", queued_followup="pass", post_idle_revalidated=True)
+        _pending_refetch(post_idle=True)
         if scenario.get("durable_delivery_probe"):
             record["dirty_active_residue"] = {"possible": False, "cleanup_attempted": False}
         record["assertions"].append(
@@ -4585,9 +3955,6 @@ def run_assertion(
 
     if not isinstance(spec, dict):
         raise assertions.AssertionError(f"bad assertion spec: {spec!r}")
-    gap_key = "no_duplicate_marker_with_known_gap"
-    if gap_key in spec and set(spec) != {gap_key}:
-        raise assertions.AssertionError(f"unknown known-gap assertion options: {spec!r}")
     required_feature = spec.get("requires_feature")
     if required_feature is not None:
         required_feature = str(required_feature)
@@ -4749,54 +4116,6 @@ def run_assertion(
                 f"ordered_text_present must be a list of needles: {spec!r}"
             )
         assertions.ordered_text_present(window, needles=[expand_marker(str(n)) for n in needles])
-    elif gap_key in spec:
-        params = spec[gap_key]
-        if not isinstance(params, dict) or params != {"marker": known_gap.PRE, "known_gap": known_gap.PROFILE}:
-            raise assertions.AssertionError(f"unknown known-gap profile/options: {spec!r}")
-        try:
-            assertions.no_duplicate_marker(window, marker=known_gap.PRE)
-        except assertions.AssertionError:
-            captures = (record or {}).get("_known_gap_captures")
-            binding = (record or {}).get("_known_gap_binding") or {}
-            def classify_gap() -> dict[str, Any]:
-                decision = known_gap.evaluate_e22_known_gap(
-                    captures, run_id=run_id, **{key: binding.get(key) for key in
-                        ("scenario", "cell", "channel_id", "expected_channel_id", "bot_id", "after_id")})
-                if decision["classification"] in {"KNOWN_GAP", "PENDING"}:
-                    current = {m["id"]: m for m in window.raw_messages if known_gap.PRE in m.get("content", "")}
-                    captured = {m["id"]: m for m in captures[-1]["pages"][0]["messages"] if m["id"] in decision["message_ids"]}
-                    if window.setup_marker_id != decision["setup_id"] or current != captured:
-                        raise assertions.AssertionError("E22 duplicate capture/window mismatch")
-                return decision
-            decision = classify_gap()
-            if decision["classification"] == "PENDING":
-                deadline, started = decision["deadline_at"], time.monotonic()
-                trace = {"refetches": 0, "decisions": [decision], "deadline_at": deadline, "outcome": "FAIL"}
-                record.setdefault("known_gap_rechecks", []).append(trace)
-                for attempt in (1, 2):
-                    if decision["classification"] != "PENDING" or pending_refetch is None:
-                        break
-                    delay = max(0.0, started + attempt - time.monotonic())
-                    if time.time() + delay >= deadline:
-                        decision = {"classification": "FAIL", "reason": "pending_expired"}
-                        trace["decisions"].append(decision)
-                        break
-                    time.sleep(delay)
-                    if time.time() >= deadline:
-                        decision = {"classification": "FAIL", "reason": "pending_expired"}
-                        trace["decisions"].append(decision)
-                        break
-                    trace["refetches"] += 1
-                    pending_refetch()
-                    # The existing transport is not a total-read deadline. A
-                    # late response cannot retroactively resolve this grace.
-                    decision = ({"classification": "FAIL", "reason": "pending_expired"}
-                                if time.time() >= deadline else classify_gap())
-                    trace["decisions"].append(decision)
-                trace["outcome"] = "KNOWN_GAP" if decision["classification"] == "KNOWN_GAP" else "FAIL"
-            if decision["classification"] != "KNOWN_GAP":
-                raise assertions.AssertionError(f"E22 duplicate refused: {decision}") from None
-            record.setdefault("known_gaps", []).append(decision)
     elif "no_duplicate_marker" in spec:
         # #2838 (P0-2): catches duplicate-with-differing-header re-emit (e.g.
         # restart-induced or ACK-timeout re-relay) that no_duplicate_content misses.
@@ -4996,11 +4315,8 @@ def main() -> int:
     run_id = getattr(args, "run_id", output_dir.name)
     print(f"[e2e] cell={cell} run_id={run_id} output={output_dir}")
 
-    scenarios = [midturn_kill.scenario(run_id, cell)] if getattr(args, "midturn_kill", False) else load_scenarios(scenarios_dir, cell=cell)
+    scenarios = load_scenarios(scenarios_dir, cell=cell)
     if not wanted:
-        # E36 claims the whole phase (3540s, exclusive single scenario, a 20s provider hold)
-        # and needs --e36-intake-log, so a default sweep cannot carry it. Run it as its own
-        # lane: --cell claude-tui --filter E-36 --phase-deadline-s 3540 --e36-intake-log <log>.
         scenarios = [s for s in scenarios if not s.get("e36_normal_intake") and not s.get("explicit_only")]
     if wanted:
         scenarios = [s for s in scenarios if str(s.get("id")) in wanted]
@@ -5026,12 +4342,8 @@ def main() -> int:
     )
 
     lease_token = f"{cell}-{run_id}"
-    if any(s.get("e36_normal_intake") for s in scenarios):
-        args._e36_phase_started = time.monotonic()
-        if len(scenarios) != 1:
-            raise ValueError("E36 requires an exclusive single-scenario phase")
-        if cell_runtime(cell) != "herdr":
-            normal_intake_evidence.validate(scenarios[0], args)
+    if any(s.get("e36_normal_intake") for s in scenarios) and len(scenarios) != 1:
+        raise ValueError("E36 requires an exclusive single-scenario phase")
     results: list[dict[str, Any]] = []
     partial_result_sink: dict[str, Any] = {}
     active_scenario: dict[str, Any] | None = None

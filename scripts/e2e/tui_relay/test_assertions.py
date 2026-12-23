@@ -31,12 +31,9 @@ from tui_relay import assertions  # noqa: E402
 from tui_relay.test_driver_health import (  # noqa: E402
     _busy_mailbox, _fake_urlopen_for, _health_detail, _idle_mailbox,
     HarnessOutcomeContract, PhasePartialEvidenceContract,  # noqa: F401
-    E36DriverContract,  # noqa: F401
 )
-from tui_relay import normal_intake_evidence as e36  # noqa: E402
 # ci-script-checks.sh runs this module; expose the offline fetch regressions too.
 from tui_relay.test_discord_client import DiscordClientFetchMessages, _Response  # noqa: E402, F401
-from tui_relay.test_known_gap import E22KnownGapContract  # noqa: E402, F401
 
 
 def _relay_msg(msg_id: int, content: str, ts: str | None = None) -> dict:
@@ -93,342 +90,6 @@ def _window(*messages: dict) -> assertions.Window:
     return window
 
 
-class E36EvidenceContract(unittest.TestCase):
-    def test_native_input_work_join_rejects_repeat_wrong_session_and_missing_work(self):
-        prompt, marker = "Reply only [E36:run:S01]", "[E36:run:S01]"
-        user = {"type": "user", "sessionId": "session", "uuid": "input-1", "message": {"content": prompt}}
-        work = {"type": "assistant", "sessionId": "session", "uuid": "work-1", "message": {"content": marker}}
-        tool = {"type": "user", "message": {"content": [{"type": "tool_result", "content": prompt}]}}
-        request = {"prompt": prompt, "body_marker": marker}
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "native.jsonl"
-            for name, rows, error in (
-                ("valid", [user, tool, work], None), ("repeat", [user, work, user, work], assertions.AssertionError),
-                ("foreign", [{**user, "sessionId": "foreign"}, work], assertions.AssertionError),
-                ("no_input", [work], ValueError), ("no_work", [user, tool], ValueError)):
-                with self.subTest(case=name):
-                    path.write_text("")
-                    before = e36.cursor(path)
-                    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-                    if error:
-                        with self.assertRaises(error):
-                            e36.native_chain(path, before, request, "session")
-                    else:
-                        result = e36.native_chain(path, before, request, "session")
-                        self.assertEqual(result["input_id"], "input-1")
-                        self.assertEqual(result["work"][0]["id"], "work-1")
-
-    def test_strict_native_reader_preserves_partial_suffix_and_rejects_lost_generation(self):
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "native"
-            path.write_text("")
-            before = e36.cursor(path)
-            path.write_text('{"type":"user"}\n{')
-            self.assertEqual(len(list(e36.tail(path, before))), 1)
-            replacement = Path(root) / "replacement"
-            replacement.write_text('{"type":"user"}\n')
-            replacement.replace(path)
-            with self.assertRaisesRegex(ValueError, "generation"):
-                list(e36.tail(path, before))
-            before = {**e36.cursor(path), "offset": 0}
-            path.write_text('not-json\n')
-            with self.assertRaises(ValueError):
-                e36.native_chain(path, before, {"prompt": "request", "body_marker": "reply"}, "session")
-
-    def test_actual_queue_consumer_distinguishes_commit_refusal_and_unavailable_log(self):
-        from types import SimpleNamespace
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "intake"
-            reader = object.__new__(e36.Evidence)
-            reader.log, reader.channel = path, "42"
-            reader.record, reader.log_format_evidence = {"e36_acceptance": {}}, "pre_run_tail"
-            reader.watcher = lambda: {"mailbox_active_user_msg_id": 100}
-            for name, fields, error in (
-                ("accepted", 'message_id=200 source="busy_active_turn" outcome="enqueued" persistence_error="none"', None),
-                ("refused", 'message_id=200 source="busy_active_turn" outcome="refused" persistence_error="none"', assertions.AssertionError),
-                ("wrong_source", 'message_id=200 source="drain_mode" outcome="enqueued" persistence_error="none"', assertions.AssertionError),
-                ("wrong_id", 'message_id=201 source="busy_active_turn" outcome="enqueued" persistence_error="none"', ValueError),
-                ("unavailable", None, ValueError)):
-                with self.subTest(case=name):
-                    clock = [0.0]
-                    reader.d = SimpleNamespace(time=SimpleNamespace(monotonic=lambda: clock[0],
-                        sleep=lambda t: clock.__setitem__(0, clock[0] + t)))
-                    path.write_text("")
-                    request = {"inbound_message_id": "200", "log_before": e36.cursor(path)}
-                    if fields:
-                        path.write_text(f'\x1b[32mINFO\x1b[0m {e36.LOG_TARGET}: {e36.LOG_MESSAGE} channel_id=42 {fields}\n')
-                    prior = {"inbound_message_id": "100", "deadline": 20}
-                    if error:
-                        with self.assertRaises(error):
-                            reader.queue(request, prior)
-                    else:
-                        reader.queue(request, prior)
-                        self.assertEqual(request["queue"]["active_prior_message_id"], "100")
-                    if name in ("wrong_id", "unavailable"):
-                        self.assertNotIn("queue", request)
-
-    def test_busy_log_format_is_proven_by_the_run_segment_not_only_the_pre_run_tail(self):
-        from types import SimpleNamespace
-        row = ('\x1b[2m2026-10-07T11:08:58Z\x1b[0m \x1b[32m INFO\x1b[0m \x1b[2m%s\x1b[0m: %s '
-               'channel_id=%s message_id=%s source="busy_active_turn" author_class="allowed_bot" '
-               'outcome="enqueued" persistence_error="none"\n')
-        noise = "INFO agentdesk::other: unrelated %s\n" % ("x" * 200)
-        with tempfile.TemporaryDirectory() as root:
-            log, native = Path(root) / "dcserver.log", Path(root) / "native.jsonl"
-            native.write_text("")
-            state = {"bound_output_path": str(native), "bound_session_id": "s", "tmux_session": "t",
-                     "unread_bytes": 0, "has_pending_queue": False, "mailbox_active_user_msg_id": 100}
-            clock = [0.0]
-            d = SimpleNamespace(_read_api_json=lambda base, path: (200, state),
-                                assert_cell_idle=lambda **kwargs: {"status": "idle"},
-                                time=SimpleNamespace(monotonic=lambda: clock[0],
-                                                     sleep=lambda t: clock.__setitem__(0, clock[0] + t)))
-            args = Namespace(queue_runtime_root=root, e36_intake_log=str(log), base_url="http://offline.invalid",
-                             cell="claude-tui")
-            for name, prior_rows, run_rows, outcome in (
-                    ("busy_log", [row % (e36.LOG_TARGET, e36.LOG_MESSAGE, 7, 1)], [("42", 200)], "run_segment"),
-                    ("quiet_log", [row % (e36.LOG_TARGET, e36.LOG_MESSAGE, 7, 1)], [], "unavailable"),
-                    ("foreign_row_only", [], [("7", 300)], "commit_missing"),
-                    ("never_seen", [], [], "unavailable")):
-                with self.subTest(case=name):
-                    clock[0] = 0.0
-                    log.write_text("".join(prior_rows) + noise * (e36.LOG_SAMPLE_BYTES // len(noise) + 1)
-                                   if name != "quiet_log" else "".join(prior_rows))
-                    record = {"e36_acceptance": {}}
-                    evidence = e36.Evidence(d, args, "42", record)
-                    pre_run = record["e36_acceptance"]["intake_log_format_evidence"]
-                    self.assertEqual(pre_run, "pre_run_tail" if name == "quiet_log" else None)
-                    request = {"inbound_message_id": "200", "log_before": e36.cursor(log)}
-                    with log.open("a") as stream:
-                        stream.writelines(row % (e36.LOG_TARGET, e36.LOG_MESSAGE, c, m) for c, m in run_rows)
-                    prior = {"inbound_message_id": "100", "deadline": 20}
-                    if outcome == "run_segment":
-                        evidence.queue(request, prior)
-                        self.assertEqual(request["queue"]["source"], "busy_active_turn")
-                        self.assertEqual(record["e36_acceptance"]["intake_log_format_evidence"], "run_segment")
-                        continue
-                    message = "INFO/format evidence unavailable" if outcome == "unavailable" and pre_run is None \
-                        else "exact QB commit unavailable"
-                    with self.assertRaisesRegex(ValueError, message):
-                        evidence.queue(request, prior)
-                    self.assertNotIn("queue", request)
-
-    def test_request_window_filters_prior_and_shared_chrome_and_detects_deleted_body(self):
-        global_window = _window(_relay_msg(11, "old"), _raw_bot_msg(12, "✅ 응답 완료"),
-                                _relay_msg(21, "new"), _raw_bot_msg(22, "✅ 응답 완료"))
-        request = {"discord_before_id": 20, "discord_closed_after_id": 22, "body_marker": "new"}
-        sub = e36.request_window(global_window, request)
-        self.assertEqual(e36.completion_id(sub, request), "22")
-        with self.assertRaises(assertions.AssertionError):
-            e36.completion_id(e36.request_window(global_window, request, [_raw_bot_msg(22, "✅ 응답 완료")]), request)
-        reused = {"discord_before_id": 22, "body_marker": "later"}
-        with self.assertRaises(assertions.AssertionError):
-            e36.completion_id(e36.request_window(global_window, reused), reused)
-
-    def publication_fixture(self):
-        rows, requests = [], []
-        for index, key in enumerate(e36.KEYS, 1):
-            mid, marker = index * 10, f"[E36:current:{key}]"
-            hold = f"[E36:current:{key}:HOLD]" if key == "QA" else None
-            rows.extend([_relay_msg(mid + 1, f"{hold}\n{marker}" if hold else marker),
-                         _raw_bot_msg(mid + 2, "✅ 응답 완료")])
-            requests.append({"request_key": key, "body_marker": marker, "discord_before_id": mid,
-                             "discord_closed_after_id": mid + 2, "inbound_message_id": str(mid),
-                             "response_ids": [str(mid + 1)], "completion_message_id": str(mid + 2),
-                             "native": {"input_id": f"native-{key}"}, "admission": {"id": mid},
-                             **({"hold_marker": hold} if hold else {})})
-        requests[10]["hold_native"], requests[11]["queue"] = {"input": "QA"}, {"id": "QB"}
-        record = {"discord_prompt_records": requests, "e36_acceptance": {}}
-        return rows, record
-
-    def test_final_global_publication_detects_late_different_header_duplicates(self):
-        rows, record = self.publication_fixture()
-        requests = record["discord_prompt_records"]
-        e36.final_assertion(_window(*rows), record, rows)  # unchanged positive control
-        late = _relay_msg(999, "different publication header\n" + requests[0]["body_marker"])
-        self.assertGreater(int(late["id"]), requests[0]["discord_closed_after_id"])
-        for name, observed, fresh in (
-            ("late_both", rows + [late], rows + [late]),
-            ("late_observed_only", rows + [late], rows),
-            ("late_fresh_only", rows, rows + [late]),
-            ("deleted", rows, rows[1:]),
-            ("replacement_id", rows, rows[1:] + [late])):
-            with self.subTest(case=name), self.assertRaises(assertions.AssertionError):
-                e36.final_assertion(_window(*observed), copy.deepcopy(record), fresh)
-
-    def test_observed_duplicate_cannot_disappear_through_message_edit(self):
-        rows, record = self.publication_fixture()
-        marker = record["discord_prompt_records"][0]["body_marker"]
-        for same_id in (False, True):
-            with self.subTest(same_id=same_id):
-                window = _window(*rows)
-                mid = 11 if same_id else 999
-                window.add(_relay_msg(mid, marker + "\n" + marker if same_id else "different header\n" + marker))
-                window.add(rows[0] if same_id else _relay_msg(mid, "edited away"))
-                self.assertTrue(window.message_updates)
-                with self.assertRaisesRegex(assertions.AssertionError, "observed edited duplicate"):
-                    e36.final_assertion(window, copy.deepcopy(record), window.raw_messages)
-        positive = _window(*rows)
-        positive.add(_relay_msg(11, "valid edit\n" + marker))
-        positive.add(rows[0])
-        positive.add(_our_msg(999, marker))
-        positive.add(_our_msg(999, "driver edit"))
-        e36.final_assertion(positive, copy.deepcopy(record), positive.raw_messages)
-
-    def test_late_qa_observation_keeps_the_exact_commit_as_the_ownership_evidence(self):
-        from types import SimpleNamespace
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "intake"
-            reader = object.__new__(e36.Evidence)
-            reader.log, reader.channel = path, "42"
-            reader.record, reader.log_format_evidence = {"e36_acceptance": {}}, "pre_run_tail"
-            reader.d = SimpleNamespace(time=SimpleNamespace(monotonic=lambda: 0, sleep=MagicMock()))
-            for active in (200, None):
-                with self.subTest(active=active):
-                    path.write_text("")
-                    request = {"inbound_message_id": "200", "log_before": e36.cursor(path)}
-                    path.write_text(f'INFO {e36.LOG_TARGET}: {e36.LOG_MESSAGE} channel_id=42 message_id=200 '
-                                    'source="busy_active_turn" outcome="enqueued" persistence_error="none"\n')
-                    def watcher():
-                        self.assertEqual(request["queue"]["message_id"], "200")
-                        return {"mailbox_active_user_msg_id": active}
-                    reader.watcher = watcher
-                    reader.queue(request, {"inbound_message_id": "100", "deadline": 20})
-                    self.assertEqual(request["queue"]["outcome"], "enqueued")
-                    self.assertEqual(request["queue"]["active_prior_message_id"], "100")
-                    self.assertEqual(request["queue_observation"]["active_message_id"], active)
-                    self.assertFalse(request["queue_observation"]["active_owner_sampled"])
-            path.write_text("")
-            request = {"inbound_message_id": "200", "log_before": e36.cursor(path)}
-            reader.watcher = lambda: {"mailbox_active_user_msg_id": 999}
-            with self.assertRaisesRegex(ValueError, "before any QB commit"):
-                reader.queue(request, {"inbound_message_id": "100", "deadline": 20})
-            self.assertNotIn("queue", request)
-
-    def test_drained_docstring_omits_channel_snowflakes(self):
-        docstring = e36.drained.__doc__ or ""
-        if re.search(r"(?<![0-9])[0-9]{17,20}(?![0-9])", docstring):
-            self.fail("The drained docstring contains a channel snowflake.")
-
-    def test_unmeasured_tail_does_not_count_as_drained(self):
-        from types import SimpleNamespace
-        idle = {"unread_bytes": 0, "has_pending_queue": False}
-        self.assertTrue(e36.drained(idle))
-        self.assertFalse(e36.drained({**idle, "has_pending_queue": True}))
-        self.assertFalse(e36.drained({**idle, "unread_bytes": 12}))
-        with self.assertRaisesRegex(ValueError, "unmeasured"):
-            e36.drained({**idle, "unread_bytes": None})
-        reader = object.__new__(e36.Evidence)
-        reader.args, reader.channel, reader.root = Namespace(base_url="http://offline.invalid", cell="claude-tui"), "42", Path("/offline")
-        reader.d = SimpleNamespace(assert_cell_idle=lambda **kwargs: {"status": "idle"})
-        reader.watcher = lambda: idle
-        self.assertEqual(reader.idle(), {"status": "idle", "watcher": idle})
-        reader.watcher = lambda: {**idle, "has_pending_queue": True}
-        with self.assertRaises(assertions.AssertionError):
-            reader.idle()
-
-    def test_tool_result_user_rows_with_hook_text_do_not_end_the_work_scan(self):
-        prompt, marker = "Reply only [E36:run:S01]", "[E36:run:S01]"
-        user = {"type": "user", "sessionId": "s", "uuid": "input-1", "message": {"content": prompt}}
-        hooked = {"type": "user", "sessionId": "s", "message": {"content": [
-            {"type": "tool_result", "content": "ok"},
-            {"type": "text", "text": "<system-reminder>hook additional context</system-reminder>"}]}}
-        following = {"type": "user", "sessionId": "s", "uuid": "next", "message": {"content": "a later prompt"}}
-        work = {"type": "assistant", "sessionId": "s", "uuid": "work-1", "message": {"content": marker}}
-        request = {"prompt": prompt, "body_marker": marker}
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "native.jsonl"
-            for name, rows, error in (("hook_text", [user, hooked, work], None),
-                                      ("new_input", [user, following, work], ValueError)):
-                with self.subTest(case=name):
-                    path.write_text("")
-                    before = e36.cursor(path)
-                    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-                    if error:
-                        with self.assertRaises(error):
-                            e36.native_chain(path, before, request, "s")
-                    else:
-                        self.assertEqual(e36.native_chain(path, before, request, "s")["work"][0]["id"], "work-1")
-
-    def test_stranded_qa_hold_prefix_counts_as_a_duplicate_publication(self):
-        rows, record = self.publication_fixture()
-        stray = _relay_msg(999, record["discord_prompt_records"][10]["hold_marker"])
-        for name, observed, fresh in (("both", rows + [stray], rows + [stray]),
-                                      ("observed_only", rows + [stray], rows)):
-            with self.subTest(case=name), self.assertRaisesRegex(assertions.AssertionError, "publication"):
-                e36.final_assertion(_window(*observed), copy.deepcopy(record), fresh)
-
-    def test_completion_outside_every_closed_request_window_is_not_dropped(self):
-        rows, record = self.publication_fixture()
-        stray = _raw_bot_msg(999, "✅ 응답 완료")
-        for name, observed, fresh in (("both", rows + [stray], rows + [stray]),
-                                      ("observed_only", rows + [stray], rows),
-                                      ("fresh_only", rows, rows + [stray])):
-            with self.subTest(case=name), self.assertRaisesRegex(assertions.AssertionError, "unattributed completion"):
-                e36.final_assertion(_window(*observed), copy.deepcopy(record), fresh)
-        # An edit cannot retire chrome we already observed and stored.
-        edited = _window(*rows, stray)
-        edited.add({**stray, "content": "edited away"})
-        self.assertTrue(edited.message_updates)
-        with self.subTest(case="edited_away"), self.assertRaisesRegex(assertions.AssertionError, "unattributed completion"):
-            e36.final_assertion(edited, copy.deepcopy(record), edited.raw_messages)
-        ours = _window(*rows, _our_msg(998, "✅ 응답 완료"))
-        ours.add(_our_msg(998, "driver edit"))  # our own driver edits are not product chrome
-        e36.final_assertion(ours, copy.deepcopy(record), ours.raw_messages)
-
-    def test_qa_hold_prefix_may_land_on_its_own_id_but_never_on_two(self):
-        rows, record = self.publication_fixture()
-        qa = record["discord_prompt_records"][10]
-        hold, marker = qa["hold_marker"], qa["body_marker"]
-        # #5731 contract B: message1 keeps the PRE prefix, message2 carries the terminal body.
-        split = [row for row in rows if str(row["id"]) not in ("111", "112")] + [
-            _relay_msg(111, hold), _relay_msg(113, marker), _raw_bot_msg(114, "✅ 응답 완료")]
-        qa.update(response_ids=["113"], completion_message_id="114", discord_closed_after_id=114)
-        e36.final_assertion(_window(*split), copy.deepcopy(record), split)
-        # E-22 shape: the prefix is stranded on one ID while a second ID republishes it. The
-        # rest are edits: history may not hide a duplicate, nor stand in for a retired prefix.
-        gone = [row for row in split if row["id"] != "111"]
-        for name, observed, fresh in (
-                ("stranded", split + [_relay_msg(115, f"{hold}\nrepublished")], None),
-                ("edit_hid_duplicate", split + [_relay_msg(111, f"{hold}\n{hold}"), _relay_msg(111, hold)], split),
-                ("edited_away", split + [_relay_msg(111, "preview cleared")],
-                 gone + [_relay_msg(111, "preview cleared")]),
-                ("deleted", split, gone)):
-            with self.subTest(case=name), self.assertRaisesRegex(assertions.AssertionError, "hold publication"):
-                e36.final_assertion(_window(*observed), copy.deepcopy(record), fresh or observed)
-
-    def test_two_ordered_turns_on_one_page_are_attributed_not_called_a_queue_bypass(self):
-        from types import SimpleNamespace
-        qa = {"prompt": "ask QA", "body_marker": "[QA]", "discord_before_id": 1000}
-        qb = {"prompt": "ask QB", "body_marker": "[QB]"}
-        window = _window(_relay_msg(1001, "[QA]"), _raw_bot_msg(1003, "✅ 응답 완료"),
-                         _relay_msg(1004, "[QB]"), _raw_bot_msg(1005, "✅ 응답 완료"))
-        row = lambda kind, text: {"type": kind, "sessionId": "s", "message": {"content": text}}  # noqa: E731
-        ordered = [row("user", "ask QA"), row("assistant", "[QA]"), row("user", "ask QB"), row("assistant", "[QB]")]
-        early = [row("user", "ask QA"), row("user", "ask QB"), row("assistant", "[QB]"), row("assistant", "[QA]")]
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "native.jsonl"
-            path.write_text("")
-            qa["native_before"] = qb["native_before"] = e36.cursor(path)
-            evidence = SimpleNamespace(path=path, session="s", d=SimpleNamespace(HarnessEvidenceError=RuntimeError))
-            narrow = e36.sequential_boundary(evidence, qa, qb)
-            for name, native, error in (("sequential", ordered, None), ("early", early, assertions.AssertionError),
-                                        ("no_native_order", ordered[:1], RuntimeError)):
-                with self.subTest(case=name):
-                    path.write_text("".join(json.dumps(entry) + "\n" for entry in native))
-                    request = dict(qa)
-                    self.assertEqual(len(e36.completion_candidates(e36.request_window(window, request))), 2)
-                    if error:
-                        with self.assertRaises(error):
-                            narrow(window, request)
-                        continue
-                    narrow(window, request)
-                    self.assertEqual(request["queued_followup_order"]["qb_first_body_id"], 1004)
-                    self.assertEqual(request["discord_closed_after_id"], 1003)
-                    request["response_ids"] = ["1001"]
-                    self.assertEqual(e36.completion_id(e36.request_window(window, request), request), "1003")
-
-
 def _wait_predicate(window: assertions.Window, needle: str) -> bool:
     """Mirror the driver's per-message relay wait predicate."""
 
@@ -471,13 +132,16 @@ class OrderedTextPresent(unittest.TestCase):
 
 class E4ProviderBodyWait(unittest.TestCase):
     NOTICE_BOT = "1481946848290000000"
+    SCENARIO = {
+        "id": "E-4", "agent_mode": "real_live", "coverage_class": "live",
+        "steps": [{"send_prompt": "please reply with the literal string DIRECT_E4_OK"},
+                  {"wait_for_discord_text": "DIRECT_E4_OK", "relay_author": "provider", "timeout_s": 240}],
+        "assertions": [{"provider_text_present": "DIRECT_E4_OK"}, {"no_duplicate_content": True}],
+    }
 
     def run_e4(self, cell, bodies, *, delete_bodies_after_first_fetch=False):
-        scenario = driver.yaml.safe_load(
-            (ROOT / "tests/e2e/tui_relay/scenarios/retired/E-4-direct-input-relay.yaml").read_text())
+        scenario = copy.deepcopy(self.SCENARIO)
         driver.validate_scenario_schema(scenario)
-        bot = assertions.provider_bot_id(driver.cell_provider(cell))
-        warmup = [{"id": "11", "content": "[E2E:E4:WARMUP]", "author": {"id": bot, "bot": True}, "type": 0}]
         direct = [{"id": "12", "content": "-# ⌨️ tui direct input\n```\n"
                    "direct-input-echo (E-4) — please reply with the literal string DIRECT_E4_OK\n```",
                    "author": {"id": self.NOTICE_BOT, "bot": True}, "type": 0}]
@@ -486,33 +150,29 @@ class E4ProviderBodyWait(unittest.TestCase):
         rows = []
         client = MagicMock(base_url="http://offline.invalid")
         client.send_control.side_effect = lambda channel, content: {"id": "10" if "SETUP" in content else "99"}
-        client.send_prompt.side_effect = lambda *a, **kw: rows.extend(warmup) or {"id": "10"}
+        client.send_prompt.side_effect = lambda *a, **kw: rows.extend(direct) or {"id": "10"}
         def fetch(channel, after_id=None, limit=100):
             page = [r for r in rows if int(r["id"]) > int(after_id or 0)]
             if delete_bodies_after_first_fetch:
                 rows[:] = [r for r in rows if r not in page or int(r["id"]) < 20]
             return page
         client.fetch_messages.side_effect = fetch
-        client.wait_for_message.side_effect = lambda channel, predicate, after_id=None, **kw: (
-            next((r for r in rows if int(r["id"]) > int(after_id or 0) and predicate(r)), None), list(rows))
+        client.wait_for_message = driver.discord.DiscordClient.wait_for_message.__get__(client)
         args = Namespace(cell=cell, channel_id="41", dry_run=False, base_url="http://offline.invalid",
-                         reset_before_each=False, hard_reset_session_each=False, allow_destructive=False,
+                         reset_before_each=False, allow_destructive=False,
                          queue_runtime_root="unused", final_refetches=1, thread_channel_id=None)
         clock = [0.0]
         with patch.object(driver.time, "monotonic", side_effect=lambda: clock[0]), \
              patch.object(driver.time, "sleep", side_effect=lambda t: clock.__setitem__(0, clock[0] + t)), \
-             patch.object(driver.tmux, "send_keys", side_effect=lambda session, keys: (
-                 keys != "C-m" or rows.extend(direct) or True)) as keys, \
              patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}), \
-             patch.object(driver, "_raise_if_tui_prompt_stuck_while_idle"), \
              patch.object(driver, "_collect_wait_timeout_diagnostics", return_value={}):
             result = driver.run_scenario(scenario, args=args, client=client, run_id="run")
-        keys.assert_called()
+        client.send_prompt.assert_called_once()
         return result
 
     def test_notice_quoting_the_expected_text_does_not_satisfy_the_body_wait(self):
-        for cell, notice_bot in (("claude-tui", None), ("codex-tui", None),
-                                 ("claude-tui", assertions.provider_bot_id("claude"))):
+        for cell, notice_bot in (("claude-pipe", None), ("codex-pipe", None),
+                                 ("claude-pipe", assertions.provider_bot_id("claude"))):
             with self.subTest(cell=cell, notice_bot=notice_bot):
                 if notice_bot:
                     self.NOTICE_BOT = notice_bot
@@ -522,14 +182,14 @@ class E4ProviderBodyWait(unittest.TestCase):
 
     def test_response_bot_body_satisfies_the_wait_and_other_bots_do_not(self):
         claude, codex = (assertions.provider_bot_id(p) for p in ("claude", "codex"))
-        for cell, author, status in (("claude-tui", claude, "pass"), ("codex-tui", codex, "pass"),
-                                     ("codex-tui", claude, "fail"), ("claude-tui", "999", "fail")):
+        for cell, author, status in (("claude-pipe", claude, "pass"), ("codex-pipe", codex, "pass"),
+                                     ("codex-pipe", claude, "fail"), ("claude-pipe", "999", "fail")):
             with self.subTest(cell=cell, author=author):
                 self.assertEqual(self.run_e4(cell, [author])["status"], status)
 
     def test_final_assertion_needs_the_provider_body_after_post_idle_refetch(self):
         claude = assertions.provider_bot_id("claude")
-        result = self.run_e4("claude-tui", [claude], delete_bodies_after_first_fetch=True)
+        result = self.run_e4("claude-pipe", [claude], delete_bodies_after_first_fetch=True)
         self.assertEqual(result["status"], "fail", result)
         self.assertIn("provider bot", result["reason"])
         window = _window({"id": "12", "content": "-# ⌨️ DIRECT_E4_OK",
@@ -1535,11 +1195,11 @@ class ScenarioFilterFailClosed(unittest.TestCase):
         for raw in ("E-999", "E-1,E-999", "E-1-extra", " , ", "E-29", "E-1,E-29"):
             with self.subTest(raw=raw):
                 args = Namespace(
-                    base_url="http://agentdesk.test", cell="claude-tui", channel_id="222",
+                    base_url="http://agentdesk.test", cell="claude-pipe", channel_id="222",
                     thread_channel_id=None, scenarios=str(ROOT / "tests/e2e/tui_relay/scenarios"),
                     filter=raw, output="/unused/direct-filter-output", dry_run=False,
                     allow_destructive=False, reset_before_each=True,
-                    queue_runtime_root="/unused/runtime", hard_reset_session_each=False,
+                    queue_runtime_root="/unused/runtime",
                     handoff_to_agent=None, handoff_from_agent="e2e-orchestrator",
                     restart_script=None, restart_target_override=None,
                     turn_start_timeout_s=1, phase_deadline_s=None,
@@ -1570,17 +1230,17 @@ class ScenarioFilterFailClosed(unittest.TestCase):
                     args = Namespace(
                         base_url="http://agentdesk.test", config="/unused/config.yaml",
                         scenarios=str(ROOT / "tests/e2e/tui_relay/scenarios"),
-                        cells="claude-tui", filter=raw, output=str(Path(tmp) / "sentinel"),
+                        cells="claude-pipe", filter=raw, output=str(Path(tmp) / "sentinel"),
                         twice=False, dry_run=True, allow_destructive=False,
                         reset_before_each=True, queue_runtime_root="/unused/runtime",
-                        hard_reset_session_each=False, turn_start_timeout_s=1,
+                        turn_start_timeout_s=1,
                         required_agent_mode=None, required_coverage_class=None,
                         final_refetches=0, final_refetch_interval_s=0,
                     )
                     stderr = io.StringIO()
                     with (
                         patch.object(matrix, "parse_args", return_value=args),
-                        patch.object(matrix, "load_channel_ids", return_value={"claude-tui": "222"}) as config,
+                        patch.object(matrix, "load_channel_ids", return_value={"claude-pipe": "222"}) as config,
                         patch.object(matrix, "load_cross_channel_scenarios", return_value=[]) as cross,
                         patch.object(matrix, "load_restart_guard_scenarios", return_value=[]) as restart,
                         patch("pathlib.Path.mkdir") as mkdir,
@@ -1599,7 +1259,7 @@ class ScenarioFilterFailClosed(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             config = root / "agentdesk.yaml"
-            agents = (("adk-claude-pipe-e2e", "claude", "111"), ("adk-claude-tui-2-e2e", "claude", "222"),
+            agents = (("adk-claude-pipe-e2e", "claude", "111"), ("adk-claude-tui-e2e", "claude", "222"),
                       ("adk-codex-pipe-e2e", "codex", "444"),
                       ("adk-codex-tui-e2e", "codex", "555"))
             config.write_text("agents:\n" + "".join(
@@ -1610,19 +1270,19 @@ class ScenarioFilterFailClosed(unittest.TestCase):
             proc = subprocess.run(
                 ["env", "AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1", sys.executable, str(ROOT / "scripts/e2e/run_multi_provider_matrix.py"),
                  "--config", str(config), "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
-                 "--output", str(output), "--dry-run", "--allow-destructive", "--cells", "claude-tui,codex-tui",
+                 "--output", str(output), "--dry-run", "--allow-destructive", "--cells", "claude-herdr,codex-herdr",
                  "--filter", "E-999", "--filter", " E-17, E-17, "],
                 cwd=ROOT, check=False, capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             report = json.loads((output / "matrix.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["cells"], ["claude-tui", "codex-tui"])
+        self.assertEqual(report["cells"], ["claude-herdr", "codex-herdr"])
         self.assertEqual(report["cross_channel_scenarios"], [])
         self.assertEqual(report["restart_guard_scenarios"], ["E-17"])
         self.assertEqual(len(report["results"]), 3)
         cells = [row for row in report["results"] if row["kind"] == "cell"]
         self.assertEqual([(row["cell"], row["provider_identity"]["cell"]) for row in cells],
-                         [("claude-tui", "claude-tui"), ("codex-tui", "codex-tui")])
+                         [("claude-herdr", "claude-herdr"), ("codex-herdr", "codex-herdr")])
         for row in cells:
             self.assertFalse(row["ok"])
             self.assertTrue(row["execution_ok"])
@@ -1642,7 +1302,7 @@ class TargetHealthContract(unittest.TestCase):
         detail.update(counters or {"global_active": 1, "global_finalizing": 1})
         public = {"status": "healthy", "ok": True, "fully_recovered": True, **(health or {})}
         params = {"global_active_max": 0, "global_finalizing_max": 0, **(options or {})}
-        binding = {"channel_id": "42", "cell": "codex-tui", **target}
+        binding = {"channel_id": "42", "cell": "codex-pipe", **target}
         with patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({
             "/api/health": [(200, public)], "/api/health/detail": [(200, detail)],
         })):
@@ -1774,7 +1434,7 @@ class TargetHealthR2Contract(unittest.TestCase):
         client.fetch_messages.return_value = []
         scenario = {"id": "offline-health-r2", "agent_mode": "controlled", "coverage_class": "live",
                     "requires_thread_channel": True, "steps": [{"assert_health": options}], "assertions": []}
-        args = Namespace(cell="codex-tui", channel_id="42", thread_channel_id="84", dry_run=False,
+        args = Namespace(cell="codex-pipe", channel_id="42", thread_channel_id="84", dry_run=False,
                          reset_before_each=False, allow_destructive=False, queue_runtime_root="unused")
         with patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({
             "/api/health": [(200, {"status": "healthy", "ok": True, "fully_recovered": True})],
@@ -1842,16 +1502,15 @@ class E35CurrentRunContract(unittest.TestCase):
                     for message in messages:
                         message["timestamp"] = (stamp + driver.dt.timedelta(seconds=int(message["id"]))).isoformat()
                     client.wait_for_message.return_value = (body, [body])
-                    client.fetch_messages.side_effect = [messages] if cell.endswith("-herdr") else [[], [body], messages, messages]
+                    client.fetch_messages.side_effect = [messages] if cell.endswith("-herdr") else [[], messages, messages]
                     args = Namespace(base_url=client.base_url, cell=cell, channel_id="42", thread_channel_id=None,
-                                     dry_run=False, reset_before_each=True, hard_reset_session_each=not cell.endswith("-herdr"),
+                                     dry_run=False, reset_before_each=True,
                                      allow_destructive=False, queue_runtime_root="unused", final_refetches=1)
                     with patch.object(driver.herdr, "observe", return_value={"herdr": {}}), \
                          patch.object(driver, "durable_probe_safety_gate", return_value={"status": "idle"}) as safety, \
                          patch.object(driver.durable_delivery, "poll_records", return_value={"status": "evaluated"}) as receipt, \
                          patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}), \
-                         patch.object(driver, "reset_channel_state") as reset, \
-                         patch.object(driver, "hard_reset_provider_session") as hard_reset, patch.object(driver.time, "sleep"):
+                         patch.object(driver, "reset_channel_state") as reset, patch.object(driver.time, "sleep"):
                         result = driver.run_scenario(scenario, args=args, run_id="current-run", client=client)
                     expected_status = "not_applicable" if cell.endswith("-herdr") and expected == "pass" else expected
                     self.assertEqual(result["status"], expected_status, result)
@@ -1866,7 +1525,6 @@ class E35CurrentRunContract(unittest.TestCase):
                         receipt.assert_called_once_with(Path("unused"), provider="claude", channel_id="42", message_id="3")
                         self.assertEqual(safety.call_count, 2)
                     reset.assert_not_called()
-                    hard_reset.assert_not_called()
         self.assertEqual(scenario, original)
 
 class UnknownCellAdmission(unittest.TestCase):
@@ -1891,7 +1549,7 @@ class UnknownCellAdmission(unittest.TestCase):
             side_effect.assert_not_called()
 
     def test_matrix_cli_rejects_unknown_cell_before_side_effects(self):
-        for cells in ("obsolete-cell", "claude-tui,obsolete-cell"):
+        for cells in ("obsolete-cell", "claude-pipe,obsolete-cell"):
             with (
                 self.subTest(cells=cells),
                 patch.object(sys, "argv", ["matrix", "--cells", cells, "--scenarios",
@@ -1972,6 +1630,8 @@ class RequiredCompletionWait(unittest.TestCase):
                 return original_client.send(*args, **kwargs)
             def fetch_messages(self, *args, **kwargs):
                 return original_client.fetch_messages(*args, **kwargs)
+            def wait_for_message(self, *args, **kwargs):
+                return original_client.wait_for_message(*args, **kwargs)
         if client_kind == "fixed_constructor":
             client = FixedConstructorClient()
         elif client_kind == "dataclass_adapter":
@@ -1988,10 +1648,9 @@ class RequiredCompletionWait(unittest.TestCase):
             patch.object(driver, "durable_probe_safety_gate", return_value={"status": "idle"}),
             patch.object(driver.durable_delivery, "poll_records", side_effect=receipt),
             patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}),
-            patch.object(driver, "_raise_if_tui_prompt_stuck_while_idle", side_effect=AssertionError("unexpected idle probe")),
         ):
             try:
-                record = driver.run_one_cell(scenario=scenario, cell="claude-tui", channel_id="offline",
+                record = driver.run_one_cell(scenario=scenario, cell="claude-pipe", channel_id="offline",
                     client=client, run_id=self.RUN, dry_run=False,
                     args=Namespace(base_url=client.base_url, queue_runtime_root="/offline-denied"))
             except driver.ScenarioStepAssertionError as error:
@@ -2327,7 +1986,7 @@ class DeliverHarnessContract(unittest.TestCase):
             client.fetch_messages.return_value = []
             client.deliver.return_value = {'delivery': 'queued', 'reason': 'turn_active', 'channel_id': '41'}
             args = Namespace(cell=cell, channel_id='41', dry_run=False, base_url='http://unused.test',
-                             reset_before_each=False, hard_reset_session_each=False, allow_destructive=False,
+                             reset_before_each=False, allow_destructive=False,
                              queue_runtime_root='unused', final_refetches=1, thread_channel_id=None)
             with patch.dict(os.environ, {'AGENTDESK_E2E_DELIVER_AUTHOR_ID': '123'}), \
                  patch.object(driver, 'assert_cell_idle', return_value={'status': 'idle'}), \
@@ -2415,8 +2074,8 @@ class HerdrReviewRepairs(unittest.TestCase):
 
     def test_matrix_rejects_cross_provider_actual_channel_alias(self):
         with self.assertRaisesRegex(ValueError, 'same actual channel'):
-            matrix.validate_channel_bindings({'claude-tui': '41', 'codex-herdr': '41'})
-        matrix.validate_channel_bindings({'claude-tui': '41', 'codex-herdr': '42'})
+            matrix.validate_channel_bindings({'claude-pipe': '41', 'codex-herdr': '41'})
+        matrix.validate_channel_bindings({'claude-pipe': '41', 'codex-herdr': '42'})
 
     def test_e22_excludes_codex_without_shell_capability(self):
         scenarios = driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='codex-herdr')

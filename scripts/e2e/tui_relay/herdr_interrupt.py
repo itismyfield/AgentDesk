@@ -81,7 +81,7 @@ def _authorize(args, scenario, run_id):
             or os.environ.get("AGENTDESK_E2E_ALLOW_DESTRUCTIVE") != "1"
             or getattr(args, "filter", None) != "E-8322"
             or getattr(args, "reset_before_each", True) is not False
-            or getattr(args, "hard_reset_session_each", False) or getattr(args, "thread_channel_id", None)
+            or getattr(args, "thread_channel_id", None)
             or not http_auth.loopback_origin(args.base_url)):
         raise Refused("E-8322 requires its explicit destructive isolated claude-herdr cell without reset or thread")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", run_id):
@@ -89,7 +89,7 @@ def _authorize(args, scenario, run_id):
 
 
 def _lease(args, run_id):
-    path = lease.lease_path_for(args.cell.replace("-herdr", "-tui"))
+    path = lease.lease_path_for(args.cell)
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
         raise Refused("E-8322 cell lease is not an owned regular file")

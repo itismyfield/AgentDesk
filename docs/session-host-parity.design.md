@@ -819,11 +819,9 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `scripts/lib/deploy_sign_config.sh` | `start_release_tmux_fallback` | 종료/생성 → release dcserver | 아니오 · 배포 서버 대체가 선행 |
 | `scripts/lib/deploy_rollback.sh` / `scripts/lib/deploy_lock.sh` | `_rollback_release_binary` / `_spawn_detached_helper` | 종료/생성 → release 또는 배포 helper | 아니오 · 운영도구 |
 | `scripts/dev_instance/resources.py:246,251–253,264` | create_herdr / _start_tmux | dev 전용 Herdr 또는 tmux 서버 기동 | 아니오 · 격리 시험 |
-| `scripts/e2e/tui_relay/tmux.py:47,65,96,104,115,137` | has_session / list_panes / send_keys / capture_pane / kill_pane / kill_session | 셀 세션·pane 관찰/입력/종료 | 아니오 · E2E |
-| `scripts/e2e/tui_relay/midturn_kill.py:142,148`; `scripts/e2e/tui_relay/surface_assertions.py:312` | _panes / _tmux_server_pid / probe_hosts | 관찰 → pane 목록·서버 PID·시험 세션 존재 | 아니오 · E2E |
-| `scripts/e2e/tui_relay/herdr.py:65–85` | key_argv / send_key_sequence | 관찰/입력 → 셀 workspace·agent로 정한 pane에만 Herdr 키/리터럴 | 아니오 · E2E |
+| `scripts/e2e/tui_relay/surface_assertions.py` | probe_hosts | 관찰 → 시험 세션 존재 | 아니오 · E2E |
 
-`scripts/e2e/run_tui_relay.py:1285,1462,1592,1600,3070,3130,4402,4418,4422,4462,4491,4496`은 위 helper를 호출하는 셀 드라이버다. 종료, 신원/화면 읽기, 키 전송의 상위 진입선이지 별도의 wire가 아니다. `scripts/e2e/tui_relay/herdr_restart.py:133–164`의 mark/verify 관측과 강제 종료를 구별한다. 스크립트의 grep에서도 규칙 파일의 검출 단어, fixture 문자열, 생산자가 아닌 중복 참조는 별도 세션 호출로 합치지 않았다.
+`scripts/e2e/tui_relay/herdr_restart.py:133–164`의 mark/verify 관측과 강제 종료를 구별한다. 스크립트의 grep에서도 규칙 파일의 검출 단어, fixture 문자열, 생산자가 아닌 중복 참조는 별도 세션 호출로 합치지 않았다.
 
 ### 3. Herdr: 실제 wire와 호출자를 구분
 

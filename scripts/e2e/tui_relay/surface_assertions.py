@@ -355,7 +355,7 @@ def judge_session_started(before, after, first_send):
         raise Unevaluable(f"no usable host probe before the first prompt: {before}")
     if any(before["hosts"].values()):
         return {"status": "not_applicable", "passed": None, "details": {"before": before},
-                "reason": "thread already had a session; rerun with a fresh thread or --hard-reset-session-each"}
+                "reason": "thread already had a session; rerun with a fresh thread"}
     if after is None or "error" in after:
         raise Unevaluable(f"no usable host probe after the first answer: {after}")
     started = [host for host, present in after["hosts"].items() if present]

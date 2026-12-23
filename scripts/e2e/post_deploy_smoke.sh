@@ -569,7 +569,6 @@ _post_deploy_smoke_check_relay_round_trip() {
 
 _post_deploy_smoke_check_durable_record() {
     local output log report status rc=0
-    # #5264 is a hard prerequisite only for default claude-tui live acceptance.
     # claude-pipe is partial coverage and is not S8 TUI-surface evidence.
     if [ -z "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" ]; then
         _post_deploy_smoke_note "durable_record_probe=unevaluable: E-35 channel unavailable; probe did not run" || return 1
