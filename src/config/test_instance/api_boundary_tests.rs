@@ -188,7 +188,13 @@ fn instance_api_and_monitoring_stay_on_receipt_endpoint() {
         )
     };
     register("instance-proof", "private registration").unwrap();
-    crate::cli::client::cmd_api("DELETE", &format!("{monitoring}/instance-proof"), None, None).unwrap();
+    crate::cli::client::cmd_api(
+        "DELETE",
+        &format!("{monitoring}/instance-proof"),
+        None,
+        None,
+    )
+    .unwrap();
     assert!(crate::cli::client::get_json_at(&endpoint, "/api/redirect").is_err());
     assert!(register("redirect", "redirect").is_err());
     let requests =

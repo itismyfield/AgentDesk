@@ -265,7 +265,13 @@ async fn a_reservation_survives_an_added_parameter_choice_pg() {
     lab.project("docs", "hurried").await;
     let uid = lab.add("docs", "guide", &[]).await.unwrap().uid;
     let reserved = lab.plan(uid).await.1.remove(0);
-    let tool = lab.workspaces.get_mut("lab").unwrap().tools.get_mut("batch").unwrap();
+    let tool = lab
+        .workspaces
+        .get_mut("lab")
+        .unwrap()
+        .tools
+        .get_mut("batch")
+        .unwrap();
     let mut updated = json!(&tool);
     updated["params"]["urgent"] = json!([true, false]);
     *tool = serde_json::from_value(updated).unwrap();

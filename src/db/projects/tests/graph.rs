@@ -190,7 +190,10 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
     assert_ne!(new.item.pipeline_revision_id, old.pipeline_revision_id);
     let fresh = lab.add("doc", "b", &[]).await.unwrap().uid;
     let started = lab.start(fresh, "make", "").await;
-    assert_eq!(Some(started.pipeline_revision_id), new.item.pipeline_revision_id);
+    assert_eq!(
+        Some(started.pipeline_revision_id),
+        new.item.pipeline_revision_id
+    );
     let makes = lab.runs(uid).await;
     let makes = makes.iter().filter(|run| run.stage_id == "make");
     assert_eq!(makes.count(), 1);

@@ -11,7 +11,11 @@ use super::{Project, conflict, invalid, lock, missing, revise, write};
 use crate::domain::pipeline::{Definition, Problem};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS), ts(rename = "PipelineRevision"))]
+#[cfg_attr(
+    feature = "dashboard-ts",
+    derive(ts_rs::TS),
+    ts(rename = "PipelineRevision")
+)]
 pub struct Revision {
     pub id: Uuid,
     pub project_id: String,
@@ -63,7 +67,11 @@ pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
 }
 
 #[derive(Serialize)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS), ts(rename = "PipelineSaveResponse"))]
+#[cfg_attr(
+    feature = "dashboard-ts",
+    derive(ts_rs::TS),
+    ts(rename = "PipelineSaveResponse")
+)]
 pub struct Saved {
     dry_run: bool,
     revision: i64,
@@ -106,5 +114,10 @@ pub async fn save(
         record(&mut tx, project.at(), "pipeline_saved", actor, saved).await?;
     }
     tx.commit().await?;
-    Ok(Saved { dry_run, revision: project.pipeline_revision, new_definition_items, old_definition_items })
+    Ok(Saved {
+        dry_run,
+        revision: project.pipeline_revision,
+        new_definition_items,
+        old_definition_items,
+    })
 }

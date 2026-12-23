@@ -225,7 +225,10 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     let tools = site.get("/workspaces/lab/tools").await;
     assert_eq!(tools["tools"]["paint"]["paid"]["usd"], 2.0);
     assert_eq!(tools["tools"]["paint"]["params"], json!({}));
-    assert_eq!(tools["tools"]["film"]["params"]["sound"], json!([true, false]));
+    assert_eq!(
+        tools["tools"]["film"]["params"]["sound"],
+        json!([true, false])
+    );
     assert_eq!(site.get("/workspaces").await["workspaces"][0]["id"], "lab");
     site.close().await;
 }
@@ -265,7 +268,10 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
         StatusCode::OK => (one, two),
         _ => (two, one),
     };
-    assert_eq!(won.json(), json!({"dry_run":false,"revision":2,"new_definition_items":1,"old_definition_items":1}));
+    assert_eq!(
+        won.json(),
+        json!({"dry_run":false,"revision":2,"new_definition_items":1,"old_definition_items":1})
+    );
     let lost = lost.refused(409, "pipeline_revision_conflict");
     let current = json!({
         "reason": "pipeline_revision_conflict", "expected_revision": 1, "current_revision": 2,
@@ -413,28 +419,44 @@ async fn a_refused_save_leaves_the_revision_pg() {
     let site = Site::open().await;
     let project = json!({"id":"doc","workspace_id":"lab","name":"문서"});
     let definition = pipeline("checked");
-    site.done("POST", "/projects", json!({"project":project,"pipeline":definition})).await;
+    site.done(
+        "POST",
+        "/projects",
+        json!({"project":project,"pipeline":definition}),
+    )
+    .await;
     let path = "/projects/doc/pipeline";
     let save = json!({"definition":definition,"expected_revision":1,"reason":"검증"});
     for (field, value) in [
         ("/stages/0/run/tool", json!("absent")),
         ("/stages/1/pass/0/measure", json!("absent")),
-        ("/stages/0/run", json!({"tool":"write","with":{"extra":true}})),
+        (
+            "/stages/0/run",
+            json!({"tool":"write","with":{"extra":true}}),
+        ),
         ("/stages/0/run", json!({"tool":"write","extra":true})),
     ] {
         let mut bad = save.clone();
         *bad["definition"].pointer_mut(field).unwrap() = value;
-        site.send("PUT", path, bad).await.refused(422,"pipeline_invalid");
+        site.send("PUT", path, bad)
+            .await
+            .refused(422, "pipeline_invalid");
     }
     let mut bad = save.clone();
     bad["reason"] = json!(" ");
-    site.send("PUT",path,bad.clone()).await.refused(422,"reason_missing");
+    site.send("PUT", path, bad.clone())
+        .await
+        .refused(422, "reason_missing");
     bad.as_object_mut().unwrap().remove("reason");
-    site.send("PUT",path,bad).await.refused(400,"invalid_body");
-    site.raw(Method::PUT,path,false,Body::from(save.to_string())).await.refused(403,"actor_required");
+    site.send("PUT", path, bad)
+        .await
+        .refused(400, "invalid_body");
+    site.raw(Method::PUT, path, false, Body::from(save.to_string()))
+        .await
+        .refused(403, "actor_required");
     let result = site.get(path).await;
-    assert_eq!(result["pipeline"]["revision"],1);
-    assert_eq!(result["pipeline"]["definition"],definition);
+    assert_eq!(result["pipeline"]["revision"], 1);
+    assert_eq!(result["pipeline"]["definition"], definition);
     site.close().await;
 }
 

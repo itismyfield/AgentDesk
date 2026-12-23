@@ -180,7 +180,11 @@ pub enum LimitChoice {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS), ts(rename = "PipelineTool"))]
+#[cfg_attr(
+    feature = "dashboard-ts",
+    derive(ts_rs::TS),
+    ts(rename = "PipelineTool")
+)]
 pub struct Tool {
     pub argv: Vec<String>,
     pub lane: Vec<String>,
@@ -195,7 +199,11 @@ pub struct Tool {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS), ts(rename = "PipelinePrice"))]
+#[cfg_attr(
+    feature = "dashboard-ts",
+    derive(ts_rs::TS),
+    ts(rename = "PipelinePrice")
+)]
 pub struct Price {
     pub usd: f64,
     pub per: Option<String>,
@@ -670,8 +678,9 @@ impl Check<'_> {
         for (name, value) in &call.with {
             match tool.params.get(name) {
                 None => self.flag(true, at, UNKNOWN, name),
-                Some(choices) if !choices.is_empty() && !choices.contains(value) =>
-                    self.flag(true, at, NOT_HERE, name),
+                Some(choices) if !choices.is_empty() && !choices.contains(value) => {
+                    self.flag(true, at, NOT_HERE, name)
+                }
                 _ => (),
             }
         }

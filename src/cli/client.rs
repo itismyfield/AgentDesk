@@ -537,8 +537,19 @@ pub fn cmd_config_sync_mcp() -> Result<(), String> {
     }
 }
 
-pub fn cmd_api(method: &str, path: &str, body: Option<&str>, agent: Option<&str>) -> Result<(), String> {
-    let value = transport::request_json_at(&api_base(), method, path, body, transport::Caller::Api(agent))?;
+pub fn cmd_api(
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    agent: Option<&str>,
+) -> Result<(), String> {
+    let value = transport::request_json_at(
+        &api_base(),
+        method,
+        path,
+        body,
+        transport::Caller::Api(agent),
+    )?;
     print_json(&value);
     Ok(())
 }

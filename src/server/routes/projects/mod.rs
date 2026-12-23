@@ -215,7 +215,11 @@ pub struct WorkspaceToolsResponse<'a> {
 
 pub async fn tools(scope: Scope, Path(id): Path<String>) -> AppResult<axum::response::Response> {
     use axum::response::IntoResponse;
-    Ok(Json(WorkspaceToolsResponse { tools: &scope.workspace(&id)?.tools, resources: &scope.config.projects.resources }).into_response())
+    Ok(Json(WorkspaceToolsResponse {
+        tools: &scope.workspace(&id)?.tools,
+        resources: &scope.config.projects.resources,
+    })
+    .into_response())
 }
 
 pub async fn list(scope: Scope) -> AppResult<Reply> {
@@ -296,17 +300,27 @@ pub struct PipelineRevisionsResponse {
 }
 
 pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineResponse>> {
-    Ok(Json(PipelineResponse { pipeline: current(&scope, &id).await? }))
+    Ok(Json(PipelineResponse {
+        pipeline: current(&scope, &id).await?,
+    }))
 }
 
-pub async fn revisions(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineRevisionsResponse>> {
+pub async fn revisions(
+    scope: Scope,
+    Path(id): Path<String>,
+) -> AppResult<Json<PipelineRevisionsResponse>> {
     let revisions = pipelines::history(&scope.pool, &id).await.map_err(error)?;
     Ok(Json(PipelineRevisionsResponse { revisions }))
 }
 
-pub async fn revision(scope: Scope, Path((id, n)): Path<(String, i64)>) -> AppResult<Json<PipelineResponse>> {
+pub async fn revision(
+    scope: Scope,
+    Path((id, n)): Path<(String, i64)>,
+) -> AppResult<Json<PipelineResponse>> {
     let found = pipelines::get(&mut *scope.conn().await?, &id, n).await;
-    Ok(Json(PipelineResponse { pipeline: found.map_err(error)? }))
+    Ok(Json(PipelineResponse {
+        pipeline: found.map_err(error)?,
+    }))
 }
 
 #[derive(Deserialize)]

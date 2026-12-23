@@ -96,7 +96,10 @@ fn session_body(user: Option<&UserSession>) -> Json<UserSessionResponse<'_>> {
     Json(UserSessionResponse {
         authenticated: user.is_some(),
         user: user.map(|user| BrowserUser {
-            id: &user.user_id, name: &user.name, role: &user.role, color: &user.color,
+            id: &user.user_id,
+            name: &user.name,
+            role: &user.role,
+            color: &user.color,
         }),
         expires_at: user.map(|user| user.expires_at),
     })

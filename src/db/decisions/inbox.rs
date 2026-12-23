@@ -6,7 +6,11 @@ use uuid::Uuid;
 use super::requests::{Image, Lifecycle, lifecycle};
 
 #[derive(Clone, Debug, serde::Serialize)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS), ts(rename = "DecisionSelection"))]
+#[cfg_attr(
+    feature = "dashboard-ts",
+    derive(ts_rs::TS),
+    ts(rename = "DecisionSelection")
+)]
 pub struct Selection {
     pub ordinal: i16,
     label: Option<String>,
@@ -35,7 +39,11 @@ impl<'r> FromRow<'r, PgRow> for Chosen {
 }
 
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS), ts(rename = "DecisionDiscordPost"))]
+#[cfg_attr(
+    feature = "dashboard-ts",
+    derive(ts_rs::TS),
+    ts(rename = "DecisionDiscordPost")
+)]
 struct DiscordPost {
     publication: String,
     thread_id: Option<String>,
@@ -43,7 +51,11 @@ struct DiscordPost {
 }
 
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS), ts(rename = "DecisionOpinion"))]
+#[cfg_attr(
+    feature = "dashboard-ts",
+    derive(ts_rs::TS),
+    ts(rename = "DecisionOpinion")
+)]
 pub struct Opinion {
     event_id: Uuid,
     source: String,
@@ -63,7 +75,11 @@ struct DecisionOption {
 }
 
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS), ts(rename = "DecisionEntry"))]
+#[cfg_attr(
+    feature = "dashboard-ts",
+    derive(ts_rs::TS),
+    ts(rename = "DecisionEntry")
+)]
 pub struct Entry {
     pub request_id: Uuid,
     #[serde(rename = "ref")]

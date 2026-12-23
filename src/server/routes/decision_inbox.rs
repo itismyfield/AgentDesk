@@ -163,7 +163,14 @@ pub(super) async fn list(
         .last()
         .filter(|_| more)
         .map(|last| cursor_after(query.status, last));
-    revalidated(&headers, DecisionPageResponse { open_count, decisions, next_cursor })
+    revalidated(
+        &headers,
+        DecisionPageResponse {
+            open_count,
+            decisions,
+            next_cursor,
+        },
+    )
 }
 
 pub(super) async fn detail(
@@ -280,7 +287,14 @@ async fn record_selection(
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(DecisionSelectionResponse { recorded, lifecycle: now.lifecycle, selection: now.selection.0 })))
+    Ok((
+        status,
+        Json(DecisionSelectionResponse {
+            recorded,
+            lifecycle: now.lifecycle,
+            selection: now.selection.0,
+        }),
+    ))
 }
 
 #[derive(Deserialize)]

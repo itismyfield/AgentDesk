@@ -600,29 +600,32 @@ mod tests {
         String::from_utf8(output.stderr).unwrap()
     }
 
-    async fn serve_cli_api(config: crate::config::Config, broadcast: crate::eventbus::BroadcastTx, pool: &sqlx::PgPool)
-        -> (String, tokio::task::JoinHandle<()>) {
-            let api = crate::server::routes::api_router_with_pg(
-                config,
-                broadcast,
-                Default::default(),
-                None,
-                Some(pool.clone()),
-            );
-            let app = axum::Router::new().nest("/api", api);
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    async fn serve_cli_api(
+        config: crate::config::Config,
+        broadcast: crate::eventbus::BroadcastTx,
+        pool: &sqlx::PgPool,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let api = crate::server::routes::api_router_with_pg(
+            config,
+            broadcast,
+            Default::default(),
+            None,
+            Some(pool.clone()),
+        );
+        let app = axum::Router::new().nest("/api", api);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (base, server)
     }
 
     fn cli_json(output: std::process::Output) -> serde_json::Value {
-            assert!(output.status.success(), "{:?}", output.stderr);
-            let stdout = String::from_utf8(output.stdout).unwrap();
-            serde_json::from_str::<serde_json::Value>(
-                stdout.strip_prefix("\nrunning 1 test\n").unwrap_or(&stdout),
-            )
-            .unwrap()
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        serde_json::from_str::<serde_json::Value>(
+            stdout.strip_prefix("\nrunning 1 test\n").unwrap_or(&stdout),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -630,8 +633,13 @@ mod tests {
         run_isolated_cli_child();
         let root = tempfile::tempdir().unwrap();
         let _environment = crate::config::test_env::set_agentdesk_root_for_test(root.path());
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let fixture: serde_json::Value = serde_yaml::from_str(include_str!("../../tests/fixtures/pipeline/store.yaml")).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let fixture: serde_json::Value =
+            serde_yaml::from_str(include_str!("../../tests/fixtures/pipeline/store.yaml")).unwrap();
         let (database,pool,base,server) = runtime.block_on(async {
             let database = crate::db::dispatch_test_db::DispatchPostgresTestDb::create("cli_pipeline","pipeline through CLI").await;
             let pool = database.connect_and_migrate().await;
@@ -644,26 +652,45 @@ mod tests {
             let (base,server) = serve_cli_api(config,crate::eventbus::new_broadcast(),&pool).await;
             (database,pool,base,server)
         });
-        let send = |method: &str,path: &str,body: serde_json::Value| {
-            isolated_cli(&base,&["agentdesk","api","--agent","lab-agent",method,path,&body.to_string()])
+        let send = |method: &str, path: &str, body: serde_json::Value| {
+            isolated_cli(
+                &base,
+                &[
+                    "agentdesk",
+                    "api",
+                    "--agent",
+                    "lab-agent",
+                    method,
+                    path,
+                    &body.to_string(),
+                ],
+            )
         };
         let project = serde_json::json!({"id":"doc","workspace_id":"lab","name":"문서"});
         let checked = &fixture["pipelines"]["checked"];
         let hurried = &fixture["pipelines"]["hurried"];
-        cli_json(send("POST","/api/projects",serde_json::json!({"project":project,"pipeline":checked})));
+        cli_json(send(
+            "POST",
+            "/api/projects",
+            serde_json::json!({"project":project,"pipeline":checked}),
+        ));
         let path = "/api/projects/doc/pipeline";
-        let mut save = serde_json::json!({"definition":hurried,"expected_revision":1,"reason":"우선순위"});
-        assert_eq!(cli_json(send("PUT",path,save.clone()))["revision"],2);
-        let found = cli_json(isolated_cli(&base,&["agentdesk","api","GET",path]));
+        let mut save =
+            serde_json::json!({"definition":hurried,"expected_revision":1,"reason":"우선순위"});
+        assert_eq!(cli_json(send("PUT", path, save.clone()))["revision"], 2);
+        let found = cli_json(isolated_cli(&base, &["agentdesk", "api", "GET", path]));
         let found = &found["pipeline"];
-        assert_eq!(&found["definition"],hurried);
-        assert_eq!(found["actor"],"lab-agent");
-        assert_eq!(found["reason"],"우선순위");
-        assert_eq!(found["revision"],2);
+        assert_eq!(&found["definition"], hurried);
+        assert_eq!(found["actor"], "lab-agent");
+        assert_eq!(found["reason"], "우선순위");
+        assert_eq!(found["revision"], 2);
         save["expected_revision"] = 2.into();
         save["definition"]["stages"][0]["run"]["with"]["urgent"] = false.into();
-        let error = cli_error(send("PUT",path,save));
-        assert!(error.contains("stages.land.run.with") && error.contains("not_allowed_here"),"{error}");
+        let error = cli_error(send("PUT", path, save));
+        assert!(
+            error.contains("stages.land.run.with") && error.contains("not_allowed_here"),
+            "{error}"
+        );
         runtime.block_on(async {
             server.abort();
             assert!(server.await.unwrap_err().is_cancelled());
@@ -701,7 +728,6 @@ mod tests {
             args.extend(body);
             isolated_cli(&base, &args)
         };
-
 
         let path = "/api/agents/cli-agent";
         assert!(cli_error(api("GET", path, None)).contains("(404): agent not found"));

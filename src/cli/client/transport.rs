@@ -64,8 +64,10 @@ pub(super) fn request_json_at(
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
             let message = status_error_message(code, &body);
-            if matches!(caller, Caller::Api(_)) && let Ok(json) = serde_json::from_str::<Value>(&body)
-                && let Some(context) = json.get("context") {
+            if matches!(caller, Caller::Api(_))
+                && let Ok(json) = serde_json::from_str::<Value>(&body)
+                && let Some(context) = json.get("context")
+            {
                 return Err(format!("{message}\n{context}"));
             }
             return Err(message);
