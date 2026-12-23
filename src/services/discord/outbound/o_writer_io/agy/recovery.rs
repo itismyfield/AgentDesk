@@ -1,11 +1,11 @@
 use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect, recorded_steering::cancel_recovered};
-use crate::services::claude_command::ClaudeBinary;
 use crate::services::discord::{SharedData, serenity::Http};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::{
     ownership,
     writer::agy_delivery::{autonomous, boot_recovery},
 };
+use adk_runtime::services::claude_command::ClaudeBinary;
 use std::sync::Arc;
 
 pub fn wake_timer(http: &Arc<Http>, shared: &Arc<SharedData>, channel: u64) {

@@ -308,7 +308,8 @@ impl TurnOutput {
     }
 
     fn timer_ready(&self) -> bool {
-        self.step == Step::Ready
+        !self.dialect.streams()
+            && self.step == Step::Ready
             && self.has_open_tool()
             && self.open_tools.iter().all(|id| self.schedule(id))
     }
