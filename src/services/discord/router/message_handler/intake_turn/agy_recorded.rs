@@ -1459,6 +1459,12 @@ mod tests {
         assert_eq!(status, "idle");
         assert!(typing_ended(incoming));
         assert!(idle_clear(root.path(), channel.get(), unbound));
+        assert!(
+            !crate::services::agy_acp::steering::owns_message(&pool, channel.get(), id)
+                .await
+                .unwrap(),
+            "an unsent reservation must remain eligible for delivery"
+        );
         assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"; 2]);
         let store_fixture = async |pending: &HostedExecution| {
             sqlx::query(
@@ -2301,6 +2307,56 @@ mod tests {
         assert_eq!(outcome, IntakeExecution::ConsumedProtected);
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert!(notices[0].contains("다시 보내 주세요"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn unsent_silent_discord_turn_releases_the_next_queued_input() {
+        use crate::services::discord::{idle_queue_take_next_soft_if_ready, queue_io};
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+        let channel = ChannelId::new(833_900_710);
+        let inputs = [833_900_811, 833_900_812].map(MessageId::new);
+        let (mut state, cancel) = queue_io::with_post_enqueue_idle_queue_kick_suppressed(
+            start_queued(&shared, channel, &inputs),
+        )
+        .await;
+        state.silent_turn = true;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _hook = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
+            move |shared, provider, destination, _| {
+                let tx = tx.clone();
+                Box::pin(async move {
+                    if destination != channel {
+                        return None;
+                    }
+                    if let Some((next, _, _lease)) =
+                        idle_queue_take_next_soft_if_ready(&shared, &provider, channel)
+                            .await
+                            .into_intervention()
+                    {
+                        let _ = tx.send(next.message_id);
+                    }
+                    Some(Default::default())
+                })
+            },
+        ));
+        let result = Start::Discord
+            .unsettled(
+                &offline_http(),
+                &shared,
+                &state,
+                &cancel,
+                Duration::ZERO,
+                "unsent".into(),
+            )
+            .await;
+        assert!(result.is_err());
+        let budget = queue_io::DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY + Duration::from_secs(1);
+        assert_eq!(
+            tokio::time::timeout(budget, rx.recv()).await.unwrap(),
+            Some(inputs[1])
+        );
     }
 
     #[derive(Clone, Copy, Debug)]
