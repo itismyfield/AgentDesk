@@ -24,6 +24,34 @@ use trusted_target::{TrustedForwardTarget, TrustedTargetError};
 const FORWARDED_BY_HEADER: &str = "x-agentdesk-forwarded-by";
 const SESSION_OWNER_HEADER: &str = "x-agentdesk-session-owner";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuditCaller(bool);
+
+impl AuditCaller {
+    const HEADER: &'static str = "x-agentdesk-origin-server-admin";
+
+    pub fn from_request(verified: bool, headers: &HeaderMap) -> Self {
+        Self(
+            verified
+                && (!is_forwarded_request(headers)
+                    || headers.get(Self::HEADER).is_some_and(|v| v == "1")),
+        )
+    }
+
+    pub fn forward(self, request: RequestBuilder) -> RequestBuilder {
+        request.header(Self::HEADER, if self.0 { "1" } else { "0" })
+    }
+
+    pub fn actor(self, detail: &mut Value) -> &'static str {
+        if self.0 {
+            "api:server-admin"
+        } else {
+            detail["auth_strength"] = json!("none");
+            "api:unauthenticated"
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ForwardResolution {
     Local,
@@ -297,6 +325,7 @@ pub async fn forward_force_kill(
     target: &TrustedForwardTarget,
     session_key: &str,
     reason: &str,
+    caller: AuditCaller,
 ) -> (StatusCode, Json<Value>) {
     let endpoint = format!(
         "/api/sessions/{}/force-kill",
@@ -304,13 +333,13 @@ pub async fn forward_force_kill(
     );
     let body = json!({ "reason": reason });
     let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
-        Ok(request) => request.json(&body),
+        Ok(request) => caller.forward(request).json(&body),
         Err(response) => return response,
     };
     forward_json_response(request, "force-kill", target).await
 }
 
-pub async fn forward_kill_tmux(
+pub async fn forward_idle_cleanup(
     state: &ForwardCallerContext,
     target: &TrustedForwardTarget,
     session_key: &str,
@@ -318,7 +347,7 @@ pub async fn forward_kill_tmux(
     minimum_idle_minutes: Option<u64>,
 ) -> (StatusCode, Json<Value>) {
     let endpoint = format!(
-        "/api/sessions/{}/kill-tmux",
+        "/api/sessions/{}/idle-cleanup",
         encode_path_segment(session_key)
     );
     let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
@@ -327,7 +356,7 @@ pub async fn forward_kill_tmux(
         }
         Err(response) => return response,
     };
-    forward_json_response(request, "kill-tmux", target).await
+    forward_json_response(request, "idle-cleanup", target).await
 }
 
 pub async fn forward_resume_previous(
@@ -1074,7 +1103,12 @@ mod tests {
     }
 
     /// Every session forwarder, named by the operation it reports.
-    const FORWARDERS: [&str; 4] = ["force-kill", "kill-tmux", "resume-previous", "cancel-turn"];
+    const FORWARDERS: [&str; 4] = [
+        "force-kill",
+        "idle-cleanup",
+        "resume-previous",
+        "cancel-turn",
+    ];
 
     /// Upper bound for one forwarded request/response exchange on loopback.
     const EXCHANGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1086,8 +1120,10 @@ mod tests {
     ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
         let key = "host:AgentDesk-claude-a";
         match operation {
-            "force-kill" => super::forward_force_kill(state, target, key, "test").await,
-            "kill-tmux" => super::forward_kill_tmux(state, target, key, "test", None).await,
+            "force-kill" => {
+                super::forward_force_kill(state, target, key, "test", Default::default()).await
+            }
+            "idle-cleanup" => super::forward_idle_cleanup(state, target, key, "test", None).await,
             "resume-previous" => {
                 super::forward_resume_previous(state, target, key, None, None).await
             }
@@ -1159,6 +1195,9 @@ mod tests {
                 ),
             );
             let request = request.unwrap_or_else(|_| panic!("{operation} sent no request"));
+            if operation == "force-kill" {
+                assert!(request.contains("x-agentdesk-origin-server-admin: 0"));
+            }
             let (status, Json(body)) =
                 response.unwrap_or_else(|_| panic!("{operation} got no response"));
             for header in [

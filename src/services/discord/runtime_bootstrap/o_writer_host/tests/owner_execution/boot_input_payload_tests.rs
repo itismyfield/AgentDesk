@@ -40,7 +40,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
                     sha256: transfer::attachment_sha256_hex(&bundle_bytes), bytes: bundle_bytes.clone(),
                 }],
             }, &identity).unwrap();
-            let reference = transfer::store::put(&pool, &bundle).await.unwrap();
+            let reference = transfer::store::put_checked(&pool, &bundle).await.unwrap();
             let uploads = vec![Upload::Local(local_record.clone()), Upload::Bundle(reference.clone())];
             let mut request = f.request();
             request.user_text = "  원문 _WIP_\r\n첨부를 읽어 주세요.\n".into();

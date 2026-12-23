@@ -11,7 +11,7 @@
 | historyCurrent/registry/pin의 Old→Current | `src/services/tui_prompt_dedupe/runtime_binding.rs:859-883`; `src/services/tui_prompt_dedupe/runtime_binding/claude_source.rs:254` | 정상 hook adoption이 검증된 새 세션·파일·history pin을 발행한다. |
 | nonce, registry/pin/historyCurrent 일치 | `src/services/claude_tui/host_input/busy/herdr.rs:307-349` | 기존 current_source가 같은 writer에서 얻은 nonce history의 current.pin/session, global pin, runtime native/path를 대조한다. |
 | `openedFirstSession` | `src/services/claude_tui/host_input/busy/herdr.rs:333-341`; `src/services/claude_tui/source_verify.rs:271-279` | 정상 발행 뒤 같은 path/dev/ino의 첫 record를 재독한다. foreign은 first session만3이고 registry/pin/historyCurrent는 모두2다. |
-| `ownerChannel` | `src/services/discord/queue_io/input_owner/claude_handoff.rs:465-473` | HostedRecord.owner.channel_id가 입력 channel과 다르면 관측 자체가 Held다. source의 추가 필드가 아니다. |
+| `ownerChannel` | `src/services/discord/queue_io/input_owner/claude_handoff.rs` | HostedRecord.owner.channel_id가 입력 channel과 다르면 관측 자체가 Held다. source의 추가 필드가 아니다. |
 | `knownBusy` | `src/services/claude_tui/host_input/busy/herdr.rs:247-252` | first record 검증과 별개인 transcript turn-state 관측이다. unknown cfg는 이 관측만 Unknown이다. |
 | source snapshot+request 선택 | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:223-259` | prepare는 observation의 동일 source로 Registration/attempt/request를 채운다. |
 | `SubmitActive` | `src/services/claude_tui/host_input/busy/herdr.rs:53-57,79-83,107-113`; `src/services/claude_tui/host_input/busy.rs:231-248` | 빈 path는 metadata에서 Held. 관측한 source는 첫 키 직전 immutable snapshot과 재독 값이 같아야 한다. |

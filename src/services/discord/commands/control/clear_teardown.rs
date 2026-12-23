@@ -22,10 +22,6 @@ pub(super) use clear_end_record::record_herdr_clear;
 #[cfg(all(test, unix))]
 mod clear_end_record_tests;
 #[cfg(unix)]
-mod codex_end_record;
-#[cfg(all(test, unix))]
-mod codex_end_tests;
-#[cfg(unix)]
 pub(super) mod resume_fence;
 
 pub(super) async fn finish(
@@ -99,7 +95,7 @@ pub(super) async fn end_session(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-    (tmux, session_key): (Option<&str>, Option<&str>),
+    (_, session_key): (Option<&str>, Option<&str>),
     mut transition: Option<OwnedMutexGuard<()>>,
     (clear_epoch, stopped_turn): (
         &crate::services::herdr_launch::clear_epoch::ClearGuard,
@@ -111,7 +107,7 @@ pub(super) async fn end_session(
     let decision = host(shared, provider, channel_id.get()).await;
     let herdr = decision.is_herdr();
     #[cfg(unix)]
-    if decision.tmux_refusal().is_some() {
+    if decision != crate::services::session_host::host_decision::HostDecision::Unconfigured {
         use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
         if !herdr
             && matches!(
@@ -155,65 +151,10 @@ pub(super) async fn end_session(
         &mut transition,
         clear_epoch,
     );
-    if !herdr
-        && *provider == ProviderKind::Antigravity
-        && let Err(error) = crate::services::agy_acp::invalidate_selector(channel_id.get()).await
-    {
-        report.fail("agy_resident", &error);
-    }
-    let mut row_end_confirmed = !provider.uses_managed_tmux_backend();
-    if let Some(name) = tmux.filter(|_| !row_end_confirmed) {
-        use crate::services::tui_prompt_dedupe::clear_relaunch;
-        let captured = if matches!(provider, ProviderKind::Codex) && !herdr {
-            match clear_relaunch::capture(name) {
-                Ok(captured) => captured,
-                Err(error) => {
-                    report.fail("codex_retirement_capture", &error);
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        #[cfg(unix)]
-        let clear_end =
-            clear_end_record::capture_for(provider, (channel_id.get(), herdr), name, &transition);
-        #[cfg(unix)]
-        let codex_end =
-            codex_end_record::capture_for(provider, (channel_id.get(), herdr), name, &transition);
-        let ended = super::managed_reset::end_managed_process_session(name);
-        row_end_confirmed = !ended.tmux_unconfirmed;
-        if ended.tmux_unconfirmed {
-            tracing::warn!(tmux_session = name, "clear could not confirm its tmux end");
-            report.end_unconfirmed = true;
-        } else if let Some(captured) = captured
-            && let Err(error) = clear_relaunch::commit(&captured, "explicit_clear")
-        {
-            report.fail("codex_retirement_commit", &error);
-        }
-        #[cfg(unix)]
-        clear_end_record::commit_confirmed(clear_end, (ended.reset, ended.tmux_unconfirmed)).await;
-        #[cfg(unix)]
-        codex_end_record::commit_confirmed(codex_end, (ended.reset, ended.tmux_unconfirmed)).await;
-    } else if tmux.is_none()
-        && matches!(provider, ProviderKind::Codex)
-        && channel_id.get() == crate::services::codex_tui::canary::CANARY_CHANNEL
-        && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
-        && !shared.core.lock().await.sessions.contains_key(&channel_id)
-    {
-        use crate::services::tui_prompt_dedupe::clear_relaunch;
-        let name = crate::services::codex_tui::canary::CANARY_TMUX;
-        match clear_relaunch::capture(name) {
-            Ok(Some(captured)) => {
-                // No core target grants an end effect; commit rechecks the dead incarnation's vacancy.
-                if let Err(error) = clear_relaunch::commit(&captured, "explicit_clear") {
-                    report.fail("codex_retirement_commit", &error);
-                }
-            }
-            Ok(None) => {}
-            Err(error) => report.fail("codex_retirement_capture", &error),
-        }
-    }
+    let row_end_confirmed = herdr
+        || crate::services::turn_host::ExecutionMode::for_channel(provider, channel_id.get())
+            == crate::services::turn_host::ExecutionMode::NonTerminal;
+    report.end_unconfirmed |= !row_end_confirmed;
     if let Some(key) = session_key {
         let close_row = stopped_turn && row_end_confirmed && transition.is_some() && !herdr;
         let finish = super::super::super::adk_session::finish_provider_reset;
@@ -357,7 +298,7 @@ pub(super) async fn end_herdr(
     let parent = match parent_policy(channel) {
         PolicyHost::Herdr { via_parent, .. } => via_parent,
         PolicyHost::Unknown(_) => return unconfirmed(report),
-        PolicyHost::Tmux => None,
+        PolicyHost::Unconfigured => None,
     };
     if expected_child.is_some() && parent.is_none() {
         return unconfirmed(report);
@@ -452,7 +393,7 @@ pub(super) async fn end_herdr(
     .after_retire(move |exclusion| async move {
         if let Some(record) = exclusion.execution() {
             if let Some((key, mut expected)) = child {
-                if record != &expected {
+                if *record != *expected {
                     return TerminationResult::Refused("child execution changed".into());
                 }
                 expected.state = HostedState::Retired;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
 use crate::services::session_host::{self, HostKind};
-use crate::services::{platform::tmux, session_host::SessionPresence, tmux_common as tc};
+use crate::services::tmux_common as tc;
 use tc::runtime_hint_fence::RuntimeHintFence;
 
 pub(super) fn clear_fresh(
@@ -98,9 +98,7 @@ fn clear_owned(
     if !owned() {
         return Err("runtime marker execution or host differs".into());
     }
-    if crate::services::session_backend::process_session_pid(logical).is_some()
-        || tmux::session_presence(logical) != SessionPresence::Missing
-    {
+    if crate::services::session_backend::process_session_pid(logical).is_some() {
         return Err("runtime marker session vacancy is not proven".into());
     }
     // Recheck the execution and bytes under both locks before deleting either location.

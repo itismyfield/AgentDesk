@@ -91,7 +91,7 @@ async fn normal_and_busy_preparation_preserve_attachment_bytes_and_retention_pg(
         &identity,
     )
     .unwrap();
-    let reference = assets::store::put(&pool, &bundle).await.unwrap();
+    let reference = assets::store::put_checked(&pool, &bundle).await.unwrap();
     let uploads = vec![Upload::Bundle(reference)];
     let prepared = prepare_uploads(&uploads, Some(&pool)).await.unwrap();
     assert_eq!(records_bytes(&prepared.records), bytes);

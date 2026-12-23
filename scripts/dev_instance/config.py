@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import stat
@@ -196,10 +197,16 @@ def check_codex_slot(value, *, read=False, instance=False):
         raise BlockedCodexLogin(slot, login_allowed=False) from None
 
 
-def _native_codex(path):
+def _native_codex(path, home):
     path = safe_absolute(path)
-    if not path.name.startswith('codex') or '.codex' in path.parts:
+    if not path.name.startswith('codex'):
         return False
+    if any(part.casefold() == '.codex' for part in path.parts):
+        releases = home / '.codex/packages/standalone/releases'
+        if (not path.is_relative_to(releases) or not re.fullmatch(
+                r'v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z][0-9A-Za-z.+_-]*)?/bin/codex',
+                str(path.relative_to(releases)))):
+            return False
     directory = _open_dir(path.parent)
     try:
         metadata = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
@@ -237,7 +244,7 @@ def discover_codex_cli(home):
             candidates = [path]
         for candidate in candidates:
             try:
-                if candidate.is_file() and _native_codex(candidate):
+                if candidate.is_file() and _native_codex(candidate, home):
                     return str(candidate)
             except (OSError, ValueError):
                 continue
@@ -440,7 +447,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             provider: {**runtime_entry(provider), "transcript_homes": []}
             for provider in providers
         },
-        "data": {"dir": str(root / "data"), "db_name": "agentdesk.db"},
+        "data": {"dir": str(root / "data")},
         "database": {
             "enabled": True, "host": "127.0.0.1", "port": pg_port,
             "dbname": database_name, "user": database_name,

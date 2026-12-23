@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::claude_tui;
 
 #[path = "provider_dispatch_codex_t14_composed_tests.rs"]
 mod t14_composed;
@@ -494,7 +495,7 @@ pub(super) fn child_scope(parent: u64, rig: &HerdrRig) -> impl Sized + 'static {
         "agents": [{"id":"strategy", "name":"Strategy", "channels": {
             "codex": {"id": parent.to_string(), "runtime":"tui"}}}],
         "session_hosts": {"herdr": {
-            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": rig.socket(),
+            "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": rig.socket(),
                 "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
             "channels": {(parent.to_string()): KEY}}}
     }))
@@ -520,7 +521,7 @@ fn retire_exited(fx: &Fixture) {
         };
         let target = session_host::herdr_endpoints().target(record).unwrap();
         assert_eq!(
-            execution_end(target, record.clone()).await,
+            execution_end(target, (**record).clone()).await,
             ExecutionEnd::Ended
         );
         retire_confirmed(&fx.pool, &row, record).await.unwrap();
@@ -698,13 +699,10 @@ fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
 
 fn after_child_close_refusal(revert: bool) {
     use crate::db::dispatched_sessions::hosted_execution::test_support;
-    use session_host::{HostPresence, HostSessionRef, test_support::InjectedPresenceGuard};
     let parent = 8118570;
     let (mut fx, mut writer) = with_parent_writer("child-options", Some(parent));
     fx.owner.runtime_root = writer.root().display().to_string();
     let (_config, _home, _live) = fx.model_selection_env(Some(true));
-    let _presence =
-        InjectedPresenceGuard::set(HostSessionRef::tmux(fx.logical()), HostPresence::Missing);
     let owner = HostedOwner {
         channel_id: parent.to_string(),
         logical_key: "AgentDesk-codex-parent".into(),

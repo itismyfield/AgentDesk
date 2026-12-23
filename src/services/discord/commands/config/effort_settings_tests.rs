@@ -116,33 +116,24 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
              "supported_reasoning_levels": [{"effort":"low"},{"effort":"high"},{"effort":"max"}]}
         ]
     })).unwrap()).unwrap();
-    let mut config = crate::config::Config::default();
-    for provider in ["claude", "codex"] {
-        config.providers.insert(
-            provider.into(),
-            crate::config::ProviderConfig {
-                tui_hosting: Some(true),
-                ..Default::default()
-            },
-        );
-    }
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            crate::services::provider_hosting::install_provider_hosting_config(
-                &crate::config::Config::default(),
-            );
-        }
-    }
-    let _restore = Restore;
-    crate::services::provider_hosting::install_provider_hosting_config(&config);
+    let _restore =
+        crate::services::discord::health::test_support::HostingConfig::tui(&["claude", "codex"]);
     let shared = make_shared_data_for_tests();
     check(&shared, serenity::ChannelId::new(8109101), &home);
+}
+
+fn on_herdr(channel: serenity::ChannelId) -> impl Sized {
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    (
+        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]),
+        crate::services::turn_host::force_codex_switch_for_test(Some(true)),
+    )
 }
 
 #[test]
 fn capability_false_or_unknown_has_zero_save_stop() {
     fixture(|shared, channel, home| {
+        let _herdr = on_herdr(channel);
         runtime().block_on(async {
             for (provider, model) in [
                 (ProviderKind::Claude, "claude-opus-4-8"),
@@ -230,6 +221,7 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
 #[test]
 fn codex_effort_persists_and_restores_on_its_channel() {
     fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
         codex_channel(channel, LUNA, "low");
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
@@ -457,6 +449,7 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
 #[test]
 fn effort_rechecks_the_role_after_waiting_for_settings() {
     fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
         runtime().block_on(async {
             let org = crate::services::discord::runtime_store::org_schema_path_for_root(
                 &crate::config::runtime_root().unwrap(),
@@ -517,6 +510,7 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
 #[test]
 fn a_launch_drops_a_saved_level_the_current_model_lacks() {
     fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
         runtime().block_on(async {
             let codex = ProviderKind::Codex;
             let model = |slug: &str| {
@@ -570,7 +564,13 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
             let node =
                 crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
             let hosts = [(parent, node.as_str())];
-            let _hosts = crate::config::session_hosts::force_for_test(Some(&node), &hosts);
+            let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+            let _hosts = crate::config::session_hosts::force_at_for_test(
+                Some(&node),
+                &hosts,
+                rig.socket(),
+                None,
+            );
             let _thread = force_relation_for_test(thread, Relation::Child { parent });
             let _codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
             let mut owner = test_support::owner(&thread.to_string());
@@ -584,15 +584,10 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
             let at = bound.location.as_mut().unwrap();
             (at.execution_node, at.endpoint_config_key) =
                 (node.clone(), format!("{node}-endpoint"));
-            at.socket_addr = "/adk/herdr/agentdesk.sock".into();
-            let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+            at.socket_addr = rig.socket().display().to_string();
             rig.show_panes(&[&at.pane_id]);
-            let _registry = rig.registry_as_on_this_thread(
-                &node,
-                &at.endpoint_config_key,
-                std::path::Path::new(&at.socket_addr),
-                &at.named_session,
-            );
+            let _registry =
+                rig.registry_as_on_this_thread(&node, &at.endpoint_config_key, &at.named_session);
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                        discord_token_hash, channel_id, hosted_execution)

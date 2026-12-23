@@ -16,8 +16,6 @@ macro_rules! log_info_event {
     };
 }
 
-use crate::services::discord::text_reply;
-
 pub(in crate::services::discord) mod autocomplete;
 #[cfg(all(test, unix))]
 mod cancel_backstop_tests;
@@ -36,15 +34,16 @@ mod help;
 mod model_picker;
 mod model_ui;
 mod node;
+mod pwd;
 mod receipt;
 mod restart;
 mod session;
+mod session_owner;
 mod sidecar;
 mod skill;
 pub(in crate::services::discord) mod stop;
 mod system_prompt;
 mod text_commands;
-mod tmux_recreate;
 mod tool_call;
 mod tui_passthrough;
 mod usage_footer;
@@ -59,24 +58,23 @@ pub(super) const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.
 #[cfg(test)]
 pub(in crate::services::discord) use super::formatting::owner_error_response;
 
-#[allow(unused_imports)]
-pub(in crate::services::discord) use command_policy::{CommandRisk, PolicyDecision};
 pub(in crate::services::discord) use command_policy::{
-    evaluate_policy, high_risk_enabled_via_env, match_text_command, risk_tier_summary_for_help,
-    slash_command_risk,
+    match_text_command, risk_tier_summary_for_help,
 };
 
 pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,
 };
+#[cfg(test)]
+pub(in crate::services::discord) use config::channel_model_and_effort;
 pub(super) use config::cmd_allowall;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
     ModelPickerAction, build_model_picker_components_from_snapshot,
     build_model_picker_embed_from_snapshot, channel_effort_level, channel_fast_mode_setting,
-    channel_model_and_effort, clear_model_picker_pending, current_working_dir,
-    effective_model_snapshot, model_picker_pending_to_override, parse_model_picker_custom_id,
-    turn_launch_settings, update_channel_model_override, would_channel_model_override_change,
+    clear_model_picker_pending, current_working_dir, effective_model_snapshot,
+    model_picker_pending_to_override, parse_model_picker_custom_id, turn_launch_settings,
+    update_channel_model_override, would_channel_model_override_change,
 };
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
@@ -119,47 +117,6 @@ mod response_wording_tests {
         assert!(!response.contains("bad ``` fence"));
         assert!(!response.contains("|| leak"));
     }
-}
-
-/// Apply the command risk policy to a slash command.
-///
-/// Returns `Ok(true)` if the caller may proceed, `Ok(false)` if the request
-/// was denied (a denial message has already been posted to the channel via
-/// `ctx.say(...)`). Slash command handlers should:
-///
-/// ```ignore
-/// if !enforce_slash_command_policy(&ctx, "/clear").await? {
-///     return Ok(());
-/// }
-/// ```
-///
-/// High-risk tiers stay owner-only even with `allow_all_users=true`.
-pub(in crate::services::discord) async fn enforce_slash_command_policy(
-    ctx: &super::Context<'_>,
-    slash_cmd: &str,
-) -> Result<bool, super::Error> {
-    let risk = slash_command_risk(slash_cmd);
-    if !risk.is_high_risk() {
-        return Ok(true);
-    }
-    let is_owner = super::check_owner(ctx.author().id, &ctx.data().shared).await;
-    let high_risk_enabled = high_risk_enabled_via_env();
-    let decision = evaluate_policy(risk, is_owner, high_risk_enabled);
-    if let Some(reply) = decision.denial_message(slash_cmd) {
-        tracing::warn!(
-            event = "discord_command_denied",
-            channel_id = ctx.channel_id().get(),
-            user_id = ctx.author().id.get(),
-            user_name = %ctx.author().name,
-            command = slash_cmd,
-            reason = "command_policy",
-            risk = ?risk,
-            "discord_command_denied"
-        );
-        text_reply::say(*ctx, reply).await?;
-        return Ok(false);
-    }
-    Ok(true)
 }
 
 pub(super) mod effort_capability;

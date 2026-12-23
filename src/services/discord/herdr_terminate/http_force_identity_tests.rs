@@ -7,10 +7,10 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::discord::herdr_terminate::http_force::Expected;
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchCommand,
-    HerdrLaunchEndpoint, HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint,
+    HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session,
 };
-use crate::services::session_host::{EvidenceGap, RestoreResume, ServerWitness};
+use crate::services::session_host::{EvidenceGap, ServerWitness};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
 use super::super::Node;
@@ -347,7 +347,7 @@ async fn observed(pool: &sqlx::PgPool, key: &str) -> (HostedObservation, HostedE
     let HostedRecord::Known(record) = observed.record.clone() else {
         panic!("{observed:?}");
     };
-    (observed, record)
+    (observed, *record)
 }
 
 /// A probe in which A's turn ends, its execution retires, B launches fresh on the row through the
@@ -399,7 +399,13 @@ async fn launch_successor(pool: &sqlx::PgPool, a: &HostedExecution) -> String {
         socket_addr: location.socket_addr.clone(),
         herdr_session: location.named_session.clone(),
     };
-    launch_fresh(pool, endpoint, a.owner.clone(), Arc::new(Successor)).await
+    launch_fresh(
+        pool,
+        endpoint,
+        a.owner.clone(),
+        Arc::new(Successor(Default::default())),
+    )
+    .await
 }
 
 /// A fresh production launch of `owner`'s row on `endpoint` through `host`; its nonce.
@@ -455,20 +461,28 @@ async fn launch_fresh(
 }
 
 /// B's launch host: resume-on-restore off, one created pane and its evidence.
-struct Successor;
+struct Successor(crate::services::herdr_launch::policy::fixture::Grants);
 
 impl HerdrLaunchHost for Successor {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+    }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.0
     }
 
-    fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
-    }
-
-    fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        _: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         HerdrCreateOutcome::Created {
             pane_id: herdr::LAUNCHED_PANE.into(),
         }

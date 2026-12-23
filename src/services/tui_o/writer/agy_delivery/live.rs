@@ -8,7 +8,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
-use super::plan::{DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE};
+use super::plan::{
+    DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE, STOPPED_FOOTER, failed_footer,
+};
 use super::translate::{ThoughtPiece, Translations, warn_failure};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
@@ -26,6 +28,25 @@ use crate::services::tui_o::store::agy_delivery::{
 use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
 use crate::services::turn_summary_line::quota::Quota;
+
+const SPEECH_PIECE: usize = 1 << 31;
+
+fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedActivity> {
+    if text.trim().is_empty() || crate::utils::format::is_no_reply_only(text) {
+        return Vec::new();
+    }
+    crate::domain::message_split::split_with_source_ranges(&discord_body(text))
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (payload, _))| !payload.trim().is_empty())
+        .map(|(index, (payload, _))| RenderedActivity {
+            ordinal,
+            piece: SPEECH_PIECE + index,
+            body_offset,
+            payload,
+        })
+        .collect()
+}
 
 fn discord_body(body: &str) -> String {
     use pulldown_cmark::{Event, LinkType, Parser, Tag};
@@ -445,11 +466,13 @@ impl<'a> LiveReplay<'a> {
                 .parse::<u64>()
                 .map_or(true, |message| !prompt.steered.contains(&message))
         });
+        let dialect = prompt.output.dialect;
         let with_notice = |mut footer: String, done: bool| {
             if prompt.context_lost {
-                footer.push_str(
-                    "\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
-                );
+                footer.push_str(&format!(
+                    "\n-# 이전 {} 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
+                    dialect.label()
+                ));
                 if done && prompt.recovery_pairs > 0 {
                     footer.push_str(&format!(
                         " (최근 대화 {}개를 읽어들였습니다)",
@@ -467,11 +490,28 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Stop(stop) => stop,
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
-        let mut body = discord_body(&prompt.output.body);
+        let full = &prompt.output.body;
+        let reply = self
+            .cards()
+            .iter()
+            .rev()
+            .find(|card| card.piece >= SPEECH_PIECE)
+            .and_then(|card| full.get(card.body_offset..))
+            .filter(|tail| dialect.streams() || !tail.trim().is_empty())
+            .unwrap_or(full);
+        let mut body = discord_body(reply);
         if !body.trim().is_empty()
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
         {
-            body.push_str("\n\n(agy 응답이 길이 한도에서 잘렸습니다.)");
+            let name = if dialect.streams() {
+                dialect.label()
+            } else {
+                "agy"
+            };
+            body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
+        }
+        if dialect.streams() && body.trim().is_empty() {
+            body = "NO_REPLY".into();
         }
         let silent = prompt.followup && body.trim().is_empty();
         if silent {
@@ -506,6 +546,24 @@ impl<'a> LiveReplay<'a> {
             StopReason::Other(_) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
             }
+            _ if dialect.streams() => {
+                let footer = if *stop != StopReason::Cancelled {
+                    failed_footer(dialect)
+                } else if self.lease.key.is_autonomous(self.execution) {
+                    format!("{STOPPED_FOOTER}\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.")
+                } else {
+                    STOPPED_FOOTER.into()
+                };
+                (
+                    Terminal::Done {
+                        conversation: prompt.conversation,
+                        sha256: hash(&body),
+                        body,
+                        split_version: DONE_SPLIT_VERSION,
+                    },
+                    footer,
+                )
+            }
             _ => (Terminal::Failed, FAILED_FOOTER.into()),
         };
         let registered = members
@@ -523,6 +581,7 @@ impl<'a> LiveReplay<'a> {
                 with_notice(footer, done)
             },
             steered,
+            prompt.output.token_usage(),
         )
     }
 
@@ -545,7 +604,7 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new())
+        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new(), None)
     }
 
     fn save_seal(
@@ -554,6 +613,7 @@ impl<'a> LiveReplay<'a> {
         terminal: Terminal,
         footer: String,
         steered: Vec<u64>,
+        usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
@@ -564,6 +624,7 @@ impl<'a> LiveReplay<'a> {
             },
             self.origin,
             Some(footer),
+            usage,
         )
         .map_err(damage)?;
         self.gate
@@ -571,6 +632,10 @@ impl<'a> LiveReplay<'a> {
             .flatten()
             .ok_or(Error::Authority)??;
         Ok(plan)
+    }
+
+    pub(super) fn sealed(&self) -> bool {
+        self.journal.state().sealed()
     }
 
     pub(super) fn may_recover(&self) -> bool {
@@ -961,7 +1026,7 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let cards = output.render_activity(finished);
+    let cards = output.render_with_speech(finished, speech_cards);
     if cards.is_empty() {
         return Vec::new();
     }
@@ -972,9 +1037,11 @@ pub(super) fn visible_cards(
     cards
         .into_iter()
         .map(|activity| {
-            let thought = matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
+            let speech = activity.piece >= SPEECH_PIECE;
+            let thought =
+                !speech && matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
             VisibleCard {
-                show: if thought { thoughts } else { tools },
+                show: speech || if thought { thoughts } else { tools },
                 thought,
                 activity,
             }

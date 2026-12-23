@@ -54,7 +54,7 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
         "source":"recent_unwrapped","text":pane("✻ Baked for 2s", ""),"revision":1,"truncated":false}}));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
         .enable_all()
         .build()
         .unwrap();
@@ -83,7 +83,7 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
         .unwrap()
         .join("runtime/discord_pending_queue/cold-matrix/727398-herdr-owner.json");
     let effect_mailbox = mailbox.clone();
-    let install_worker = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let install_worker = rig.thread_installer(NODE, KEY, SESSION);
     let (_, result) = runtime
         .block_on(v2_cold_bootstrap(
             &mailbox,
@@ -100,8 +100,6 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
                 );
                 crate::services::claude_tui::host_input::prepare_for_test(
                     attached.target_for_test(),
-                    "memory-only",
-                    "not submitted",
                 )
                 .unwrap();
                 let preparing = tokio::runtime::Handle::current()
@@ -280,10 +278,6 @@ fn cold_herdr_thread_first_reservation_pg() {
         .unwrap()
         .adopted(Adoption::Committed);
     let override_guard = test_override::force_boot(boot.clone());
-    let hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(parent, NODE)]);
-    let endpoint = crate::services::turn_host::launch_endpoint(
-        thread_host::reattach_route(parent).unwrap().endpoint,
-    );
     let admission = crate::services::herdr_admission::force_for_test(
         crate::services::herdr_admission::Admission::new(true, Some(root.path().join("no-stop"))),
     );
@@ -322,12 +316,16 @@ fn cold_herdr_thread_first_reservation_pg() {
         assert!(boot.resolve_child_for_test(channel, surface, false));
         let relation = force_relation_for_test(channel, Relation::Child { parent });
         let rig = HerdrRig::start();
-        let registry = rig.registry_as_on_this_thread(
-            NODE,
-            &endpoint.config_key,
-            std::path::Path::new(&endpoint.socket_addr),
-            &endpoint.herdr_session,
+        let _hosts = crate::config::session_hosts::force_at_for_test(
+            Some(NODE),
+            &[(parent, NODE)],
+            rig.socket(),
+            Some(KEY),
         );
+        let endpoint = crate::services::turn_host::launch_endpoint(
+            thread_host::reattach_route(parent).unwrap().endpoint,
+        );
+        let registry = rig.registry_on_this_thread();
         let logical = format!("AgentDesk-claude-s2-t{channel}");
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let native = uuid::Uuid::new_v4().to_string();
@@ -509,6 +507,15 @@ fn cold_herdr_thread_first_reservation_pg() {
             ));
         } else {
             assert!(result.is_err() && rig.sends().is_empty(), "{case}");
+            if matches!(case, "append_error" | "may_have_sent") {
+                assert_eq!(std::fs::read_to_string(&marker).unwrap(), nonce, "{case}");
+                assert!(
+                    matches!(runtime.block_on(herdr_turn::load(&pool, &turn.owner)),
+                    HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(current)
+                        if current.execution_nonce == nonce && current.state == HostedState::Pending)),
+                    "{case}: refused or uncertain input must retain the current pane owner"
+                );
+            }
             if case == "may_have_sent" {
                 assert!(not_held(&nonce).is_err());
             }
@@ -527,7 +534,7 @@ fn cold_herdr_thread_first_reservation_pg() {
         pool.close().await;
         db.drop().await;
     });
-    drop((entered, admission, hosts, override_guard, root_guard));
+    drop((entered, admission, override_guard, root_guard));
 }
 
 pub(super) mod owned_launch {

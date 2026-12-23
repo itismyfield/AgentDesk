@@ -1,5 +1,5 @@
 #![cfg(unix)]
-use super::super::*;
+use super::*;
 use crate::services::tui_turn_state::idle_compaction_tests::{compacted_tail, end_turn};
 use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
 

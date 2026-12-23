@@ -16,9 +16,6 @@ use serenity::{ChannelId, MessageId};
 
 use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store, settings};
 
-// #4278: descendant module owns orphan-`⏳` defense while retaining access to
-// the reconciler's private target store and persistence helpers.
-mod orphan_sweep;
 // #4554: mailbox-truth repair is isolated to keep this giant module net-zero.
 #[cfg(unix)]
 mod accept_pending;
@@ -32,8 +29,6 @@ mod reaction_hook_test_support;
 mod reaction_set;
 mod resolution;
 mod store;
-// The TUI-direct prompt anchor `⏳ → ✅` completers the relay and the watcher call.
-pub mod anchor_completion;
 
 const CONSUMED: &str = "native_consumed";
 const TURN_VIEW_REACTIONS: [char; 7] = ['📬', '📥', '🔄', '⏳', '✅', '⚠', '🛑'];
@@ -672,25 +667,6 @@ impl TurnViewReconciler {
         self.targets.insert(target, applied_target.clone());
         self.persist_target(target, &applied_target, shared, source);
         TurnViewDelivery::Delivered
-    }
-
-    pub(in crate::services::discord) async fn note_turn_completed(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        owner: TurnViewOwner,
-        identity: TurnViewIdentity,
-        source: &'static str,
-    ) -> bool {
-        self.note_state(
-            shared,
-            target,
-            owner,
-            identity,
-            TurnViewState::Completed,
-            source,
-        )
-        .await
     }
 
     pub(in crate::services::discord) async fn note_turn_cleared(

@@ -57,10 +57,7 @@ pub fn is_allowed_turn_sender(
         return !is_legacy_announce_issue_card(text);
     }
     if allowed_bot_ids.contains(&author_id) {
-        return !has_operational_alert_provenance(text)
-            && !["-# ✅ Background command ", "-# ⌨️ "]
-                .iter()
-                .any(|prefix| text.trim_start().starts_with(prefix));
+        return !has_operational_alert_provenance(text) && !text.trim_start().starts_with("-# ⌨️ ");
     }
     !author_is_bot
 }

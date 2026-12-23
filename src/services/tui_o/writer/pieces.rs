@@ -13,6 +13,7 @@ use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
+use crate::services::session_host::adopted::parent_of;
 use crate::services::tui_o::shadow::identity::{
     RecordFact, UnitContent, classify_with_version, codex_announced_body, codex_async_key,
 };
@@ -115,6 +116,7 @@ pub struct UnitDeriver {
     restart: super::restart_end::Projection,
     pub(super) boot_backlog: Option<super::restart_end::BootBacklog>,
     source: Option<SourceId>,
+    child: bool,
     classifier_prompts: HashMap<Option<SourceId>, OpenPrompts>,
     user_uploads: UserUploads,
     started_bodies: HashSet<UnitKey>,
@@ -147,6 +149,7 @@ impl UnitDeriver {
             restart: super::restart_end::Projection::default(),
             boot_backlog: None,
             source: None,
+            child: false,
             classifier_prompts: HashMap::new(),
             user_uploads: UserUploads::default(),
             started_bodies: HashSet::new(),
@@ -269,6 +272,7 @@ impl UnitDeriver {
     pub(crate) fn enter_source(&mut self, source: &SourceId) {
         if self.source.as_ref() != Some(source) {
             self.source = Some(source.clone());
+            self.child = parent_of(self.channel, source).is_some();
             self.user_uploads = UserUploads::default();
         }
         if let Some(summary) = &mut self.summary {
@@ -348,7 +352,7 @@ impl UnitDeriver {
         {
             *facts = classify_with_version(self.provider, value, version);
         }
-        let origin = self.notices.enabled().then(|| {
+        let origin = (self.notices.enabled() && !self.child).then(|| {
             if needs_origin(record) {
                 notice_origin()
             } else {
@@ -383,6 +387,19 @@ impl UnitDeriver {
         self.classifier_prompts.remove(&Some(source.clone()));
         if let Some(summary) = &mut self.summary {
             summary.physical_end(&source.path);
+        }
+    }
+
+    pub(super) fn expire_turn(&mut self, source: &SourceId, path_is_live: bool) {
+        self.seals.forget(source);
+        self.restart.forget(source);
+        if self.source.as_ref() == Some(source) {
+            self.user_uploads = UserUploads::default();
+        }
+        if path_is_live {
+            self.classifier_prompts.remove(&Some(source.clone()));
+        } else {
+            self.close_turn(source);
         }
     }
 
@@ -578,6 +595,9 @@ impl UnitDeriver {
                 boundary @ (RecordFact::Prompt(..)
                 | RecordFact::TurnStart(..)
                 | RecordFact::Idle(..)) => {
+                    if self.child {
+                        continue;
+                    }
                     if track_uploads {
                         self.observe_upload_boundary(&boundary, &value);
                     }

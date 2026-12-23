@@ -2,7 +2,7 @@
 \* One restarted Claude source, one owner front, one readiness wait. Only the transcript, the
 \* provider turn and its hook evidence move; no later input arrives to wake the held front.
 EXTENDS Naturals
-CONSTANTS Path, Policy, Mutant, StartTurn, Restorable, MetaKind, MaxMeta, Churn, PersonMay, Rounds
+CONSTANTS Policy, Mutant, StartTurn, Restorable, MetaKind, MaxMeta, Churn, PersonMay, Rounds
 VARIABLES phase, turn, proof, restorable, marker, moved, metaLeft, personLeft, round,
           keys, retains, notices, bad
 vars == <<phase, turn, proof, restorable, marker, moved, metaLeft, personLeft, round,
@@ -24,7 +24,7 @@ PaneBusyM == Mutant # "IgnoreScreen" /\ PaneBusy
 Exhausted == Mutant # "NoRoundCap" /\ round + 1 >= Rounds
 
 Init == /\ phase = "restarted" /\ turn = StartTurn /\ proof = FALSE
-        /\ restorable = (Path = "herdr" /\ Restorable /\ StartTurn = "idle")
+        /\ restorable = (Restorable /\ StartTurn = "idle")
         /\ marker = FALSE /\ moved = FALSE /\ metaLeft = MaxMeta /\ personLeft = PersonMay
         /\ round = 0 /\ keys = 0 /\ retains = 0 /\ notices = 0 /\ bad = {}
 

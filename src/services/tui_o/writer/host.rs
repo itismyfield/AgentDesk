@@ -39,7 +39,7 @@ mod transition;
 pub use super::actor::native_input::RepostTurn;
 use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::{Custody, FencedFacts};
-pub use child_retirement::{ChildStores, keep_stoppable};
+pub use child_retirement::{ChildStores, drained, keep_stoppable};
 pub use fresh_input::initial_fresh_refusal;
 pub(super) use managed_start::BootRetry;
 use recover::Recovered;
@@ -455,15 +455,7 @@ pub(in crate::services::tui_o) fn install_fresh_start_checks() {
         has_claude_missing_claim,
         admits_claude_missing,
     );
-    crate::services::codex::fresh_start::install(initial_fresh_refusal, |channel| {
-        if cutover::intake_route::selected_codex_input("codex", channel)
-            && !channel_accepts(channel)
-        {
-            initial_fresh_refusal(channel)
-        } else {
-            None
-        }
-    });
+    crate::services::codex::fresh_start::install(initial_fresh_refusal);
 }
 
 pub fn process_readiness() -> Arc<Readiness> {
@@ -764,17 +756,6 @@ async fn host_channel<I: HostIo>(
     };
     claim.stop_prioritizing();
     // Seeded before the port wait, so a recovered panel tick already knows O's newest post.
-    let phase = boot.phase("wait_metadata");
-    let metadata = fresh_input::wait_metadata(&store, &alarms, &stopping).await;
-    phase.finish(if metadata == Ok(true) { "ok" } else { "held" });
-    match metadata {
-        Ok(true) => {}
-        Ok(false) => return,
-        Err(reason) => {
-            claim.record_startup_failure(reason);
-            return hold(&alarms, channel, reason);
-        }
-    }
     super::deliver::seed_last_posted(channel, store.ledger());
     let phase = boot.phase("port");
     let port = match unless_stopped(&stopping, io.port_for(channel)).await {

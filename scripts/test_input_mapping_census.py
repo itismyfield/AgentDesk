@@ -123,6 +123,7 @@ def revival_paths(root):
 
 
 EXPECTED = {
+    "external_adopt.rs": {"iter": 1},
     "health/snapshot.rs": {"get": 1, "iter": 2, "contains_key": 1},
     "reaction_lifecycle.rs": {"declare": 1, "into_iter": 1, "iter": 1},
     "router/message_handler/intake_turn/adk_thread.rs": {"contains_key": 1, "insert": 1, "iter": 1, "retain": 1},
@@ -148,7 +149,6 @@ RELEASES = {
     },
     "kick_thread_parents_after_turn_release": {
         "turn_finalizer/finalize.rs": 1,
-        "turn_finalizer/cleanup/terminal_release.rs": 1,
         "health/recovery.rs": 1,
         "turn_finalizer/guarded_finish_residue.rs": 1,
         "turn_finalizer/cleanup/already_finalized.rs": 1,

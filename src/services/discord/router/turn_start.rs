@@ -306,7 +306,7 @@ pub(super) async fn emit_planned_session_strategy(
     turn_id: &str,
     session_key: Option<&str>,
     dispatch_id: Option<&str>,
-    ((selection, token), host, provider, tmux): (
+    ((selection, token), host, provider, logical): (
         (
             &PlannedSessionSelection,
             &crate::services::provider::CancelToken,
@@ -316,14 +316,24 @@ pub(super) async fn emit_planned_session_strategy(
         Option<&str>,
     ),
 ) {
-    use crate::services::turn_host::{TurnHost, session_start_is_cold};
+    use crate::services::turn_host::{ExecutionMode, TurnHost, session_start_is_cold};
+    let mode = ExecutionMode::for_request(provider, channel_id.get(), logical);
     let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
     let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
     let planned_fresh = (selection.0.is_none() && selection.2.is_some())
         .then(|| session_strategy_lifecycle_event(None, selection.1, selection.2));
-    if awaits_proof && (planned_fresh.is_some() || *provider == ProviderKind::Antigravity) {
+    if selection.0.is_none()
+        && let Some(pairs) = selection.2
+    {
+        crate::services::turn_summary_line::recovery::publish(
+            provider.as_str(),
+            channel_id.get(),
+            pairs,
+        );
+    }
+    if awaits_proof {
         let pool = pool.clone();
         let turn = turn_id.to_owned();
         let key = session_key.map(str::to_owned);
@@ -364,7 +374,7 @@ pub(super) async fn emit_planned_session_strategy(
     };
     if let TurnEvent::SessionResumed(details) = &event
         && details.reason != "db_provider_session_restored"
-        && !session_start_is_cold(pool, provider, channel_id.get(), (session_key, tmux)).await
+        && !session_start_is_cold(pool, provider, channel_id.get(), session_key, mode).await
     {
         return;
     }
@@ -430,27 +440,9 @@ pub(super) async fn log_session_strategy_diagnostic(
     recovery_context_present: bool,
     memento_context_loaded: bool,
 ) {
-    let tmux_alive = if let Some(tmux_name) = tmux_session_name
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let tmux_name = tmux_name.to_string();
-        tokio::task::spawn_blocking(move || {
-            crate::services::platform::tmux::has_session(&tmux_name)
-        })
-        .await
-        .ok()
-    } else {
-        None
-    };
     let provider_session = provider_session_id
         .map(provider_session_fingerprint)
         .unwrap_or_else(|| "none".to_string());
-    let tmux_alive_label = match tmux_alive {
-        Some(true) => "true",
-        Some(false) => "false",
-        None => "unknown",
-    };
     let tmux_label = tmux_session_name
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -458,7 +450,7 @@ pub(super) async fn log_session_strategy_diagnostic(
     crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Strategy);
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
-        "  [{ts}] [session-strategy] channel={} provider={} dispatch={} reason={} provider_session_fp={} adk_key_present={} tmux={} tmux_alive={} recovery_context_present={} memento_context_loaded={}",
+        "  [{ts}] [session-strategy] channel={} provider={} dispatch={} reason={} provider_session_fp={} adk_key_present={} logical={} recovery_context_present={} memento_context_loaded={}",
         channel_id.get(),
         provider.as_str(),
         super::response_format::dispatch_profile_label(dispatch_profile),
@@ -466,7 +458,6 @@ pub(super) async fn log_session_strategy_diagnostic(
         provider_session,
         adk_session_key.is_some(),
         tmux_label,
-        tmux_alive_label,
         recovery_context_present,
         memento_context_loaded
     );
@@ -545,32 +536,6 @@ pub(in crate::services::discord) async fn release_mailbox_after_placeholder_post
             "intake_placeholder_post_failed",
         );
         true
-    } else {
-        false
-    }
-}
-
-pub(in crate::services::discord) async fn release_mailbox_after_hosted_tui_busy_pre_submit(
-    shared: &Arc<SharedData>,
-    provider: &super::super::ProviderKind,
-    channel_id: ChannelId,
-) -> bool {
-    let finish = super::super::mailbox_finish_turn(shared, provider, channel_id).await;
-    if finish.mailbox_online && finish.has_pending {
-        // #4270 B — edge-trigger conversion: do NOT re-arm the fast ~2s deferred
-        // kickoff for a hosted-TUI busy-defer release (that fixed-delay re-kick,
-        // combined with the mailbox-only kickoff gate, was the ~2s promote
-        // spin). Arm ONLY the slow (60s) fail-open backstop; the fast wakeup is
-        // delegated to the watcher-idle re-drain when the TUI reaches Idle, and
-        // the pre-claim readiness gate (#4270 A) absorbs any interim kick
-        // without re-claiming the mailbox.
-        super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "hosted_tui_busy_pre_submit_pending",
-        )
-        .await
     } else {
         false
     }

@@ -168,8 +168,6 @@ mod state {
         pub(super) notice: Option<watch::Receiver<u64>>,
         pub(super) waiting: Waiting,
         pub(super) clock: (tokio::time::Instant, chrono::DateTime<chrono::Utc>),
-        pub(super) scope_hold: Option<&'static str>,
-        pub(super) boot_previous_nonce: Option<String>,
     }
 }
 #[cfg(not(any(test, feature = "test-support")))]
@@ -230,6 +228,7 @@ where
 }
 
 mod cards;
+mod expiry;
 mod publishing;
 use publishing::run_publishing;
 
@@ -267,8 +266,7 @@ mod notice_settlement;
 mod notice_work;
 #[cfg(any(test, feature = "test-support"))]
 pub mod notice_work;
-#[cfg(any(test, feature = "test-support"))]
-pub use fresh_resume::{BEFORE_SCOPE_ATTEMPT, work_for_tests};
+
 pub(in crate::services::tui_o::writer) mod automatic_age;
 #[cfg(test)]
 #[path = "actor/codex_history.rs"]
@@ -348,8 +346,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     fn observe_waiting(&mut self, restored: bool) {
-        let scope_waiting = self.scope_hold == Some("new_root_waiting");
-        if self.writer.is_stopped() || scope_waiting {
+        if self.writer.is_stopped() {
             return;
         }
         let now = tokio::time::Instant::now();
@@ -513,7 +510,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             return super::owed::deliver_owed(&mut self.writer, log, scope, delivered).await;
         }
         let mut budget = super::replay::Budget::new();
-        let visits = self.owed.len();
+        let undecided = |item: &Derived| {
+            let piece = diagnostics::piece(item);
+            piece.is_some_and(|piece| self.writer.undecided.contains(&piece.unit_key))
+        };
+        self.owed.make_contiguous().sort_by_key(undecided);
+        let visits = self.owed.partition_point(|item| !undecided(item));
         for _ in 0..visits {
             let refusal = if self.writer.stopping() {
                 Some("writer_stopping")
@@ -602,7 +604,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             if step != Step::Done && !(input && step == Step::Withheld) {
                 return;
             }
-            let acked = !input || super::owed::acked(self.writer.store().ledger(), item);
+            let acked = if input {
+                super::owed::acked(self.writer.store().ledger(), item)
+            } else {
+                !self.writer.has_local_retry()
+            };
             if acked {
                 self.writer.boot.drained();
             }
@@ -613,7 +619,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 if let Some(item) = self.owed.pop_front() {
                     self.deriver.forget_owed_coord(&item);
                 }
-            } else {
+            } else if input {
                 self.owed.rotate_left(1);
             }
             progress.publish(self.progress());
@@ -762,7 +768,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let store = self.writer.store();
         let prepared = usize::from(store.ledger().unresolved().is_some());
         let (rotation, checkpoint, _) = store.binding_snapshot().ok()?;
-        let mut uncaptured = 0;
+        let mut uncaptured = self.sources.unattached_children(store)?;
         let mut captured = Vec::new();
         for cursor in store
             .cursors()

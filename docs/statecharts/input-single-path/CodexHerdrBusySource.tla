@@ -1,26 +1,13 @@
 ---- MODULE CodexHerdrBusySource ----
-\* #8426: the transcript a busy Codex owner front reads after a clear, on Herdr and on tmux.
-\* Refines HerdrBusyActiveSource (#8114, Claude only) for Codex. Code map at the D1 snapshot:
-\*   rowPath  = inflight row output_path. Herdr Codex intake seeds none: no tmux pane lives under
-\*              the logical key (provider_isolation.rs seed_runtime); the producer stamps it only
-\*              after the turn ends (codex/herdr_turn.rs read_reply -> RuntimeReady).
-\*   binding  = CodexTui runtime binding of the logical key. A clear does not remove it (Herdr
-\*              retire only withholds; tmux reset only cleans temp files), and the ordinary Legacy
-\*              source policy lets consumer_allowed read it unchecked (codex_verified.rs).
-\*   bound    = Herdr row Bound. Its attach admits only while the live binding names the new
-\*              Source (tui_prompt_relay/herdr_source.rs), so Bound implies binding = Current.
-\*   Select   = owner_input/busy_source.rs live_source; Registration::read_as is Absent on a
-\*              Herdr row that is not Bound (claude_handoff.rs bound_herdr).
-\*   Submit   = read_turn(r.transcript) gate in owner_input.rs (CodexBusy|CodexHerdrBusy).
 EXTENDS Naturals
-CONSTANTS Policy, Host, Scenario, Mutant
+CONSTANTS Policy, Scenario, Mutant
 VARIABLE s
 vars == <<s>>
 Absent == 0
 Old == 1
 Current == 2
 
-Init == s = [life |-> "running", rowPath |-> Absent, binding |-> Old, bound |-> Host = "herdr",
+Init == s = [life |-> "running", rowPath |-> Absent, binding |-> Old, bound |-> TRUE,
              knownBusy |-> TRUE, input |-> "none", queuedProven |-> FALSE,
              request |-> Absent, effects |-> 0, used |-> Absent, reason |-> "none"]
 
@@ -34,14 +21,14 @@ Clear == /\ s.life = "running"
 Prove == /\ s.life = "window"
          /\ s' = [s EXCEPT !.life = "proven",
                   !.binding = IF Scenario = "unverified" THEN s.binding ELSE Current,
-                  !.bound = Host = "herdr" /\ Scenario # "unverified"]
+                  !.bound = Scenario # "unverified"]
 \* A person's input may arrive inside the clear window or after the proof.
 PersonInput == /\ s.life \in {"window", "proven"} /\ s.input = "none"
                /\ s' = [s EXCEPT !.input = "queued", !.queuedProven = (s.life = "proven")]
-HerdrGate == Host = "herdr" /\ ~s.bound /\ Mutant # "NoBoundGate"
+HerdrGate == ~s.bound /\ Mutant # "NoBoundGate"
 Request == IF Policy = "Now" THEN s.rowPath
            ELSE IF Policy = "FixAnyHost" /\ s.binding # Absent THEN s.binding
-           ELSE IF Policy = "FixHerdr" /\ Host = "herdr" /\ s.binding # Absent
+           ELSE IF Policy = "FixHerdr" /\ s.binding # Absent
                    /\ (s.bound \/ Mutant = "NoBoundGate") THEN s.binding
            ELSE s.rowPath
 Select == /\ s.input = "queued"

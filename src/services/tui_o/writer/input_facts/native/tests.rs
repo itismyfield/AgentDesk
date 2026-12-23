@@ -198,6 +198,53 @@ impl Fixture {
 
 pub(crate) mod terminal_tests;
 
+fn unanswered_input_then_notification(f: &Fixture) {
+    let own = f.register_as("own", "first", true);
+    f.receipt(&own, "u1", "first");
+    let body = "<task-notification>done</task-notification>";
+    let mut note = user("note", body);
+    note["origin"] = json!({"kind":"task-notification"});
+    f.append(&[
+        user("u1", "first"),
+        queue("enqueue", body),
+        queue("dequeue", ""),
+        note,
+    ]);
+}
+
+#[test]
+fn a_notification_turn_never_completes_an_unanswered_input() {
+    let reply = json!({"type":"assistant","uuid":"answer","sessionId":"parent","apiBlockIndex":0,
+        "message":{"id":"reply","stop_reason":"end_turn","content":[{"type":"text","text":"task done"}]}});
+    let refused = Fixture::new();
+    unanswered_input_then_notification(&refused);
+    refused.append(&[api_refusal()]);
+    let waiting = refused.analysis();
+    assert!(waiting.evidence.is_empty() && waiting.barriers.is_empty());
+    refused.append(&[reply.clone(), close()]);
+    let resumed = refused.analysis();
+    assert_eq!(resumed.evidence.len(), 1);
+    assert_eq!(resumed.evidence[0].disposition, Disposition::Executed);
+
+    drop(refused);
+    let f = Fixture::new();
+    unanswered_input_then_notification(&f);
+    f.append(&[reply, close()]);
+    f.analysis();
+    let registrations = f.history.native_evidence_registrations().unwrap();
+    let found = f.reopen().evidence(&registrations).unwrap();
+    let kinds: Vec<_> = found.iter().map(|e| &e.disposition).collect();
+    assert_eq!(kinds, [&Disposition::Cancelled]);
+}
+
+#[test]
+fn an_unanswered_notification_leaves_the_input_before_it_waiting() {
+    let f = Fixture::new();
+    unanswered_input_then_notification(&f);
+    let waiting = f.analysis();
+    assert!(waiting.evidence.is_empty() && waiting.barriers.is_empty());
+}
+
 #[test]
 fn native_8487_an_enqueue_without_content_keeps_its_fifo_slot_for_a_later_absorption() {
     let f = Fixture::new();
@@ -219,6 +266,41 @@ fn native_8487_an_enqueue_without_content_keeps_its_fifo_slot_for_a_later_absorp
     let found = proof.iter().find(|p| p.ticket == ticket).unwrap();
     assert_eq!(found.disposition, Disposition::Executed);
     assert_eq!(found.run.as_ref().unwrap().native_id.as_deref(), Some("u2"));
+}
+
+#[test]
+fn native_8487_an_adjacent_unique_prompt_retires_only_the_missed_prefix() {
+    let f = Fixture::new();
+    let stale = f.register_as("stale", "lost", true);
+    let actual = f.register("actual", "answer this");
+    f.append(&[
+        queue("enqueue", "lost"),
+        queue("enqueue", "answer this"),
+        queue("dequeue", ""),
+    ]);
+    let registrations = f.history.native_classification_registrations().unwrap();
+    assert!(f.reopen().evidence(&registrations).unwrap().is_empty());
+    f.append(&[user("right", "answer this"), close()]);
+    let projection = f.reopen();
+    let mut foreign = registrations.clone();
+    let bound = foreign.iter_mut().find(|r| r.ticket == actual).unwrap();
+    std::sync::Arc::make_mut(bound)
+        .receipts
+        .push("elsewhere".into());
+    assert!(projection.evidence(&foreign).unwrap().is_empty());
+    let receipts = projection.receipts(&registrations);
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].identity().1, &actual);
+    assert_eq!(receipts[0].record().1, "right");
+    f.receipt(&actual, "right", "answer this");
+    let results = f.read();
+    assert_eq!(results.len(), 2);
+    let stale = results.iter().find(|e| e.ticket == stale).unwrap();
+    let actual = results.iter().find(|e| e.ticket == actual).unwrap();
+    assert_eq!(stale.disposition, Disposition::WithdrawnNotExecuted);
+    assert!(stale.run.is_none());
+    assert_eq!(actual.disposition, Disposition::Executed);
+    assert_eq!(actual.membership_row.as_deref(), Some("right"));
 }
 
 #[test]
@@ -253,13 +335,57 @@ fn native_9054_fifo_terminal_boundary() {
             None,
         ),
         (
-            "unconfirmed head",
+            "two identical queued bodies behind another head",
+            "first",
+            vec![
+                queue("enqueue", "first"),
+                enqueue(),
+                enqueue(),
+                dequeue(),
+                prompt(),
+                close(),
+            ],
+            None,
+        ),
+        (
+            "class hash without an exact body",
+            "first",
+            vec![
+                queue("enqueue", "first"),
+                queue("enqueue", " second "),
+                dequeue(),
+                prompt(),
+                close(),
+            ],
+            None,
+        ),
+        (
+            "unconfirmed nonadjacent head",
             "first",
             vec![
                 queue("enqueue", "first"),
                 enqueue(),
                 dequeue(),
+                json!({"type":"progress"}),
                 prompt(),
+                close(),
+            ],
+            Some(("user", "b")),
+        ),
+        (
+            "unknown input dequeued before the previous turn closed",
+            "first",
+            vec![
+                user("a", "earlier"),
+                empty.clone(),
+                dequeue(),
+                close(),
+                enqueue(),
+                prompt(),
+                close(),
+                queue("enqueue", "later"),
+                dequeue(),
+                user("c", "later"),
                 close(),
             ],
             None,
@@ -551,4 +677,109 @@ fn consecutive_refusals_settle_both_joined_prompts() {
         posted(&f, &rows, IDENTITY_VERSION),
         ["u1#safety_classifier", "u2#safety_classifier"]
     );
+}
+
+#[test]
+fn native_8487_dequeue_preserves_receipted_execution() {
+    for (closed, queued) in [(true, "first"), (false, "first"), (true, " first ")] {
+        let f = Fixture::new();
+        let first = f.register_as("first", "first", true);
+        let second = f.register("second", "second");
+        f.receipt(&first, "u1", "first");
+        f.receipt(&second, "u2", "second");
+        f.append(&[queue("enqueue", queued), user("u1", "first")]);
+        if closed {
+            f.append(&[close()]);
+        }
+        f.append(&[
+            queue("enqueue", "second"),
+            queue("dequeue", ""),
+            user("u2", "second"),
+        ]);
+        assert!(
+            !f.read().iter().any(|e| {
+                e.ticket == first && e.disposition == Disposition::WithdrawnNotExecuted
+            })
+        );
+        f.append(&[close()]);
+        let results = f.read();
+        let evidence = results.iter().find(|e| e.ticket == first).unwrap();
+        assert_eq!(evidence.disposition, Disposition::Executed);
+        assert_eq!(evidence.membership_row.as_deref(), Some("u1"));
+    }
+}
+
+#[test]
+fn native_8487_an_executed_front_input_is_not_withdrawn_without_a_receipt() {
+    let f = Fixture::new();
+    let first = f.register_as("first", "first", true);
+    let second = f.register("second", "second");
+    f.append(&[
+        queue("enqueue", "first"),
+        user("u1", "first"),
+        close(),
+        queue("enqueue", "second"),
+        queue("dequeue", ""),
+        user("u2", "second"),
+        close(),
+    ]);
+    let results = f.read();
+    for (ticket, row) in [(first, "u1"), (second, "u2")] {
+        let evidence = results.iter().find(|e| e.ticket == ticket).unwrap();
+        assert_eq!(evidence.disposition, Disposition::Executed);
+        assert_eq!(evidence.membership_row.as_deref(), Some(row));
+    }
+}
+
+#[test]
+fn native_8487_an_unfinished_slot_does_not_hide_an_executed_input() {
+    for (case, earlier) in [
+        (
+            "bookkeeping row after the dequeue",
+            vec![
+                queue("enqueue", "lost"),
+                queue("enqueue", "first"),
+                queue("dequeue", ""),
+                json!({"type":"api-request-route"}),
+            ],
+        ),
+        (
+            "earlier enqueue without content",
+            vec![
+                json!({"type":"queue-operation","operation":"enqueue"}),
+                queue("dequeue", ""),
+                user("u0", "pasted"),
+                close(),
+                queue("enqueue", "first"),
+            ],
+        ),
+        (
+            "earlier input without an open ticket",
+            vec![
+                queue("enqueue", "typed"),
+                user("u0", "typed"),
+                close(),
+                queue("enqueue", "first"),
+            ],
+        ),
+    ] {
+        let f = Fixture::new();
+        let first = f.register_as("first", "first", true);
+        let second = f.register("second", "second");
+        f.append(&earlier);
+        f.append(&[
+            user("u1", "first"),
+            close(),
+            queue("enqueue", "second"),
+            queue("dequeue", ""),
+            user("u2", "second"),
+            close(),
+        ]);
+        let results = f.read();
+        for (ticket, row) in [(first, "u1"), (second, "u2")] {
+            let evidence = results.iter().find(|e| e.ticket == ticket).unwrap();
+            assert_eq!(evidence.disposition, Disposition::Executed, "{case}");
+            assert_eq!(evidence.membership_row.as_deref(), Some(row), "{case}");
+        }
+    }
 }

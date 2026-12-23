@@ -318,33 +318,6 @@ impl Drop for BindingRoot {
     }
 }
 
-/// A confirmed turn-mode channel whose live watcher and one-record binding log name `path`, as
-/// the binding writer leaves them; turn mode lasts while the returned guard lives.
-pub fn bind_turn_mode_transcript(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: u64,
-    session: &str,
-    path: &Path,
-) -> crate::services::tui_o::turn_mode::TestConfirmation {
-    use crate::services::discord::TmuxWatcherHandle;
-    shared.tmux_watchers.insert(
-        ChannelId::new(channel),
-        TmuxWatcherHandle {
-            tmux_session_name: session.into(),
-            output_path: path.display().to_string(),
-            paused: Arc::new(false.into()),
-            resume_offset: Arc::new(Mutex::new(None)),
-            cancel: Arc::new(false.into()),
-            pause_epoch: Arc::new(0.into()),
-            turn_delivered: Arc::new(false.into()),
-            last_heartbeat_ts_ms: Arc::new(chrono::Utc::now().timestamp_millis().into()),
-        },
-    );
-    log_turn_source(provider, channel, session, "turn-presence-test", path);
-    crate::services::tui_o::turn_mode::TestConfirmation::new(channel)
-}
-
 /// The channel's binding log as one record of execution `nonce` naming `path` as `session`'s source.
 pub fn log_turn_source(
     provider: &ProviderKind,
@@ -424,37 +397,6 @@ pub fn companion_age_open_watch(channel: u64, age: Duration) {
     watch.grew_at = Instant::now() - age;
 }
 
-/// A live watcher over the caller's existing log; this never creates or rewrites binding records.
-pub fn companion_attach_log_watcher(shared: &SharedData, channel: u64, tmux: &str, path: &Path) {
-    shared.tmux_watchers.insert(
-        ChannelId::new(channel),
-        crate::services::discord::TmuxWatcherHandle {
-            tmux_session_name: tmux.into(),
-            output_path: path.display().to_string(),
-            paused: Arc::new(false.into()),
-            resume_offset: Arc::new(Mutex::new(None)),
-            cancel: Arc::new(false.into()),
-            pause_epoch: Arc::new(0.into()),
-            turn_delivered: Arc::new(false.into()),
-            last_heartbeat_ts_ms: Arc::new(chrono::Utc::now().timestamp_millis().into()),
-        },
-    );
-}
-
-/// Lets non-Discord host tests inspect their exact settled log through the live activity reader.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn companion_activity_for_log_for_tests(
-    channel: u64,
-    tmux: &str,
-    path: &Path,
-) -> (&'static str, bool) {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let _confirmation = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
-    companion_attach_log_watcher(&shared, channel, tmux, path);
-    let observed = companion_settled_activity(&shared, channel).await;
-    (observed.reason, observed.activity == Activity::Idle)
-}
-
 /// The actual Unbound collector's verdict before its public reason is aggregated.
 pub async fn unbound_verdict_for_tests(
     shared: &Arc<SharedData>,
@@ -474,7 +416,7 @@ pub fn small_tail_limits(channel: u64) -> impl Drop {
 
 #[cfg(test)]
 #[path = "activity_tests/effect_tests.rs"]
-mod effects;
+pub(super) mod effects;
 
 pub async fn installed(watch: &Mutex<Watch>) {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -497,8 +439,6 @@ pub fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) 
         .unwrap()
         .block_on(async {
             let _runtime = crate::config::TestRuntimeRootGuard::new();
-            let root = tempfile::tempdir().unwrap();
-            let _binding = BindingRoot::enter(root.path());
             let shared = crate::services::discord::make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
             if supervisor_first {
@@ -518,32 +458,42 @@ pub fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) 
                 super::super::supervisor::spawn(shared.clone(), provider.clone());
             }
             assert_eq!(tail::enabled(), expected);
+            drop(shared);
+            drop(_runtime);
             let channel = 69_183_701;
-            let _limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 59);
-            let path = root.path().join("cold.jsonl");
+            let rig =
+                super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
+            let limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 59);
+            let path = rig.root.path().join("cold.jsonl");
             write(&path, &[prompt("A"), end()]);
-            let _turn =
-                bind_turn_mode_transcript(&shared, &provider, channel, "s1-switch-cold", &path);
+            let turn = rig.bind_transcript(&provider, &path).await;
             assert_eq!(
-                settled_reason(&shared, &provider, channel).await,
+                settled_reason(&rig.shared, &provider, channel).await,
                 if expected {
                     "closed"
                 } else {
                     "transcript_too_large"
                 }
             );
+            drop(turn);
+            drop(limits);
+            drop(rig);
             let channel = 69_183_702;
-            let path = root.path().join("full.jsonl");
+            let rig =
+                super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
+            let path = rig.root.path().join("full.jsonl");
             write(&path, &[prompt("B"), end()]);
             let size = std::fs::metadata(&path).unwrap().len();
             let _limits = tail::overrides::Guard::new(channel, size, 4096, 4096, 59);
-            let _turn =
-                bind_turn_mode_transcript(&shared, &provider, channel, "s1-switch-full", &path);
-            assert_eq!(settled_reason(&shared, &provider, channel).await, "closed");
+            let _turn = rig.bind_transcript(&provider, &path).await;
+            assert_eq!(
+                settled_reason(&rig.shared, &provider, channel).await,
+                "closed"
+            );
             write(&path, &[end()]);
             assert!(std::fs::metadata(&path).unwrap().len() > size);
             assert_eq!(
-                settled_reason(&shared, &provider, channel).await,
+                settled_reason(&rig.shared, &provider, channel).await,
                 "closed",
                 "Tail off stopped installed Full growth"
             );

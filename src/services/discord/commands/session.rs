@@ -1,39 +1,16 @@
 use crate::services::discord::text_reply;
 mod autocomplete;
+mod resume_key;
 use autocomplete::{autocomplete_cwd, autocomplete_session};
+use resume_key::resume_key;
 #[cfg(all(test, unix))]
 mod resume_key_tests;
 
 use super::super::formatting::send_long_message_ctx;
-use super::super::{Context, Error, auto_restore_session, check_auth};
+use super::super::{Context, Error, check_auth};
 
 /// The key needs the channel's name: from its live session or its agentdesk.yaml binding.
 const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
-
-#[cfg(unix)]
-async fn hosted_resume_key(
-    shared: &super::super::SharedData,
-    channel: poise::serenity_prelude::ChannelId,
-    provider: &crate::services::provider::ProviderKind,
-) -> Option<String> {
-    let pool = shared.pg_pool.as_ref()?;
-    let (_, key) = super::super::session_locator::current_row(
-        pool,
-        &shared.token_hash,
-        provider,
-        channel.get(),
-    )
-    .await
-    .ok()??;
-    let host = crate::services::session_host::host_decision::host_decision_for_key(
-        Some(pool),
-        &key,
-        Some(provider),
-        channel.get(),
-    )
-    .await;
-    host.is_herdr().then_some(key)
-}
 
 /// Rebind this channel to a previous provider session (empty = auto-select).
 #[poise::command(slash_command, rename = "resume")]
@@ -49,10 +26,6 @@ pub(in crate::services::discord) async fn cmd_resume(
     let user_id = ctx.author().id;
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-    // Mutating tier like /clear and /stop: any authorized user passes this gate.
-    if !super::enforce_slash_command_policy(&ctx, "/resume").await? {
         return Ok(());
     }
 
@@ -71,13 +44,7 @@ pub(in crate::services::discord) async fn cmd_resume(
     let provider = &ctx.data().provider;
     let channel_id = ctx.channel_id();
 
-    let session_key =
-        super::super::adk_session::build_adk_session_key(shared, channel_id, provider, None).await;
-    #[cfg(unix)]
-    let session_key = match session_key {
-        Some(key) => Some(key),
-        None => hosted_resume_key(shared, channel_id, provider).await,
-    };
+    let session_key = resume_key(shared, channel_id, provider).await;
     let Some(session_key) = session_key else {
         text_reply::say(ctx, RESUME_SESSION_KEY_UNRESOLVED).await?;
         return Ok(());
@@ -179,20 +146,5 @@ pub(in crate::services::discord) async fn cmd_pwd(ctx: Context<'_>) -> Result<()
 
     log_command_received!(ctx.channel_id().get(), user_name, "/pwd");
 
-    // Auto-restore session
-    auto_restore_session(&ctx.data().shared, ctx.channel_id(), ctx.serenity_context()).await;
-
-    let current_path = {
-        let data = ctx.data().shared.core.lock().await;
-        let session = data.sessions.get(&ctx.channel_id());
-        session.and_then(|s| s.current_path.clone())
-    };
-
-    match current_path {
-        Some(path) => text_reply::say(ctx, format!("`{}`", path)).await?,
-        None => {
-            text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.").await?
-        }
-    };
-    Ok(())
+    super::pwd::run_pwd(ctx).await
 }

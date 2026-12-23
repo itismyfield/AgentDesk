@@ -18,6 +18,7 @@ fn plan_and_record(provider: &str, channel: u64) -> (HerdrTurnPlan, HostedExecut
     };
     let nonce = "0123456789abcdef0123456789abcdef";
     let record = HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: nonce.into(),

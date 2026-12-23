@@ -1,23 +1,24 @@
 #[path = "recorded_output.rs"]
 mod recorded;
-pub(crate) use recorded::pending_timer;
 pub(super) use recorded::{
-    PermissionFrames, PromptReader, context_loss_intent, system_intent, timer_key,
+    AUTONOMOUS_STOP, PermissionFrames, PromptReader, context_loss_intent, system_intent, timer_key,
 };
 pub use recorded::{
     RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
 };
+pub(crate) use recorded::{Segments, pending_timer};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
-use crate::domain::tool_summary::tool_key;
+use crate::domain::tool_summary::{text as safe_text, tool_key};
 use crate::services::agy_acp::{
+    dialect::Dialect,
     model::ModelOptions,
     protocol::{ToolCall, first_text, native_command_with_exit},
     rpc::{self, Inbound},
@@ -74,9 +75,40 @@ pub struct Tool {
     pub mcp_tool: Option<String>,
     pub task_action: Option<String>,
     pub steps_only: bool,
+    pub(crate) input: Map<String, Value>,
 }
 
 impl Tool {
+    fn merge_stream(&mut self, call: &ToolCall<'_>, update: &Value) {
+        if let Some(raw) = call.raw_input.as_object() {
+            let fields = raw.iter().filter(|(_, value)| {
+                value.as_str().map_or(value.is_number(), |text| {
+                    text.len() <= wire::TOOL_TEXT_BYTES
+                })
+            });
+            self.input
+                .extend(fields.map(|(key, value)| (key.clone(), value.clone())));
+        }
+        let raw = |key: &str| call.raw_input[key].as_str();
+        let name = match (raw("server"), raw("tool")) {
+            (Some(server), Some(tool)) => Some(format!("mcp__{server}__{tool}")),
+            _ => update["_meta"]["claudeCode"]["toolName"]
+                .as_str()
+                .map(wire::bounded),
+        };
+        self.name = name.or(self.name.take());
+        if let Some((query, _)) = call
+            .title
+            .and_then(|title| title.strip_prefix("Search for '")?.split_once('\''))
+        {
+            self.query = Some(wire::bounded(query));
+        }
+        if self.locations.len() > 1 {
+            let others = self.locations.len() - 1;
+            self.path = Some(format!("{} 외 {others}개", self.locations[0].path));
+        }
+    }
+
     fn merge(&mut self, call: ToolCall<'_>, update: &Value) {
         let native = native_command_with_exit(
             &ToolCall {
@@ -139,7 +171,7 @@ impl Tool {
 
     fn card(&self, name: &str) -> String {
         let location = self.locations.first().filter(|_| self.locations.len() == 1);
-        let input = json!({
+        let mut input = json!({
             "ServerName": self.mcp_server,
             "ToolName": self.mcp_tool,
             "Action": self.task_action,
@@ -151,6 +183,9 @@ impl Tool {
             "query": self.query,
             "url": self.url,
         });
+        if let Some(fields) = input.as_object_mut() {
+            fields.extend(self.input.clone());
+        }
         let status = match self.status.as_deref() {
             Some("completed") => '✓',
             Some("failed") => '✗',
@@ -165,6 +200,8 @@ impl Tool {
 pub enum Activity {
     Thought(String),
     Tool(String),
+    Message,
+    Plan,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,15 +233,69 @@ pub struct TurnOutput {
     pub(super) progress: u64,
     pub(super) step: Step,
     pub(super) open_tools: BTreeSet<String>,
+    pub(crate) dialect: Dialect,
+    pub(super) message: Option<String>,
+    pub(super) plan: String,
+}
+
+fn plan_card(entries: &Value) -> Option<String> {
+    const ROWS: usize = 12;
+    let entries = entries.as_array().filter(|entries| !entries.is_empty())?;
+    let done = entries
+        .iter()
+        .filter(|entry| entry["status"] == "completed")
+        .count();
+    let mut card = format!("-# 할 일 {done}/{}", entries.len());
+    for entry in entries.iter().take(ROWS) {
+        let mark = match entry["status"].as_str() {
+            Some("completed") => '✓',
+            Some("in_progress") => '▸',
+            _ => '·',
+        };
+        let text = entry["content"]
+            .as_str()
+            .and_then(|raw| safe_text(raw, 120));
+        card.push_str(&format!("\n-# {mark} {}", text.as_deref().unwrap_or("…")));
+    }
+    if let Some(more) = entries.len().checked_sub(ROWS).filter(|more| *more > 0) {
+        card.push_str(&format!("\n-# 외 {more}개"));
+    }
+    Some(card)
 }
 
 impl TurnOutput {
+    pub(crate) fn token_usage(&self) -> Option<crate::domain::token_usage::TurnTokenUsage> {
+        use crate::domain::token_usage::TurnTokenUsage;
+        let mut total = None::<TurnTokenUsage>;
+        for (_, usage) in self.responses.values() {
+            let Some(usage) = usage else { continue };
+            let read = usage.cached_read_tokens.unwrap_or(0);
+            let write = usage.cached_write_tokens.unwrap_or(0);
+            let (input, read, write) = if self.dialect.streams() {
+                (usage.input_tokens, read, write)
+            } else {
+                usage
+                    .input_tokens
+                    .checked_sub(read)
+                    .and_then(|v| v.checked_sub(write))
+                    .map_or((usage.input_tokens, 0, 0), |input| (input, read, write))
+            };
+            let total = total.get_or_insert_with(TurnTokenUsage::default);
+            total.input_tokens = total.input_tokens.saturating_add(input);
+            total.cache_read_tokens = total.cache_read_tokens.saturating_add(read);
+            total.cache_create_tokens = total.cache_create_tokens.saturating_add(write);
+            total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
+        }
+        total
+    }
+
     fn reset(&mut self, model: Option<SelectedModel>) {
         self.tools.retain(|id, _| self.open_tools.contains(id));
         *self = Self {
             tools: std::mem::take(&mut self.tools),
             open_tools: std::mem::take(&mut self.open_tools),
             model,
+            dialect: self.dialect,
             ..Default::default()
         };
     }
@@ -217,7 +308,8 @@ impl TurnOutput {
     }
 
     fn timer_ready(&self) -> bool {
-        self.step == Step::Ready
+        !self.dialect.streams()
+            && self.step == Step::Ready
             && self.has_open_tool()
             && self.open_tools.iter().all(|id| self.schedule(id))
     }
@@ -226,20 +318,36 @@ impl TurnOutput {
         !self.open_tools.is_empty()
     }
 
-    pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+    pub fn render_with_speech(
+        &self,
+        finished: bool,
+        speech: impl Fn(usize, usize, &str) -> Vec<RenderedActivity>,
+    ) -> Vec<RenderedActivity> {
         let end = if finished {
             self.activity.len()
         } else {
             self.activity
                 .iter()
                 .rposition(|(offset, item)| {
-                    *offset < self.body.len() || matches!(item, Activity::Tool(_))
+                    *offset < self.body.len() || !matches!(item, Activity::Thought(_))
                 })
                 .map_or(0, |index| index + 1)
         };
         let mut rendered = Vec::new();
-        let mut activity = self.activity[..end].iter().enumerate().peekable();
+        let mut spoken = 0;
+        let mut activity = self.activity.iter().enumerate().peekable();
         while let Some((ordinal, (body_offset, item))) = activity.next() {
+            if *body_offset > spoken {
+                rendered.extend(speech(
+                    ordinal,
+                    *body_offset,
+                    &self.body[spoken..*body_offset],
+                ));
+                spoken = *body_offset;
+            }
+            if ordinal >= end {
+                break;
+            }
             let payloads = match item {
                 Activity::Thought(text) => {
                     let mut block = text.clone();
@@ -252,6 +360,8 @@ impl TurnOutput {
                     }
                     render_activity_thought(&block)
                 }
+                Activity::Message => Vec::new(),
+                Activity::Plan => vec![self.plan.clone()],
                 Activity::Tool(id) => {
                     let Some(tool) = self.tools.get(id) else {
                         continue;
@@ -317,7 +427,13 @@ impl TurnOutput {
 
     fn update(&mut self, update: SessionUpdate<'_>, history: bool) {
         match update {
-            SessionUpdate::Text(text) if !text.is_empty() => {
+            SessionUpdate::Text(text, message) if !text.is_empty() => {
+                if message.is_some() && self.message.as_deref() != message {
+                    if self.dialect.streams() && !self.body.is_empty() {
+                        self.activity.push((self.body.len(), Activity::Message));
+                    }
+                    self.message = message.map(str::to_owned);
+                }
                 if self.step != Step::ToolEnded {
                     self.step = Step::Text;
                 }
@@ -368,7 +484,22 @@ impl TurnOutput {
                         return;
                     }
                 };
-                tool.merge(call, data);
+                if self.dialect.streams() {
+                    let stream = ToolCall::from_update(data);
+                    tool.merge(call, data);
+                    tool.merge_stream(&stream, data);
+                } else {
+                    tool.merge(call, data);
+                }
+            }
+            SessionUpdate::Plan(entries) => {
+                let Some(card) = plan_card(entries) else {
+                    return;
+                };
+                if self.plan.is_empty() {
+                    self.activity.push((self.body.len(), Activity::Plan));
+                }
+                self.plan = card;
             }
             SessionUpdate::Usage(data) => {
                 if let Ok(usage) = ContextUsage::deserialize(data)
@@ -395,6 +526,7 @@ pub struct SessionOutput<'a> {
     earlier_prompts: BTreeSet<u64>,
     options: ModelOptions,
     requested_model: Option<String>,
+    autonomous: bool,
     pub turn: TurnOutput,
 }
 
@@ -410,6 +542,11 @@ impl<'a> SessionOutput<'a> {
         self.pending
             .values()
             .any(|(method, _)| method == "session/prompt")
+    }
+
+    fn begin_autonomous(&mut self) {
+        self.turn.reset(self.selected_model());
+        self.autonomous = true;
     }
 
     fn selected_model(&self) -> Option<SelectedModel> {
@@ -436,11 +573,16 @@ impl<'a> SessionOutput<'a> {
         match rpc::parse(raw) {
             Some(Request { id, method, params }) if sent => {
                 let Some(id) = id.as_u64() else { return };
-                if method != "session/new" && params["sessionId"] != self.session.as_ref() {
+                if !matches!(method.as_str(), "initialize" | "session/new")
+                    && params["sessionId"] != self.session.as_ref()
+                {
                     return;
                 }
                 match method.as_str() {
-                    "session/new" | "session/resume" | "session/set_config_option" => {}
+                    "initialize"
+                    | "session/new"
+                    | "session/resume"
+                    | "session/set_config_option" => {}
                     "session/prompt" if config_only => {
                         self.earlier_prompts.insert(id);
                         return;
@@ -460,13 +602,17 @@ impl<'a> SessionOutput<'a> {
                     .flatten();
                 self.pending.insert(id, (method, model));
             }
-            Some(Notification { method, params }) if !sent && method == "session/update" => {
+            Some(Notification { method, params })
+                if !sent
+                    && method == "session/update"
+                    && !self.turn.dialect.sent_by_subagent(&params["update"]) =>
+            {
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
                     Some(tool @ SessionUpdate::Tool(_)) if config_only => {
                         self.turn.update(tool, true)
                     }
-                    Some(update) if !config_only && self.prompting() => {
+                    Some(update) if !config_only && (self.autonomous || self.prompting()) => {
                         self.turn.update(update, false)
                     }
                     _ => {}
@@ -489,6 +635,7 @@ impl<'a> SessionOutput<'a> {
                         let stop = wire::parse_stop_reason(&result);
                         self.turn.responses.insert(id, (stop, tokens));
                     }
+                    "initialize" => self.turn.dialect = Dialect::of_agent(&result),
                     "session/new" if result["sessionId"] != self.session.as_ref() => {}
                     "session/new" | "session/set_config_option" | "session/resume" => {
                         self.configure(&result)

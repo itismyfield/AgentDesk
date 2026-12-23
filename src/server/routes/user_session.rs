@@ -3,8 +3,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::{Extension, Json};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::request_actor::{
@@ -63,14 +63,46 @@ fn browser(headers: &HeaderMap) -> String {
     format!("{app} · {system}")
 }
 
-fn session_body(user: Option<&UserSession>) -> Json<Value> {
-    Json(json!({
-        "authenticated": user.is_some(),
-        "user": user.map(|user| json!({
-            "id": user.user_id, "name": user.name, "role": user.role, "color": user.color,
-        })),
-        "expires_at": user.map(|user| user.expires_at),
-    }))
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct BrowserUser<'a> {
+    id: &'a str,
+    name: &'a str,
+    role: &'a str,
+    color: &'a str,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct UserSessionResponse<'a> {
+    authenticated: bool,
+    user: Option<BrowserUser<'a>>,
+    expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct PairingResponse {
+    pairing: user_sessions::Pairing,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct SessionRevokedResponse {
+    revoked: bool,
+}
+
+fn session_body(user: Option<&UserSession>) -> Json<UserSessionResponse<'_>> {
+    Json(UserSessionResponse {
+        authenticated: user.is_some(),
+        user: user.map(|user| BrowserUser {
+            id: &user.user_id,
+            name: &user.name,
+            role: &user.role,
+            color: &user.color,
+        }),
+        expires_at: user.map(|user| user.expires_at),
+    })
 }
 
 pub(super) async fn show(
@@ -80,7 +112,7 @@ pub(super) async fn show(
     let current = signed_in(&state, &headers).await?;
     Ok(match current.filter(|current| current.is_owner) {
         Some(current) => {
-            let body = session_body(Some(&current.user));
+            let body = session_body(Some(&current.user)).into_response();
             current.answer(body)
         }
         None => session_body(None).into_response(),
@@ -128,10 +160,10 @@ async fn open(
     Ok(match opened.map_err(database_unavailable)? {
         Opened::Created(pairing) => {
             let cookie = set_cookie(PAIRING_COOKIE, &binding.token, PAIRING_SECONDS, secure)?;
-            let body = Json(json!({ "pairing": pairing }));
+            let body = Json(PairingResponse { pairing });
             (StatusCode::CREATED, [(header::SET_COOKIE, cookie)], body).into_response()
         }
-        Opened::Waiting(pairing) => Json(json!({ "pairing": pairing })).into_response(),
+        Opened::Waiting(pairing) => Json(PairingResponse { pairing }).into_response(),
         Opened::Limited { retry_after } => (
             [(header::RETRY_AFTER, retry_after.to_string())],
             refusal(
@@ -164,14 +196,14 @@ pub(super) async fn pairing(
     State(state): State<DashboardState>,
     headers: HeaderMap,
     Path(pairing_id): Path<String>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<PairingResponse>> {
     let (id, binding) = bound(&headers, &pairing_id)?;
     let pool = state.pool()?;
     let pairing = user_sessions::pairing(pool, id, &binding)
         .await
         .map_err(database_unavailable)?
         .ok_or_else(browser_mismatch)?;
-    Ok(Json(json!({ "pairing": pairing })))
+    Ok(Json(PairingResponse { pairing }))
 }
 
 #[derive(Deserialize)]
@@ -260,6 +292,6 @@ pub(super) async fn revoke(
             .map_err(database_unavailable)?;
     }
     let cookie = cleared_session_cookie(secure)?;
-    let body = Json(json!({ "revoked": true }));
+    let body = Json(SessionRevokedResponse { revoked: true });
     Ok(([(header::SET_COOKIE, cookie)], body).into_response())
 }

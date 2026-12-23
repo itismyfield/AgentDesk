@@ -34,7 +34,6 @@ pub(super) async fn clear_process_reset_pending(
     overrides.session_reset_pending.remove(&channel_id);
     super::clear_all_fast_mode_reset_markers(shared, channel_id).await;
     super::release_relaunch_pending(shared, channel_id).await;
-    super::relaunch::forget(channel_id);
 }
 
 #[cfg(unix)]
@@ -51,7 +50,7 @@ pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::Nat
                     &shared.provider,
                     channel,
                     true,
-                    (None, None),
+                    None,
                     CLEAR_ACTIONS,
                 )
                 .await;

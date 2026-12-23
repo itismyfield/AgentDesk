@@ -18,9 +18,6 @@ pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot)
         config_dir_checks::check_routine_script_registration(cfg),
         check_service_manager(),
         db_checks::check_postgres_connection(cfg),
-        db_checks::check_db_integrity(cfg),
-        db_checks::check_stale_zero_byte_db_files(cfg),
-        check_github_repo_registry(cfg),
         check_disk_usage(),
     ];
     #[cfg(target_os = "macos")]
@@ -34,14 +31,7 @@ pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot)
 }
 
 fn user_default_check(cfg: &config::Config, snapshot: &HealthSnapshot) -> Option<Check> {
-    use crate::config::session_hosts::EndpointMode;
-    if !cfg
-        .session_hosts
-        .herdr
-        .endpoints
-        .values()
-        .any(|e| e.mode == EndpointMode::UserDefault)
-    {
+    if cfg.session_hosts.herdr.endpoints.is_empty() {
         return None;
     }
     let health = snapshot.body.as_ref().and_then(|body| body.get("herdr"));
@@ -57,20 +47,14 @@ fn user_default_check(cfg: &config::Config, snapshot: &HealthSnapshot) -> Option
                 .get("restart_required")
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
-            && cfg
-                .session_hosts
-                .herdr
-                .endpoints
-                .iter()
-                .filter(|(_, e)| e.mode == EndpointMode::UserDefault)
-                .all(|(key, _)| {
-                    view.get("endpoints")
-                        .and_then(|v| v.get(key))
-                        .and_then(|v| v.get("policy"))
-                        .and_then(|v| v.get("next_restart_ready"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
-                })
+            && cfg.session_hosts.herdr.endpoints.keys().all(|key| {
+                view.get("endpoints")
+                    .and_then(|v| v.get(key))
+                    .and_then(|v| v.get("policy"))
+                    .and_then(|v| v.get("next_restart_ready"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            })
     });
     let detail = format!(
         "UserDefault last observed fresh readiness={ready}; startup proof is independent. {}",
@@ -262,38 +246,6 @@ fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
         .with_security_exposure(SecurityExposure::OperationalMetadata)
         .with_next_steps(vec![format!("curl -s {}", health_detail_endpoint(&snapshot.base))])
     }
-}
-
-fn check_github_repo_registry(cfg: &config::Config) -> Check {
-    let db_path = cfg.data.dir.join(&cfg.data.db_name);
-    if crate::db::postgres::database_enabled(cfg) {
-        return Check::ok(
-            "github_repo_registry",
-            CheckGroup::Core,
-            "Legacy SQLite GitHub Repo Registry",
-            "demoted while Postgres is enabled",
-        )
-        .with_subsystem("sqlite_cache")
-        .with_fix_safety(FixSafety::ReadOnly)
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
-        .with_path(db_path.display().to_string())
-        .with_expected_actual(
-            "Postgres source-of-truth active; SQLite github_repos is non-authoritative",
-            "legacy SQLite registry check demoted",
-        );
-    }
-    return Check::warn(
-        "github_repo_registry",
-        CheckGroup::Core,
-        "Legacy SQLite GitHub Repo Registry",
-        "retired from normal builds",
-        "Postgres is the AgentDesk source-of-truth; legacy SQLite github_repos comparison is no longer compiled.",
-    )
-    .with_subsystem("sqlite_cache")
-    .with_fix_safety(FixSafety::ReadOnly)
-    .with_security_exposure(SecurityExposure::OperationalMetadata)
-    .with_path(db_path.display().to_string())
-    .with_expected_actual("Postgres source-of-truth active", "SQLite registry check retired");
 }
 
 #[cfg(test)]

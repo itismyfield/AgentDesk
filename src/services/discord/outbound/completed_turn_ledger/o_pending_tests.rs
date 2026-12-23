@@ -406,7 +406,7 @@ fn set_spool_version(fixture: &Fixture, offset: u64, version: u32) {
 }
 
 fn terminal(fixture: &Fixture, deadline: Instant) -> Manifest {
-    let plan = manifest::build_terminal(
+    let plan = manifest::build(
         &fixture.root,
         manifest::Query {
             provider: &ProviderKind::Claude,
@@ -665,7 +665,7 @@ async fn v10_at_key_cap_settles_with_local_and_runner_receipts_pg() {
             }
         }
 
-        let (http, _guard) = bounded("pending manifest Discord fixture", fixture.http()).await;
+        let (_http, _guard) = bounded("pending manifest Discord fixture", fixture.http()).await;
         let _o =
             cutover::test_override::force_channels(&[(channel, fixture.row.runtime_kind.unwrap())]);
         bounded("capture pending input", capture(&provider, &fixture.row)).await;
@@ -676,7 +676,7 @@ async fn v10_at_key_cap_settles_with_local_and_runner_receipts_pg() {
             project(&local, &provider, channel),
         )
         .await;
-        let shared = if loses_response {
+        if loses_response {
             assert!(read_ledger(&provider, channel).is_none());
             assert_eq!(read(&pending_path).unwrap().len(), 1);
             fixture.port.uncertain.store(0, SeqCst);
@@ -728,37 +728,11 @@ async fn v10_at_key_cap_settles_with_local_and_runner_receipts_pg() {
                 project(&shared, &provider, channel),
             )
             .await;
-            shared
-        } else {
-            local
-        };
+        }
         let ledger =
             read_ledger(&provider, channel).expect("v10 receipts should settle the pending input");
         assert!(ledger.settled_ids().contains(&fixture.row.user_msg_id));
         assert!(read(&pending_path).unwrap().is_empty());
-        let plan = fixture.plan();
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        assert!(
-            bounded(
-                "prove v10 terminal tail",
-                o_delivery_evidence::tail(
-                    &http,
-                    &shared,
-                    o_delivery_evidence::Frame {
-                        provider: &provider,
-                        channel: serenity::ChannelId::new(channel),
-                        path: &fixture.source.path,
-                        file: (fixture.source.dev, fixture.source.ino),
-                        range: plan.range,
-                        body: &plan.body,
-                        sent: 0,
-                    },
-                    deadline,
-                )
-            )
-            .await
-            .is_some()
-        );
         assert_eq!(fixture.port.messages.lock().unwrap().len(), 256);
         assert_eq!(fixture.sends.load(SeqCst), 0);
     }

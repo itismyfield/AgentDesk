@@ -408,7 +408,7 @@ pub enum RuntimeChannelBindingStatus {
     Unknown,
 }
 
-fn is_actual_thread_kind(kind: poise::serenity_prelude::ChannelType) -> bool {
+pub(crate) fn is_actual_thread_kind(kind: poise::serenity_prelude::ChannelType) -> bool {
     use poise::serenity_prelude::ChannelType;
     matches!(
         kind,
@@ -522,6 +522,17 @@ pub async fn resolve_channel_name(
         serenity::Channel::Guild(channel) => Some(channel.name),
         _ => None,
     })
+}
+
+pub async fn fallback_channel_name(
+    http: &Arc<serenity::Http>,
+    channel_id: serenity::ChannelId,
+) -> Option<String> {
+    if let Some((parent_id, parent_name)) = resolve_thread_parent(http, channel_id).await {
+        let parent_name = parent_name.unwrap_or_else(|| parent_id.get().to_string());
+        return Some(synthetic_thread_channel_name(&parent_name, channel_id));
+    }
+    resolve_channel_name(http, channel_id).await.ok().flatten()
 }
 
 /// Parent channel of each thread whose parent a Discord read confirmed in this process.

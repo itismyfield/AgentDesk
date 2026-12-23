@@ -79,7 +79,6 @@ seconds with content comparison, independently of native filesystem notification
 | `github.repo_dirs` | restart | `src/services/cluster/readiness.rs` collect (config captured by readiness::spawn_probe at node_registry::bootstrap) |
 | `github.sync_interval_minutes` | restart | `src/server/worker_registry/registry.rs` start_worker (GithubSync arm captures sync_interval) |
 | `data.dir` | restart | `src/services/cluster/readiness.rs` collect (boot-captured config; fallback root only when runtime_root() is None) |
-| `data.db_name` | live | `src/cli/doctor/orchestrator.rs` check_db_integrity via run_doctor_report (validated snapshot per doctor run; standalone fallback) |
 | `database` | restart | `src/db/postgres.rs` connect (pool built once + install_foreground_reserve) |
 | `cluster.enabled` | restart | `src/services/cluster/node_registry.rs` bootstrap |
 | `cluster.instance_id` | restart | `src/services/cluster/node_registry.rs` bootstrap (SELF_INSTANCE_ID OnceLock via resolve_instance_id) |
@@ -113,7 +112,6 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.intake_routing.input_fallback_pair_instance_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
 | `placeholder` | restart | `src/cli/dcserver.rs` handle_dcserver (UiFeatureFlags into SharedData) |
-| `runtime.execution_identity_mode` | live | `src/services/discord/tmux_watcher_registry/fences.rs` execution_identity_mode (current()) |
 | `runtime.publication_permit_mode` | live | `src/services/discord/delivery_lease_cell/source_epoch_observer.rs` marker_if_enabled (current()) |
 | `runtime.relay_verdict_source` | live | `src/services/discord/health/reachability/composite.rs` relay_verdict_source (current()) |
 | `runtime.intake_delivery_sweep_dispatched_cutoff_secs` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |

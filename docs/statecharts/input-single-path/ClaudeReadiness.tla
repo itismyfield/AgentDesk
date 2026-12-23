@@ -49,11 +49,9 @@ IdleRestartRestored == Mode \in {"ready-idle-restart-after", "ready-idle-restart
 IdleRestart == IdleRestartFloor \/ IdleRestartRestored
 ResumeRestartRestored == Mode \in {"ready-resume-restart-durable", "ready-resume-restart-durable-cut",
                                    "ready-resume-restart-durable-late", "ready-resume-restart-durable-person",
-                                   "ready-resume-restart-durable-no-quiet", "ready-resume-restart-tmux",
+                                   "ready-resume-restart-durable-no-quiet",
                                    "ready-resume-restart-durable-marker", "ready-resume-restart-durable-marker-l0",
                                    "ready-resume-restart-durable-turn", "ready-resume-restart-durable-turn-no-quiet"}
-\* A tmux resume before its start was recorded: the restart finds no record to restore from.
-ResumeRestartUnrecorded == Mode = "ready-resume-restart-tmux-before"
 \* A permission marker lands after the start, before or after the restart. The recorded start length
 \* keeps it a turn of this run; the L0 mutant measures from the length at restore and absorbs one
 \* that landed before the restart.
@@ -65,13 +63,13 @@ LateRestore == Mode = "ready-resume-restart-durable-late"
 TurnFirst == Mode \in {"ready-resume-restart-durable-turn", "ready-resume-restart-durable-turn-no-quiet"}
 RestoreNoQuiet == Mode = "ready-resume-restart-durable-turn-no-quiet"
 Restored == IdleRestartRestored \/ ResumeRestartRestored
-RetainsUnproven == IdleRestart \/ ResumeRestartRestored \/ ResumeRestartUnrecorded \/
+RetainsUnproven == IdleRestart \/ ResumeRestartRestored \/
                    Mode \in {"ready-resume-restart-after", "ready-resume-restart-person",
                              "ready-resume-restart-any-timeout", "ready-resume-restart-cut"}
 ResumeRestart == Mode \in {"ready-resume-restart-after", "ready-resume-restart-person",
                            "ready-resume-restart-any-timeout", "ready-resume-restart-cut",
                            "ready-resume-restart-before"}
-ResumeAfter == ResumeRestart \/ ResumeRestartRestored \/ ResumeRestartUnrecorded \/
+ResumeAfter == ResumeRestart \/ ResumeRestartRestored \/
                Mode \in {"ready-resume-meta-after", "ready-resume-cut-after", "ready-resume-person-after"}
 ResumeNoQuiet == Mode \in {"ready-resume-no-quiet", "ready-resume-restart-durable-no-quiet"}
 ResumeCut == Mode \in {"ready-resume-cut-before", "ready-resume-cut-after", "ready-resume-restart-cut",
@@ -142,7 +140,7 @@ Initial ==
      head |-> 0, proofEpoch |-> 0, proofTurn |-> 0,
      nativeStarts |-> IF Race THEN 1 ELSE 0,
      restarts |-> IF Mode = "ready-restart" \/ ResumeRestart \/ IdleRestart \/ ResumeRestartRestored
-                     \/ ResumeRestartUnrecorded \/ RestartIdle THEN 1 ELSE 0,
+                     \/ RestartIdle THEN 1 ELSE 0,
      durable |-> 0, restore |-> "none", base |-> 0, marks |-> IF Marker THEN 1 ELSE 0, marked |-> FALSE,
      lag |-> "none", inflight |-> FALSE, preSends |-> IF RestartLate \/ RestartRunning THEN 1 ELSE 0,
      oldIncarnation |-> TRUE, lostStarts |-> IF RestartHandoff THEN 1 ELSE 0,
@@ -150,7 +148,6 @@ Initial ==
      compactPending |-> Compact, compacts |-> 0,
      compactFence |-> FALSE, compactEvidence |-> FALSE, compactReady |-> FALSE,
      compactEpoch |-> IF DiscordCompact THEN 0 ELSE 1,
-     compactHost |-> "none",
      compactKeys |-> 0, compactKeyEpoch |-> 0, compactResult |-> "pending",
      compactPreservesTurn |-> TRUE,
      badIdleRunning |-> FALSE, badEarly |-> FALSE,
@@ -491,8 +488,7 @@ RecordCompactStep(next) ==
         <<next.turn, next.inflight, next.q>> = <<r.turn, r.inflight, r.q>>]
 CompactApprove ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = 0
-    /\ \E host \in {"tmux", "herdr"} :
-        r' = RecordCompactStep([r EXCEPT !.compactEpoch = r.epoch, !.compactHost = host])
+    /\ r' = RecordCompactStep([r EXCEPT !.compactEpoch = r.epoch])
 CompactReplaceExecution ==
     /\ DiscordCompact /\ ~r.compactEvidence /\ r.compactEpoch = r.epoch
     /\ r' = RecordCompactStep([r EXCEPT !.epoch = @ + 1])
@@ -500,10 +496,7 @@ CompactRefuse ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch # r.epoch
     /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE,
                      !.compactResult = IF r.compactKeys = 0 THEN "refused" ELSE "unknown"])
-CompactReady ==
-    /\ IF r.compactHost = "herdr"
-          THEN ScreenIdle /\ ~r.modalOpen
-          ELSE Ready /\ r.head = 0
+CompactReady == ScreenIdle /\ ~r.modalOpen
 CompactWriteText ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
     /\ CompactReady /\ r.compactKeys = 0
@@ -670,7 +663,7 @@ SharedExpiryReleasesFront == SharedExpiry =>
     /\ SharedExpiryQuiet ~> (r.q[1] = "refused" \/ r.epoch # 1 \/ r.observed = "Running")
     /\ \A i \in Ids \ {1} : (r.q[1] = "refused") ~> (r.effects[i] = 1)
 PendingEventuallySettles == \A i \in Ids : (r.q[i] \in {"queued", "held", "prepared"}) ~> (r.effects[i] >= 1 \/ r.q[i] = "retained")
-RestartedIdleEventuallyReceives == (IdleRestart \/ ResumeRestartRestored \/ ResumeRestartUnrecorded) =>
+RestartedIdleEventuallyReceives == (IdleRestart \/ ResumeRestartRestored) =>
     ((r.epoch > 1 /\ r.phase = "Idle") ~> (\E i \in Ids : r.effects[i] >= 1))
 \* #8161: an idle pane that outlived the daemon restart, with nothing unsettled, eventually takes input.
 RestartIdleEventuallyReceives == RestartIdle =>

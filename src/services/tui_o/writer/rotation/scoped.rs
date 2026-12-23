@@ -37,15 +37,6 @@ impl<B: BindingEvents> Sources<B> {
             && !self.codex_end_due
     }
 
-    /// The actor checks quiescence before replacing readers; the shared selection stays monotone.
-    pub(crate) fn reset_for_rescope(&mut self) {
-        let config = self.reader_config;
-        let suspension = self.suspension.clone();
-        *self = Self::new(self.channel, self.provider, Arc::clone(&self.bindings))
-            .with_suspension(suspension);
-        self.reader_config = config;
-    }
-
     pub(super) fn resume_selected(&self, source: &SourceId) -> bool {
         !self.suspension.contains(source)
     }

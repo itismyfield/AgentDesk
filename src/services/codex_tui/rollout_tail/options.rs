@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use super::RolloutTailOptions;
 
-const DEFAULT_ROLLOUT_WAIT_SECS: u64 = 30;
 /// Legacy EOF drain fallback; modern turns complete from provider records or hooks.
 /// Tool-call gating suppresses this drain while tools remain in flight.
 const DEFAULT_TERMINAL_DRAIN_MS: u64 = 1000;
@@ -32,7 +31,6 @@ pub(super) const DEFAULT_PANE_BUSY_VETO_CAP_SECS: u64 = 2 * 60;
 impl Default for RolloutTailOptions {
     fn default() -> Self {
         Self {
-            wait_for_rollout: Duration::from_secs(DEFAULT_ROLLOUT_WAIT_SECS),
             terminal_drain: Duration::from_millis(DEFAULT_TERMINAL_DRAIN_MS),
             assistant_response_deadline: Some(Duration::from_secs(
                 DEFAULT_ASSISTANT_RESPONSE_DEADLINE_SECS,
@@ -49,7 +47,6 @@ impl Default for RolloutTailOptions {
             pane_busy_veto_cap: Duration::from_secs(DEFAULT_PANE_BUSY_VETO_CAP_SECS),
             terminal_range_eligible: false,
             own_turn: None,
-            launch_context: None,
         }
     }
 }

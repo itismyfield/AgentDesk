@@ -27,7 +27,7 @@ pub enum ThreadLaunch {
         endpoint: ChannelEndpoint,
         kind: HerdrLaunchKind,
     },
-    Tmux,
+    Unconfigured,
     Hold(HoldReason),
 }
 
@@ -58,10 +58,6 @@ impl<'a> ThreadLaunchFacts<'a> {
         self
     }
 
-    pub(crate) fn needs_turn_key(&self) -> bool {
-        !matches!(self.policy, PolicyHost::Tmux)
-    }
-
     pub(crate) fn preflight(&self, provider: Option<&ProviderKind>) -> Option<ThreadLaunch> {
         self.judge_policy(provider).ok()
     }
@@ -71,7 +67,7 @@ impl<'a> ThreadLaunchFacts<'a> {
         provider: Option<&ProviderKind>,
     ) -> Result<ThreadLaunch, &ChannelEndpoint> {
         match &self.policy {
-            PolicyHost::Tmux => Ok(ThreadLaunch::Tmux),
+            PolicyHost::Unconfigured => Ok(ThreadLaunch::Unconfigured),
             PolicyHost::Unknown(_) => Ok(ThreadLaunch::Hold(HoldReason::RelationUnresolved)),
             PolicyHost::Herdr {
                 endpoint,
@@ -99,6 +95,17 @@ impl<'a> ThreadLaunchFacts<'a> {
             Some(Err(detail)) => return hold(detail.clone()),
             None => return hold("no hosted execution observation"),
         };
+        let external = match observed.map(|row| &row.record) {
+            Some(HostedRecord::Known(record)) => record.external().is_some(),
+            _ => super::adopted::by_channel(self.channel).is_some(),
+        };
+        if external
+            && !observed.is_some_and(|row| {
+                matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
+            })
+        {
+            return hold("external_owned");
+        }
         match observed.map(|row| &row.record) {
             None | Some(HostedRecord::Legacy) => {}
             Some(HostedRecord::Unknown(_)) => return hold("hosted execution record is unreadable"),

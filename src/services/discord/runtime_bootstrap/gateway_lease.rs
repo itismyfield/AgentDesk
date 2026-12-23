@@ -662,13 +662,6 @@ pub(super) async fn self_fence_gateway(
         .store(false, std::sync::atomic::Ordering::SeqCst);
     super::owner_execution::gateway_transport_lost(shared);
 
-    for entry in shared.tmux_watchers.iter() {
-        entry
-            .value()
-            .cancel
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
     super::shutdown::drain_and_save(shared, provider, "gateway lease self-fence").await;
 
     shard_manager.shutdown_all().await;

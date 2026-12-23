@@ -30,28 +30,6 @@ pub(crate) enum ClaudeStartupDialog {
     WorkspaceTrust { workspace: String },
 }
 
-impl ClaudeStartupDialog {
-    pub(crate) fn label(&self) -> &'static str {
-        match self {
-            ClaudeStartupDialog::ResumeFromSummary => "resume-from-summary",
-            ClaudeStartupDialog::RateLimitFallback => "rate-limit-fallback",
-            ClaudeStartupDialog::WorkspaceTrust { .. } => "workspace-trust",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum StartupDialogPlan {
-    /// Press Enter to accept the pre-highlighted recommended option.
-    DismissWithEnter,
-    ConfirmWorkspaceTrust,
-    /// Refuse to auto-trust the displayed workspace and fail readiness fast
-    /// with an operator-actionable error instead of burning the full timeout.
-    FailUntrustedWorkspace {
-        workspace: String,
-    },
-}
-
 fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
     rsplit_once_ascii_icase(haystack, needle).is_some()
 }
@@ -101,30 +79,6 @@ pub(crate) fn detect_claude_startup_dialog(pane_tail: &str) -> Option<ClaudeStar
         return Some(ClaudeStartupDialog::WorkspaceTrust { workspace });
     }
     None
-}
-
-pub(crate) fn plan_startup_dialog_response(dialog: &ClaudeStartupDialog) -> StartupDialogPlan {
-    plan_startup_dialog_response_with_home(dialog, dirs::home_dir().as_deref())
-}
-
-fn plan_startup_dialog_response_with_home(
-    dialog: &ClaudeStartupDialog,
-    home: Option<&Path>,
-) -> StartupDialogPlan {
-    match dialog {
-        ClaudeStartupDialog::ResumeFromSummary | ClaudeStartupDialog::RateLimitFallback => {
-            StartupDialogPlan::DismissWithEnter
-        }
-        ClaudeStartupDialog::WorkspaceTrust { workspace } => {
-            if workspace_trust_auto_accept_allowed(workspace, home) {
-                StartupDialogPlan::ConfirmWorkspaceTrust
-            } else {
-                StartupDialogPlan::FailUntrustedWorkspace {
-                    workspace: workspace.clone(),
-                }
-            }
-        }
-    }
 }
 
 fn confirmation_at_bottom(capture: &str) -> Option<&str> {
@@ -277,7 +231,7 @@ impl<'a> TrustMenu<'a> {
 /// else — the observed case being `/` from a missing channel→workspace
 /// mapping — is a spawn-config bug that must surface as an error, not get
 /// rubber-stamped into a root-trusted Claude.
-fn workspace_trust_auto_accept_allowed(workspace: &str, home: Option<&Path>) -> bool {
+pub(super) fn workspace_trust_auto_accept_allowed(workspace: &str, home: Option<&Path>) -> bool {
     let Some(home) = home else {
         return false;
     };
@@ -383,18 +337,23 @@ mod tests {
                 path.display()
             );
             let dialog = detect_claude_startup_dialog(&pane).expect("Claude trust prompt");
+            let ClaudeStartupDialog::WorkspaceTrust { workspace } = &dialog else {
+                panic!("{dialog:?}");
+            };
+            assert_eq!(workspace, &path.display().to_string());
             assert_eq!(
-                plan_startup_dialog_response_with_home(&dialog, Some(&home)),
-                if expected {
-                    StartupDialogPlan::ConfirmWorkspaceTrust
-                } else {
-                    StartupDialogPlan::FailUntrustedWorkspace {
-                        workspace: path.display().to_string(),
-                    }
-                }
+                workspace_trust_auto_accept_allowed(workspace, Some(&home)),
+                expected
             );
             assert!(TrustMenu::read(&pane).is_some());
             assert!(TrustMenu::read(&pane.replace("❯ No", "1. Another option\n❯ No")).is_none());
+        }
+    }
+
+    fn displayed(pane: &str) -> String {
+        match detect_claude_startup_dialog(pane) {
+            Some(ClaudeStartupDialog::WorkspaceTrust { workspace }) => workspace,
+            other => panic!("expected a trust dialog: {other:?}"),
         }
     }
 
@@ -474,18 +433,17 @@ mod tests {
                     "wt-claude-adk-20260708",
                     "other-home/wt-claude-adk-20260708",
                 );
-            let dialog = detect_claude_startup_dialog(&local).unwrap();
             assert!(TrustMenu::read(&local).is_some());
-            assert_eq!(
-                plan_startup_dialog_response_with_home(&dialog, Some(&other_home)),
-                StartupDialogPlan::FailUntrustedWorkspace {
-                    workspace: local_repository.clone(),
-                }
-            );
-            assert_eq!(
-                plan_startup_dialog_response_with_home(&dialog, Some(&scratchpad)),
-                StartupDialogPlan::ConfirmWorkspaceTrust
-            );
+            let shown = displayed(&local);
+            assert_eq!(shown, local_repository);
+            assert!(!workspace_trust_auto_accept_allowed(
+                &shown,
+                Some(&other_home)
+            ));
+            assert!(workspace_trust_auto_accept_allowed(
+                &shown,
+                Some(&scratchpad)
+            ));
             let (workspace, origin) = local.split_once(" │ Opened from").unwrap();
             let (_, footer) = origin.split_once("\n\n").unwrap();
             for ambiguous in [
@@ -493,10 +451,9 @@ mod tests {
                 format!("{workspace} │ Opened from\n\n{footer}"),
                 format!("{workspace} │ Opened from\n │ Opened from{origin}"),
             ] {
-                let dialog = detect_claude_startup_dialog(&ambiguous).unwrap();
-                assert!(matches!(
-                    plan_startup_dialog_response_with_home(&dialog, Some(&scratchpad)),
-                    StartupDialogPlan::FailUntrustedWorkspace { .. }
+                assert!(!workspace_trust_auto_accept_allowed(
+                    &displayed(&ambiguous),
+                    Some(&scratchpad)
                 ));
                 assert!(TrustMenu::read(&ambiguous).is_none());
             }
@@ -565,17 +522,7 @@ mod tests {
             let expected = Some(dialog);
             let lowercase_pane = pane.to_ascii_lowercase();
             for capture in [pane, &lowercase_pane] {
-                let detected = detect_claude_startup_dialog(capture);
-                assert_eq!(detected, expected, "{capture}");
-                if matches!(detected, Some(ClaudeStartupDialog::ResumeFromSummary)) {
-                    assert_eq!(
-                        plan_startup_dialog_response_with_home(
-                            &ClaudeStartupDialog::ResumeFromSummary,
-                            Some(Path::new("/Users/user"))
-                        ),
-                        StartupDialogPlan::DismissWithEnter
-                    );
-                }
+                assert_eq!(detect_claude_startup_dialog(capture), expected, "{capture}");
             }
         }
     }
@@ -602,10 +549,6 @@ mod tests {
         let dialog = detect_claude_startup_dialog(RATE_LIMIT_FALLBACK_DIALOG_PANE)
             .expect("rate-limit fallback dialog must be detected");
         assert_eq!(dialog, ClaudeStartupDialog::RateLimitFallback);
-        assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/user"))),
-            StartupDialogPlan::DismissWithEnter
-        );
 
         let non_default = RATE_LIMIT_FALLBACK_DIALOG_PANE.replace("❯ 1.", "  1.");
         assert_eq!(detect_claude_startup_dialog(&non_default), None);
@@ -642,10 +585,7 @@ mod tests {
                     workspace: workspace.clone()
                 }
             );
-            assert_eq!(
-                plan_startup_dialog_response_with_home(&dialog, Some(home)),
-                StartupDialogPlan::FailUntrustedWorkspace { workspace }
-            );
+            assert!(!workspace_trust_auto_accept_allowed(&workspace, Some(home)));
         }
     }
 }

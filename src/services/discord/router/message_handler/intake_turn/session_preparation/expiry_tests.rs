@@ -3,8 +3,9 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedObservation, HostedState, test_support,
     };
-    use crate::services::session_host::HostPresence::{Missing, Present, ProbeFailed};
-    use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, ReturnPlan, TurnHost};
+    use crate::services::turn_host::{
+        HerdrRefusal, HerdrTurnPlan, TurnHost, permits_cold_dispatch,
+    };
     let plan = |row| {
         TurnHost::Herdr(Box::new(HerdrTurnPlan {
             endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
@@ -17,35 +18,26 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
             bootstrap: false,
         }))
     };
-    let record = |state| test_support::record(&test_support::owner("42"), "fixture", state);
-    let retired = HostedObservation::known_fixture(record(HostedState::Retired));
-    let returning = |state| {
-        let record = record(state);
-        TurnHost::Return(Box::new(ReturnPlan {
-            row: HostedObservation::known_fixture(record.clone()),
-            record,
-        }))
+    let observe = |state| {
+        HostedObservation::known_fixture(test_support::record(
+            &test_support::owner("42"),
+            "fixture",
+            state,
+        ))
     };
-    let retired_return = returning(HostedState::Retired);
     let unknown = HostedObservation::for_test(10, Some(serde_json::json!({"unknown": true})));
-    let read = |host: &TurnHost, presence| {
-        crate::services::turn_host::permits_cold_dispatch(host, presence == Some(Missing))
-    };
-    assert!(read(&TurnHost::Tmux, Some(Missing)));
-    assert!(read(&plan(None), Some(Missing)));
-    assert!(read(&plan(Some(retired)), Some(Missing)));
-    assert!(read(&retired_return, Some(Missing)));
-    assert!(!read(&returning(HostedState::Bound), Some(Missing)));
-    assert!(!read(&plan(Some(unknown)), Some(Missing)));
-    assert!(!read(
-        &TurnHost::Refused(HerdrRefusal::OWriterNotReady),
-        Some(Missing)
-    ));
-    for presence in [None, Some(Present), Some(ProbeFailed)] {
-        assert!(!read(&TurnHost::Tmux, presence));
-        assert!(!read(&plan(None), presence));
-        assert!(!read(&retired_return, presence));
-    }
+    assert!(permits_cold_dispatch(&TurnHost::NonTerminal));
+    assert!(permits_cold_dispatch(&plan(None)));
+    assert!(permits_cold_dispatch(&plan(Some(observe(
+        HostedState::Retired
+    )))));
+    assert!(!permits_cold_dispatch(&plan(Some(observe(
+        HostedState::Bound
+    )))));
+    assert!(!permits_cold_dispatch(&plan(Some(unknown))));
+    assert!(!permits_cold_dispatch(&TurnHost::Refused(
+        HerdrRefusal::HostUnconfigured
+    )));
 }
 
 #[test]
@@ -107,9 +99,6 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
     use std::fs::{self, File};
     use std::time::{Duration, SystemTime};
 
-    use crate::services::session_host::test_support::InjectedPresenceGuard;
-    use crate::services::session_host::{HostPresence, HostSessionRef};
-
     let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let homes = crate::config::test_env::pin_runtime_host_with_lock(lock);
     let cwd = homes.root.path().canonicalize().unwrap();
@@ -129,8 +118,6 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
         let channel = ChannelId::new(9_299_012_345 + index as u64);
         let logical = format!("fixture-expiry-{index}-{}", uuid::Uuid::new_v4());
-        let _missing =
-            InjectedPresenceGuard::set(HostSessionRef::tmux(&logical), HostPresence::Missing);
         let transition = shared
             .session_transition_locks
             .acquire(channel)
@@ -200,6 +187,7 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
                 &provider,
                 channel,
                 ExpiryTarget {
+                    mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                     cwd: cwd.to_str().unwrap(),
                     key: None,
                     logical: Some(&logical),
@@ -231,9 +219,6 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
     use crate::db::dispatched_sessions::rebind_session_provider_by_id_pg;
     use crate::services::claude_tui::transcript_tail::claude_project_dir_for_cwd;
     use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
-    use crate::services::session_host::{
-        HostPresence, HostSessionRef, test_support::InjectedPresenceGuard,
-    };
     use std::time::{Duration, SystemTime};
 
     let host = crate::config::pin_runtime_host_for_test();
@@ -254,8 +239,6 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let [owner, other] = [9_804_001, 9_804_002].map(ChannelId::new);
     let logical = format!("fixture-expiry-{}", uuid::Uuid::new_v4());
-    let _missing =
-        InjectedPresenceGuard::set(HostSessionRef::tmux(&logical), HostPresence::Missing);
     let key = adk_session::build_namespaced_session_key(
         &shared.token_hash,
         &ProviderKind::Claude,
@@ -284,6 +267,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
             &ProviderKind::Claude,
             channel,
             ExpiryTarget {
+                mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                 cwd,
                 key: Some(key),
                 logical: Some(&logical),
@@ -300,7 +284,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
     let active = expire(other, &key, Some(fresh.clone())).await;
     let memory_only = expire(other, &key, Some(other_old)).await;
     let expired = expire(owner, &key, Some(old.clone())).await;
-    rebind_session_provider_by_id_pg(&pool, row, cwd, &fresh, true)
+    rebind_session_provider_by_id_pg(&pool, row, cwd, &fresh, Some(&ProviderKind::Claude))
         .await
         .map_err(anyhow::Error::msg)?;
     let replaced = expire(owner, &key, Some(old.clone())).await;
@@ -343,9 +327,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
 #[cfg(unix)]
 #[tokio::test]
 async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
-    use super::ExpiryForeground::{Herdr, Tmux};
-    use super::{ExpiryForeground, StoredExpiry, recorded_idle};
-    use crate::services::claude_tui::activity::processes::Descendants;
+    use super::{StoredExpiry, recorded_idle};
     use crate::services::discord::turn_presence::activity::tests::BindingRoot;
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
@@ -467,15 +449,12 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
         };
         let pane = (logical.as_str(), channel, nonce.as_str());
         let check_foreground = |evidence: &StoredExpiry| {
-            let idle = |foreground: ExpiryForeground<'_>| {
+            let idle = |foreground: &dyn Fn() -> Option<bool>| {
                 recorded_idle(&provider, evidence, pane, foreground)
             };
-            assert!(idle(Tmux(&|| Descendants::NoneObserved)));
-            assert!(idle(Herdr(&|| Some(true))));
-            assert!(!idle(Tmux(&|| Descendants::Present)));
-            assert!(!idle(Tmux(&|| Descendants::Unknown)));
-            assert!(!idle(Herdr(&|| Some(false))));
-            assert!(!idle(Herdr(&|| None)));
+            assert!(idle(&|| Some(true)));
+            assert!(!idle(&|| Some(false)));
+            assert!(!idle(&|| None));
         };
         if provider == ProviderKind::Claude {
             assert!(rows.len() > 4 * 1024 * 1024);
@@ -487,13 +466,13 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
             &provider,
             &old,
             (&logical, channel, "different-execution"),
-            Herdr(&|| Some(true)),
+            &|| Some(true),
         ));
         let refresh = || {
             fs::write(&path, &rows).unwrap();
             Some(true)
         };
-        assert!(!recorded_idle(&provider, &old, pane, Herdr(&refresh)));
+        assert!(!recorded_idle(&provider, &old, pane, &refresh));
         fs::remove_file(&path).unwrap();
         assert!(capture().await.is_none());
         assert!(!old.still_expired());
@@ -539,4 +518,140 @@ async fn resume_failure_archives_the_replaced_cached_session_pg() {
     archive.no_new_archive(1).await;
     pool.close().await;
     db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow::Result<()> {
+    use super::{ExpiryTarget, expire_before_resume};
+    use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+    use crate::services::discord::prompt_builder::{DispatchProfile, load_channel_recent_context};
+    use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
+    use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude::ChannelId;
+    use std::time::{Duration, SystemTime};
+
+    let homes = crate::config::pin_runtime_host_for_test();
+    let cwd = homes.root.path().canonicalize()?;
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &cwd);
+    let codex_home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let mut number = 9_845_200;
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        for present in [true, false] {
+            number += 1;
+            let channel = ChannelId::new(number);
+            let channel_text = channel.to_string();
+            let id = uuid::Uuid::new_v4().to_string();
+            let path = match provider {
+                ProviderKind::Claude => {
+                    crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates(
+                        &cwd,
+                        &id,
+                        Some(homes.claude_home.path()),
+                    )
+                    .unwrap()
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                }
+                _ => codex_home
+                    .join("sessions")
+                    .join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl")),
+            };
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}});
+            std::fs::write(&path, format!("{meta}\n"))?;
+            std::fs::File::open(&path)?
+                .set_modified(SystemTime::now() - Duration::from_secs(8 * 86_400))?;
+            let path = path.canonicalize()?;
+            let turn = |turn_id, question, started| PersistSessionTranscript {
+                turn_id,
+                session_key: None,
+                channel_id: Some(&channel_text),
+                agent_id: None,
+                provider: Some(provider.as_str()),
+                dispatch_id: None,
+                user_message: question,
+                assistant_message: "stored answer",
+                events: &[],
+                duration_ms: None,
+                turn_started_at_millis: started,
+            };
+            let (before, after) = (format!("before-{number}"), format!("after-{number}"));
+            assert!(persist_turn_db(Some(&pool), turn(&before, "earlier question", None)).await?);
+            let started = chrono::Utc::now().timestamp_millis();
+            let logical = format!("fixture-severed-{number}");
+            let key =
+                adk_session::build_namespaced_session_key(&shared.token_hash, &provider, &logical);
+            let transition = shared
+                .session_transition_locks
+                .acquire(channel)
+                .await
+                .unwrap();
+            let (mut session, mut memento, mut reason) = (Some(id.clone()), true, "resume");
+            let expired = expire_before_resume(
+                &shared,
+                &provider,
+                channel,
+                ExpiryTarget {
+                    mode: crate::services::turn_host::ExecutionMode::NonTerminal,
+                    cwd: cwd.to_str().unwrap(),
+                    key: Some(&key),
+                    logical: Some(&logical),
+                    transition: &transition,
+                    current: None,
+                    queued: None,
+                },
+                (&mut session, &mut memento, &mut reason),
+            )
+            .await;
+            assert_eq!(expired, Ok(true), "{provider:?}");
+            if !present {
+                std::fs::remove_file(&path)?;
+            }
+            let load = || {
+                load_channel_recent_context(
+                    Some(&pool),
+                    channel,
+                    None,
+                    true,
+                    false,
+                    false,
+                    DispatchProfile::Full,
+                    None,
+                    None::<&()>,
+                    false,
+                )
+            };
+            let first = load().await.unwrap();
+            assert_eq!(
+                first.audit_reason,
+                "context_severed;pairs=1;previous_session=true"
+            );
+            assert!(first.rendered_context.contains("earlier question"));
+            assert!(first.rendered_context.contains(&id));
+            assert_eq!(
+                first.rendered_context.contains(path.to_str().unwrap()),
+                present,
+                "{provider:?}"
+            );
+            assert!(
+                persist_turn_db(
+                    Some(&pool),
+                    turn(&after, "expiring question", Some(started))
+                )
+                .await?,
+                "the turn that found the expiry stays in its channel's history"
+            );
+            let next = load().await.unwrap();
+            assert_eq!(next.pair_count, 2, "{provider:?}");
+            assert!(!next.rendered_context.contains(&id));
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+    Ok(())
 }

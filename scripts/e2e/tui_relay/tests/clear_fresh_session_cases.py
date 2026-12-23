@@ -1,5 +1,6 @@
 """Bounded observation of post-clear native identity, with an offline clock."""
 
+import copy
 import json
 import os
 import tempfile
@@ -10,11 +11,15 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from .. import assertions, clear_fresh_session
+from .. import assertions, clear_fresh_session, scenario_schema
 
 
 OLD = "00000000-0000-4000-8000-000000000001"
 NEW = "00000000-0000-4000-8000-000000000002"
+
+def first_summary(behavior):
+    count = "" if behavior == "no_count" else "\n-# (최근 대화 2개를 읽어들였습니다)"
+    return f"-# ⏱️ 3초 (19:05){count}"
 
 
 class ClearFreshSessionTests(unittest.TestCase):
@@ -164,12 +169,11 @@ class AfterClearCaptureTests(unittest.TestCase):
         scenarios = Path(__file__).resolve().parents[4] / "tests/e2e/tui_relay/scenarios"
         scenario = yaml.safe_load((scenarios / "E-51-codex-clear-and-turns.yaml").read_text())
         ops = ["provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
-               "previous_session_reference"]
-        for cell in ("codex-tui", "codex-herdr"):
-            planned = clear_fresh_session.plan(scenario, cell=cell)
-            self.assertEqual([s["capture_provider_session"]["label"] for s in planned["steps"]
-                              if clear_fresh_session.owns(s)], ["before_clear", "after_clear"])
-            self.assertEqual([next(iter(s)) for s in planned["assertions"][-4:]], ops)
+               "previous_session_reference", "restored_pairs_reported"]
+        planned = clear_fresh_session.plan(scenario, cell="codex-herdr")
+        self.assertEqual([s["capture_provider_session"]["label"] for s in planned["steps"]
+                          if clear_fresh_session.owns(s)], ["before_clear", "after_clear"])
+        self.assertEqual([next(iter(s)) for s in planned["assertions"][-5:]], ops)
         self.assertEqual(clear_fresh_session.plan(scenario, cell="codex-pipe"), scenario)
 
     def test_codex_first_prompt_reads_rollout_user_input(self):
@@ -219,6 +223,57 @@ class AfterClearCaptureTests(unittest.TestCase):
                 path.touch()
             with self.subTest(count=count), self.assertRaisesRegex(assertions.AssertionError, f"found {count}"):
                 clear_fresh_session.first_prompt({"session": "after_clear"}, record=self.after_record("codex"))
+
+
+class ScenarioPlanTests(unittest.TestCase):
+    def setUp(self):
+        path = Path(__file__).resolve().parents[4] / "tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml"
+        self.scenario = yaml.safe_load(path.read_text())
+
+    def test_each_target_cell_adds_five_explicit_assertions_and_two_captures(self):
+        planned = clear_fresh_session.plan(self.scenario, cell="claude-herdr")
+        scenario_schema.validate_scenario_schema(planned)
+        self.assertEqual(len(planned["assertions"]), len(self.scenario["assertions"]) + 5)
+        self.assertEqual(planned["assertions"][-5:], self.scenario["fresh_session_after_clear"]["assertions"])
+        self.assertEqual(sum(clear_fresh_session.owns(step) for step in planned["steps"]), 2)
+
+    def test_secret_is_private_to_pre_clear_input(self):
+        planned = clear_fresh_session.plan(self.scenario, cell="claude-herdr")
+        secret = self.scenario["fresh_session_after_clear"]["secret"]
+        sends = [step["send_discord_prompt"] for step in planned["steps"] if "send_discord_prompt" in step]
+        self.assertIn(secret, sends[0])
+        self.assertFalse(any(secret in send for send in sends[1:]))
+        self.assertFalse(any("NO_PRIOR_MEMORY" in send for send in sends))
+        self.assertFalse(any(send.lstrip().startswith("/clear") for send in sends))
+
+    def test_captures_bound_the_clear_and_plan_is_idempotent(self):
+        planned = clear_fresh_session.plan(self.scenario, cell="claude-herdr")
+        steps = planned["steps"]
+        clear = next(i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").strip() == "!clear")
+        self.assertEqual(steps[clear - 1], {"capture_provider_session": {"label": "before_clear"}})
+        self.assertEqual(steps[-1], {"capture_provider_session": {"label": "after_clear"}})
+        self.assertEqual(steps[-2]["wait_for_discord_text"], "[E2E:E50:{run_id}:AFTER_CLEAR]")
+        self.assertEqual(clear_fresh_session.plan(planned, cell="claude-herdr"), planned)
+
+    def test_clear_plan_rejects_a_message_with_trailing_words(self):
+        clear = next(step for step in self.scenario["steps"] if step.get("send_discord_prompt") == "!clear")
+        clear["send_discord_prompt"] = "!clear now"
+        with self.assertRaisesRegex(ValueError, "one text !clear"):
+            clear_fresh_session.plan(self.scenario, cell="claude-herdr")
+
+    def test_pipe_plan_is_unchanged(self):
+        self.assertEqual(clear_fresh_session.plan(self.scenario, cell="claude-pipe"), self.scenario)
+
+    def test_secret_outside_t1_or_unrestored_is_rejected_before_any_execution(self):
+        profile = self.scenario["fresh_session_after_clear"]
+        changes = (lambda s: s["steps"][-2].update(send_discord_prompt=s["steps"][-2]["send_discord_prompt"] + profile["secret"]),
+                   lambda s: s["fresh_session_after_clear"]["assertions"][2]["restored_context_present"].update(restored="x"),
+                   lambda s: s["fresh_session_after_clear"]["assertions"].pop(1))
+        for change in changes:
+            scenario = copy.deepcopy(self.scenario)
+            change(scenario)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "T1-only secret"):
+                clear_fresh_session.plan(scenario, cell="claude-herdr")
 
 
 if __name__ == "__main__":

@@ -5,7 +5,18 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::test_support::{TOKEN, owner, record, wire};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::discord::inflight;
+use crate::services::session_host::{
+    SessionTargetEvidenceSource, SessionTargetInput, TargetHost, resolve_session_target,
+};
 use serde_json::json;
+
+struct Evidence(SessionTargetEvidence);
+
+impl SessionTargetEvidenceSource for Evidence {
+    fn read_evidence(&self, _: &SessionTargetInput) -> SessionTargetEvidence {
+        self.0.clone()
+    }
+}
 
 const CHANNEL: u64 = 69_180_001;
 
@@ -19,7 +30,7 @@ fn candidates(
 fn config(channel: u64, herdr: bool) -> Config {
     let extra = if herdr {
         format!(
-            "session_hosts:\n  herdr:\n    endpoints:\n      fixture: {{execution_node: test-node, socket_path: /adk/herdr.sock, herdr_home: /adk/herdr, herdr_session: agentdesk}}\n    channels: {{'{channel}': fixture}}\n"
+            "session_hosts:\n  herdr:\n    endpoints:\n      fixture: {{mode: user_default, execution_node: test-node, socket_path: /adk/herdr.sock, herdr_home: /adk/herdr, herdr_session: agentdesk}}\n    channels: {{'{channel}': fixture}}\n"
         )
     } else {
         String::new()
@@ -104,7 +115,7 @@ async fn u_local_row_identity_pg() {
             Ok(evidence(&local, &key, &owner.logical_key)),
             HostKindMarker::Absent,
         ),
-        Scope::LocalInventory
+        Scope::Hold("host_unconfigured")
     );
     assert_eq!(
         scope(
@@ -165,7 +176,7 @@ async fn u_local_row_identity_pg() {
             Ok(no_row.clone()),
             HostKindMarker::Absent,
         ),
-        Scope::LocalInventory
+        Scope::Hold("host_unconfigured")
     );
     assert!(matches!(
         resolve_session_target(

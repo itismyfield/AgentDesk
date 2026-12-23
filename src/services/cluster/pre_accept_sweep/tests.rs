@@ -163,9 +163,8 @@ async fn pre_accept_sweep_observes_forwarding_expiry_after_worker_lock_wait_pg()
     let source = failed_source(&pool, &id, false).await?;
     let (blocker, backend) = hold_worker(&pool, &id).await?;
     let sweep_pool = pool.clone();
-    let sweep = tokio::spawn(async move {
-        sweep_failed_pre_accept_once(&sweep_pool, "leader", 5, 60, None).await
-    });
+    let sweep =
+        tokio::spawn(async move { sweep_failed_pre_accept_once(&sweep_pool, 5, 60, None).await });
     let observed = waiting_sweep(&pool, backend).await;
     if observed.is_err() {
         blocker.rollback().await?;

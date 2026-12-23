@@ -1,5 +1,6 @@
 //! Exact membership facts share the authenticated projection's byte pass.
 use super::*;
+use crate::services::tui_o::shadow::identity::record_is_compact_summary;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -29,17 +30,6 @@ pub(super) struct Fact {
     pub(super) hashes: Vec<String>,
     digest: String,
 }
-pub(super) fn exact_body(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Array(blocks) if !blocks.is_empty() => blocks
-            .iter()
-            .map(|b| (b["type"] == "text").then(|| b["text"].as_str()).flatten())
-            .collect::<Option<Vec<_>>>()
-            .map(|texts| texts.join("\n")),
-        _ => None,
-    }
-}
 pub(super) fn exact_hashes(body: &str) -> Vec<String> {
     let mut hashes = vec![format!("{:x}", Sha256::digest(body.as_bytes()))];
     if let Some(inner) = crate::services::claude_tui::busy_inject::pasted_inner(body) {
@@ -48,40 +38,16 @@ pub(super) fn exact_hashes(body: &str) -> Vec<String> {
     hashes
 }
 pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact> {
-    if ["isMeta", "isSidechain"].iter().any(|k| value[*k] == true)
-        || crate::services::tui_o::shadow::identity::record_is_compact_summary(value)
-    {
+    if record_is_compact_summary(value) {
         return None;
     }
-    let (kind, body) = match value["type"].as_str()? {
-        "user" => ("user", exact_body(&value["message"]["content"])?),
-        "queue-operation" if value["operation"] == "enqueue" => {
-            ("enqueue", exact_body(&value["content"])?)
-        }
-        "queue-operation" if value["operation"] == "remove" && value.get("reason").is_none() => {
-            ("remove", exact_body(&value["content"])?)
-        }
-        "attachment"
-            if value["attachment"]["type"] == "queued_command"
-                && value["attachment"]["commandMode"] == "prompt"
-                && (value["attachment"]["origin"]["kind"] == "human"
-                    || value["attachment"].get("origin").is_none()) =>
-        {
-            ("command", exact_body(&value["attachment"]["prompt"])?)
-        }
-        _ => return None,
-    };
-    let row = if matches!(kind, "enqueue" | "remove") {
-        String::new()
-    } else {
-        value["uuid"].as_str().filter(|r| !r.is_empty())?.to_owned()
-    };
+    let (kind, row, body) = receipt_body(value)?;
     let hashes = exact_hashes(&body);
     let mut digest = Sha256::new();
     digest.update(line);
     digest.update(b"\n");
     Some(Fact {
-        row,
+        row: row.into(),
         kind: kind.into(),
         range,
         hashes,

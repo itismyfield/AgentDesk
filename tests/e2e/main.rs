@@ -119,20 +119,6 @@ mod scenario {
                 let _ = fs::write(self.evidence.join("herdr-pane-screen.txt"), screen);
             }
             self.server.take();
-            let tmp = self.root.path().join("tmp");
-            if let Some(socket) = tmp
-                .metadata()
-                .ok()
-                .map(|meta| tmp.join(format!("tmux-{}/default", meta.uid())))
-                .filter(|socket| socket.exists())
-            {
-                let _ = Command::new("tmux")
-                    .env_clear()
-                    .arg("-S")
-                    .arg(socket)
-                    .arg("kill-server")
-                    .status();
-            }
             self.herdr.take();
             self.transport.abort();
             self.database.drop_database();
@@ -256,14 +242,7 @@ mod scenario {
             }
             fs::set_permissions(r.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
             let config = r.join("home/.config/herdr/config.toml");
-            fs::write(
-                &config,
-                format!(
-                    "[session]\nresume_agents_on_restore = {}\n",
-                    name == "consent"
-                ),
-            )
-            .unwrap();
+            fs::write(&config, "[session]\nresume_agents_on_restore = false\n").unwrap();
             fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
             let herdr =
                 PathBuf::from(std::env::var_os("ADK_TEST_HERDR_BIN").expect("real Herdr required"))
@@ -309,7 +288,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     "mode":"user_default","execution_node":"single-node","socket_path":r.join("home/.config/herdr/herdr.sock"),"herdr_session":"default"
                 }}}},
                 "github":{"repos":[],"sync_interval_minutes":0},
-                "data":{"dir":r.join("data"),"db_name":"test.sqlite"},"database":{"enabled":true}
+                "data":{"dir":r.join("data")},"database":{"enabled":true}
             });
             if kind == "antigravity" {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
@@ -344,7 +323,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .as_object_mut()
                     .unwrap()
                     .remove("default_endpoint");
-                config["session_hosts"]["tmux_channels"] = json!([(CHANNEL_ID + 10).to_string()]);
                 config["agents"][0]["channels"][kind]
                     .as_object_mut()
                     .unwrap()
@@ -659,126 +637,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         pub(crate) fn assert_handled(&self) {
             let unknown = self.mock.unhandled.lock().unwrap().clone();
             assert!(unknown.is_empty(), "unhandled Discord requests {unknown:?}");
-        }
-
-        pub(crate) async fn consent_decision(provider: &'static str, yes: bool) {
-            use adk_runtime::db::intake_outbox::{IntakeOutboxRow, consent_handoff};
-            use adk_runtime::services::session_host::policy::consent::{
-                ConsentKey, ConsentStore, IntentRef, Question, preview::test_support,
-            };
-            let mut t = Self::start_for(
-                provider,
-                "consent",
-                json!({"approved9379":{"answer":"accepted9379"}}),
-            )
-            .await;
-            t.server.take();
-            let root = t.root.path();
-            let socket = root.join("home/.config/herdr/herdr.sock");
-            let plan = test_support::prepare_socket(&socket).await.unwrap();
-            let config = plan.logical().to_owned();
-            let key = ConsentKey {
-                node: "single-node".into(),
-                user: config.metadata().unwrap().uid(),
-                socket,
-                named_session: "default".into(),
-                config: config.clone(),
-                target: plan.target().to_owned(),
-            };
-            let store = ConsentStore::new(Some(root.join("runtime/herdr_policy/consents")));
-            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
-            let source = t.mock.message_id();
-            let row=sqlx::query_as::<_,IntakeOutboxRow>(
-                "INSERT INTO intake_outbox (target_instance_id,forwarded_by_instance_id,channel_id,user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status,claim_owner,claimed_at,admission_kind)
-                VALUES ('fixture-worker','leader',$1,$2,$3,'held consent','standard','scenario',$4,'spawned','fixture-worker',NOW(),'forwarded') RETURNING *")
-                .bind(CHANNEL_ID.to_string()).bind(source.to_string()).bind(USER_ID.to_string()).bind(provider).fetch_one(&pool).await.unwrap();
-            let intent = IntentRef {
-                store: "intake_outbox".into(),
-                id: row.id.to_string(),
-                provider: provider.into(),
-                channel: CHANNEL_ID,
-                source_message: source,
-                fifo: row.attempt_no as u64,
-            };
-            let bot = discord_mock::BOT_ID + u64::from(provider == "codex");
-            let message = t.mock.message_id();
-            let pending = store
-                .hold(
-                    Question {
-                        key,
-                        preview: plan.token,
-                        owner: USER_ID,
-                        bot,
-                        provider: provider.into(),
-                        channel: CHANNEL_ID,
-                        message,
-                        intent: intent.clone(),
-                    },
-                    chrono::Utc::now().timestamp() as u64,
-                )
-                .unwrap()
-                .into_consent();
-            consent_handoff::tests::hold_before_effects(&pool, &row, &store, &pending, &intent)
-                .await
-                .unwrap();
-            pool.close().await;
-            let card = test_support::pending_card(&pending);
-            let mut post = discord_mock::discord_message_json(message, &card.content);
-            post["author"] = discord_mock::discord_user_json(bot, "queue-bot", true);
-            post["timestamp"] = json!(chrono::Utc::now());
-            post["guild_id"] = json!(GUILD_ID.to_string());
-            let buttons:Vec<_>=card.buttons.iter().map(|b|json!({"type":2,"style":1,"custom_id":b.custom_id,"label":b.label,"disabled":b.disabled})).collect();
-            post["components"] = json!([{"type":1,"components":buttons}]);
-            t.mock.seed_history_message(post);
-            t.restart().await;
-            let current = || {
-                t.mock
-                    .history
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|m| m["id"] == message.to_string())
-                    .unwrap()
-                    .clone()
-            };
-            let post = current();
-            let choice = if yes { ":yes" } else { ":no" };
-            let button = post["components"][0]["components"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|b| b["custom_id"].as_str().unwrap().ends_with(choice))
-                .unwrap();
-            assert_eq!(button["disabled"], false);
-            t.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
-                "id":"9379","application_id":bot.to_string(),"guild_id":GUILD_ID.to_string(),"type":3,"channel_id":CHANNEL_ID.to_string(),
-                "data":{"component_type":2,"custom_id":button["custom_id"]},
-                "user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
-                "token":"fixture","version":1,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,"message":post
-            }})).unwrap();
-            let outcome = if yes {
-                "설정을 껐습니다"
-            } else {
-                "아니오를 선택했습니다"
-            };
-            t.until(outcome, || {
-                current()["content"].as_str().unwrap().contains(outcome)
-            })
-            .await;
-            let settings = fs::read_to_string(config)
-                .unwrap()
-                .parse::<toml_edit::DocumentMut>()
-                .unwrap();
-            assert_eq!(
-                settings["session"]["resume_agents_on_restore"].as_bool(),
-                Some(!yes)
-            );
-            t.assert_inputs(&[]);
-            if yes {
-                t.send("approved9379");
-                t.visible("accepted9379").await;
-                t.assert_inputs(&["approved9379"]);
-            }
         }
 
         fn snapshot(&self) -> Value {
@@ -1402,6 +1260,46 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.assert_inputs(&["cold9747", "next9747"]);
         }
 
+        pub(crate) async fn agy_thread_http_clear_twice() {
+            let mut t = Self::start_for(
+                "antigravity",
+                "agy-clear",
+                json!({
+                    "first9747": {"answer":"first-ok9747"}, "second9747": {"answer":"second-ok9747"}
+                }),
+            )
+            .await;
+            t.channel = THREAD_ID;
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            let mut previous: Option<(String, String)> = None;
+            for (prompt, answer) in [
+                ("first9747", "first-ok9747"),
+                ("second9747", "second-ok9747"),
+            ] {
+                let turn = t.http_prompt(prompt, prompt, answer, true).await;
+                let event = json!({"d":{"id":turn.rsplit(':').next().unwrap()}});
+                t.until("agy terminal delivered", || {
+                    t.agy_journal(&event)
+                        .is_some_and(|j| j["ended"] == "Complete")
+                })
+                .await;
+                let (pane, session): (String, String) = sqlx::query_as("SELECT hosted_execution->'location'->>'pane_id', raw_provider_session_id FROM sessions WHERE channel_id=$1 AND provider=$2 AND identity_kind='discord_channel'")
+                    .bind(THREAD_ID.to_string()).bind(t.provider).fetch_one(&pool).await.unwrap();
+                let snapshot = t.snapshot();
+                let panes = snapshot["panes"].as_array().unwrap();
+                assert!(panes.iter().any(|p| p["pane_id"] == pane));
+                assert!(!session.is_empty());
+                if let Some((previous_pane, previous_session)) =
+                    previous.replace((pane, session.clone()))
+                {
+                    assert!(panes.iter().all(|p| p["pane_id"] != previous_pane));
+                    assert_ne!(session, previous_session);
+                }
+            }
+            t.assert_inputs(&["first9747", "second9747"]);
+            pool.close().await;
+        }
+
         pub(crate) async fn cold_thread_http_start() {
             let t = Self::start("new-thread", json!({"cold9747":{"answer":"thread-ok9747"}})).await;
             let thread = THREAD_ID.to_string();
@@ -1499,40 +1397,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 start = tokio::time::Instant::now();
             }
             (t, events)
-        }
-
-        pub(crate) fn assert_observed_binding(&self, bundle: &str) -> Vec<Value> {
-            let bundle: Value = serde_json::from_str(bundle).unwrap();
-            let observed = bundle["observed_binding"].as_array().unwrap();
-            let name = format!("{}.log", self.channel);
-            let log = ["binding_events", "runtime/binding_events"]
-                .iter()
-                .find_map(|dir| fs::read_to_string(self.root.path().join(dir).join(&name)).ok())
-                .unwrap_or_default();
-            let replayed: Vec<Value> = log
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .map(|row| {
-                    let kind = row["new"]
-                        .as_object()
-                        .unwrap()
-                        .keys()
-                        .next()
-                        .unwrap()
-                        .clone();
-                    json!([kind, row["cause"], row["evidence"]["hook_event"]])
-                })
-                .collect();
-            assert!(
-                replayed.len() >= observed.len()
-                    && replayed.iter().zip(observed).all(|(seen, recorded)| {
-                        seen[0] == recorded[0]
-                            && seen[1] == recorded[1]
-                            && (recorded[2].is_null() || seen[2] == recorded[2])
-                    }),
-                "replayed binding chain {replayed:?} differs from the recorded {observed:?}"
-            );
-            replayed
         }
 
         pub(crate) fn reaction_changes(&self, event: &Value) -> Vec<(bool, String)> {
@@ -1767,9 +1631,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let (port, cert) = line.trim().split_once(' ').expect("attachment proxy ready");
                 test.attachment_proxy =
                     Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
-            }
-            if control["observed_binding"].is_array() {
-                control["binding_channel"] = json!(test.channel);
             }
             control["pane_env"] = json!("HERDR_PANE_ID");
             control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());

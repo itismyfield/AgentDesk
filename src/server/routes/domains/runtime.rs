@@ -63,8 +63,8 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(dispatched_sessions::force_kill_session),
             )
             .route(
-                "/sessions/{session_key}/kill-tmux",
-                post(dispatched_sessions::kill_tmux_session),
+                "/sessions/{session_key}/idle-cleanup",
+                post(dispatched_sessions::cleanup_idle_session),
             )
             .route(
                 "/sessions/idle-cleanup-candidates",
@@ -208,9 +208,18 @@ fn user_session_routes() -> Router<DashboardState> {
 fn herdr_routes() -> ApiRouter {
     let routes = Router::new();
     #[cfg(unix)]
-    let routes = routes.route(
-        "/herdr/terminate",
-        post(super::super::herdr_terminate::terminate),
-    );
+    let routes = routes
+        .route(
+            "/herdr/terminate",
+            post(super::super::herdr_terminate::terminate),
+        )
+        .route(
+            "/sessions/adopt-external",
+            post(super::super::herdr_terminate::adopt).get(super::super::herdr_terminate::list),
+        )
+        .route(
+            "/sessions/adopt-external/{thread_id}",
+            delete(super::super::herdr_terminate::unbind),
+        );
     routes
 }

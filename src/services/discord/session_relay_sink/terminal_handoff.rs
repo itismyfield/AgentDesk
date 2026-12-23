@@ -6,7 +6,7 @@ use crate::services::cluster::stream_relay::{
 };
 
 fn recover_native_frame_response(frame: &StreamFrame) -> Result<Option<String>, RelaySinkError> {
-    use crate::services::discord::tmux::tmux_output_stream::{
+    use crate::services::discord::native_codex::{
         is_native_codex_payload, read_native_codex_state,
     };
     if !is_native_codex_payload(&frame.binding.provider, &frame.payload) {
@@ -96,7 +96,7 @@ impl SessionBoundDiscordRelaySink {
 impl RelaySink for SessionBoundDiscordRelaySink {
     async fn deliver(&self, frame: &StreamFrame) -> Result<RelaySinkOutcome, RelaySinkError> {
         if frame.relay_range.is_some()
-            && (super::super::tmux::tmux_output_stream::is_native_codex_payload(
+            && (super::super::native_codex::is_native_codex_payload(
                 &frame.binding.provider,
                 &frame.payload,
             ) || super::idle_jsonl_relay_source_for_matched(&frame.binding)
@@ -157,7 +157,6 @@ impl RelaySink for SessionBoundDiscordRelaySink {
                     &delivery,
                 )
                 .is_none()
-                && !self.cancelled_episode_is_retained(&delivery).await
             {
                 Ok(SessionRelayDeliveryOutcome::NotDelivered)
             } else {

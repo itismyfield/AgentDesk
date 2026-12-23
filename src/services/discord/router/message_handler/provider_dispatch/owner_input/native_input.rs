@@ -242,7 +242,6 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
                 shared, channel,
             )
             .await;
-            claude_handoff::recover(shared.clone(), channel);
             crate::services::discord::commands::effort_restart::resume_owed(shared, channel).await;
             if native {
                 crate::services::discord::turn_finalizer::active_supply::resume_at_boot(

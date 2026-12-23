@@ -23,9 +23,10 @@ pub(super) fn build<'a>(
         system_prompt: None,
         allowed_tools: &[],
         cancel: std::sync::Arc::new(CancelToken::new()),
-        codex_observation: None,
+
         tmux_session_name: Some(session),
-        teardown: None,
+        session_key: None,
+
         host,
         channel_id: channel,
         model: None,
@@ -35,6 +36,5 @@ pub(super) fn build<'a>(
         compact_lower_bound_tokens: 0,
         compact_token_limit: None,
         force_fresh: false,
-        submission: None,
     }
 }

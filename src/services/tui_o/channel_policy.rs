@@ -458,7 +458,7 @@ impl BootChannels {
     }
 
     /// Whether the boot config binds `channel` as a TUI, so its body is O's whether selected or not.
-    pub(crate) fn tui_bound(&self, channel: u64) -> bool {
+    pub fn tui_bound(&self, channel: u64) -> bool {
         self.tui_bindings.contains(&channel)
     }
 
@@ -521,6 +521,11 @@ impl BootChannels {
 
     pub(super) fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
         let policy = self.writer_policy_channel(channel);
+        if let Some(permit) = self.execution(channel).and_then(|view| view.verified())
+            && permit.external().is_some()
+        {
+            return Some((policy, permit.executor.clone(), true));
+        }
         let site = self.sites.get(&policy)?;
         let home = match site {
             Site::Home => self.configured_id()?,
@@ -904,8 +909,6 @@ fn sites(
 
 pub fn install(config: &Config) -> Result<()> {
     crate::services::session_host::surface_policy::install_relation(super::cutover::relation);
-    #[cfg(unix)]
-    super::cutover::install_first_claude_writer_end_policy();
     let candidate = BootChannels::validate(config)?;
     super::writer::host::install_fresh_start_checks();
     let installed = match BOOT.get() {

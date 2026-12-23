@@ -223,8 +223,8 @@ impl ProcessIdentity {
     /// Three-state identity probe for replay barriers. Unlike [`Self::matches`],
     /// an unreadable identity for a still-present PID is `ProbeError`, not
     /// evidence that the original process exited.
-    #[cfg(unix)]
     pub fn probe(&self, pid: u32) -> ProcessIdentityProbe {
+        #[cfg(unix)]
         match unix_process_presence(pid) {
             ProcessGroupProbe::Gone => return ProcessIdentityProbe::GoneOrReused,
             ProcessGroupProbe::ProbeError => return ProcessIdentityProbe::ProbeError,
@@ -660,8 +660,8 @@ mod simple_cancel_watcher_tests {
     /// signal does not actually terminate the child.
     #[test]
     fn watcher_kills_sleeping_child_when_token_is_cancelled() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 30"]);
+        let mut command = Command::new("sleep");
+        command.arg("30");
         configure_child_process_group(&mut command);
         let mut child = command.spawn().expect("sleep should spawn");
         let pid = child.id();
@@ -775,7 +775,7 @@ mod simple_cancel_watcher_tests {
                 r#"
                 trap 'exit 0' TERM
                 sh -c 'trap "" TERM; printf "%s\n" "$$" > "$DESCENDANT_PID_FILE"; exec sleep 60' &
-                while :; do sleep 1; done
+                wait
                 "#,
             )
             .env("DESCENDANT_PID_FILE", &descendant_pid_path);
@@ -831,7 +831,7 @@ mod simple_cancel_watcher_tests {
         // would orphan the sleep; only a group kill reaps it within the
         // assertion window.
         let mut command = Command::new("sh");
-        command.args(["-c", "sleep 30 & wait"]);
+        command.args(["-c", "exec sleep 30 & wait"]);
         configure_child_process_group(&mut command);
         let mut child = command.spawn().expect("sh wrapper should spawn");
         let pid = child.id();
@@ -875,8 +875,8 @@ mod simple_cancel_watcher_tests {
     fn process_identity_captures_real_starttime_on_supported_platforms() {
         use super::ProcessIdentity;
 
-        let mut child = Command::new("sh")
-            .args(["-c", "sleep 5"])
+        let mut child = Command::new("sleep")
+            .arg("5")
             .spawn()
             .expect("sleep should spawn");
         let pid = child.id();
@@ -935,8 +935,8 @@ mod simple_cancel_watcher_tests {
     fn process_identity_mismatch_returns_false_for_live_pid() {
         use super::ProcessIdentity;
 
-        let mut child = Command::new("sh")
-            .args(["-c", "sleep 5"])
+        let mut child = Command::new("sleep")
+            .arg("5")
             .spawn()
             .expect("sleep should spawn");
         let pid = child.id();
@@ -963,8 +963,8 @@ mod simple_cancel_watcher_tests {
     fn simple_cancel_identity_guard_skips_initial_sigterm_for_mismatched_pid() {
         use super::ProcessIdentity;
 
-        let mut child = Command::new("sh")
-            .args(["-c", "sleep 5"])
+        let mut child = Command::new("sleep")
+            .arg("5")
             .spawn()
             .expect("sleep should spawn");
         let pid = child.id();
