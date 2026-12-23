@@ -74,6 +74,9 @@ impl Site {
         .unwrap();
         let mut config = Config::default();
         config.server.auth_token = Some(TOKEN.into());
+        if let Some(port) = source["server"]["port"].as_u64() {
+            config.server.port = port as u16;
+        }
         config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
         config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
         let config = Arc::new(config);

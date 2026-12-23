@@ -1,4 +1,5 @@
 use std::fs::Permissions;
+use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -265,16 +266,19 @@ impl World {
         std::fs::set_permissions(&worker, Permissions::from_mode(0o755)).unwrap();
         let mut source: Value = serde_yaml::from_str(LOOP).unwrap();
         source["workspaces"]["lab"]["tools_dir"] = json!(tools.path());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        source["server"] = json!({"port": port});
         edit(&mut source);
         let site = Site::of(&source).await;
         install((*site.config).clone());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
         let sessions = Router::new()
             .route("/turns/{channel_id}/cancel", post(queue_api::cancel_turn))
             .route("/sessions/{key}/force-kill", post(close_session))
             .with_state(site.state.clone());
-        let api = Router::new().nest("/api", site.app.clone().merge(sessions));
+        let api = Router::new()
+            .nest("/api", site.app.clone().merge(sessions))
+            .into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
         let threads = AtomicU64::new(5000);
         let deleted: Arc<AtomicU64> = Arc::default();
