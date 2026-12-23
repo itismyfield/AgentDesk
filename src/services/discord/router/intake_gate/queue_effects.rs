@@ -1,3 +1,5 @@
+use futures::future::BoxFuture;
+
 use super::super::intake_queue_transaction::{
     IntakeQueueCommitEffects, PendingReactionRepair, SoftInterventionSpec,
 };
@@ -138,60 +140,69 @@ pub(in crate::services::discord::router) fn should_schedule_post_enqueue_idle_dr
     enqueued && !has_blocking_active_turn
 }
 
-#[async_trait::async_trait]
 impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
-    async fn enqueue_soft_intervention(
+    fn enqueue_soft_intervention(
         &mut self,
         intervention: SoftInterventionSpec,
-    ) -> crate::services::discord::MailboxEnqueueOutcome {
-        let channel_id = intervention.channel_id;
-        mailbox_enqueue_intervention(
-            &self.data.shared,
-            &self.data.provider,
-            channel_id,
-            intervention.into_intervention(),
-        )
-        .await
+    ) -> BoxFuture<'_, crate::services::discord::MailboxEnqueueOutcome> {
+        Box::pin(async move {
+            let channel_id = intervention.channel_id;
+            mailbox_enqueue_intervention(
+                &self.data.shared,
+                &self.data.provider,
+                channel_id,
+                intervention.into_intervention(),
+            )
+            .await
+        })
     }
 
-    async fn apply_pending_reaction(
+    fn apply_pending_reaction(
         &mut self,
         channel_id: serenity::ChannelId,
         message_id: serenity::MessageId,
         emoji: char,
-    ) -> bool {
-        add_queue_pending_reaction_self_healing(self.ctx, self.data, channel_id, message_id, emoji)
+    ) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            add_queue_pending_reaction_self_healing(
+                self.ctx, self.data, channel_id, message_id, emoji,
+            )
             .await
+        })
     }
 
-    async fn repair_queued_source_pending_reaction(
+    fn repair_queued_source_pending_reaction(
         &mut self,
         channel_id: serenity::ChannelId,
         message_id: serenity::MessageId,
         policy: super::super::intake_queue_transaction::IntakeQueuePendingReactionPolicy,
-    ) -> Option<PendingReactionRepair> {
-        repair_queued_source_pending_reaction_from_mailbox(
-            &self.data.shared,
-            &self.ctx.http,
-            channel_id,
-            message_id,
-            policy,
-        )
-        .await
+    ) -> BoxFuture<'_, Option<PendingReactionRepair>> {
+        Box::pin(async move {
+            repair_queued_source_pending_reaction_from_mailbox(
+                &self.data.shared,
+                &self.ctx.http,
+                channel_id,
+                message_id,
+                policy,
+            )
+            .await
+        })
     }
 
-    async fn notify_pending_reaction_failure(
+    fn notify_pending_reaction_failure(
         &mut self,
         channel_id: serenity::ChannelId,
         message_id: serenity::MessageId,
-    ) {
-        notify_pending_reaction_failure_http(
-            &self.ctx.http,
-            &self.data.shared,
-            channel_id,
-            message_id,
-        )
-        .await;
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            notify_pending_reaction_failure_http(
+                &self.ctx.http,
+                &self.data.shared,
+                channel_id,
+                message_id,
+            )
+            .await;
+        })
     }
 
     fn advance_checkpoint(
@@ -207,14 +218,16 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
         )
     }
 
-    async fn schedule_idle_kickoff(&mut self) -> usize {
-        crate::services::discord::kickoff_idle_queues(
-            self.ctx,
-            &self.data.shared,
-            &self.data.token,
-            &self.data.provider,
-        )
-        .await
+    fn schedule_idle_kickoff(&mut self) -> BoxFuture<'_, usize> {
+        Box::pin(async move {
+            crate::services::discord::kickoff_idle_queues(
+                self.ctx,
+                &self.data.shared,
+                &self.data.token,
+                &self.data.provider,
+            )
+            .await
+        })
     }
 }
 

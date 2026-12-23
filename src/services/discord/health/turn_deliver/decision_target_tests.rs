@@ -6,7 +6,7 @@ use super::*;
 use crate::db::decisions::EventKind;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::human_input::ExternalHold;
-use async_trait::async_trait;
+use futures::future::BoxFuture;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -24,39 +24,42 @@ struct Ports {
     enqueued: AtomicUsize,
 }
 
-#[async_trait]
 impl DeliveryPorts for &Ports {
-    async fn external_hold(&self) -> Option<ExternalHold> {
-        self.hold
+    fn external_hold(&self) -> BoxFuture<'_, Option<ExternalHold>> {
+        Box::pin(async move { self.hold })
     }
 
-    async fn try_start(&self) -> StartAttempt {
-        self.started.fetch_add(1, SeqCst);
-        self.starts.lock().unwrap().pop_front().expect("a start")
+    fn try_start(&self) -> BoxFuture<'_, StartAttempt> {
+        Box::pin(async move {
+            self.started.fetch_add(1, SeqCst);
+            self.starts.lock().unwrap().pop_front().expect("a start")
+        })
     }
 
-    async fn mailbox_holder(&self) -> MailboxHolder {
-        MailboxHolder::Nothing
+    fn mailbox_holder(&self) -> BoxFuture<'_, MailboxHolder> {
+        Box::pin(async move { MailboxHolder::Nothing })
     }
 
-    async fn enqueue(&self) -> Result<String, String> {
-        self.enqueued.fetch_add(1, SeqCst);
-        match self.enqueue_refusal {
-            Some(refusal) => Err(refusal.into()),
-            None => Ok("discord:7:queued".into()),
-        }
+    fn enqueue(&self) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move {
+            self.enqueued.fetch_add(1, SeqCst);
+            match self.enqueue_refusal {
+                Some(refusal) => Err(refusal.into()),
+                None => Ok("discord:7:queued".into()),
+            }
+        })
     }
 
     fn inject_mode(&self) -> InjectMode {
         InjectMode::All
     }
 
-    async fn try_inject(&self) -> InjectAttempt {
-        panic!("a decision never joins a running turn through the pane")
+    fn try_inject(&self) -> BoxFuture<'_, InjectAttempt> {
+        Box::pin(async move { panic!("a decision never joins a running turn through the pane") })
     }
 
-    async fn owner_takes(&self) -> bool {
-        self.owner
+    fn owner_takes(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move { self.owner })
     }
 }
 

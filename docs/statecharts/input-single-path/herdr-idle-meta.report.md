@@ -227,8 +227,8 @@ stateDiagram-v2
 | `AppendStopOutput` | `src/services/claude_tui/readiness/mod.rs:560` `note_hook`와 `src/services/tui_turn_state/claude_meta.rs:187` `quiet_stop_summary`가 Stop 증거를 받는다. |
 | `ContinuationOpener` | `src/services/tui_turn_state/claude_meta.rs:388` `opens_turn`이 Stop의 추가 문맥을 인식한다. |
 | `ContinuationFinishes` | `src/services/tui_turn_state/claude_meta.rs:441` `completed_reply`와 `src/services/claude_tui/readiness/mod.rs:141` `observe_terminal_completion`으로 후속 답을 확인한다. |
-| `AppendMonitorCall` | `src/services/tui_turn_state/claude_meta.rs:620` `monitor_launched_in_parent`가 바인딩된 root assistant의 Monitor 호출을 확인한다. |
-| `AppendMonitorResult` | [claude_meta (Monitor 구현 당시 L635-644)](https://github.com/itismyfield/AgentDesk/blob/7d373887f520bcf166c118d5c49b51cc7cd104bd/src/services/tui_turn_state/claude_meta.rs#L635-L644)의 root user 결과와 [claude_meta (Monitor 구현 당시 L663)](https://github.com/itismyfield/AgentDesk/blob/7d373887f520bcf166c118d5c49b51cc7cd104bd/src/services/tui_turn_state/claude_meta.rs#L663) `monitor_launch_id`가 동일 도구 ID와 실행 결과를 증명한다. |
+| `AppendMonitorCall` | 모델은 현재 source에 바인딩된 root assistant의 Monitor 호출을 기록한다. |
+| `AppendMonitorResult` | 모델은 root user의 도구 결과가 같은 Monitor 호출 ID에 속하고 실행을 확인할 때만 인정한다. |
 | `AppendMonitorClose` | `src/services/claude_tui/host_input/busy/herdr.rs:369` `background_parent_completed`가 현재 source의 `observe_terminal_completion`을 요구한다. |
 | `OwnerInput` | `src/services/discord/queue_io/input_owner/admission.rs:47` `admit`이 원본을 받고 `src/services/discord/queue_io/input_owner/drive.rs:443` `run_pass`가 front를 처리한다. |
 | `CheckAdmits` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:435` `hand_busy` → `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:38` `running` → `src/services/discord/queue_io/input_owner/claude_handoff.rs:670` `observe_busy` → `src/services/claude_tui/host_input/busy/herdr.rs:332` `observe`. 유휴·source 없음이면 `turn_completion_pending`을 반환한다. |

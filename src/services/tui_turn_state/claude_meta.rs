@@ -415,20 +415,6 @@ impl<'a> ClaudeRecord<'a> {
         !self.sidechain && matches!(self.kind, Kind::Assistant | Kind::Result)
     }
 
-    pub(crate) fn classifier_target(self, session: Option<&str>) -> Option<&'a str> {
-        if self.kind != Kind::Refusal
-            || self.sidechain
-            || session
-                .zip(self.raw["sessionId"].as_str())
-                .is_some_and(|(a, b)| a != b)
-        {
-            return None;
-        }
-        self.raw["refusedUserMessageUuid"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty())
-    }
-
     pub(crate) fn prompt_id(self) -> Option<&'a str> {
         self.root_prompt()
             .then(|| self.raw["uuid"].as_str())
@@ -437,7 +423,7 @@ impl<'a> ClaudeRecord<'a> {
     }
 
     pub(super) fn turn_state(self) -> Option<TuiTurnState> {
-        if self.sidechain {
+        if self.sidechain || self.api_refusal() {
             return None;
         }
         self.kind.turn_state(self.interrupted())
@@ -487,7 +473,7 @@ impl<'a> ClaudeRecord<'a> {
     }
 
     fn opens_turn(self) -> bool {
-        if self.sidechain {
+        if self.sidechain || self.api_refusal() {
             return false;
         }
         use Kind::*;

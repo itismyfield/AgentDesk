@@ -413,6 +413,7 @@ jobs:
               - 'src/services/discord/runtime_bootstrap/**'
               - 'src/services/discord/runtime_store.rs'
               - 'src/services/discord/runtime_store/**'
+              - 'src/services/discord/safety_refusal.rs'
               - 'src/services/discord/session_idle_cleanup.rs'
               - 'src/services/discord/session_locator.rs'
               - 'src/services/discord/settings/**'
@@ -1059,8 +1060,21 @@ jobs:
   # Scope workers use the same archive and isolated PostgreSQL as the sweep.
   rust_scope:
     name: Rust tests (worker ${{ matrix.worker }})
-    needs: [changes, rust_build]
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}
+    needs: [changes, rust_build, fake_e2e, lint, scripts, scripts_census, scripts_contracts, scripts_contracts2, scripts_contracts3, scripts_e2e, scripts_guards, dashboard, test_non_lib]
+    if: >-
+      ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
+      (needs.fake_e2e.result == 'success' || needs.fake_e2e.result == 'skipped') &&
+      (needs.lint.result == 'success' || needs.lint.result == 'skipped') &&
+      (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') &&
+      (needs.scripts_census.result == 'success' || needs.scripts_census.result == 'skipped') &&
+      (needs.scripts_contracts.result == 'success' || needs.scripts_contracts.result == 'skipped') &&
+      (needs.scripts_contracts2.result == 'success' || needs.scripts_contracts2.result == 'skipped') &&
+      (needs.scripts_contracts3.result == 'success' || needs.scripts_contracts3.result == 'skipped') &&
+      (needs.scripts_e2e.result == 'success' || needs.scripts_e2e.result == 'skipped') &&
+      (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') &&
+      (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') &&
+      (needs.test_non_lib.result == 'success' || needs.test_non_lib.result == 'skipped') &&
+      needs.rust_build.outputs.scope_workers != '[]' }}
     runs-on: >-
       ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' &&
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
@@ -1122,9 +1136,20 @@ jobs:
 
   rust_tests:
     name: Rust tests (worker ${{ matrix.worker }})
-    needs: [changes, rust_build, rust_scope]
+    needs: [changes, rust_build, rust_scope, fake_e2e, lint, scripts, scripts_census, scripts_contracts, scripts_contracts2, scripts_contracts3, scripts_e2e, scripts_guards, dashboard, test_non_lib]
     if: >-
       ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
+      (needs.fake_e2e.result == 'success' || needs.fake_e2e.result == 'skipped') &&
+      (needs.lint.result == 'success' || needs.lint.result == 'skipped') &&
+      (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') &&
+      (needs.scripts_census.result == 'success' || needs.scripts_census.result == 'skipped') &&
+      (needs.scripts_contracts.result == 'success' || needs.scripts_contracts.result == 'skipped') &&
+      (needs.scripts_contracts2.result == 'success' || needs.scripts_contracts2.result == 'skipped') &&
+      (needs.scripts_contracts3.result == 'success' || needs.scripts_contracts3.result == 'skipped') &&
+      (needs.scripts_e2e.result == 'success' || needs.scripts_e2e.result == 'skipped') &&
+      (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') &&
+      (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') &&
+      (needs.test_non_lib.result == 'success' || needs.test_non_lib.result == 'skipped') &&
       (needs.rust_scope.result == 'success' ||
       (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}
     runs-on: >-
@@ -1338,7 +1363,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh 0f748154c6fa5aea60c9f7e28153cfcf25030e68aeffe12dd3af39a7b9dbf190
+          pin scripts/check-ci-runner-hardening.sh 0cad9edc24d7d1f5620d9ebe7fbb021a3bac5e796fd6c6e81adff7506a2149a7
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

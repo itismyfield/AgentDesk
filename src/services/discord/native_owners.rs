@@ -46,8 +46,11 @@ pub struct NativeClearPorts<C> {
 type Drive<C> =
     for<'a> fn(&'a Arc<C>, &'a ChannelOwner, &'a AttemptId) -> PortFuture<'a, Result<bool, String>>;
 
-type Cancel<R> =
-    for<'a> fn(&'a ChannelOwner, &'a AttemptId, &'a R) -> PortFuture<'a, Result<(), String>>;
+type Cancel<R> = for<'a> fn(
+    &'a ChannelOwner,
+    &'a AttemptId,
+    Option<&'a R>,
+) -> PortFuture<'a, Result<(), String>>;
 
 pub(in crate::services::discord) struct Effects<C, R> {
     pub(in crate::services::discord) drive: Drive<C>,
