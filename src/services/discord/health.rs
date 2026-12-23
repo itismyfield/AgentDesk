@@ -30,7 +30,6 @@ pub(super) use consumer_ports::registry_for;
 pub(crate) use consumer_ports::resume_ports;
 mod headless_turn;
 pub(in crate::services::discord) mod mailbox;
-pub(crate) mod o_transition;
 mod provider_probe;
 mod provider_reasons;
 pub(crate) use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};

@@ -151,6 +151,10 @@ impl StoreError {
             io: None,
         })
     }
+
+    pub(in crate::services::tui_o) fn would_block(&self) -> bool {
+        matches!(self, Self::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
+    }
 }
 
 impl From<io::Error> for StoreError {
