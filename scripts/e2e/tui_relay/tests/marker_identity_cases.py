@@ -67,7 +67,8 @@ class MarkerIdentity(unittest.TestCase):
                                       if assertions.is_our_send(m) and marker in m["content"])
                         self.assertIn(marker, prompt["content"])
                         self.assertTrue(any(marker in str(item["spec"]) for item in result["assertions"]))
-                    self.assertEqual(accepted, expected)
+                    recall = expected[0].replace(":T1]", ":RECALL]")
+                    self.assertEqual(accepted, [*expected, recall])
                     report = {"run_id": run, "cell": cell, "channel_id": fixtures.CHANNELS[cell],
                               "coverage_class_violations": [], "scenarios": [result]}
                     outcome = smoke.classify(report=report, scenario_id=scenario_id, cell=cell,
