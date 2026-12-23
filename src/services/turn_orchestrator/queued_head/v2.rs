@@ -740,7 +740,7 @@ impl Owner {
         self.snapshot
             .closed
             .refusals()
-            .filter(|r| r.input.attempt.is_none())
+            .filter(|r| r.input.attempt.is_none() && r.notice.kind == refused::READINESS_UNPROVEN)
             .any(|refused| {
                 let id = &refused.input.identity;
                 id.primary == message

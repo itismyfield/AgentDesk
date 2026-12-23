@@ -1092,3 +1092,65 @@ async fn only_confirmed_originals_retry_after_receipt_and_restart() {
     restored.delivery_event(Ack(run, 102)).await.unwrap();
     assert!(restored.pending_reactions().is_empty());
 }
+
+#[tokio::test]
+async fn an_open_clear_keeps_the_reservation_it_captured_until_it_is_confirmed() {
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let channel = 905437;
+    let mut store = open_native(&root, channel);
+    let mailbox = queue(&root, channel, json!([queued(channel, &[42], &[])])).await;
+    let (key, item) = reserve_queued(&mailbox, "captured").await;
+    let persistence = || QueuePersistenceContext::new(&ProviderKind::Claude, "p4b", None);
+    let captured = mailbox.v2_request(move |slot| {
+        let owner = slot.as_mut().unwrap();
+        owner.capture_native_clear(&persistence(), ChannelId::new(channel), |_| false)
+    });
+    let (fence, settled) = captured.await.unwrap();
+    let targets = ClearTargets {
+        originals: fence.originals(),
+        ..Default::default()
+    };
+    let request = uuid::Uuid::new_v4();
+    let clear = ClearFence {
+        request,
+        epoch: store.settlement().epoch(),
+        revision: store.settlement().revision(),
+        episode: None,
+        targets: targets.clone(),
+        selector: SelectorExpectation::VerifiedAbsent,
+        queue: Some(fence.clone()),
+        host: None,
+    };
+    let clear = SettlementEvent::Clear(ClearEvent::Fence(Box::new(clear)));
+    fixtures::commit(&mut store, clear).unwrap();
+
+    let prepared = store.prepare_first_key(&mailbox, &key, &item, 1).await;
+    assert_eq!(prepared.err(), Some(Refused(AdmissionHeld)));
+    for selected in [None, Some(42)] {
+        let revoked = store.revoke_waiting_reservation(&mailbox, selected).await;
+        assert_eq!(revoked, Err(Refused(AdmissionHeld)));
+    }
+    store.release_unissued(&mailbox, &key).await.unwrap();
+    assert!(!on_queue(&mailbox).await["head_injection"].is_null());
+
+    let removed = mailbox.v2_request(move |slot| {
+        let (owner, channel) = (slot.as_mut().unwrap(), ChannelId::new(channel));
+        owner.remove_native_clear(&persistence(), channel, request, &fence, &settled)
+    });
+    removed.await.unwrap();
+    let permit = store.settlement().clear_permit().unwrap();
+    for ack in [
+        ClearAck::Removed(targets),
+        ClearAck::Selector(SelectorResult::VerifiedAbsent),
+        ClearAck::Host(ClearHostResult::VerifiedAbsent),
+        ClearAck::MemoryApplied,
+    ] {
+        let ack = SettlementEvent::Clear(ClearEvent::Ack(permit, ack));
+        fixtures::commit(&mut store, ack).unwrap();
+    }
+    assert!(store.settlement().clear_fence().unwrap().confirmed());
+    assert_eq!(on_queue(&mailbox).await["items"], json!([]));
+}

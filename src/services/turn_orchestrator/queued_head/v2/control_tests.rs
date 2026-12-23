@@ -320,3 +320,116 @@ fn native_clear_removes_only_the_fenced_archived_cohort() {
         assert_eq!(after["retained_inputs"][0]["disposition"], "native_held");
     });
 }
+
+fn unit() -> PreparedPayload {
+    PreparedPayload {
+        frame: "frame".into(),
+        digest: "digest".into(),
+        attribution: json!({}),
+        followers: Vec::new(),
+    }
+}
+
+async fn queued(channel: ChannelId, items: Vec<PendingQueueItem>) -> ChannelMailboxHandle {
+    let path =
+        super::super::super::pending_queue_file_path(&ctx().provider, &ctx().token_hash, channel)
+            .unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let handle = ChannelMailboxRegistry::default().handle(channel);
+    handle.v2_adopt(path, "control".into()).await.unwrap();
+    let enqueue = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        for item in &items {
+            assert!(owner.enqueue_fixture(item).map_err(String::from)?);
+        }
+        Ok(())
+    });
+    enqueue.await.unwrap();
+    handle
+}
+
+#[test]
+fn a_clear_removes_the_reservation_it_captured_or_met_and_refuses_its_replay_for_a_day() {
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    let _root = TestRuntimeRootGuard::new();
+    let automatic = SYNTHETIC_KEY_BASE + 9_054;
+    run(async {
+        for (n, case) in ["captured", "released", "late", "restarted"]
+            .into_iter()
+            .enumerate()
+        {
+            let channel = ChannelId::new(7_272_810 + n as u64);
+            let handle = queued(channel, vec![item(automatic)]).await;
+            let cleared = handle.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let reserved = match case {
+                    "late" => None,
+                    _ => Some(owner.reserve(attempt(300), unit())?),
+                };
+                let (fence, settled) = owner.capture_native_clear(&ctx(), channel, |_| false)?;
+                match (case, reserved) {
+                    ("released", Some(key)) => assert!(owner.release_reserved(&key)?),
+                    ("late", _) => drop(owner.reserve(attempt(300), unit())?),
+                    ("restarted", _) => {
+                        *owner = Owner::adopt(owner.path.clone(), "control".into())?
+                    }
+                    _ => {}
+                }
+                let request = uuid::Uuid::new_v4();
+                owner.remove_native_clear(&ctx(), channel, request, &fence, &settled)?;
+                assert!(owner.snapshot.head_injection.is_none(), "{case}");
+                assert!(owner.snapshot.items.is_empty(), "{case}");
+                let now = chrono::Utc::now().timestamp_millis() as u64;
+                let refused = |owner: &mut Owner, at| {
+                    Ok::<_, String>(owner.replay_evidence(at)?.held.contains(&automatic))
+                };
+                assert!(refused(owner, now)?, "{case}");
+                assert!(!refused(owner, now + 86_460_000)?, "{case}");
+                Ok(())
+            });
+            cleared
+                .await
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+        }
+    });
+}
+
+#[test]
+fn a_front_reserved_but_never_sent_waits_and_is_cancelled_alone() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let handle = queued(ChannelId::new(7_272_820), vec![item(300), item(301)]).await;
+        let released = handle.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            owner.reserve(attempt(300), unit())?;
+            assert_eq!((owner.waiting(), owner.cancelable().len()), (2, 2));
+            owner.release_cancelled(Some(300))
+        });
+        released.await.unwrap();
+        let cancelled = handle.cancel_queued_primary_message(MessageId::new(300), ctx());
+        assert_eq!(cancelled.await.removed.unwrap().message_id.get(), 300);
+        assert_eq!(ids(&v2(&handle).await), [301]);
+    });
+}
+
+#[test]
+fn a_reservation_whose_save_was_unconfirmed_returns_to_the_queue() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let handle = queued(ChannelId::new(7_272_821), vec![item(300)]).await;
+        let released = handle.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            owner.fault = Fault::Sync;
+            assert!(owner.reserve(attempt(300), unit()).is_err());
+            owner.fault = Fault::None;
+            owner.release_unconfirmed("nonce-other")?;
+            assert!(owner.pending.is_some());
+            owner.release_unconfirmed("nonce-300")?;
+            let disk = std::fs::read_to_string(&owner.path).map_err(|e| e.to_string())?;
+            assert!(!disk.contains("nonce-300"), "{disk}");
+            assert!(owner.front().is_some());
+            Ok(())
+        });
+        released.await.unwrap();
+    });
+}

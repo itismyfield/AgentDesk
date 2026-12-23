@@ -25,8 +25,7 @@ impl Owner {
         next.cancel_refused_continuation(&members);
         // The attempt's tickets end with it; their receipts keep a retry of them a duplicate.
         let attempt = &key.attempt;
-        (next.admission_binds)
-            .retain(|b| !matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt));
+        next.drop_attempt_binds(attempt);
         next.closed.refuse(RefusedInput {
             input: RefusalKey {
                 identity: key.identity.clone(),
@@ -58,15 +57,43 @@ impl Owner {
         attempt: Option<&AttemptIdentity>,
     ) -> Option<Result<(), String>> {
         let mut next = self.snapshot.clone();
-        let entry = next
+        let (mut known, mut pending) = (false, false);
+        for entry in next
             .closed
             .refusals_mut()
-            .find(|r| &r.input.identity == identity && r.input.attempt.as_ref() == attempt)?;
-        if entry.notice.enqueued {
-            return Some(Ok(()));
+            .filter(|r| &r.input.identity == identity && r.input.attempt.as_ref() == attempt)
+        {
+            known = true;
+            if !entry.notice.enqueued {
+                entry.notice.enqueued = true;
+                pending = true;
+                break;
+            }
         }
-        entry.notice.enqueued = true;
-        Some(self.commit(next))
+        if pending {
+            return Some(self.commit(next));
+        }
+        known.then_some(Ok(()))
+    }
+}
+
+#[cfg(unix)]
+impl Owner {
+    pub(crate) fn replay_evidence(&mut self, now: u64) -> Result<ReplayEvidence, String> {
+        self.recover()?;
+        let mut closed = self.snapshot.closed.clone();
+        closed.expire(now);
+        let ids = |identity: &QueueIdentity| {
+            (identity.sources.iter().map(|s| s.message_id)).collect::<Vec<_>>()
+        };
+        let settled: std::collections::BTreeSet<u64> =
+            closed.terminals().flat_map(|t| ids(&t.identity)).collect();
+        let refused = closed.refusals().flat_map(|r| &r.members);
+        let held = (self.snapshot.held_sources().owed.into_iter())
+            .chain(refused.flat_map(|member| ids(&member.identity)))
+            .chain(settled.iter().copied())
+            .collect();
+        Ok(ReplayEvidence { held, settled })
     }
 }
 
@@ -75,6 +102,35 @@ pub(super) fn refused_member(item: &PendingQueueItem) -> RefusedMember {
     RefusedMember {
         identity: sources::identity(item),
         fingerprint: source_admission::digest(&source_admission::canonical(item)),
+    }
+}
+
+impl Closed {
+    pub(super) fn refuse_replay(&mut self, item: &PendingQueueItem, now: u64) {
+        use crate::services::tui_input::input_key::is_discord_key;
+        let identity = sources::identity(item);
+        if identity
+            .sources
+            .iter()
+            .all(|s| is_discord_key(s.message_id))
+        {
+            return;
+        }
+        let mut notice = NoticeIntent {
+            kind: String::new(),
+            enqueued: true,
+        };
+        notice.mark_cleared();
+        self.refuse(RefusedInput {
+            input: RefusalKey {
+                identity,
+                attempt: None,
+            },
+            members: vec![refused_member(item)],
+            reason: "original_removed".into(),
+            notice,
+            refused_at_ms: now,
+        });
     }
 }
 

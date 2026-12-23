@@ -476,8 +476,7 @@ impl Owner {
             self.granted = None;
         }
         let attempt = &key.attempt;
-        (next.admission_binds)
-            .retain(|b| !matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt));
+        next.drop_attempt_binds(attempt);
         self.commit(next)?;
         self.held = Some(message);
         // A proven-unsent paste can never be observed, so its ledger entry is forgotten.
@@ -500,6 +499,96 @@ impl Owner {
         }
         let reason = proof.into_reason(&serde_json::to_value(key).map_err(|e| e.to_string())?)?;
         self.retain_known_not_sent(key, reason)
+    }
+
+    fn without_head(&self) -> Result<(SnapshotV2, InputAttempt), String> {
+        let mut next = self.snapshot.clone();
+        let released = (next.head_injection.take()).ok_or("pre-key reservation missing")?;
+        if !super::front_holds(&next.items, &released) {
+            return Err("pre-key reservation no longer holds its input".into());
+        }
+        next.rebind_queued(&released);
+        Ok((next, released))
+    }
+
+    fn reserves(&self, key: &AttemptRef) -> bool {
+        (self.snapshot.head_injection.as_ref())
+            .is_some_and(|head| head.phase == HeadPhase::Reserved && key.matches(head))
+    }
+
+    pub fn release_reserved(&mut self, key: &AttemptRef) -> Result<bool, String> {
+        self.recover()?;
+        if !self.reserves(key) {
+            return Ok(false);
+        }
+        let (next, _) = self.without_head()?;
+        self.commit(next)?;
+        Ok(true)
+    }
+
+    pub fn release_unconfirmed(&mut self, nonce: &str) -> Result<(), String> {
+        let head = (self.pending.as_ref()).and_then(|(_, next)| next.head_injection.as_ref());
+        let Some(key) = head.and_then(|head| {
+            let attempt = head.attempt.clone().filter(|a| a.nonce == nonce)?;
+            Some(AttemptRef {
+                identity: head.identity.clone(),
+                attempt,
+            })
+        }) else {
+            return Ok(());
+        };
+        (self.release_reserved(&key))
+            .or_else(|_| self.release_reserved(&key))
+            .map(drop)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn retain_settled(
+        &mut self,
+        key: &AttemptRef,
+        refused: &[(u64, String)],
+        now: u64,
+    ) -> Result<(), String> {
+        self.recover()?;
+        if !self.reserves(key) {
+            return Err("stale settled reservation".into());
+        }
+        let (mut next, unit) = self.without_head()?;
+        let members: Vec<PendingQueueItem> = unit.members().cloned().collect();
+        let mut dropped = Vec::new();
+        for (index, item) in members.iter().enumerate().rev() {
+            let ids = (sources::identity(item).sources.into_iter()).map(|s| s.message_id);
+            let (gone, kept): (Vec<u64>, Vec<u64>) =
+                ids.partition(|id| refused.iter().any(|(refused, _)| refused == id));
+            let Some((_, reason)) = refused.iter().find(|(id, _)| gone.contains(id)) else {
+                continue;
+            };
+            next.owe_queued([index], TerminalOutcome::Failed, now);
+            let split = source_admission::without_sources(item, &gone)
+                .zip(source_admission::without_sources(item, &kept));
+            let (rest, ended) = match split {
+                Some((rest, ended)) => (Some(rest), RetainedInput::prior_delivery(&ended, reason)),
+                None if kept.is_empty() => (None, RetainedInput::prior_delivery(item, reason)),
+                None => (None, RetainedInput::opaque_unsent(item)),
+            };
+            next.replace_queued(index, rest);
+            next.retained_inputs.retain(|old| {
+                old.input.attempt.is_some()
+                    || !source_admission::same_original(&old.input.original, &ended.input.original)
+            });
+            next.retained_inputs.push(ended);
+            dropped.push(item.clone());
+        }
+        super::effort_continue::close_dropped(
+            &mut next,
+            super::effort_continue::Dropped::Only(&dropped),
+        );
+        for item in &dropped {
+            next.handoff_input_left(&sources::identity(item));
+        }
+        self.commit(next)?;
+        self.revoke_front();
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -528,15 +617,7 @@ impl Owner {
             if let Some(reason) = reason {
                 self.retain_known_not_sent(key, reason)?;
             } else {
-                let mut next = self.snapshot.clone();
-                let released = next
-                    .head_injection
-                    .take()
-                    .ok_or("native pre-key reservation missing")?;
-                if !super::front_holds(&next.items, &released) {
-                    return Err("native pre-key reservation no longer holds its input".into());
-                }
-                next.rebind_queued(&released);
+                let (next, _) = self.without_head()?;
                 self.commit(next)?;
             }
         } else {
@@ -682,7 +763,10 @@ impl RetainedInput {
                 (
                     Some(RetainedDisposition::KnownNotSent | RetainedDisposition::OpaqueUnsent),
                     "retained_retry_required"
-                ) | (None, "unconfirmed")
+                ) | (
+                    None | Some(RetainedDisposition::KnownNotSent),
+                    "unconfirmed"
+                )
             ) || (self.disposition.is_none()
                 && self.notice.is_cleared()
                 && matches!(self.reason, RetainedReason::Unconfirmed))))

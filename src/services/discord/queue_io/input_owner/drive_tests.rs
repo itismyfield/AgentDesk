@@ -213,6 +213,54 @@ async fn cancelling_the_last_held_front_stops_its_watch_until_new_input() {
     check_cancelled_hold_watch(false).await;
 }
 
+#[tokio::test]
+async fn a_front_whose_reservation_was_refused_waits_for_the_next_wake() {
+    use crate::services::discord::queue_io::input_owner::hold_once::front_wait;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let channel = 7_272_799;
+    let mailbox = owner(&ChannelMailboxRegistry::default(), channel, 1).await;
+    let handed = Arc::new(AtomicUsize::new(0));
+    let (count, queue) = (handed.clone(), mailbox.clone());
+    let handoff: Handoff = Arc::new(move |_| {
+        let (count, queue) = (count.clone(), queue.clone());
+        Box::pin(async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            let refused = queue.v2_request(move |slot| {
+                let owner = slot.as_mut().unwrap();
+                let prepared = prepared(channel, "input 0");
+                let payload =
+                    json!({"frame":"input 0","digest":"","attribution":{},"followers":[]});
+                let key = owner.reserve(
+                    serde_json::from_value(prepared.attempt).unwrap(),
+                    serde_json::from_value(payload).unwrap(),
+                )?;
+                owner.release_reserved(&key)
+            });
+            assert!(refused.await.unwrap());
+            Err(Failure::veto(NoKey::new(Cause::WriterBusy, "writer busy")))
+        })
+    });
+    let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff,
+        settled: Some(Arc::new(move || {
+            let _ = settled.send(());
+            Box::pin(async {})
+        })),
+        notice: None,
+    });
+    wake(drive.clone());
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
+    assert_eq!(handed.load(Ordering::SeqCst), 1);
+    let waiting = front_wait(&mailbox, channel).await.unwrap();
+    assert_eq!(waiting.message_id, original(channel, 0).message_id);
+    assert_eq!(waiting.state.as_deref(), Some("WriterBusy"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn cancelling_the_last_held_front_stops_its_watch_during_settlement() {
     check_cancelled_hold_watch(true).await;

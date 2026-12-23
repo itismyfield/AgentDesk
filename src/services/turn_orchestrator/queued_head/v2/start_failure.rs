@@ -35,6 +35,20 @@ impl RetainedInput {
             },
         }
     }
+
+    pub(super) fn opaque_unsent(original: &PendingQueueItem) -> Self {
+        Self {
+            disposition: Some(RetainedDisposition::OpaqueUnsent),
+            ..Self::unattempted(original, "opaque_unsent".into(), None, false)
+        }
+    }
+
+    pub(super) fn prior_delivery(original: &PendingQueueItem, refusal: &str) -> Self {
+        let reason = format!("prior_delivery: {refusal}");
+        let mut kept = Self::unattempted(original, reason, None, false);
+        kept.notice.kind = "unconfirmed".into();
+        kept
+    }
 }
 
 impl Owner {
@@ -123,17 +137,22 @@ impl Owner {
         true
     }
     pub fn attemptless_notice_enqueued(&mut self, identity: QueueIdentity) -> Result<(), String> {
-        if let Some(told) = self.refusal_told(&identity, None) {
-            return told;
-        }
         let mut next = self.snapshot.clone();
-        let retained = next
-            .retained_inputs
-            .iter_mut()
-            .find(|r| r.input.identity == identity && r.input.attempt.is_none())
-            .ok_or("stale attemptless notice")?;
-        retained.notice.enqueued = true;
-        self.commit(next)
+        let mut known = false;
+        for retained in &mut next.retained_inputs {
+            if retained.input.identity == identity && retained.input.attempt.is_none() {
+                known = true;
+                if !retained.notice.enqueued {
+                    retained.notice.enqueued = true;
+                    return self.commit(next);
+                }
+            }
+        }
+        match self.refusal_told(&identity, None) {
+            Some(told) => told,
+            None if known => Ok(()),
+            None => Err("stale attemptless notice".into()),
+        }
     }
 }
 
