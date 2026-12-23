@@ -519,6 +519,12 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
         nodes_with(&app, "wait_rejected").await,
         ["rejected", "withdrawn"]
     );
+    let (_, detail) = call(&app, ("GET", "/api/campaigns/gate"), None, &Value::Null).await;
+    let gates = detail["gates"].as_array().unwrap().iter();
+    let waiting: Vec<_> = gates.map(|gate| &gate["node_id"]).collect();
+    let mut undecided: Vec<_> = nodes.iter().map(|node| &node["id"]).collect();
+    undecided.retain(|id| !["approved", "rejected", "withdrawn"].contains(&id.as_str().unwrap()));
+    assert_eq!(waiting, undecided, "a decided wait needs nobody");
 
     for owner in [None, Some(0), Some(APPROVER + 2)] {
         let app = app_owned_by(root.path(), pool.clone(), owner);

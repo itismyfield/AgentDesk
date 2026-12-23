@@ -985,3 +985,65 @@ fn native_codex_transcript_uses_only_its_own_context_including_replayed_prefix()
         );
     }
 }
+
+#[test]
+fn native_codex_completed_items_become_timed_spans() {
+    use crate::db::session_transcripts::headless_final_message;
+    use serde_json::{Value, json};
+
+    let opened: chrono::DateTime<chrono::Utc> = "2026-12-05T03:00:00.250Z".parse().unwrap();
+    let at = |ms: i64| json!(opened.timestamp_millis() + ms);
+    let item = |turn: &str, kind: &str, id: &str, from: Value, to: Value| {
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":turn,
+            "started_at_ms":from,"completed_at_ms":to,
+            "item":{"type":kind,"id":id,"command":["pwd"]}}})
+    };
+    let command = |id: &str, from, to| item("ours", "CommandExecution", id, from, to);
+    let mut rows = vec![
+        json!({"type":"event_msg","timestamp":opened,
+            "payload":{"type":"task_started","turn_id":"ours"}}),
+        command("command", at(100), at(350)),
+        item("ours", "McpToolCall", "mcp", at(400), at(400)),
+        item("next", "CommandExecution", "other-turn", at(100), at(350)),
+        item("ours", "AgentMessage", "message", at(100), at(350)),
+        command("reversed", at(350), at(100)),
+        command("before-the-turn", at(-1), at(100)),
+        command("no-start", Value::Null, at(100)),
+        command("no-end", at(100), Value::Null),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+            "content":[{"type":"output_text","text":"answer"}]}}),
+        command("after-the-answer", at(500), at(900)),
+    ];
+    rows.extend((0..600).map(|n| command(&format!("flood-{n}"), at(n), at(n))));
+    rows.push(json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"ours"}}));
+    let mut buffer: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    let mut tools = WatcherToolState::new();
+    tools.set_provider(&ProviderKind::Codex);
+    let (mut state, mut response) = (StreamLineState::new(), String::new());
+    let outcome = process_watcher_lines(&mut buffer, &mut state, &mut response, &mut tools);
+    assert!(outcome.found_result);
+    assert_eq!(response, "answer");
+
+    let events = serde_json::to_value(&tools.transcript_events).unwrap();
+    let (result, spans) = events.as_array().unwrap().split_last().unwrap();
+    let span = |name: &str, id: &str, offset_ms: i64, exec_ms: u64| {
+        json!({"kind":"task","tool_name":name,"is_error":false,"span_id":id,
+            "offset_ms":offset_ms,"exec_ms":exec_ms})
+    };
+    let expected = [
+        span("CommandExecution", "command", 100, 250),
+        span("McpToolCall", "mcp", 400, 0),
+        span("CommandExecution", "after-the-answer", 500, 400),
+    ];
+    assert_eq!(spans.len(), 512, "a turn keeps a bounded number of spans");
+    assert_eq!(spans[..3], expected);
+
+    let mut answer = result.clone();
+    answer["kind"] = json!("assistant");
+    let saved = json!([answer, expected[2], result, expected[2]]);
+    let answer = headless_final_message("codex", &saved).unwrap();
+    assert_eq!(
+        answer.text, "answer",
+        "a late command never hides the answer"
+    );
+}
