@@ -108,7 +108,7 @@ pub struct UnitDeriver {
     provider: ShadowProvider,
     seals: SealRegistry,
     pub(super) cards: Option<ToolCardRun>,
-    summary: Option<TurnSummaryRun>,
+    pub(super) summary: Option<TurnSummaryRun>,
     committed_tool_results: Option<HashSet<String>>,
     output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
@@ -626,6 +626,11 @@ impl UnitDeriver {
                     }
                 }
             }
+        }
+        if !self.child
+            && let Some(summary) = &mut self.summary
+        {
+            summary.observe_thoughts(&value, &out);
         }
         if let Some(origin) = &self.output_origin {
             for item in &mut out {

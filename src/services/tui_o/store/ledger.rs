@@ -51,6 +51,10 @@ pub enum LocalRetryMark {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LedgerEntry {
+    ThoughtTranslation {
+        seen: Box<PostConfirmation>,
+        payload: String,
+    },
     ToolCard {
         entry: Box<tool_cards::CardEntry>,
     },
@@ -166,6 +170,16 @@ pub struct PostConfirmation {
 
 impl PostConfirmation {
     pub(crate) fn new(serial: u64, piece: &PieceRecord, msg_id: u64, bot_id: u64) -> Self {
+        Self::readback(serial, piece, msg_id, bot_id, &piece.payload)
+    }
+
+    pub(crate) fn readback(
+        serial: u64,
+        piece: &PieceRecord,
+        msg_id: u64,
+        bot_id: u64,
+        source: &str,
+    ) -> Self {
         Self {
             version: 1,
             serial,
@@ -173,7 +187,7 @@ impl PostConfirmation {
             piece_index: piece.piece_index,
             msg_id,
             bot_id,
-            payload_sha256: hex::encode(Sha256::digest(piece.payload.as_bytes())),
+            payload_sha256: hex::encode(Sha256::digest(source.as_bytes())),
         }
     }
 
@@ -244,6 +258,7 @@ pub struct LedgerState {
     /// The initial anchor: no post of this writer can precede it.
     floor: u64,
     posted: HashSet<u64>,
+    pub(crate) thought_translations: HashMap<u64, Box<str>>,
     next_serial: u64,
     open_serial: Option<u64>,
     pieces: BTreeMap<u64, PieceRecord>,
@@ -526,6 +541,20 @@ impl LedgerState {
         posted_payload_thinking: bool,
     ) {
         match entry {
+            LedgerEntry::ThoughtTranslation { seen, payload } => {
+                if !self.piece(seen.serial).is_some_and(|p| {
+                    p.unit_key == seen.unit_key
+                        && p.piece_index == seen.piece_index
+                        && p.outcome == Some(PieceOutcome::Posted(seen.msg_id))
+                }) || payload.is_empty()
+                    || self
+                        .thought_translations
+                        .insert(seen.serial, payload.into())
+                        .is_some()
+                {
+                    self.violate("invalid thought translation".into());
+                }
+            }
             LedgerEntry::ToolCard { entry } => tool_cards::apply(self, *entry),
             LedgerEntry::InputNotice { entry } => {
                 input_notices::settlement::apply(self, at, *entry);

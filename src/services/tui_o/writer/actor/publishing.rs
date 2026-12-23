@@ -320,6 +320,13 @@ where
         if !card_staged {
             actor.edit_tool_cards().await;
         }
+        if restart_ready
+            && sources_resumed
+            && actor.delivery_allowed()
+            && let Some(summary) = &mut actor.deriver.summary
+        {
+            summary.translate_thoughts(&mut actor.writer).await;
+        }
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();
         // A held input notice can survive without replay once its evidence is durable.

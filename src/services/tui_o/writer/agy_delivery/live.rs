@@ -7,11 +7,12 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::super::translate::warn_failure;
 use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
 use super::plan::{
     DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE, STOPPED_FOOTER, failed_footer,
 };
-use super::translate::{ThoughtPiece, Translations, warn_failure};
+use super::translate::{ThoughtPiece, Translations};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     hash_echo, history_floor,

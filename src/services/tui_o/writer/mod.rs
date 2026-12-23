@@ -43,6 +43,7 @@ pub(crate) use tool_cards::render_activity_thought;
 pub use tool_cards::render_activity_tool;
 pub(crate) mod tool_images;
 mod tool_results;
+mod translate;
 pub(crate) mod turn_summary;
 #[cfg(test)]
 mod turn_summary_tests;

@@ -20,6 +20,8 @@ use crate::services::turn_summary_line::{
     Footer, Model, Outcome, claude_failure, codex_terminal_notice, quota, recovery, render,
 };
 
+mod thoughts;
+
 pub const TURN_SUMMARY_OPEN: &str = "turn_summary_open";
 
 pub struct SummaryInputs {
@@ -43,6 +45,7 @@ pub(super) struct TurnSummaryRun {
 }
 
 struct Turn {
+    thoughts: thoughts::Thoughts,
     source: Option<PathBuf>,
     codex_source: Option<SourceId>,
     id: Option<String>,
@@ -168,6 +171,7 @@ impl TurnSummaryRun {
             .filter(|(candidate, _)| id.as_ref() == Some(candidate))
             .map(|(_, model)| model);
         self.open = Some(Turn {
+            thoughts: Default::default(),
             source: self.current_source.clone(),
             codex_source: codex_source.cloned(),
             id,
