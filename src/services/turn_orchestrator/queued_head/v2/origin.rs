@@ -31,12 +31,22 @@ impl SnapshotV2 {
         outcome: TerminalOutcome,
         at_ms: u64,
     ) {
+        self.owe_queued_with_reason(removed, outcome, at_ms, None);
+    }
+
+    pub(super) fn owe_queued_with_reason(
+        &mut self,
+        removed: impl IntoIterator<Item = usize>,
+        outcome: TerminalOutcome,
+        at_ms: u64,
+        retained_reason: Option<&str>,
+    ) {
         for index in removed {
             let Some(message_id) = self.items.get(index).map(|item| item.message_id) else {
                 continue;
             };
             let origins = self.queued_binds(index).flat_map(origins_of).collect();
-            self.owe(message_id, origins, outcome, at_ms);
+            self.owe(message_id, origins, outcome, at_ms, retained_reason);
         }
     }
 
@@ -47,6 +57,16 @@ impl SnapshotV2 {
         outcome: TerminalOutcome,
         at_ms: u64,
     ) {
+        self.owe_attempt_with_reason(input, outcome, at_ms, None);
+    }
+
+    pub(super) fn owe_attempt_with_reason(
+        &mut self,
+        input: &InputAttempt,
+        outcome: TerminalOutcome,
+        at_ms: u64,
+        retained_reason: Option<&str>,
+    ) {
         let Some(attempt) = &input.attempt else {
             return;
         };
@@ -54,7 +74,8 @@ impl SnapshotV2 {
             .filter(|b| matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt))
             .flat_map(origins_of)
             .collect();
-        self.owe(input.original.message_id, origins, outcome, at_ms);
+        let message_id = input.original.message_id;
+        self.owe(message_id, origins, outcome, at_ms, retained_reason);
     }
 
     pub(super) fn owe(
@@ -63,6 +84,7 @@ impl SnapshotV2 {
         origins: Vec<String>,
         outcome: TerminalOutcome,
         at: u64,
+        retained_reason: Option<&str>,
     ) {
         let owed = (self.owed_drop_receipts.iter()).any(|o| o.message_id == message_id);
         if origins.is_empty() || owed {
@@ -73,6 +95,7 @@ impl SnapshotV2 {
             origins,
             outcome,
             at_ms: at,
+            retained_reason: retained_reason.map(str::to_owned),
         });
     }
 }
