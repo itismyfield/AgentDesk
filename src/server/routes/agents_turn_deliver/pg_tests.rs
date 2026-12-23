@@ -303,7 +303,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
         "source":"imessage", "origin_id":"owner-deliver-origin"});
     let body = input.to_string();
     let admitted = || {
-        OWNER_ADOPTS_FOR_TEST.scope(
+        crate::services::discord::OWNER_ADOPTS_FOR_TEST.scope(
             true,
             super::ADMISSION_ENABLED_FOR_TEST
                 .scope(true, deliver(&app, "owner-deliver-agent", &body)),

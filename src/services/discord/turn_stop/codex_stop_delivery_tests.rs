@@ -392,7 +392,6 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
                     &case.shared,
                     &case.provider,
                     case.channel,
-                    true,
                     "!stop",
                 ),
             );
