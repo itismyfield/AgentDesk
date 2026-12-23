@@ -94,15 +94,13 @@ pub(super) use rollout::delivery_record_rollout_health_json;
 pub(in crate::services::discord) use rollout::outcome_is_shadow_delivered;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::write_delivered_frontier;
-#[cfg(all(test, unix))]
-use store::write_proven_gone_equal_range_frontier_at_with_before_lock;
 pub use store::{
     ConfirmedDeliveryReceipt, DeliveredCommit, DeliveredContentFingerprint, DeliveryRecord,
     DeliveryRecordLock, ExactJsonlSourceIdentity, WatcherDeliveryRecordAuthority,
     WatcherOwnerContext, delivery_record_path, lock_record_path, read_record_at,
 };
 use store::{
-    EqualRangeAnchorPolicy, RECENT_DELIVERED_CONTENT_LIMIT, RECENT_DELIVERED_CONTENT_WINDOW_MS,
+    RECENT_DELIVERED_CONTENT_LIMIT, RECENT_DELIVERED_CONTENT_WINDOW_MS,
     WatcherFrontierLockAuthority, append_confirmed_receipt, delivery_owner_context_path,
     mutate_record_at, owner_context_path_or_err, record_path_or_err, write_confirmed_delivery_at,
     write_confirmed_delivery_at_with_lock_authority,
@@ -265,7 +263,6 @@ fn persist_confirmed_frontier_and_receipt(
     tmux_session_name: Option<&str>,
     frontier: DeliveredCommit,
     receipt: Option<ConfirmedDeliveryReceipt>,
-    equal_range_anchor_policy: EqualRangeAnchorPolicy,
     lock_authority: Option<WatcherFrontierLockAuthority<'_>>,
 ) -> Result<(), String> {
     match receipt {
@@ -280,7 +277,6 @@ fn persist_confirmed_frontier_and_receipt(
                 &record_path_or_err(provider, offset_authority_channel.get())?,
                 frontier,
                 receipt,
-                equal_range_anchor_policy,
                 lock_authority,
             )
         }
@@ -296,7 +292,6 @@ fn persist_confirmed_frontier_and_receipt(
                 tmux_session_name,
                 frontier,
                 None,
-                equal_range_anchor_policy,
                 lock_authority,
                 || {},
             )
@@ -509,7 +504,6 @@ fn shadow_mirror_delivered_frontier_inner(
         tmux_session_name,
         frontier,
         receipt,
-        EqualRangeAnchorPolicy::PreserveExisting,
         lock_authority,
     ) {
         tracing::error!(
@@ -1506,81 +1500,6 @@ mod tests {
         assert!(
             record.confirmed_deliveries.is_empty(),
             "caller-held session identity must not synthesize an exact receipt"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn proven_gone_reanchor_blocked_writer_preserves_concurrent_anchor_swap_4911() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let owner = 4_911_661;
-        let tmux = "AgentDesk-claude-phase-a-r5-reanchor-race";
-        let generation = set_phase_a_generation(tmux, 1_700_491_661);
-        let path = record_path_or_err(&provider, owner).expect("record path");
-        let range = (100, 300);
-        let gone_anchor = (4_911_662, 4_911_663);
-        write_delivered_frontier(
-            &provider,
-            owner,
-            tmux,
-            DeliveredCommit {
-                range,
-                generation_mtime_ns: generation,
-                attempts: 1,
-                panel_channel_id: Some(gone_anchor.0),
-                panel_msg_id: Some(gone_anchor.1),
-            },
-        )
-        .expect("seed anchor later proved gone");
-
-        let held_lock = lock_record_path(&path).expect("hold record lock");
-        let stale_path = path.clone();
-        let stale_tmux = tmux.to_string();
-        let (about_to_lock_tx, about_to_lock_rx) = std::sync::mpsc::channel();
-        let stale_writer = std::thread::spawn(move || {
-            write_proven_gone_equal_range_frontier_at_with_before_lock(
-                &stale_path,
-                &stale_tmux,
-                gone_anchor,
-                DeliveredCommit {
-                    range,
-                    generation_mtime_ns: generation,
-                    attempts: 2,
-                    panel_channel_id: Some(4_911_664),
-                    panel_msg_id: Some(4_911_665),
-                },
-                || about_to_lock_tx.send(()).expect("signal lock attempt"),
-            )
-        });
-        about_to_lock_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("re-anchor writer reached record lock");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(!stale_writer.is_finished(), "re-anchor writer must block");
-
-        let swapped_frontier = DeliveredCommit {
-            range,
-            generation_mtime_ns: generation,
-            attempts: 3,
-            panel_channel_id: Some(4_911_666),
-            panel_msg_id: Some(4_911_667),
-        };
-        let swapped_record = DeliveryRecord {
-            delivered_frontier: Some(swapped_frontier),
-            ..DeliveryRecord::default()
-        };
-        write_record_at(&path, &swapped_record).expect("install concurrent anchor swap");
-        drop(held_lock);
-
-        stale_writer
-            .join()
-            .expect("join re-anchor writer")
-            .expect("anchor mismatch is a conservative no-op");
-        assert_eq!(
-            read_record_at(&path),
-            Some(swapped_record),
-            "the under-lock anchor CAS must preserve the concurrent whole commit"
         );
     }
 

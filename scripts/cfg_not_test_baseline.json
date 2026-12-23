@@ -1,7 +1,7 @@
 {
   "src/domain/file_sync.rs": 1,
   "src/domain/outbound/key.rs": 2,
-  "src/domain/outbound/result.rs": 3,
+  "src/domain/outbound/result.rs": 1,
   "src/lib.rs": 1,
   "src/services/claude/herdr_turn.rs": 1,
   "src/services/claude/herdr_turn/first_input.rs": 2,
@@ -55,7 +55,7 @@
   "src/services/tui_o/writer/host/first_init.rs": 1,
   "src/services/tui_o/writer/input_notices.rs": 1,
   "src/services/tui_o/writer/input_notices/admission.rs": 1,
-  "src/services/tui_o/writer/mod.rs": 2,
+  "src/services/tui_o/writer/mod.rs": 1,
   "src/services/tui_o/writer/rotation.rs": 1,
   "src/services/tui_prompt_dedupe.rs": 1,
   "src/services/tui_prompt_dedupe/runtime_binding/codex_verified/provenance/admission.rs": 1

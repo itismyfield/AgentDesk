@@ -69,7 +69,7 @@ pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
 pub mod workspaces;
-pub use workspaces::{ProjectsConfig, WorkspaceConfig};
+pub use workspaces::{JudgeEval, ProjectsConfig, WorkspaceConfig};
 
 /// The last validated daemon config; absent until boot installs it.
 /// This read never loads a file or installs fallback defaults.

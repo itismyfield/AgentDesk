@@ -42,7 +42,7 @@ pub(crate) fn upload(body: &mut Value, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn image_format(bytes: &[u8]) -> Option<&'static str> {
+pub(super) fn image_format(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\xff\xd8") {
         let mut decoder = jpeg_decoder::Decoder::new(bytes);
         decoder.set_max_decoding_buffer_size(64_000_000);

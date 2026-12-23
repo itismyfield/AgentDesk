@@ -109,7 +109,6 @@ pub trait DiscordOutboundClient: Send + Sync {
         target_channel: &str,
         content: &str,
         _nonce: &str,
-        _enforce_nonce: bool,
     ) -> Result<String, DispatchMessagePostError> {
         self.post_message(target_channel, content).await
     }
@@ -122,7 +121,6 @@ pub trait DiscordOutboundClient: Send + Sync {
         reference_channel: &str,
         reference_message: &str,
         _nonce: &str,
-        _enforce_nonce: bool,
     ) -> Result<String, DispatchMessagePostError> {
         self.post_message_with_reference(
             target_channel,
