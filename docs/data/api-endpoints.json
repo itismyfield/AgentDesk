@@ -6882,7 +6882,7 @@
   },
   {
     "category": "queue",
-    "description": "Registered tools of one workspace: argv, lane providers, resource, measures, failure classes, price and batch size, plus the shared resource limits.",
+    "description": "Registered tools of one workspace: argv, lane providers, resource, measures, failure classes, price, batch size and params, plus the shared resource limits. Every tool has params: each declared key maps to permitted JSON values; an empty list accepts any value.",
     "method": "GET",
     "params": {
       "id": {
@@ -6982,7 +6982,7 @@
   },
   {
     "category": "queue",
-    "description": "Save a new definition revision after checking it against the workspace tools. Started items keep the revision they pinned. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Save or preview a revision after validating registered tools, measures, and run.with or skip_if.with parameters. Unknown keys and disallowed values return 422 pipeline_invalid with the location, code and parameter name. Returns dry_run, revision (current for previews), new_definition_items (unpinned, not cancelled), and old_definition_items (pinned, not done or cancelled). Both counts exclude evaluations. No item is repinned by a save. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PUT",
     "params": {
       "definition": {

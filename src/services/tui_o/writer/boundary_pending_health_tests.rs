@@ -184,3 +184,24 @@ fn c07_capture_excludes_suspended_pending_but_counts_retired_pending_across_resu
             .all(|link| matches!(link.boundary, Boundary::Pending { .. }))
     );
 }
+
+#[test]
+fn resume_only_raises_a_pending_boundary_for_the_current_source() {
+    let (harness, [current, old], bindings) = fixture();
+    for retired in [false, true] {
+        harness.channel().set_retired(&old, retired).unwrap();
+        Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone())
+            .resume(
+                &mut harness.writer(),
+                &mut UnitDeriver::new(CHANNEL, ShadowProvider::Claude),
+                &mut VecDeque::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            harness.alarms.taken(),
+            [WriterAlarm::BoundaryPending {
+                source: current.clone(),
+            }]
+        );
+    }
+}

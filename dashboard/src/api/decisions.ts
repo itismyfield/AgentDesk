@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { ApiRequestError, request } from "./httpClient";
+import { ApiRequestError, request, type WireInput } from "./httpClient";
+import type * as Wire from "./generated/dashboardResponses";
 
 const selectionSchema = z.object({
   ordinals: z.array(z.number()),
@@ -55,6 +56,12 @@ const pairingSchema = z.object({
 const sessionSchema = z.object({ authenticated: z.boolean() });
 const refusalSchema = z.object({ context: z.object({ reason: z.string() }) });
 
+export type DecisionPageResponseInput = WireInput<typeof pageSchema, Wire.DecisionPageResponse>;
+export type DecisionDetailResponseInput = WireInput<typeof detailSchema, Wire.DecisionDetailResponse>;
+export type DecisionOpinionResponseInput = WireInput<typeof recordedSchema, Wire.DecisionOpinionResponse>;
+export type DecisionSelectionResponseInput = WireInput<typeof answeredSchema, Wire.DecisionSelectionResponse>;
+export type PairingResponseInput = WireInput<typeof pairingSchema, Wire.PairingResponse>;
+export type UserSessionResponseInput = WireInput<typeof sessionSchema, Wire.UserSessionResponse>;
 export type Decision = z.infer<typeof decisionSchema>;
 export type DecisionPage = z.infer<typeof pageSchema>;
 export type Answered = z.infer<typeof answeredSchema>;
