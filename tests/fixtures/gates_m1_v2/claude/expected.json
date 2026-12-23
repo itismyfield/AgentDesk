@@ -106,7 +106,7 @@
   "source": {
     "dev": 16777230,
     "ino": 852354335,
-    "path": "/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i6325-n3b-gates/logs/m1-r1b-v2-oracle-fixture/claude/source.jsonl",
+    "path": "/Users/example/.adk/release/lane-runs/hl-20260925/i6325-n3b-gates/logs/m1-r1b-v2-oracle-fixture/claude/source.jsonl",
     "session_id": "v2-claude-source"
   }
 }
