@@ -1,5 +1,7 @@
 //! Cheap idle observation and lossless wakeups for a publishing actor.
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::services::tui_o::{
     ownership::GatewayObservation,
@@ -140,6 +142,10 @@ struct Observations {
     ticks: u64,
     eligible: u64,
     skipped: u64,
+    due: u64,
+    retry: u64,
+    stamp_changed: u64,
+    blocked: BTreeMap<&'static str, u64>,
 }
 
 impl Observations {
@@ -149,21 +155,47 @@ impl Observations {
             ticks: 0,
             eligible: 0,
             skipped: 0,
+            due: 0,
+            retry: 0,
+            stamp_changed: 0,
+            blocked: BTreeMap::new(),
         }
     }
 
-    fn add(&mut self, channel: u64, can_skip: bool, skipped: bool) {
+    fn add(
+        &mut self,
+        channel: u64,
+        blocked: Option<&'static str>,
+        same: bool,
+        offer: Offer,
+        skipped: bool,
+    ) {
         self.ticks += 1;
-        self.eligible += u64::from(can_skip);
+        self.eligible += u64::from(blocked.is_none());
         self.skipped += u64::from(skipped);
+        self.stamp_changed += u64::from(blocked.is_none() && !same);
+        self.due += u64::from(offer == Offer::Due);
+        #[cfg(unix)]
+        {
+            self.retry += u64::from(offer == Offer::Retry);
+        }
+        if let Some(reason) = blocked {
+            *self.blocked.entry(reason).or_default() += 1;
+        }
         if self.opened.elapsed() >= Duration::from_secs(60) {
-            tracing::info!(
-                channel,
-                ticks = self.ticks,
-                can_skip = self.eligible,
-                stamp_skipped = self.skipped,
-                "[tui_o] writer idle observations"
-            );
+            if self.ticks != self.skipped {
+                tracing::info!(
+                    channel,
+                    ticks = self.ticks,
+                    can_skip = self.eligible,
+                    stamp_skipped = self.skipped,
+                    offer_due = self.due,
+                    offer_retry = self.retry,
+                    stamp_changed = self.stamp_changed,
+                    blocked = ?self.blocked,
+                    "[tui_o] writer idle observations"
+                );
+            }
             *self = Self::new();
         }
     }
@@ -203,9 +235,10 @@ impl Tick {
         &mut self,
         store: &ChannelStore,
         provider: ShadowProvider,
-        can_skip: bool,
+        blocked: Option<&'static str>,
         native: Option<(&native_input::NativePort, (u64, bool))>,
     ) -> (bool, Offer) {
+        let can_skip = blocked.is_none();
         let stamp = (can_skip || native.is_some())
             .then(|| Stamp::read(store, provider, &mut self.transcripts).map(Arc::new))
             .flatten();
@@ -250,7 +283,7 @@ impl Tick {
         #[cfg(unix)]
         let needs_work = needs_work || matches!(offer, Offer::Retry);
         self.observations
-            .add(store.init().channel, can_skip, !needs_work);
+            .add(store.init().channel, blocked, same, offer, !needs_work);
         (needs_work, offer)
     }
 
@@ -339,3 +372,7 @@ async fn command(
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+#[path = "idle_tests.rs"]
+mod tests;

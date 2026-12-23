@@ -548,7 +548,8 @@ impl UnitDeriver {
                     out.push(Derived::SkipResumeChrome { at: record.start });
                 }
                 RecordFact::Announced(native_key, kind) => {
-                    if self.provider == ShadowProvider::Codex && codex_async_question(&value) {
+                    if self.provider == ShadowProvider::Codex && codex_async_without_mirror(&value)
+                    {
                         continue;
                     }
                     let unit_key = self.unit_key(native_key, kind);
@@ -971,24 +972,29 @@ fn image_work(
     ))
 }
 
-// Async question UI has no response_item Body that could seal its announcement.
-fn codex_async_question(value: &serde_json::Value) -> bool {
+// Async tool messages have no response_item Body that could seal their announcement.
+fn codex_async_without_mirror(value: &serde_json::Value) -> bool {
     let item = &value["payload"]["item"];
+    let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
+        return false;
+    };
     value["type"] == "event_msg"
         && value["payload"]["type"] == "item_completed"
         && item["type"] == "AgentMessage"
         && item["delivery"] == "async"
-        && item["id"].as_str().is_some_and(|id| !id.is_empty())
         && item.get("text").is_none()
-        && item["questions"].as_array().is_some_and(|questions| {
-            !questions.is_empty()
-                && questions
-                    .iter()
-                    .all(|question| question["title"].is_string())
-                && item
-                    .get("content")
-                    .is_none_or(|content| codex_rendered_question(questions, content))
-        })
+        && match item.get("questions") {
+            None => id.starts_with("call_"),
+            Some(questions) => questions.as_array().is_some_and(|questions| {
+                !questions.is_empty()
+                    && questions
+                        .iter()
+                        .all(|question| question["title"].is_string())
+                    && item
+                        .get("content")
+                        .is_none_or(|content| codex_rendered_question(questions, content))
+            }),
+        }
 }
 
 // Older rollouts also stored the single-question UI's title and option list as Text.
