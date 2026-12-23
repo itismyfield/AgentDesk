@@ -30,7 +30,9 @@ use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
+use crate::services::discord::a2ui::DiscordMessage;
 use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
 use crate::services::discord::runtime_store;
 use crate::services::discord::runtime_store::channel_store_path::{
@@ -448,7 +450,19 @@ impl super::SharedData {
     }
 }
 
-pub const SUBAGENT_RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 진행 중**";
+pub const SUBAGENT_WAITING: &str = "기다리는 중";
+
+pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> DiscordMessage {
+    let color = match status {
+        "진행 중" => 0x3498DB,
+        "완료" => 0x2ECC71,
+        "실패" => 0xE74C3C,
+        _ => 0x95A5A6,
+    };
+    let text = json!({"type": 10, "content": text});
+    let parts = std::iter::once(text).chain(button).collect();
+    DiscordMessage::container(parts, json!({"parse": []})).accent(color)
+}
 
 async fn bot_id(http: &serenity::Http, shared: &super::SharedData) -> Option<serenity::UserId> {
     match shared.http.cached_serenity_ctx.get() {
@@ -470,16 +484,30 @@ async fn reclaim_subagent_card(
     if id.created_at().unix_timestamp() >= boot {
         return false;
     }
-    let msg = match channel.message(http, id).await {
-        Ok(msg) => msg,
+    let raw = match super::http::channel_message_value(http, channel, id).await {
+        Ok(raw) => raw,
         Err(error) => return super::http::is_unknown_message(&error),
+    };
+    let Ok(msg) = serde_json::from_value::<serenity::Message>(raw.clone()) else {
+        return false;
     };
     if bot_id(http, shared).await != Some(msg.author.id) {
         return false;
     }
-    if msg.content.lines().next() != Some(SUBAGENT_RUNNING_TITLE) {
-        return true;
+    let parts = &raw["components"][0]["components"];
+    let boxed = parts[0]["content"].as_str();
+    let text = boxed.unwrap_or(&msg.content);
+    let line = match boxed {
+        Some(text) => text.lines().last(),
+        None => text.lines().next(),
     }
+    .unwrap_or_default();
+    let open = ["진행 중", SUBAGENT_WAITING]
+        .into_iter()
+        .find(|status| line.contains(&["백그라운드 서브에이전트 · ", status].concat()));
+    let Some(status) = open else {
+        return true;
+    };
     if msg
         .edited_timestamp
         .unwrap_or(msg.timestamp)
@@ -495,12 +523,18 @@ async fn reclaim_subagent_card(
         },
         None => "알 수 없음",
     };
+    let text = text.replacen(line, &line.replacen(status, target, 1), 1);
+    if boxed.is_some() {
+        let body = subagent_message(&text, target, parts.get(1).cloned());
+        let edit = super::http::dispatch_channel_edit(http, channel, id, body).await;
+        return edit.map_or_else(|error| super::http::is_unknown_message(&error), |_| true);
+    }
     match super::gateway::edit_outbound_message_classified(
         http.clone(),
         shared.clone(),
         channel,
         id,
-        &msg.content.replacen("진행 중", target, 1),
+        &text,
     )
     .await
     {
