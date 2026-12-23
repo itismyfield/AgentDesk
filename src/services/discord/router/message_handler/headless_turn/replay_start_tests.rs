@@ -929,10 +929,10 @@ fn headless_turn_start_delivers_3200_korean_chars_without_truncation_pg() {
 mod origin_tests;
 
 #[test]
-fn agy_standby_rejects_headless_even_with_unsupported_bypass_pg() {
+fn agy_standby_http_start_refuses_without_queueing_pg() {
     if !child(concat!(
         module_path!(),
-        "::agy_standby_rejects_headless_even_with_unsupported_bypass_pg"
+        "::agy_standby_http_start_refuses_without_queueing_pg"
     )) {
         return;
     }
@@ -944,29 +944,25 @@ fn agy_standby_rejects_headless_even_with_unsupported_bypass_pg() {
             channel.get(),
             "mini",
         );
-        let request = replay_start::Request {
-            ctx: host.shared.http.cached_serenity_ctx.get().unwrap(),
-            shared: &host.shared,
-            provider: &provider,
-            agent: None,
+        let result = Box::pin(start_reserved_headless_turn_admitted(
+            host.shared.http.cached_serenity_ctx.get().unwrap(),
             channel,
-            text: "headless",
-            owner: UserId::new(7),
-            owner_name: "caller",
-            token: "fixture",
-            source: Some("api"),
-            metadata: None,
-            channel_hint: None,
-            dm_hint: None,
-            reservation: crate::services::discord::router::reserve_headless_turn().http_start(),
-        };
-        for bypass in [false, true] {
-            assert_eq!(
-                request.host_refusal(None, bypass, None),
-                Some(crate::services::turn_host::HerdrRefusal::OWriterNotReady)
-            );
-        }
-        drop(request);
+            "headless",
+            "caller",
+            UserId::new(7),
+            &host.shared,
+            "test-token",
+            Some("api"),
+            None,
+            Some(Host::channel_name(&provider, channel)),
+            Some(false),
+            crate::services::discord::router::reserve_headless_turn().http_start(),
+            None,
+            false,
+        )).await;
+        let mailbox = crate::services::discord::mailbox_snapshot(&host.shared,channel).await;
+        assert_eq!((matches!(&result, Err(HeadlessTurnStartError::Internal(reason)) if reason.contains("book")), mailbox.intervention_queue.len()),(true,0),"{result:?}");
+        assert_eq!(host.starts(),0);
         drop(boot);
         host.close().await;
     });
