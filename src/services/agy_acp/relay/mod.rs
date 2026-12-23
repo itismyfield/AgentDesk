@@ -80,9 +80,10 @@ struct State {
 }
 
 impl State {
-    fn append(&mut self, record: Record) -> io::Result<Span> {
+    fn append(&mut self, mut record: Record) -> io::Result<Span> {
+        let frame = self.prompts.frame(&mut record);
         let pos = self.log.append(&record)?;
-        cancel::observe(&mut self.prompts, &record);
+        cancel::observe(&mut self.prompts, &record, frame.as_ref());
         self.idle
             .record(&record, pos.start, std::time::Instant::now());
         if matches!(record, Record::Inbound { .. } | Record::Intent { .. }) {
@@ -566,7 +567,12 @@ async fn capture(
         if size == 0 {
             return Ok(());
         }
-        shared.append(Record::Inbound { raw }).await?;
+        shared
+            .append(Record::Inbound {
+                raw,
+                terminal_at: None,
+            })
+            .await?;
     }
 }
 
@@ -631,8 +637,17 @@ async fn pump(
 #[cfg(any(test, feature = "test-support"))]
 pub mod steering_tests {
     use super::super::recorded_steering::SteeringSeat;
-    use super::{Controller, Header, Path, output};
+    use super::{Controller, Header, Path, Record, Span, journal, output};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
+
+    pub fn fixture_log(
+        dir: &Path,
+        header: &Header,
+        write: impl FnOnce(&mut dyn FnMut(Record) -> Span),
+    ) {
+        let mut log = journal::Journal::create(dir, header).unwrap();
+        write(&mut |record| log.append(&record).unwrap());
+    }
 
     pub fn enable() -> impl Drop {
         use super::super::boot_switch::ENABLED;

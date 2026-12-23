@@ -70,6 +70,7 @@ pub struct RecordedPrompt {
     pub(in crate::services::agy_acp::relay) rpc_id: u64,
     pub(in crate::services::agy_acp::relay) session: String,
     pub terminal: Option<(u64, RecordedTerminal)>,
+    pub(crate) terminal_at: Option<chrono::DateTime<chrono::Utc>>,
     pub output: TurnOutput,
     pub(crate) steered: BTreeSet<u64>,
     pub(crate) context_lost: bool,
@@ -329,6 +330,7 @@ impl PromptReader {
                         rpc_id,
                         session,
                         terminal: None,
+                        terminal_at: None,
                         output: TurnOutput::default(),
                         steered: BTreeSet::new(),
                         context_lost: recovery.is_some(),
@@ -625,7 +627,7 @@ impl Fold {
                     }
                 }
             }
-            Record::Inbound { raw } => {
+            Record::Inbound { raw, terminal_at } => {
                 let inbound = rpc::parse(raw);
                 self.effects |= match &inbound {
                     Some(Inbound::Request { id, method, params }) => {
@@ -650,6 +652,7 @@ impl Fold {
                     && serde_json::from_slice(raw)
                         .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame))
                 {
+                    prompt.terminal_at = *terminal_at;
                     if response_id == id {
                         let stop = match outcome {
                             Ok(result) => RecordedTerminal::Stop(wire::parse_stop_reason(&result)),
