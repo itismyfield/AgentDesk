@@ -390,8 +390,7 @@ stop_check_workers() {
 }
 
 finish_check_worker() {
-  local dir="$script_check_dir/w-$1" rc=0 failed
-  wait "${check_pids[$1]}" || rc=$?
+  local dir="$script_check_dir/w-$1" rc="${check_statuses[$1]}" failed
   if [ -s "$dir/summary" ]; then
     cat "$dir/summary" >> "$GITHUB_STEP_SUMMARY" || true
   fi
@@ -410,7 +409,7 @@ finish_check_worker() {
 
 run_check_queue() {
   local total=${#check_queue[@]} jobs="${SCRIPT_CHECK_JOBS:-4}" head=0 streaming="" idx live busy running
-  local -a check_pids=()
+  local -a check_pids=() check_statuses=()
   if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
     CURRENT_CHECK="check queue"
     echo "ERROR: invalid SCRIPT_CHECK_JOBS '$jobs' (expected positive integer)" >&2
@@ -426,8 +425,12 @@ run_check_queue() {
   while [ "$head" -lt "$total" ]; do
     live="$(jobs -pr)" busy=" " running=0
     for ((idx = head; idx < total; idx++)); do
-      if [ -n "${check_pids[$idx]:-}" ] && script_check_contains "${check_pids[$idx]}" "$live"; then
+      if [ -z "${check_pids[$idx]:-}" ] || [ -n "${check_statuses[$idx]:-}" ]; then continue; fi
+      if script_check_contains "${check_pids[$idx]}" "$live"; then
         running=$((running + 1)) busy+="${check_groups[$idx]} "
+      else
+        check_statuses[$idx]=0
+        wait "${check_pids[$idx]}" || check_statuses[$idx]=$?
       fi
     done
     for ((idx = head; idx < total; idx++)); do
@@ -435,7 +438,7 @@ run_check_queue() {
       [ -z "${check_pids[$idx]:-}" ] || continue
       if ! script_check_groups_busy "${check_groups[$idx]}" "$busy"; then
         start_check_worker "$idx"
-        running=$((running + 1)) live+=$'\n'"${check_pids[$idx]}"
+        running=$((running + 1))
       fi
       busy+="${check_groups[$idx]} "
     done
@@ -451,7 +454,7 @@ run_check_queue() {
       fi
       cat <&5
       cat <&6 >&2
-      ! script_check_contains "${check_pids[$head]}" "$live" || break
+      [ -n "${check_statuses[$head]:-}" ] || break
       finish_check_worker "$head"
       head=$((head + 1))
     done
