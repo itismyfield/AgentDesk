@@ -8,7 +8,7 @@ const FOOTER_ONLY_MARKER_DETAIL_LIMIT: usize = 600;
 const BACKGROUND_REASON: &str = "lifecycle.background_task_complete";
 
 impl TaskCardEvent {
-    pub(in crate::services::discord) fn footer_only_marker_content(&self) -> String {
+    pub fn footer_only_marker_content(&self) -> String {
         use super::super::tui_task_card as card;
         let TaskCardPayload::Task(note) = &self.payload else {
             return "-# 📋 작업 알림".to_string();
