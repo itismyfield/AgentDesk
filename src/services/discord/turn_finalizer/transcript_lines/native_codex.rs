@@ -4,8 +4,6 @@ use crate::services::provider_stream::codex_error_result;
 
 const MAX_ITEM_SPANS: usize = 512;
 
-/// A finished command or MCP call of this run's turn, without its text: the enclosing call has it.
-/// A `Task`, because a tool event after the answer makes `headless_final_message` refuse the answer.
 fn completed_item_span(
     record: &serde_json::Value,
     tools: &WatcherToolState,
@@ -20,7 +18,6 @@ fn completed_item_span(
     }
     let started = payload["started_at_ms"].as_i64()?;
     let ran = payload["completed_at_ms"].as_i64()?.checked_sub(started)?;
-    // A turn restored after a restart no longer knows when it began.
     let turn_started = tools.native_run.as_ref()?.started_at;
     let offset_ms = turn_started.map(|at| started.saturating_sub(at.timestamp_millis()));
     let spans = tools.transcript_events.iter();

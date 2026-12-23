@@ -114,7 +114,6 @@ impl RolloutRecordDecoder {
         same_codex_turn(started, self.0.latest_turn.as_deref())
     }
 
-    /// Whether `payload` names the turn this decoder follows.
     pub fn names_started_turn(&self, payload: &Value) -> bool {
         started_turn_named_by(&self.0, payload)
     }

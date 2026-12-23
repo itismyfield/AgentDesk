@@ -167,7 +167,6 @@ fn held(node: &Node) -> bool {
         || deploy_checks::dependency_held(node)
 }
 
-/// The nodes that release their dependents: finished, with nothing left to settle.
 fn completed_ids(campaign: &Campaign) -> HashSet<&str> {
     campaign
         .nodes
@@ -182,7 +181,6 @@ fn completed_ids(campaign: &Campaign) -> HashSet<&str> {
         .collect()
 }
 
-/// The inputs of every node that depends on others or waits for a person.
 pub fn gates<'a>(campaign: &'a Campaign, stale: &[StaleNode]) -> Vec<GateEntry<'a>> {
     let completed = completed_ids(campaign);
     let decided = |id: &str| {

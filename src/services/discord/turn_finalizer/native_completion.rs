@@ -225,7 +225,6 @@ fn read_run(
         return Err("native completion range is not in the source".into());
     }
     let mut file = BufReader::new(file);
-    // The membership can follow the opener. Read that one record without widening replay.
     let opener = (evidence.run.as_ref()).and_then(|run| read_opener(&mut file, run.start, end));
     let mut tools = match (source.provider.as_str(), &evidence.run) {
         ("codex", _) => WatcherToolState::for_native_codex_run(opener.as_ref()),

@@ -469,7 +469,6 @@ impl WatcherToolState {
         }
     }
 
-    /// The replayed range starts after the prompt; its opener names the turn and its start.
     pub(in crate::services::discord) fn for_native_codex_run(opener: Option<&Value>) -> Self {
         let mut tools = Self::new();
         tools.set_provider(&ProviderKind::Codex);
