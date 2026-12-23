@@ -248,9 +248,16 @@ pub(crate) fn hash_prefix_into(
 }
 
 fn update_guard(guard: &mut Vec<u8>, chunk: &[u8]) {
-    guard.extend_from_slice(chunk);
-    let excess = guard.len().saturating_sub(TAIL_GUARD_BYTES as usize);
-    guard.drain(..excess);
+    let limit = TAIL_GUARD_BYTES as usize;
+    let tail = &chunk[chunk.len().saturating_sub(limit)..];
+    guard.drain(..guard.len().saturating_sub(limit - tail.len()));
+    let needed = guard.len() + tail.len();
+    if needed > guard.capacity() {
+        guard.reserve_exact(needed.next_power_of_two().min(limit) - guard.len());
+    } else if guard.capacity() > limit {
+        guard.shrink_to(limit);
+    }
+    guard.extend_from_slice(tail);
 }
 
 impl CapturedRecord {
