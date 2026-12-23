@@ -1,33 +1,42 @@
 # agy thought card translation
 
 [State chart](agy-thinking-translate.chart.mmd) · Code baseline
-7c44e7736100cf80b44c6afb1a7eea94fd5c7d42 · Refs #9771.
+8d1df68ea15c3834ca76ad291e8cb2859f5c8ed0 · Refs #9771.
 
-The model covers a single completed thought card, from English POST through
-receipt confirmation, optional Korean translation, the same-message PATCH and
-terminal delivery. The POST receipt keeps its original English identity:
-a result arriving before confirmation is staged as desired Korean, not used to
-replace the outstanding POST. A durable Korean payload wins against English
-on later captures, including after a writer restart. A sealed turn may drain
-an already-staged edit but cannot accept a newly arrived translation.
+The model follows one visible thought card in a normally completed turn. Its English
+POST is confirmed before a Korean PATCH can target that message. While the turn
+is open the translated payload is durable, so recapture cannot restore English.
+If the first recovery snapshot is already terminal, seal admits missing requests
+for both newly captured cards and existing untranslated receipts. A durable
+translation, hidden card or disabled endpoint does not need a new request.
 
-| Config | Result | Counterexample |
-|---|---|---|
-| Before | RED | Without the saved payload, recapture of the original thought restores English after the edit: NoEnglishRevert. |
-| MutantLate | RED | A valid result handled by the regular closed-turn activity mutation becomes journal damage: NoDamageOnLateArrival. |
-| MutantWait | RED | If sealing requires a finished translation request, a server that never responds leaves the body undelivered: TurnFinishesWithoutTranslation. |
-| Fixed | GREEN | No rules break. At most one Korean edit, no English reversion, no damage on a late result and no new translation admitted after seal. |
+| Transition | Code under `src/services/tui_o/writer/agy_delivery/` |
+|---|---|
+| Normal capture, including terminal | `producer.rs` · `Writer::observed` starts the returned thoughts before testing whether the prompt is terminal. |
+| Restart while open / first snapshot already terminal | `recovery.rs` · `ResumedTurn::observed` and `recover_custody` share `resumed_cards`. Already posted English cards remain eligible even after display is disabled; newly hidden cards do not. |
+| Admit a request / receive a result | `translate.rs` · `Translations::start` applies endpoint, language and in-flight identity checks; `next` validates the result. |
+| Confirm, queue or persist a live edit | `live.rs` · `LiveReplay::queue`, `apply_translation`, `drain_all`. An unconfirmed POST retains its original identity. |
+| Seal and release before translation completes | `recovery.rs` · `finish_recorded` advances the plan to completion before handing off late work. |
+| Late result | `live.rs` · `finish_translations` checks the completed turn and its captured bot/message/channel, English content and owner epoch. Only the matching receipt is edited; the sealed journal and subsequent turn are untouched. |
 
-Post and edit confirmation, sealing and terminal delivery are weakly fair
-when enabled. The model deliberately does not assume progress from the
-translator: body delivery is independent of the HTTP job, but still subject to
-the pre-existing activity-write settlement rules. Discord deduplication,
-authority loss, transport errors and HTTP response validation are not modeled.
+| Config | Expected result |
+|---|---|
+| Before | RED: without the durable translation, recapture reverts to English (`NoEnglishRevert`). |
+| BeforeTerminal | RED: sealing before starting a needed request strands an eligible English card (`TerminalRequestsEligibleCard`). |
+| MutantDrop | RED: discarding a valid late result leaves its verified English receipt unchanged (`MatchedLateReceiptGetsKorean`). |
+| MutantLate | RED: writing the closed journal damages custody and misses the receipt edit (`NoDamageOnLateArrival`, `MatchedLateReceiptGetsKorean`). |
+| MutantWait | RED: waiting for HTTP before sealing can prevent the body from finishing (`TurnFinishesWithoutTranslation`). |
+| Fixed | GREEN: no violations. |
 
-Code boundaries: LiveReplay::capture, queue, apply_translation and drain_all
-in src/services/tui_o/writer/agy_delivery/live.rs; the writer's observe and
-background hooks in src/services/tui_o/writer/agy_delivery/producer.rs;
-the durable Card in src/services/tui_o/store/agy_delivery.rs.
+The model does not assume the translator responds. Delivery progress assumes
+existing POST/PATCH writes settle. For a valid late result, receipt matching
+and a successful transport edit are abstracted into `FinishLate`; missing
+authority, changed content or another message do not authorize an edit.
+A late edit is best effort in the implementation, not a durable retry guarantee.
 
-Targeted TLC 1.7.4, one job, 4/4 matched expectations, 0 incomplete, 7.9 seconds,
-STEP_RC=0. This is model evidence, not an executed Rust/Discord regression.
+Targeted TLC 1.7.4: 6/6 configs matched expectations; 0 incomplete, STEP_RC=0.
+The Rust regression `first_recovery_after_terminal_translates_both_existing_and_new_receipts`
+waits for the recorded relay to end before the first settle, holds both
+translations until body/footer and next-input release, then compares the
+complete message list including both original IDs. Rust execution and the
+post-deployment count of English cards on resumed turns are separate checks.
