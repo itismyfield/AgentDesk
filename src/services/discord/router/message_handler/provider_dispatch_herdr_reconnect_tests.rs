@@ -16,7 +16,7 @@ fn restart_hosts(fx: &Fixture, channel: u64) -> crate::config::Config {
         "agents": [{"id":"strategy", "name":"Strategy", "channels": {
             "claude": {"id": channel.to_string(), "runtime":"tui"}}}],
         "session_hosts": {"herdr": {
-            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
+            "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": fx.rig.socket(),
                 "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
             "channels": {(channel.to_string()): KEY}}}
     }))
@@ -713,7 +713,7 @@ fn reconnect_pass_is_shared_across_threads_and_isolated_between_fixtures_pg() {
         reconnect_counts()
     };
     assert_eq!(first.scope(restart), published);
-    let install_registry = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
+    let install_registry = fx.rig.thread_installer(NODE, KEY, SESSION);
     let read = std::thread::spawn(move || {
         assert_eq!(first.scope(reconnect_counts), published);
         assert_eq!(other.scope(reconnect_counts), ReconnectCounts::default());
@@ -829,7 +829,7 @@ pub(super) fn clear_pending(fx: &Fixture, cleared: &str) -> std::path::PathBuf {
 
 fn first_input_runtime(fx: &Fixture, config: crate::config::Config) -> tokio::runtime::Runtime {
     use crate::services::tui_prompt_dedupe::binding_events;
-    let install = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
+    let install = fx.rig.thread_installer(NODE, KEY, SESSION);
     let root = binding_events::test_root();
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)

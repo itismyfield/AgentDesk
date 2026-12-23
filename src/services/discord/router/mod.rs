@@ -1,6 +1,4 @@
 mod enqueue_loss;
-#[cfg(unix)]
-pub(in crate::services::discord) mod herdr_consent;
 mod intake_dispatch;
 mod intake_gate;
 mod intake_queue_transaction;

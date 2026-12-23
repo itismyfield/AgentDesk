@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::session_hosts::EndpointMode;
-
 use crate::services::session_host::model::{HostError, HostKind, HostLiveness, HostPresence};
 
 pub const HERDR_PROTOCOL: u32 = 22;
@@ -48,9 +46,6 @@ pub struct HerdrEndpoint {
     config_key: String,
     socket_path: PathBuf,
     herdr_session: String,
-    /// Directory of the dedicated server's own config; without it E7 never reads Off.
-    herdr_home: Option<PathBuf>,
-    mode: EndpointMode,
 }
 
 impl HerdrEndpoint {
@@ -83,38 +78,7 @@ impl HerdrEndpoint {
             config_key: config_key.to_string(),
             socket_path: socket_path.to_path_buf(),
             herdr_session: herdr_session.to_string(),
-            herdr_home: None,
-            mode: EndpointMode::LegacyDedicated,
         })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_herdr_home_for_test(self, herdr_home: &Path) -> Result<Self, HostError> {
-        self.with_herdr_home(herdr_home)
-    }
-
-    /// The bootstrap home whose `config.toml` and `xdg/` the server must have been started with.
-    pub(crate) fn with_herdr_home(self, herdr_home: &Path) -> Result<Self, HostError> {
-        if !herdr_home.is_absolute() {
-            return Err(endpoint_missing());
-        }
-        Ok(Self {
-            herdr_home: Some(herdr_home.to_path_buf()),
-            ..self
-        })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_mode_for_test(self, mode: EndpointMode) -> Self {
-        self.with_mode(mode)
-    }
-
-    pub(crate) fn with_mode(self, mode: EndpointMode) -> Self {
-        Self { mode, ..self }
-    }
-
-    pub(crate) fn mode(&self) -> EndpointMode {
-        self.mode
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -133,10 +97,6 @@ impl HerdrEndpoint {
 
     pub(crate) fn config_key(&self) -> &str {
         &self.config_key
-    }
-
-    pub(crate) fn herdr_home(&self) -> Option<&Path> {
-        self.herdr_home.as_deref()
     }
 
     #[cfg(any(test, feature = "test-support"))]

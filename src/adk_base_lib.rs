@@ -13,7 +13,6 @@ pub mod domain {
     pub mod conversation;
     pub mod fix_safety;
     pub mod host_observation;
-    pub mod intake_consent;
     pub mod intake_identity;
     pub mod lifecycle;
     pub mod memory;
