@@ -678,6 +678,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/mingw-apt/*.deb
+          restore-keys: mingw-ubuntu-24.04-
           key: mingw-ubuntu-24.04-${{ steps.mingw_image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}
       - name: Install Rust toolchain for script tests
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master

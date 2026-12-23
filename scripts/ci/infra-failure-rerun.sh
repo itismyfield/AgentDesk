@@ -10,7 +10,6 @@ REAL_FAILURE_PREDICATE="$SCRIPT_DIR/real-failure-predicate.sh"
 source "$REAL_FAILURE_PREDICATE"
 TMP_DIR="$(mktemp -d)"
 SUMMARY_ROWS="$TMP_DIR/summary-rows.md"
-# Workers are retry candidates; ambiguous guards timeouts require manual retry.
 WORKER_JOB_REGEX='^Rust tests \(worker (0|[1-9][0-9]?)\)$'
 WORKER_JOB_NAME="Rust tests (worker 0)"
 WINDOWS_ADVISORY_JOB_NAME="Fast check + non-PG tests (windows-latest)"
@@ -44,7 +43,6 @@ Environment:
   RUN_ID             CI PR workflow run id
   RUN_ATTEMPT        initial attempt to classify (only attempt 1 may retry)
   RERUN_DRY_RUN      set to 1 to classify historical attempts without rerunning
-  GUARDS_TIMEOUT_MINUTES  shared guards/census job timeout (diagnosis only)
 EOF
 }
 
@@ -89,22 +87,6 @@ FAILED_JOB_ROWS_JQ='
 failed_job_rows() {
   local jobs_payload="$1"
   jq -r "$FAILED_JOB_ROWS_JQ" "$jobs_payload"
-}
-
-# Elapsed time plus cancellation cannot distinguish a timeout from user cancellation.
-# Use this evidence only for a manual-retry diagnosis, never for automatic retry.
-job_has_suspected_timeout() {
-  local jobs="$1" job_id="$2" timeout_minutes="$3" log_path="$4"
-  is_positive_integer "$timeout_minutes" || return 1
-  grep -a -E -q '^([0-9][0-9T:.-]*Z )?##\[error\]The operation was canceled\.[[:space:]]*$' "$log_path" || return 1
-  jq -e --argjson id "$job_id" --argjson minutes "$timeout_minutes" '
-    [.jobs[] | select(.id == $id)] | length == 1 and (.[0] |
-      .status == "completed" and .conclusion == "cancelled" and
-      (.steps | type) == "array" and
-      any(.steps[]; .name == "Run script checks" and .status == "completed" and .conclusion == "cancelled") and
-      all(.steps[]; .conclusion != "failure") and
-      ((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601)) >= ($minutes * 60))
-    ' "$jobs" >/dev/null 2>&1
 }
 
 # #5207 (R2): this literal must stay byte-identical to the validated
@@ -477,12 +459,14 @@ decide_retry() {
   local worker_classified_count="$2"
   local regression_count="$3"
   local unknown_count="$4"
-  local retry_count="${5:-0}"
+  local retry_count="${5:-0}" timeout_count="${6:-0}" independent_failures="${7:-0}"
 
   if (( unknown_count > 0 )); then
     printf 'no-op:unknown'
   elif (( regression_count > 0 )); then
     printf 'no-op:regression'
+  elif (( timeout_count && independent_failures )); then
+    printf 'no-op:independent-failure'
   elif (( worker_failed_count == 0 && retry_count > 0 )); then
     printf 'would-rerun:infra'
   elif (( worker_failed_count == 0 )); then
@@ -587,7 +571,7 @@ run_classifier() {
   local worker_failed_count=0
   local worker_classified_count=0
   local regression_count=0
-  local unknown_count=0
+  local unknown_count=0 timeout_count=0 independent_failures=0
   local -a worker_job_ids=() worker_entries=()
   # Newline-delimited name set: bash 3.2 (macOS prepush) has no associative arrays.
   local seen_worker_names=$'\n'
@@ -598,7 +582,7 @@ run_classifier() {
     log_path="$TMP_DIR/job-$job_id.log"
     job_class="unrelated-failure"
 
-    if ! gh api "repos/$repo/actions/jobs/$job_id/logs" >"$log_path" 2>/dev/null || [[ ! -s "$log_path" ]]; then
+    if ! gh api "repos/$repo/actions/jobs/$job_id/logs" --allow-escape-sequences >"$log_path" 2>/dev/null || [[ ! -s "$log_path" ]]; then
       unknown_count=$((unknown_count + 1))
       job_class="unknown"
       append_summary_row "$job_id" "$job_class"
@@ -621,11 +605,6 @@ run_classifier() {
     if [[ "$conclusion" == cancelled && "$job_class" != infra-timeout ]]; then
       if [[ "$job_class" != "regression" ]]; then
         unknown_count=$((unknown_count + 1))
-        if [[ "$job_name" == "Script checks runner (guards)" || "$job_name" == "Script checks runner (census)" ]] &&
-          job_has_suspected_timeout "$jobs_payload" "$job_id" "${GUARDS_TIMEOUT_MINUTES:-}" "$log_path" &&
-          ! log_has_repo_config_fault "$log_path"; then
-          job_class="suspected-job-timeout:manual-retry"
-        fi
       fi
       append_summary_row "$job_id" "$job_class"
       continue
@@ -667,10 +646,16 @@ run_classifier() {
       worker_job_ids+=("$job_id")
     fi
 
+    if [[ "$job_class" == infra-timeout ]]; then
+      timeout_count=$((timeout_count + 1))
+    elif [[ "$job_name" != "CI required" && "$job_name" != "Win32 build-token required context" ]]; then
+      independent_failures=$((independent_failures + 1))
+    fi
     append_summary_row "$job_id" "$job_class"
   done < <(failed_job_rows "$jobs_payload")
 
-  decision="$(decide_retry "$worker_failed_count" "$worker_classified_count" "$regression_count" "$unknown_count" "${#worker_job_ids[@]}")"
+  decision="$(decide_retry "$worker_failed_count" "$worker_classified_count" "$regression_count" "$unknown_count" "${#worker_job_ids[@]}" \
+    "$timeout_count" "$independent_failures")"
   if [[ "$decision" == "would-rerun:infra" ]] && (( worker_failed_count > 0 )) &&
     ! worker_artifacts_allow_retry "$repo" "$run_id" "$run_attempt" "${worker_entries[@]}"; then
     decision="no-op:worker-artifact-veto"

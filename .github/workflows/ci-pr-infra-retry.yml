@@ -48,5 +48,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RUN_ID: ${{ github.event.workflow_run.id }}
-          GUARDS_TIMEOUT_MINUTES: '45'
         run: ./scripts/ci/infra-failure-rerun.sh

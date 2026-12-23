@@ -227,7 +227,7 @@ except KeyboardInterrupt:
         other = dict(id=902, name="Script checks runner (guards)", conclusion="failure")
         self.jobs.append(other)
         self.write("worker.log", "FAILED_CHECKS: Postgres migration checksum guard\n")
-        self.assertIn("decision=no-op:", self.run_classifier(dry_run=False))
+        self.assertIn("decision=no-op:independent-failure", self.run_classifier(dry_run=False))
         self.assertFalse((self.directory / "rerun").exists())
         other["name"] = "CI required"
         self.write("worker.log", "Script checks: scripts_windows: failure\n")
