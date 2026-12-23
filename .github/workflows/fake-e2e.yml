@@ -48,6 +48,15 @@ jobs:
       - uses: ./.github/actions/ensure-swap
       - name: Prepare fake E2E binaries
         run: bash scripts/ci/prepare-fake-e2e.sh
+      - name: Upload fake E2E agentdesk binary
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fake-e2e-agentdesk
+          path: ${{ runner.temp }}/fake-e2e-bin/agentdesk
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
       - name: Cache previous dcserver binary
         id: prev_bin_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

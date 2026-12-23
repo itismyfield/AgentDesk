@@ -410,7 +410,7 @@ follow_check_worker() {
 finish_check_worker() {
   local dir="$script_check_dir/w-$1" rc="${check_statuses[$1]}" failed
   if [ "${#follow_tees[@]}" -gt 0 ]; then
-    kill -s TERM "${follow_tails[@]}" 2>/dev/null || true
+    kill -s KILL "${follow_tails[@]}" 2>/dev/null || true
     wait "${follow_tees[@]}" 2>/dev/null || true
     follow_tees=() follow_tails=()
   fi

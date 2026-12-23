@@ -72,6 +72,7 @@ impl<B: BindingEvents> Sources<B> {
         replay: &mut ResumeReplay,
     ) -> Result<(), WriterAlarm> {
         self.replay_projection = deriver.replay_projection();
+        deriver.restore_started_bodies(writer.store().ledger());
         if self.reader_config.is_some() {
             self.observe_clock(wall_now)?;
             writer

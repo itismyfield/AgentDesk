@@ -9,7 +9,9 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use super::drive::Front;
 use super::refusal::{Cause, Failure, Refusal};
 use crate::logging::observation::{self, Change};
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, RecoveryDoneSignal};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle, ChannelMailboxSnapshot, RecoveryDoneSignal,
+};
 
 /// Why a front is held, without the paths, nonces, times or wording an error string carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +69,30 @@ impl Episode {
 fn recent() -> std::sync::MutexGuard<'static, HashMap<u64, Episode>> {
     static RECENT: LazyLock<Mutex<HashMap<u64, Episode>>> = LazyLock::new(Mutex::default);
     RECENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct FrontWait {
+    pub message_id: u64,
+    pub queued_generation: u64,
+    pub state: Option<String>,
+}
+
+pub fn front_wait(snapshot: &ChannelMailboxSnapshot, channel: u64) -> Option<FrontWait> {
+    let front = snapshot.v2_front?;
+    let held = || {
+        let recent = recent();
+        let hold = recent.get(&channel)?;
+        ((hold.message, hold.queued_generation) == front.source).then(|| match hold.reason.0 {
+            Refusal::BeforeKey(cause) => format!("{cause:?}"),
+            Refusal::Unknown => "Unknown".to_owned(),
+        })
+    };
+    Some(FrontWait {
+        message_id: front.source.0,
+        queued_generation: front.source.1,
+        state: (front.blocked.map(|block| format!("{block:?}"))).or_else(held),
+    })
 }
 
 tokio::task_local! {

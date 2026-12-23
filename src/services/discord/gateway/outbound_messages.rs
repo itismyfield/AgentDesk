@@ -461,20 +461,6 @@ mod classified_edit_tests {
     }
 }
 
-pub async fn edit_outbound_message(
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    content: &str,
-) -> Result<(), String> {
-    let client = SerenityTurnOutboundClient { http, shared };
-    let msg = gateway_outbound_message(channel_id, content)
-        .with_operation(OutboundOperation::Edit { message_id });
-    outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)
-        .map(|_| ())
-}
-
 pub(super) fn outbound_delivery_error(result: DeliveryResult) -> Result<Option<MessageId>, String> {
     match result {
         DeliveryResult::Sent { messages, .. } => first_raw_message_id(&messages)
