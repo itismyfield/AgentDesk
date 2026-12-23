@@ -13,7 +13,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
 use crate::services::tui_prompt_dedupe::{self as dedupe};
 use serde_json::json;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
 fn herdr_delivery_sends_once_for_both_providers() {
@@ -76,11 +76,10 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
     let _log = TestBindingRoot::enter(Some(root.path()));
     let db = runtime.block_on(crate::db::test_postgres_db::TestPostgresDb::create());
     let pool = runtime.block_on(db.connect_and_migrate());
-    for (n, provider) in [ProviderKind::Claude, ProviderKind::Codex]
-        .into_iter()
-        .enumerate()
-    {
-        let case = runtime.block_on(Case::new(make, &pool, root.path(), provider, 10 + n as u64));
+    static NEXT_CASE: AtomicU64 = AtomicU64::new(10);
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let n = NEXT_CASE.fetch_add(1, Ordering::Relaxed);
+        let case = runtime.block_on(Case::new(make, &pool, root.path(), provider, n));
         if case.provider == ProviderKind::Claude {
             case.append_claude_row(json!({
                 "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
