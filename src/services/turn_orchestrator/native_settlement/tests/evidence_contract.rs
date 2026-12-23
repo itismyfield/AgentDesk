@@ -684,7 +684,7 @@ async fn a_proven_unsent_input_is_delivered_once_after_compaction() {
     for (channel, sources) in [(905423, &[PERSON][..]), (905424, &[AUTOMATIC][..])] {
         let mut store = compacting(&root, channel);
         let (mailbox, key, item) = reserve_sources(&root, channel, "modal", sources).await;
-        let (id, _permit) = store
+        let (id, permit) = store
             .prepare_first_key(&mailbox, &key, &item, 0)
             .await
             .unwrap();
@@ -699,6 +699,7 @@ async fn a_proven_unsent_input_is_delivered_once_after_compaction() {
             Arc::new(|_| Ok(())),
             || owner_input::vetoed("Modal"),
         );
+        drop(permit);
         let proof = proof.unwrap();
         store.confirm_no_first_key(&id, &proof).await.unwrap();
         store.ack_no_first_key(&id).await.unwrap();
