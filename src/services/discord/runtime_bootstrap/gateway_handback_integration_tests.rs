@@ -7,7 +7,7 @@ use crate::db::postgres;
 use crate::services::cluster::readiness::ScopedExecutionProbe;
 use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 #[path = "gateway_handback_mock.rs"]
@@ -140,10 +140,7 @@ impl Fixture {
             shared,
             TOKEN,
             &ProviderKind::Claude,
-            &Arc::new(AtomicUsize::new(0)),
-            &Arc::new(AtomicBool::new(true)),
-            &Arc::new(health::HealthRegistry::new()),
-            0,
+            &ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
             breaker,
         )
         .await
@@ -237,10 +234,7 @@ impl Running {
                 &ProviderKind::Claude,
                 acquired.waiter,
                 lease_task,
-                Arc::new(AtomicUsize::new(0)),
-                Arc::new(AtomicBool::new(true)),
-                Arc::new(health::HealthRegistry::new()),
-                0,
+                ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
             )
             .await;
         });
@@ -396,10 +390,7 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
             &waiting_shared,
             TOKEN,
             &ProviderKind::Claude,
-            &Arc::new(AtomicUsize::new(0)),
-            &Arc::new(AtomicBool::new(true)),
-            &Arc::new(health::HealthRegistry::new()),
-            0,
+            &ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
             &mut breaker,
         )
         .await
@@ -1213,10 +1204,7 @@ async fn restart_proof_child() {
             &codex_for_wait,
             TOKEN,
             &ProviderKind::Codex,
-            &Arc::new(AtomicUsize::new(0)),
-            &Arc::new(AtomicBool::new(true)),
-            &registry_for_wait,
-            0,
+            &ReconcileBarrier::new(0, registry_for_wait.clone(), 0),
             &mut breaker,
         )
         .await;
