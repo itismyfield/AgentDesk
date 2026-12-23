@@ -79,7 +79,7 @@ fn checked(source: &Source, stamp: &Stamp) -> Option<()> {
             }
         } else if row.kind == Kind::StopSummary {
             summaries.insert(row.quiet_stop_summary()?);
-        } else if row.kind != Kind::TurnDuration && !row.idle_metadata() {
+        } else if row.kind != Kind::TurnDuration && !row.preserves_turn_end() {
             return None;
         }
     }

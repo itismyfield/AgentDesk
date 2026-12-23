@@ -17,6 +17,70 @@ impl AgentHandoffChannelKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffMessageKind {
+    Request,
+    Proposal,
+    UserDecision,
+    Reply,
+}
+
+impl HandoffMessageKind {
+    pub fn quoted(self, prompt: String) -> String {
+        if prompt.trim().is_empty() {
+            return prompt;
+        }
+        let label = match self {
+            Self::Request => "요청",
+            Self::Proposal => "제안",
+            Self::UserDecision => "사용자 결정",
+            Self::Reply => "회신",
+        };
+        format!("> 메시지 종류: {label}\n\n{prompt}")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptPolicy {
+    #[default]
+    NextTurn,
+    SameTurn,
+}
+
+impl InterruptPolicy {
+    const FIELD: &str = "interrupt_policy";
+
+    pub fn place(
+        self,
+        metadata: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, &'static str> {
+        let mut metadata = metadata.unwrap_or_else(|| serde_json::json!({}));
+        let fields = metadata.as_object_mut().ok_or("metadata_not_object")?;
+        fields.insert(Self::FIELD.into(), serde_json::json!(self));
+        Ok(metadata)
+    }
+
+    pub fn next_turn_unless_set(
+        metadata: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, &'static str> {
+        let joins = metadata
+            .as_ref()
+            .is_some_and(|fields| fields[Self::FIELD] == serde_json::json!(Self::SameTurn));
+        let policy = if joins {
+            Self::SameTurn
+        } else {
+            Self::NextTurn
+        };
+        policy.place(metadata)
+    }
+
+    pub fn waits_for_turn(metadata: Option<&serde_json::Value>) -> bool {
+        metadata.is_some_and(|fields| fields[Self::FIELD] == serde_json::json!(Self::NextTurn))
+    }
+}
+
 pub fn one_line(body: &serde_json::Value) -> Option<String> {
     let field = |key: &str| body[key].as_str().unwrap_or("unknown");
     let line = match field("error") {

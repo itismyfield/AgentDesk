@@ -115,10 +115,6 @@ async fn send(method: Method, path: &str) -> Result<reqwest::Response, String> {
         .map_err(|error| format!("direct runtime API {path}: {error}"))
 }
 
-async fn request_json(method: Method, path: &str) -> Result<Value, String> {
-    read_response(send(method, path).await?).await
-}
-
 async fn request_query<Q>(method: Method, path: &str, query: &Q) -> Result<Value, String>
 where
     Q: Serialize + ?Sized,
@@ -159,9 +155,12 @@ pub async fn get_input_result(agent_id: &str, origin_id: &str) -> Result<Value, 
     request_query(Method::GET, &path, &[("origin_id", origin_id)]).await
 }
 
-/// `POST /api/turns/{channel}/cancel` without force; the id is a checked numeric channel id.
-pub async fn cancel_channel_turn(channel_id: &str) -> Result<Value, String> {
-    request_json(Method::POST, &format!("/api/turns/{channel_id}/cancel")).await
+pub async fn stop_delegation(
+    channel_id: &str,
+    fence: &crate::services::agents::delegation::StopFence,
+) -> Result<Value, String> {
+    let path = format!("/api/turns/{channel_id}/cancel");
+    request_body(Method::POST, &path, fence).await
 }
 
 pub async fn end_channel_turn(channel: u64) -> Result<bool, String> {

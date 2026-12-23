@@ -21,11 +21,11 @@ ADMISSION_NAME_SETS = (LIVE_CREDENTIAL_NAMES, AGY_CREDENTIAL_NAMES)
 STORED_CREDENTIAL_NAMES = LIVE_CREDENTIAL_NAMES | AGY_CREDENTIAL_NAMES | AGY_PROVIDER_CREDENTIAL_NAMES
 AGY_CLI_LOG_LINK = ("home", ".gemini", "antigravity-cli", "cli.log")
 LAYOUT_DIRS = (
-    "config", "runtime", "data", "logs", "outputs", "workspaces",
-    "credential", "postgres", "postgres/data", "postgres/socket",
-    "routines", "config/agents", "workspaces/claude", "workspaces/codex",
+    "config", "runtime", "data", "logs", "outputs", "credential",
+    "postgres", "postgres/data", "postgres/socket", "routines", "config/agents",
     "data/memory", "data/memory/shared", "data/memory/long-term", "data/memory/auto",
-    "home", "tmp", "xdg", "home/.adk", "home/.adk/profiles",
+    "home", "home/workspaces", "home/workspaces/claude", "home/workspaces/codex",
+    "tmp", "xdg", "home/.adk", "home/.adk/profiles",
     "home/.adk/profiles/claude", "home/.adk/profiles/claude/test-claude",
     "home/.adk/profiles/codex", "home/.adk/profiles/codex/test-codex",
 )

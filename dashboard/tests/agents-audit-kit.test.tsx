@@ -153,7 +153,7 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
         avatar_emoji: "📡",
         tokens: 0,
         connected_at: NOW - 2 * 3_600_000,
-        last_seen_at: NOW - 45 * 60_000,
+        last_seen_at: NOW - 7 * 3_600_000,
         linked_agent_id: null,
       },
       {
@@ -215,7 +215,7 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
     });
     await flush();
 
-    // Rows 103 (`reconciled stale ...` with fresh signal) and 104 (9d idle) count as resting; 102 (45m turn_active) is stale
+    // Rows 103 (`reconciled stale ...` with fresh signal) and 104 (9d idle) count as resting; 102 (7h turn_active) is stale
     expect(container.querySelector('[data-testid="unlinked-sessions-summary"]')?.textContent).toBe("작업 중 1 · 멈춤 1 · 쉬는 중 2");
 
     act(() => {
@@ -243,7 +243,7 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
     );
     expect(sheet.querySelector('[data-testid="session-output-101"]')?.textContent).toContain("cargo test --workspace");
 
-    // Reconcile genuinely stuck active turn row 102 (turn_active, 45m without heartbeat)
+    // Reconcile genuinely stuck active turn row 102 (turn_active, 7h without heartbeat)
     const reconcileBtn = sheet.querySelector<HTMLButtonElement>('[data-testid="reconcile-session-102"]')!;
     expect(reconcileBtn).not.toBeNull();
     await act(async () => {
