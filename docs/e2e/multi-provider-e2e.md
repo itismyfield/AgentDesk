@@ -1,4 +1,5 @@
 # Multi-Provider Discord E2E
+<!-- doc-path-refs: removed src/services/discord/watchers/lifecycle/restore.rs -->
 
 The cell-based E2E harness exercises every (provider, runtime) cell against a
 dedicated Discord channel. The legacy single-pair smoke against

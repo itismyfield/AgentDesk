@@ -2,6 +2,7 @@
 <!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/health/recovery/inflight_repair.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/stall_watchdog_task.rs src/services/discord/health/recovery/watchdog_pass.rs src/services/discord/health/relay_auto_heal.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal/producer_resume_pass.rs src/services/discord/health/watcher_respawn.rs -->
+<!-- doc-path-refs: removed src/services/discord/watchers/lifecycle/restore.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/watcher_respawn/live_bridge_guard.rs src/services/discord/recovery_engine/completion_delivery.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery/commit.rs src/services/discord/recovery_engine/herdr_admitted_restart.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/outcome.rs -->

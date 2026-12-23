@@ -1,4 +1,5 @@
 # Codex 늦은 소스 발견 — 레거시 watcher 재부착 제거 (#7651 D11)
+<!-- doc-path-refs: removed src/services/discord/watchers/lifecycle/restore.rs -->
 
 모델: `CodexLateBootSource.tla` (CI 설정 `CodexLateBootSource*.cfg`, 기대 결과는 `docs/statecharts/expected/input-single-path/CodexLateBootSource.tsv`에 등록).
 범위: 첫 부팅 스캔 뒤 native Codex transcript를 발견했을 때의 두 번째 legacy watcher 등록만.
