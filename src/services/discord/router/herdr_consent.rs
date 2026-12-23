@@ -5,6 +5,8 @@ mod return_input;
 pub(in crate::services::discord) mod startup;
 mod transport;
 
+use crate::services::discord::text_reply;
+
 use crate::config::session_hosts::{self, EndpointMode};
 use crate::services::discord::{Data, Error, SharedData};
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
@@ -177,12 +179,7 @@ pub(super) async fn component(
     .await;
     if let Err(error) = result {
         component
-            .create_followup(
-                ctx,
-                serenity::CreateInteractionResponseFollowup::new()
-                    .content(error)
-                    .ephemeral(true),
-            )
+            .create_followup(ctx, text_reply::followup().content(error).ephemeral(true))
             .await?;
     }
     Ok(true)

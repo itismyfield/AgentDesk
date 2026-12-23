@@ -96,6 +96,17 @@ impl Rig {
                             );
                         }
                     }
+                    if method == axum::http::Method::GET
+                        && request_uri_is_webhook(&uri)
+                        && uri.ends_with("/messages/@original")
+                    {
+                        return (
+                            axum::http::StatusCode::OK,
+                            axum::body::Bytes::from(
+                                discord_mock::history_message_json(7678003, "", true).to_string(),
+                            ),
+                        );
+                    }
                     let url = format!("{backend}{}", request.uri());
                     let headers = request.headers().clone();
                     let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
@@ -372,7 +383,7 @@ fn wrong_provider_command_explains_which_bot_to_choose_once_ephemerally() {
             "a rejected command must explain how to retry"
         );
         assert_eq!(replies[0]["type"], 4);
-        assert_eq!(replies[0]["data"]["flags"], 64);
+        assert_eq!(replies[0]["data"]["flags"], 68);
         let content = replies[0]["data"]["content"].as_str().unwrap();
         assert!(content.contains("claude"), "{content}");
         assert!(content.contains("/cancel-queued"), "{content}");
@@ -391,6 +402,24 @@ fn wrong_provider_command_explains_which_bot_to_choose_once_ephemerally() {
         let allowed = rig.invoke(&data(ProviderKind::Claude), "pwd", None).await;
         assert_eq!(allowed["allowed"], true);
         assert_eq!(allowed["replies"], json!([]));
+    });
+}
+
+#[test]
+fn model_slash_preserves_the_configuration_embed_and_controls() {
+    isolated(async {
+        let rig = Rig::new().await;
+        let data = data(ProviderKind::Claude);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let result = rig.invoke(&data, "model", None).await;
+        assert_eq!(result["allowed"], true);
+        let replies = result["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["type"], 4);
+        let card = &replies[0]["data"];
+        assert_eq!(card["flags"].as_u64().unwrap_or(0) & 4, 0);
+        assert_eq!(card["embeds"][0]["title"], "Model Picker");
+        assert!(!card["components"].as_array().unwrap().is_empty());
     });
 }
 
@@ -1085,7 +1114,7 @@ fn transient_channel_lookup_failure_asks_to_retry_instead_of_switching_bots() {
         let content = replies[0]["data"]["content"].as_str().unwrap();
         assert!(content.contains("확인하지 못했어요"), "{content}");
         assert!(!content.contains("선택해"), "{content}");
-        assert_eq!(replies[0]["data"]["flags"], 64);
+        assert_eq!(replies[0]["data"]["flags"], 68);
     });
 }
 

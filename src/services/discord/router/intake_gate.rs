@@ -42,13 +42,12 @@ async fn report_queue_save_failure(
         return Ok(());
     }
     rate_limit_wait(&data.shared, commit.channel_id).await;
-    let _ = commit
-        .channel_id
-        .say(
-            &ctx.http,
-            "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.",
-        )
-        .await;
+    let _ = crate::services::discord::http::send_channel_message(
+        &ctx.http,
+        commit.channel_id,
+        "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.",
+    )
+    .await;
     Err(format!(
         "message queue save failed in channel {} for message {}",
         commit.channel_id, commit.message_id
@@ -724,8 +723,7 @@ pub(in crate::services::discord) async fn handle_event(
                         return Ok(());
                     }
                     rate_limit_wait(&data.shared, channel_id).await;
-                    let _ = channel_id
-                        .say(&ctx.http, "↪ 같은 메시지가 방금 이미 큐잉되어서 무시했어.")
+                    let _ = crate::services::discord::http::send_channel_message(&ctx.http, channel_id, "↪ 같은 메시지가 방금 이미 큐잉되어서 무시했어.")
                         .await;
                     return Ok(());
                 }

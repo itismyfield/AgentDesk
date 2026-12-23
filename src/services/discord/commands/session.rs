@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 mod autocomplete;
 use autocomplete::{autocomplete_cwd, autocomplete_session};
 #[cfg(all(test, unix))]
@@ -78,12 +79,12 @@ pub(in crate::services::discord) async fn cmd_resume(
         None => hosted_resume_key(shared, channel_id, provider).await,
     };
     let Some(session_key) = session_key else {
-        ctx.say(RESUME_SESSION_KEY_UNRESOLVED).await?;
+        text_reply::say(ctx, RESUME_SESSION_KEY_UNRESOLVED).await?;
         return Ok(());
     };
 
     let Some(pool) = shared.pg_pool.clone() else {
-        ctx.say("Error: postgres pool unavailable.").await?;
+        text_reply::say(ctx, "Error: postgres pool unavailable.").await?;
         return Ok(());
     };
     let registry = crate::services::discord::health::registry_for(shared);
@@ -161,7 +162,7 @@ pub(in crate::services::discord) async fn cmd_resume(
             .and_then(|value| value.as_str())
             .unwrap_or("세션 재바인딩에 실패했어요.")
             .to_string();
-        ctx.say(format!("⚠ /resume 실패: {message}")).await?;
+        text_reply::say(ctx, format!("⚠ /resume 실패: {message}")).await?;
     }
 
     Ok(())
@@ -188,10 +189,9 @@ pub(in crate::services::discord) async fn cmd_pwd(ctx: Context<'_>) -> Result<()
     };
 
     match current_path {
-        Some(path) => ctx.say(format!("`{}`", path)).await?,
+        Some(path) => text_reply::say(ctx, format!("`{}`", path)).await?,
         None => {
-            ctx.say("No active session. Set a workspace in agentdesk.yaml.")
-                .await?
+            text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.").await?
         }
     };
     Ok(())

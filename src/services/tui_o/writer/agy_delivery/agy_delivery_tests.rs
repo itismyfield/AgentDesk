@@ -266,6 +266,7 @@ impl DeliveryLease for Delivery {
 
 #[derive(Default)]
 pub(super) struct Effects {
+    usage_pool: Option<sqlx::PgPool>,
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
@@ -285,6 +286,10 @@ impl Effects {
 }
 
 impl Projection for Effects {
+    fn usage_pool(&self) -> Option<&sqlx::PgPool> {
+        self.usage_pool.as_ref()
+    }
+
     fn apply(
         &self,
         lease: TurnLease,
@@ -1583,6 +1588,210 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
 
 #[tokio::test]
 async fn recorded_recovery_waits_for_the_live_controller_and_replies_to_its_pending_permission() {
+    let footer = recover_permission_turn(None, &Effects::default()).await;
+    assert_eq!(footer, "-# ✅ · Gemini (high) · 📦 37%");
+}
+
+#[tokio::test]
+async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quota_pg() {
+    use crate::services::discord::runtime_store::usage_footer;
+    use crate::services::turn_summary_line::assert_completed_footer;
+    use chrono::{Duration, Local, Utc};
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let effects = Effects {
+        usage_pool: Some(db.connect_and_migrate().await),
+        ..Default::default()
+    };
+    let pool = effects.usage_pool.as_ref().unwrap();
+    for (default_usage_profile, enabled, profile, age, expected) in [
+        (true, true, "named", 1, false),
+        (true, true, "default", 1, true),
+        (true, false, "default", 1, false),
+        (false, true, "default", 1, false),
+        (true, true, "default", 16, false),
+        (true, true, "default", -5, false),
+    ] {
+        let now = Utc::now();
+        let reset = (now + Duration::hours(2)).timestamp();
+        let data = serde_json::json!({"buckets":[
+            {"name":"5h Gemini","limit":100,"used":31,"reset":reset},
+            {"name":"7d Gemini","limit":100,"used":42,"reset":reset},
+            {"name":"5h Claude·GPT","limit":100,"used":93,"reset":reset}
+        ]});
+        sqlx::query(
+            "INSERT INTO rate_limit_cache(provider, profile_id, data, fetched_at)
+                     VALUES ('antigravity', $1, $2, $3) ON CONFLICT (provider,profile_id)
+                     DO UPDATE SET data=EXCLUDED.data, fetched_at=EXCLUDED.fetched_at",
+        )
+        .bind(profile)
+        .bind(data.to_string())
+        .bind((now - Duration::minutes(age)).timestamp())
+        .execute(pool)
+        .await
+        .unwrap();
+        usage_footer::update(Some(pool), 7, Some(enabled))
+            .await
+            .unwrap();
+        let started = now - Duration::minutes(8);
+        let source = TranscriptSource {
+            session_key: "fixture".into(),
+            logical_channel: 7,
+            channel_name: None,
+            dispatch_id: None,
+            user_text: "original".into(),
+            started_at: if enabled {
+                started
+                    .with_timezone(&Local)
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string()
+            } else {
+                started.to_rfc3339()
+            },
+            channel_context: true,
+            default_usage_profile,
+        };
+        let footer = recover_permission_turn(Some(source), &effects).await;
+        assert_completed_footer(&footer);
+        assert!(footer.starts_with("-# ⏱️ 8분"), "{footer}");
+        assert!(footer.contains(" · Gemini (high) · 📦 37%"), "{footer}");
+        assert_eq!(
+            footer.lines().count(),
+            if expected { 2 } else { 1 },
+            "{footer}"
+        );
+        if expected {
+            assert!(footer.contains("\n-# 5h 31% · 7d 42% ("), "{footer}");
+        }
+    }
+    let archived: chrono::DateTime<Utc> = "2024-01-01T15:00:04Z".parse().unwrap();
+    let data = serde_json::json!({"buckets":[{"name":"5h Gemini","limit":100,"used":31,
+        "reset":(archived + Duration::hours(2)).timestamp()}]});
+    for (offset, valid) in [(-60, true), (0, false), (1, false)] {
+        sqlx::query(
+            "UPDATE rate_limit_cache SET fetched_at=$1, data=$2
+                     WHERE provider='antigravity' AND profile_id='default'",
+        )
+        .bind(archived.timestamp() + offset)
+        .bind(data.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+        let quota = crate::services::turn_summary_line::quota::antigravity::for_recorded_prompt(
+            pool,
+            Some("gemini-demo-high"),
+            archived,
+        )
+        .await;
+        assert_eq!(quota.is_some(), valid);
+    }
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn recovering_historical_terminal_uses_recorded_eight_seconds_not_restart_clock() {
+    use crate::services::agy_acp::relay::{Action, Direction, Header, Record, fixture_log, output};
+    use serde_json::json;
+
+    for stamped in [true, false] {
+        let f = Fixture::new();
+        let root = f.root.path();
+        let dir = root.join("relay");
+        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+        let conversation = Uuid::new_v4().to_string();
+        let raw = |value| format!("{value}\n").into_bytes();
+        let end = "2024-01-01T15:00:04Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        fixture_log(&dir, &header, |append| {
+            let cause = append(Record::Intent {
+                epoch: 1,
+                body: output::prompt_intent(f.key),
+            });
+            let prompt = append(Record::Accepted {
+                epoch: 1,
+                action: Action {
+                    key: output::prompt_action(f.key),
+                    cause: cause.start,
+                    members: Vec::new(),
+                    direction: Direction::Request,
+                    rpc_id: Some(1.into()),
+                    raw: raw(
+                        json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
+                    "sessionId":conversation,"prompt":[{"type":"text","text":"original"}]}}),
+                    ),
+                },
+            });
+            append(Record::WriteResult {
+                accepted_start: prompt.start,
+                complete: true,
+            });
+            append(Record::Inbound {
+                terminal_at: None,
+                raw: raw(json!({"jsonrpc":"2.0",
+                "method":"session/update","params":{"sessionId":conversation,"update":{
+                    "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}})),
+            });
+            append(Record::Inbound {
+                terminal_at: stamped.then_some(end),
+                raw: raw(json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}})),
+            });
+            append(Record::Seal);
+        });
+        let transcript = TranscriptSource {
+            session_key: "fixture".into(),
+            logical_channel: 7,
+            channel_name: None,
+            dispatch_id: None,
+            user_text: "original".into(),
+            channel_context: true,
+            started_at: (end - chrono::Duration::seconds(8)).to_rfc3339(),
+            default_usage_profile: false,
+        };
+        drop(
+            LiveReplay::reserve_recorded(
+                root,
+                &f.gate,
+                f.epoch(),
+                f.lease,
+                (header.execution_nonce, &[], Some(&transcript)),
+                None,
+            )
+            .unwrap(),
+        );
+        record_custody_scan(root, [7]);
+        let port = Wire::default();
+        let effects = Effects::default();
+        for _ in 0..2 {
+            assert!(
+                recover_custody(
+                    root,
+                    7,
+                    (&dir, &header, None, None),
+                    &f.gate,
+                    &port,
+                    &Delivery,
+                    &effects
+                )
+                .await
+                .unwrap()
+            );
+        }
+        let messages = port.messages.lock().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "answer");
+        assert_eq!(
+            messages[1].content,
+            if stamped {
+                "-# ⏱️ 8초 (01/02 00:00)"
+            } else {
+                "-# ✅ 완료"
+            }
+        );
+    }
+}
+
+async fn recover_permission_turn(source: Option<TranscriptSource>, effects: &Effects) -> String {
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::session_host::HostRecovery;
     use std::process::Stdio;
@@ -1599,6 +1808,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":"permission","method":"session/request_perm
 IFS= read -r reply || exit 2
 case "$reply" in
   *'"id":"permission"'*'"optionId":"once"'*)
+    printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","type":"select","currentValue":"gemini-demo-high","options":[{"value":"gemini-demo-high","name":"Gemini"}]}]}}}'
+    printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"usage_update","used":37,"size":100}}}'
     printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}}}}'
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}'
     ;;
@@ -1621,7 +1832,7 @@ esac"#])
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         drop(LiveReplay::reserve_recorded(
-            root.path(), &gate, epoch, lease, (execution, &[], None), None,
+            root.path(), &gate, epoch, lease, (execution, &[], source.as_ref()), None,
         ).unwrap());
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
         let cause = controller.intent(output::prompt_intent(lease.key)).await.unwrap().start;
@@ -1637,7 +1848,7 @@ esac"#])
         let mut prefix = crate::services::agy_acp::relay::Prefix::open(&relay_dir, &header).unwrap();
         'permission: loop {
             while let Some(entry) = prefix.next_until(end).unwrap() {
-                if let crate::services::agy_acp::relay::Record::Inbound { raw } = entry.record
+                if let crate::services::agy_acp::relay::Record::Inbound { raw, .. } = entry.record
                     && serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["method"]
                         == "session/request_permission"
                 {
@@ -1648,16 +1859,17 @@ esac"#])
         }
 
         let port = Wire::default();
-        let effects = Effects::default();
+        let releases = effects.releases.get();
+        let calls = effects.calls.borrow().len();
         effects.session.set(Some(lease));
         effects.active.set(Some(lease));
         record_custody_scan(root.path(), [7]);
         let recover = || recover_custody(
             root.path(), 7, (&relay_dir, &header, Some(HostRecovery::SameExecution), None),
-            &gate, &port, &Delivery, &effects,
+            &gate, &port, &Delivery, effects,
         );
         assert!(!recover().await.unwrap(), "live controller was stolen");
-        assert!(effects.calls.borrow().is_empty());
+        assert_eq!(effects.calls.borrow().len(), calls);
         drop(controller);
         loop {
             if recover().await.unwrap() {
@@ -1669,8 +1881,9 @@ esac"#])
         let messages = port.messages.lock().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].content, "recovered answer");
-        assert_eq!(effects.releases.get(), 1);
-    }, WAIT_CAP).await;
+        assert_eq!(effects.releases.get(), releases + 1);
+        messages[1].content.clone()
+    }, WAIT_CAP).await
 }
 
 fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) {
@@ -1947,10 +2160,16 @@ async fn no_reply_only_turn_posts_only_its_footer() {
     use std::process::Stdio;
 
     let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
-    for (body, visible) in [
-        ("NO_REPLY", false),
-        (" no_reply\nNO_REPLY\n", false),
-        ("NO_REPLY 이유", true),
+    for (body, rendered) in [
+        ("NO_REPLY", None),
+        (" no_reply\nNO_REPLY\n", None),
+        ("NO_REPLY 이유", Some("NO_REPLY 이유")),
+        (
+            "[설계](file:///tmp/design.md), [코드](file:///tmp/a(b).rs#L8) · [범위](file:///tmp/r.rs#L9-L12) · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`",
+            Some(
+                "`설계`, `코드:8` · `범위:9` · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`",
+            ),
+        ),
     ] {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let relay_dir = root.path().join("relay");
@@ -2055,11 +2274,7 @@ async fn no_reply_only_turn_posts_only_its_footer() {
         let messages = wire.messages.lock().unwrap();
         let posts: Vec<_> = messages.iter().map(|m| m.content.as_str()).collect();
         let footer = plan.footer.payload.as_str();
-        let expected = if visible {
-            vec![body, footer]
-        } else {
-            vec![footer]
-        };
+        let expected: Vec<_> = rendered.into_iter().chain([footer]).collect();
         assert_eq!(posts, expected, "{body:?}");
         running.abort();
     }
@@ -3057,6 +3272,7 @@ IFS= read -r stop
                 channel_name: None,
                 dispatch_id: None,
                 user_text: request.prompt.clone(),
+                default_usage_profile: request.auth_overlay.is_default(),
                 started_at: chrono::Utc::now().to_rfc3339(),
                 channel_context: true,
             };

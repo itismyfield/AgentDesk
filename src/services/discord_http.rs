@@ -9,6 +9,13 @@ use crate::domain::outbound::{DeliveryResult, OutboundDelivery, OutboundIntent};
 
 pub mod raw_message;
 
+pub const NO_LINK_PREVIEWS: poise::serenity_prelude::MessageFlags =
+    poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS;
+
+pub fn text_message() -> poise::serenity_prelude::CreateMessage {
+    poise::serenity_prelude::CreateMessage::new().flags(NO_LINK_PREVIEWS)
+}
+
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 
 const OVERRIDE: &str = "AGENTDESK_DISCORD_API_BASE_URL";

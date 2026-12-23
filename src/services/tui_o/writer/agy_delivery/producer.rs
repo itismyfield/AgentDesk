@@ -950,7 +950,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
             let members = crate::services::agy_acp::steering::members(self.pool, key, execution)
                 .await
                 .map_err(problem)?;
-            let ended = Utc::now();
+            let ended = prompt.terminal_at.unwrap_or_else(Utc::now);
             let quota = footer_quota(
                 self.pool,
                 self.channel,

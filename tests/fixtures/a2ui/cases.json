@@ -14,7 +14,7 @@
         {"id":"review-label","component":"Text","text":"Review finding"}
       ]}},
     "steps":[
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
         {"type":10,"content":"## Quarterly audit\n3 open findings"},
         {"type":1,"components":[{"type":3,"custom_id":"a2ui:picker","placeholder":"Choose finding","options":[
           {"value":"owner","label":"Missing owner","default":false},{"value":"backup","label":"Backup restore untested","default":false},{"value":"rotation","label":"Key rotation overdue","default":false}]}]},
@@ -25,7 +25,7 @@
       ["click",{"component_type":3,"custom_id":"a2ui:picker","values":["backup"]},null],
       ["apply",{"version":"1.0","updateDataModel":{"surfaceId":"quarterly-audit","path":"/detail","value":"**Backup restore untested**\nThe March backup has no recorded restore test."}}],
       ["restore"],
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
         {"type":10,"content":"## Quarterly audit\n3 open findings"},
         {"type":1,"components":[{"type":3,"custom_id":"a2ui:picker","placeholder":"Choose finding","options":[
           {"value":"owner","label":"Missing owner","default":false},{"value":"backup","label":"Backup restore untested","default":true},{"value":"rotation","label":"Key rotation overdue","default":false}]}]},
@@ -36,7 +36,7 @@
       ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"quarterly-audit","components":[{"id":"root","component":"Column","children":["root"]}]}}],
       ["apply",{"version":"1.0","updateComponents":{"surfaceId":"quarterly-audit","components":[{"id":"root","component":"Text","text":"Closed"}]}}],
       ["rejectClick",{"component_type":2,"custom_id":"a2ui:review"}],
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":10,"content":"Closed"}]}]}]
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":10,"content":"Closed"}]}]}]
     ]
   },
   {
@@ -60,7 +60,7 @@
       {"id":"label","component":"Text","text":"Submit"}
     ]}},
     "steps":[
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":1,"components":[{"type":2,"style":2,"custom_id":"a2ui:root","label":"Submit"}]}]}]}],
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":1,"components":[{"type":2,"style":2,"custom_id":"a2ui:root","label":"Submit"}]}]}]}],
       ["apply",{"version":"1.0","updateDataModel":{"surfaceId":"form","value":{"status":"Ready","extra":true}}}],
       ["apply",{"version":"1.0","updateDataModel":{"surfaceId":"form","path":"/extra","value":null}}],
       ["model",{"status":"Ready"}],
@@ -93,7 +93,7 @@
       ["apply",{"version":"1.0","updateDataModel":{"surfaceId":"review","path":"/labels/a~1b~0c","value":"Apply tags"}}],
       ["restore"],
       ["model",{"items":[{"tags":["old"]},{"tags":["c","a"]}],"labels":{"a/b~c":"Apply tags"}}],
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
         {"type":1,"components":[{"type":3,"custom_id":"a2ui:tags","max_values":3,"options":[{"label":"One","value":"a","default":true},{"label":"Two","value":"b","default":false},{"label":"Three","value":"c","default":true}]}]},
         {"type":14},
         {"type":1,"components":[{"type":2,"style":1,"label":"Apply tags","custom_id":"a2ui:assign"},{"type":2,"style":2,"label":"Skip","custom_id":"a2ui:skip"}]}
@@ -117,14 +117,14 @@
       {"id":"root","component":"Image","url":"https://charts.example.org/daily%20totals.png?width=640&scale=2"}
     ],"dataModel":{"chart":{"url":"attachment://totals.png","alt":"Tuesday: 12 tickets."}}}},
     "steps":[
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":12,"items":[{"media":{"url":"https://charts.example.org/daily%20totals.png?width=640&scale=2"}}]}]}]}],
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":12,"items":[{"media":{"url":"https://charts.example.org/daily%20totals.png?width=640&scale=2"}}]}]}]}],
       ["apply",{"version":"1.0","updateComponents":{"surfaceId":"chart","components":[{"id":"root","component":"Image","url":{"@path":"/chart/url"},"description":{"@path":"/chart/alt"}}]}}],
       ["rejectUpdate",{"version":"1.0","updateDataModel":{"surfaceId":"chart","path":"/chart/url","value":"attachment://../totals.png"}}],
       ["rejectUpdate",{"version":"1.0","updateDataModel":{"surfaceId":"chart","path":"/chart/url","value":"data:image/png;base64,AAAA"}}],
       ["rejectUpdate",{"version":"1.0","updateDataModel":{"surfaceId":"chart","path":"/chart/alt","value":null}}],
       ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"chart","components":[{"id":"root","component":"Image","url":"attachment://totals.png","fit":"cover"}]}}],
       ["restore"],
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":12,"items":[{"media":{"url":"attachment://totals.png"},"description":"Tuesday: 12 tickets."}]}]}]}]
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":12,"items":[{"media":{"url":"attachment://totals.png"},"description":"Tuesday: 12 tickets."}]}]}]}]
     ]
   }
 ]

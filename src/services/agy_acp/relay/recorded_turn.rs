@@ -735,7 +735,7 @@ impl Scan {
                 Record::Accepted { action, epoch } if action.direction == Direction::Request => {
                     self.setup.request(&action, epoch, expected)?;
                 }
-                Record::Inbound { raw } => self.setup.inbound(&raw)?,
+                Record::Inbound { raw, .. } => self.setup.inbound(&raw)?,
                 Record::Seal | Record::Exit { .. } => self.ended = true,
                 _ => {}
             }
@@ -1135,7 +1135,7 @@ impl Driver<'_> {
         match self.prefix.next_until(end).map_err(error)? {
             Some(Entry {
                 span,
-                record: Record::Inbound { raw },
+                record: Record::Inbound { raw, .. },
             }) => {
                 let inbound = rpc::parse(&raw);
                 if let Some(Inbound::Request { id, method, params }) = &inbound {
@@ -2440,7 +2440,7 @@ for line in sys.stdin:
                 tokio::task::yield_now().await;
             };
             loop {
-                if let Record::Inbound {raw} = next_record().await
+                if let Record::Inbound {raw, ..} = next_record().await
                     && String::from_utf8_lossy(&raw).contains("in_progress") {
                     break;
                 }

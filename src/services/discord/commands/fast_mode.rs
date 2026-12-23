@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
 use super::super::{Context, Error, check_auth};
@@ -71,8 +72,7 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
     .await;
 
     if !native_fast_mode_supported(&effective_provider) {
-        ctx.say("/fast is only available in Claude and Codex channels.")
-            .await?;
+        text_reply::say(ctx, "/fast is only available in Claude and Codex channels.").await?;
         return Ok(());
     }
 
@@ -89,8 +89,11 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
         ),
     )
     .await;
-    ctx.say(notice.unwrap_or_else(|error| format!("설정을 저장하지 못했습니다: {error}")))
-        .await?;
+    text_reply::say(
+        ctx,
+        notice.unwrap_or_else(|error| format!("설정을 저장하지 못했습니다: {error}")),
+    )
+    .await?;
     Ok(())
 }
 

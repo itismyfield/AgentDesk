@@ -133,6 +133,7 @@ pub(in crate::services::discord) fn run_bot_framework_options(
 ) -> poise::FrameworkOptions<Data, Error> {
     poise::FrameworkOptions {
         commands,
+        on_error: |error| Box::pin(command_guard::on_error(error)),
         command_check: Some(|ctx| Box::pin(command_guard::check(ctx))),
         event_handler: |framework, event| {
             let ctx = framework.serenity_context;

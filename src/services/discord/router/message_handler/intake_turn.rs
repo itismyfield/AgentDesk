@@ -368,8 +368,7 @@ pub(super) async fn handle_text_message(
                             return Ok(IntakeExecution::Executed);
                         }
                         rate_limit_wait(shared, channel_id).await;
-                        let _ = channel_id
-                            .say(http, "No active session. Set a workspace in agentdesk.yaml.")
+                        let _ = crate::services::discord::http::send_channel_message(http, channel_id, "No active session. Set a workspace in agentdesk.yaml.")
                             .await;
                         return Ok(IntakeExecution::Executed);
                     }

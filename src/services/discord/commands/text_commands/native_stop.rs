@@ -13,7 +13,12 @@ pub(super) async fn handle(
         match stop_lookup {
             CommandStop::Native(stop) => {
                 if stop.should_reply() {
-                    let _ = msg.reply(&ctx.http, stop.text()).await;
+                    let _ = crate::services::discord::http::send_channel_message_reply(
+                        &ctx.http,
+                        msg,
+                        stop.text(),
+                    )
+                    .await;
                 }
                 if stop.finish().await.token.is_some() {
                     super::super::stop::after_native_publish(
@@ -51,13 +56,21 @@ pub(super) async fn handle(
             | CommandStop::HostRefused
             | CommandStop::ActiveTurnRefused
             | CommandStop::NoActiveTurn => {
-                let _ = msg
-                    .reply(&ctx.http, super::super::stop::command_text(&stop_lookup))
-                    .await;
+                let _ = crate::services::discord::http::send_channel_message_reply(
+                    &ctx.http,
+                    msg,
+                    super::super::stop::command_text(&stop_lookup),
+                )
+                .await;
             }
             #[cfg(unix)]
             CommandStop::Herdr(stop) => {
-                let _ = msg.reply(&ctx.http, stop.reply()).await;
+                let _ = crate::services::discord::http::send_channel_message_reply(
+                    &ctx.http,
+                    msg,
+                    stop.reply(),
+                )
+                .await;
             }
         }
         Ok(true)

@@ -24,6 +24,58 @@ use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
 use crate::services::turn_summary_line::quota::Quota;
 
+fn discord_body(body: &str) -> String {
+    use pulldown_cmark::{Event, LinkType, Parser, Tag};
+
+    if !body.contains("file://") {
+        return body.to_owned();
+    }
+    let mut result = String::with_capacity(body.len());
+    let mut copied = 0;
+    let mut events = Parser::new(body).into_offset_iter();
+    while let Some((event, range)) = events.next() {
+        let Event::Start(Tag::Link(LinkType::Inline, uri, _)) = event else {
+            continue;
+        };
+        if !uri.starts_with("file://") {
+            continue;
+        }
+        let mut label = String::new();
+        for (inner, _) in events.by_ref() {
+            match inner {
+                Event::End(Tag::Link(..)) => break,
+                Event::Text(text) | Event::Code(text) => label.push_str(&text),
+                Event::HardBreak | Event::SoftBreak => label.push(' '),
+                _ => {}
+            }
+        }
+        if label.is_empty() {
+            label.push_str("파일");
+        }
+        if let Some((_, fragment)) = uri.split_once('#')
+            && let Some(position) = fragment.strip_prefix('L')
+            && let Some(line) = position.split(['-', 'C']).next()
+            && !line.is_empty()
+            && line.bytes().all(|ch| ch.is_ascii_digit())
+        {
+            label.push(':');
+            label.push_str(line);
+        }
+        let ticks = label.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        let fence = "`".repeat(ticks + 1);
+        let padding = if label.starts_with('`') || label.ends_with('`') {
+            " "
+        } else {
+            ""
+        };
+        result.push_str(&body[copied..range.start]);
+        result.push_str(&format!("{fence}{padding}{label}{padding}{fence}"));
+        copied = range.end;
+    }
+    result.push_str(&body[copied..]);
+    result
+}
+
 pub trait LiveTransport: Transport + Sync {
     fn activity(
         &self,
@@ -316,7 +368,7 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Stop(stop) => stop,
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
-        let mut body = prompt.output.body.clone();
+        let mut body = discord_body(&prompt.output.body);
         if !body.trim().is_empty()
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
         {
