@@ -1007,8 +1007,8 @@ pub(in crate::services::discord) async fn admit_start(
     .await
 }
 
-pub(in crate::services::discord) async fn recover(shared: &Shared, channel: ChannelId) {
-    native_input::recover(shared, channel).await;
+pub(in crate::services::discord) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
+    native_input::recover(shared, channel).await
 }
 
 mod pending_attached;

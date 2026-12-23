@@ -2,6 +2,7 @@
 use super::super::session_runtime::resolve_queued_channel_binding_status;
 use super::*;
 use crate::services::discord::shared_state::RestartWork;
+use std::collections::{HashMap, HashSet};
 #[path = "native_input.rs"]
 mod native_input;
 pub(super) use native_input::prepare_native_boot;
@@ -30,28 +31,40 @@ fn owner_channels(
     files
 }
 
-pub(in crate::services::discord) fn register_candidates(
+fn disk_candidates(
     shared: &SharedData,
     provider: &ProviderKind,
-    mut history: std::collections::HashMap<ChannelId, bool>,
-) {
+    expand: impl FnOnce(Vec<ChannelId>) -> Vec<ChannelId>,
+) -> Vec<(ChannelId, RestartWork)> {
     use crate::services::turn_orchestrator::boot_queue_channels;
-    if shared.restart.channel_recovery.get().is_some() {
-        return;
-    }
     let (queues, owners) = boot_queue_channels(provider, &shared.token_hash);
     let mut candidates: Vec<_> = queues
         .into_iter()
         .map(|id| (id, RestartWork::Queue))
         .collect();
-    #[cfg(unix)]
-    let owners = owner_channels(shared, provider, owners);
+    let owners = expand(owners);
     candidates.extend(owners.into_iter().map(|id| (id, RestartWork::Owner)));
     candidates.extend(
         load_pending_dispatch_markers(provider, &shared.token_hash)
             .into_iter()
             .map(|marker| (marker.channel_id, RestartWork::Dispatch)),
     );
+    candidates
+}
+
+pub(in crate::services::discord) fn register_candidates(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    mut history: std::collections::HashMap<ChannelId, bool>,
+) {
+    if shared.restart.channel_recovery.get().is_some() {
+        return;
+    }
+    #[cfg(unix)]
+    let expand = |files| owner_channels(shared, provider, files);
+    #[cfg(not(unix))]
+    let expand = std::convert::identity;
+    let mut candidates = disk_candidates(shared, provider, expand);
     #[cfg(unix)]
     candidates.extend(
         super::super::router::herdr_consent::startup::pending_channels(provider)
@@ -86,6 +99,111 @@ pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &P
     spawns::run_bot_spawn_queue_exit_clear_retry(shared);
 }
 
+#[derive(Default)]
+struct RestoreBatch {
+    queues: HashMap<ChannelId, Vec<Intervention>>,
+    overrides: HashMap<ChannelId, ChannelId>,
+    markers: Vec<crate::services::turn_orchestrator::PendingDispatchMarker>,
+}
+
+pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
+    use crate::services::turn_orchestrator::{
+        PendingDispatchMarker, load_channel_pending_dispatch_marker_checked,
+        load_channel_pending_queue_checked,
+    };
+    let candidates = disk_candidates(shared, provider, std::convert::identity);
+    let channels: HashSet<_> = candidates.iter().map(|(id, _)| *id).collect();
+    shared.register_restart_recovery(
+        candidates
+            .into_iter()
+            .chain(channels.iter().map(|&id| (id, RestartWork::History))),
+    );
+    if channels.is_empty() {
+        return;
+    }
+    let Some(http) = shared.serenity_http_or_token_fallback() else {
+        return;
+    };
+    let boot = crate::services::tui_o::cutover::boot_snapshot();
+    let Ok(local) = super::instance::local_id(
+        boot.as_ref().and_then(|b| b.configured_id()),
+        Duration::from_secs(10),
+    )
+    .await
+    else {
+        return;
+    };
+    let token = &shared.token_hash;
+    let mut batch = RestoreBatch::default();
+    let mut scope = HashSet::new();
+    for channel in channels {
+        let owner = shared.restart_work_in_scope(channel, RestartWork::Owner);
+        let queue = if owner {
+            Ok(Default::default())
+        } else {
+            load_channel_pending_queue_checked(provider, token, channel)
+        };
+        let marker = load_channel_pending_dispatch_marker_checked(provider, token, channel);
+        let (Ok((items, route)), Ok(marker)) = (queue, marker) else {
+            continue;
+        };
+        let mut sources: Vec<_> = items
+            .iter()
+            .chain(marker.iter().map(|(item, _)| item))
+            .flat_map(held::intervention_sources)
+            .collect();
+        if owner {
+            use crate::services::turn_orchestrator::{
+                queued_head::compat::SnapshotRead, read_channel_queue,
+            };
+            let Ok(Some(SnapshotRead::ReadOnlyV2(v2))) =
+                read_channel_queue(provider, token, channel)
+            else {
+                continue;
+            };
+            sources.extend(v2.held_sources().owed);
+        }
+        if !matches!(
+            resolve_queued_channel_binding_status(&http, provider, channel).await,
+            RuntimeChannelBindingStatus::Owned
+        ) || !held::standby_channel_owned(shared, provider, channel, &local, sources).await
+        {
+            tracing::warn!(%channel, "standby queue recovery kept unproven execution held");
+            continue;
+        }
+        #[cfg(unix)]
+        if owner {
+            if !super::super::router::message_handler::owner_recover(shared, channel).await {
+                continue;
+            }
+            shared.finish_restart_work(channel, RestartWork::Owner);
+        }
+        batch.queues.insert(channel, items);
+        if let Some(route) = route {
+            batch.overrides.insert(channel, route);
+        }
+        if let Some((intervention, restored_override)) = marker {
+            batch.markers.push(PendingDispatchMarker {
+                channel_id: channel,
+                intervention,
+                restored_override,
+            });
+        } else {
+            shared.finish_restart_work(channel, RestartWork::Dispatch);
+        }
+        scope.insert(channel);
+    }
+    if scope.is_empty() {
+        return;
+    }
+    let (stale, held) = restore_and_hold(&http, shared, provider, Some((batch, &scope))).await;
+    delete_stale_queued_placeholder_cards(&http, shared, &stale).await;
+    held::spawn_retries(&http, shared, provider, held, Some(local));
+    for channel in scope {
+        shared.finish_restart_work(channel, RestartWork::History);
+    }
+}
+
 pub(super) async fn restore_queued_work(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -93,7 +211,7 @@ pub(super) async fn restore_queued_work(
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
     register_candidates(shared, provider, Default::default());
     agy_shadow::observe(http, provider).await;
-    let (stale_cards, held) = restore_and_hold(http, shared, provider).await;
+    let (stale_cards, held) = restore_and_hold(http, shared, provider, None).await;
     #[cfg(unix)]
     {
         let result = if held.is_empty() {
@@ -120,7 +238,7 @@ pub(super) async fn restore_queued_work(
             }
         }
     }
-    held::spawn_retries(http, shared, provider, held);
+    held::spawn_retries(http, shared, provider, held, None);
     // A V2 queue survives the restart in its owner's file: re-adopted, settled, then driven.
     #[cfg(unix)]
     {
@@ -164,13 +282,31 @@ async fn restore_and_hold(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
+    scoped: Option<(RestoreBatch, &HashSet<ChannelId>)>,
 ) -> (
     Vec<(ChannelId, MessageId, MessageId)>,
     Vec<held::HeldRestore>,
 ) {
-    let (mut restored_queues, mut restored_overrides) =
-        load_pending_queues(provider, &shared.token_hash);
-    let mut restored_dispatch_markers = load_pending_dispatch_markers(provider, &shared.token_hash);
+    let (batch, scope) = match scoped {
+        Some((batch, scope)) => (batch, Some(scope)),
+        None => {
+            let (queues, overrides) = load_pending_queues(provider, &shared.token_hash);
+            let markers = load_pending_dispatch_markers(provider, &shared.token_hash);
+            (
+                RestoreBatch {
+                    queues,
+                    overrides,
+                    markers,
+                },
+                None,
+            )
+        }
+    };
+    let RestoreBatch {
+        queues: mut restored_queues,
+        overrides: mut restored_overrides,
+        markers: mut restored_dispatch_markers,
+    } = batch;
     restored_queues.retain(|channel, _| shared.restart_work_in_scope(*channel, RestartWork::Queue));
     restored_overrides
         .retain(|channel, _| shared.restart_work_in_scope(*channel, RestartWork::Queue));
@@ -357,7 +493,9 @@ async fn restore_and_hold(
     let mut restored_queued_placeholders =
         super::queued_placeholders_store::load_queued_placeholders(provider, &shared.token_hash);
     // A held channel's undecided owners are not judged by the queued-only filter here.
-    restored_queued_placeholders.retain(|(channel_id, _), _| !held.contains_key(channel_id));
+    restored_queued_placeholders.retain(|(channel_id, _), _| {
+        scope.is_none_or(|s| s.contains(channel_id)) && !held.contains_key(channel_id)
+    });
     if !restored_queued_placeholders.is_empty() {
         let observed = super::queued_placeholders::observe_live_queue_message_ids(shared).await;
         // A channel whose actor never answered has no measured queue to judge its cards against.
@@ -390,7 +528,9 @@ async fn restore_and_hold(
     }
 
     // P1-2: Warn about legacy queue files that cannot be restored
-    warn_legacy_pending_queue_files(provider);
+    if scope.is_none() {
+        warn_legacy_pending_queue_files(provider);
+    }
 
     (stale_cards_to_delete, held.into_values().collect())
 }
