@@ -538,7 +538,6 @@ pub fn cmd_config_sync_mcp() -> Result<(), String> {
     }
 }
 
-
 /// `agentdesk deploy`
 ///
 /// Build the workspace for release and promote directly to release.

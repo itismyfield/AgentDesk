@@ -642,18 +642,24 @@ mod tests {
             serde_yaml::from_str(include_str!("../../tests/fixtures/pipeline/store.yaml")).unwrap();
         let (database, pool, base, server) = runtime.block_on(async {
             let database = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-                "cli_pipeline", "pipeline through CLI",
-            ).await;
+                "cli_pipeline",
+                "pipeline through CLI",
+            )
+            .await;
             let pool = database.connect_and_migrate().await;
             sqlx::query(
                 "INSERT INTO agents (id, name, provider, discord_channel_id)
                  VALUES ('lab-agent', 'Lab', 'claude', '4242')",
-            ).execute(&pool).await.unwrap();
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
             let mut config = crate::config::Config::default();
             config.data.dir = root.path().join("data");
             config.workspaces = serde_json::from_value(fixture["workspaces"].clone()).unwrap();
             config.projects = serde_json::from_value(fixture["projects"].clone()).unwrap();
-            let (base, server) = serve_cli_api(config, crate::eventbus::new_broadcast(), &pool).await;
+            let (base, server) =
+                serve_cli_api(config, crate::eventbus::new_broadcast(), &pool).await;
             (database, pool, base, server)
         });
         let send = |method: &str, path: &str, body: serde_json::Value| {

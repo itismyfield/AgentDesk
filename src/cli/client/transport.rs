@@ -16,13 +16,7 @@ pub fn cmd_api(
     body: Option<&str>,
     agent: Option<&str>,
 ) -> Result<(), String> {
-    let value = request_json_at(
-        &api_base(),
-        method,
-        path,
-        body,
-        Caller::Api(agent),
-    )?;
+    let value = request_json_at(&api_base(), method, path, body, Caller::Api(agent))?;
     print_json(&value);
     Ok(())
 }
