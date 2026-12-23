@@ -46,6 +46,7 @@ API_AVAILABLE(macos(12.3))
         [self failed:NO];
         return;
     }
+    CGMainDisplayID();
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:NO
         completionHandler:^(SCShareableContent *content, NSError *error) {
         for (SCWindow *window in content.windows) {
