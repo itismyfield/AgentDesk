@@ -283,6 +283,9 @@ fn write(
     let transcript = path.display().to_string();
     let length = || std::fs::metadata(path).map_or(0, |meta| meta.len());
     let session_id = attached.session_id.clone();
+    if let Some(token) = cancel {
+        token.observe_native_session(&session_id);
+    }
     let _ = sender.send(StreamMessage::Init {
         session_id: session_id.clone(),
         raw_session_id: Some(session_id),

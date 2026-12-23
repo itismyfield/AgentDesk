@@ -22,3 +22,10 @@ pub fn resolve_channel_alias(alias: &str) -> Option<u64> {
     }
     None
 }
+
+pub fn channel_snowflake(channel: &str) -> Option<u64> {
+    let channel = channel.trim();
+    resolve_channel_alias(channel)
+        .or_else(|| channel.parse().ok())
+        .filter(|id| *id != 0)
+}

@@ -53,15 +53,7 @@ pub(super) fn resume_of(
     if let Some(operation) = OPERATION.with(|slot| slot.borrow().clone()) {
         return Ok(match capture(turn, operation) {
             Ok((id, boundary)) => StartIntent::Resume(id, boundary),
-            Err(_) => {
-                let candidate = previous(turn, provider_root);
-                tracing::info!(
-                    channel = turn.channel_id,
-                    verified_previous = candidate.is_some(),
-                    "codex restart greeting launches a fresh session"
-                );
-                candidate.map_or(StartIntent::Fresh, StartIntent::Fallback)
-            }
+            Err(_) => fresh_after(turn, provider_root),
         });
     }
     if let Some(intent) = effort()? {
@@ -91,7 +83,17 @@ pub(super) fn resume_of(
             return Err("codex resume: the row is not the execution the restart ended".into());
         }
     }
-    Ok(StartIntent::Fresh)
+    Ok(fresh_after(turn, provider_root))
+}
+
+fn fresh_after(turn: &CodexHerdrTurn<'_>, provider_root: &Path) -> StartIntent {
+    let candidate = previous(turn, provider_root);
+    tracing::info!(
+        channel = turn.channel_id,
+        verified_previous = candidate.is_some(),
+        "codex launches a fresh session"
+    );
+    candidate.map_or(StartIntent::Fresh, StartIntent::Fallback)
 }
 
 pub fn operator_codex_root(

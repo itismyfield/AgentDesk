@@ -523,6 +523,7 @@ impl<'a> LiveReplay<'a> {
                 with_notice(footer, done)
             },
             steered,
+            prompt.output.token_usage(),
         )
     }
 
@@ -545,7 +546,7 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new())
+        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new(), None)
     }
 
     fn save_seal(
@@ -554,6 +555,7 @@ impl<'a> LiveReplay<'a> {
         terminal: Terminal,
         footer: String,
         steered: Vec<u64>,
+        usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
@@ -564,6 +566,7 @@ impl<'a> LiveReplay<'a> {
             },
             self.origin,
             Some(footer),
+            usage,
         )
         .map_err(damage)?;
         self.gate

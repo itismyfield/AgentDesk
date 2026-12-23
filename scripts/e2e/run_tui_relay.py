@@ -4596,7 +4596,7 @@ def run_assertion(
         except surface_assertions.Unevaluable as error:
             raise HarnessEvidenceError(str(error)) from error
     if clear_fresh_session.owns_assertion(spec):
-        clear_fresh_session.run_assertion(spec, record=record)
+        clear_fresh_session.run_assertion(spec, record=record, window=window)
     elif "message_count_between_markers" in spec:
         params = spec["message_count_between_markers"]
         assertions.message_count_between_markers(

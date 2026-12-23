@@ -1612,6 +1612,7 @@ async fn force_kill_entry(
             Json(super::ForceKillOptions {
                 reason: Some(reason.into()),
             }),
+            Default::default(),
         );
         let (status, Json(body)) = kill.await;
         return (status, body.to_string());
@@ -1633,6 +1634,87 @@ async fn force_kill_entry(
         Ok(body) => (StatusCode::OK, body.to_string()),
         Err(error) => (error.status(), error.message().to_string()),
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn force_kill_audits_the_resolved_target_and_verified_actor_once_pg() {
+    use axum::body::Body;
+    use tower::ServiceExt;
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        root.path(),
+    );
+    let (_tmux, _path) = install_missing_tmux_probe();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let mut state = pg_route_state(pool.clone(), None);
+    for (index, authenticated) in [false, true].into_iter().enumerate() {
+        let name = format!("AgentDesk-claude-audit-{index}");
+        let channel = (864_600_000_000_000_100u64 + index as u64).to_string();
+        seed_dispatch(&pool, &name, None).await;
+        let key = seed_host_row(&pool, "legacy-null", &name, &channel, &name).await;
+        Arc::make_mut(&mut state.config).server.auth_token =
+            authenticated.then(|| "fixture-bearer".into());
+        let app =
+            crate::server::routes::compose_api_router(state.clone()).with_state(state.clone());
+        for (target, expected) in [
+            ("missing:absent", StatusCode::NOT_FOUND),
+            (key.as_str(), StatusCode::OK),
+        ] {
+            let mut request = axum::http::Request::post(format!("/sessions/{target}/force-kill"))
+                .header("content-type", "application/json")
+                .header("X-Agent-Id", "unverified-claim");
+            if authenticated {
+                request = request.header("authorization", "Bearer fixture-bearer");
+            }
+            let response = app
+                .clone()
+                .oneshot(
+                    request
+                        .body(Body::from(r#"{"reason":"private operator note"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        let mut detail =
+            serde_json::json!({"session_key":key,"channel_id":channel,"outcome":"completed"});
+        let actor = if authenticated {
+            "api:server-admin"
+        } else {
+            detail["auth_strength"] = serde_json::json!("none");
+            "api:unauthenticated"
+        };
+        let rows: Vec<(String,String,String,serde_json::Value)> = sqlx::query_as("SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action='force_kill' ORDER BY id").fetch_all(&pool).await.unwrap();
+        assert_eq!(rows.len(), index + 1);
+        assert_eq!(rows[index], ("session".into(), key, actor.into(), detail));
+    }
+    let name = "AgentDesk-claude-audit-partial";
+    let channel = "864600000000000102";
+    seed_dispatch(&pool, name, None).await;
+    let key = seed_host_row(&pool, "legacy-null", name, channel, name).await;
+    sqlx::query("ALTER TABLE sessions ADD CHECK (status <> 'disconnected') NOT VALID")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_fake, _stub) = install_tmux_probe(
+        "[ \"$1\" = -u ] && shift\ncase \"$1\" in has-session|kill-session) exit 0;; *) exit 1;; esac",
+    );
+    let (status, _) = force_kill_entry(&state, "route", &key, channel).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action='force_kill' AND entity_id=$1",
+    )
+    .bind(key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -2173,6 +2255,7 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
             Json(super::ForceKillOptions {
                 reason: Some("operator".into()),
             }),
+            Default::default(),
         );
         let (status, Json(body)) = kill.await;
         let case = format!("{condition:?}: {status} {body}");
