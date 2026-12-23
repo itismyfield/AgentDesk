@@ -26,6 +26,7 @@ use crate::services::session_host::herdr::external_probe::{
     ExternalSession, ExternalTarget, ProbeRefusal,
 };
 use crate::services::session_host::herdr_gate::{HerdrGateRefusal, close_execution_fence};
+use crate::services::session_host::policy::permit::LaunchAdmissionGrant;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::session_host::{TerminationFence, adopted, herdr_endpoints, herdr_registry};
 use crate::services::tui_o::store::thread_children::ChildStore;
@@ -392,14 +393,14 @@ pub async fn adopt(
     })
     .await
     .map_err(unavailable)??;
-    herdr_endpoints()
+    let grant = herdr_endpoints()
         .launch_host()
         .ok_or_else(|| unavailable("herdr policy reader is not running"))?
         .admit_external(&endpoint, &nonce, &session.witness)
         .await
         .map_err(|error| Refusal::new(409, "server_policy_unverified", error))?;
     let place = place(health, &session.provider, &request, &session).await?;
-    let committed = match commit(pool, &place, &endpoint, &session, &nonce).await {
+    let committed = match commit(pool, &place, &endpoint, &session, &nonce, grant).await {
         Ok(record) => record,
         Err(refusal) => {
             if refusal.code != "commit_unknown" {
@@ -422,6 +423,7 @@ async fn commit(
     endpoint: &HerdrLaunchEndpoint,
     session: &ExternalSession,
     nonce: &str,
+    grant: Option<LaunchAdmissionGrant>,
 ) -> Result<HostedExecution, Refusal> {
     let (session_key, record) = adoption_record(place, endpoint, session, nonce)?;
     let row = AdoptRow {
@@ -430,7 +432,20 @@ async fn commit(
         cwd: &session.cwd.to_string_lossy(),
         record: &record,
     };
-    match external::adopt_external_pg(pool, row, place.usable()).await {
+    let admitted = async {
+        place.usable().await?;
+        let Some(grant) = grant else {
+            return Ok(());
+        };
+        let host = herdr_endpoints()
+            .launch_host()
+            .ok_or(AdoptRefusal::AdmissionUnstored)?;
+        host.keep_grant(grant).await.map_err(|error| {
+            tracing::warn!(%error, "adoption grant not stored");
+            AdoptRefusal::AdmissionUnstored
+        })
+    };
+    match external::adopt_external_pg(pool, row, admitted).await {
         Ok(Ok(_)) => Ok(record),
         Ok(Err(refusal)) => Err(refusal.into()),
         Err(error) => {

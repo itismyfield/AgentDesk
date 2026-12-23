@@ -29,6 +29,8 @@ pub enum AdoptRefusal {
     NotAThread,
     #[error("the thread could not be read again")]
     ThreadUnreadable,
+    #[error("the server admission could not be stored")]
+    AdmissionUnstored,
     #[error("the adoption record is incomplete")]
     Incomplete,
 }
@@ -46,6 +48,7 @@ impl AdoptRefusal {
             Self::ThreadClosed => "thread_closed",
             Self::NotAThread => "not_a_thread",
             Self::ThreadUnreadable => "channel_unreadable",
+            Self::AdmissionUnstored => "server_policy_unverified",
             Self::Incomplete => "adoption_incomplete",
         }
     }
@@ -233,9 +236,6 @@ pub async fn adopt_external_pg(
     if let Some(refusal) = thread_refusal(&mut tx, thread).await? {
         return Ok(Err(refusal));
     }
-    if let Err(refusal) = usable.await {
-        return Ok(Err(refusal));
-    }
     if sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM sessions
@@ -254,6 +254,9 @@ pub async fn adopt_external_pg(
     }
     if provider_session_bound_elsewhere_pg(&mut *tx, None, provider.as_ref(), &session).await? {
         return Ok(Err(AdoptRefusal::SessionBound));
+    }
+    if let Err(refusal) = usable.await {
+        return Ok(Err(refusal));
     }
     sqlx::query(
         "INSERT INTO intake_session_owners

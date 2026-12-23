@@ -1,15 +1,16 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use super::contract::{HerdrTransport, ServerWitness};
 use super::model::{HerdrRequest, HerdrSnapshot, supported_herdr_server};
 use super::pane_probe::{
-    self, ActiveRecord, EvidenceGap, HostOs, ProbeRequest, ProcessOs, active_record,
-    codex_transcript, process_cwd,
+    self, EvidenceGap, HostOs, ProbeRequest, ProcessOs, argv_session, codex_transcript,
+    current_conversation, process_cwd,
 };
 use crate::db::dispatched_sessions::hosted_execution::record::ExpectedExecution;
+use crate::db::dispatched_sessions::normalized_provider_session;
 use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, unplaced::other_launch_marker};
 use crate::services::provider::ProviderKind;
@@ -128,7 +129,7 @@ impl ExternalProbe<'_> {
 
     pub fn session(&self, provider_session_id: &str) -> Result<ExternalSession, ProbeRefusal> {
         let (witness, snapshot) = self.server()?;
-        let wanted = provider_session_id.trim().to_lowercase();
+        let wanted = normalized_provider_session(provider_session_id);
         let mut found = snapshot
             .panes
             .iter()
@@ -220,13 +221,7 @@ impl ExternalProbe<'_> {
         let cwd = process_cwd(pid).ok_or(ProbeRefusal::TranscriptUnproven)?;
         let home = Home::of(&provider, &environ).ok_or(ProbeRefusal::TranscriptUnproven)?;
         let (provider_session_id, transcript) = match provider {
-            ProviderKind::Claude => {
-                let started = self
-                    .os
-                    .start(pid)
-                    .map_err(|_| ProbeRefusal::ProviderUnverified("start unreadable".into()))?;
-                claude_transcript(pid, started.wall_clock, &argv, &cwd, &home.0)
-            }
+            ProviderKind::Claude => claude_transcript(self.os, pid, &argv, &cwd, &home.0),
             _ => codex_transcript(pid, &home.0),
         }
         .ok_or(ProbeRefusal::TranscriptUnproven)?;
@@ -305,45 +300,17 @@ impl Home {
     }
 }
 
-fn argv_session(argv: &[String]) -> Option<String> {
-    let mut sessions = BTreeSet::new();
-    let mut args = argv.iter().skip(1).peekable();
-    while let Some(arg) = args.next() {
-        if arg == "--fork-session" {
-            return None;
-        }
-        let value = ["--session-id", "--resume", "-r"].iter().find_map(|flag| {
-            match arg.strip_prefix(flag) {
-                Some("") => args.peek().map(|value| value.as_str()),
-                Some(rest) => rest.strip_prefix('='),
-                None => None,
-            }
-        });
-        if let Some(session) = value.and_then(|value| uuid::Uuid::parse_str(value).ok()) {
-            sessions.insert(session.to_string());
-        }
-    }
-    (sessions.len() == 1).then(|| sessions.pop_first())?
-}
-
 fn claude_transcript(
+    os: &dyn ProcessOs,
     pid: u32,
-    started: SystemTime,
     argv: &[String],
     cwd: &Path,
     home: &Path,
 ) -> Option<(String, PathBuf)> {
-    let named = argv_session(argv);
-    let session = match active_record(pid, Some(started), home) {
-        ActiveRecord::Absent => named?,
-        ActiveRecord::Unattributed => return None,
-        ActiveRecord::Session(session) => {
-            if named.is_some_and(|named| named != session) {
-                return None;
-            }
-            session
-        }
-    };
+    let session = current_conversation(os, "claude", pid, home)?;
+    if argv_session(argv).is_some_and(|named| named != session) {
+        return None;
+    }
     let transcript = crate::services::claude_tui::transcript_tail::claude_transcript_path(
         cwd,
         &session,

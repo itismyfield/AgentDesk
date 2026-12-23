@@ -200,23 +200,27 @@ pub fn archived_rollout(path: &Path) -> bool {
 /// the first [`HEADER_SCAN_LINE_LIMIT`] lines (REQ-005). This is the direct
 /// (uncached) read used on the cold path and when the cache is disabled.
 pub fn read_rollout_session_meta(path: &Path) -> Option<RolloutSessionMeta> {
-    session_meta_from_header(std::fs::File::open(path).ok()?)
+    read_session_meta(path).ok().flatten()
 }
 
 pub fn descendants(root: &Path, session_id: &str) -> std::io::Result<Vec<(String, PathBuf)>> {
-    let rollouts = cached_indexed_rollouts(root);
-    let headers: HashMap<_, _> = rollouts
-        .iter()
-        .map(|rollout| (rollout.path.as_path(), rollout.meta.is_some()))
+    let mut proven: HashMap<_, _> = cached_indexed_rollouts(root)
+        .into_iter()
+        .filter_map(|rollout| Some((rollout.path, rollout.meta?)))
         .collect();
+    let mut rollouts = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(dir)? {
             let path = entry?.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if is_rollout_jsonl(&path) && headers.get(path.as_path()) != Some(&true) {
-                std::fs::File::open(&path)?.read(&mut [0; 1])?;
+            } else if is_rollout_jsonl(&path) {
+                let meta = match proven.remove(&path) {
+                    Some(meta) => Some(meta),
+                    None => read_session_meta(&path)?,
+                };
+                rollouts.extend(meta.map(|meta| (path, meta)));
             }
         }
     }
@@ -225,14 +229,13 @@ pub fn descendants(root: &Path, session_id: &str) -> std::io::Result<Vec<(String
     let mut next = 0;
     while let Some(parent) = held.get(next).cloned() {
         next += 1;
-        for rollout in &rollouts {
-            if let Some(meta) = &rollout.meta
-                && let Some(id) = &meta.id
+        for (path, meta) in &rollouts {
+            if let Some(id) = &meta.id
                 && meta.parent() == Some(parent.as_str())
                 && !held.contains(id)
             {
                 held.push(id.clone());
-                found.push((id.clone(), rollout.path.clone()));
+                found.push((id.clone(), path.clone()));
             }
         }
     }
@@ -243,14 +246,14 @@ pub fn rollout_is_subagent(path: &Path) -> bool {
     read_rollout_session_meta(path).is_some_and(|meta| meta.is_subagent())
 }
 
-fn session_meta_from_header(file: std::fs::File) -> Option<RolloutSessionMeta> {
-    let reader = std::io::BufReader::new(file);
-    reader
-        .lines()
-        .map_while(Result::ok)
-        .take(HEADER_SCAN_LINE_LIMIT)
-        .find_map(|line| header_line_meta(line.as_bytes()))
-        .flatten()
+fn read_session_meta(path: &Path) -> std::io::Result<Option<RolloutSessionMeta>> {
+    let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    for line in reader.split(b'\n').take(HEADER_SCAN_LINE_LIMIT) {
+        if let Some(found) = header_line_meta(&line?) {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
 
 /// Binding-check header read: an I/O error is returned, never folded into "no session_meta".

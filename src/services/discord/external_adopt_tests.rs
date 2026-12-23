@@ -107,6 +107,7 @@ impl Fixture {
             &self.endpoint,
             &self.session,
             NONCE,
+            None,
         )
         .await
     }

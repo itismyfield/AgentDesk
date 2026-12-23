@@ -1129,7 +1129,8 @@ impl PaneGate {
             let pid = record.expected.as_ref()?.provider_process.pid;
             let root = super::adopted::provider_root(record)?;
             let provider = &record.owner.provider;
-            let now = pane_probe::current_conversation(provider, pid, root.parent()?, sid)?;
+            let now =
+                pane_probe::current_conversation(self.os.as_ref(), provider, pid, root.parent()?)?;
             Some(now == sid)
         };
         match now() {
@@ -1324,21 +1325,27 @@ impl PaneGate {
                 })
             });
         }
-        let write = || {
+        let write = |witness: &ServerWitness| {
             let mut last = self
                 .last_sent
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            *last = (last.0 + 1, Some(judged.witness.clone()));
+            *last = (last.0 + 1, Some(witness.clone()));
             drop(last);
-            self.transport.call_with_witness(&call, &judged.witness)
+            self.transport.call_with_witness(&call, witness)
         };
         let outcome = match &self.adopted {
-            Some(record) => super::adopted::write_while_bound(record, write),
-            None => Some(write()),
+            Some(record) => super::adopted::write_while_bound(record, || {
+                self.judge(judged.mutation).map(|now| write(&now.witness))
+            }),
+            None => Some(Ok(write(&judged.witness))),
         };
         match outcome {
-            Some(outcome) => contract::mutation_result(&call, outcome, &self.pane),
+            Some(Ok(outcome)) => contract::mutation_result(&call, outcome, &self.pane),
+            Some(Err(why)) => {
+                tracing::info!(pane = %self.pane, ?why, "adopted pane changed before its write");
+                Ok(refused("external_session_changed"))
+            }
             None => Ok(refused("external_session_not_bound")),
         }
     }

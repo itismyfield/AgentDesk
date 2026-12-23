@@ -290,10 +290,10 @@ impl SocketHerdrLaunchHost {
         launch: &HerdrLaunchEndpoint,
         nonce: &str,
         witness: &ServerWitness,
-    ) -> Result<(), String> {
+    ) -> Result<Option<LaunchAdmissionGrant>, String> {
         if self.mode(launch) != EndpointMode::UserDefault {
             return match self.restore_resume(launch) {
-                RestoreResume::Off { witness: checked } if checked == *witness => Ok(()),
+                RestoreResume::Off { witness: checked } if checked == *witness => Ok(None),
                 other => Err(format!("restore policy: {other:?}")),
             };
         }
@@ -304,6 +304,10 @@ impl SocketHerdrLaunchHost {
         if grant.witness_for(launch, nonce) != Ok(witness) {
             return Err("server changed while it was admitted".into());
         }
+        Ok(Some(grant))
+    }
+
+    pub async fn keep_grant(&self, grant: LaunchAdmissionGrant) -> Result<(), String> {
         self.grants().save(grant.clone()).await?;
         self.remember_grant(grant);
         Ok(())

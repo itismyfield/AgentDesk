@@ -78,6 +78,9 @@ pub(in crate::services::discord) fn on_endpoint(
     let HostedRecord::Known(record) = &row.record else {
         return None;
     };
+    if record.external().is_some() {
+        return None;
+    }
     let here = |at: &HostedLocation| {
         (
             &at.execution_node,
@@ -323,12 +326,12 @@ async fn recover(
     channel: ChannelId,
 ) -> Result<(), String> {
     let launch = local_endpoint(shared, channel.get()).ok_or("not a local user_default channel")?;
-    prepare_server(&launch).await?;
     let pool = shared.pg_pool.as_ref().ok_or("pool unavailable")?;
     let row = canonical_row(pool, &shared.token_hash, provider, channel)
         .await
         .ok_or("row unavailable")?;
     let nonce = on_endpoint(&row, &launch).ok_or("row is not held on this endpoint")?;
+    prepare_server(&launch).await?;
     let server = match granted_server(&launch, &nonce).await {
         Some(GrantedServer::Replaced(server)) if server.startup => server,
         other => return Err(format!("no replaced server with startup proof: {other:?}")),

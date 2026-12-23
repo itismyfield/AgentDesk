@@ -290,13 +290,13 @@ pub(crate) fn stored_nonce_exists(logical_key: &str) -> Result<bool, EvidenceGap
     }
 }
 
-pub(super) enum ActiveRecord {
+enum ActiveRecord {
     Absent,
     Unattributed,
     Session(String),
 }
 
-pub(super) fn active_record(pid: u32, started: Option<SystemTime>, home: &Path) -> ActiveRecord {
+fn active_record(pid: u32, started: SystemTime, home: &Path) -> ActiveRecord {
     let bytes = match std::fs::read(home.join("sessions").join(format!("{pid}.json"))) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ActiveRecord::Absent,
@@ -306,7 +306,7 @@ pub(super) fn active_record(pid: u32, started: Option<SystemTime>, home: &Path) 
         let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
         let own = value["pid"].as_u64() == Some(u64::from(pid));
         let written = UNIX_EPOCH + Duration::from_millis(value["startedAt"].as_u64()?);
-        let current = started.is_none_or(|started| written + START_SLACK >= started);
+        let current = written + START_SLACK >= started;
         let session = uuid::Uuid::parse_str(value["sessionId"].as_str()?).ok()?;
         (own && current).then(|| session.to_string())
     };
@@ -314,19 +314,40 @@ pub(super) fn active_record(pid: u32, started: Option<SystemTime>, home: &Path) 
 }
 
 pub(crate) fn current_conversation(
+    os: &dyn ProcessOs,
     provider: &str,
     pid: u32,
     home: &Path,
-    adopted: &str,
 ) -> Option<String> {
     match provider {
-        "claude" => match active_record(pid, None, home) {
-            ActiveRecord::Absent => Some(adopted.to_owned()),
+        "claude" => match active_record(pid, os.start(pid).ok()?.wall_clock, home) {
+            ActiveRecord::Absent => argv_session(&os.argv(pid).ok()?),
             ActiveRecord::Unattributed => None,
             ActiveRecord::Session(session) => Some(session),
         },
         _ => codex_transcript(pid, home).map(|(session, _)| session),
     }
+}
+
+pub(super) fn argv_session(argv: &[String]) -> Option<String> {
+    let mut sessions = BTreeSet::new();
+    let mut args = argv.iter().skip(1).peekable();
+    while let Some(arg) = args.next() {
+        if arg == "--fork-session" {
+            return None;
+        }
+        let value = ["--session-id", "--resume", "-r"].iter().find_map(|flag| {
+            match arg.strip_prefix(flag) {
+                Some("") => args.peek().map(|value| value.as_str()),
+                Some(rest) => rest.strip_prefix('='),
+                None => None,
+            }
+        });
+        if let Some(session) = value.and_then(|value| uuid::Uuid::parse_str(value).ok()) {
+            sessions.insert(session.to_string());
+        }
+    }
+    (sessions.len() == 1).then(|| sessions.pop_first())?
 }
 
 pub(super) fn codex_transcript(pid: u32, home: &Path) -> Option<(String, PathBuf)> {
