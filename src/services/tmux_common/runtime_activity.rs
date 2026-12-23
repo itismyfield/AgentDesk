@@ -61,3 +61,77 @@ pub fn latest_runtime_activity_unix_nanos(tmux_session_name: &str) -> i64 {
 
     latest
 }
+
+#[cfg(test)]
+mod tests {
+    use super::latest_runtime_activity_unix_nanos;
+
+    fn mtime_nanos(path: &std::path::Path) -> i64 {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|duration| i64::try_from(duration.as_nanos()).ok())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn latest_runtime_activity_uses_codex_tui_rollout_marker_target() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let tmux = format!("AgentDesk-codex-runtime-{}", uuid::Uuid::new_v4());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rollout = dir.path().join("rollout.jsonl");
+        std::fs::write(&rollout, "{\"type\":\"session_meta\"}\n").expect("write rollout");
+        crate::services::codex_tui::session::write_codex_tui_rollout_marker(
+            &tmux,
+            &rollout,
+            Some("session-runtime-activity"),
+        )
+        .expect("write marker");
+        let marker = std::path::PathBuf::from(crate::services::session_host::session_temp_path(
+            &tmux,
+            crate::services::session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        ));
+        let old = filetime::FileTime::from_unix_time(1_700_000_000, 0);
+        let new = filetime::FileTime::from_unix_time(1_700_000_600, 0);
+        filetime::set_file_mtime(&marker, old).expect("set marker mtime");
+        filetime::set_file_mtime(&rollout, new).expect("set rollout mtime");
+
+        let latest = latest_runtime_activity_unix_nanos(&tmux);
+
+        assert_eq!(latest, mtime_nanos(&rollout));
+        assert!(latest > mtime_nanos(&marker));
+        let _ = std::fs::remove_file(marker);
+    }
+
+    #[test]
+    fn latest_runtime_activity_uses_claude_tui_bound_transcript() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let tmux = format!("AgentDesk-claude-runtime-{}", uuid::Uuid::new_v4());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transcript = dir.path().join("claude-transcript.jsonl");
+        std::fs::write(&transcript, "{\"type\":\"assistant\"}\n").expect("write transcript");
+        let transcript_time = filetime::FileTime::from_unix_time(1_700_001_000, 0);
+        filetime::set_file_mtime(&transcript, transcript_time).expect("set transcript mtime");
+        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+            &tmux,
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                output_path: transcript.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(uuid::Uuid::new_v4().to_string()),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+
+        let latest = latest_runtime_activity_unix_nanos(&tmux);
+
+        assert_eq!(latest, mtime_nanos(&transcript));
+        assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux));
+    }
+}

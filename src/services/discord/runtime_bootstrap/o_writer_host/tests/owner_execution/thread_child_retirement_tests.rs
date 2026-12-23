@@ -7,15 +7,21 @@ use crate::services::session_host::SessionPresence;
 use crate::services::tui_o::store::thread_children::ChildStore;
 
 async fn stale_thread_row(pool: &sqlx::PgPool, key: &str, child: u64) {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedState,
+        test_support::{TOKEN, owner, record, wire},
+    };
     sqlx::query(
         "INSERT INTO sessions (
              session_key, provider, identity_kind, discord_token_hash, channel_id,
-             status, thread_channel_id, last_heartbeat
-         ) VALUES ($1, 'claude', 'discord_channel', 'retirement-fixture', $1,
-                   'idle', $2, NOW() - INTERVAL '2 hours')",
+             status, thread_channel_id, last_heartbeat, hosted_execution
+         ) VALUES ($1, 'claude', 'discord_channel', $3, $1,
+                   'idle', $2, NOW() - INTERVAL '2 hours', $4)",
     )
     .bind(key)
     .bind(child.to_string())
+    .bind(TOKEN)
+    .bind(wire(&record(&owner(key), "retired", HostedState::Retired)))
     .execute(pool)
     .await
     .unwrap();

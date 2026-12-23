@@ -328,8 +328,7 @@ pub trait Effects: Send + Sync + 'static {
     fn wake_owner(&self, channel: u64);
     async fn legacy_gate_blocked(&self, channel: u64) -> bool;
     async fn notice(&self, channel: u64, text: String) -> Result<(), String>;
-    /// The tmux session and transcript a busy inject would pick, by the same candidate order.
-    async fn inject_target(&self, channel: u64) -> Option<(String, String)>;
+    async fn inject_target(&self, session: &str) -> Option<(String, String)>;
 }
 
 pub struct Supervisor<E: Effects> {
@@ -635,7 +634,7 @@ impl<E: Effects> Supervisor<E> {
         let (Some(session), Some(source)) = (reading.session(), reading.source()) else {
             return;
         };
-        let Some(inject) = self.effects.inject_target(channel).await else {
+        let Some(inject) = self.effects.inject_target(session).await else {
             return;
         };
         let ours = (session.to_string(), source.to_string());
@@ -966,26 +965,12 @@ impl Effects for LiveEffects {
         said.map(|_| ()).map_err(|error| error.to_string())
     }
 
-    async fn inject_target(&self, channel: u64) -> Option<(String, String)> {
+    async fn inject_target(&self, session: &str) -> Option<(String, String)> {
         if self.provider != ProviderKind::Claude {
             return None;
         }
-        let channel_id = ChannelId::new(channel);
-        let watcher = self.shared.tmux_watchers.channel_binding(&channel_id);
-        let named = {
-            let core = self.shared.core.lock().await;
-            let session = core.sessions.get(&channel_id);
-            session.and_then(|session| session.channel_name.clone())
-        };
-        let candidates = [
-            watcher.map(|binding| binding.tmux_session_name),
-            named.map(|name| self.provider.build_tmux_session_name(&name)),
-        ];
-        let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
-        candidates.into_iter().flatten().find_map(|session| {
-            let found = binding(&session)?;
-            Some((session, found.relay_output_path().to_string()))
-        })
+        let found = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session)?;
+        Some((session.to_string(), found.relay_output_path().to_string()))
     }
 }
 

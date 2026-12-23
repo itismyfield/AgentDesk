@@ -1,7 +1,7 @@
 use super::key_promotion::*;
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::platform::tmux::session_inventory::{self, Inventory};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CHANNEL: &str = "81190201";
 const TOKEN: &str = "discord_0123456789abcdef";
@@ -206,14 +206,9 @@ async fn session_webhook_alias_release_requires_the_slot_owner_pg() {
 
 #[tokio::test]
 async fn key_promotion_recreation_commits_primary_alias_and_outcome_pg() {
-    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let dir = tempfile::tempdir().unwrap();
-    let _namespace = session_inventory::test_support::ChannelNamespace::new(
-        CHANNEL.parse().unwrap(),
-        dir.path().join("isolated.sock"),
-    );
-    let observation = session_inventory::observe_inventory(CHANNEL.parse().unwrap());
-    assert!(matches!(observation.inventory, Inventory::Empty(_)));
+    let prior = dir.path().join("predecessor");
+    let probes = AtomicUsize::new(0);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (old, new) = (key("AgentDesk-claude-adk-cc"), key("adk-cc"));
@@ -224,7 +219,10 @@ async fn key_promotion_recreation_commits_primary_alias_and_outcome_pg() {
         .await
         .unwrap()
         .unwrap();
-    let absent = || observation.current() && matches!(observation.inventory, Inventory::Empty(_));
+    let absent = || {
+        probes.fetch_add(1, Ordering::SeqCst);
+        matches!(prior.try_exists(), Ok(false))
+    };
     let witness = RegistrationWitness {
         snapshot: &snapshot,
         new_key: &new,
@@ -234,6 +232,7 @@ async fn key_promotion_recreation_commits_primary_alias_and_outcome_pg() {
     let outcome = register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
         .await
         .unwrap();
+    assert!(probes.load(Ordering::SeqCst) >= 2);
     let primary: (i64, String, Option<String>) =
         sqlx::query_as("SELECT id, session_key, active_turn_nonce FROM sessions WHERE id = $1")
             .bind(snapshot.id)

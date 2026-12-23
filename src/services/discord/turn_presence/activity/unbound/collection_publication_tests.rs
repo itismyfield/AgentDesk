@@ -60,6 +60,7 @@ mod retired_codex_runtime_marker_tests;
 async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activity_pg() {
     use crate::logging::pg_census::test_access::acquire_census;
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::tui_o::turn_mode::TestConfirmation;
 
     let first = 69_189_270;
@@ -80,12 +81,17 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
     let mut wake = listen(&measured).await;
     let shared = make(Some(measured));
     let mut workers = Vec::new();
+    let mut relations = Vec::new();
     let initial = tokio::time::Instant::now();
     let (dispatch, warm) = acquire_census();
     for id in first..first + 6 {
         let channel = ChannelId::new(id);
         if channel != rig.channel {
             remember_thread_parent_for_tests(channel, rig.channel);
+            relations.push(force_relation_for_test(
+                id,
+                Relation::Child { parent: first },
+            ));
         }
         crate::services::discord::host_defer_gate::tests::map_channel(
             &shared,
@@ -119,12 +125,6 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
         if elapsed == unrelated {
             inflight::seed_session_row_hashed(pool, &key, other, &shared.token_hash, None).await;
             notified(&mut wake).await;
-        }
-        if elapsed == unrelated + FALLBACK {
-            assert!(shared.tmux_watchers.restore_owner_channel_for_tmux_session(
-                "unrelated-owner-8926",
-                ChannelId::new(other)
-            ));
         }
         let (dispatch, acquires) = acquire_census();
         let _capture = tracing::dispatcher::set_default(&dispatch);
@@ -165,7 +165,7 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
 #[tokio::test(flavor = "current_thread")]
 async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
     let id = 69_185_301;
-    let rig = Rig::new_on(make, id, false, false).await;
+    let rig = Rig::new_on(make, id, true, false).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     let no_database = crate::services::discord::make_shared_data_for_tests_with_storage(None);
     let watch = rig.watch();
@@ -239,19 +239,12 @@ async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
     tokio::time::timeout(std::time::Duration::from_secs(20), pause.entered.notified())
         .await
         .expect("live supervisor did not reach its first collected files");
-    let foreign = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    let bumped = foreign
-        .tmux_watchers
-        .restore_owner_channel_for_tmux_session(
-            &format!("AgentDesk-codex-a2-unrelated-{id}"),
-            ChannelId::new(id + 1),
-        );
+    let marker = marker_path(&rig.name(), "host_kind");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, "process").unwrap();
     pause.resume.notify_one();
     task.await.unwrap();
-    assert!(
-        bumped,
-        "an unrelated registry must advance the global owner epoch"
-    );
+    std::fs::remove_file(marker).unwrap();
     let after = supervisor.state();
     assert_eq!(
         after, before,
@@ -363,7 +356,7 @@ async fn idle_unbound_skips_recollection_and_transient_superseded_never_publishe
     use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
 
     let id = 69_189_262;
-    let rig = Rig::new_on(make, id, false, false).await;
+    let rig = Rig::new_on(make, id, true, false).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
     let initial = tokio::time::Instant::now();

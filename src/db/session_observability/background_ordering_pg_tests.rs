@@ -5,7 +5,7 @@ use crate::db::session_observability::{
 };
 use crate::db::session_status::{AWAITING_BG, IDLE, normalize_session_status};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied;
+use crate::services::session_selector_validity::idle_cleanup_session_is_unoccupied;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::time::Duration;
 

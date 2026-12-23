@@ -44,7 +44,7 @@ async fn reply_scenario(restart: bool, dormant: bool) {
     let channel = 78_450_101 + u64::from(restart) + 100 * u64::from(dormant);
     let name = format!("park-reply-{channel}");
     let pane = ProviderKind::Claude.build_tmux_session_name(&name);
-    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
+    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(channel, "mac-a")]);
     let config: crate::config::Config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"park-agent","name":"fixture","provider":"claude",

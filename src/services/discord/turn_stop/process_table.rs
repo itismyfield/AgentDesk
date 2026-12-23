@@ -21,57 +21,12 @@ struct ProcessRow {
 }
 
 #[cfg(unix)]
-pub(super) fn provider_cli_pid_in_tmux(
-    tmux_session_name: &str,
-    provider: &ProviderKind,
-    tracked_child_pid: Option<u32>,
-) -> Option<u32> {
-    let pane_pid = crate::services::platform::tmux::pane_pid(tmux_session_name)?;
-    let rows = process_table();
-    select_provider_pid_in_pane(pane_pid, &rows, provider, tracked_child_pid)
-}
-
-#[cfg(unix)]
 pub(super) fn provider_cli_pid_for_process_backend(
     wrapper_pid: u32,
     provider: &ProviderKind,
 ) -> Option<u32> {
     let rows = process_table();
     select_provider_pid_in_process_tree(wrapper_pid, &rows, provider)
-}
-
-#[cfg(unix)]
-fn select_provider_pid_in_pane(
-    pane_pid: u32,
-    rows: &[ProcessRow],
-    provider: &ProviderKind,
-    tracked_child_pid: Option<u32>,
-) -> Option<u32> {
-    if let Some(pane_row) = rows.iter().find(|row| row.pid == pane_pid)
-        && !command_is_agentdesk_provider_wrapper(&pane_row.command)
-        && command_matches_provider(&pane_row.command, provider)
-    {
-        return Some(pane_pid);
-    }
-
-    let descendants = descendant_processes(pane_pid, rows);
-
-    if let Some(pid) = tracked_child_pid
-        && descendants.iter().any(|row| {
-            row.pid == pid
-                && !command_is_agentdesk_provider_wrapper(&row.command)
-                && command_matches_provider(&row.command, provider)
-        })
-    {
-        return Some(pid);
-    }
-
-    descendants
-        .into_iter()
-        .filter(|row| !command_is_agentdesk_provider_wrapper(&row.command))
-        .filter(|row| command_matches_provider(&row.command, provider))
-        .max_by_key(|row| provider_command_match_score(&row.command, provider))
-        .map(|row| row.pid)
 }
 
 #[cfg(unix)]
@@ -94,15 +49,6 @@ fn select_provider_pid_in_process_tree(
                 .filter(|row| command_matches_provider(&row.command, provider))
                 .map(|row| row.pid)
         })
-}
-
-#[cfg(not(unix))]
-pub(super) fn provider_cli_pid_in_tmux(
-    _tmux_session_name: &str,
-    _provider: &ProviderKind,
-    _tracked_child_pid: Option<u32>,
-) -> Option<u32> {
-    None
 }
 
 #[cfg(not(unix))]

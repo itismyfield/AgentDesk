@@ -49,10 +49,10 @@ impl World {
     }
 
     fn judge(&self, path: &Path) -> Verdict {
-        self.judge_with(path, PaneLiveness::Live, Descendants::NoneObserved)
+        self.judge_with(path, HostLiveness::Live, Descendants::NoneObserved)
     }
 
-    fn judge_with(&self, path: &Path, liveness: PaneLiveness, children: Descendants) -> Verdict {
+    fn judge_with(&self, path: &Path, liveness: HostLiveness, children: Descendants) -> Verdict {
         decide(
             Pane {
                 liveness,
@@ -114,18 +114,7 @@ fn the_captured_0_169_timeline_is_judged_step_by_step() {
             // Turn 1: start record, SessionStart, UserPromptSubmit, Stop, end record.
             // After /clear, turn 2 the same; turn 3 is interrupted and fires no Stop.
             vec![
-                open,
-                open,
-                open,
-                "idle_stop_hook",
-                "idle",
-                open,
-                open,
-                open,
-                "idle_stop_hook",
-                "idle",
-                open,
-                open,
+                open, open, open, "idle", "idle", open, open, open, "idle", "idle", open, open,
                 "idle",
             ],
         ),
@@ -176,7 +165,11 @@ fn the_captured_0_169_timeline_is_judged_step_by_step() {
                     append(&path, &record);
                 }
             }
-            judged.push(world.judge(&path).label());
+            judged.push(match world.judge(&path) {
+                Verdict::Idle(_) => "idle",
+                Verdict::Busy(Busy::OpenTurn(_)) => open,
+                verdict => panic!("{name}: unexpected {verdict:?}"),
+            });
         }
         assert_eq!(judged, labels, "{name}");
     }
@@ -198,10 +191,10 @@ fn what_proves_no_end_is_never_ready() {
     let live = |path: &Path| world.judge(path);
 
     let path = write("ended.jsonl", &ended);
-    assert_eq!(live(&path).label(), "idle");
-    let gone = world.judge_with(&path, PaneLiveness::DeadOrAbsent, Descendants::NoneObserved);
+    assert!(matches!(live(&path), Verdict::Idle(_)));
+    let gone = world.judge_with(&path, HostLiveness::DeadOrAbsent, Descendants::NoneObserved);
     assert_eq!(gone, Verdict::Gone);
-    let unread = world.judge_with(&path, PaneLiveness::ProbeError, Descendants::NoneObserved);
+    let unread = world.judge_with(&path, HostLiveness::ProbeError, Descendants::NoneObserved);
     assert_eq!(unread, Verdict::Unknown(Why::ProbeError));
 
     let missing = world.rollout("missing.jsonl");

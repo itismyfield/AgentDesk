@@ -48,8 +48,7 @@ async fn tick_with(
         now - std::time::Duration::from_secs(60),
     );
     let (mut spin_idx, mut panel_msg_id, mut panel_text) = (0usize, None, String::new());
-    let (mut watcher_owns, mut watcher_available, mut pin, mut standby) =
-        (false, false, None, false);
+    let (mut watcher_owns, mut watcher_available, mut standby) = (false, false, false);
     let mut watcher_channel = ChannelId::new(1);
     let (mut frozen, mut candidate, mut created) = (Vec::new(), None, None);
     let (mut last_edit_text, mut first_answer_relayed) = (String::new(), false);
@@ -102,7 +101,7 @@ async fn tick_with(
             last_status_panel_text: &mut panel_text,
             watcher_owns_assistant_relay: &mut watcher_owns,
             watcher_relay_available_for_turn: &mut watcher_available,
-            watcher_delivery_pin: &mut pin,
+
             standby_relay_owns_output: &mut standby,
             watcher_owner_channel_id: &mut watcher_channel,
             full_response: &mut full_response,

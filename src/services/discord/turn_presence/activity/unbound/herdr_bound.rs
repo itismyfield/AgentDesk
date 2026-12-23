@@ -10,19 +10,7 @@ use crate::services::session_host::thread_host::{
 };
 use poise::serenity_prelude::ChannelId;
 
-/// The logical session of this node's Bound Herdr execution on `channel` once a reconcile admitted
-/// it, judged as a claimed watcher would be; `None` leaves the channel to the Unbound read.
-pub async fn admitted(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Option<String> {
-    read_admitted(shared, provider, channel)
-        .await
-        .map(|(name, _, _)| name)
-}
-
-pub(super) async fn read_admitted(
+pub(in crate::services::discord::turn_presence::activity) async fn read_admitted(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,

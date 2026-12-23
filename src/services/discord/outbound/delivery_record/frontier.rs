@@ -248,140 +248,133 @@ pub fn committed_floor_for_resend_dedup(
     ))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EditFailureTranscriptIdentity {
-    pub(super) output_path: PathBuf,
-    pub(super) generation_mtime_ns: i64,
+pub fn range_already_committed(range_end: u64, committed: u64) -> bool {
+    range_end > 0 && range_end <= committed
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TranscriptFileSnapshot {
-    eof: u64,
-    modified: Option<std::time::SystemTime>,
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
-}
-
-fn transcript_file_snapshot(path: &Path) -> Option<TranscriptFileSnapshot> {
-    let metadata = fs::metadata(path).ok()?;
-    #[cfg(unix)]
-    use std::os::unix::fs::MetadataExt;
-    Some(TranscriptFileSnapshot {
-        eof: metadata.len(),
-        modified: metadata.modified().ok(),
-        #[cfg(unix)]
-        device: metadata.dev(),
-        #[cfg(unix)]
-        inode: metadata.ino(),
-    })
-}
-
-/// Capture the transcript identity before the Discord edit await. A missing
-/// watcher path or generation marker cannot establish range identity and leaves
-/// fallback delivery enabled.
-pub fn capture_edit_failure_transcript_identity(
-    shared: &crate::services::discord::SharedData,
-    tmux_session_name: &str,
-) -> Option<EditFailureTranscriptIdentity> {
-    let output_path = PathBuf::from(
-        shared
-            .tmux_watchers
-            .watcher_output_path(tmux_session_name)?,
-    );
-    let generation_mtime_ns = current_generation_mtime_ns(tmux_session_name);
-    if generation_mtime_ns == 0 {
-        return None;
-    }
-    Some(EditFailureTranscriptIdentity {
-        output_path,
-        generation_mtime_ns,
-    })
-}
-
-pub(super) fn stable_edit_failure_frontier_at<P, G, H>(
-    record_path: &Path,
-    expected: &EditFailureTranscriptIdentity,
-    mut current_output_path: P,
-    mut current_generation: G,
-    after_first_snapshot: H,
-) -> Option<DeliveredCommit>
-where
-    P: FnMut() -> Option<PathBuf>,
-    G: FnMut() -> i64,
-    H: FnOnce(),
-{
-    let _lock = lock_record_path(record_path).ok()?;
-    if current_output_path().as_deref() != Some(expected.output_path.as_path())
-        || current_generation() != expected.generation_mtime_ns
-    {
-        return None;
-    }
-    let before = transcript_file_snapshot(&expected.output_path)?;
-    after_first_snapshot();
-
-    let frontier = read_record_at(record_path)?.delivered_frontier?;
-    if !durable_frontier_generation_current(
-        frontier.generation_mtime_ns,
-        expected.generation_mtime_ns,
-    ) || frontier.range.1 > before.eof
-    {
-        return None;
-    }
-
-    let after_path = current_output_path()?;
-    let after_generation = current_generation();
-    let after = transcript_file_snapshot(&expected.output_path)?;
-    if after_path != expected.output_path
-        || after_generation != expected.generation_mtime_ns
-        || after != before
-    {
-        return None;
-    }
-    Some(frontier)
-}
-
-/// Re-read a stable path+generation+EOF+frontier snapshot after an edit failure
-/// and decide whether a fallback POST would duplicate a confirmed JSONL range.
-/// The expected path and generation were captured before the edit await. The
-/// record lock serializes conforming frontier writers, while the post-read
-/// identity check detects wrapper rotation or transcript replacement during the
-/// snapshot. Any missing or changing component fails open for delivery.
-pub fn range_committed_after_edit_failure(
-    shared: &crate::services::discord::SharedData,
+#[cfg(unix)]
+use crate::services::discord::SharedData;
+#[cfg(unix)]
+use crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns;
+#[cfg(unix)]
+pub fn advance_watcher_confirmed_end(
+    shared: &SharedData,
     provider: &ProviderKind,
-    channel: ChannelId,
+    channel_id: ChannelId,
     tmux_session_name: &str,
-    expected: Option<&EditFailureTranscriptIdentity>,
-    range_end: u64,
-) -> bool {
-    let Some(expected) = expected else {
-        return false;
-    };
-    let Some(record_path) = delivery_record_path(provider, channel.get()) else {
-        return false;
-    };
-    let frontier = stable_edit_failure_frontier_at(
-        &record_path,
-        expected,
-        || {
-            shared
-                .tmux_watchers
-                .watcher_output_path(tmux_session_name)
-                .map(PathBuf::from)
+    committed_end_offset: u64,
+    context: &'static str,
+) {
+    let generation_mtime_ns = read_generation_file_mtime_ns(tmux_session_name);
+    let _ = advance_watcher_confirmed_end_inner(
+        WatcherDeliveryTarget {
+            shared,
+            provider,
+            channel_id,
+            tmux_session_name,
         },
-        || current_generation_mtime_ns(tmux_session_name),
-        || {},
+        committed_end_offset,
+        (generation_mtime_ns != 0).then_some(generation_mtime_ns),
+        context,
     );
-    range_already_committed(
-        range_end,
-        frontier.map(|frontier| frontier.range.1).unwrap_or(0),
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) fn advance_watcher_confirmed_end_for_generation(
+    target: WatcherDeliveryTarget<'_>,
+    committed_end_offset: u64,
+    source_generation_mtime_ns: i64,
+    context: &'static str,
+) -> bool {
+    if source_generation_mtime_ns == 0
+        || read_generation_file_mtime_ns(target.tmux_session_name) != source_generation_mtime_ns
+    {
+        return false;
+    }
+    advance_watcher_confirmed_end_inner(
+        target,
+        committed_end_offset,
+        Some(source_generation_mtime_ns),
+        context,
     )
 }
 
-/// A nonzero JSONL range is already delivered when its end is at or below the committed offset.
-/// Both offsets must use JSONL bytes, never assistant-text bytes; either zero suppresses nothing.
-pub fn range_already_committed(range_end: u64, committed: u64) -> bool {
-    range_end > 0 && range_end <= committed
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+pub struct WatcherDeliveryTarget<'a> {
+    pub shared: &'a SharedData,
+    pub provider: &'a ProviderKind,
+    pub channel_id: ChannelId,
+    pub tmux_session_name: &'a str,
+}
+
+#[cfg(unix)]
+fn advance_watcher_confirmed_end_inner(
+    target: WatcherDeliveryTarget<'_>,
+    committed_end_offset: u64,
+    mtime_at_attempt: Option<i64>,
+    context: &'static str,
+) -> bool {
+    let WatcherDeliveryTarget {
+        shared,
+        provider,
+        channel_id,
+        tmux_session_name,
+    } = target;
+    let relay_coord = shared.tmux_relay_coord(channel_id);
+    let confirmed_end =
+        relay_coord.advance_untyped_frontier(committed_end_offset, mtime_at_attempt);
+    let confirmed_reached_current = confirmed_end >= committed_end_offset;
+    record_watcher_invariant(
+        confirmed_reached_current,
+        Some(provider),
+        channel_id,
+        "tmux_confirmed_end_monotonic",
+        context,
+        "watcher confirmed_end_offset must reach the committed tmux output end",
+        serde_json::json!({
+            "current_offset": committed_end_offset,
+            "confirmed_end": confirmed_end,
+            "tmux_session_name": tmux_session_name,
+        }),
+    );
+    debug_assert!(
+        confirmed_reached_current,
+        "watcher confirmed_end_offset must reach committed output end"
+    );
+    confirmed_reached_current
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) fn record_watcher_invariant(
+    condition: bool,
+    provider: Option<&ProviderKind>,
+    channel_id: ChannelId,
+    invariant: &'static str,
+    code_location: &'static str,
+    message: &'static str,
+    details: serde_json::Value,
+) -> bool {
+    crate::services::observability::record_invariant_check(
+        condition,
+        crate::services::observability::InvariantViolation {
+            provider: provider.map(ProviderKind::as_str),
+            channel_id: Some(channel_id.get()),
+            dispatch_id: None,
+            session_key: None,
+            turn_id: None,
+            invariant,
+            code_location,
+            message,
+            details,
+        },
+    )
+}
+
+#[cfg(all(test, unix))]
+mod relay_state_contract_refs {
+    #[test]
+    fn contract_symbols_exist() {
+        let _ = super::advance_watcher_confirmed_end;
+    }
 }

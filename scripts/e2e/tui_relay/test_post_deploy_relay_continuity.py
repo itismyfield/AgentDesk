@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import sys
 import tempfile
 import unittest
@@ -19,50 +20,46 @@ class ConfigResolution(unittest.TestCase):
 agents:
   - id: adk-claude-tui-e2e
     channels:
-      claude: {id: "111"}
-  - id: adk-claude-tui-2-e2e
-    channels:
       claude: {id: "222"}
   - id: adk-codex-tui-e2e
     channels:
       codex: {id: "555"}
 """
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "agentdesk.yaml"
+            path = Path(tmp) / "fixture.yaml"
             path.write_text(yaml, encoding="utf-8")
 
             self.assertEqual(
-                smoke.load_channel_id_from_config(path, "claude-tui"),
+                smoke.load_channel_id_from_config(path, "claude-herdr"),
                 "222",
             )
             self.assertEqual(
-                smoke.load_channel_id_from_config(path, "codex-tui"),
+                smoke.load_channel_id_from_config(path, "codex-herdr"),
                 "555",
             )
-            self.assertEqual(smoke.load_channel_id_from_config(path, "claude-herdr"), "111")
 
     def test_herdr_mapping_uses_exact_cell_channel_and_one_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "fixture.yaml"
-            config = "agents: [{id: adk-claude-tui-2-e2e, channels: {claude: {id: '222'}}}]\n"
+            config = "agents: [{id: adk-claude-tui-e2e, channels: {claude: {id: '222'}}}]\n"
             for mapping in ("{222: local}", "{'222': local}"):
                 path.write_text(config + "session_hosts: {herdr: {channels: " + mapping + "}}")
-                self.assertTrue(smoke.channel_is_herdr(path, "claude-tui", "222"))
+                self.assertTrue(smoke.channel_is_herdr(path, "claude-herdr", "222"))
             path.write_text(config + "session_hosts: {herdr: {endpoints: {local: {}}, channels: {333: local}}}")
-            self.assertFalse(smoke.channel_is_herdr(path, "claude-tui", "222"))
+            self.assertFalse(smoke.channel_is_herdr(path, "claude-herdr", "222"))
             with self.assertRaises(smoke.SmokeConfigError):
-                smoke.channel_is_herdr(path, "claude-tui", "333")
+                smoke.channel_is_herdr(path, "claude-herdr", "333")
             path.write_text(config + "session_hosts: {herdr: {channels: []}}")
             with self.assertRaises(smoke.SmokeConfigError):
-                smoke.channel_is_herdr(path, "claude-tui", "222")
+                smoke.channel_is_herdr(path, "claude-herdr", "222")
 
     def test_strict_self_check_requires_restart_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Path(tmp) / "agentdesk.yaml"
+            config = Path(tmp) / "fixture.yaml"
             config.write_text(
                 """
 agents:
-  - id: adk-claude-tui-2-e2e
+  - id: adk-claude-tui-e2e
     channels:
       claude: {id: "222"}
 """,
@@ -124,6 +121,24 @@ class FixtureValidation(unittest.TestCase):
 
         self.assertEqual(smoke.validate_fixture_evidence(evidence), [])
 
+    def test_restart_evidence_refuses_missing_or_changed_pane_and_nonce(self):
+        for field, value in (("pane_id", None), ("pane_id", "replacement"),
+                             ("nonce", ""), ("nonce", "another-execution")):
+            with self.subTest(field=field, value=value):
+                evidence = smoke._load_fixture("pass")
+                evidence["herdr_restart_continuity"]["after"]["row"][field] = value
+                self.assertTrue(smoke.validate_fixture_evidence(evidence))
+
+    def test_restart_evidence_refuses_unpublished_or_unchanged_boot(self):
+        for field, value in (("published", 0), ("pending", 1), ("unknown", 1), ("withheld", 1)):
+            with self.subTest(field=field):
+                evidence = smoke._load_fixture("pass")
+                evidence["herdr_restart_continuity"]["after"]["herdr"]["reconnect"][field] = value
+                self.assertTrue(smoke.validate_fixture_evidence(evidence))
+        evidence = smoke._load_fixture("pass")
+        evidence["herdr_restart_continuity"]["after"]["server_values"]["boot_incarnation"] = "boot-1"
+        self.assertIn("dcserver boot incarnation unchanged", smoke.validate_fixture_evidence(evidence))
+
     def test_relay_missing_fixture_distinguishes_local_output_from_discord_gap(self):
         evidence = smoke._load_fixture("relay-missing")  # noqa: SLF001
 
@@ -156,7 +171,7 @@ class FixtureValidation(unittest.TestCase):
 class DriverReportValidation(unittest.TestCase):
     def test_driver_report_requires_e9_and_e19_evidence(self):
         report = {
-            "cell": "claude-tui",
+            "cell": "claude-herdr",
             "channel_id": "222",
             "real_provider_contacted": True,
             "totals": {"pass": 2, "fail": 0, "skipped": 0},
@@ -168,6 +183,7 @@ class DriverReportValidation(unittest.TestCase):
                     "status": "pass",
                     "relay_count": 2,
                     "post_scenario_idle": {"status": "idle"},
+                    "herdr_restart_continuity": copy.deepcopy(smoke._FIXTURE_PASS["herdr_restart_continuity"]),
                 },
                 {
                     "id": "E-19",
@@ -175,9 +191,7 @@ class DriverReportValidation(unittest.TestCase):
                     "real_provider_contacted": True,
                     "status": "pass",
                     "post_scenario_idle": {"status": "idle"},
-                    "session_preserved": {
-                        "before_restart": {"session_name": "AgentDesk-claude"}
-                    },
+                    "herdr_restart_continuity": copy.deepcopy(smoke._FIXTURE_PASS["herdr_restart_continuity"]),
                 },
             ],
         }
@@ -209,7 +223,7 @@ class DriverReportValidation(unittest.TestCase):
 
         violations = smoke.validate_driver_report(report)
 
-        self.assertIn("E-19 missing tmux session preservation evidence", violations)
+        self.assertIn("E-19: Herdr restart continuity evidence missing", violations)
 
 
 if __name__ == "__main__":

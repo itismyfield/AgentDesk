@@ -10,7 +10,7 @@ use std::{
     pin::Pin,
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll},
 };
@@ -50,23 +50,6 @@ pub fn prove_claude_input(root: &std::path::Path, row: &mut InflightTurnState) {
     binding.runtime_kind = RuntimeHandoffKind::ClaudeTui;
     binding.output_path = path.clone();
     tui_prompt_dedupe::register_tmux_runtime_binding(&session, binding);
-    let capability = inflight::install_managed_submission_boundary(
-        row,
-        &crate::services::turn_host::TurnHost::Tmux,
-    )
-    .unwrap();
-    inflight::clear_inflight_state(&ProviderKind::Claude, row.channel_id);
-    inflight::save_inflight_state_create_new(row).unwrap();
-    capability.observer().receipt(
-        crate::services::claude_tui::input::UserReceipt::before(
-            &session,
-            &row.user_text,
-            Some(&sid),
-        )
-        .unwrap(),
-    );
-    capability.fence().before_first_payload().unwrap();
-    tui_prompt_dedupe::record_discord_originated_prompt("claude", &session, &row.user_text);
     let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
     writeln!(
         file,
@@ -74,26 +57,24 @@ pub fn prove_claude_input(root: &std::path::Path, row: &mut InflightTurnState) {
         serde_json::json!({"type":"user", "sessionId":sid, "message":{"content":row.user_text}})
     )
     .unwrap();
+    row.turn_source = crate::services::discord::inflight::TurnSource::ExternalInput;
+    row.turn_start_offset = Some(0);
+    row.last_offset = file.metadata().unwrap().len();
+    row.tui_terminal_source_file_identity = Some(
+        crate::services::tui_o::shadow::capture::file_identity(&file.metadata().unwrap()),
+    );
     #[cfg(unix)]
     {
-        let (sender, _rx) = std::sync::mpsc::channel();
-        crate::services::claude::emit_claude_tui_watcher_handoff(
-            &sender,
-            &row.output_path.clone().unwrap(),
-            &session,
-            std::path::Path::new(row.output_path.as_ref().unwrap()),
+        crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(&session)
+            .expect("stamp generation");
+        row.tui_terminal_generation_mtime_ns = Some(
+            crate::services::discord::outbound::delivery_record::current_generation_mtime_ns(
+                &session,
+            ),
         );
     }
-    assert!(
-        tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)
-            .is_some_and(|binding| binding.session_id.is_none()),
-        "actual handoff clears the cache SID before input proof"
-    );
-    capability.observer().receipt_finished(&session);
-    assert!(
-        capability.exact_user_receipt(),
-        "input proof is confirmed before any SID rehydration"
-    );
+    inflight::clear_inflight_state(&ProviderKind::Claude, row.channel_id);
+    inflight::save_inflight_state_create_new(row).unwrap();
 }
 
 /// Publish-shaped gateway calls the driver observes, in call order.
@@ -105,12 +86,10 @@ pub enum DriverCall {
     Send,
 }
 
-/// Samples the watcher marker when a gateway call starts.
 /// Successful publications are counted when the future completes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DriverObservation {
     pub call: DriverCall,
-    pub marker_at_entry: bool,
     #[cfg(unix)]
     pub content: String,
 }
@@ -127,8 +106,6 @@ pub enum ReplaceBehaviour {
     LoseFirstNoticeAck,
     /// Discord permanently refuses every notice POST (e.g. missing permissions).
     ForbiddenNotice,
-    /// Unwinds inside the production publish call to exercise rollback on drop.
-    PanicMidPublish,
 }
 
 /// Suspends its caller `remaining` times before completing. This is what gives
@@ -152,7 +129,6 @@ impl Future for Yields {
 pub struct DriverGateway {
     pub chain_locally: bool,
     pub direct: bool,
-    pub marker: Arc<AtomicBool>,
     pub observations: Arc<Mutex<Vec<DriverObservation>>>,
     /// Bumped only after a publishing call has RESOLVED to a success outcome —
     /// i.e. after the suspension, at the point the production code would learn
@@ -183,7 +159,6 @@ impl DriverGateway {
             .unwrap_or_else(|poison| poison.into_inner())
             .push(DriverObservation {
                 call,
-                marker_at_entry: self.marker.load(Ordering::Acquire),
                 #[cfg(unix)]
                 content: _content.to_owned(),
             });
@@ -318,7 +293,6 @@ impl TurnGateway for DriverGateway {
                 ReplaceBehaviour::Failed | ReplaceBehaviour::FailedPost => {
                     Err("driver terminal replace failed".to_string())
                 }
-                ReplaceBehaviour::PanicMidPublish => panic!("{DRIVER_PUBLISH_PANIC}"),
             }
         })
     }
@@ -378,7 +352,6 @@ pub(super) const DRIVER_STALE_PREFIX_MSG_ID: u64 = 5_191_004;
 pub const DRIVER_FALLBACK_ANCHOR_MSG_ID: u64 = 5_191_005;
 pub const DRIVER_TMUX_SESSION: &str = "adk-5191-driver";
 pub const DRIVER_BODY: &str = "terminal answer body for the #5191 delivery driver";
-pub(super) const DRIVER_PUBLISH_PANIC: &str = "driver panic inside the terminal publish";
 /// Wall-clock bound for delivery runs.
 pub const DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -386,7 +359,6 @@ pub const DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 pub struct TerminalDeliveryDriver {
     pub shared: Arc<SharedData>,
     pub gateway: Arc<dyn TurnGateway>,
-    pub marker: Arc<AtomicBool>,
     pub observations: Arc<Mutex<Vec<DriverObservation>>>,
     pub completed_publications: Arc<AtomicUsize>,
     pub published_bodies: Arc<Mutex<Vec<String>>>,
@@ -402,32 +374,6 @@ pub struct TerminalDeliveryDriver {
 }
 
 impl TerminalDeliveryDriver {
-    #[cfg(unix)]
-    pub fn isolate_tmux_env(
-        &self,
-        sockets: &std::path::Path,
-    ) -> (
-        crate::config::TestEnvVarGuard,
-        crate::config::TestEnvVarGuard,
-    ) {
-        use crate::config::TestEnvVarGuard;
-
-        let _guard = &self._env_lock;
-        let tmpdir = TestEnvVarGuard::set_path_after_shared_test_env_lock("TMUX_TMPDIR", sockets);
-        let tmux = TestEnvVarGuard::capture_after_shared_test_env_lock("TMUX");
-        // SAFETY: The driver holds the shared test environment lock.
-        unsafe { std::env::remove_var("TMUX") };
-        (tmpdir, tmux)
-    }
-
-    #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub fn input_fixture(
-        &self,
-    ) -> crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture {
-        let _guard = &self._env_lock;
-        crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture::after_shared_test_env_lock()
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(replace: ReplaceBehaviour, yields_per_call: usize) -> Self {
         Self::new_on(
@@ -471,23 +417,6 @@ impl TerminalDeliveryDriver {
             .expect("seed the driver's own inflight row");
 
         let shared = make_shared();
-        let marker = Arc::new(AtomicBool::new(false));
-        shared.tmux_watchers.insert(
-            ChannelId::new(DRIVER_CHANNEL_ID),
-            TmuxWatcherHandle {
-                tmux_session_name: DRIVER_TMUX_SESSION.to_string(),
-                output_path: temp.path().join("driver.jsonl").display().to_string(),
-                paused: Arc::new(AtomicBool::new(false)),
-                resume_offset: Arc::new(Mutex::new(None)),
-                cancel: Arc::new(AtomicBool::new(false)),
-                pause_epoch: Arc::new(AtomicU64::new(0)),
-                turn_delivered: Arc::clone(&marker),
-                last_heartbeat_ts_ms: Arc::new(AtomicI64::new(
-                    crate::services::discord::tmux_watcher_registry::tmux_watcher_now_ms(),
-                )),
-            },
-        );
-
         let observations = Arc::new(Mutex::new(Vec::new()));
         let completed_publications = Arc::new(AtomicUsize::new(0));
         let published_bodies = Arc::new(Mutex::new(Vec::new()));
@@ -497,7 +426,6 @@ impl TerminalDeliveryDriver {
         let gateway: Arc<dyn TurnGateway> = Arc::new(DriverGateway {
             chain_locally: true,
             direct: true,
-            marker: Arc::clone(&marker),
             observations: Arc::clone(&observations),
             completed_publications: Arc::clone(&completed_publications),
             published_bodies: published_bodies.clone(),
@@ -511,7 +439,6 @@ impl TerminalDeliveryDriver {
         Self {
             shared,
             gateway,
-            marker,
             observations,
             completed_publications,
             published_bodies,
@@ -534,11 +461,6 @@ impl TerminalDeliveryDriver {
     pub fn with_body(mut self, body: String) -> Self {
         self.body = body;
         self
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn marker(&self) -> bool {
-        self.marker.load(Ordering::Acquire)
     }
 
     /// How many publishing calls have RESOLVED successfully. This — not the
@@ -575,11 +497,6 @@ impl TerminalDeliveryDriver {
             TerminalOutcomeDeliveryContext {
                 preloop_receipt_confirmed: false,
                 entry_was_rowless: false,
-                watcher_delivery_pin: self
-                    .shared
-                    .tmux_watchers
-                    .get(&channel_id)
-                    .map(|h| WatcherClaimIncarnation::from_handle(channel_id, &h)),
                 channel_id,
                 user_msg_id: Some(MessageId::new(DRIVER_USER_MSG_ID)),
                 current_msg_id: MessageId::new(DRIVER_CURRENT_MSG_ID),
@@ -601,10 +518,6 @@ impl TerminalDeliveryDriver {
                 session_handshake_seen: true,
                 turn_start: std::time::Instant::now(),
                 busy_attempt_cost: std::time::Duration::ZERO,
-                #[cfg(unix)]
-                bridge_tui_gate_outcome_early: Some(
-                    crate::services::discord::tmux::TuiCompletionGateOutcome::NotGated,
-                ),
                 transcript_terminal_error: false,
             },
             TerminalOutcomeDeliveryState {
@@ -698,7 +611,6 @@ pub async fn drive_bridge_stream_tick(
     let (mut spin_idx, mut status_panel_generation) = (0usize, 0u64);
     let mut status_panel_msg_id: Option<MessageId> = None;
     let mut last_status_panel_text = String::new();
-    let mut watcher_delivery_pin = None;
     let mut watcher_owner_channel_id = ChannelId::new(DRIVER_CHANNEL_ID);
     let mut frozen: Vec<MessageId> = Vec::new();
     let (mut pending_candidate, mut created_placeholder): (Option<MessageId>, Option<MessageId>) =
@@ -755,7 +667,6 @@ pub async fn drive_bridge_stream_tick(
             last_status_panel_text: &mut last_status_panel_text,
             watcher_owns_assistant_relay: &mut watcher_owns,
             watcher_relay_available_for_turn: &mut watcher_available,
-            watcher_delivery_pin: &mut watcher_delivery_pin,
             standby_relay_owns_output: &mut standby_owns,
             watcher_owner_channel_id: &mut watcher_owner_channel_id,
             full_response: &mut full_response,

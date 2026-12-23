@@ -1,6 +1,4 @@
 resolver | src/services/discord/turn_stop/codex_stop_delivery_hook_test_support.rs
 resolver | src/services/discord/turn_stop/codex_stop_delivery_test_support.rs
 resolver | src/services/discord/turn_stop/judged_stop_test_support.rs
-resolver | src/services/discord/turn_stop/native_stop_probe_test_support.rs
-resolver | src/services/discord/turn_stop/session_stop_hook_test_support.rs
 resolver | src/services/discord/turn_stop/stop_host_fixture_test_support.rs

@@ -1,10 +1,15 @@
 # Relay State Contract
 
-This document captures the invariants that the Discord relay path
-(`watcher` ↔ `turn_bridge` ↔ `inflight` state) currently relies on. It exists
-because the `single-relay-owner` work tracked under #1222 needs an explicit,
-testable contract before relay ownership can be migrated from `turn_bridge`
-into `watcher`.
+This document records the Discord relay's ownership, delivery, and reconciliation
+invariants. After T3, Herdr is the managed interactive host. Terminal publication
+uses the bridge, session-bound sink, and exact delivery evidence, not a managed
+tmux watcher.
+
+References below to the removed managed watcher, its registry, and tmux-specific
+consumer paths describe the pre-T3 architecture and its failure modes. They are
+not current runbook instructions or evidence of a surviving production path.
+Historical strings that still name durable fields are not permission to use
+those fields as proof of a live execution.
 
 Each invariant lists:
 - the **definition site** (where the value is owned),
@@ -13,7 +18,7 @@ Each invariant lists:
 - the **violation surface** (what a regression looks like in production),
 - the **invariant key** used by `crate::services::observability::record_invariant_check`.
 
-If you change relay ownership, every invariant below must continue to hold.
+If you change relay ownership, preserve the active invariants below.
 A regression here is a user-visible relay miss / duplicate, so keep the
 checks loud (debug_assert + observability record) instead of silent.
 
@@ -32,9 +37,9 @@ shutdown, and restart until eventual drain; drain does not add or rewrite the
 intake disposition. Current production cannot claim this guarantee because it
 has no canonical disposition authority.
 
-### Current production versus required target
+### Historical production snapshot versus required target
 
-| Surface | Current production authority | Required target / gap | Identity and linearization | Forbidden fallback / acceptance |
+| Surface | Pre-T3 production authority | Required target / gap | Identity and linearization | Forbidden fallback / acceptance |
 |---|---|---|---|---|
 | Discord intake | Channel mailbox plus host-local `discord_pending_queue/<provider>/<token_hash>/<channel_id>.json`; no PostgreSQL disposition authority | Canonical durable admission store writes exactly one `Steered` or `DurablyQueued` disposition and preserves queued work through replacement/shutdown/restart to eventual drain | Intake starts with provider, channel/source message, turn/dispatch, and exact tmux incarnation when known. Transcript range/frontier is a later delivery-bound identity extension, not an intake prerequisite. One transaction/CAS is the target linearization point. | Reactions, panels, in-memory mailbox state, “busy” inference, or attempted sends are not acceptance. Concurrent replay yields one disposition; every durable queue row drains once. |
 | Terminal body | Single relay owner and shared delivery lease; host-local delivery record/frontier participates in dedup | Replacement-safe durable ownership and dedup authority over the full delivery identity | Full delivery identity is `(provider, channel_id, turn_id, dispatch_id, exact tmux session, generation, spawn nonce, transcript range/frontier)`. Target linearization is confirmed Discord transport plus identity-gated durable frontier commit. | No markerless POST, restored-body/fingerprint guess, legacy in-memory dedup, or fresh POST merely because edit failed. Owner/restart races yield one body and one monotonic frontier. |
@@ -207,7 +212,7 @@ halves, each by the tool that can actually prove its half:
 - **Existence is proven by the compiler.** Every `sym:` anchor here has a
   matching real reference in a `#[cfg(test)] mod relay_state_contract_refs`
   block (in `inflight/store.rs`, `turn_bridge/terminal_delivery.rs`,
-  `tmux_watcher/liveness.rs`, `router/message_handler/watchdog.rs`,
+  [pre-T3 liveness](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/liveness.rs), [pre-T3 watchdog](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/watchdog.rs),
   `mailbox_finish.rs`, and `session_relay_sink.rs` — split by module visibility). A reference is a `use <path> as _;` (functions/items),
   a `let _ = <Type>::<assoc_fn>;` (associated functions), or a
   `let _ = |x: &<Type>| { let _ = &x.<field>; };` (fields — `use` cannot name a
@@ -282,37 +287,27 @@ the set comparison.
     streaming task (`sym:turn_bridge::spawn_turn_bridge`); `spawn_turn_bridge`
     itself resolves/pins the initial `current_msg_id`, and the streaming child
     fns it drives write each subsequent rollover.
-  - `watcher` pins/rolls its `current_msg_id` in
-    `reacquire_from_claude_transcript`
-    (`sym:tmux_watcher::liveness::claude_reacquire::reacquire_from_claude_transcript`).
-- Invariant: when both owners observe the same `inflight` snapshot, they
-  must agree on which `MessageId` is the active streaming placeholder.
-  After a rollover one of the owners writes the new id back into
-  `inflight`; the other must consume it before issuing a follow-up edit.
-- Violation surface: two parallel streaming placeholders for one turn,
-  visible as ghost duplicates in Discord.
-- Invariant key: `current_msg_id_single_source` (NEW — recorded by the
-  test added in this slice; production hooks will adopt the key as the
-  ownership migration progresses).
+- Invariant: the active bridge placeholder follows the persisted message ID.
+  A subsequent edit must target the current placeholder, not an older one.
+  The independent management watcher that used to synchronize with the
+  bridge across a rollover was retired by T3.
+- Violation surface: two parallel streaming placeholders for the same turn,
+  visible as duplicates in Discord.
+- Invariant key: `current_msg_id_single_source`.
 
-## I3. `last_watcher_relayed_offset` is idempotent across watcher replacement
+## I3. Replaying a captured terminal does not publish it twice
 
-- Definition: `InflightTurnState::last_watcher_relayed_offset`
+- The legacy row retains `InflightTurnState::last_watcher_relayed_offset`
   (`sym:inflight::model::InflightTurnState::last_watcher_relayed_offset`).
-- Consumer: watcher startup in `tmux_output_watcher_with_restore`
-  (`sym:tmux_watcher::tmux_output_watcher_with_restore`) initialises its
-  in-memory `last_relayed_offset` from this value so a replacement watcher does
-  not re-emit content the previous watcher already sent.
-- Invariant: a watcher that restarts at offset `O` must not relay any
-  bytes whose start offset is `< O`. Equivalently, replaying the same
-  output buffer twice must result in zero new Discord messages.
-- Violation surface: replacement watcher (post restart, post replace,
-  post crash) re-emits the previous turn's tail to Discord.
-- Invariant key: `watcher_relay_idempotent`.
+  It no longer authorizes tmux watcher startup or playback.
+- The native parser and sink use durable delivery evidence for the exact
+  turn. The CI lane `t5-native-recovered-terminal-once` requires the captured
+  rowless terminal to survive writer restart and post one visible copy.
+  An absent or mismatched receipt is not permission to suppress a body.
 
 ## I4. `confirmed-end` watermark has a single owner per turn end
 
-- Definition: `tmux_relay_confirmed_end` watermark, written by both:
+- Definition: `tmux_relay_confirmed_end` watermark, with these existing authority-gated advancement paths:
   - `turn_bridge` via `advance_tmux_relay_confirmed_end`
     (`sym:turn_bridge::terminal_delivery::advance_tmux_relay_confirmed_end`),
     called from `deliver_short_replace_via_controller`
@@ -321,66 +316,31 @@ the set comparison.
     (`sym:turn_bridge::terminal_controller_cutover::deliver_long_chunks_via_controller`),
     and the lease-commit path `BridgeDeliveryLease::commit_and_advance`
     (`sym:turn_bridge::terminal_delivery::BridgeDeliveryLease::commit_and_advance`);
-  - `watcher` self-confirm via `advance_watcher_confirmed_end`
-    (`sym:tmux::advance_watcher_confirmed_end`).
+  - The session-bound sink uses the shared
+    `advance_watcher_confirmed_end` implementation
+    (`sym:outbound::delivery_record::frontier::advance_watcher_confirmed_end`).
 - Invariant: at the end of a single turn there is exactly one writer of
-  the confirmed-end watermark for that turn. The `single-relay-owner`
-  migration's first observable contract change is that this writer is
-  always the watcher.
+  the confirmed-end watermark for that turn. The owned delivery path must
+  show confirmed delivery before either advancement path runs.
 - Violation surface: stuck "in progress" UI, dispatch never marked
   complete, duplicate completion side-effects (memento double-capture).
 - Invariant key: `confirmed_end_single_writer`.
 
-## I5. duplicate-suppression protocol (`turn_delivered` / `resume_offset` / `pause_epoch`)
+## I5. Exact terminal receipt takes precedence over a duplicate post
 
-- Definition: shared atomic flags held on the `TmuxWatcherHandle`
-  (`sym:TmuxWatcherHandle::turn_delivered`, `sym:TmuxWatcherHandle::resume_offset`,
-  `sym:TmuxWatcherHandle::pause_epoch`).
-- Producers (per field — these three flags do **not** share one writer; the
-  earlier "single producer `run_terminal_outcome_delivery`" claim was wrong and
-  is corrected here per #4268 r3):
-  - `turn_delivered` is set true by two producers: the bridge in-band terminal
-    delivery path `run_terminal_outcome_delivery`
-    (`sym:turn_bridge::terminal_outcome_delivery::run_terminal_outcome_delivery`)
-    and the watcher terminal-commit epilogue `run_terminal_commit_epilogue`
-    (`sym:tmux_watcher::terminal_commit_epilogue::run_terminal_commit_epilogue`).
-    (It is additionally *cleared* to false on the handoff/reset paths and by
-    the watcher after it consumes the flag; those resets are not producers of
-    the delivered signal. The auto-heal redrive used to clear it too — #5943
-    removed that, because the redrive re-reads a turn rather than starting one;
-    see I16.)
-  - `resume_offset` is written (as the "already delivered in-band up to here"
-    marker) by the completion postlude `run_completion_postlude`
-    (`sym:turn_bridge::completion_postlude::run_completion_postlude`) and the
-    runtime-handoff loop `handle_runtime_handoff_loop_message`
-    (`sym:turn_bridge::runtime_handoff_loop::handle_runtime_handoff_loop_message`).
-    These are the primary terminal/handoff producers; the busy-turn handoff,
-    finalize-epilogue, and auto-heal paths also seed it, and the watcher clears
-    it on consume.
-  - `pause_epoch` has exactly one production writer, and it is **not** in
-    `turn_bridge`: the watchdog increments it when it opens a pause window, in
-    `open_turn_pause_window`
-    (`sym:router::message_handler::watchdog::open_turn_pause_window`), reached
-    from both `attach_paused_turn_watcher_inner` and `attach_intake_turn_watcher`.
-- Consumer: `watcher` checks these in `poll_watcher_output_or_continue`
-  (`sym:tmux_watcher::loop_poll_prologue::poll_watcher_output_or_continue`),
-  which owns both the resume guard and the late guard.
-- Invariant: this is **not** lifecycle metadata — it is an active
-  duplicate-suppression handshake. After a `pause` window closes the
-  watcher must not relay any byte in `[resume_offset_seen,
-  resume_offset_now)` because the bridge already delivered it
-  in-band.
-- Violation surface: every previous duplicate-relay regression
-  (#1044 A→C, #1137, #1199 follow-ups, #1216) was a hole in this
-  protocol.
-- Invariant key: `pause_resume_handshake`.
-
-When the migration removes `turn_bridge` as a relay producer, this
-protocol must be replaced (not merely deleted): the watcher itself
-gains the responsibility of refusing to relay bytes that were already
-delivered through any other authorised path. Any sub-issue under
-#1222 that touches relay must reaffirm this invariant in its test
-plan.
+- The former `TmuxWatcherHandle` atomic pause/resume handshake is retired.
+  Its `turn_delivered`, `resume_offset` and `pause_epoch` flags cannot authorize
+  output in the current runtime.
+- In-band terminal delivery uses
+  `sym:turn_bridge::terminal_outcome_delivery::run_terminal_outcome_delivery`.
+  A matching exact receipt can suppress a second visible copy. An uncovered
+  or stale receipt leaves publication eligible; partial acknowledgement
+  must be recoverable, and receipt I/O failure must never mark completion.
+  The `t5-c1-rowless-terminal-receipt` lane covers the four cases separately.
+- The bridge completion and runtime handoff entry points remain
+  `sym:turn_bridge::completion_postlude::run_completion_postlude` and
+  `sym:turn_bridge::runtime_handoff_loop::handle_runtime_handoff_loop_message`.
+  Neither depends on the retired watcher pause window.
 
 ## I6. `last_offset` watermark is owner-gated and monotonic per turn (#3017)
 
@@ -715,42 +675,21 @@ that retires turn-lifetime state.
 - Invariant key: `idle_cursor_confirmed_commit_only` (enforced structurally and by
   cursor/commit/generation regression tests).
 
-## I11. edit failure does not authorize a fresh fallback POST (#4508)
+## I11. Edit failure is not proof of terminal delivery (#4508)
 
-- Definition: the formatting layer's edit-only replace primitive
-  (`sym:formatting::replace_long_message_raw_deferred`) returns a typed edit
-  failure without issuing a fallback POST.
-- Producer: before awaiting the edit, the range owner captures the expected
-  watcher output path and nonzero generation. After edit failure it re-reads a
-  stable path+generation+EOF+durable-frontier snapshot with
-  `range_committed_after_edit_failure`
-  (`sym:outbound::delivery_record::range_committed_after_edit_failure`) while the
-  same `DeliveryLease` is still held. The delivery-record lock serializes
-  conforming frontier writes, and post-read path/generation/file-identity checks
-  reject wrapper rotation or transcript replacement during the snapshot.
-- Consumer: controller and legacy watcher short-replace paths suppress fallback
-  delivery only when the pre-edit identity still matches and fresh,
-  generation-matching, EOF-bounded coverage reaches the range end. Missing
-  markers, path or generation changes, unstable file metadata, unknown EOF, and
-  frontier past EOF remain fail-open for delivery and retain the existing
-  one-shot fallback.
-- Invariant: an edit failure is not fresh-send authority. Confirmed committed
-  coverage yields `AlreadyCommittedAfterEditFailure` with zero fallback POSTs and
-  no transport-success commit; watcher reconciliation uses the delivered-anchor-
-  aware guarded cleanup and clears placeholder/orphan tracking only after a
-  committed stale-placeholder delete. The delivered anchor itself and any case
-  without positive delivered-elsewhere proof remain tracked and preserved.
-  Otherwise, only a confirmed fallback POST may run the existing commit/advance
-  path.
-- Violation surface: a restart leaves a stale placeholder target, another owner
-  commits the JSONL range while the edit is awaited, Discord returns Unknown
-  Message, and the stale owner duplicates the already delivered response via a
-  fresh POST.
-- Invariant key: `edit_failure_fallback_requires_fresh_frontier` (enforced by
-  controller mutation-sensitive post-count tests, delivery-record generation/EOF
-  tests, and controller/legacy owner wiring tests).
+- The formatting edit-only primitive
+  (`sym:formatting::replace_long_message_raw_deferred`) returns a typed failure
+  without issuing a fallback POST by itself.
+- The old managed-watcher edit-failure range probe was retired. The surviving
+  controller uses the caller's explicit fallback policy: the sink and standby
+  may count a confirmed fallback POST, but the turn bridge does not count that
+  outcome as a committed terminal edit. A failed or transient send must not
+  advance the committed offset.
+- A committed terminal anchor is protected from cleanup, including a foreign
+  terminal handoff. A failed edit is not a substitute for positive delivery
+  evidence.
 
-## I12. Bounded no-progress redrive (#4906)
+## I12. Bounded no-progress redrive of the retired watcher (#4906)
 
 - Definition: a redrive cannot move below the committed frontier or enqueue the
   same still-pending frontier twice.
@@ -766,7 +705,7 @@ that retires turn-lifetime state.
   `redrive_no_progress_capped`. This recovery path currently emits tracing logs
   rather than `record_invariant_check` observability rows.
 
-## I16. A redrive re-reads a turn; it does not retire one (#5943)
+## I16. Historical watcher redrive does not retire a turn (#5943)
 
 Numbered I16, not I13: `docs/design/4987-relay-reachability.md` §8.2 reserves
 I13/I14/I15 for the reachability obligations. §-1.8 marks §8.2 "대체 → §-1.5",
@@ -965,7 +904,7 @@ Numbered I18 because I13/I14/I15 stay reserved for the reachability obligations
   `session_relay_sink::turn_parser::resend_dedupe_tests` set; like I12/I16 this path emits
   tracing + counters rather than `record_invariant_check` rows).
 
-## I19. A redrive resumes on a witness, not on a value (#5943)
+## I19. Historical watcher redrive resumes on a witness, not on a value (#5943)
 
 I16 stopped the redrive from disarming the duplicate-relay guard on its way
 past. I19 governs the resume point itself.

@@ -1,37 +1,5 @@
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
-#[derive(Clone, Copy)]
-pub(crate) enum WaitStop {
-    Cancelled,
-    TimedOut,
-    Exited,
-}
-pub(crate) fn wait_for_source<T>(
-    cancelled: impl Fn() -> bool,
-    mut probe: impl FnMut() -> Option<T>,
-    mut alive: impl FnMut() -> bool,
-    expired: impl Fn(Duration) -> bool,
-    mut interval: Duration,
-    next: impl Fn(Duration) -> Duration,
-) -> Result<T, WaitStop> {
-    let started = Instant::now();
-    loop {
-        if cancelled() {
-            return Err(WaitStop::Cancelled);
-        }
-        if let Some(source) = probe() {
-            return Ok(source);
-        }
-        if !alive() {
-            return Err(WaitStop::Exited);
-        }
-        if expired(started.elapsed()) {
-            return Err(WaitStop::TimedOut);
-        }
-        std::thread::sleep(interval);
-        interval = next(interval);
-    }
-}
 pub(crate) fn poll_until_deadline<T, E: Copy>(
     deadline: Instant,
     interval: Duration,

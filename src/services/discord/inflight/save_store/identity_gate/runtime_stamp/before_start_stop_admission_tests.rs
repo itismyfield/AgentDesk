@@ -239,12 +239,9 @@ fn restart_clear_rechecks_the_delivered_receipt_under_its_lock() {
 #[tokio::test(flavor = "current_thread")]
 async fn admission_refuses_a_fresh_zero_anchor_without_minting() {
     let fixture = Fixture::new();
-    assert!(inflight::clear_current_msg_if_matches(
-        &ProviderKind::Claude,
-        CHANNEL,
-        fixture.row.current_msg_id,
-        fixture.row.tmux_session_name.as_deref(),
-    ));
+    let mut cleared = fixture.durable().unwrap();
+    cleared.current_msg_id = 0;
+    inflight::save_inflight_state(&cleared).unwrap();
     let before = fixture.bytes();
     assert_eq!(fixture.durable().unwrap().current_msg_id, 0);
     assert!(admit(&fixture.row, CloseBasis::NoAttempt).await.is_none());
