@@ -74,7 +74,7 @@ pub(super) fn bound_target<'a>(
         .find(|row| row.seq == event.seq)
         .is_some_and(|pending| {
             raw.iter().any(|later| {
-                super::super::adoption::supersedes(pending, later)
+                later.supersedes_pending(pending)
                     || matches!(&later.record, BindingRecord::Rejected { closes: Some(seq), .. }
                     if *seq == pending.seq && later.seq > pending.seq)
             })
