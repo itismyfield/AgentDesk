@@ -21,7 +21,7 @@ use crate::services::claude_tui::{
     host_input::{SpyGuard, SpyState},
 };
 use crate::services::discord::host_defer_gate::tests::map_channel;
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, NODE, PANE};
 use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
 const CHANNEL: u64 = 7_940_001;
@@ -66,6 +66,13 @@ fn screen(text: &str) -> Value {
     json!({"type":"pane_read", "read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":text,"revision":1,"truncated":false}})
 }
 
+fn configured_endpoint() -> crate::services::herdr_launch::HerdrLaunchEndpoint {
+    use crate::config::session_hosts;
+    let _hosts = session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
+    let endpoint = session_hosts::herdr_endpoint(CHANNEL).unwrap();
+    crate::services::turn_host::launch_endpoint(endpoint)
+}
+
 struct Fixture {
     shared: Arc<SharedData>,
     record: std::path::PathBuf,
@@ -103,8 +110,9 @@ impl Fixture {
             channel_id: CHANNEL.to_string(),
             logical_key: logical.clone(),
             owner_node: NODE.into(),
-            runtime_root: "/adk/runtime".into(),
+            runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
         };
+        let at = configured_endpoint();
         let bound = HostedExecution {
             schema: 1,
             state: HostedState::Bound,
@@ -112,10 +120,10 @@ impl Fixture {
             expected: Some(rig.expected(&nonce)),
             location: Some(HostedLocation {
                 host: "herdr".into(),
-                execution_node: NODE.into(),
-                endpoint_config_key: KEY.into(),
-                socket_addr: rig.socket().display().to_string(),
-                named_session: SESSION.into(),
+                execution_node: at.execution_node,
+                endpoint_config_key: at.config_key,
+                socket_addr: at.socket_addr,
+                named_session: at.herdr_session,
                 pane_id: PANE.into(),
             }),
             source_ref: SourceRef {
@@ -212,7 +220,9 @@ fn now() -> f64 {
 }
 
 fn runtime(rig: &HerdrRig, tmux_keys: Arc<AtomicUsize>) -> tokio::runtime::Runtime {
-    let registry = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let at = configured_endpoint();
+    let socket = std::path::Path::new(&at.socket_addr);
+    let registry = rig.thread_installer(NODE, &at.config_key, socket, &at.herdr_session);
     let install = move || {
         registry();
         std::mem::forget(crate::config::session_hosts::force_for_test(
@@ -439,14 +449,7 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     for case in [
-        "channel",
-        "cwd",
-        "agent",
-        "pane-cwd",
-        "pane-missing",
-        "pending",
-        "gate",
-        "modal",
+        "channel", "cwd", "agent", "pane-cwd", "pending", "gate", "modal",
     ] {
         let rig = HerdrRig::start();
         let keys = Arc::new(AtomicUsize::new(0));
@@ -459,18 +462,12 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
                 "cwd" => {sqlx::query("UPDATE sessions SET cwd='/other'").execute(pool).await.unwrap();},
                 "agent" => {sqlx::query("UPDATE sessions SET agent_id='other-agent'").execute(pool).await.unwrap();},
                 "pane-cwd" => rig.answer("pane.get",json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/other","foreground_cwd":"/other"}})),
-                "pane-missing" => rig.show_panes(&[]),
                 "gate" => {rig.run_provider(&rig.context(&uuid::Uuid::new_v4().simple().to_string()),false);},
                 "modal" => rig.answer("pane.read", screen(&format!("{READY}\nAllow / Deny\nEnter to confirm · Esc to cancel"))),
                 _ => unreachable!(),
             }
             if matches!(case,"channel"|"pending") {sqlx::query("UPDATE sessions SET hosted_execution=$1").bind(serde_json::to_value(&fx.bound).unwrap()).execute(pool).await.unwrap();}
             let notice = short_wait(fx.command()).await;
-            if case == "pane-missing" {
-                let requests = rig.requests();
-                assert!(requests.iter().any(|r| r["method"] == "session.snapshot"));
-                assert!(requests.iter().all(|r| r["method"] != "pane.get"));
-            }
             assert!(rig.sends().is_empty(),"{case}: {:?}",rig.sends());
             assert_eq!(keys.load(Ordering::SeqCst),0);
             assert!(!notice.contains("적용했습니다"),"{case}: {notice}");
@@ -733,6 +730,142 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
     });
 }
 
+impl Fixture {
+    async fn restart_dcserver(&self) {
+        self.shared.core.lock().await.sessions.clear();
+    }
+
+    async fn record_execution(&self, state: HostedState) {
+        let mut record = self.bound.clone();
+        record.state = state;
+        sqlx::query("UPDATE sessions SET hosted_execution=$1")
+            .bind(serde_json::to_value(&record).unwrap())
+            .execute(self.shared.pg_pool.as_ref().unwrap())
+            .await
+            .unwrap();
+    }
+
+    async fn next_launch(&self) -> (Option<String>, Option<bool>) {
+        use super::super::config::{channel_fast_mode_setting, channel_model_and_effort};
+        let channel = ChannelId::new(CHANNEL);
+        let (_, effort) =
+            channel_model_and_effort(&self.shared, &ProviderKind::Claude, channel).await;
+        (
+            effort,
+            channel_fast_mode_setting(&self.shared, channel).await,
+        )
+    }
+}
+
+#[test]
+fn herdr_effort_on_a_dormant_channel_runs_from_the_next_message_pg() {
+    with_fast_rig(|rig, _, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            fx.record_execution(HostedState::Retired).await;
+            for (level, restarted) in [("medium", false), ("high", true)] {
+                if restarted {
+                    fx.restart_dcserver().await;
+                }
+                let notice = short_wait(fx.command_level(level)).await;
+                assert_eq!(
+                    notice,
+                    format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                );
+                assert_eq!(fx.next_launch().await.0.as_deref(), Some(level));
+            }
+            assert!(rig.sends().is_empty());
+            assert!(
+                fx.shared
+                    .settings
+                    .read()
+                    .await
+                    .channel_relaunch_pending
+                    .is_empty()
+            );
+
+            fx.record_execution(HostedState::Bound).await;
+            fx.record_on_confirm(
+                rig,
+                json!({"session_id":native(),"written_at":"fresh","effort":{"level":"low"}}),
+            );
+            let notice = fx.command_level("low").await;
+            assert!(notice.contains("effort를 `low`로 적용했습니다"), "{notice}");
+            assert_eq!(typed(&rig.sends()), ["/effort low", "enter"]);
+            fx.record_execution(HostedState::Retired).await;
+            assert_eq!(fx.next_launch().await.0.as_deref(), Some("low"));
+            fx.finish().await;
+        })
+    });
+}
+
+#[test]
+fn herdr_fast_on_a_dormant_channel_runs_from_the_next_message_pg() {
+    with_fast_rig(|rig, _, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            fx.record_execution(HostedState::Retired).await;
+            fx.restart_dcserver().await;
+            for enabled in [true, false] {
+                let notice = fx.fast(rig, CHANNEL, CHANNEL, None, None).await;
+                assert_eq!(
+                    notice,
+                    format!("fast mode를 `{enabled}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                );
+                assert_eq!(fx.next_launch().await.1, Some(enabled));
+            }
+            assert!(rig.sends().is_empty());
+            assert!(fx.shared.overrides.session_reset_pending.is_empty());
+            assert!(
+                fx.shared
+                    .settings
+                    .read()
+                    .await
+                    .channel_fast_mode_reset_pending
+                    .is_empty()
+            );
+            fx.finish().await;
+        })
+    });
+}
+
+#[test]
+fn herdr_settings_on_a_bound_channel_whose_pane_is_gone_run_from_the_next_message_pg() {
+    with_fast_rig(|rig, _, rt| {
+        rt.block_on(async {
+            let mut fx = Fixture::new(rig).await;
+            rig.show_panes(&[]);
+            let ours = fx.bound.clone();
+            fx.bound.owner.runtime_root = "/adk/other-runtime".into();
+            fx.bound.source_ref.runtime_root = "/adk/other-runtime".into();
+            fx.record_execution(HostedState::Bound).await;
+            let notice = short_wait(fx.command_level("high")).await;
+            assert!(notice.contains("effort 적용 미확인"), "{notice}");
+            assert_eq!(fx.next_launch().await, (None, None));
+            fx.bound = ours;
+            fx.record_execution(HostedState::Bound).await;
+            for (level, restarted) in [("medium", false), ("high", true)] {
+                if restarted {
+                    fx.restart_dcserver().await;
+                }
+                let notice = short_wait(fx.command_level(level)).await;
+                assert_eq!(
+                    notice,
+                    format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                );
+            }
+            let notice = fx.fast(rig, CHANNEL, CHANNEL, None, None).await;
+            assert_eq!(
+                notice,
+                "fast mode를 `true`로 저장했습니다. 다음 글부터 적용됩니다."
+            );
+            assert_eq!(fx.next_launch().await, (Some("high".into()), Some(true)));
+            assert!(rig.sends().is_empty());
+            fx.finish().await;
+        })
+    });
+}
+
 const FAST_PICKER: &str = "↯ Fast mode\n  Fast mode  OFF  $8/$40 per Mtok\nSpace to toggle · Enter to confirm · Esc to cancel";
 
 #[test]
@@ -861,17 +994,11 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
             let _launch = owner_input::install_launch(Box::new(move |_, _, _, _, send| {
                 send(prompt.into()).map_err(|e| e.into_legacy())
             }));
-            let loc = record.location.as_ref().unwrap();
             let turn = HerdrTurn {
                 pool: &pool,
                 owner: record.owner.clone(),
                 channel_id: CHANNEL,
-                endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
-                    execution_node: NODE.into(),
-                    config_key: KEY.into(),
-                    socket_addr: loc.socket_addr.clone(),
-                    herdr_session: SESSION.into(),
-                },
+                endpoint: configured_endpoint(),
                 row: None,
                 prompt,
                 working_dir: "/work",
@@ -880,6 +1007,7 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
                 system_prompt: None,
                 model: None,
                 effort: None,
+                fast_mode: None,
                 hook_endpoint: None,
                 cancel: None,
             };

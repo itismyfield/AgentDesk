@@ -11,33 +11,38 @@ struct OutcomePorts {
     inspections: AtomicUsize,
 }
 
-#[async_trait]
 impl DeliveryPorts for OutcomePorts {
-    async fn external_hold(&self) -> Option<ExternalHold> {
-        None
+    fn external_hold(&self) -> BoxFuture<'_, Option<ExternalHold>> {
+        Box::pin(async move { None })
     }
 
-    async fn try_start(&self) -> StartAttempt {
-        self.starts.fetch_add(1, Ordering::SeqCst);
-        self.outcomes.lock().unwrap().pop_front().unwrap().into()
+    fn try_start(&self) -> BoxFuture<'_, StartAttempt> {
+        Box::pin(async move {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            self.outcomes.lock().unwrap().pop_front().unwrap().into()
+        })
     }
 
-    async fn mailbox_holder(&self) -> MailboxHolder {
-        self.inspections.fetch_add(1, Ordering::SeqCst);
-        MailboxHolder::Nothing
+    fn mailbox_holder(&self) -> BoxFuture<'_, MailboxHolder> {
+        Box::pin(async move {
+            self.inspections.fetch_add(1, Ordering::SeqCst);
+            MailboxHolder::Nothing
+        })
     }
 
-    async fn enqueue(&self) -> Result<String, String> {
-        self.enqueues.fetch_add(1, Ordering::SeqCst);
-        Ok("new-admission-must-not-be-created".into())
+    fn enqueue(&self) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move {
+            self.enqueues.fetch_add(1, Ordering::SeqCst);
+            Ok("new-admission-must-not-be-created".into())
+        })
     }
 
     fn inject_mode(&self) -> InjectMode {
         InjectMode::Off
     }
 
-    async fn try_inject(&self) -> InjectAttempt {
-        panic!("injection is disabled")
+    fn try_inject(&self) -> BoxFuture<'_, InjectAttempt> {
+        Box::pin(async move { panic!("injection is disabled") })
     }
 }
 
