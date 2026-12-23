@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use super::native_input::NativePort;
 use super::*;
 use crate::services::tui_o::{
     ownership::GatewayObservation,
-    shadow::capture::Fingerprint,
+    shadow::{SourceId, capture::Fingerprint},
     store::{ChannelStore, wake::Listener},
 };
 
@@ -146,6 +147,7 @@ struct Observations {
     retry: u64,
     stamp_changed: u64,
     stamp_unread: u64,
+    in_progress_source: Option<String>,
     blocked: BTreeMap<&'static str, u64>,
 }
 
@@ -160,7 +162,17 @@ impl Observations {
             retry: 0,
             stamp_changed: 0,
             stamp_unread: 0,
+            in_progress_source: None,
             blocked: BTreeMap::new(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn note_progress(&mut self, source: Option<&SourceId>) {
+        let current = self.in_progress_source.as_deref();
+        if current.is_none() || (current == Some("scan_incomplete") && source.is_some()) {
+            self.in_progress_source =
+                Some(source.map_or_else(|| "scan_incomplete".into(), source_key));
         }
     }
 
@@ -197,6 +209,7 @@ impl Observations {
                     stamp_changed = self.stamp_changed,
                     stamp_unread = self.stamp_unread,
                     blocked = ?self.blocked,
+                    in_progress_source = self.in_progress_source.as_deref(),
                     "[tui_o] writer idle observations"
                 );
             }
@@ -204,6 +217,8 @@ impl Observations {
         }
     }
 }
+
+type NativeWork<'a> = (&'a NativePort, (u64, bool), Option<&'a SourceId>);
 
 impl Tick {
     pub(super) fn new<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents>(
@@ -234,7 +249,7 @@ impl Tick {
         store: &ChannelStore,
         provider: ShadowProvider,
         blocked: Option<&'static str>,
-        native: Option<(&native_input::NativePort, (u64, bool))>,
+        native: Option<NativeWork<'_>>,
     ) -> (bool, Offer) {
         let can_skip = blocked.is_none();
         let stamp = (can_skip || native.is_some())
@@ -242,7 +257,8 @@ impl Tick {
             .flatten();
         let same = stamp.as_ref().map(|_| can_skip && stamp == self.stamp);
         #[cfg(unix)]
-        let offer = native.map_or(Offer::Unchanged, |(port, (source, in_progress))| {
+        let offer = native.map_or(Offer::Unchanged, |work| {
+            let (port, (source, in_progress), unsettled) = work;
             let work = match port.inner.work_stamp() {
                 std::task::Poll::Ready(work) => work,
                 std::task::Poll::Pending => {
@@ -271,6 +287,9 @@ impl Tick {
                 self.native.checked_at = Some(tokio::time::Instant::now());
                 Offer::Due
             } else if timed {
+                if in_progress {
+                    self.observations.note_progress(unsettled);
+                }
                 self.native.checked_at = Some(tokio::time::Instant::now());
                 Offer::Retry
             } else {
@@ -401,6 +420,28 @@ mod tests {
         assert_eq!(seen.ticks, 0, "a closed window starts over");
         assert!(seen.blocked.is_empty());
         std::fs::read_to_string(log.path()).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_progress_sample_names_a_spool_source_without_disclosing_its_path() {
+        let source = SourceId {
+            session_id: "private".into(),
+            path: "/private/trace.jsonl".into(),
+            dev: 1,
+            ino: 2,
+        };
+        let mut window = Observations::new();
+        window.note_progress(None);
+        window.note_progress(Some(&source));
+        window.note_progress(None);
+        assert_eq!(window.in_progress_source, Some(source_key(&source)));
+        let mut incomplete = Observations::new();
+        incomplete.note_progress(None);
+        assert_eq!(
+            incomplete.in_progress_source.as_deref(),
+            Some("scan_incomplete")
+        );
     }
 
     #[tokio::test(start_paused = true)]

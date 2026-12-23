@@ -132,7 +132,9 @@ where
         #[cfg(unix)]
         let before_sources = actor.sources.native_state();
         #[cfg(unix)]
-        let native_work = native.as_ref().map(|port| (port, before_sources));
+        let native_work = native
+            .as_ref()
+            .map(|port| (port, before_sources, actor.sources.unsettled_source()));
         #[cfg(not(unix))]
         let native_work = None;
         let (needs_work, _offer) =
