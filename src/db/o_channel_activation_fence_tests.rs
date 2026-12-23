@@ -246,7 +246,7 @@ async fn sweep_committed_before_fence_is_visible_in_fresh_facts_pg() -> Result<(
     let parent = retryable_parent(&pool).await?;
     assert_eq!(activation_rows(&pool, "7", "gateway").await?.open_intake, 0);
     let sweep_pool = independent_pool(&pg_db).await;
-    let outcome = sweep_failed_pre_accept_once(&sweep_pool, "leader", 5, 60, None).await?;
+    let outcome = sweep_failed_pre_accept_once(&sweep_pool, 5, 60, None).await?;
     assert!(
         matches!(outcome, FailedPreAcceptSweepOutcome::Retried { source_id, .. } if source_id == parent)
     );
@@ -286,7 +286,7 @@ async fn fence_blocks_actual_sweep_backend_until_release_or_drop_pg() -> Result<
                 "the sweep uses its independent backend"
             );
             let _ = started_tx.send(());
-            sweep_failed_pre_accept_once(&task_pool, "leader", 5, 60, None).await
+            sweep_failed_pre_accept_once(&task_pool, 5, 60, None).await
         });
         started_rx.await.expect("sweep start barrier"); // agentdesk-audit: allow-unwrap — PostgreSQL test barrier
         let blocked = wait_for_sweep_lock(&pool, backend).await?;

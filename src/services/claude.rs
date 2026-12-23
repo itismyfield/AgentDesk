@@ -45,7 +45,6 @@ use crate::services::session_backend::{
     ReadHarvestStats, StreamLineState, emit_status_events_from_stream_json, observe_stream_context,
     parse_assistant_extra_tool_uses, parse_stream_message_with_state,
 };
-mod active_usage;
 #[cfg(test)]
 mod c1_teardown_tests;
 #[cfg(unix)]
@@ -61,7 +60,6 @@ pub mod host_gate;
 #[cfg(unix)]
 pub mod session_handoff;
 mod stream_result;
-use self::active_usage::{AssistantUsageState, observe_assistant_usage};
 use crate::services::provider_teardown::TeardownClearance;
 #[cfg(unix)]
 use crate::services::{
@@ -538,17 +536,6 @@ pub fn execute_command_streaming(
     debug_log("BufReader created, ready to read lines...");
 
     let mut last_session_id: Option<String> = None;
-    let mut last_model: Option<String> = None;
-    // #1918: context-window usage uses the LAST API call's input/cache totals,
-    // not the sum across a multi-call (tool-use loop) turn (which inflates
-    // past the window size). output_tokens stays cumulative because turn
-    // analytics expect the cumulative output. Cost accounting flows through
-    // the CLI's own `cost_usd` field, untouched here.
-    let mut last_call_input_tokens: u64 = 0;
-    let mut last_call_cache_create_tokens: u64 = 0;
-    let mut last_call_cache_read_tokens: u64 = 0;
-    let mut cumulative_output_tokens: u64 = 0;
-    let mut saw_per_message_usage = false;
     let mut final_result: Option<String> = None;
     let mut stdout_error: Option<(String, String)> = None; // (message, raw_line)
     let mut line_count = 0;
@@ -635,20 +622,7 @@ pub fn execute_command_streaming(
                 if let Some(content) = json.get("message").and_then(|m| m.get("content")) {
                     debug_log(&format!("  Assistant content array: {}", content));
                 }
-                if let Some(msg_obj) = json.get("message")
-                    && !observe_assistant_usage(
-                        msg_obj,
-                        &sender,
-                        AssistantUsageState {
-                            last_model: &mut last_model,
-                            last_call_input_tokens: &mut last_call_input_tokens,
-                            last_call_cache_create_tokens: &mut last_call_cache_create_tokens,
-                            last_call_cache_read_tokens: &mut last_call_cache_read_tokens,
-                            cumulative_output_tokens: &mut cumulative_output_tokens,
-                            saw_per_message_usage: &mut saw_per_message_usage,
-                        },
-                    )
-                {
+                if !stream_state.observe_assistant_usage(&json, Some(&sender)) {
                     tap.see(Seen::Broken);
                     break;
                 }
@@ -656,14 +630,6 @@ pub fn execute_command_streaming(
 
             // Extract statusline info from result events
             if msg_type == "result" {
-                let cost_usd = json.get("cost_usd").and_then(|v| v.as_f64());
-                let total_cost_usd = json.get("total_cost_usd").and_then(|v| v.as_f64());
-                let duration_ms = json.get("duration_ms").and_then(|v| v.as_u64());
-                let num_turns = json
-                    .get("num_turns")
-                    .and_then(|v| v.as_u64())
-                    .map(|v| v as u32);
-
                 // #1918: for Claude CLI the assistant-message branch already
                 // captured the LAST API call's prompt and the cumulative
                 // output_tokens. result.usage in multi-call turns is itself
@@ -673,53 +639,29 @@ pub fn execute_command_streaming(
                 // — Claude CLI always emits per-message usage today, but the
                 // fallback keeps token analytics intact if a future variant
                 // skips it).
-                if !saw_per_message_usage && let Some(usage) = json.get("usage") {
-                    last_call_input_tokens = usage
+                if !stream_state.saw_per_message_usage
+                    && let Some(usage) = json.get("usage")
+                {
+                    stream_state.accum_input_tokens = usage
                         .get("input_tokens")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0);
-                    last_call_cache_read_tokens = usage
+                    stream_state.accum_cache_read_tokens = usage
                         .get("cache_read_input_tokens")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0);
-                    last_call_cache_create_tokens = usage
+                    stream_state.accum_cache_create_tokens = usage
                         .get("cache_creation_input_tokens")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0);
-                    cumulative_output_tokens = usage
+                    stream_state.accum_output_tokens = usage
                         .get("output_tokens")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0);
                 }
 
-                if cost_usd.is_some() || total_cost_usd.is_some() || last_model.is_some() {
-                    let _ = sender.send(StreamMessage::StatusUpdate {
-                        model: last_model.clone(),
-                        cost_usd,
-                        total_cost_usd,
-                        duration_ms,
-                        num_turns,
-                        input_tokens: if last_call_input_tokens > 0 {
-                            Some(last_call_input_tokens)
-                        } else {
-                            None
-                        },
-                        cache_create_tokens: if last_call_cache_create_tokens > 0 {
-                            Some(last_call_cache_create_tokens)
-                        } else {
-                            None
-                        },
-                        cache_read_tokens: if last_call_cache_read_tokens > 0 {
-                            Some(last_call_cache_read_tokens)
-                        } else {
-                            None
-                        },
-                        output_tokens: if cumulative_output_tokens > 0 {
-                            Some(cumulative_output_tokens)
-                        } else {
-                            None
-                        },
-                    });
+                if let Some(status) = stream_state.result_status(&json) {
+                    let _ = sender.send(status);
                 }
             }
 

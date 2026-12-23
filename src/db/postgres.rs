@@ -579,13 +579,7 @@ pub async fn applied_migration_checksum_mismatch_details(
 }
 
 fn checksum_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    output
+    hex::encode(bytes)
 }
 
 pub async fn register_repo(pool: &PgPool, repo_id: &str) -> Result<(), String> {

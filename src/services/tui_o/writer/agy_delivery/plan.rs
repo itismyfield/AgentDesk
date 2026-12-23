@@ -50,6 +50,7 @@ impl State {
             seal,
             recorded.output_origin.as_ref(),
             recorded.footer.clone(),
+            recorded.usage,
         )
         .map_err(damage)?;
         self.validate_plan(plan.stamp())?;
@@ -90,13 +91,14 @@ impl Plan {
 
     /// `output_origin` comes from the turn's original admission, including on replay.
     pub(crate) fn derive(seal: Seal, output_origin: Option<&Origin>) -> Result<Self, &'static str> {
-        Self::record(seal, output_origin, None)
+        Self::record(seal, output_origin, None, None)
     }
 
     pub(crate) fn record(
         seal: Seal,
         output_origin: Option<&Origin>,
         recorded_footer: Option<String>,
+        usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> Result<Self, &'static str> {
         let unsent = seal.last_seq == 0
             && matches!(&seal.terminal, Terminal::Failed)
@@ -193,6 +195,17 @@ impl Plan {
         });
         identity.update(legacy_fingerprint);
         identity.update(serde_json::to_vec(&output_origin).map_err(|_| "invalid agy origin")?);
+        if let Some(usage) = usage {
+            identity.update(b"agy-usage-v1");
+            for count in [
+                usage.input_tokens,
+                usage.cache_create_tokens,
+                usage.cache_read_tokens,
+                usage.output_tokens,
+            ] {
+                identity.update(count.to_be_bytes());
+            }
+        }
         Ok(Self {
             key: seal.key,
             last_seq: seal.last_seq,
@@ -203,6 +216,7 @@ impl Plan {
                 terminal: seal.terminal,
                 output_origin: output_origin.cloned(),
                 footer: recorded_footer,
+                usage,
             },
             body,
             footer,

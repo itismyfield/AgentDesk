@@ -112,6 +112,7 @@ pub(crate) struct Wire {
     history_failed: AtomicBool,
     unavailable: Mutex<Option<(NonZeroU64, bool)>>,
     next: Mutex<Option<Post>>,
+    lose_ack_for: Mutex<Option<String>>,
     minted: Mutex<Option<NonZeroU64>>,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     blocked: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -176,12 +177,10 @@ impl Transport for Wire {
         }
         let message = {
             let mut wire = self.messages.lock().unwrap();
-            let message = self
-                .minted
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap_or(id(1000 + wire.len() as u64));
+            let message = self.minted.lock().unwrap().take().unwrap_or_else(|| {
+                let unused = wire.iter().map(|sent| sent.id.get() + 1);
+                id(unused.fold(1000 + wire.len() as u64, u64::max))
+            });
             wire.push(Evidence {
                 id: message,
                 channel,
@@ -196,6 +195,15 @@ impl Transport for Wire {
         let block = self.blocked.lock().unwrap().take();
         if let Some(block) = block {
             let _ = block.await;
+        }
+        if self
+            .lose_ack_for
+            .lock()
+            .unwrap()
+            .take_if(|text| text == &piece.payload)
+            .is_some()
+        {
+            return Post::Unknown("ack missing".into());
         }
         outcome.unwrap_or(Post::Created(message))
     }
@@ -301,6 +309,7 @@ impl DeliveryLease for Delivery {
 #[derive(Default)]
 pub(super) struct Effects {
     usage_pool: Option<sqlx::PgPool>,
+    delivered_usage: Cell<Option<crate::db::turns::TurnTokenUsage>>,
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
@@ -322,6 +331,19 @@ impl Effects {
 impl Projection for Effects {
     fn usage_pool(&self) -> Option<&sqlx::PgPool> {
         self.usage_pool.as_ref()
+    }
+
+    fn confirm_delivery(
+        &self,
+        _: TurnLease,
+        _: (Uuid, &[String], Option<&TranscriptSource>),
+        _: crate::db::turns::TerminalOutcome,
+        _: Option<&str>,
+        _: (&[u64], [u8; 32]),
+        usage: Option<crate::db::turns::TurnTokenUsage>,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        self.delivered_usage.set(usage);
+        std::future::ready(Ok(()))
     }
 
     fn apply(
@@ -832,6 +854,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         },
         None,
         Some("-# 완료".into()),
+        None,
     )
     .unwrap();
     Journal::live_recorded(root, lease, (execution, &[], None), None, false)
@@ -1022,6 +1045,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             },
             None,
             Some(super::plan::FAILED_FOOTER.into()),
+            None,
         )
         .unwrap();
         drop(
@@ -1954,6 +1978,13 @@ esac"#])
     }, WAIT_CAP).await
 }
 
+const RECORDED_USAGE: crate::db::turns::TurnTokenUsage = crate::db::turns::TurnTokenUsage {
+    input_tokens: 120,
+    cache_create_tokens: 0,
+    cache_read_tokens: 32,
+    output_tokens: 9000,
+};
+
 fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) {
     use crate::services::tui_o::store::agy_delivery::Journal;
 
@@ -1984,6 +2015,7 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
         },
         None,
         Some(DONE_FOOTER.into()),
+        Some(RECORDED_USAGE),
     )
     .unwrap();
     assert_eq!(plan.body.len(), 20);
@@ -2139,6 +2171,7 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
         body
     );
     assert_eq!(posts[20].content, DONE_FOOTER);
+    assert_eq!(effects.delivered_usage.get(), Some(RECORDED_USAGE));
     assert_eq!(
         effects.calls.borrow().as_slice(),
         &[
@@ -2170,6 +2203,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
         },
         None,
         Some(footer.into()),
+        None,
     )
     .unwrap();
     let mut store = fixture.open_store();
@@ -4096,7 +4130,7 @@ IFS= read -r stop
         drop(live);
     }
 
-    mod prepared;
+    mod prepared_tests;
 }
 
 mod thinking_translation;

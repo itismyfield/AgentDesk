@@ -16,7 +16,6 @@ use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     hash_echo, history_floor,
 };
-use crate::domain::message_split::split_with_source_ranges;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
@@ -29,6 +28,25 @@ use crate::services::tui_o::store::agy_delivery::{
 use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
 use crate::services::turn_summary_line::quota::Quota;
+
+const SPEECH_PIECE: usize = 1 << 31;
+
+fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedActivity> {
+    if text.trim().is_empty() || crate::utils::format::is_no_reply_only(text) {
+        return Vec::new();
+    }
+    crate::domain::message_split::split_with_source_ranges(&discord_body(text))
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (payload, _))| !payload.trim().is_empty())
+        .map(|(index, (payload, _))| RenderedActivity {
+            ordinal,
+            piece: SPEECH_PIECE + index,
+            body_offset,
+            payload,
+        })
+        .collect()
+}
 
 fn discord_body(body: &str) -> String {
     use pulldown_cmark::{Event, LinkType, Parser, Tag};
@@ -472,7 +490,16 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Stop(stop) => stop,
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
-        let mut body = discord_body(prompt.output.last_segment());
+        let full = &prompt.output.body;
+        let reply = self
+            .cards()
+            .iter()
+            .rev()
+            .find(|card| card.piece >= SPEECH_PIECE)
+            .and_then(|card| full.get(card.body_offset..))
+            .filter(|tail| dialect.streams() || !tail.trim().is_empty())
+            .unwrap_or(full);
+        let mut body = discord_body(reply);
         if !body.trim().is_empty()
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
         {
@@ -554,6 +581,7 @@ impl<'a> LiveReplay<'a> {
                 with_notice(footer, done)
             },
             steered,
+            prompt.output.token_usage(),
         )
     }
 
@@ -576,7 +604,7 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new())
+        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new(), None)
     }
 
     fn save_seal(
@@ -585,6 +613,7 @@ impl<'a> LiveReplay<'a> {
         terminal: Terminal,
         footer: String,
         steered: Vec<u64>,
+        usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
@@ -595,6 +624,7 @@ impl<'a> LiveReplay<'a> {
             },
             self.origin,
             Some(footer),
+            usage,
         )
         .map_err(damage)?;
         self.gate
@@ -996,7 +1026,7 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let cards = output.render_activity(finished);
+    let cards = output.render_with_speech(finished, speech_cards);
     if cards.is_empty() {
         return Vec::new();
     }
@@ -1004,30 +1034,19 @@ pub(super) fn visible_cards(
         tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
     };
     let (tools, thoughts) = (visible(Display::Tool), visible(Display::Thinking));
-    let mut result = Vec::with_capacity(cards.len());
-    for activity in cards {
-        let kind = &output.activity[activity.ordinal].1;
-        if let Activity::Text(text) = kind {
-            let pieces = split_with_source_ranges(&discord_body(text)).into_iter();
-            result.extend(pieces.enumerate().map(|(piece, (payload, _))| VisibleCard {
-                activity: RenderedActivity {
-                    piece,
-                    payload,
-                    ..activity
-                },
-                thought: false,
-                show: true,
-            }));
-            continue;
-        }
-        let thought = matches!(kind, Activity::Thought(_));
-        result.push(VisibleCard {
-            show: if thought { thoughts } else { tools },
-            thought,
-            activity,
-        });
-    }
-    result
+    cards
+        .into_iter()
+        .map(|activity| {
+            let speech = activity.piece >= SPEECH_PIECE;
+            let thought =
+                !speech && matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
+            VisibleCard {
+                show: speech || if thought { thoughts } else { tools },
+                thought,
+                activity,
+            }
+        })
+        .collect()
 }
 
 fn translation_edit(card: &Card) -> Option<CardWrite> {

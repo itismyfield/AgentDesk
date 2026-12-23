@@ -200,7 +200,7 @@ impl Tool {
 pub enum Activity {
     Thought(String),
     Tool(String),
-    Text(String),
+    Message,
     Plan,
 }
 
@@ -235,7 +235,6 @@ pub struct TurnOutput {
     pub(super) open_tools: BTreeSet<String>,
     pub(crate) dialect: Dialect,
     pub(super) message: Option<String>,
-    pub(super) segment: usize,
     pub(super) plan: String,
 }
 
@@ -265,6 +264,31 @@ fn plan_card(entries: &Value) -> Option<String> {
 }
 
 impl TurnOutput {
+    pub(crate) fn token_usage(&self) -> Option<crate::domain::token_usage::TurnTokenUsage> {
+        use crate::domain::token_usage::TurnTokenUsage;
+        let mut total = None::<TurnTokenUsage>;
+        for (_, usage) in self.responses.values() {
+            let Some(usage) = usage else { continue };
+            let read = usage.cached_read_tokens.unwrap_or(0);
+            let write = usage.cached_write_tokens.unwrap_or(0);
+            let (input, read, write) = if self.dialect.streams() {
+                (usage.input_tokens, read, write)
+            } else {
+                usage
+                    .input_tokens
+                    .checked_sub(read)
+                    .and_then(|v| v.checked_sub(write))
+                    .map_or((usage.input_tokens, 0, 0), |input| (input, read, write))
+            };
+            let total = total.get_or_insert_with(TurnTokenUsage::default);
+            total.input_tokens = total.input_tokens.saturating_add(input);
+            total.cache_read_tokens = total.cache_read_tokens.saturating_add(read);
+            total.cache_create_tokens = total.cache_create_tokens.saturating_add(write);
+            total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
+        }
+        total
+    }
+
     fn reset(&mut self, model: Option<SelectedModel>) {
         self.tools.retain(|id, _| self.open_tools.contains(id));
         *self = Self {
@@ -274,19 +298,6 @@ impl TurnOutput {
             dialect: self.dialect,
             ..Default::default()
         };
-    }
-
-    pub(crate) fn last_segment(&self) -> &str {
-        &self.body[self.segment..]
-    }
-
-    fn close_segment(&mut self) {
-        let text = self.last_segment();
-        if self.dialect.streams() && !text.trim().is_empty() {
-            let text = Activity::Text(text.to_owned());
-            self.activity.push((self.segment, text));
-            self.segment = self.body.len();
-        }
     }
 
     pub(super) fn schedule(&self, id: &str) -> bool {
@@ -306,7 +317,11 @@ impl TurnOutput {
         !self.open_tools.is_empty()
     }
 
-    pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+    pub fn render_with_speech(
+        &self,
+        finished: bool,
+        speech: impl Fn(usize, usize, &str) -> Vec<RenderedActivity>,
+    ) -> Vec<RenderedActivity> {
         let end = if finished {
             self.activity.len()
         } else {
@@ -318,8 +333,20 @@ impl TurnOutput {
                 .map_or(0, |index| index + 1)
         };
         let mut rendered = Vec::new();
-        let mut activity = self.activity[..end].iter().enumerate().peekable();
+        let mut spoken = 0;
+        let mut activity = self.activity.iter().enumerate().peekable();
         while let Some((ordinal, (body_offset, item))) = activity.next() {
+            if *body_offset > spoken {
+                rendered.extend(speech(
+                    ordinal,
+                    *body_offset,
+                    &self.body[spoken..*body_offset],
+                ));
+                spoken = *body_offset;
+            }
+            if ordinal >= end {
+                break;
+            }
             let payloads = match item {
                 Activity::Thought(text) => {
                     let mut block = text.clone();
@@ -332,7 +359,7 @@ impl TurnOutput {
                     }
                     render_activity_thought(&block)
                 }
-                Activity::Text(text) => vec![text.clone()],
+                Activity::Message => Vec::new(),
                 Activity::Plan => vec![self.plan.clone()],
                 Activity::Tool(id) => {
                     let Some(tool) = self.tools.get(id) else {
@@ -401,7 +428,9 @@ impl TurnOutput {
         match update {
             SessionUpdate::Text(text, message) if !text.is_empty() => {
                 if message.is_some() && self.message.as_deref() != message {
-                    self.close_segment();
+                    if self.dialect.streams() && !self.body.is_empty() {
+                        self.activity.push((self.body.len(), Activity::Message));
+                    }
                     self.message = message.map(str::to_owned);
                 }
                 if self.step != Step::ToolEnded {
@@ -413,7 +442,6 @@ impl TurnOutput {
                 if matches!(self.step, Step::Fresh | Step::Ready) {
                     self.step = Step::Thinking;
                 }
-                self.close_segment();
                 self.activity
                     .push((self.body.len(), Activity::Thought(text)));
             }
@@ -440,9 +468,6 @@ impl TurnOutput {
                 if history && !self.open_tools.contains(call.id) {
                     self.tools.remove(call.id);
                     return;
-                }
-                if new_call && !history && !self.tools.contains_key(call.id) {
-                    self.close_segment();
                 }
                 let tool = match self.tools.entry(call.id.to_owned()) {
                     btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -471,7 +496,6 @@ impl TurnOutput {
                     return;
                 };
                 if self.plan.is_empty() {
-                    self.close_segment();
                     self.activity.push((self.body.len(), Activity::Plan));
                 }
                 self.plan = card;

@@ -323,7 +323,16 @@ pub(super) async fn emit_planned_session_strategy(
     let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
     let planned_fresh = (selection.0.is_none() && selection.2.is_some())
         .then(|| session_strategy_lifecycle_event(None, selection.1, selection.2));
-    if awaits_proof && (planned_fresh.is_some() || *provider == ProviderKind::Antigravity) {
+    if selection.0.is_none()
+        && let Some(pairs) = selection.2
+    {
+        crate::services::turn_summary_line::recovery::publish(
+            provider.as_str(),
+            channel_id.get(),
+            pairs,
+        );
+    }
+    if awaits_proof {
         let pool = pool.clone();
         let turn = turn_id.to_owned();
         let key = session_key.map(str::to_owned);

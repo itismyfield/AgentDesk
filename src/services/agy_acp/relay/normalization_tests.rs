@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::output::{Activity, SessionOutput, StopReason, TurnOutput};
+use super::output::{Activity, RenderedActivity, SessionOutput, StopReason, TurnOutput};
 use super::{Action, Direction, Header, Prefix, Record, Relay};
 use crate::services::agy_acp::{rpc, wire};
 use crate::services::tui_o::writer::agy_delivery::hash;
@@ -14,6 +14,12 @@ impl Drop for super::journal::Scan {
         if let Some(bytes) = READ_BYTES.lock().unwrap().get_mut(&self.0.log_id) {
             *bytes += self.0.end;
         }
+    }
+}
+
+impl TurnOutput {
+    fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+        self.render_with_speech(finished, |_, _, _| Vec::new())
     }
 }
 
@@ -396,7 +402,15 @@ fn said(message: &str, text: &str) -> Value {
 }
 
 fn payloads(turn: &TurnOutput) -> Vec<String> {
-    let cards = turn.render_activity(true).into_iter();
+    let spoken = |ordinal, body_offset, text: &str| {
+        vec![RenderedActivity {
+            ordinal,
+            piece: 0,
+            body_offset,
+            payload: text.to_owned(),
+        }]
+    };
+    let cards = turn.render_with_speech(true, spoken).into_iter();
     cards.map(|card| card.payload).collect()
 }
 
@@ -419,12 +433,11 @@ fn text_segments_split_on_message_id_and_agy_is_unchanged() {
         let turn = log.append(&frames);
         assert_eq!(turn.body, "one moretwo three", "{name}");
         assert_eq!(payloads(turn), ["one more", "two ", "-# ▸ Bash  ls  ✓"]);
-        assert_eq!(turn.last_segment(), "three");
     }
     let mut log = Recording::new();
     let turn = log.append(&frames);
-    assert_eq!(turn.last_segment(), "one moretwo three");
-    assert_eq!(payloads(turn), ["-# ▸ Bash  ls  ✓"]);
+    assert_eq!(turn.body, "one moretwo three");
+    assert_eq!(payloads(turn), ["one moretwo ", "-# ▸ Bash  ls  ✓"]);
 }
 
 #[test]
@@ -890,9 +903,15 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert!(open.responses.is_empty());
     assert_eq!(open.usage.as_ref().unwrap().used, 1);
     assert_eq!(open.model.as_ref().unwrap().name.as_deref(), Some("First"));
+    let steered = rpc::response(
+        &json!(3),
+        json!({"stopReason":"end_turn","usage":{
+        "inputTokens":20,"outputTokens":7,"totalTokens":27,"cachedReadTokens":3,"cachedWriteTokens":2}}),
+    );
     let turn = log.append(&[
         prompt(3),
-        done(3),
+        steered.clone(),
+        steered,
         chunk("agent_message_chunk", "after usage"),
         update(json!({"sessionUpdate":"config_option_update","configOptions":options("two")})),
         update(json!({"sessionUpdate":"usage_update","used":24,"size":100,
@@ -912,6 +931,9 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     ]);
     assert_eq!(turn.body, "after usage");
     assert_eq!(turn.responses.len(), 2);
+    let stats = turn.token_usage().unwrap();
+    assert_eq!((stats.input_tokens, stats.output_tokens), (19, 12));
+    assert_eq!((stats.cache_read_tokens, stats.cache_create_tokens), (3, 2));
     assert_eq!(turn.model.as_ref().unwrap().id, "two");
     let context = turn.usage.as_ref().unwrap();
     assert_eq!((context.used, context.size), (24, 100));
@@ -926,7 +948,22 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert!(next.usage.is_none());
     assert_eq!(next.responses.len(), 1);
     assert!(next.responses[&2].1.is_none());
+    assert_eq!(next.token_usage(), None);
     assert_eq!(next.model.as_ref().unwrap().id, "two");
+}
+
+#[test]
+fn stream_usage_keeps_cached_tokens_apart_from_input() {
+    let ended = json!({"stopReason": "end_turn", "usage": {"inputTokens": 5, "outputTokens": 7,
+        "cachedReadTokens": 900, "cachedWriteTokens": 40, "totalTokens": 952}});
+    for name in ["claude-agent-acp", "codex-acp"] {
+        let mut log = agent(name);
+        let turn = log.append(&[prompt(1), rpc::response(&json!(1), ended.clone())]);
+        let stats = turn.token_usage().unwrap();
+        assert_eq!((stats.input_tokens, stats.output_tokens), (5, 7), "{name}");
+        let cached = (stats.cache_read_tokens, stats.cache_create_tokens);
+        assert_eq!(cached, (900, 40), "{name}");
+    }
 }
 
 #[test]

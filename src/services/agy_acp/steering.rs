@@ -158,6 +158,7 @@ mod recorded {
         key: TurnKey,
         execution: Uuid,
         original: &TurnReceipt<'_>,
+        usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> anyhow::Result<()> {
         let channel = key.destination.to_string();
         let mut tx = pool.begin().await?;
@@ -178,6 +179,7 @@ mod recorded {
                 ..*original
             },
             true,
+            usage,
         )
         .await?;
         sqlx::query(

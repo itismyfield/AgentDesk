@@ -1036,9 +1036,16 @@ async fn tool_only_turn_is_not_sealed_as_failed() {
 async fn stopped_turn_keeps_its_partial_body() {
     let stopped = json!({"stopReason": "cancelled"});
     for (dialect, name) in [(Dialect::Claude, "Claude"), (Dialect::Codex, "Codex")] {
-        for (updates, body) in [(&[text("partial")][..], "partial"), (&[], "NO_REPLY")] {
+        for (updates, body) in [
+            (&[text("partial")][..], "partial"),
+            (&[text("before"), tool(), text("partial")], "partial"),
+            (&[text("before"), tool()], "NO_REPLY"),
+            (&[], "NO_REPLY"),
+        ] {
             let (outcome, journal) = sealed(dialect, updates, stopped.clone()).await;
             assert_eq!(outcome, TerminalOutcome::Cancelled);
+            let cards = journal["live"]["cards"].to_string();
+            assert_eq!(cards.contains("before"), updates.len() > 1, "{cards}");
             assert_eq!(shown(&journal), (Some(body), "-# 중단했습니다"));
             let (outcome, journal) = sealed(dialect, updates, Value::Null).await;
             assert_eq!(outcome, TerminalOutcome::Failed);
