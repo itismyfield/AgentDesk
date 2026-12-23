@@ -1541,39 +1541,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             (t, events)
         }
 
-        pub(crate) fn assert_observed_binding(&self, bundle: &str) {
-            let bundle: Value = serde_json::from_str(bundle).unwrap();
-            let observed = bundle["observed_binding"].as_array().unwrap();
-            let name = format!("{}.log", self.channel);
-            let log = ["binding_events", "runtime/binding_events"]
-                .iter()
-                .find_map(|dir| fs::read_to_string(self.root.path().join(dir).join(&name)).ok())
-                .unwrap_or_default();
-            let replayed: Vec<Value> = log
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .map(|row| {
-                    let kind = row["new"]
-                        .as_object()
-                        .unwrap()
-                        .keys()
-                        .next()
-                        .unwrap()
-                        .clone();
-                    json!([kind, row["cause"], row["evidence"]["hook_event"]])
-                })
-                .collect();
-            assert!(
-                replayed.len() >= observed.len()
-                    && replayed.iter().zip(observed).all(|(seen, recorded)| {
-                        seen[0] == recorded[0]
-                            && seen[1] == recorded[1]
-                            && (recorded[2].is_null() || seen[2] == recorded[2])
-                    }),
-                "replayed binding chain {replayed:?} differs from the recorded {observed:?}"
-            );
-        }
-
         fn reaction_changes(&self, event: &Value) -> Vec<(bool, String)> {
             let id = event["d"]["id"].as_str().unwrap();
             let prefix = format!("/messages/{id}/reactions/");
@@ -1770,9 +1737,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let (port, cert) = line.trim().split_once(' ').expect("attachment proxy ready");
                 test.attachment_proxy =
                     Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
-            }
-            if control["observed_binding"].is_array() {
-                control["binding_channel"] = json!(test.channel);
             }
             control["pane_env"] = json!("HERDR_PANE_ID");
             control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());

@@ -2128,7 +2128,6 @@ mod fake_discord {
                     "the cold launch exposed its transcript before receiving the first input"
                 );
                 t.visible("out1-9969").await;
-                t.assert_observed_binding(bundle);
                 t.completed(&inputs[0]).await;
                 t.visible("out2-9969").await;
                 t.completed(&inputs[1]).await;
@@ -2138,6 +2137,13 @@ mod fake_discord {
                 })
                 .await;
                 t.assert_inputs(&["in1-9969", "in2-9969"]);
+                let receipts = t.receipts("inputs");
+                for key in ["session_id", "source"] {
+                    let first = receipts[0][key].as_str().unwrap();
+                    assert!(!first.is_empty());
+                    assert_eq!(receipts[1][key], first);
+                }
+                assert_eq!(receipts[1]["transcript_exists"], true);
                 assert_eq!(t.count("out1-9969"), 1);
                 assert_eq!(t.count("out2-9969"), 1);
             },
