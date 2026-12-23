@@ -119,7 +119,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
                 )
                 .await
             {
-                tracing::warn!(%error, channel = %original.channel_id, message = %original.id, "catch-up expiry reply failed");
+                tracing::warn!(%error, channel_id = %original.channel_id, message = %original.id, "catch-up expiry reply failed");
             }
         })
     }
