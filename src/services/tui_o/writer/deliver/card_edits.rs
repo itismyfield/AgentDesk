@@ -20,19 +20,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let Some(target) = self.store.ledger().tool_card_message(key) else {
             return false;
         };
-        self.edit_posted(
-            target,
-            edit.contents(),
-            None,
-            Some(
-                CardEntry::Edited {
-                    key: key.clone(),
-                    statuses: edit.statuses(),
-                }
-                .into(),
-            ),
-        )
-        .await
+        if !self.edit_posted(target, edit.contents(), None).await {
+            return false;
+        }
+        let entry = CardEntry::Edited {
+            key: key.clone(),
+            statuses: edit.statuses(),
+        };
+        self.record(entry.into()).is_ok()
     }
 
     pub(in crate::services::tui_o::writer) async fn edit_posted(
@@ -40,7 +35,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         (serial, id): (u64, u64),
         (content, original): (String, String),
         epoch: Option<u64>,
-        receipt: Option<LedgerEntry>,
     ) -> bool {
         if self.is_stopped() || self.stopping() || !self.delivery_allowed(true) {
             return false;
@@ -49,6 +43,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return false;
         };
         if let Some(epoch) = epoch {
+            if !confirm::same_post(self.port.as_ref(), self.channel, id, &original).await
+                || self.stopping()
+            {
+                return false;
+            }
             let ledger = self.store.ledger();
             let Some(p) = ledger.piece(serial) else {
                 return false;
@@ -75,19 +74,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             .port
             .edit_tool_card(self.channel, id, content.clone(), original, origin);
         tokio::pin!(request);
-        let outcome = match poll_fn(|cx| {
-            Poll::Ready(
-                self.gate
-                    .admit(|owner| {
-                        epoch
-                            .is_none_or(|e| e == owner)
-                            .then(|| request.as_mut().poll(cx))
-                    })
-                    .flatten(),
-            )
+        let start = poll_fn(|cx| {
+            let admitted = |owner| {
+                epoch
+                    .is_none_or(|e| e == owner)
+                    .then(|| request.as_mut().poll(cx))
+            };
+            Poll::Ready(self.gate.admit(admitted).flatten())
         })
-        .await
-        {
+        .await;
+        let outcome = match start {
             Some(Poll::Ready(outcome)) => outcome,
             Some(Poll::Pending) => match tokio::time::timeout(POST_TIMEOUT, request).await {
                 Ok(outcome) => outcome,
@@ -96,34 +92,23 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             None => return false,
         };
         let kind = if epoch.is_none() { "tool" } else { "thought" };
+        let channel = self.channel;
         match outcome {
             PostOutcome::Created(message)
                 if message.id == id
                     && message.author_id == self.port.bot_id()
                     && message.content == content =>
             {
-                tracing::info!(
-                    channel = self.channel,
-                    msg_id = id,
-                    "[tui_o] {kind} card edited"
-                );
+                tracing::info!(channel, msg_id = id, "[tui_o] {kind} card edited");
             }
             PostOutcome::Refused(404) => {
-                tracing::info!(
-                    channel = self.channel,
-                    msg_id = id,
-                    "[tui_o] {kind} card removed"
-                );
+                tracing::info!(channel, msg_id = id, "[tui_o] {kind} card removed");
             }
             _ => {
-                tracing::warn!(
-                    channel = self.channel,
-                    msg_id = id,
-                    "[tui_o] {kind} card edit pending"
-                );
+                tracing::warn!(channel, msg_id = id, "[tui_o] {kind} card edit pending");
                 return false;
             }
         }
-        receipt.is_none_or(|entry| self.record(entry).is_ok())
+        true
     }
 }

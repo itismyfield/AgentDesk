@@ -9,7 +9,7 @@ use crate::services::tui_o::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-type Edit = (u64, u64, String, String, u64);
+type Edit = ((u64, u64), (String, String), u64);
 
 #[derive(Default)]
 pub(super) struct Thoughts {
@@ -19,12 +19,13 @@ pub(super) struct Thoughts {
 
 impl TurnSummaryRun {
     pub(in super::super) fn observe_thoughts(&mut self, row: &Value, out: &[Derived]) {
-        let Some(turn) = &mut self.open else {
+        let Some(turn) = self
+            .open
+            .as_mut()
+            .filter(|t| t.eligible && t.source == self.current_source)
+        else {
             return;
         };
-        if turn.source != self.current_source || !turn.eligible {
-            return;
-        }
         let codex_label = self.provider == ShadowProvider::Codex
             && row["type"] == "response_item" && row["payload"]["role"] == "assistant"
             && row["payload"]["phase"] == "commentary"
@@ -94,28 +95,17 @@ impl Thoughts {
                 "codex"
             };
             tokio::spawn(async move {
-                let visible = || async {
-                    confirm::bounded(port.message(channel, id))
-                        .await
-                        .ok()
-                        .flatten()
-                        .is_some_and(|m| {
-                            m.id == id
-                                && m.author_id == port.bot_id()
-                                && confirm::echo_text(&m.content) == confirm::echo_text(&original)
-                        })
-                };
                 let translate = async {
-                    if !visible().await {
+                    if !confirm::same_post(port.as_ref(), channel, id, &original).await {
                         return None;
                     }
-                    let translated =
-                        translate::translate_thought(provider, endpoint, &original).await?;
-                    visible().await.then_some(translated)
+                    translate::translate_thought(provider, endpoint, &original).await
                 };
                 if let Some(translated) =
                     tokio::select! { _ = tx.closed() => None, result = translate => result }
-                    && tx.send((serial, id, original, translated, epoch)).is_ok()
+                    && tx
+                        .send(((serial, id), (translated, original), epoch))
+                        .is_ok()
                 {
                     wake::wake(channel);
                 }
@@ -123,10 +113,8 @@ impl Thoughts {
             false
         });
         if let Some((_, rx)) = &mut self.edits {
-            while let Ok((serial, id, original, text, epoch)) = rx.try_recv() {
-                writer
-                    .edit_posted((serial, id), (text, original), Some(epoch), None)
-                    .await;
+            while let Ok((target, contents, epoch)) = rx.try_recv() {
+                writer.edit_posted(target, contents, Some(epoch)).await;
             }
         }
     }
