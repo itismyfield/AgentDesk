@@ -175,12 +175,12 @@ fn named(value: &Option<String>) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
-struct Place {
-    shared: Arc<SharedData>,
-    http: Arc<Http>,
-    parent: GuildChannel,
-    thread: GuildChannel,
-    created: bool,
+pub(super) struct Place {
+    pub(super) shared: Arc<SharedData>,
+    pub(super) http: Arc<Http>,
+    pub(super) parent: GuildChannel,
+    pub(super) thread: GuildChannel,
+    pub(super) created: bool,
 }
 
 async fn guild_channel(http: &Arc<Http>, channel: ChannelId) -> Result<GuildChannel, Refusal> {
@@ -417,7 +417,7 @@ pub async fn adopt(
     }))
 }
 
-async fn commit(
+pub(super) async fn commit(
     pool: &PgPool,
     place: &Place,
     endpoint: &HerdrLaunchEndpoint,
@@ -667,7 +667,3 @@ pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &Pr
         }
     }
 }
-
-#[cfg(test)]
-#[path = "external_adopt_tests.rs"]
-mod tests;
