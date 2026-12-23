@@ -12,11 +12,10 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::auth::HumanInputCaller;
 use super::respond::{POOL_UNAVAILABLE, Reply, fail, ok};
-use crate::db::agents::AgentChannelBindings;
+use crate::services::agents::delegation::delegated_channel;
 use crate::services::agents::input_result::{
-    InputResult, MAX_ORIGIN_ID_LEN, OriginChannel, lookup, terminal_details,
+    InputResult, MAX_ORIGIN_ID_LEN, lookup, origin_channels, terminal_details,
 };
-use crate::services::provider::ProviderKind;
 
 const CONTRACT: &str = "input-result-v1";
 
@@ -48,11 +47,16 @@ pub async fn input_result(
         Ok(None) => return fail(StatusCode::NOT_FOUND, "agent_not_found"),
         Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable"),
     };
-    let channels = origin_channels(&bindings);
-    let found = if channels.is_empty() {
-        Ok(None)
-    } else {
-        lookup(pool, &id, origin, &channels).await
+    let found = match delegated_channel(pool, &id, origin).await {
+        Ok(delegated) => {
+            let channels = origin_channels(&bindings, delegated);
+            if channels.is_empty() {
+                Ok(None)
+            } else {
+                lookup(pool, &id, origin, &channels).await
+            }
+        }
+        Err(error) => Err(error),
     };
     match found {
         Ok(Some(result)) => match result_body(pool, &id, origin, result).await {
@@ -71,30 +75,6 @@ pub async fn input_result(
             fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
         }
     }
-}
-
-/// Every bound channel of the agent with the provider that runs there; a channel whose binding
-/// names no single provider is read for each.
-fn origin_channels(bindings: &AgentChannelBindings) -> Vec<OriginChannel> {
-    let mut channels = Vec::new();
-    for channel in bindings.all_channels() {
-        let Some(channel_id) =
-            crate::config::resolve_channel_alias(&channel).or_else(|| channel.parse::<u64>().ok())
-        else {
-            continue;
-        };
-        let providers = match bindings.provider_for_channel(|candidate| {
-            super::agents::channel_identifier_matches(candidate, &channel)
-        }) {
-            Some(provider) => vec![provider],
-            None => vec![ProviderKind::Claude, ProviderKind::Codex],
-        };
-        channels.extend(providers.into_iter().map(|provider| OriginChannel {
-            provider: provider.as_str().to_string(),
-            channel_id,
-        }));
-    }
-    channels
 }
 
 /// The Discord-message turn id when the execution is named by one, else null.
@@ -139,12 +119,14 @@ async fn result_body(
                     "final_answer_text": answer.map(|a| a.text.as_str()),
                     "final_answer_boundary": answer.map(|a| &a.boundary),
                     "final_answer_source": answer.map(|a| a.source),
+                    "answer_absence_reason": details.answer_absence,
                     "status": details.status,
                     "summary": details.summary,
                     "artifacts": details.artifacts,
                     "unresolved_items": details.unresolved_items,
                     "blocked": details.blocked,
                     "next_human_action": details.next_human_action,
+                    "attempted_methods": details.attempted_methods,
                 }),
             )
         }

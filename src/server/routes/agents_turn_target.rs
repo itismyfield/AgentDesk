@@ -3,6 +3,8 @@
 use axum::{Json, http::StatusCode};
 use serde_json::json;
 
+use crate::domain::agent_handoff::InterruptPolicy;
+use crate::services::agents::delegation::{RequesterWake, RequesterWaker};
 use crate::services::provider::ProviderKind;
 
 mod thread;
@@ -81,6 +83,32 @@ impl AgentTurnTarget {
             metadata,
         )
         .await
+    }
+}
+
+#[async_trait::async_trait]
+impl RequesterWaker for HealthRegistry {
+    async fn wake(&self, pool: &sqlx::PgPool, wake: RequesterWake) -> Result<(), String> {
+        let refused =
+            |(status, body): (StatusCode, Json<serde_json::Value>)| format!("{status}: {}", body.0);
+        let source = "delegation-wake";
+        let metadata = start_metadata(None, Some(wake.origin_id), None).map_err(refused)?;
+        let metadata = Some(InterruptPolicy::NextTurn.place(metadata)?);
+        let (agent, channel) = (wake.requester_agent.as_str(), wake.channel.to_string());
+        let (registry, raw) = (Some(self), Some(channel.as_str()));
+        let mut target = resolve_agent_turn_target(pool, registry, agent, None, raw)
+            .await
+            .map_err(refused)?;
+        let input = (Some(source), metadata.as_ref());
+        if let Some(refusal) = check_http_start(&mut target, input, agent, raw).await {
+            return Err(refused(refusal));
+        }
+        let start = target
+            .prepare_http_start(self, Some(source.into()), metadata)
+            .await
+            .map_err(|error| error.to_string())?;
+        let started = start.start(wake.prompt).await;
+        started.map(|_| ()).map_err(|error| error.to_string())
     }
 }
 
