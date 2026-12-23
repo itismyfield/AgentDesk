@@ -206,7 +206,10 @@ impl TurnOutput {
             let Some(usage) = usage else { continue };
             let read = usage.cached_read_tokens.unwrap_or(0);
             let write = usage.cached_write_tokens.unwrap_or(0);
-            let (input, read, write) = usage.input_tokens.checked_sub(read).and_then(|v| v.checked_sub(write))
+            let (input, read, write) = usage
+                .input_tokens
+                .checked_sub(read)
+                .and_then(|v| v.checked_sub(write))
                 .map_or((usage.input_tokens, 0, 0), |input| (input, read, write));
             let total = total.get_or_insert_with(TurnTokenUsage::default);
             total.input_tokens = total.input_tokens.saturating_add(input);

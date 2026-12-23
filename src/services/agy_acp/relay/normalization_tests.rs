@@ -728,8 +728,11 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert!(open.responses.is_empty());
     assert_eq!(open.usage.as_ref().unwrap().used, 1);
     assert_eq!(open.model.as_ref().unwrap().name.as_deref(), Some("First"));
-    let steered = rpc::response(&json!(3), json!({"stopReason":"end_turn","usage":{
-        "inputTokens":20,"outputTokens":7,"totalTokens":27,"cachedReadTokens":3,"cachedWriteTokens":2}}));
+    let steered = rpc::response(
+        &json!(3),
+        json!({"stopReason":"end_turn","usage":{
+        "inputTokens":20,"outputTokens":7,"totalTokens":27,"cachedReadTokens":3,"cachedWriteTokens":2}}),
+    );
     let turn = log.append(&[
         prompt(3),
         steered.clone(),
@@ -753,12 +756,9 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     ]);
     assert_eq!(turn.body, "after usage");
     assert_eq!(turn.responses.len(), 2);
-    assert_eq!(
-        turn.token_usage(),
-        Some(crate::db::turns::TurnTokenUsage {
-            input_tokens: 19, cache_read_tokens: 3, cache_create_tokens: 2, output_tokens: 12,
-        })
-    );
+    let stats = turn.token_usage().unwrap();
+    assert_eq!((stats.input_tokens, stats.output_tokens), (19, 12));
+    assert_eq!((stats.cache_read_tokens, stats.cache_create_tokens), (3, 2));
     assert_eq!(turn.model.as_ref().unwrap().id, "two");
     let context = turn.usage.as_ref().unwrap();
     assert_eq!((context.used, context.size), (24, 100));

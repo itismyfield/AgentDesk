@@ -50,13 +50,19 @@ impl StreamLineState {
         Self::default()
     }
 
-    pub fn observe_assistant_usage(&mut self, frame: &Value, sender: Option<&Sender<StreamMessage>>) -> bool {
+    pub fn observe_assistant_usage(
+        &mut self,
+        frame: &Value,
+        sender: Option<&Sender<StreamMessage>>,
+    ) -> bool {
         let message = &frame["message"];
         let model = message["model"].as_str();
         if let Some(model) = model {
             self.last_model = Some(model.to_owned());
         }
-        let Some(usage) = message.get("usage") else { return true; };
+        let Some(usage) = message.get("usage") else {
+            return true;
+        };
         self.saw_per_message_usage = true;
         let input = usage["input_tokens"].as_u64();
         let cache_read = usage["cache_read_input_tokens"].as_u64();
@@ -65,30 +71,48 @@ impl StreamLineState {
         self.accum_cache_read_tokens = cache_read.unwrap_or(0);
         self.accum_cache_create_tokens = cache_create.unwrap_or(0);
         if let Some(output) = usage["output_tokens"].as_u64() {
-            let old = frame["requestId"].as_str().filter(|id| !id.trim().is_empty())
-                .and_then(|id| self.output_by_request.insert(id.to_owned(), output)).unwrap_or(0);
-            self.accum_output_tokens = self.accum_output_tokens.saturating_sub(old).saturating_add(output);
+            let old = frame["requestId"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .and_then(|id| self.output_by_request.insert(id.to_owned(), output))
+                .unwrap_or(0);
+            self.accum_output_tokens = self
+                .accum_output_tokens
+                .saturating_sub(old)
+                .saturating_add(output);
         }
         let (Some(sender), Some(input_tokens), Some(cache_create_tokens), Some(cache_read_tokens)) =
             (sender, input, cache_create, cache_read)
-        else { return true; };
-        sender.send(StreamMessage::ActiveUsageSnapshot {
-            model: model.map(str::to_owned),
-            input_tokens, cache_create_tokens, cache_read_tokens,
-        }).is_ok()
+        else {
+            return true;
+        };
+        sender
+            .send(StreamMessage::ActiveUsageSnapshot {
+                model: model.map(str::to_owned),
+                input_tokens,
+                cache_create_tokens,
+                cache_read_tokens,
+            })
+            .is_ok()
     }
 
     pub(crate) fn result_status(&self, json: &Value) -> Option<StreamMessage> {
         let cost_usd = json["cost_usd"].as_f64();
         let total_cost_usd = json["total_cost_usd"].as_f64();
-        (cost_usd.is_some() || total_cost_usd.is_some() || self.last_model.is_some()).then(|| StreamMessage::StatusUpdate {
-            model: self.last_model.clone(), cost_usd, total_cost_usd,
-            duration_ms: json["duration_ms"].as_u64(),
-            num_turns: json["num_turns"].as_u64().map(|n| n as u32),
-            input_tokens: (self.accum_input_tokens > 0).then_some(self.accum_input_tokens),
-            cache_create_tokens: (self.accum_cache_create_tokens > 0).then_some(self.accum_cache_create_tokens),
-            cache_read_tokens: (self.accum_cache_read_tokens > 0).then_some(self.accum_cache_read_tokens),
-            output_tokens: (self.accum_output_tokens > 0).then_some(self.accum_output_tokens),
+        (cost_usd.is_some() || total_cost_usd.is_some() || self.last_model.is_some()).then(|| {
+            StreamMessage::StatusUpdate {
+                model: self.last_model.clone(),
+                cost_usd,
+                total_cost_usd,
+                duration_ms: json["duration_ms"].as_u64(),
+                num_turns: json["num_turns"].as_u64().map(|n| n as u32),
+                input_tokens: (self.accum_input_tokens > 0).then_some(self.accum_input_tokens),
+                cache_create_tokens: (self.accum_cache_create_tokens > 0)
+                    .then_some(self.accum_cache_create_tokens),
+                cache_read_tokens: (self.accum_cache_read_tokens > 0)
+                    .then_some(self.accum_cache_read_tokens),
+                output_tokens: (self.accum_output_tokens > 0).then_some(self.accum_output_tokens),
+            }
         })
     }
 }

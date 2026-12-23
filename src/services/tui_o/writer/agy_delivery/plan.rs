@@ -186,7 +186,12 @@ impl Plan {
         identity.update(serde_json::to_vec(&output_origin).map_err(|_| "invalid agy origin")?);
         if let Some(usage) = usage {
             identity.update(b"agy-usage-v1");
-            for count in [usage.input_tokens, usage.cache_create_tokens, usage.cache_read_tokens, usage.output_tokens] {
+            for count in [
+                usage.input_tokens,
+                usage.cache_create_tokens,
+                usage.cache_read_tokens,
+                usage.output_tokens,
+            ] {
                 identity.update(count.to_be_bytes());
             }
         }

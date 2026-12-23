@@ -381,7 +381,9 @@ pub mod projection {
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
-            if let Some((row, body)) = source.zip(plan.done_body().filter(|body| !body.trim().is_empty())) {
+            if let Some((row, body)) =
+                source.zip(plan.done_body().filter(|body| !body.trim().is_empty()))
+            {
                 let binding = crate::services::channel_roles::resolve_role_binding(
                     ChannelId::new(channel),
                     row.channel_name.as_deref(),
@@ -445,9 +447,15 @@ pub mod projection {
                         .await;
                 }
             }
-            crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt, recorded.usage)
-                .await
-                .map_err(|error| error.to_string())?;
+            crate::services::agy_acp::steering::delivered(
+                pool,
+                lease.key,
+                execution,
+                &receipt,
+                recorded.usage,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
             owner.receipt_committed(&self.0, delivery).await
         }
 

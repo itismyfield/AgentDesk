@@ -641,7 +641,9 @@ pub fn execute_command_streaming(
                 // — Claude CLI always emits per-message usage today, but the
                 // fallback keeps token analytics intact if a future variant
                 // skips it).
-                if !stream_state.saw_per_message_usage && let Some(usage) = json.get("usage") {
+                if !stream_state.saw_per_message_usage
+                    && let Some(usage) = json.get("usage")
+                {
                     stream_state.accum_input_tokens = usage
                         .get("input_tokens")
                         .and_then(|v| v.as_u64())
