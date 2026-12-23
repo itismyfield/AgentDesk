@@ -194,7 +194,7 @@ impl HostedExecution {
         }
     }
 
-    pub(super) fn is_consistent(&self) -> bool {
+    pub fn is_consistent(&self) -> bool {
         let owner = &self.owner;
         let source = &self.source_ref;
         let location_ok = self.location.as_ref().is_none_or(|l| {

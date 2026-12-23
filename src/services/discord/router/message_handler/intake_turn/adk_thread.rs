@@ -189,6 +189,7 @@ mod route_claim_tests {
             let boot =
                 serde_json::from_value(serde_json::json!({"server": {}, "agents": []})).unwrap();
             crate::services::tui_o::channel_policy::install(&boot).unwrap();
+            let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("codex");
             let channel = ChannelId::new(6_342_221);
             let alternate = ChannelId::new(6_342_222);
             let (shared, api) = runtime(channel, alternate, root.path()).await;

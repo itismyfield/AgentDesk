@@ -245,7 +245,7 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
     if codex_login is not None:
         codex_login = validate_codex_login(codex_login, root)
         check_codex_slot(codex_login)
-        if not _native_codex(codex_login["cli"]):
+        if not _native_codex(codex_login["cli"], root.parents[3]):
             raise InstanceError("Codex native executable is unavailable")
     head = worktree_identity(worktree)
     manifest = declared_manifest(base, instance_id, worktree, head, profile,
@@ -258,7 +258,7 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
 def _check_codex_runtime(login):
     check_codex_slot(login)
     check_codex_slot(login, instance=True)
-    if not _native_codex(login["cli"]):
+    if not _native_codex(login["cli"], Path(login["login_home"]).parents[3]):
         raise InstanceError("Codex native executable is unavailable")
 
 

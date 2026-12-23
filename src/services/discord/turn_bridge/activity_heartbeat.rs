@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(unix)]
+pub(in crate::services::discord) const ACTIVITY_HEARTBEAT_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(30);
+
 fn active_turn_thread_channel_id(
     adk_session_name: Option<&str>,
     inflight_state: &InflightTurnState,
@@ -44,9 +48,8 @@ async fn maybe_refresh_active_turn_activity_heartbeat_at(
     last_heartbeat_at: &mut Option<std::time::Instant>,
     now: std::time::Instant,
 ) {
-    if last_heartbeat_at.is_some_and(|last| {
-        now.duration_since(last) < super::super::tmux::WATCHER_ACTIVITY_HEARTBEAT_INTERVAL
-    }) {
+    if last_heartbeat_at.is_some_and(|last| now.duration_since(last) < ACTIVITY_HEARTBEAT_INTERVAL)
+    {
         return;
     }
 
@@ -55,7 +58,7 @@ async fn maybe_refresh_active_turn_activity_heartbeat_at(
     };
     let thread_channel_id = active_turn_thread_channel_id(adk_session_name, inflight_state);
 
-    if super::super::tmux::refresh_session_heartbeat_from_tmux_output(
+    if refresh_session_heartbeat_from_tmux_output(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
         provider,
@@ -77,4 +80,206 @@ async fn maybe_refresh_active_turn_activity_heartbeat_at(
     _last_heartbeat_at: &mut Option<std::time::Instant>,
     _now: std::time::Instant,
 ) {
+}
+
+fn datetime_from_unix_nanos(unix_nanos: i64) -> Option<chrono::DateTime<chrono::Utc>> {
+    if unix_nanos <= 0 {
+        return None;
+    }
+    let secs = unix_nanos.div_euclid(1_000_000_000);
+    let nanos = unix_nanos.rem_euclid(1_000_000_000) as u32;
+    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nanos)
+}
+
+pub(in crate::services::discord) fn runtime_activity_heartbeat_at(
+    tmux_session_name: &str,
+    fallback_now: chrono::DateTime<chrono::Utc>,
+) -> chrono::DateTime<chrono::Utc> {
+    datetime_from_unix_nanos(
+        crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos(
+            tmux_session_name,
+        ),
+    )
+    .unwrap_or(fallback_now)
+}
+
+pub async fn refresh_session_heartbeat_from_tmux_output(
+    pg_pool: Option<&sqlx::PgPool>,
+    token_hash: &str,
+    provider: &ProviderKind,
+    tmux_session_name: &str,
+    thread_channel_id: Option<u64>,
+) -> bool {
+    let Ok(session_keys) = super::super::session_locator::candidates(
+        pg_pool,
+        token_hash,
+        provider,
+        tmux_session_name,
+        thread_channel_id,
+    )
+    .await
+    else {
+        return false;
+    };
+
+    if let Some(pg_pool) = pg_pool {
+        let provider_name = provider.as_str().to_string();
+        let thread_channel_id = thread_channel_id.map(|value| value.to_string());
+        let activity_at = runtime_activity_heartbeat_at(tmux_session_name, chrono::Utc::now());
+        let result = async {
+            let updated = sqlx::query("UPDATE sessions SET last_heartbeat = GREATEST(COALESCE(last_heartbeat, TIMESTAMPTZ 'epoch'), $3) WHERE session_key = $1 OR session_key = $2")
+                .bind(&session_keys[0])
+                .bind(&session_keys[1])
+                .bind(activity_at)
+                .execute(pg_pool)
+                .await
+                .map_err(|error| format!("refresh pg watcher heartbeat by session key: {error}"))?
+                .rows_affected();
+            if updated > 0 {
+                return Ok(true);
+            }
+
+            let Some(thread_channel_id) = thread_channel_id else {
+                return Ok(false);
+            };
+            let updated = sqlx::query("UPDATE sessions SET last_heartbeat = GREATEST(COALESCE(last_heartbeat, TIMESTAMPTZ 'epoch'), $3) WHERE provider = $1 AND thread_channel_id = $2 AND status IN ('idle', 'working')")
+                .bind(&provider_name)
+                .bind(&thread_channel_id)
+                .bind(activity_at)
+                .execute(pg_pool)
+                .await
+                .map_err(|error| {
+                    format!("refresh pg watcher heartbeat by thread channel: {error}")
+                })?
+                .rows_affected();
+            Ok::<_, String>(updated > 0)
+        }
+        .await;
+        return result.unwrap_or(false);
+    }
+
+    let _ = (provider, thread_channel_id, session_keys);
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+    use std::time::Duration;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn current_thread_heartbeat_yields_while_session_row_is_locked_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let provider = ProviderKind::Claude;
+        let session = "adk-heartbeat-7207";
+        let key = crate::services::discord::adk_session::build_session_key_candidates(
+            "heartbeat-test",
+            &provider,
+            session,
+        )[0]
+        .clone();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, cwd, last_heartbeat)
+             VALUES ($1, 'claude', 'idle', '/tmp', 'epoch')",
+        )
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .expect("seed session");
+
+        let lookup_key = key.clone();
+        let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let lock_database_url = db.database_url.clone();
+        let holder = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("lock runtime")
+                .block_on(async move {
+                    let lock_pool = sqlx::postgres::PgPoolOptions::new()
+                        .max_connections(1)
+                        .connect(&lock_database_url)
+                        .await
+                        .expect("connect row lock holder pool");
+                    let mut tx = lock_pool.begin().await.expect("begin row lock");
+                    sqlx::query(
+                        "SELECT session_key FROM sessions WHERE session_key = $1 FOR UPDATE",
+                    )
+                    .bind(&key)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("lock session row");
+                    let backend_pid = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+                        .fetch_one(&mut *tx)
+                        .await
+                        .expect("read lock holder backend pid");
+                    locked_tx.send(backend_pid).expect("signal row lock");
+                    let main_thread_ran = release_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+                    tx.commit().await.expect("release row lock");
+                    lock_pool.close().await;
+                    main_thread_ran
+                })
+        });
+        let lock_holder_pid = recv_within(&locked_rx, WAIT_CAP);
+
+        let heartbeat_pool = pool.clone();
+        let heartbeat = tokio::spawn(async move {
+            refresh_session_heartbeat_from_tmux_output(
+                Some(&heartbeat_pool),
+                "heartbeat-test",
+                &provider,
+                session,
+                None,
+            )
+            .await
+        });
+        let heartbeat_waited_on_lock = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let blocked_by_lock_holder = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM pg_stat_activity
+                        WHERE wait_event_type = 'Lock'
+                          AND $1 = ANY(pg_blocking_pids(pid))
+                    )",
+                )
+                .bind(lock_holder_pid)
+                .fetch_one(&pool)
+                .await
+                .expect("inspect blocked heartbeat query");
+                if blocked_by_lock_holder {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        release_tx.send(()).expect("release row lock");
+        let holder_observed_runtime_progress = join_within(holder, WAIT_CAP);
+        let heartbeat_succeeded = heartbeat.await.expect("heartbeat task");
+        let touched = sqlx::query_scalar::<_, bool>(
+            "SELECT last_heartbeat > TIMESTAMPTZ 'epoch' AND status = 'idle'
+             FROM sessions WHERE session_key = $1",
+        )
+        .bind(lookup_key)
+        .fetch_one(&pool)
+        .await
+        .expect("read refreshed session");
+        pool.close().await;
+        db.drop().await;
+        assert!(
+            heartbeat_waited_on_lock.is_ok(),
+            "heartbeat query never waited on the row lock while the current-thread runtime remained responsive"
+        );
+        assert!(
+            holder_observed_runtime_progress,
+            "the heartbeat blocked the current-thread runtime while waiting for a row lock"
+        );
+        assert!(heartbeat_succeeded);
+        assert!(touched);
+    }
 }

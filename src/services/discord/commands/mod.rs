@@ -44,7 +44,6 @@ mod skill;
 pub(in crate::services::discord) mod stop;
 mod system_prompt;
 mod text_commands;
-mod tmux_recreate;
 mod tool_call;
 mod tui_passthrough;
 mod usage_footer;
@@ -69,14 +68,16 @@ pub(in crate::services::discord) use command_policy::{
 pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,
 };
+#[cfg(test)]
+pub(in crate::services::discord) use config::channel_model_and_effort;
 pub(super) use config::cmd_allowall;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
     ModelPickerAction, build_model_picker_components_from_snapshot,
     build_model_picker_embed_from_snapshot, channel_effort_level, channel_fast_mode_setting,
-    channel_model_and_effort, clear_model_picker_pending, current_working_dir,
-    effective_model_snapshot, model_picker_pending_to_override, parse_model_picker_custom_id,
-    turn_launch_settings, update_channel_model_override, would_channel_model_override_change,
+    clear_model_picker_pending, current_working_dir, effective_model_snapshot,
+    model_picker_pending_to_override, parse_model_picker_custom_id, turn_launch_settings,
+    update_channel_model_override, would_channel_model_override_change,
 };
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]

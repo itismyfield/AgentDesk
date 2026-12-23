@@ -980,3 +980,77 @@ async fn a_delegation_stored_without_its_requester_belongs_to_the_channels_only_
     assert_eq!(named, Ok("requester".to_string()));
     assert_eq!(shared, Err("delegation_requester_unrecorded".to_string()));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_retained_delegation_ends_as_kept_unsent_instead_of_failed_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
+    const REASON: &str = "readiness_cap: missing_launch";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_agent(&pool, "requester", Some("7000001"), None).await;
+    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    let waker = FakeWaker::default();
+    for (message, report_by) in [
+        (201, ReportBy::ServerCard),
+        (202, ReportBy::Secretary),
+        (203, ReportBy::WorkerDirect),
+    ] {
+        let terms = DelegationTerms::from_request(true, "requester", Some(report_by), None, None);
+        let origin = delegated(&pool, &terms.unwrap()).await;
+        let turn = format!("discord:7340901:{message}");
+        end_turn(&pool, &turn, &[&origin], TerminalOutcome::Failed).await;
+        sqlx::query("UPDATE turns SET retained_reason = $2 WHERE turn_id = $1")
+            .bind(&turn)
+            .bind(REASON)
+            .execute(&pool)
+            .await
+            .unwrap();
+        waker.wakes.lock().unwrap().clear();
+        assert_eq!(publish_result_cards(&pool, Some(&waker)).await.unwrap(), 1);
+        let cards = staged(&pool, &origin, "delegation.result").await;
+        let [(_, card)] = cards.as_slice() else {
+            panic!("{report_by:?}: {cards:?}");
+        };
+        assert!(!card.contains("실패") && card.contains("보관"), "{card}");
+        let secretary = report_by == ReportBy::Secretary;
+        assert_eq!(card.contains(REASON), !secretary, "{card}");
+        let wakes = std::mem::take(&mut *waker.wakes.lock().unwrap());
+        assert_eq!(wakes.len(), usize::from(secretary));
+        for (_, _, prompt) in wakes {
+            assert!(
+                !prompt.contains("실패") && prompt.contains("보관"),
+                "{prompt}"
+            );
+        }
+
+        let moved = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
+        assert_eq!(moved, Ok(()));
+        let fence = StopFence {
+            expected_execution_id: None,
+            requester_agent_id: "requester".into(),
+            delegation_origin_id: origin,
+        };
+        let stop = fence.target(&pool, 7_340_901).await;
+        assert_eq!(stop, Err((409, "delegation_already_ended")));
+    }
+
+    let control = FakeControl {
+        state: Mutex::new(Some(json!({"consumption": "retained", "channel_id": "9",
+            "retained_reason": REASON, "execution_id": null, "turn_id": null, "terminal": null}))),
+        ..Default::default()
+    };
+    let origin = DelegationOrigin::new(42, "worker-a").unwrap();
+    let actor = Actor {
+        owner: Some(7),
+        user: 7,
+        channel: 42,
+    };
+    for click in [Click::Status, Click::Stop] {
+        let line = click_reply(&control, click, &origin, &actor).await;
+        assert!(line.contains("보관") && line.contains(REASON), "{line}");
+    }
+    assert_eq!(control.stops.load(Ordering::SeqCst), 0);
+    pool.close().await;
+    db.drop().await;
+}

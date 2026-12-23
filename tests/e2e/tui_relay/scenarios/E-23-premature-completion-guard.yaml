@@ -3,7 +3,7 @@ title: 도구 대기 뒤 본문 완결성과 턴 끝 요약 순서 가드
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-pipe, claude-tui]
+cells: [claude-herdr]
 isolation: required
 acceptance_criteria:
   - Delay the final body behind a real tool call.
@@ -14,10 +14,9 @@ notes: |
   intentionally creates a short tool gap before the body. completion_per_turn
   requires a standalone terminal summary after the final body and no_status_chrome
   checks raw messages and observed edits. Codex cells are excluded because their E2E
-  worker role cannot execute live shell/tool commands; Codex modern-schema
-  coverage remains in fixture E-25.
+  worker role cannot execute live shell/tool commands.
 steps:
-  - send_prompt: |
+  - send_discord_prompt: |
       E2E E-23 premature completion guard.
 
       Use your normal shell/terminal command tool to run:
@@ -29,6 +28,7 @@ steps:
       [E2E:E23:BODY-END]
   - wait_for_discord_text: "[E2E:E23:BODY-END]"
     timeout_s: 300
+    relay_author: provider
 assertions:
   - raw_message_count_between_markers:
       min: 1

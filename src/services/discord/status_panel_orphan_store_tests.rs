@@ -182,31 +182,6 @@ pub(in crate::services::discord) fn enqueue_pending_bind(
     );
 }
 
-/// Checked counterpart of [`remove_pending_bind_if_owned_in_root`] for releasing a binding.
-pub(in crate::services::discord) fn remove_pending_bind_if_owned_checked(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    identity: &InflightTurnIdentity,
-) -> Result<PendingBindOwnedRemovalOutcome, PendingBindCheckError> {
-    let (Some(root), Some(inflight_root)) = (
-        runtime_store::discord_status_panel_orphans_root(),
-        runtime_store::discord_inflight_root(),
-    ) else {
-        return Err(PendingBindCheckError::Read);
-    };
-    remove_pending_bind_if_owned_checked_in_root(
-        &root,
-        &inflight_root,
-        provider,
-        token_hash,
-        channel_id,
-        panel_msg_id,
-        identity,
-    )
-}
-
 fn test_inflight(
     provider: &ProviderKind,
     channel_id: u64,
@@ -560,42 +535,6 @@ fn enqueue_skips_zero_ids_and_scopes_by_token() {
     assert_eq!(
         load_pending_in_root(root, &provider, "bot_b"),
         vec![(100, 6001)]
-    );
-}
-
-#[test]
-fn footer_mode_status_panel_orphan_enqueue_is_noop_at_store_api() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let root = root.path();
-    let provider = ProviderKind::Claude;
-
-    enqueue_separate_status_panel_orphan_in_root_for_flags(root, true, &provider, "tok", 100, 5001);
-
-    assert!(
-        load_pending_in_root(root, &provider, "tok").is_empty(),
-        "flag-on footer-mode turns must not create panel orphan records"
-    );
-}
-
-#[test]
-fn flag_off_status_panel_orphan_enqueue_preserves_original_store_behavior() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let root = root.path();
-    let provider = ProviderKind::Claude;
-
-    enqueue_separate_status_panel_orphan_in_root_for_flags(
-        root, false, &provider, "tok", 100, 5001,
-    );
-
-    assert!(load_pending_in_root(root, &provider, "tok").is_empty());
-
-    enqueue_in_root(root, &provider, "tok", 100, 5001);
-    enqueue_separate_status_panel_orphan_in_root_for_flags(
-        root, false, &provider, "tok", 100, 5002,
-    );
-    assert_eq!(
-        load_pending_in_root(root, &provider, "tok"),
-        vec![(100, 5001)]
     );
 }
 

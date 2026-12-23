@@ -121,10 +121,12 @@ class InstanceDownTests(unittest.TestCase):
         with patch("scripts.dev_instance.config.discover_codex_cli", return_value=str(binary)):
             login = host_codex_login(home, 1, self.root)
         self.fixture.prepare(codex_login=login)
-        directory = Path(login["codex_home"]) / "tmp/arg0-macos/codex-arg0A9"
-        directory.mkdir(parents=True)
-        for name in ("applypatch", "apply_patch"):
-            (directory / name).symlink_to(binary)
+        for platform, names in (("macos", ("applypatch", "apply_patch")),
+                                ("linux", ("applypatch", "apply_patch", "codex-linux-sandbox"))):
+            directory = Path(login["codex_home"]) / f"tmp/arg0-{platform}/codex-arg0A9"
+            directory.mkdir(parents=True)
+            for name in names:
+                (directory / name).symlink_to(binary)
         code, result = self.down()
         self.assertEqual((code, result["status"]), (0, "REMOVED"), result)
         self.assertFalse(self.root.exists())

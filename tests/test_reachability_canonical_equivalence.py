@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
-import subprocess
 import sys
 import unittest
 from functools import cache
@@ -25,12 +24,15 @@ sys.modules[_SPEC.name] = GATE
 _SPEC.loader.exec_module(GATE)
 
 
+TREE_FILE_REL = Path("src/services/discord/health/reachability/ledger.rs")
+
+
 @cache
 def _mirror_sources() -> tuple[tuple[Path, ...], tuple[tuple[Path, bytes], ...]]:
     files = {
         Path("scripts/check_clippy_allow_ratchet.py"),
         Path("src/services/discord/health/reachability.rs"),
-        *map(Path, GATE.ALLOWED_TREE_REFERENCES),
+        *map(Path, GATE.DECLARATION_ONLY_TREE_REFERENCES),
         *map(Path, GATE.SANCTIONED_TREE_CONSUMERS),
         *map(Path, GATE.JUDGMENT_TREE_CONSUMERS),
         *map(Path, GATE.DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS),
@@ -46,8 +48,7 @@ def _mirror_sources() -> tuple[tuple[Path, ...], tuple[tuple[Path, bytes], ...]]
             else:
                 files.add(relative)
 
-    collect(Path("tests/fixtures/relay_obligation"))
-    collect(Path("src/services/discord/health/reachability"))
+    collect(TREE_FILE_REL.parent)
     contents = tuple((path, (REPO_ROOT / path).read_bytes()) for path in sorted(files))
     return tuple(sorted(directories)), contents
 
@@ -103,13 +104,13 @@ class SyntheticRootTests(unittest.TestCase):
         with TemporaryDirectory() as first, TemporaryDirectory() as second:
             root = _mirror_repo(first)
             self.assertEqual(_run(root), [])
-            target = root / GATE.OBLIGATION_REL
-            self.assertFalse(target.samefile(REPO_ROOT / GATE.OBLIGATION_REL))
+            target = root / TREE_FILE_REL
+            self.assertFalse(target.samefile(REPO_ROOT / TREE_FILE_REL))
             original = target.read_bytes()
             target.write_bytes(b"")
             with mock.patch.object(sys.modules[__name__], "REPO_ROOT", root / "missing"):
                 fresh = _mirror_repo(second)
-            self.assertEqual((fresh / GATE.OBLIGATION_REL).read_bytes(), original)
+            self.assertEqual((fresh / TREE_FILE_REL).read_bytes(), original)
             self.assertEqual(target.read_bytes(), b"")
             self.assertEqual(_run(fresh), [])
 
@@ -119,7 +120,7 @@ class SyntheticRootTests(unittest.TestCase):
             intruder = root / INTRUDER_REL
             intruder.write_text(
                 "fn peek() {\n"
-                "    let _ = super::reachability::obligation::CANONICAL_SCHEMA_HEADER;\n"
+                "    let _ = super::reachability::ledger::ledger_path;\n"
                 "}\n",
                 encoding="utf-8",
             )
@@ -142,7 +143,7 @@ class SyntheticRootTests(unittest.TestCase):
                 "\n"
                 "#[cfg(unix)]\n"
                 "fn peek() -> &'static str {\n"
-                "    rx::obligation::CANONICAL_SCHEMA_HEADER\n"
+                "    rx::ledger_ttl::EXPIRED_REASON\n"
                 "}\n",
                 encoding="utf-8",
             )
@@ -405,8 +406,8 @@ class SyntheticRootTests(unittest.TestCase):
             wiring = root / "src/services/discord/health.rs"
             wiring.write_text(
                 wiring.read_text(encoding="utf-8")
-                + "\npub(in crate::services::discord) use reachability::obligation"
-                "::CANONICAL_SCHEMA_HEADER as CANON_HEADER;\n",
+                + "\npub(in crate::services::discord) use reachability::ledger_ttl"
+                "::EXPIRED_REASON as CANON_HEADER;\n",
                 encoding="utf-8",
             )
             consumer = root / INTRUDER_REL
@@ -418,29 +419,6 @@ class SyntheticRootTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertProblem(_run(root), "allowlisted to DECLARE")
-
-    def test_the_b2c_consumer_cannot_read_a_verdict(self):
-        with TemporaryDirectory() as tmp:
-            root = _mirror_repo(tmp)
-            wiring = root / "src/services/discord/runtime_bootstrap/spawns.rs"
-            wiring.write_text(
-                wiring.read_text(encoding="utf-8")
-                + "\nfn forbidden() { let _ = health::reachability::verdict"
-                "::ReachabilityVerdict::Unknown; }\n",
-                encoding="utf-8",
-            )
-            self.assertProblem(_run(root), "may name only direct")
-
-    def test_the_b2c_consumer_cannot_alias_the_tree(self):
-        with TemporaryDirectory() as tmp:
-            root = _mirror_repo(tmp)
-            wiring = root / "src/services/discord/runtime_bootstrap/spawns.rs"
-            wiring.write_text(
-                wiring.read_text(encoding="utf-8")
-                + "\nuse crate::services::discord::health::reachability as rx;\n",
-                encoding="utf-8",
-            )
-            self.assertProblem(_run(root), "may name only direct")
 
     def test_an_identifier_that_merely_contains_the_name_is_not_a_consumer(self):
         """The control for the two cases above.
@@ -474,8 +452,8 @@ class SyntheticRootTests(unittest.TestCase):
             root = _mirror_repo(tmp)
             bystander = root / INTRUDER_REL
             bystander.write_text(
-                "// The reachability::obligation tree is deliberately not read here.\n"
-                'const NOTE: &str = "reachability::obligation";\n',
+                "// The reachability::ledger tree is deliberately not read here.\n"
+                'const NOTE: &str = "reachability::ledger";\n',
                 encoding="utf-8",
             )
             self.assertEqual(_run(root), [])
@@ -493,7 +471,7 @@ class SyntheticRootTests(unittest.TestCase):
     def test_a_bound_introduced_inside_the_tree_is_reported(self):
         with TemporaryDirectory() as tmp:
             root = _mirror_repo(tmp)
-            target = root / "src/services/discord/health/reachability/obligation.rs"
+            target = root / TREE_FILE_REL
             target.write_text(
                 target.read_text(encoding="utf-8")
                 + "\nconst WARN_BOUND_SECS: u64 = 60;\n"
@@ -505,52 +483,13 @@ class SyntheticRootTests(unittest.TestCase):
     def test_a_bound_named_only_in_prose_is_not_reported(self):
         with TemporaryDirectory() as tmp:
             root = _mirror_repo(tmp)
-            target = root / "src/services/discord/health/reachability/obligation.rs"
+            target = root / TREE_FILE_REL
             target.write_text(
                 "//! The warn_bound and fail_bound belong to T4-B6, not here.\n"
                 + target.read_text(encoding="utf-8"),
                 encoding="utf-8",
             )
             self.assertEqual(_run(root), [])
-
-    def test_rust_preflight_reports_an_orphaned_mutation_signature(self):
-        with TemporaryDirectory() as tmp:
-            root = _mirror_repo(tmp)
-            target = root / GATE.OBLIGATION_REL
-            name, before, after = GATE.RUST_MUTATIONS[0]
-            _patch(target, before, after)
-
-            with mock.patch.object(GATE.subprocess, "run") as run:
-                problems = GATE.run_rust_mutations(root)
-
-            run.assert_not_called()
-            self.assertProblem(problems, f"rust mutation signature(s): {name!r}")
-            self.assertProblem(problems, "before anchor absent")
-            self.assertProblem(problems, "after text appears 1 time(s)")
-            self.assertProblem(problems, f"git diff -- {GATE.OBLIGATION_REL}")
-            self.assertProblem(
-                problems,
-                "restore only the mutated line for each detected signature named above",
-            )
-            self.assertFalse(any("git checkout" in problem for problem in problems))
-
-    def test_rust_preflight_allows_an_unrelated_worktree_edit(self):
-        with TemporaryDirectory() as tmp:
-            root = _mirror_repo(tmp)
-            target = root / GATE.OBLIGATION_REL
-            edited = "// unrelated worktree note\n" + target.read_text(encoding="utf-8")
-            target.write_text(edited, encoding="utf-8")
-            killed = subprocess.CompletedProcess([], 1, stdout="", stderr="")
-            results = [
-                subprocess.CompletedProcess([], 0, stdout="", stderr=""),
-                *([killed] * len(GATE.RUST_MUTATIONS)),
-            ]
-
-            with mock.patch.object(GATE.subprocess, "run", side_effect=results):
-                problems = GATE.run_rust_mutations(root)
-
-            self.assertEqual(problems, [])
-            self.assertEqual(target.read_text(encoding="utf-8"), edited)
 
     def test_an_absent_tree_is_not_a_clean_scan(self):
         with TemporaryDirectory() as tmp:
@@ -624,31 +563,6 @@ class LiveRepoTests(unittest.TestCase):
             block.splitlines(),
             ['"$PYTHON" -m unittest tests.test_reachability_canonical_equivalence'],
         )
-
-    def test_every_declared_rust_mutation_still_anchors_on_real_source(self):
-        """A `--with-rust` run needs cargo and stays out of the fast lane, but a
-        mutation anchored on text that no longer exists would silently stop
-        being applied — and a runner that applies nothing reports no
-        survivors."""
-        source = (REPO_ROOT / GATE.OBLIGATION_REL).read_text(encoding="utf-8")
-        for name, before, after in GATE.RUST_MUTATIONS:
-            with self.subTest(mutation=name):
-                self.assertEqual(
-                    source.count(before),
-                    1,
-                    f"rust mutation {name!r} must anchor on exactly one site",
-                )
-                self.assertNotEqual(before, after)
-
-    def test_every_declared_rust_mutation_satisfies_preflight_anchor_invariant(self):
-        source = (REPO_ROOT / GATE.OBLIGATION_REL).read_text(encoding="utf-8")
-        # This invariant is the premise of run_rust_mutations's orphan preflight predicate.
-        for name, before, after in GATE.RUST_MUTATIONS:
-            with self.subTest(mutation=name):
-                self.assertGreaterEqual(source.count(before), 1)
-                self.assertEqual(source.count(after), 0)
-
-
 
 if __name__ == "__main__":
     unittest.main()

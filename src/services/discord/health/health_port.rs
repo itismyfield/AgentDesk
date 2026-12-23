@@ -15,7 +15,7 @@ pub use resume_runtime::{
     HostedResumeError, HostedResumeFuture, HostedResumeRequest, HostedResumeResult,
 };
 pub use resume_runtime::{ResumePorts, ResumeRuntimePort};
-pub use stale_sweep::{AxisBSite, StaleSweepPort, stale_sweep_port};
+pub use stale_sweep::{AxisBSite, StaleSweepPort};
 
 pub use crate::services::runtime_registry::{
     OwnerInputRuntimePort, RuntimeRegistryPort, install_runtime_registry_accessor,
