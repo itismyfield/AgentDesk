@@ -224,13 +224,13 @@ impl ChildCompletion {
                     .or_else(|| row["session_id"].as_str())
                     .zip(native)
                     .is_none_or(|(id, expected)| id == expected)
-                && row["type"] == "assistant"
+                && matches!(row["type"].as_str(), Some("assistant" | "user"))
                 && row["timestamp"]
                     .as_str()
                     .and_then(|s| s.parse::<DateTime<Utc>>().ok())
                     .is_none_or(|at| at >= launched)
             {
-                emit(&row["message"]["content"]);
+                emit(&row);
             }
         }
         Some((offset, false))
