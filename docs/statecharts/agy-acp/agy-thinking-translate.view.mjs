@@ -10,6 +10,7 @@ const card = {
 };
 const job = {
   Idle: "No request pending",
+  Needed: "Eligible thought needs a request",
   InFlight: "Waiting for translation",
   ArrivedValid: "Valid translation ready",
   ArrivedInvalid: "Invalid translation ready",
@@ -20,10 +21,11 @@ const actions = {
   PostEnConfirm: "English POST confirmed",
   TranslateDone: "translation completes",
   ApplyValid: "save and schedule an edit while open",
-  Discard: "ignore failed, invalid or late result",
+  Discard: "leave the original text after a failed or invalid result",
+  FinishLate: "check the original receipt and PATCH only a match",
   EditKoConfirm: "PATCH same message",
-  RecaptureOrRestart: "recapture original thought",
-  SealTurn: "seal without waiting on HTTP",
+  RecaptureOrRestart: "recover the card and its persisted translation, not a lost request",
+  SealTurn: "start missing eligible translations, then seal without waiting",
   CompleteBody: "finish output after existing card writes settle",
 };
 
