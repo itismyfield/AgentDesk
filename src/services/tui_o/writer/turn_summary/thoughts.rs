@@ -18,11 +18,7 @@ pub(super) struct Thoughts {
 }
 
 impl TurnSummaryRun {
-    pub(in crate::services::tui_o::writer) fn observe_thoughts(
-        &mut self,
-        row: &Value,
-        out: &[Derived],
-    ) {
+    pub(in super::super) fn observe_thoughts(&mut self, row: &Value, out: &[Derived]) {
         let Some(turn) = &mut self.open else {
             return;
         };
@@ -47,7 +43,7 @@ impl TurnSummaryRun {
         }
     }
 
-    pub(in crate::services::tui_o::writer) async fn translate_thoughts<
+    pub(in super::super) async fn translate_thoughts<
         P: DiscordPort,
         L: DeliveryLease,
         A: AlarmSink,
@@ -66,6 +62,11 @@ impl Thoughts {
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) {
+        if self.pending.is_empty() && self.edits.as_ref().is_none_or(|(_, rx)| rx.is_empty())
+            || !writer.delivery_allowed(true)
+        {
+            return;
+        }
         let channel = writer.channel();
         self.pending.retain_mut(|(key, index, source)| {
             let ledger = writer.store().ledger();
@@ -87,6 +88,11 @@ impl Thoughts {
             let tx = self.edits.get_or_insert_with(unbounded_channel).0.clone();
             let port = writer.port.clone();
             let original = std::mem::take(source);
+            let provider = if key.provider == ShadowProvider::Claude {
+                "claude"
+            } else {
+                "codex"
+            };
             tokio::spawn(async move {
                 let visible = || async {
                     confirm::bounded(port.message(channel, id))
@@ -103,7 +109,8 @@ impl Thoughts {
                     if !visible().await {
                         return None;
                     }
-                    let translated = translate::translate_thought(endpoint, &original).await?;
+                    let translated =
+                        translate::translate_thought(provider, endpoint, &original).await?;
                     visible().await.then_some(translated)
                 };
                 if let Some(translated) =

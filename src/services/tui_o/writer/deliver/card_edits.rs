@@ -95,22 +95,31 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             },
             None => return false,
         };
+        let kind = if epoch.is_none() { "tool" } else { "thought" };
         match outcome {
             PostOutcome::Created(message)
                 if message.id == id
                     && message.author_id == self.port.bot_id()
                     && message.content == content =>
             {
-                tracing::info!(channel = self.channel, msg_id = id, "[tui_o] card edited");
+                tracing::info!(
+                    channel = self.channel,
+                    msg_id = id,
+                    "[tui_o] {kind} card edited"
+                );
             }
             PostOutcome::Refused(404) => {
-                tracing::info!(channel = self.channel, msg_id = id, "[tui_o] card removed");
+                tracing::info!(
+                    channel = self.channel,
+                    msg_id = id,
+                    "[tui_o] {kind} card removed"
+                );
             }
             _ => {
                 tracing::warn!(
                     channel = self.channel,
                     msg_id = id,
-                    "[tui_o] card edit pending"
+                    "[tui_o] {kind} card edit pending"
                 );
                 return false;
             }

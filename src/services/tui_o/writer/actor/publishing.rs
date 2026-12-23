@@ -322,7 +322,6 @@ where
         }
         if restart_ready
             && sources_resumed
-            && actor.delivery_allowed()
             && let Some(summary) = &mut actor.deriver.summary
         {
             summary.translate_thoughts(&mut actor.writer).await;

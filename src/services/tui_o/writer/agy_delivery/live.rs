@@ -203,7 +203,7 @@ pub(super) fn finish_translations(replay: &Replay<'_>, port: &impl LatePort) {
                 let request = port.edit_activity(channel, id, &before, &after);
                 if !matches!(tokio::time::timeout(POST_TIMEOUT, request).await, Ok(Post::Created(ack)) if ack == id)
                 {
-                    warn_failure("late edit");
+                    warn_failure("agy", "late edit");
                 }
             }
         }

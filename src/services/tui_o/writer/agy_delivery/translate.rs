@@ -35,7 +35,7 @@ impl Translations {
             }
             let endpoint = endpoint.clone();
             self.jobs.spawn(async move {
-                let text = translate_thought(endpoint, &source).await;
+                let text = translate_thought("agy", endpoint, &source).await;
                 (ordinal, piece, source, text)
             });
         }

@@ -19,19 +19,23 @@ static CLIENT: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| {
 
 static WARN: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
 
-pub(super) fn warn_failure(reason: &'static str) {
+pub(super) fn warn_failure(provider: &'static str, reason: &'static str) {
     let mut warning = WARN.lock().unwrap_or_else(|err| err.into_inner());
     if let Some((last, count)) = warning.as_mut()
         && last.elapsed() < Duration::from_secs(300)
     {
         *count = count.saturating_add(1);
-        tracing::debug!(reason, "thinking translation unavailable");
+        tracing::debug!(reason, "{provider} thinking translation unavailable");
         return;
     }
     let suppressed = warning
         .replace((Instant::now(), 0))
         .map_or(0, |(_, count)| count);
-    tracing::warn!(reason, suppressed, "thinking translation unavailable");
+    tracing::warn!(
+        reason,
+        suppressed,
+        "{provider} thinking translation unavailable"
+    );
 }
 
 pub(super) fn configured_endpoint() -> Option<Url> {
@@ -188,11 +192,15 @@ async fn complete(endpoint: Url, source: &str) -> Result<Completion, &'static st
     serde_json::from_slice(&bytes).map_err(|_| "invalid response")
 }
 
-pub(super) async fn translate_thought(endpoint: Url, source: &str) -> Option<String> {
+pub(super) async fn translate_thought(
+    provider: &'static str,
+    endpoint: Url,
+    source: &str,
+) -> Option<String> {
     let completion = match complete(endpoint, source).await {
         Ok(completion) => completion,
         Err(reason) => {
-            warn_failure(reason);
+            warn_failure(provider, reason);
             return None;
         }
     };
@@ -295,12 +303,16 @@ pub(super) mod tests {
         let source = format!("{THINKING_LABEL}{SOURCE}");
         let endpoint = completion_url(&format!("{url}/custom/completion/")).unwrap();
         assert_eq!(
-            translate_thought(endpoint, &source).await,
+            translate_thought("agy", endpoint, &source).await,
             Some(format!("{THINKING_LABEL}{KOREAN}"))
         );
         for path in ["redirect", "offline", "malformed", "truncated", "hanja"] {
             let endpoint = completion_url(&format!("{url}/{path}")).unwrap();
-            assert_eq!(translate_thought(endpoint, &source).await, None, "{path}");
+            assert_eq!(
+                translate_thought("agy", endpoint, &source).await,
+                None,
+                "{path}"
+            );
         }
         assert!(completion_url("file:///translation").is_none());
         server.abort();
