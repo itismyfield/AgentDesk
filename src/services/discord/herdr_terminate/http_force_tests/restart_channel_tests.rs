@@ -1414,6 +1414,116 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
 }
 
 #[test]
+fn recorded_agy_resume_previous_without_screen_restores_its_own_selector_and_cwd_pg() {
+    use crate::services::agy_acp::relay::Header;
+    use crate::services::session_resume::{ResumePreviousOptions, perform_resume_rebind};
+    use std::os::unix::fs::PermissionsExt;
+    let Some((rig, runtime)) = rig_child(
+        "restart_channel_tests::recorded_agy_resume_previous_without_screen_restores_its_own_selector_and_cwd_pg",
+    ) else {
+        return;
+    };
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    runtime.block_on(async {
+        let provider = ProviderKind::Antigravity;
+        let node = Node::bind_for(&rig, Some(herdr::HostedState::Retired), None, &provider).await;
+        node.shared.settings.write().await.provider = provider.clone();
+        let logical = node.key.rsplit_once(':').unwrap().1;
+        let mut record = rig.record_as((&node.shared.token_hash, &node.key), herdr::HostedState::Bound, provider.as_str());
+        let original = root.path().join("owned-agy-worktree");
+        let wrong = root.path().join("accidental-agy-worktree");
+        std::fs::create_dir_all(&original).unwrap();
+        std::fs::create_dir_all(&wrong).unwrap();
+        let nonce = uuid::Uuid::parse_str(&record.execution_nonce).unwrap();
+        let spec_dir = std::path::Path::new(&record.owner.runtime_root).join("ar").join(nonce.simple().to_string());
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::set_permissions(&spec_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let relay_dir = spec_dir.join("relay");
+        let mut header = Header::new(CHANNEL, nonce, "resume-fixture".into());
+        header.owner_node = Some(record.owner.owner_node.clone());
+        record.source_ref.initial_source = Some(format!("{}:{}", header.log_id, relay_dir.display()));
+        let spec = spec_dir.join("spec.json");
+        let write_spec = |header: &Header| {
+            std::fs::write(&spec, serde_json::to_vec(&json!({
+                "header": header, "dir": relay_dir, "program": "/not-launched", "cwd": original,
+                "args": [], "env": [], "unset_env": []
+            })).unwrap()).unwrap();
+            std::fs::set_permissions(&spec, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write_spec(&header);
+        let selector = uuid::Uuid::new_v4().to_string();
+        let bind = |record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution| {
+            sqlx::query("UPDATE sessions SET status='idle', instance_id=$2, raw_provider_session_id=$3, claude_session_id='fixture-shared-id', cwd=$4, hosted_execution=$5 WHERE session_key=$1")
+                .bind(&node.key).bind(herdr::NODE).bind(&selector).bind(wrong.to_str().unwrap()).bind(serde_json::to_value(record).unwrap()).execute(&node.pool)
+        };
+        let mut retired = record.clone();
+        retired.state = herdr::HostedState::Retired;
+        retired.location = None;
+        retired.expected = None;
+        bind(&retired).await.unwrap();
+        let no_pane = rig.hide_panes();
+        let invoke = |opts| perform_resume_rebind(
+            &node.pool, crate::services::discord::health::resume_ports(Some(&node.registry)),
+            &node.key, Some(provider.clone()), Some(channel()), logical, opts,
+        );
+        let named = ResumePreviousOptions {
+            session_id: Some(selector.clone()), cwd: Some(original.to_str().unwrap().into()),
+        };
+        let wrong_id = ResumePreviousOptions {session_id: Some(uuid::Uuid::new_v4().to_string()), cwd: named.cwd.clone()};
+        let wrong_cwd = ResumePreviousOptions {session_id: named.session_id.clone(), cwd: Some(wrong.to_str().unwrap().into())};
+        assert!(invoke(&wrong_id).await.is_err());
+        assert!(invoke(&wrong_cwd).await.is_err());
+        let wrong_provider = perform_resume_rebind(
+            &node.pool, crate::services::discord::health::resume_ports(Some(&node.registry)),
+            &node.key, Some(ProviderKind::Claude), Some(channel()), logical, &named,
+        ).await;
+        assert!(wrong_provider.is_err());
+        let mut pending = record.clone();
+        pending.state = herdr::HostedState::Pending;
+        bind(&pending).await.unwrap();
+        assert!(invoke(&named).await.is_err());
+        let mut invalid = record.clone();
+        invalid.location.as_mut().unwrap().host = "unknown".into();
+        bind(&invalid).await.unwrap();
+        assert!(invoke(&named).await.is_err());
+        bind(&retired).await.unwrap();
+        let mut foreign = header.clone();
+        foreign.destination = OTHER;
+        write_spec(&foreign);
+        assert!(invoke(&named).await.is_err());
+        write_spec(&header);
+        node.sql("UPDATE sessions SET active_turn_nonce=$2 WHERE session_key=$1", Some("fixture-active")).await;
+        assert!(invoke(&named).await.is_err());
+        node.sql("UPDATE sessions SET active_turn_nonce=$2 WHERE session_key=$1", None).await;
+        let before: String = sqlx::query_scalar("SELECT cwd FROM sessions WHERE session_key=$1").bind(&node.key).fetch_one(&node.pool).await.unwrap();
+        assert_eq!(before, wrong.to_str().unwrap());
+        for execution in [retired, record] {
+            bind(&execution).await.unwrap();
+            let auto = ResumePreviousOptions::default();
+            let opts = if execution.state == herdr::HostedState::Retired { &named } else { &auto };
+            let result = tokio::time::timeout(WAIT, invoke(opts)).await.unwrap().unwrap();
+            assert_eq!(result.auto_selected, execution.state != herdr::HostedState::Retired);
+            assert_eq!(result.target_session_id, selector);
+            assert_eq!(result.target_cwd, original.to_str().unwrap());
+            assert_eq!(result.lifecycle_path, "recorded-acp-rebound");
+            assert!(!result.tmux_killed);
+            assert!(result.in_memory_rebound);
+            assert_eq!(
+                crate::services::discord::resume_launch_state_for_tests(&node.shared, channel()).await,
+                Some((Some(selector.clone()), original.to_str().unwrap().into())),
+            );
+            let stored: (String, String, String, serde_json::Value) = sqlx::query_as(
+                "SELECT cwd, raw_provider_session_id, claude_session_id, hosted_execution FROM sessions WHERE session_key=$1"
+            ).bind(&node.key).fetch_one(&node.pool).await.unwrap();
+            assert_eq!(stored, (original.to_str().unwrap().into(), selector.clone(), "fixture-shared-id".into(), serde_json::to_value(&execution).unwrap()));
+        }
+        assert!(rig.writes().is_empty());
+        drop(no_pane);
+        node.finish().await;
+    });
+}
+
+#[test]
 fn restart_closes_a_rowless_active_herdr_turn_pg() {
     let Some((rig, runtime)) =
         rig_child("restart_channel_tests::restart_closes_a_rowless_active_herdr_turn_pg")

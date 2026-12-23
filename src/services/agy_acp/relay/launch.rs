@@ -556,6 +556,80 @@ mod recorded_tests {
         }
     }
 
+    #[test]
+    fn resident_launch_refusal_logs_destination_and_changed_fields_without_values() {
+        use super::{HERDR_PANE_ENV, RELAY, SPEC, Spec, resolved_env};
+        use crate::services::agy_acp::Launch;
+        use std::fs::{self, OpenOptions};
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+        let root = tempfile::tempdir().unwrap();
+        let plan = TestRelay::plan();
+        let base = root.path().join(plan.nonce());
+        fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        let dir = base.join(RELAY);
+        let mut header = Header::new(41, plan.execution_nonce, "fixture".into());
+        header.owner_node = Some(plan.owner.owner_node.clone());
+        super::super::journal::Journal::create(&dir, &header).unwrap();
+        let mut provider = Launch {
+            program: "/bin/echo".into(),
+            resolution: None,
+            cwd: root.path().join("old-worktree"),
+            args: vec!["original-argument".into()],
+            env: vec![("FIXTURE_VALUE".into(), "old-value".into())],
+            unset_env: vec!["FIXTURE_UNSET".into()],
+        };
+        let spec = Spec {
+            header: header.clone(),
+            dir: dir.clone(),
+            program: provider.program.clone(),
+            args: provider.args.clone(),
+            cwd: provider.cwd.clone(),
+            env: resolved_env(&provider),
+            unset_env: provider.unset_env.iter().cloned().chain(HERDR_PANE_ENV.map(str::to_owned)).collect(),
+        };
+        serde_json::to_writer(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(base.join(SPEC))
+                .unwrap(),
+            &spec,
+        )
+        .unwrap();
+        let source = format!("{}:{}", header.log_id, dir.display());
+
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        let _capture = tracing::subscriber::set_default(subscriber);
+        RelayLaunch::reopen(root.path(), plan.clone(), &source, &provider).unwrap();
+        assert!(fs::read_to_string(log.path()).unwrap().is_empty());
+        provider.cwd = root.path().join("new-worktree");
+        provider.env[0].1 = "new-value".into();
+        let error = RelayLaunch::reopen(root.path(), plan, &source, &provider).unwrap_err();
+        assert_eq!(error.to_string(), "relay source differs from the launch");
+        let evidence = fs::read_to_string(log.path()).unwrap();
+        assert!(evidence.contains("WARN"));
+        assert!(evidence.contains("channel_id=41"));
+        assert!(evidence.contains("\"cwd\""));
+        assert!(evidence.contains("\"env\""));
+        assert!(!evidence.contains("\"program\""));
+        for value in [
+            "old-worktree",
+            "new-worktree",
+            "old-value",
+            "new-value",
+            "FIXTURE_VALUE",
+        ] {
+            assert!(!evidence.contains(value));
+        }
+    }
+
     #[tokio::test]
     async fn inline_media_recorded_recovery_replays_one_foreground_input() {
         for mode in ["recover", "repeat", "output", "tool", "usage"] {
