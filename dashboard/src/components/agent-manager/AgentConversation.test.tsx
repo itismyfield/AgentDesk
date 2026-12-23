@@ -18,12 +18,13 @@ vi.mock("../../api/agentActivity", async (original) => ({
 }));
 vi.mock("./useAgentDetailData", async (original) => ({
   ...(await original<object>()),
+  useAgentDetailShared: () => ({ bindings: null }),
   useAgentSessions: () => ({ sessions: mocks.sessions.current, retrySessions: () => {} }),
   useDiscordChannels: () => ({ "1585000000000000001": { id: "1585000000000000001", name: "아침 브리핑" } }),
 }));
 
 import AgentConversation from "./AgentConversation";
-import { workingSessions } from "./agentConversationModel";
+import { sessionsActivity, withNewest, workingSessions } from "./agentConversationModel";
 
 const ko = (text: string) => text;
 const agent = { id: "ada", name: "Ada", name_ko: "아다" } as Agent;
@@ -125,7 +126,7 @@ describe("AgentConversation", () => {
   it("reads new turns only when the agent's sessions change, and counts them for a reader further up", async () => {
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(2_000);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
-    mocks.page.mockResolvedValueOnce(page(span(12, 3))).mockResolvedValueOnce(page(span(14, 5)));
+    mocks.page.mockResolvedValueOnce(page(span(12, 3))).mockResolvedValueOnce(page(span(12, 3))).mockResolvedValue(page(span(14, 5)));
     await render();
     await settle(60_000);
     expect(mocks.page).toHaveBeenCalledTimes(1);
@@ -142,23 +143,40 @@ describe("AgentConversation", () => {
     await render();
     await settle(2_000);
     await settle(1);
-    expect(mocks.page).toHaveBeenCalledTimes(2);
-    expect(asked()[1]).toEqual({ limit: 10, channelId: null, before: null });
+    expect(order().at(-1)).toBe(12);
+    await settle(10_000);
+    await settle(1);
+    expect(asked().slice(1)).toEqual([{ limit: 10, channelId: null, before: null }, { limit: 10, channelId: null, before: null }]);
+    await settle(60_000);
+    expect(mocks.page).toHaveBeenCalledTimes(3);
     expect(order()).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     expect(button(/새 대화 2개/)).toBeTruthy();
     expect(container.textContent).not.toContain("작업 중");
   });
 
   it("starts over from the newest turns when more turns passed than one read covers", async () => {
-    mocks.page.mockResolvedValueOnce(page(span(12, 3), "old")).mockResolvedValueOnce(page(span(40, 31), "new")).mockResolvedValueOnce(page(span(40, 31), "new"));
+    mocks.page.mockResolvedValueOnce(page(span(12, 3), "old")).mockResolvedValueOnce(page(span(40, 31), "new")).mockResolvedValueOnce(page(span(30, 26)));
     await render();
     await settle();
     mocks.sessions.current = { live: [session({ last_seen_at: NOON + 1 })] };
     await render();
     await settle(2_000);
     await settle(1);
-    await settle(1);
     expect(order()).toEqual([31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+    await reachTop();
+    expect(asked()[2]).toEqual({ limit: 5, channelId: null, before: "new" });
+    expect(order()).toEqual(Array.from({ length: 15 }, (_, index) => index + 26));
+  });
+
+  it("puts the day line outside the turns, so adding older turns of that day does not move the first one's text", async () => {
+    mocks.page.mockResolvedValueOnce(page(span(12, 3), "c1")).mockResolvedValueOnce(page(span(2, 1)));
+    await render();
+    await settle();
+    const separators = () => [...container.querySelectorAll('[role="separator"]')];
+    expect(separators().map((node) => node.closest("[data-turn]"))).toEqual([null]);
+    await reachTop();
+    expect(separators()).toHaveLength(1);
+    expect(separators()[0].nextElementSibling?.getAttribute("data-turn")).toBe("1");
   });
 
   it("reads a turn's tool calls only once it is opened", async () => {
@@ -181,8 +199,9 @@ describe("AgentConversation", () => {
     expect(container.querySelectorAll("[data-tool-call]")).toHaveLength(2);
   });
 
-  it("keeps what is on screen and offers a retry when older turns fail to load", async () => {
-    mocks.page.mockResolvedValueOnce(page(span(12, 3), "c1")).mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce(page(span(2, 1)));
+  it("still follows new turns and offers a retry when older turns fail to load", async () => {
+    mocks.page.mockResolvedValueOnce(page(span(12, 3), "c1")).mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValueOnce(page(span(13, 4), "later")).mockResolvedValueOnce(page(span(2, 1)));
     await render();
     await settle();
     await reachTop();
@@ -190,8 +209,41 @@ describe("AgentConversation", () => {
     expect(requests()).toBe(10);
     expect(intersect).toHaveLength(0);
 
-    await act(async () => { button(/다시 시도/)!.click(); await vi.advanceTimersByTimeAsync(0); });
-    expect(requests()).toBe(12);
+    mocks.sessions.current = { live: [session({ last_seen_at: NOON + 1 })] };
+    await render();
+    await settle(2_000);
+    await settle(1);
+    expect(order().at(-1)).toBe(13);
+
+    await act(async () => { button(/다시 시도/)!.click(); await vi.advanceTimersByTimeAsync(1); });
+    expect(order()).toEqual(Array.from({ length: 13 }, (_, index) => index + 1));
+  });
+});
+
+describe("following the agent's sessions", () => {
+  it("shows a first conversation that is still running", async () => {
+    mocks.page.mockResolvedValue(page([]));
+    await render();
+    await settle();
+    expect(container.textContent).toContain("끝난 대화가 없어요");
+    mocks.sessions.current = { live: [session({ status_raw: "turn_active", session_info: "첫 요청" })] };
+    await render();
+    expect(container.textContent).toContain("작업 중");
+    expect(container.textContent).toContain("첫 요청");
+  });
+
+  it("does not see a change while the same request keeps running", () => {
+    const running = session({ status_raw: "turn_active" });
+    expect(sessionsActivity([{ ...running, last_seen_at: NOON + 30_000 }])).toBe(sessionsActivity([running]));
+    expect(sessionsActivity([{ ...running, session_info: "다음 요청" }])).not.toBe(sessionsActivity([running]));
+    expect(sessionsActivity([session({ last_seen_at: NOON + 1 })])).not.toBe(sessionsActivity([session()]));
+  });
+
+  it("keeps every turn it has shown as new ones arrive one by one", () => {
+    let talk = withNewest(null, page(span(10, 1), "c"));
+    for (let last = 11; last <= 25; last += 1) talk = withNewest(talk, page(span(last, last - 9), "later"));
+    expect(talk.turns.map((entry) => entry.id)).toEqual(Array.from({ length: 25 }, (_, index) => index + 1));
+    expect(talk.before).toBe("c");
   });
 });
 

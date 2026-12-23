@@ -1,5 +1,4 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { getDispatchedSessions } from "../../api/agentActivity";
 import { PageFrame } from "../../app/PageFrame";
 import { AlertDialog } from "../../kit/free/dialog-clean";
 import type { Notification } from "../NotificationCenter";
@@ -47,7 +46,7 @@ export default function HomePageView({
   onNotify?: (message: string, type?: Notification["type"]) => void;
 }) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
-  const { sessions, setSessions, sessionsFailed, refreshAgents } = useWorkspace();
+  const { sessions, setSessions, sessionsFailed, refreshAgents, refreshSessions } = useWorkspace();
   const scope = useProjectScope();
   const shared = scope?.digest;
   const ownCampaigns = usePolled(loadHomeCampaigns, 60_000, !shared);
@@ -132,7 +131,7 @@ export default function HomePageView({
           "info",
         );
       }
-      void getDispatchedSessions("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false }).then(setSessions).catch(() => {});
+      refreshSessions();
     } catch (error) {
       onNotify?.(
         error instanceof Error ? error.message : tr("세션 정리에 실패했어요.", "Failed to reconcile session."),
@@ -145,7 +144,7 @@ export default function HomePageView({
         return next;
       });
     }
-  }, [onNotify, sessions, setSessions, tr]);
+  }, [onNotify, refreshSessions, sessions, setSessions, tr]);
 
   const confirmStopAgentTurn = useCallback(async (agent: Agent) => {
     const name = agentName(agent, isKo);

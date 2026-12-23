@@ -264,6 +264,7 @@ export function useAgentSessions(agentId: string, bindings?: Read<DiscordBinding
     );
     const wsUpserts: RawSessionInput[] = upsertEntries.map((entry) => ({
       ...entry.session,
+      status_raw: entry.session.status_raw ?? entry.session.status,
       id: trimOrNull(entry.session.id) ?? trimOrNull(entry.session.session_key) ?? "",
       inferred_linked_agent: false,
       __authoritySeq: entry.seq,

@@ -1,6 +1,6 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
-import { getAgentConversation, type ConversationChannel, type ConversationTurn } from "../../api/agentActivity";
+import { useMutation } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getAgentConversation, type ConversationChannel, type ConversationPage, type ConversationTurn } from "../../api/agentActivity";
 import type { DiscordChannelInfo } from "../../api/client";
 import type { DispatchedSession } from "../../types";
 import { STALE_ACTIVE_TURN_MS, recordedStatus } from "../home/homeModel";
@@ -10,18 +10,26 @@ type Tr = (ko: string, en: string) => string;
 
 const FIRST_TURNS = 10;
 const OLDER_TURNS = 5;
-const SETTLE_MS = 2_000;
+const SAVED_AFTER_MS = [2_000, 12_000];
+const BUSY = new Set(["turn_active", "working"]);
 const THREAD_NAME = /^(.+)-t(\d{17,})$/;
 
-export function mergeTurns(latest: ConversationTurn[], history: ConversationTurn[]): ConversationTurn[] {
-  const seen = new Set(latest.map((turn) => turn.turn_id));
-  return [...latest, ...history.filter((turn) => !seen.has(turn.turn_id))].reverse();
+interface Talk {
+  turns: ConversationTurn[];
+  before: string | null;
 }
 
-export function missesTurns(latest: ConversationTurn[], history: ConversationTurn[]): boolean {
-  if (latest.length === 0 || history.length === 0) return false;
-  const known = new Set(history.map((turn) => turn.turn_id));
-  return !latest.some((turn) => known.has(turn.turn_id));
+export function withNewest(talk: Talk | null, page: ConversationPage): Talk {
+  const newest = [...page.transcripts].reverse();
+  const ids = new Set(newest.map((turn) => turn.turn_id));
+  const older = talk?.turns.filter((turn) => !ids.has(turn.turn_id)) ?? [];
+  return talk && older.length < talk.turns.length
+    ? { turns: [...older, ...newest], before: talk.before }
+    : { turns: newest, before: page.next_before };
+}
+
+export function withOlder(talk: Talk, page: ConversationPage, before: string): Talk {
+  return talk.before === before ? { turns: [...page.transcripts].reverse().concat(talk.turns), before: page.next_before } : talk;
 }
 
 export function threadParentName(channel: ConversationChannel): string | null {
@@ -41,71 +49,63 @@ function sessionInChannel(session: DispatchedSession, channel: ConversationChann
 
 export function workingSessions(sessions: DispatchedSession[], channel: ConversationChannel | null, now = Date.now()): DispatchedSession[] {
   return sessions.filter((session) => {
-    const status = recordedStatus(session);
-    if (status !== "turn_active" && status !== "working") return false;
+    if (!BUSY.has(recordedStatus(session))) return false;
     if (session.last_seen_at !== null && now - session.last_seen_at >= STALE_ACTIVE_TURN_MS) return false;
     return !channel || sessionInChannel(session, channel);
   });
 }
 
 export function sessionsActivity(sessions: DispatchedSession[]): string {
-  return sessions.map((session) => `${session.session_key}|${recordedStatus(session)}|${session.last_seen_at ?? ""}`).sort().join("\n");
+  return sessions.map((session) => {
+    const status = recordedStatus(session);
+    return [session.session_key, status, BUSY.has(status) ? session.session_info : session.last_seen_at].join("|");
+  }).sort().join("\n");
 }
 
-const historyOptions = (agentId: string, channelId: string | null) => ({
-  queryKey: ["agent-conversation", agentId, channelId],
-  queryFn: ({ pageParam, signal }: { pageParam: string | null; signal: AbortSignal }) =>
-    getAgentConversation(agentId, { limit: pageParam === null ? FIRST_TURNS : OLDER_TURNS, channelId, before: pageParam }, signal),
-  initialPageParam: null as string | null,
-  getNextPageParam: (page: Awaited<ReturnType<typeof getAgentConversation>>) => page.next_before,
-  staleTime: Infinity,
-});
-
-export function useAgentConversation(agentId: string, channelId: string | null, activity: string | null) {
-  const client = useQueryClient();
-  const all = useInfiniteQuery(historyOptions(agentId, null));
-  const history = useInfiniteQuery(historyOptions(agentId, channelId));
-  const latest = useQuery({
-    queryKey: ["agent-conversation-latest", agentId, channelId],
-    queryFn: ({ signal }) => getAgentConversation(agentId, { limit: FIRST_TURNS, channelId, before: null }, signal),
-    enabled: false,
+export function useAgentConversation(
+  agentId: string,
+  channelId: string | null,
+  activity: string | null,
+  onChannels: (channels: ConversationChannel[]) => void,
+) {
+  const [talk, setTalk] = useState<Talk | null>(null);
+  const newest = useMutation({
+    scope: { id: `agent-conversation-${agentId}` },
+    networkMode: "always",
+    mutationFn: () => getAgentConversation(agentId, { limit: FIRST_TURNS, channelId, before: null }),
+    onSuccess: (page) => {
+      setTalk((current) => withNewest(current, page));
+      onChannels(page.channels ?? []);
+    },
   });
-  const { refetch } = latest;
+  const older = useMutation({
+    networkMode: "always",
+    mutationFn: (before: string) => getAgentConversation(agentId, { limit: OLDER_TURNS, channelId, before }),
+    onSuccess: (page, before) => setTalk((current) => current && withOlder(current, page, before)),
+  });
+  const { mutate: readNewest } = newest;
+  const { mutate: readOlder } = older;
+  const before = talk?.before ?? null;
 
-  const loaded = useMemo(() => history.data?.pages.flatMap((page) => page.transcripts) ?? [], [history.data]);
-  const fresh = useMemo(() => latest.data?.transcripts ?? [], [latest.data]);
-  const gap = missesTurns(fresh, loaded);
-  const turns = useMemo(() => (gap ? [...loaded].reverse() : mergeTurns(fresh, loaded)), [fresh, gap, loaded]);
+  useEffect(() => readNewest(), [readNewest]);
 
+  const followed = useRef<string | null>(null);
   useEffect(() => {
-    if (gap) void client.resetQueries({ queryKey: ["agent-conversation", agentId, channelId], exact: true });
-  }, [agentId, channelId, client, gap]);
-
-  const ready = history.isSuccess;
-  const openedFresh = history.isFetchedAfterMount;
-  const followed = useRef<{ target: string; activity: string } | null>(null);
-  const target = `${agentId}|${channelId ?? ""}`;
-  useEffect(() => {
-    if (!ready || activity === null) return undefined;
-    const previous = followed.current?.target === target ? followed.current.activity : null;
-    if (previous === activity) return undefined;
-    followed.current = { target, activity };
-    if (previous === null && openedFresh) return undefined;
-    const timer = window.setTimeout(() => void refetch(), previous === null ? 0 : SETTLE_MS);
-    return () => window.clearTimeout(timer);
-  }, [activity, openedFresh, ready, refetch, target]);
+    if (activity === null || followed.current === activity) return undefined;
+    const opening = followed.current === null;
+    followed.current = activity;
+    if (opening) return undefined;
+    const timers = SAVED_AFTER_MS.map((ms) => window.setTimeout(readNewest, ms));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [activity, readNewest]);
 
   return {
-    turns,
-    channels: latest.data?.channels ?? all.data?.pages[0]?.channels ?? [],
-    loading: history.isPending,
-    failed: history.isError && !history.data,
-    retry: () => void history.refetch(),
-    hasOlder: history.hasNextPage,
-    loadingOlder: history.isFetchingNextPage,
-    olderFailed: history.isFetchNextPageError,
-    loadOlder: history.fetchNextPage,
-    refreshFailed: latest.isError,
-    refresh: () => void refetch(),
+    turns: talk?.turns ?? null,
+    failed: newest.isError,
+    retry: useCallback(() => readNewest(), [readNewest]),
+    hasOlder: before !== null,
+    loadingOlder: older.isPending,
+    olderFailed: older.isError,
+    loadOlder: useCallback(() => { if (before !== null) readOlder(before); }, [before, readOlder]),
   };
 }

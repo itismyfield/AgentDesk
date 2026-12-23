@@ -1,6 +1,6 @@
 import { ArrowDown, ChevronRight } from "lucide-react";
-import { Suspense, lazy, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ConversationTurn } from "../../api/agentActivity";
+import { Fragment, Suspense, lazy, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ConversationChannel, ConversationTurn } from "../../api/agentActivity";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
@@ -12,7 +12,7 @@ import { DiscordText } from "../common/DiscordText";
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
 import { SectionEmpty, SectionErrorRetry, SectionLoading } from "./AgentInfoCardSections";
 import { channelTitle, sessionsActivity, threadParentName, useAgentConversation, workingSessions } from "./agentConversationModel";
-import { useAgentSessions, useDiscordChannels } from "./useAgentDetailData";
+import { useAgentDetailShared, useAgentSessions, useDiscordChannels, type AgentDetailShared } from "./useAgentDetailData";
 
 type Tr = (ko: string, en: string) => string;
 
@@ -89,11 +89,10 @@ function ToolGroup({ agentId, turn, isKo, tr }: { agentId: string; turn: Convers
   );
 }
 
-const Turn = memo(function Turn({ agent, name, turn, day, place, isKo, tr }: {
+const Turn = memo(function Turn({ agent, name, turn, place, isKo, tr }: {
   agent: Agent;
   name: string;
   turn: ConversationTurn;
-  day: string | null;
   place: string | null;
   isKo: boolean;
   tr: Tr;
@@ -102,7 +101,6 @@ const Turn = memo(function Turn({ agent, name, turn, day, place, isKo, tr }: {
   const answer = turn.assistant_message.trim();
   return (
     <article data-turn={turn.id} aria-label={tr(`${timeText(startedAt(turn), isKo)} 대화`, `Conversation at ${timeText(startedAt(turn), isKo)}`)} className="flex min-w-0 flex-col gap-5">
-      {day ? <Cap role="separator" className="block text-center">{day}</Cap> : null}
       {request ? <RequestBubble text={request} at={startedAt(turn)} isKo={isKo} tr={tr} /> : null}
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="flex min-w-0 items-center gap-2 text-[13px] leading-5">
@@ -119,7 +117,7 @@ const Turn = memo(function Turn({ agent, name, turn, day, place, isKo, tr }: {
   );
 });
 
-function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olderFailed, onLoadOlder, isKo, tr }: {
+function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olderFailed, loadOlder, isKo, tr }: {
   agent: Agent;
   name: string;
   turns: ConversationTurn[];
@@ -128,7 +126,7 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
   hasOlder: boolean;
   loadingOlder: boolean;
   olderFailed: boolean;
-  onLoadOlder: () => void;
+  loadOlder: () => void;
   isKo: boolean;
   tr: Tr;
 }) {
@@ -156,12 +154,12 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
   useEffect(() => {
     if (!canLoad || !top.current) return undefined;
     const observer = new IntersectionObserver(
-      (entries) => { if (entries.some((entry) => entry.isIntersecting)) onLoadOlder(); },
+      (entries) => { if (entries.some((entry) => entry.isIntersecting)) loadOlder(); },
       { root: scroller.current, rootMargin: "320px 0px 0px" },
     );
     observer.observe(top.current);
     return () => observer.disconnect();
-  }, [canLoad, onLoadOlder, turns]);
+  }, [canLoad, loadOlder, turns]);
 
   const onScroll = () => {
     const node = scroller.current;
@@ -195,7 +193,7 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
               <SectionErrorRetry
                 message={tr("이전 대화를 불러오지 못했어요.", "Could not load earlier turns.")}
                 retryLabel={tr("다시 시도", "Retry")}
-                onRetry={() => onLoadOlder()}
+                onRetry={loadOlder}
               />
             ) : (
               <Cap role="status">
@@ -206,17 +204,12 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
           {turns.map((turn, index) => {
             const at = startedAt(turn);
             const previous = turns[index - 1];
+            const newDay = !previous || dayKey(startedAt(previous)) !== dayKey(at);
             return (
-              <Turn
-                key={turn.id}
-                agent={agent}
-                name={name}
-                turn={turn}
-                day={previous && dayKey(startedAt(previous)) === dayKey(at) ? null : dayText(at, isKo)}
-                place={places?.get(turn.channel_id ?? "") ?? null}
-                isKo={isKo}
-                tr={tr}
-              />
+              <Fragment key={turn.id}>
+                {newDay ? <Cap role="separator" className="block text-center">{dayText(at, isKo)}</Cap> : null}
+                <Turn agent={agent} name={name} turn={turn} place={places?.get(turn.channel_id ?? "") ?? null} isKo={isKo} tr={tr} />
+              </Fragment>
             );
           })}
           {working.length > 0 ? (
@@ -248,19 +241,69 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
   );
 }
 
-export default function AgentConversation({ agent, locale, isKo, tr }: { agent: Agent; locale: string; isKo: boolean; tr: Tr }) {
-  const [channelId, setChannelId] = useState<string | null>(null);
-  const { sessions } = useAgentSessions(agent.id);
-  const live = useMemo(() => sessions?.live ?? [], [sessions]);
-  const talk = useAgentConversation(agent.id, channelId, sessions ? sessionsActivity(live) : null);
-  const { channels, turns } = talk;
-  const shown = new Set(turns.map((turn) => turn.channel_id));
-  const threads = channels.filter(threadParentName);
-  const names = useDiscordChannels(
-    threads.filter((channel, index) => index < NAMED_THREADS || shown.has(channel.channel_id)).map((channel) => channel.channel_id),
-  );
-  const places = new Map(channels.map((channel) => [channel.channel_id, channelTitle(channel, names[channel.channel_id], tr)]));
+function ChannelConversation({ agent, name, channelId, channels, places, sessions, onChannels, isKo, tr }: {
+  agent: Agent;
+  name: string;
+  channelId: string | null;
+  channels: ConversationChannel[];
+  places: Map<string, string>;
+  sessions: DispatchedSession[] | null;
+  onChannels: (channels: ConversationChannel[]) => void;
+  isKo: boolean;
+  tr: Tr;
+}) {
+  const { turns, failed, retry, ...older } = useAgentConversation(agent.id, channelId, sessions && sessionsActivity(sessions), onChannels);
   const channel = channels.find((entry) => entry.channel_id === channelId) ?? null;
+  const working = workingSessions(sessions ?? [], channel);
+  const problem = failed ? (
+    <SectionErrorRetry
+      message={turns ? tr("새 대화를 확인하지 못했어요.", "Could not check for new turns.") : tr("대화를 불러오지 못했어요.", "Could not load the conversation.")}
+      retryLabel={tr("다시 시도", "Retry")}
+      onRetry={retry}
+    />
+  ) : null;
+  if (!turns || (turns.length === 0 && working.length === 0)) {
+    return (
+      <div className="px-4 py-5 sm:px-5">
+        {problem ?? (turns
+          ? <SectionEmpty>{tr("최근 90일 동안 끝난 대화가 없어요.", "No finished conversations in the last 90 days.")}</SectionEmpty>
+          : <SectionLoading label={tr("대화를 불러오는 중이에요.", "Loading the conversation…")} />)}
+      </div>
+    );
+  }
+  return (
+    <>
+      {problem ? <div className="shrink-0 border-b border-(--line-soft) px-4 py-2 sm:px-5">{problem}</div> : null}
+      <Log
+        agent={agent}
+        name={name}
+        turns={turns}
+        places={channelId === null && channels.length > 1 ? places : null}
+        working={working}
+        {...older}
+        isKo={isKo}
+        tr={tr}
+      />
+    </>
+  );
+}
+
+export default function AgentConversation({ agent, shared, locale, isKo, tr }: {
+  agent: Agent;
+  shared?: AgentDetailShared;
+  locale: string;
+  isKo: boolean;
+  tr: Tr;
+}) {
+  const [channelId, setChannelId] = useState<string | null>(null);
+  const [channels, setChannels] = useState<ConversationChannel[]>([]);
+  const own = useAgentDetailShared(!shared, false);
+  const { sessions } = useAgentSessions(agent.id, (shared ?? own).bindings);
+  const names = useDiscordChannels(channels.filter(threadParentName).slice(0, NAMED_THREADS).map((channel) => channel.channel_id));
+  const places = useMemo(
+    () => new Map(channels.map((channel) => [channel.channel_id, channelTitle(channel, names[channel.channel_id], tr)])),
+    [channels, names, tr],
+  );
   const name = localeName(locale, agent);
 
   return (
@@ -276,51 +319,27 @@ export default function AgentConversation({ agent, locale, isKo, tr }: { agent: 
             onChange={(value) => setChannelId(value === ALL ? null : value)}
             options={[
               { value: ALL, label: tr("모든 채널", "All channels") },
-              ...channels.map((entry) => ({
-                value: entry.channel_id,
-                label: places.get(entry.channel_id) ?? entry.channel_id,
-                description: [threadParentName(entry), formatRelativeTime(Date.parse(entry.last_at), isKo)].filter(Boolean).join(" · "),
+              ...channels.map((channel) => ({
+                value: channel.channel_id,
+                label: places.get(channel.channel_id) ?? channel.channel_id,
+                description: [threadParentName(channel), formatRelativeTime(Date.parse(channel.last_at), isKo)].filter(Boolean).join(" · "),
               })),
             ]}
           />
         ) : null}
       </div>
-      {talk.refreshFailed ? (
-        <div className="shrink-0 border-b border-(--line-soft) px-4 py-2 sm:px-5">
-          <SectionErrorRetry
-            message={tr("새 대화를 확인하지 못했어요.", "Could not check for new turns.")}
-            retryLabel={tr("다시 시도", "Retry")}
-            onRetry={talk.refresh}
-          />
-        </div>
-      ) : null}
-      {talk.loading || talk.failed || turns.length === 0 ? (
-        <div className="px-4 py-5 sm:px-5">
-          {talk.loading ? <SectionLoading label={tr("대화를 불러오는 중이에요.", "Loading the conversation…")} />
-            : talk.failed ? (
-              <SectionErrorRetry
-                message={tr("대화를 불러오지 못했어요.", "Could not load the conversation.")}
-                retryLabel={tr("다시 시도", "Retry")}
-                onRetry={talk.retry}
-              />
-            ) : <SectionEmpty>{tr("최근 90일 동안 끝난 대화가 없어요.", "No finished conversations in the last 90 days.")}</SectionEmpty>}
-        </div>
-      ) : (
-        <Log
-          key={channelId ?? ALL}
-          agent={agent}
-          name={name}
-          turns={turns}
-          places={channelId === null && channels.length > 1 ? places : null}
-          working={workingSessions(live, channel)}
-          hasOlder={talk.hasOlder}
-          loadingOlder={talk.loadingOlder}
-          olderFailed={talk.olderFailed}
-          onLoadOlder={talk.loadOlder}
-          isKo={isKo}
-          tr={tr}
-        />
-      )}
+      <ChannelConversation
+        key={channelId ?? ALL}
+        agent={agent}
+        name={name}
+        channelId={channelId}
+        channels={channels}
+        places={places}
+        sessions={sessions?.live ?? null}
+        onChannels={setChannels}
+        isKo={isKo}
+        tr={tr}
+      />
     </div>
   );
 }

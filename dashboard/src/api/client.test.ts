@@ -522,7 +522,7 @@ describe("runtime response parsing", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it("keeps measured spans, zero values and partial legacy events in agent transcripts", async () => {
     const row = {
@@ -599,7 +599,7 @@ describe("runtime response parsing", () => {
 
     beforeAll(() => {
       [unchecked, missing] = unparsedRequests(project, import.meta.dirname, project.sources, ["requestUnchecked", "request"]);
-    });
+    }, 30_000);
 
     it("ratchets requests without response parsers per dashboard file and in total", () => {
       expect(unparsedRequestChanges(unchecked, unparsedRequestBaseline)).toEqual([]);

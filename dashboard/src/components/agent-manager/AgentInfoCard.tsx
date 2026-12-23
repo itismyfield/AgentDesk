@@ -91,7 +91,7 @@ export default function AgentInfoCard({
     >
       {view === "chat" ? (
         <Suspense fallback={<div className="px-4 py-5 sm:px-5"><SectionLoading label={tr("대화를 불러오는 중이에요.", "Loading the conversation…")} /></div>}>
-          <AgentConversation key={agent.id} agent={agent} locale={locale} isKo={isKo} tr={tr} />
+          <AgentConversation key={agent.id} agent={agent} shared={shared} locale={locale} isKo={isKo} tr={tr} />
         </Suspense>
       ) : (
         <AgentInfoCardContent
