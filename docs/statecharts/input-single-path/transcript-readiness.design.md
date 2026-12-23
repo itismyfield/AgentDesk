@@ -149,7 +149,7 @@ binding_events는 tui_prompt_dedupe/다. 같은 이름의 Discord owner와 구�
 | provider.rs:628, :784, :804; pane_readiness.rs (삭제됨) | 일반/legacy wrapper fallback. ClaudeTui scrape 금지 계약은 이미 있음 |
 | [T3 이전 host gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/host_gate.rs#L151); [T3 이전 terminal readiness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_readiness.rs#L586); [T3 이전 idle read](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_stream_collector/idle_read.rs#L39) | watcher/completion/idle cleanup는 #8081. 새 input proof가 cleanup 권한이 되지 않음 |
 | discord/turn_presence/activity.rs:1039 | presence final_prompt_ready는 #8081 |
-| discord/turn_stop/claude_stop_pane.rs, claude_stop_delivery.rs (T3 이전 225행) | /stop 판정은 #8081 |
+| discord/turn_stop/claude_stop_foreground.rs, codex_stop_delivery.rs | #8081 조각 1 이후 명시적 Claude /stop은 화면을 읽어 판정하지 않는다. 같은 소유 전경·턴·실행 재검증은 일반 Idle 입력 준비와 독립이다. |
 | claude/herdr_turn/composer.rs:95, :111; [T3 이전 herdr return](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/herdr_return.rs#L178); claude/session_handoff.rs | reverse /exit의 기존 composer/stash 보호 유지. forward exact close를 되돌리지 않음 |
 | discord/commands/tui_passthrough/herdr_settings.rs:103, :110 | 사용자가 요청한 model/fast/effort UI. 선택/focus 확인은 필요하지만 일반 prompt readiness fallback으로 사용하지 않음 |
 
@@ -342,7 +342,7 @@ production caller 0이 된 것만 같은 구현 조각에서 삭제하며 테스
 | transcript_has_recorded_turn/transcript_idle_* 및 screen-confirm 전용 timeout/auth logger | strict R wrapper로 대체된 중복 삭제 |
 | send_compact_while_busy, compact_steering_decision, compact_pre_enter_modal_guard, compact_queued_message_hint, 전용 settle | idle-only compact 뒤 삭제; 기존 D/focus는 재사용 |
 | ClaudePromptMarkerOnly/ClaudePromptMarkerOrIdleTranscript Claude 분기 | PendingSource/current R로 대체 후 삭제 |
-| final_prompt_ready/prompt_marker_confirms_prompt_ready/tmux_capture_indicates_claude_tui_ready_for_input 전체 | 삭제 불가: reverse/settings/presence/stop/legacy production caller가 남음. 일반 input 호출만 제거 |
+| final_prompt_ready/prompt_marker_confirms_prompt_ready/tmux_capture_indicates_claude_tui_ready_for_input 전체 | d2 기준 삭제 불가: reverse/settings/presence/stop/legacy production caller가 남음. 일반 input 호출만 제거. #8081 조각 1에서 /stop 화면 호출은 제거됐다. |
 | snapshot/composer_owner/draft_sighting/startup/modal/stranded own-draft·정리 | 기존 D/정책5 caller가 있어 유지. R용 busy/auth 사용만 제거 |
 | is_mcp_auth_required_error 및 claude.rs 분기 | 마지막 screen 오류 생산자를 없앤 뒤 함께 삭제할 후보. 다른 producer가 있으면 남는 사유 기록 |
 | [T3 이전 followup support](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/followup_support.rs)의 `claude_tui_unknown_transcript_draft_recreate_allowed`의 Unknown draft recreate | 정책5 실제 caller이므로 유지 |

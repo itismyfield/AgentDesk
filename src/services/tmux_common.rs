@@ -33,10 +33,6 @@ fn trim_prompt_line(line: &str) -> &str {
     line.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}')
 }
 
-pub fn tmux_capture_indicates_claude_tui_prompt_marker(capture: &str) -> bool {
-    claude_screen::has_prompt(&claude_screen::recent(capture))
-}
-
 /// Strict modal veto for machine steering. Normal busy chrome (including
 /// `esc to interrupt` and the persistent `bypass permissions` footer) is not a
 /// modal. Permission approval cards, startup/resume selectors, and generic

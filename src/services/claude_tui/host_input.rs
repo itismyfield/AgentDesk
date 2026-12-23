@@ -4,14 +4,12 @@ pub mod busy;
 pub use busy::{BusyOperation, BusyOutcome};
 
 use super::input::{
-    PASTE_STEP, POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, PromptReadinessKind, TuiInputAction,
-    literal_action_needs_post_settle, prompt_marker_confirms_prompt_ready,
-    prompt_readiness_snapshot_from_capture,
+    PASTE_STEP, POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, TuiInputAction,
+    literal_action_needs_post_settle,
 };
 use super::startup_dialog::{TrustMenu, detect_claude_startup_dialog};
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::{
     AuthorizedHostTarget, HERDR_UNSENT, HerdrGateRefusal, HerdrMutation, HerdrTarget, HostKey,
@@ -19,7 +17,6 @@ use crate::services::session_host::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::session_host::{ResolvedSessionTarget, TargetHost, herdr_endpoints};
-use crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal;
 use crate::services::tui_input::plan::execute;
 use std::process::Output;
 
@@ -654,62 +651,6 @@ pub fn run_herdr(
 ) -> InputRun {
     let plan_target = InputTarget::Herdr(target.clone());
     run_plan(&plan_target, target, actions, cancel_token)
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostCapture {
-    Complete(String),
-    Truncated,
-    Unavailable,
-}
-
-/// Executor result a follow-up consumes; never folded into a generic error.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostInputOutcome {
-    Cleared,
-    ReadySameExecution,
-    Busy,
-    UnknownTranscript,
-    Refused(InputRefusal),
-    Indeterminate { confirmed: usize },
-    Cancelled,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn classify(
-    target: &InputTarget,
-    liveness: SessionLiveness,
-    capture: &HostCapture,
-) -> HostInputOutcome {
-    if let InputTarget::Refused(refusal) = target {
-        return HostInputOutcome::Refused(*refusal);
-    }
-    match liveness {
-        SessionLiveness::Alive => {}
-        SessionLiveness::Missing => {
-            return HostInputOutcome::Refused(InputRefusal::Herdr(
-                HerdrGateRefusal::PaneUnverified { transient: false },
-            ));
-        }
-        SessionLiveness::Unknown | SessionLiveness::ProbeFailed => {
-            return HostInputOutcome::Refused(InputRefusal::Unknown);
-        }
-    }
-    let HostCapture::Complete(text) = capture else {
-        return HostInputOutcome::UnknownTranscript;
-    };
-    let snapshot = prompt_readiness_snapshot_from_capture(Some(text), true);
-    // A mounted dialog takes Enter as its answer, whatever else the pane shows.
-    if tmux_capture_indicates_claude_tui_interactive_modal(&snapshot.pane_tail)
-        || detect_claude_startup_dialog(&snapshot.pane_tail).is_some()
-    {
-        HostInputOutcome::Busy
-    } else if prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, &snapshot) {
-        HostInputOutcome::ReadySameExecution
-    } else {
-        HostInputOutcome::Busy
-    }
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

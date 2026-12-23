@@ -766,6 +766,61 @@ fn external_herdr_busy_machine_input_cannot_answer_an_approval_or_survive_its_ca
 }
 
 #[test]
+fn external_herdr_idle_machine_input_waits_for_an_approval_to_close_pg() {
+    let fx = Fixture::new("http-machine-idle-approval", None);
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let _hold = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(CHANNEL);
+    let intake = Intake::new(&fx, &started);
+    let _heads = answer_input(&fx, &intake, &started);
+    let show = |text: &str| {
+        fx.rig.answer(
+            "pane.read",
+            json!({"type":"pane_read","read":{
+                "pane_id":PANE,"source":"recent_unwrapped","text":text,"revision":2,"truncated":false
+            }}),
+        );
+    };
+    show("Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel");
+    intake.runtime.block_on(async {
+        let app = app(&fx, &intake).await;
+        let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
+        let accepted = call_source(&app, "start", "", "api").await;
+        assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
+        let outcome = tokio::time::timeout(LIMIT, async {
+            loop {
+                let results = super::super::super::OwnerTurn::drive_results(CHANNEL);
+                if let Some(result) = results
+                    .iter()
+                    .skip(attempts)
+                    .find(|result| result.as_str() != "loop-settled")
+                {
+                    break result.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            fx.rig.sends().len(),
+            before,
+            "an automatic input answered the approval: {outcome}"
+        );
+        assert!(outcome.starts_with("Err("), "{outcome}");
+        show("✻ Baked for 2s");
+        completed(&intake, 1).await;
+        let sends = fx.rig.sends();
+        assert_eq!(sends.len(), before + 2, "{sends:?}");
+        assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
+        assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
+    });
+}
+
+#[test]
 fn external_herdr_wake_watch_with_origin_is_injected_during_a_running_turn_pg() {
     let fx = Fixture::new("http-receipt-busy", None);
     let launcher = Arc::new(Launcher::default());

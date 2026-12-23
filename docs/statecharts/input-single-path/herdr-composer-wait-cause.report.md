@@ -4,6 +4,20 @@
 Model: `HerdrComposerWaitCause.tla`. Code SHA: `a219f6c716` + S0.
 Code path: `claude/herdr_turn/composer.rs` `when_idle` → `claude_tui/readiness/watched.rs` `expired`.
 
+## #8081 일반 메시지와 권한·질문 대기
+
+`provider_wait`는 현재 실행의 입력을 허용할 근거가 있는 상태에서 권한 또는 질문 창이 계속 열려 있는 경우다. 모델의 `screen` 값은 시험 조건을 나타낸다. 실제 일반 메시지 경로는 권한이나 질문을 화면에서 식별하지 않는다. 시작 시 신뢰 확인, 안전 일시 정지, 메뉴가 입력을 받는 상태는 계속 보호한다.
+
+| TLC 설정 | 검사 결과 | 관찰한 전이 |
+|---|---|---|
+| `ProviderWaitBefore` | RED | `Attempt`가 `Modal`로 보류해 `ProviderWaitDoesNotHold`와 `HeldInputDelivers` 위반 |
+| `ProviderWaitFixed` | GREEN | 두 초기 조건 모두 창을 닫지 않고 `Attempt`에서 한 번 전송 |
+| `MenuFixed` | GREEN | 메뉴가 계속 열려 있으면 키를 보내지 않고 보류 사유를 유지 |
+
+`claude_tui/owner_input.rs`의 `screen_refusal`을 첫 입력과 재시도, 진행 중인 턴의 입력에 함께 적용한다. 자동 입력은 권한·질문 창이 열려 있으면 유휴와 진행 중 모두 보류하고, 창이 닫히면 전달한다. 모델은 사용자 메시지만 다루며 입력 출처를 구분하지 않는다. Codex의 입력 정책은 유지한다. 기존 S0b의 권한 창 사례는 당시 동작을 기록한 것이다.
+
+TLC 1.7.4에서 변경된 모델의 97개 설정이 모두 기대 결과와 일치했다. 이 중 48개는 `HerdrComposerWaitCause` 설정이다.
+
 ## #8888 Safety pause
 
 The `session_paused` scenario starts with a proven source and a held front. `DialogShown`

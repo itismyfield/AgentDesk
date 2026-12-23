@@ -6,13 +6,14 @@ use crate::services::provider::cancel_token_cleanup::executor::{
 pub mod claude_stop_delivery;
 mod claude_stop_foreground;
 pub mod claude_stop_identity;
-pub mod claude_stop_pane;
 #[cfg(unix)]
 pub mod codex_stop_delivery;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod codex_stop_delivery_hook_test_support;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod codex_stop_delivery_test_support;
+#[cfg(unix)]
+mod codex_stop_verdict;
 mod interrupt_policy;
 pub mod judged_stop;
 #[cfg(all(any(test, feature = "test-support"), unix))]

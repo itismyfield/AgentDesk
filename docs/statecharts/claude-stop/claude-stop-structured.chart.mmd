@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> Requested
+    Requested --> Pinned: same owned execution + generating or foreground tool
+    Requested --> Refused: absent or foreign identity, submitted, idle, background only
+    Pinned --> Pinned: foreground lost or execution replaced
+    Pinned --> Refused: recheck fails
+    Pinned --> Sent: same owned foreground rechecked (any screen)
+    Refused --> [*]
+    Sent --> [*]
