@@ -725,7 +725,8 @@ impl InputFacts {
             }
             let open = matches!(self.state, TurnState::Open { .. });
             let provider = self.binding.provider;
-            self.queued.read(provider, &value, open, open && !was_open);
+            self.queued
+                .read(provider, &value, open, open && !was_open, range);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             if let Some(records) = &mut self.native_records
                 && (classify_queued_record(&value).is_some() || self.events.len() > event_start)

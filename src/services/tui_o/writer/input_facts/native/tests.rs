@@ -235,6 +235,12 @@ fn native_8487_an_adjacent_unique_prompt_retires_only_the_missed_prefix() {
     assert!(f.reopen().evidence(&registrations).unwrap().is_empty());
     f.append(&[user("right", "answer this"), close()]);
     let projection = f.reopen();
+    let mut foreign = registrations.clone();
+    let bound = foreign.iter_mut().find(|r| r.ticket == actual).unwrap();
+    std::sync::Arc::make_mut(bound)
+        .receipts
+        .push("elsewhere".into());
+    assert!(projection.evidence(&foreign).unwrap().is_empty());
     let receipts = projection.receipts(&registrations);
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].identity().1, &actual);
@@ -284,13 +290,26 @@ fn native_9054_fifo_terminal_boundary() {
         (
             "two identical queued bodies behind another head",
             "first",
-            vec![queue("enqueue", "first"), enqueue(), enqueue(), dequeue(), prompt(), close()],
+            vec![
+                queue("enqueue", "first"),
+                enqueue(),
+                enqueue(),
+                dequeue(),
+                prompt(),
+                close(),
+            ],
             None,
         ),
         (
             "class hash without an exact body",
             "first",
-            vec![queue("enqueue", "first"), queue("enqueue", " second "), dequeue(), prompt(), close()],
+            vec![
+                queue("enqueue", "first"),
+                queue("enqueue", " second "),
+                dequeue(),
+                prompt(),
+                close(),
+            ],
             None,
         ),
         (
