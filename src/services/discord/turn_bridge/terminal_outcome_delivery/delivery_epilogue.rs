@@ -1,6 +1,6 @@
 //! Post-commit terminal delivery epilogue for terminal outcome delivery.
 
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
 use super::*;
 
@@ -38,24 +38,18 @@ pub(super) async fn handle_delivery_epilogue(
     let (dispatch_id, turn_id) = (ctx.dispatch_id, ctx.turn_id);
     let full_response = ctx.full_response.clone();
     let delivery_response = ctx.delivery_response.clone();
-    let transport_error = ctx.transport_error;
     let claude_tui_followup_pre_submit_requeue_candidate =
         ctx.claude_tui_followup_pre_submit_requeue_candidate;
     let claude_tui_busy_requeue_pending = ctx.claude_tui_busy_requeue_pending;
-    let tui_error_classification = ctx.tui_error_classification;
-    #[cfg(unix)]
-    let bridge_tui_gate_outcome_early = ctx.bridge_tui_gate_outcome_early;
     let terminal_delivery_committed = ctx.terminal_delivery_committed;
     let terminal_body_visible = ctx.terminal_body_visible;
     let preserve_inflight_for_cleanup_retry = ctx.preserve_inflight_for_cleanup_retry;
-    let bridge_relay_delegated_to_watcher = ctx.bridge_relay_delegated_to_watcher;
-    let watcher_delivery_pin = ctx.watcher_delivery_pin;
+
     let can_deliver_directly = gateway.can_deliver_directly();
     let inflight_generation = ctx.inflight_generation;
     let waiting = ctx.claude_tui_followup_pre_submit_requeue_candidate
         || ctx.claude_tui_busy_requeue_pending
-        || state.busy_requeue_outcome.is_some()
-        || super::completion_proof::waiting(state.inflight_state).is_some();
+        || state.busy_requeue_outcome.is_some();
     let input_confirmed = !waiting && super::completion_proof::input_confirmed(&provider, state.inflight_state, &full_response);
     let projection_allowed = ctx.terminal_delivery_committed && (input_confirmed || (ctx.provider_failure && !waiting));
 
@@ -63,9 +57,6 @@ pub(super) async fn handle_delivery_epilogue(
     let inflight_state = &mut *state.inflight_state;
     let terminal_full_replay_cleanup_msg_ids =
         &mut *state.terminal_full_replay_cleanup_msg_ids;
-    #[cfg(unix)]
-    let bridge_should_emit_completion;
-    #[cfg(not(unix))]
     let bridge_should_emit_completion = *state.bridge_should_emit_completion;
     let status_panel_terminal_committed;
     let busy_requeue_outcome = &mut *state.busy_requeue_outcome;
@@ -138,92 +129,20 @@ pub(super) async fn handle_delivery_epilogue(
             }
         }
 
-        // #2161 (Codex round-2 H1): run the TUI completion gate BEFORE
-        // dispatch completion / queue drain so a still-busy ClaudeTui
-        // pane cannot advance lifecycle state ahead of pane quiescence.
-        // The same outcome is reused by the status-panel emit below.
-        // The gate lives in the `tmux` module (`#[cfg(unix)]`); on
-        // non-unix targets we skip it and emit completion as normal.
-        //
-        // #2293 — when the early gate (~line 4254, hoisted ABOVE the
-        // mailbox release) already ran for this turn, reuse its outcome
-        // here instead of polling tmux a second time. The early
-        // result is the authoritative one because it was sampled
-        // closer to the moment the mailbox would have been released;
-        // re-polling here would create a window where the pane could
-        // settle into idle AFTER we already deferred mailbox cleanup,
-        // producing inconsistent dispatch / status semantics across
-        // the two gate sites.
-        #[cfg(unix)]
-        {
-            let skip_tui_quiescence = claude_tui_followup_pre_submit_requeue_candidate
-                || (transport_error
-                    && bridge_tui_transport_error_should_skip_quiescence(
-                        &provider,
-                        inflight_state.runtime_kind,
-                        &full_response,
-                        tui_error_classification,
-                    ));
-            let bridge_gate_outcome = if terminal_delivery_committed
-                && !preserve_inflight_for_cleanup_retry
-                && !skip_tui_quiescence
-                && projection_allowed
-            {
-                if let Some(outcome) = bridge_tui_gate_outcome_early {
-                    outcome
-                } else if let Some(tmux_session_name) = inflight_state.tmux_session_name.as_deref()
-                {
-                    super::super::super::tmux::run_tui_completion_gate(
-                        &provider,
-                        channel_id,
-                        tmux_session_name,
-                        inflight_state.task_notification_kind,
-                    )
-                    .await
-                } else {
-                    super::super::super::tmux::TuiCompletionGateOutcome::NotGated
-                }
-            } else {
-                if terminal_delivery_committed && skip_tui_quiescence {
-                    tracing::info!(
-                        provider = %provider.as_str(),
-                        channel_id = channel_id.get(),
-                        runtime_kind = ?inflight_state.runtime_kind,
-                        "TUI transport error was already delivered; skipping quiescence gate so inflight cleanup can complete"
-                    );
-                }
-                followup::requeue_if_needed(
-                    busy_requeue_outcome,
-                    (claude_tui_followup_pre_submit_requeue_candidate, claude_tui_busy_requeue_pending),
-                    (&shared_owned, &provider, channel_id),
-                    &inflight_state,
-                    dispatch_id.as_deref(),
-                    adk_session_key.as_deref(),
-                    followup::BusyAttempt {
-                        turn_id: turn_id.as_str(),
-                        cost: ctx.busy_attempt_cost,
-                    },
-                )
-                .await;
-                super::super::super::tmux::TuiCompletionGateOutcome::NotGated
-            };
-
-            bridge_should_emit_completion = bridge_gate_outcome.should_emit_completion();
-        }
-
-        // Mark this turn delivered so the watcher will not relay it again when it resumes.
-        // #3041 P1-2 (codex P1-c): a B2 Skip set
-        // `preserve_inflight_for_cleanup_retry = true`, so this gate (encoded in
-        // `bridge_epilogue_marks_watcher_delivered`) does NOT mark the watcher
-        // delivered — the bridge never delivered the range; the holder owns it.
-        if input_confirmed && terminal_delivery_committed && bridge_epilogue_marks_watcher_delivered(
-            preserve_inflight_for_cleanup_retry,
-            bridge_relay_delegated_to_watcher,
-        ) && let Some(pin) = watcher_delivery_pin
-        {
-            pin.adopt_if_current(&shared_owned.tmux_watchers, |pin| {
-                pin.turn_delivered.store(true, Ordering::Release);
-            });
+        if !terminal_delivery_committed || preserve_inflight_for_cleanup_retry || !projection_allowed || waiting {
+            followup::requeue_if_needed(
+                busy_requeue_outcome,
+                (claude_tui_followup_pre_submit_requeue_candidate, claude_tui_busy_requeue_pending),
+                (&shared_owned, &provider, channel_id),
+                &inflight_state,
+                dispatch_id.as_deref(),
+                adk_session_key.as_deref(),
+                followup::BusyAttempt {
+                    turn_id: turn_id.as_str(),
+                    cost: ctx.busy_attempt_cost,
+                },
+            )
+            .await;
         }
 
         if !ctx.already_receipted && can_deliver_directly

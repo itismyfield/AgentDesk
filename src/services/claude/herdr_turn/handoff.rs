@@ -3,7 +3,7 @@ use super::super::fresh_notice::{Lost, announce_herdr};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
 use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
-use crate::services::session_host::{self, HostKindMarker, read_host_kind_marker};
+use crate::services::session_host;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, same_file};
 use crate::services::tui_prompt_dedupe::{binding_context as context, binding_events as events};
 use std::sync::OnceLock;
@@ -51,7 +51,6 @@ fn missing_writer_admission(
 #[derive(Default)]
 struct Selection {
     session: Option<String>,
-    retired: bool,
     binding: Option<BindingEvent>,
     // The original pin and the observed file differ only by device after a verified reboot.
     target: Option<Approval>,
@@ -271,7 +270,6 @@ fn select_operator(
     Ok((
         Selection {
             session: Some(source.session_id.clone()),
-            retired: true,
             binding: bound_event(&records, &turn.owner.logical_key).cloned(),
             target: Some(Approval {
                 source: source.clone(),
@@ -386,7 +384,6 @@ pub(super) fn launch_planned(
     } else {
         None
     };
-    let mut earlier = child.is_none().then(|| ports.earlier_tmux(logical));
     let spent = super::dead_resume::spent(turn, &observed.record);
     let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
     let switched = spent.as_ref().filter(|_| {
@@ -399,15 +396,6 @@ pub(super) fn launch_planned(
         let target = (turn.pool, turn.channel_id);
         announce_herdr(runtime, target, &spent.session, Lost::Unresumable);
     }
-    let select = |earlier: &mut dyn EarlierExecution| {
-        let mut prior = PriorExecution {
-            earlier,
-            owner: &turn.owner,
-            row: Some(&observed.record),
-        };
-        select_session(turn.channel_id, logical, turn.session_id, &mut prior)
-            .map_err(|e| launch_error("current_session", e))
-    };
     let (selected, decision) = if let Some(operator) = &operator {
         if parked.is_some() {
             return Err(launch_error(
@@ -426,30 +414,12 @@ pub(super) fn launch_planned(
         let lost = Decision::after_dead_resume(turn, runtime, &overlay, row, prior);
         (Selection::default(), lost)
     } else {
-        let earlier = earlier.as_mut().ok_or("unexpected child handoff")?;
-        let first = select(earlier.as_mut())?;
-        let prior = if first.missing.is_some() {
-            None
-        } else {
-            resumed_session(turn, runtime, &overlay, &first)
-                .map_err(|e| launch_error("resume_source", e))?
-                .source
+        let mut prior = PriorExecution {
+            owner: &turn.owner,
+            row: Some(&observed.record),
         };
-        if prior.is_some()
-            && !first.retired
-            && earlier.liveness() != session_handoff::Liveness::Ended
-        {
-            runtime
-                .block_on(session_handoff::pinned_tmux::end(
-                    "claude",
-                    logical,
-                    turn.channel_id,
-                    None,
-                    |_, _| async { Ok(!cancel_requested(turn.cancel.as_deref())) },
-                ))
-                .map_err(|e| launch_error("close_legacy", e))?;
-        }
-        let selected = select(earlier.as_mut())?;
+        let selected = select_session(channel, logical, turn.session_id, &mut prior)
+            .map_err(|error| launch_error("current_session", error))?;
         let resumed = resumed_session(turn, runtime, &overlay, &selected)
             .map_err(|e| launch_error("resume_source", e))?;
         (selected, resumed)
@@ -714,7 +684,6 @@ fn select_session(
         match (nonce, observe_spawn_nonce_marker(logical)) {
             (Some(recorded), SpawnNonceMarker::Known(current))
                 if recorded != current
-                    && !ended_tmux_execution(logical, prior.earlier, false)
                     && !prior.resumed_by_retired(logical, &source.session_id) =>
             {
                 return Err("handoff binding belongs to another execution".into());
@@ -766,7 +735,6 @@ fn select_session(
             }
         }
     };
-    let retired = !legacy && nonce.is_some_and(|nonce| prior.retired(nonce));
     if needs_pin && !legacy {
         records = read()?;
     }
@@ -791,7 +759,6 @@ fn select_session(
     };
     Ok(Selection {
         session,
-        retired,
         binding: bound_event(&records, logical).cloned(),
         target,
         renumbered,
@@ -799,20 +766,8 @@ fn select_session(
     })
 }
 
-fn ended_tmux_execution(
-    logical: &str,
-    earlier: &mut dyn session_handoff::EarlierExecution,
-    allow_unmarked: bool,
-) -> bool {
-    let marker = read_host_kind_marker(logical);
-    (marker == HostKindMarker::Known(crate::domain::host_observation::HostKind::Tmux)
-        || (allow_unmarked && marker == HostKindMarker::Absent))
-        && earlier.liveness() == session_handoff::Liveness::Ended
-}
-
 /// What can prove that the execution which logged a binding has ended.
 pub(super) struct PriorExecution<'a> {
-    pub(super) earlier: &'a mut dyn session_handoff::EarlierExecution,
     pub(super) owner: &'a HostedOwner,
     pub(super) row: Option<&'a HostedRecord>,
 }
@@ -824,13 +779,10 @@ impl PriorExecution<'_> {
         (nonce, session): (Option<&str>, &str),
         reboot_handoff: bool,
     ) -> Option<&'static str> {
-        let allow_unmarked = reboot_handoff && matches!(self.row, Some(HostedRecord::Legacy));
         if nonce.is_some_and(|nonce| self.retired(nonce))
             || self.resumed_by_retired(logical, session)
         {
             Some("herdr_retired")
-        } else if ended_tmux_execution(logical, self.earlier, allow_unmarked) {
-            Some("tmux_ended")
         } else if reboot_handoff && self.marked_before_boot(logical, nonce) {
             Some("host_rebooted")
         } else {
@@ -840,9 +792,7 @@ impl PriorExecution<'_> {
 
     fn marked_before_boot(&mut self, logical: &str, nonce: Option<&str>) -> bool {
         use crate::services::claude_tui::source_verify::before_boot;
-        if !matches!(self.row, None | Some(HostedRecord::Legacy))
-            || self.earlier.liveness() != session_handoff::Liveness::Ended
-        {
+        if !matches!(self.row, None | Some(HostedRecord::Legacy)) {
             return false;
         }
         let context::SpawnNonceMarker::Known(marked) = context::observe_spawn_nonce_marker(logical)
@@ -1002,21 +952,10 @@ pub fn missing_relaunch_binding_for_test(
     logical: &str,
     row: &HostedRecord,
 ) -> Result<Option<BindingEvent>, String> {
-    struct Ended;
-    impl EarlierExecution for Ended {
-        fn liveness(&mut self) -> session_handoff::Liveness {
-            session_handoff::Liveness::Ended
-        }
-
-        fn send_exit(&mut self) -> session_handoff::ExitSend {
-            panic!("the missing binding check never sends a key");
-        }
-    }
     let HostedRecord::Known(record) = row else {
         return Ok(None);
     };
     let mut prior = PriorExecution {
-        earlier: &mut Ended,
         owner: &record.owner,
         row: Some(row),
     };
@@ -1033,9 +972,8 @@ mod tests {
         logical: &str,
         original: Option<&str>,
         prior: &mut PriorExecution<'_>,
-    ) -> Result<(Option<String>, bool), String> {
-        select_session(channel, logical, original, prior)
-            .map(|selected| (selected.session, selected.retired))
+    ) -> Result<Option<String>, String> {
+        select_session(channel, logical, original, prior).map(|selected| selected.session)
     }
     #[test]
     fn launch_stage_preserves_scheduling_refusals() {
@@ -1117,16 +1055,6 @@ mod tests {
                 .join(format!("{}.log", self.channel))
         }
     }
-    struct Earlier(Liveness);
-    impl session_handoff::EarlierExecution for Earlier {
-        fn liveness(&mut self) -> Liveness {
-            self.0.clone()
-        }
-        fn send_exit(&mut self) -> session_handoff::ExitSend {
-            panic!("the binding check never types into the old pane")
-        }
-    }
-    use session_handoff::Liveness;
     fn owner() -> HostedOwner {
         HostedOwner {
             provider: "claude".into(),
@@ -1142,21 +1070,13 @@ mod tests {
         channel: u64,
         logical: &str,
         original: Option<&str>,
-        earlier: &mut Earlier,
     ) -> Result<Option<String>, String> {
         let owner = owner();
         let mut prior = PriorExecution {
-            earlier,
             owner: &owner,
             row: None,
         };
-        selected_session(channel, logical, original, &mut prior).map(|(session, retired_native)| {
-            assert!(
-                !retired_native,
-                "a channel without a hosted row cannot skip legacy close"
-            );
-            session
-        })
+        selected_session(channel, logical, original, &mut prior)
     }
     impl Drop for Log {
         fn drop(&mut self) {
@@ -1182,27 +1102,13 @@ mod tests {
             payload_session_id: continued.clone(),
             payload_transcript_path: Some(source.path.display().to_string()),
         });
-        assert!(
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&argv),
-                &mut Earlier(Liveness::Running)
-            )
-            .is_err()
-        );
+        assert!(current_session(log.channel, log.logical, Some(&argv),).is_err());
         log.push(events::BindingTarget::Resolved {
             pending_seq: 2,
             source,
         });
         assert_eq!(
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&argv),
-                &mut Earlier(Liveness::Running)
-            )
-            .unwrap(),
+            current_session(log.channel, log.logical, Some(&argv),).unwrap(),
             Some(continued.clone())
         );
         log.push(events::BindingTarget::Rejected {
@@ -1211,16 +1117,31 @@ mod tests {
             reason: "audit only".into(),
         });
         assert_eq!(
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&argv),
-                &mut Earlier(Liveness::Running)
-            )
-            .unwrap(),
+            current_session(log.channel, log.logical, Some(&argv),).unwrap(),
             Some(continued)
         );
         drop(root_guard);
+    }
+    #[test]
+    fn selecting_a_fresh_routine_does_not_adopt_the_canonical_dm_binding() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let mut log = Log::new(8_077_019);
+        let owner = owner();
+        let mut prior = PriorExecution {
+            owner: &owner,
+            row: None,
+        };
+        let native = uuid::Uuid::new_v4().to_string();
+        let source = log.source(&native);
+        log.push(events::BindingTarget::Source(source));
+        let before = std::fs::read(log.path()).unwrap();
+        let routine = "AgentDesk-claude-routine-family-probe";
+        let selected = select_session(log.channel, routine, None, &mut prior).unwrap();
+        assert!(selected.session.is_none());
+        assert!(selected.binding.is_none());
+        let canonical = select_session(log.channel, log.logical, None, &mut prior).unwrap();
+        assert_eq!(canonical.session.as_deref(), Some(native.as_str()));
+        assert_eq!(std::fs::read(log.path()).unwrap(), before);
     }
     #[test]
     fn tmux_stat_registration_resumes_without_a_verified_hook_pin() {
@@ -1252,85 +1173,25 @@ mod tests {
                     .is_none()
             );
             assert_eq!(
-                current_session(
-                    log.channel,
-                    log.logical,
-                    Some(&original),
-                    &mut Earlier(Liveness::Running)
-                )
-                .unwrap(),
+                current_session(log.channel, log.logical, Some(&original),).unwrap(),
                 Some(original.clone())
             );
             if let Some(nonce) = &nonce {
                 std::fs::write(&marker, "b".repeat(32)).unwrap();
-                assert!(
-                    current_session(
-                        log.channel,
-                        log.logical,
-                        Some(&original),
-                        &mut Earlier(Liveness::Running)
-                    )
-                    .is_err()
-                );
+                assert!(current_session(log.channel, log.logical, Some(&original),).is_err());
                 std::fs::write(&marker, nonce).unwrap();
             } else {
                 std::fs::write(&marker, "b".repeat(32)).unwrap();
                 assert_eq!(
-                    current_session(
-                        log.channel,
-                        log.logical,
-                        Some(&original),
-                        &mut Earlier(Liveness::Running)
-                    )
-                    .unwrap(),
+                    current_session(log.channel, log.logical, Some(&original),).unwrap(),
                     Some(original.clone())
                 );
                 std::fs::remove_file(&marker).unwrap();
             }
             std::fs::rename(&source.path, source.path.with_extension("old")).unwrap();
             std::fs::write(&source.path, b"{}\n").unwrap();
-            assert!(
-                current_session(
-                    log.channel,
-                    log.logical,
-                    Some(&original),
-                    &mut Earlier(Liveness::Running)
-                )
-                .is_err()
-            );
+            assert!(current_session(log.channel, log.logical, Some(&original),).is_err());
         }
-    }
-
-    #[test]
-    fn an_unlogged_tmux_resume_marker_yields_the_binding_only_once_its_tmux_ended() {
-        let _root_guard = crate::config::TestRuntimeRootGuard::new();
-        let log = Log::new(8177001);
-        let original = uuid::Uuid::new_v4().to_string();
-        let source = log.source(&original);
-        let marker = session_host::session_temp_path(log.logical, "spawn_nonce");
-        let host = session_host::session_temp_path(log.logical, "host_kind");
-        std::fs::write(&marker, "a".repeat(32)).unwrap();
-        crate::services::tui_prompt_dedupe::register_tmux_channel(log.logical, log.channel);
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            log.logical,
-            TuiRuntimeBinding::claude(source.path.display().to_string(), Some(original.clone()), 0),
-        );
-        // The later tmux resume of the same transcript replaced the marker without a record.
-        std::fs::write(&marker, "b".repeat(32)).unwrap();
-        let judged = |host_kind: &str, liveness: Liveness| {
-            std::fs::write(&host, host_kind).unwrap();
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&original),
-                &mut Earlier(liveness),
-            )
-        };
-        assert_eq!(judged("tmux", Liveness::Ended), Ok(Some(original.clone())));
-        let refused = Err("handoff binding belongs to another execution".to_string());
-        assert_eq!(judged("tmux", Liveness::Running), refused);
-        assert_eq!(judged("tmux", Liveness::Unknown("probe".into())), refused);
-        assert_eq!(judged("herdr", Liveness::Ended), refused);
     }
 
     /// The channel's hosted row naming execution `nonce` of `owner` in `state`.
@@ -1348,60 +1209,6 @@ mod tests {
         let mut record = HostedExecution::pending(owner, nonce.into(), source);
         record.state = state;
         HostedRecord::Known(record)
-    }
-
-    #[test]
-    fn only_the_same_retired_native_owner_and_nonce_skip_legacy_close() {
-        let _root_guard = crate::config::TestRuntimeRootGuard::new();
-        let mut log = Log::new(8212201);
-        let session = uuid::Uuid::new_v4().to_string();
-        log.push(events::BindingTarget::Source(log.source(&session)));
-        let nonce = "old-execution";
-        let retired = hosted_row(owner(), nonce, HostedState::Retired);
-        let bound = hosted_row(owner(), nonce, HostedState::Bound);
-        let pending = hosted_row(owner(), nonce, HostedState::Pending);
-        let other_nonce = hosted_row(owner(), "another-execution", HostedState::Retired);
-        let mut foreign = owner();
-        foreign.discord_token_hash = "another-bot".into();
-        let other_owner = hosted_row(foreign, nonce, HostedState::Retired);
-        for (label, row, expected) in [
-            ("same retired", Some(&retired), true),
-            ("bound", Some(&bound), false),
-            ("pending", Some(&pending), false),
-            ("other nonce", Some(&other_nonce), false),
-            ("other owner", Some(&other_owner), false),
-            ("no row", None, false),
-        ] {
-            let owner = owner();
-            let mut earlier = Earlier(Liveness::Ended);
-            let mut prior = PriorExecution {
-                earlier: &mut earlier,
-                owner: &owner,
-                row,
-            };
-            assert_eq!(
-                selected_session(log.channel, log.logical, Some(&session), &mut prior),
-                Ok((Some(session.clone()), expected)),
-                "{label}: the verified native source is otherwise unchanged"
-            );
-        }
-        let mut legacy = log.rows.last().unwrap().clone();
-        legacy["evidence"]["hook_event"] = serde_json::Value::Null;
-        legacy["verified"] = false.into();
-        std::fs::write(log.path(), format!("{legacy}\n")).unwrap();
-        events::forget_channel_for_tests(log.channel);
-        let owner = owner();
-        let mut earlier = Earlier(Liveness::Ended);
-        let mut prior = PriorExecution {
-            earlier: &mut earlier,
-            owner: &owner,
-            row: Some(&retired),
-        };
-        assert_eq!(
-            selected_session(log.channel, log.logical, Some(&session), &mut prior),
-            Ok((Some(session), false)),
-            "Legacy never bypasses its close policy"
-        );
     }
 
     /// Rewrites every logged source as if a host reboot after the record renumbered its volume.
@@ -1422,66 +1229,6 @@ mod tests {
         }
         std::fs::write(log.path(), rows).unwrap();
         events::forget_channel_for_tests(log.channel);
-    }
-
-    #[test]
-    fn a_reboot_renumbered_transcript_resumes_only_as_its_own_file_after_its_tmux_ended() {
-        let session = uuid::Uuid::new_v4().to_string();
-        let marker_nonce = "c".repeat(32);
-        let judged = |first: &str,
-                      dev_shift: u64,
-                      ino_shift: u64,
-                      host_kind: Option<&str>,
-                      liveness: Liveness| {
-            let _root_guard = crate::config::TestRuntimeRootGuard::new();
-            let log = Log::new(8177002);
-            let path = log.root.path().join(format!("{session}.jsonl"));
-            std::fs::write(
-                &path,
-                format!("{}\n", serde_json::json!({"sessionId": first})),
-            )
-            .unwrap();
-            let marker = session_host::session_temp_path(log.logical, "spawn_nonce");
-            let host = session_host::session_temp_path(log.logical, "host_kind");
-            std::fs::write(&marker, &marker_nonce).unwrap();
-            if let Some(kind) = host_kind {
-                std::fs::write(&host, kind).unwrap();
-            }
-            crate::services::tui_prompt_dedupe::register_tmux_channel(log.logical, log.channel);
-            crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-                log.logical,
-                TuiRuntimeBinding::claude(path.display().to_string(), Some(session.clone()), 0),
-            );
-            renumber_record(&log, dev_shift, ino_shift, true);
-            let mut prior = PriorExecution {
-                earlier: &mut Earlier(liveness),
-                owner: &owner(),
-                row: Some(&HostedRecord::Legacy),
-            };
-            selected_session(log.channel, log.logical, Some(&session), &mut prior)
-        };
-        let changed = Err("handoff transcript identity changed".to_string());
-        assert_eq!(
-            judged(&session, 1, 0, None, Liveness::Ended),
-            Ok((Some(session.clone()), false))
-        );
-        assert_eq!(
-            judged(&session, 1, 0, Some("tmux"), Liveness::Ended),
-            Ok((Some(session.clone()), false))
-        );
-        assert_eq!(judged(&session, 1, 0, None, Liveness::Running), changed);
-        assert_eq!(
-            judged(&session, 1, 0, Some("herdr"), Liveness::Ended),
-            changed
-        );
-        assert_eq!(
-            judged("another-session", 1, 0, None, Liveness::Ended),
-            Ok((None, false))
-        );
-        assert_eq!(
-            judged(&session, 1, 1, None, Liveness::Ended),
-            Ok((None, false))
-        );
     }
 
     #[test]
@@ -1506,21 +1253,9 @@ mod tests {
             );
             renumber_record(&log, 1, ino_shift, pin_before_boot);
             let owner = owner();
-            let earlier = &mut Earlier(Liveness::Ended);
-            let mut prior = PriorExecution {
-                earlier,
-                owner: &owner,
-                row,
-            };
-            selected_session(log.channel, log.logical, Some(&session), &mut prior).map(
-                |(session, retired_native)| {
-                    assert!(
-                        !retired_native,
-                        "a legacy stat keeps its close policy even when retirement permits resume"
-                    );
-                    session
-                },
-            )
+
+            let mut prior = PriorExecution { owner: &owner, row };
+            selected_session(log.channel, log.logical, Some(&session), &mut prior)
         };
         let retired = row(owner(), &nonce, HostedState::Retired);
         let changed = Err("handoff transcript identity changed".to_string());
@@ -1642,21 +1377,9 @@ mod tests {
                 mode(0o000).unwrap();
             }
             let owner = owner();
-            let earlier = &mut Earlier(Liveness::Ended);
-            let mut prior = PriorExecution {
-                earlier,
-                owner: &owner,
-                row,
-            };
-            let judged = selected_session(log.channel, log.logical, None, &mut prior).map(
-                |(session, retired_native)| {
-                    assert!(
-                        retired_native,
-                        "only the matching retired native proof admits this resume"
-                    );
-                    session
-                },
-            );
+
+            let mut prior = PriorExecution { owner: &owner, row };
+            let judged = selected_session(log.channel, log.logical, None, &mut prior);
             mode(0o600).unwrap();
             std::fs::remove_file(own).unwrap();
             judged
@@ -1756,7 +1479,6 @@ mod tests {
         let judged = |log: &Log, started, ino_shift| {
             let session = idle_herdr_pin(log, &nonce, started, ino_shift);
             let mut prior = PriorExecution {
-                earlier: &mut Earlier(Liveness::Ended),
                 owner: &owner,
                 row: None,
             };
@@ -1780,12 +1502,8 @@ mod tests {
         stranger.discord_token_hash = "another-bot".into();
         let other_owner = hosted_row(stranger, &nonce, HostedState::Retired);
         let unknown = HostedRecord::Unknown(serde_json::json!({}));
-        let rejected = |liveness, row: Option<&HostedRecord>| {
-            let mut prior = PriorExecution {
-                earlier: &mut Earlier(liveness),
-                owner: &owner,
-                row,
-            };
+        let rejected = |row: Option<&HostedRecord>| {
+            let mut prior = PriorExecution { owner: &owner, row };
             assert_eq!(
                 select_session(log.channel, log.logical, None, &mut prior)
                     .err()
@@ -1794,10 +1512,8 @@ mod tests {
             );
         };
         for row in [&bound, &pending, &other_execution, &other_owner, &unknown] {
-            rejected(Liveness::Ended, Some(row));
+            rejected(Some(row));
         }
-        rejected(Liveness::Running, None);
-        rejected(Liveness::Unknown("test probe".into()), None);
 
         let context_path = context::context_path("claude", &nonce).unwrap();
         let launch = context::execution_context("claude", &nonce).unwrap();
@@ -1810,7 +1526,7 @@ mod tests {
             let mut alien = serde_json::to_value(&launch).unwrap();
             alien[key] = value.into();
             std::fs::write(&context_path, serde_json::to_vec(&alien).unwrap()).unwrap();
-            rejected(Liveness::Ended, None);
+            rejected(None);
         }
         std::fs::write(&context_path, serde_json::to_vec(&launch).unwrap()).unwrap();
         let other_context = context::BindingContext {
@@ -1824,7 +1540,7 @@ mod tests {
             &other_nonce,
         )
         .unwrap();
-        rejected(Liveness::Ended, None);
+        rejected(None);
         let log = Log::new(8928502);
         let after_boot = boot + chrono::TimeDelta::seconds(1);
         let (_, selected) = judged(&log, after_boot, 0);
@@ -1919,7 +1635,6 @@ mod tests {
         };
         log.push(events::BindingTarget::Source(source.clone()));
         let mut prior = PriorExecution {
-            earlier: &mut Earlier(Liveness::Ended),
             owner: &owner(),
             row: Some(&HostedRecord::Legacy),
         };
@@ -1944,7 +1659,7 @@ mod tests {
 
     #[test]
     fn a_reboot_renumbered_transcript_read_error_never_replaces_the_binding() {
-        let _root_guard = crate::config::TestRuntimeRootGuard::new();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let _boot = crate::services::claude_tui::source_verify::boot_time_for_tests(Some(
             chrono::Utc::now(),
         ));
@@ -1960,25 +1675,23 @@ mod tests {
             ino: meta.ino(),
         }));
         renumber_record(&log, 1, 0, true);
-        std::fs::write(
-            session_host::session_temp_path(log.logical, "host_kind"),
-            "tmux",
-        )
-        .unwrap();
+        let before = std::fs::read(log.path()).unwrap();
+        let owner = owner();
+        let retired = hosted_row(owner.clone(), "old-execution", HostedState::Retired);
         let mut prior = PriorExecution {
-            earlier: &mut Earlier(Liveness::Ended),
-            owner: &owner(),
-            row: Some(&HostedRecord::Legacy),
+            owner: &owner,
+            row: Some(&retired),
         };
         assert_eq!(
-            prior.end_reason(log.logical, (None, &session), true),
-            Some("tmux_ended")
+            prior.end_reason(log.logical, (Some("old-execution"), &session), true),
+            Some("herdr_retired")
         );
         assert_eq!(
             select_session(log.channel, log.logical, None, &mut prior)
                 .err()
                 .as_deref(),
-            Some("handoff transcript unreadable; retry verification")
+            Some("handoff transcript unreadable; retry verification"),
         );
+        assert_eq!(std::fs::read(log.path()).unwrap(), before);
     }
 }

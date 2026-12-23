@@ -4,10 +4,9 @@ agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
 # Herdr: Discord body/chrome checks only; durable receipt/frontier proof is not_applicable.
-cells: [claude-pipe, claude-tui, claude-herdr, codex-herdr]
+cells: [claude-pipe, claude-herdr, codex-herdr]
 isolation: required
 durable_delivery_probe: true
-# #5264 is a hard prerequisite only for default claude-tui live acceptance.
 # claude-pipe is partial coverage and is not S8 TUI-surface evidence.
 steps:
   - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E35:{run_id}:OK] 만 출력해줘."

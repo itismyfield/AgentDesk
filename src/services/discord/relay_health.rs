@@ -282,7 +282,6 @@ impl RelayStallClassifier {
 
         if snapshot.mailbox_has_cancel_token
             && !snapshot.delivery_active
-            && !snapshot.watcher_attached
             && snapshot.tmux_alive != Some(true)
         {
             return RelayStallState::OrphanPendingToken;
@@ -662,6 +661,17 @@ mod tests {
                     mailbox_has_cancel_token: true,
                     mailbox_active_user_msg_id: Some(9001),
                     mailbox_turn_started_at_ms: None,
+                    ..RelayHealthSnapshot::test_snapshot()
+                },
+                RelayStallState::OrphanPendingToken,
+            ),
+            (
+                "an attached execution is no delivery for a pending token",
+                RelayHealthSnapshot {
+                    active_turn: RelayActiveTurn::Foreground,
+                    mailbox_has_cancel_token: true,
+                    watcher_attached: true,
+                    watcher_owns_live_relay: true,
                     ..RelayHealthSnapshot::test_snapshot()
                 },
                 RelayStallState::OrphanPendingToken,

@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import call, patch
 
 from scripts import check_crate_cfg_test as gate
-from scripts.rust_lex import COMMENT, LITERAL, blank_segments
+from scripts.rust_lex import COMMENT, blank_segments
 
 
 SCRIPT = Path(gate.__file__).resolve()
@@ -403,24 +403,12 @@ fn run() {
         self.assertEqual(growth.returncode, 1, growth.stdout + growth.stderr)
         self.assertIn("CFG_TEST_BASELINE_FAIL added row", growth.stdout)
 
-    def test_retired_tmux_session_probe_stays_removed(self):
-        root = SCRIPT.parent.parent
-        diagnostics = "src/services/tmux_diagnostics.rs"
-        source = (root / diagnostics).read_text(encoding="utf-8")
-        (code,) = blank_segments(source, {COMMENT, LITERAL})
-        baseline = (root / gate.BASELINE).read_text(encoding="utf-8")
-        definition = re.compile(r"\bfn\s+(?:r#)?probe_tmux_session_exists\s*\(")
-        for path, contents in ((diagnostics, code), (gate.BASELINE, baseline)):
-            with self.subTest(path=path):
-                self.assertIsNone(definition.search(contents), f"Retired tmux probe in {path}")
-
     def test_retired_claude_screen_unread_veto_stays_removed(self):
         root = SCRIPT.parent.parent
         retired = re.compile(r"\b(?:ScreenUnread|screen_unread)\b")
         for path in (
             "src/services/claude_tui/busy_inject.rs",
             "src/services/claude_tui/host_input/busy.rs",
-            "src/services/claude_tui/host_input/busy/tmux.rs",
             "src/services/discord/health/turn_deliver/inject/names.rs",
         ):
             with self.subTest(path=path):

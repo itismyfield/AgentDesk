@@ -5,7 +5,6 @@ use crate::services::discord::turn_presence::activity::unbound::live::fixture_te
 use crate::services::discord::turn_presence::activity::{Activity, Watch, lock, observed};
 use crate::services::discord::turn_presence::activity::{Reading, reading_now};
 use crate::services::provider::ProviderKind;
-use poise::serenity_prelude::ChannelId;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -81,7 +80,7 @@ impl LogSink {
 }
 
 async fn registered_rig(id: u64) -> (Rig, Arc<HealthRegistry>) {
-    let mut rig = Rig::new_on(make, id, false, false).await;
+    let mut rig = Rig::new_on(make, id, true, false).await;
     let registry = Arc::new(HealthRegistry::new());
     Arc::get_mut(&mut rig.shared).unwrap().health_registry = (&registry).into();
     registry.register("claude".into(), rig.shared.clone()).await;
@@ -191,19 +190,6 @@ async fn a2_s2_existing_superseded_counters_cover_saved_reading_rejections_pg() 
     let _capture = tracing::subscriber::set_default(subscriber);
 
     let reading = idle_reading(&rig).await;
-    let unrelated = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    assert!(
-        unrelated
-            .tmux_watchers
-            .restore_owner_channel_for_tmux_session(
-                "a2-counter-unrelated-owner",
-                ChannelId::new(rig.channel.get() + 1),
-            )
-    );
-    rejected_without_callback(&reading).await;
-    fresh_idle(&rig).await;
-
-    let reading = idle_reading(&rig).await;
     let mut added = crate::services::discord::make_shared_data_for_tests_with_storage(
         rig.shared.pg_pool.clone(),
     );
@@ -230,7 +216,7 @@ async fn a2_s2_existing_superseded_counters_cover_saved_reading_rejections_pg() 
 
     let events = sink.events();
     let mut summary = BTreeMap::new();
-    for reason in ["owner_epoch", "membership", "providers_busy", "watch_busy"] {
+    for reason in ["membership", "providers_busy", "watch_busy"] {
         let matching: Vec<_> = events.iter().filter(|(found, _)| found == reason).collect();
         assert!(
             !matching.is_empty(),
@@ -239,5 +225,5 @@ async fn a2_s2_existing_superseded_counters_cover_saved_reading_rejections_pg() 
         assert!(matching.iter().all(|(_, count)| *count > 0));
         summary.insert(reason, (matching.len(), matching.last().unwrap().1));
     }
-    eprintln!("A2_S2_EXISTING_SUPERSEDED_COUNTERS {summary:?} callbacks=0 fresh_idle=4");
+    eprintln!("A2_S2_EXISTING_SUPERSEDED_COUNTERS {summary:?} callbacks=0 fresh_idle=3");
 }

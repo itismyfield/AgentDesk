@@ -48,7 +48,6 @@ pub(super) struct HoldLeaf {
     exact: &'static str,
     canonical: &'static str,
     exact_matches_canonical: bool,
-    inventory: &'static str,
     unresolved_owners: Vec<String>,
 }
 
@@ -62,19 +61,9 @@ impl HoldLeaf {
         candidates: &Result<Candidates, String>,
         exact: &HostedLookup,
         canonical: &HostedLookup,
-        inventory: &Inventory,
         owners: &BTreeMap<String, Option<u64>>,
     ) -> Self {
         let candidates = candidates.as_ref().ok();
-        let namespace = format!(
-            "{}-",
-            crate::domain::provider::naming::tmux_session_prefix()
-        );
-        let (inventory, names) = match inventory {
-            Inventory::Sessions(names) => ("sessions", names.as_slice()),
-            Inventory::Empty(_) => ("empty", &[][..]),
-            Inventory::ProbeFailed(_) => ("probe_failed", &[][..]),
-        };
         Self {
             leaf,
             candidates: candidates.map_or(0, |c| c.names.len()),
@@ -83,11 +72,10 @@ impl HoldLeaf {
             exact: lookup_label(exact),
             canonical: lookup_label(canonical),
             exact_matches_canonical: exact == canonical,
-            inventory,
-            unresolved_owners: (names.iter())
-                .filter(|name| name.starts_with(&namespace))
-                .filter(|name| !matches!(owners.get(*name), Some(Some(_))))
-                .cloned()
+            unresolved_owners: owners
+                .iter()
+                .filter(|(_, owner)| owner.is_none())
+                .map(|(name, _)| name.clone())
                 .collect(),
         }
     }
@@ -127,7 +115,6 @@ pub(super) fn settle(channel: u64, answer: &'static str, hold: Option<&HoldLeaf>
         exact = hold.exact,
         canonical = hold.canonical,
         exact_matches_canonical = hold.exact_matches_canonical,
-        inventory = hold.inventory,
         unresolved_owner_count = hold.unresolved_owners.len(),
         unresolved_owners = ?listed,
         "[turn_presence] unbound hold leaf"

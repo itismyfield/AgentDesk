@@ -48,6 +48,7 @@ pub(crate) struct SessionListResponse {
 pub(crate) struct SessionListItem {
     pub(super) active_dispatch_id: Option<String>,
     pub(super) agent_id: Option<String>,
+    pub(super) channel_id: Option<String>,
     pub(super) cwd: Option<String>,
     pub(super) id: i64,
     pub(super) instance_id: Option<String>,
@@ -58,14 +59,4 @@ pub(crate) struct SessionListItem {
     pub(super) session_key: Option<String>,
     pub(super) status: Option<String>,
     pub(super) tokens: i64,
-    #[cfg_attr(test, ts(skip))]
-    #[serde(flatten)]
-    pub(super) restart: Option<SessionRestartGate>,
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-pub(crate) struct SessionRestartGate {
-    pub(super) channel_id: Option<String>,
-    pub(super) restart_gate_local_tmux: bool,
 }

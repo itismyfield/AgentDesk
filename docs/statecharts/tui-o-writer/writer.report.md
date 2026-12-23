@@ -33,7 +33,7 @@
 | process 재시작 | 위 최초 진입점 + store restore `rotation/readers.rs:17` | Restart 후 동일 resume |
 | 비재시도 halt 종료 | `src/services/tui_o/writer/host.rs:801` | ResumeHalt → HostEnds |
 | 입력 readiness | `src/services/tui_o/cutover/intake_route.rs:126`, `:140`; `writer/actor.rs:357` | held → AdmitInput |
-| fresh 세션·Startup | `src/services/claude/tui_session_launch/prepared.rs:97`, `:118`; `tui_prompt_dedupe/binding_events.rs:969` | NewSessionSource |
+| fresh 세션·Startup | `src/services/claude/tui_session_launch/prepared.rs`, ; `tui_prompt_dedupe/binding_events.rs:969` | NewSessionSource |
 | retained spool replay | `src/services/tui_o/writer/rotation/readers.rs:85`, `:212` | oldDebt 보존 → DeliverRetainedSpool |
 
 ## 규칙과 결과

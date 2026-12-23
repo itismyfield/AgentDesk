@@ -1,12 +1,10 @@
 //! Mailbox and idle-queue operations the Discord runtime runs against a channel's actor.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use super::shared_state::catch_up_retry::{
     should_trigger_catch_up_retry, take_catch_up_retry_checkpoint_after_queue_drain,
 };
-#[cfg(unix)]
-use super::tmux;
 use super::{
     ActiveTurnKind, Arc, AutomaticQueueProgression, CancelToken, ChannelId, ChannelMailboxSnapshot,
     HasPendingSoftQueueResult, HashMap, HydratePendingQueueResult, Intervention,
@@ -17,9 +15,7 @@ use super::{
     queue_io, queue_persistence_context, schedule_deferred_idle_queue_kickoff,
     schedule_deferred_idle_queue_kickoff_immediate, task_supervisor, tui_direct_pending_start,
 };
-use crate::services::turn_orchestrator::{MailboxUnreachable, pending_queue_item_to_intervention};
-
-pub const MAILBOX_READ_DEADLINE: Duration = Duration::from_secs(10);
+use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 
 pub async fn mailbox_snapshot(
     shared: &SharedData,
@@ -29,36 +25,6 @@ pub async fn mailbox_snapshot(
         Some(handle) => handle.snapshot().await,
         None => ChannelMailboxSnapshot::no_actor(channel_id),
     }
-}
-
-pub async fn mailbox_active_user_msg_within_deadline(
-    shared: &SharedData,
-    channel_id: ChannelId,
-) -> Result<Option<u64>, MailboxUnreachable> {
-    let Some(handle) = shared.mailbox_peek(channel_id) else {
-        return Ok(None);
-    };
-    let snapshot = tokio::time::timeout(MAILBOX_READ_DEADLINE, handle.try_snapshot())
-        .await
-        .unwrap_or(Err(MailboxUnreachable))?;
-    Ok(snapshot.active_user_message_id.map(MessageId::get))
-}
-
-#[cfg(unix)]
-pub async fn record_turn_stop_tombstone(
-    channel_id: ChannelId,
-    tmux_session_name: Option<&str>,
-    reason: &str,
-) {
-    tmux::record_recent_turn_stop(channel_id, tmux_session_name, reason).await;
-}
-
-#[cfg(not(unix))]
-pub async fn record_turn_stop_tombstone(
-    _channel_id: ChannelId,
-    _tmux_session_name: Option<&str>,
-    _reason: &str,
-) {
 }
 
 pub fn idle_queue_snapshot_has_pending_or_marker_backlog(

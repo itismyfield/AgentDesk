@@ -46,8 +46,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             notice: None,
             waiting: Waiting::default(),
             clock: (tokio::time::Instant::now(), chrono::Utc::now()),
-            scope_hold: None,
-            boot_previous_nonce: None,
         }
     }
 
@@ -147,6 +145,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub async fn deliver_owed_for_test(&mut self, progress: &super::super::progress::Publisher) {
         self.deliver_owed(progress, false).await;
+    }
+
+    pub async fn expire_sources_for_test(&mut self, now: std::time::SystemTime) {
+        self.expire_sources(now).await;
     }
 
     pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {

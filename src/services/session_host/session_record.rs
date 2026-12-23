@@ -45,27 +45,6 @@ mod tests {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookupKey, HostedState, load_hosted_execution_pg,
     };
-    use crate::services::session_host::{
-        AutomaticEffect, GuardRefusal, GuardVerdict, SessionTargetEvidence,
-        SessionTargetEvidenceSource, SessionTargetInput, StateChange, guard_first_state_change,
-        resolve_session_target,
-    };
-
-    const NAME: &str = "AgentDesk-claude-adk-cc";
-
-    struct RecordOnly(HostWitness);
-
-    impl SessionTargetEvidenceSource for RecordOnly {
-        fn read_evidence(&self, _input: &SessionTargetInput) -> SessionTargetEvidence {
-            SessionTargetEvidence {
-                session_name: Some(NAME.to_string()),
-                session_record: self.0.clone(),
-                inflight_locator: HostWitness::Absent,
-                host_marker: HostWitness::Absent,
-                ..SessionTargetEvidence::unread()
-            }
-        }
-    }
 
     async fn seed(pool: &PgPool, key: &str, channel_id: &str, raw: Option<Value>) {
         let params = HookSessionUpsert {
@@ -102,7 +81,6 @@ mod tests {
             .unwrap();
     }
 
-    // Every lookup outcome read from a real sessions table, through resolve and guard.
     #[tokio::test]
     async fn only_a_found_null_record_admits_the_legacy_clear_pg() {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -148,45 +126,25 @@ mod tests {
             kind: HostKind::Herdr,
             target: pane.map(str::to_string),
         };
-        let (proceed, defer) = (
-            GuardVerdict::Proceed,
-            GuardVerdict::DeferredToExistingRecovery,
-        );
-        let unknown = GuardVerdict::Refused(GuardRefusal::UnknownHost);
         let cases = [
-            (key("legacy"), HostWitness::LegacyRow, proceed),
-            (key("bound"), herdr(Some("pane-1")), defer),
+            (key("legacy"), HostWitness::LegacyRow),
+            (key("bound"), herdr(Some("pane-1"))),
             (
                 key("retired"),
                 HostWitness::Retired(Box::new(herdr(Some("pane-1")))),
-                defer,
             ),
-            (key("pending"), herdr(None), unknown),
-            (key("absent"), HostWitness::NoRow, unknown),
+            (key("pending"), herdr(None)),
+            (key("absent"), HostWitness::NoRow),
             (
                 key("foreign"),
                 HostWitness::RowConflict("OwnershipMismatch".into()),
-                unknown,
             ),
         ];
-        for (session_key, expected, admitted) in cases {
+        for (session_key, expected) in cases {
             let lookup =
                 load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(&session_key)).await;
             let witness = session_record_witness(&lookup);
             assert_eq!(witness, expected, "{session_key}: {lookup:?}");
-            let resolved = resolve_session_target(
-                SessionTargetInput::RawName(NAME.to_string()),
-                &RecordOnly(witness),
-            );
-            let clear = StateChange::Automatic {
-                effect: AutomaticEffect::Clear,
-                observed: None,
-            };
-            assert_eq!(
-                guard_first_state_change(&resolved, clear),
-                admitted,
-                "{session_key}"
-            );
         }
         for (session_key, unreadable) in [(key("future"), true), (" ".to_string(), false)] {
             let lookup =

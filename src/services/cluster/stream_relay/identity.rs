@@ -81,12 +81,6 @@ pub struct RelayTurnIdentity {
     pub turn_start_offset: Option<u64>,
 }
 
-impl RelayTurnIdentity {
-    pub fn has_strict_turn_start_offset(&self) -> bool {
-        self.turn_start_offset.is_some()
-    }
-}
-
 /// A frame evicted from the producer queue before the relay task consumed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayDroppedFrame {
@@ -143,28 +137,6 @@ impl super::RelayProducer {
             payload,
             terminal: None,
             identity: frame_identity,
-            range: None,
-            generation: (relay_generation_mtime_ns != 0).then_some(relay_generation_mtime_ns),
-            stamp: relay_source_stamp,
-            span: source_span,
-            read_source,
-        })
-    }
-
-    /// See [`Self::try_send_frame_with_source`] for `source_span` (#5948 / I18).
-    pub fn try_send_terminal_frame_with_source(
-        &self,
-        payload: String,
-        terminal: super::TerminalCommitFence,
-        relay_generation_mtime_ns: i64,
-        relay_source_stamp: Option<SourceStamp>,
-        source_span: Option<(u64, u64)>,
-        read_source: Option<ReadSource>,
-    ) -> super::RelaySendOutcome {
-        self.try_send_request(super::RelayFrameRequest {
-            payload,
-            terminal: Some(terminal),
-            identity: None,
             range: None,
             generation: (relay_generation_mtime_ns != 0).then_some(relay_generation_mtime_ns),
             stamp: relay_source_stamp,
