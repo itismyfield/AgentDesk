@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::routing::post;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use clap::Parser;
 use futures::future::BoxFuture;
 use poise::serenity_prelude::Http;
@@ -209,6 +209,7 @@ pub(super) struct World {
     pub deleted: Arc<AtomicU64>,
     pub parent: Option<u64>,
     pub closer: Value,
+    pub event_at: Option<DateTime<Utc>>,
     pub body: &'static str,
     discord: MockDiscord,
     started: UnboundedSender<Turn>,
@@ -323,6 +324,7 @@ impl World {
             deleted,
             parent: Some(4),
             closer: Value::Null,
+            event_at: None,
             body: "## DoD\n- [ ] 눌린다",
             discord: discord.await,
             started,
@@ -640,13 +642,14 @@ impl World {
 
     pub async fn sync(&self, state: &str, event: &str, said: &str) -> Vec<String> {
         let now = Utc::now();
+        let at = self.event_at.unwrap_or(now);
         let child = json!({
             "number": 7, "title": "초안", "body": self.body, "state": state,
             "repository": {"nameWithOwner": REPO},
             "labels": {"nodes": [{"name": "priority:P1"}]},
             "comments": {"nodes": [{"createdAt": now, "body": said}]},
             "timelineItems": {"nodes": [
-                {"__typename": event, "createdAt": now, "closer": self.closer}]}});
+                {"__typename": event, "createdAt": at, "closer": self.closer}]}});
         let github = GitHub {
             child,
             parent: self.parent,

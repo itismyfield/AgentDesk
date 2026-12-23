@@ -66,6 +66,19 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
 }
 
 #[tokio::test]
+async fn a_named_resource_is_taken_only_while_it_has_a_limit_pg() {
+    let mut lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    let uid = lab.add("code", "a", &[]).await.unwrap().uid;
+    let land = lab.plan(uid).await.1[0].id;
+    let seats = std::mem::take(&mut lab.seats);
+    assert!(lab.take(land).await.unwrap().is_empty());
+    lab.seats = seats;
+    assert!(lab.take(land).await.unwrap()[0].resource_held);
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
     let lab = Lab::new().await;
     lab.project("code", "batched").await;

@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
+use chrono::Utc;
 use tokio::sync::watch;
 
 use super::world::{PASSED, SOON, World, headless, pending, reasons, thread};
 use super::*;
+use crate::config_live_reload::install;
 use crate::services::discord::pg_wakeup::FALLBACK;
 
 const MISSED: [&str; 4] = [
@@ -374,6 +376,7 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
 async fn an_issue_closed_by_a_merge_or_by_its_own_tool_cancels_nothing_pg() {
     let mut world = World::open().await;
     world.flag("land-issue-7.hold");
+    world.answers("land-issue-7", &pending(json!({"deploy": 7})));
     world.project("code", thread()).await;
     world.sync("OPEN", "", "").await;
     let server = world.serve(FALLBACK);
@@ -386,40 +389,34 @@ async fn an_issue_closed_by_a_merge_or_by_its_own_tool_cancels_nothing_pg() {
     world.closer = Value::Null;
     world.sync("CLOSED", "ClosedEvent", "").await;
     world.lift("land-issue-7.hold");
+    let rests = |runs: &Value| !runs[0]["check_after"].is_null();
+    world.until("/project-runs?stage=land", "runs", rests).await;
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    world.lift("land-issue-7.answer");
     assert_eq!(world.steps("code", "issue-7").await, PASSED);
     world.close(server).await;
 }
 
 #[tokio::test]
-async fn an_issue_a_person_closes_stops_during_a_check_and_during_a_long_wait_pg() {
-    let world = World::open().await;
-    world.flag("check-issue-7.hold");
+async fn an_issue_closed_during_a_tool_is_cancelled_by_the_next_sync_after_it_ends_pg() {
+    let mut world = World::open().await;
+    for tool in ["check", "land"] {
+        world.flag(&format!("{tool}-issue-7.hold"));
+    }
     world.project("code", headless()).await;
     world.sync("OPEN", "", "").await;
     let server = world.serve(SOON);
     world.called("check-issue-7", 1).await;
+    world.event_at = Some(Utc::now());
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    world.status("code", "issue-7", "running").await;
+    world.lift("check-issue-7.hold");
+    world.called("land-issue-7", 1).await;
     world.sync("CLOSED", "ClosedEvent", "").await;
     let ended = |runs: &Value| runs[0]["outcome"] == "cancelled";
-    let checks = "/project-runs?stage=check";
-    world.until(checks, "runs", ended).await;
-    assert!(world.calls("land-issue-7").is_empty());
-
-    world.lift("check-issue-7.hold");
-    let mut later = pending(json!({"deploy": 7}));
-    later["check_after_s"] = json!(3600);
-    world.answers("land-issue-7", &later);
-    world.sync("OPEN", "ReopenedEvent", "").await;
-    let rests = |runs: &Value| !runs[0]["check_after"].is_null();
-    world.until("/project-runs?stage=land", "runs", rests).await;
-    world.sync("CLOSED", "ClosedEvent", "").await;
+    world.until("/project-runs?stage=land", "runs", ended).await;
     let steps = world.trace("code", "issue-7", "cancelled").await;
-    let whole = [
-        "make passed",
-        "check cancelled",
-        "check passed",
-        "land cancelled",
-    ];
-    assert_eq!(steps, whole);
+    assert_eq!(steps, ["make passed", "check passed", "land cancelled"]);
     world.close(server).await;
 }
 
@@ -632,6 +629,11 @@ async fn only_a_listed_node_runs_the_tools_of_a_workspace_pg() {
     let item = world.status("code", "queued", "running").await;
     let why = item["status_reason"].to_string();
     assert!(!why.contains("no_node"), "{why}");
+    let mut config = (*world.site.config).clone();
+    config.projects.resources.remove("land").unwrap();
+    install(config);
+    world.waits("code", "queued", "no_node").await;
+    install((*world.site.config).clone());
     world.lift("land-holds.hold");
     assert_eq!(world.steps("code", "holds").await, PASSED);
     world.status("code", "queued", "done").await;
