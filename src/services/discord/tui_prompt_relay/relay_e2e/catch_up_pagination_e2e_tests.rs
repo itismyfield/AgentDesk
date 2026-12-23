@@ -63,9 +63,8 @@ async fn recent_catch_up_pages_back_to_a_buried_user_message_and_stops() {
             query(50, Some(ids[70]), None),
             query(50, Some(ids[20]), None),
             query(50, Some(ids[0]), None),
-            query(20, None, None),
         ],
-        "phase 1 must page back from each page's oldest id until an empty page, then phase 2 reads once"
+        "Recent must page back to an empty page and reuse the newest messages without another request"
     );
     assert_eq!(queued_message_ids(&harness).await, vec![ids[0]]);
     assert_eq!(harness.checkpoint(), Some(ids[119]));

@@ -212,7 +212,7 @@
           "deployed_repo_dirty": "false",
           "deployed_repo_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0002",
           "generated_at": "2026-08-12T00:00:00Z",
-          "node_hostname": "mac-mini",
+          "node_hostname": "node-b",
           "observation_failures": [
             "latest_postgres_migration_missing"
           ],
@@ -299,10 +299,10 @@
               ]
             },
             "effective_role": "leader",
-            "hostname": "mac-mini",
-            "instance_id": "mac-mini",
+            "hostname": "node-b",
+            "instance_id": "node-b",
             "labels": [
-              "mac-mini"
+              "node-b"
             ],
             "role": "auto",
             "status": "online"
@@ -322,15 +322,7 @@
     "example": {
       "request": {},
       "response": {
-        "status": "ready",
-        "hub_instance_id": "hub",
-        "hub_tailnet_origin": "https://hub.example-tailnet.ts.net",
-        "postgres": {
-          "host": "db.example-tailnet.ts.net",
-          "port": 5432,
-          "database": "agentdesk"
-        },
-        "trusted_forward_origin": "https://hub.example-tailnet.ts.net"
+        "status": "cluster_disabled"
       },
       "scenario": "happy",
       "status": 200
@@ -1509,7 +1501,7 @@
   },
   {
     "category": "agents",
-    "curl_example": "curl -X POST http://localhost:8791/api/agents/family-counsel/turn/start -H 'Content-Type: application/json' -d '{\"channel_id\":\"123456789012345678\",\"new_session\":true,\"prompt\":\"Summarize today\\u0027s pending tasks.\",\"origin_id\":\"daily-2026-12-20\",\"source\":\"wake-watch\"}'",
+    "curl_example": "curl -X POST http://localhost:8791/api/agents/sample-advisor/turn/start -H 'Content-Type: application/json' -d '{\"channel_id\":\"123456789012345678\",\"new_session\":true,\"prompt\":\"Summarize today\\u0027s pending tasks.\",\"origin_id\":\"daily-2026-12-20\",\"source\":\"wake-watch\"}'",
     "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting.",
     "error_example": {
       "request": {
@@ -1521,7 +1513,7 @@
           "source": "wake-watch"
         },
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1544,7 +1536,7 @@
           "source": "wake-watch"
         },
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1620,7 +1612,7 @@
           "text": "rm -rf"
         },
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1639,7 +1631,7 @@
           "text": "좋아, 그렇게 진행해"
         },
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1702,12 +1694,12 @@
   },
   {
     "category": "agents",
-    "curl_example": "curl -X POST http://localhost:8791/api/agents/family-counsel/turn/stop",
+    "curl_example": "curl -X POST http://localhost:8791/api/agents/sample-advisor/turn/stop",
     "description": "Stop the active turn for agent",
     "error_example": {
       "request": {
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1719,7 +1711,7 @@
     "example": {
       "request": {
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1753,7 +1745,7 @@
     "error_example": {
       "request": {
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         },
         "query": {
           "origin_id": "p:0/UNKNOWN"
@@ -1770,14 +1762,14 @@
     "example": {
       "request": {
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         },
         "query": {
           "origin_id": "p:0/ABCD-1234"
         }
       },
       "response": {
-        "agent_id": "family-counsel",
+        "agent_id": "sample-advisor",
         "channel_id": "example-id-19d-03",
         "consumption": "consumed",
         "contract": "input-result-v1",
@@ -2219,7 +2211,7 @@
             "capabilities": [
               "obsidian_skill_root"
             ],
-            "detail": "state=missing_config source=~/ObsidianVault/RemoteVault/99_Skills reason=missing_config",
+            "detail": "state=missing_config source=~/example-vault/99_Skills reason=missing_config",
             "env_var": "AGENTDESK_OBSIDIAN_SKILL_ROOT",
             "id": "obsidian_skill_root",
             "name": "Obsidian skill root",
@@ -2228,7 +2220,7 @@
             "setup_actions": [
               "Set AGENTDESK_OBSIDIAN_SKILL_ROOT to an existing skill directory containing at least one <skill>/SKILL.md, or run scripts/operator-init-portable.py --with-obsidian-stubs before syncing real skills."
             ],
-            "source": "~/ObsidianVault/RemoteVault/99_Skills",
+            "source": "~/example-vault/99_Skills",
             "state": "missing_config"
           }
         ],
@@ -4592,7 +4584,7 @@
         "activeAccountNumber": 2,
         "cacheTtlSeconds": 60,
         "fetchedAt": "2026-01-01T00:00:00Z",
-        "hostname": "mac-mini",
+        "hostname": "node-b",
         "schemaVersion": 1,
         "servedAt": "2026-01-01T00:00:00Z",
         "status": "ok",
@@ -4808,7 +4800,7 @@
       },
       "response": {
         "from": null,
-        "hostname": "mac-mini",
+        "hostname": "node-b",
         "instanceId": null,
         "rateLimitRefresh": {
           "dispatchGateRefreshed": false,
@@ -5923,7 +5915,7 @@
     "error_example": {
       "request": {
         "body": {
-          "agent_id": "family-counsel",
+          "agent_id": "sample-advisor",
           "ref": "deploy-window"
         }
       },
@@ -5937,7 +5929,7 @@
     "example": {
       "request": {
         "body": {
-          "agent_id": "family-counsel",
+          "agent_id": "sample-advisor",
           "context": "검증은 끝났고 트래픽이 낮습니다.",
           "options": [
             {
@@ -6082,7 +6074,7 @@
         }
       },
       "response": {
-        "agent_id": "family-counsel",
+        "agent_id": "sample-advisor",
         "closed_at": null,
         "conclusion": null,
         "context": "검증은 끝났고 트래픽이 낮습니다.",
