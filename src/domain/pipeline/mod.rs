@@ -3,6 +3,7 @@ mod board;
 mod budget;
 mod definition;
 mod plan;
+mod rehearsal;
 mod run;
 mod settle;
 #[cfg(test)]
@@ -11,8 +12,8 @@ mod verdict;
 
 pub use board::{Board, Case};
 pub use definition::{
-    BUDGET_STAGE, Candidate, Catalog, Criterion, Definition, OutputKind, Price, Problem, Stage,
-    Tool, ToolCall, Work, digest,
+    BUDGET_STAGE, Candidate, Catalog, Criteria, Criterion, Definition, OutputKind, Part, Price,
+    Problem, Stage, Tool, ToolCall, Work, digest,
 };
 pub use plan::{Desk, Plan, StageView, Waiting};
 pub use run::{

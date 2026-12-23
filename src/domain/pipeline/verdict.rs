@@ -140,7 +140,12 @@ impl Case {
         Ok(Outcome::Passed)
     }
 
-    fn drafts(&self, stage: &Stage, maker: &Maker, report: &Report) -> Result<Vec<Draft>, Refusal> {
+    pub(super) fn drafts(
+        &self,
+        stage: &Stage,
+        maker: &Maker,
+        report: &Report,
+    ) -> Result<Vec<Draft>, Refusal> {
         let single = [Made {
             outputs: report.outputs.clone(),
             preview: None,
@@ -216,8 +221,7 @@ impl Case {
         report: &Report,
     ) -> Result<Vec<String>, Refusal> {
         let names = &run.input.candidates;
-        let maker = self.definition.made_by(stage);
-        let several = maker.is_some_and(|maker| maker.drafts() > 1);
+        let several = self.definition.by_draft(stage);
         let whole = (&report.measures, &report.criteria);
         let marks: Vec<_> = match &report.candidates {
             Some(Candidates::Judged(marks)) if several && marks.keys().eq(names) => {

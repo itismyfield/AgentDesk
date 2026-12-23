@@ -393,8 +393,8 @@ pub(super) struct NativeSources {
     deferred: std::collections::HashMap<SourceId, super::Cursor>,
     #[cfg(unix)]
     revision: u64,
-    #[cfg(unix)]
-    in_progress: bool,
+    incomplete: bool,
+    unsettled: std::collections::HashSet<SourceId>,
     #[cfg(unix)]
     retry: RetrySources,
     #[cfg(unix)]
@@ -453,6 +453,14 @@ pub(super) fn reopen_native(
 }
 
 impl NativeSources {
+    pub(super) fn in_progress(&self) -> bool {
+        self.incomplete || !self.unsettled.is_empty()
+    }
+
+    pub(super) fn settled(&self, source: &SourceId) -> bool {
+        !self.incomplete && !self.unsettled.contains(source)
+    }
+
     /// Ends a source's seed, so nothing is observed from it until the source is opened again.
     pub(super) fn end(&mut self, source: &SourceId) {
         #[cfg(unix)]
@@ -734,7 +742,7 @@ impl<B: BindingEvents> Sources<B> {
     pub(in crate::services::tui_o::writer) fn native_state(&self) -> (u64, bool) {
         self.native
             .as_ref()
-            .map_or((0, false), |n| (n.source_revision, n.in_progress))
+            .map_or((0, false), |n| (n.source_revision, n.in_progress()))
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -751,7 +759,7 @@ impl<B: BindingEvents> Sources<B> {
         let channel = self.channel;
         port.inner.retry().await;
         let mut log = OfferLog::default();
-        let mut in_progress = false;
+        let mut unsettled = std::collections::HashSet::new();
         let Some(native) = &mut self.native else {
             return;
         };
@@ -820,7 +828,9 @@ impl<B: BindingEvents> Sources<B> {
                 .native_origin(&mut log, &source, &record, Lookup::First)
                 .inspect_err(|e| held(channel, (None, 0), "origin", e))
             else {
-                in_progress |= log.current().is_none();
+                if log.current().is_none() {
+                    unsettled.insert(source);
+                }
                 continue;
             };
             let binding_version = log.current().and_then(NativeBindings::version);
@@ -854,7 +864,7 @@ impl<B: BindingEvents> Sources<B> {
                                 continue;
                             }
                             Err(error) => {
-                                in_progress = true;
+                                unsettled.insert(source.clone());
                                 held(
                                     channel,
                                     (None, origin.binding_seq),
@@ -882,7 +892,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
                 Err(error) => {
-                    in_progress = true;
+                    unsettled.insert(source.clone());
                     held(channel, (None, origin.binding_seq), "snapshot", &error);
                     if let Some(seed) = self
                         .native
@@ -902,7 +912,7 @@ impl<B: BindingEvents> Sources<B> {
                 .observe(scope, &source, &origin, &kept, None)
                 .inspect_err(|e| held_pending(channel, &kept.registrations, "observe", e))
             else {
-                in_progress = true;
+                unsettled.insert(source.clone());
                 continue;
             };
             if !has_open_barrier
@@ -919,7 +929,9 @@ impl<B: BindingEvents> Sources<B> {
                     (&kept.registrations, &kept.registry_revisions),
                 );
                 let quiet = settled && native.save_ticketless(port, &origin, &kept.registrations);
-                in_progress |= settled && !quiet;
+                if settled && !quiet {
+                    unsettled.insert(source.clone());
+                }
                 if quiet && Fingerprint::path(&source).ok().as_ref() == Some(&capture) {
                     next.quiet(&kept.registry_revisions);
                 }
@@ -964,7 +976,7 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                in_progress = true;
+                unsettled.insert(source.clone());
                 let Ok((mut current, _)) = port
                     .inner
                     .snapshot(origin.clone())
@@ -1016,15 +1028,19 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 (observed, barriers) = fresh;
             }
-            in_progress |= native.settle_anchors(
+            let settled = native.settle_anchors(
                 scope,
                 &source,
                 (&kept.registrations, &kept.registry_revisions),
-            ) && !native.save_ticketless(port, &origin, &kept.registrations);
-            in_progress |= !observed.evidence.is_empty()
+            );
+            if (settled && !native.save_ticketless(port, &origin, &kept.registrations))
+                || !observed.evidence.is_empty()
                 || !barriers.is_empty()
                 || (has_open_barrier && self.native_idle(&source))
-                || incomplete_capture;
+                || incomplete_capture
+            {
+                unsettled.insert(source.clone());
+            }
             for proof in &barriers {
                 let Some(target) = proof.ticket.source.as_ref().map(|s| &s.target) else {
                     continue;
@@ -1150,7 +1166,8 @@ impl<B: BindingEvents> Sources<B> {
             }
         }
         if let Some(native) = &mut self.native {
-            native.in_progress = in_progress || !complete;
+            native.unsettled = unsettled;
+            native.incomplete = !complete;
             if complete {
                 native.retry = next;
             }
