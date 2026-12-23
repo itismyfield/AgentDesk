@@ -972,7 +972,6 @@ fn image_work(
     ))
 }
 
-// Async tool messages have no response_item Body that could seal their announcement.
 fn codex_async_without_mirror(value: &serde_json::Value) -> bool {
     let item = &value["payload"]["item"];
     let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
