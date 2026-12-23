@@ -60,6 +60,7 @@ mod retired_codex_runtime_marker_tests;
 async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activity_pg() {
     use crate::logging::pg_census::test_access::acquire_census;
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::tui_o::turn_mode::TestConfirmation;
 
     let first = 69_189_270;
@@ -80,12 +81,17 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
     let mut wake = listen(&measured).await;
     let shared = make(Some(measured));
     let mut workers = Vec::new();
+    let mut relations = Vec::new();
     let initial = tokio::time::Instant::now();
     let (dispatch, warm) = acquire_census();
     for id in first..first + 6 {
         let channel = ChannelId::new(id);
         if channel != rig.channel {
             remember_thread_parent_for_tests(channel, rig.channel);
+            relations.push(force_relation_for_test(
+                id,
+                Relation::Child { parent: first },
+            ));
         }
         crate::services::discord::host_defer_gate::tests::map_channel(
             &shared,

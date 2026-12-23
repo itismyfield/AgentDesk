@@ -286,7 +286,7 @@ async fn stop_reports_unverified_host_and_preserves_the_turn_pg() {
         Case::Stored(Stored::Future),
         (agent, "AgentDesk-claude-unverified"),
         "remote",
-        1_479_671_302_923_000_012,
+        1_479_671_302_923_000_000 + 12,
     )
     .await;
     let (status, Json(body)) =

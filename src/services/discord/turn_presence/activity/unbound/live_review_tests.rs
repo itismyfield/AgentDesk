@@ -239,9 +239,11 @@ async fn s1e_historical_host_traces_survive_current_absence_pg() {
                 .unwrap();
         let decide = |s: &Snapshot| s.verdict(&rig.shared);
         let prior = decide(&snapshot);
-        if !retired {
-            assert!(matches!(prior, Verdict::Hold(_)), "{prior:?}");
-        }
+        assert_eq!(
+            matches!(prior, Verdict::Absent(_)),
+            hosted,
+            "hosted={hosted} retired={retired}: {prior:?}"
+        );
         let runtime = marker_path(name, tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT);
         std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
         let marker = marker_path(name, "host_kind");

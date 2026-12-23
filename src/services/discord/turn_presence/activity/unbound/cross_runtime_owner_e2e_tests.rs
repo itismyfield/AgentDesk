@@ -28,13 +28,12 @@ impl Fixture {
         let runtimes = ["cross-owner-first", "cross-owner-second"].map(|token| {
             let mut shared = make(rig.shared.pg_pool.clone());
             let owner = Arc::get_mut(&mut shared).unwrap();
-            owner.provider = ProviderKind::Codex;
             owner.token_hash = token.into();
             owner.health_registry = (&registry).into();
             shared
         });
         for owner in &runtimes {
-            registry.register("codex".into(), owner.clone()).await;
+            registry.register("claude".into(), owner.clone()).await;
         }
         sqlx::query(
             "INSERT INTO routines (id, script_ref, name) VALUES ('cross-owner', 'r.js', 'owner')",
@@ -53,7 +52,7 @@ impl Fixture {
     async fn claim(&self, owner: usize, channel: ChannelId) {
         let key = adk_session::build_namespaced_session_key(
             &self.runtimes[owner].token_hash,
-            &ProviderKind::Codex,
+            &ProviderKind::Claude,
             &self.rig.name(),
         );
         sqlx::query("INSERT INTO routine_runs (id, routine_id, status, owned_tmux_session, turn_id, result_json, finished_at) VALUES ($1, 'cross-owner', 'succeeded', $2, 'turn', $3, NOW())")
@@ -78,15 +77,14 @@ impl Fixture {
     async fn register_another_runtime(&self, owner: usize) {
         let mut replacement = make(self.rig.shared.pg_pool.clone());
         let runtime = Arc::get_mut(&mut replacement).unwrap();
-        runtime.provider = ProviderKind::Codex;
         runtime.token_hash = self.runtimes[owner].token_hash.clone();
         runtime.health_registry = (&self.registry).into();
-        self.registry.register("codex".into(), replacement).await;
+        self.registry.register("claude".into(), replacement).await;
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a2_codex_second_registered_runtime_self_receipt_blocks_idle_pg() {
+async fn a2_second_registered_runtime_self_receipt_blocks_idle_pg() {
     let fixture = Fixture::connect_and_migrate_fixture(69_184_101).await;
     let rig = &fixture.rig;
     let idle = || reading_now(&rig.shared, &ProviderKind::Claude, rig.channel);

@@ -38,13 +38,14 @@ async fn registered_runtime_receipt_evidence_uses_foreign_token_pg() {
     let registry = Arc::new(HealthRegistry::new());
     let mut caller = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let caller_mut = Arc::get_mut(&mut caller).unwrap();
+    caller_mut.provider = ProviderKind::Codex;
     caller_mut.token_hash = "receipt-caller".into();
     caller_mut.health_registry = (&registry).into();
     let mut foreign = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let foreign_mut = Arc::get_mut(&mut foreign).unwrap();
     foreign_mut.provider = ProviderKind::Codex;
     foreign_mut.token_hash = "receipt-foreign".into();
-    registry.register("claude".into(), caller.clone()).await;
+    registry.register("codex".into(), caller.clone()).await;
     registry.register("codex".into(), foreign.clone()).await;
     let membership = registry.unbound_runtime_snapshot().await;
     assert_eq!(membership.entries.len(), 2);
@@ -70,7 +71,7 @@ async fn registered_runtime_receipt_evidence_uses_foreign_token_pg() {
     );
     assert_ne!(before, valid);
     let second_key =
-        adk_session::build_namespaced_session_key(&caller.token_hash, &ProviderKind::Claude, NAME);
+        adk_session::build_namespaced_session_key(&caller.token_hash, &ProviderKind::Codex, NAME);
     insert_receipt(
         &pool,
         "caller-conflict",
@@ -131,11 +132,10 @@ async fn admitted_herdr_first_create_refuses_stale_nonce_and_receipt_witnesses_p
     let pool = rig.shared.pg_pool.as_ref().unwrap();
     let mut foreign = make(Some(pool.clone()));
     let runtime = Arc::get_mut(&mut foreign).unwrap();
-    runtime.provider = ProviderKind::Codex;
     runtime.token_hash = "cross-runtime-foreign".into();
     runtime.health_registry = (&registry).into();
     registry.register("claude".into(), rig.shared.clone()).await;
-    registry.register("codex".into(), foreign.clone()).await;
+    registry.register("claude".into(), foreign.clone()).await;
     let _confirmation = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
     let marker = marker_path(&rig.name(), "spawn_nonce");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
@@ -150,11 +150,8 @@ async fn admitted_herdr_first_create_refuses_stale_nonce_and_receipt_witnesses_p
     let current = reading_now(&rig.shared, &provider, rig.channel).await;
     assert_eq!(current.observed, observed(Activity::Idle, "no_session"));
     assert!(current.publish_if_current(|| ()).await.is_some());
-    let key = adk_session::build_namespaced_session_key(
-        &foreign.token_hash,
-        &ProviderKind::Codex,
-        &rig.name(),
-    );
+    let key =
+        adk_session::build_namespaced_session_key(&foreign.token_hash, &provider, &rig.name());
     sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('r', 'r.js', 'r')")
         .execute(pool)
         .await
