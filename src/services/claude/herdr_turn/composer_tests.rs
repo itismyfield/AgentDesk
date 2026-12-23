@@ -1356,6 +1356,7 @@ fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
     };
     assert_eq!(poll(), Outcome::Pending);
     assert!(rig.sends().is_empty());
+    assert!(!rig.requests().iter().any(|r| r["method"] == "pane.read"));
 
     ready.terminal();
     assert!(ready.ready());

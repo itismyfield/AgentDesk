@@ -104,12 +104,16 @@ impl Pending {
             self.submitted = None;
             return Outcome::Completed;
         }
-        let proof = super::observe_restored(session, Some(&self.source.path)).filter(|proof| {
-            !proof.resumed
-                && evidence::read(&self.source.path).is_some_and(|tail| {
-                    Some(tail.stamp) == proof.stamp && tail.terminal > 0 && !tail.empty
-                })
-        });
+        let Some(proof) =
+            super::observe_restored(session, Some(&self.source.path)).filter(|proof| {
+                !proof.resumed
+                    && evidence::read(&self.source.path).is_some_and(|tail| {
+                        Some(tail.stamp) == proof.stamp && tail.terminal > 0 && !tail.empty
+                    })
+            })
+        else {
+            return Outcome::Pending;
+        };
         if !self
             .target
             .0
@@ -118,7 +122,7 @@ impl Pending {
         {
             return Outcome::Pending;
         }
-        let reservation = proof.and_then(super::reserve);
+        let reservation = super::reserve(proof);
         if reservation
             .as_ref()
             .is_none_or(|reservation| !reservation.current())
