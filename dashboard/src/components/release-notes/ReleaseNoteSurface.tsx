@@ -48,7 +48,7 @@ export function buildNoteSurfaces(note: Pick<ReleaseNote, "messages" | "data_mod
 
 // A2UI's stylesheet is unlayered, so it beats Tailwind's layered utilities: margins need `!`, variables go inline.
 const NoteMarkdown = ({ markdown }: { markdown: string }) => (
-  <MarkdownContent content={markdown} allowImages={false} className="break-keep! [&_li+li]:mt-1! [&_ol]:list-decimal! [&_ol]:pl-5! [&_p+p]:mt-2.5! [&_ul]:list-disc! [&_ul]:pl-5!" />
+  <MarkdownContent content={markdown} allowImages={false} className="break-keep! [&_li+li]:mt-1! [&_ol]:pl-5! [&_p+p]:mt-2.5! [&_ul]:pl-5!" />
 );
 
 // `a2ui-light` makes A2UI re-declare its derived variables on this box so they follow these values;

@@ -84,6 +84,8 @@ const eventSchema = z.preprocess((value) => value, z.object({
   queued_ms: measurement,
   waiting_ms: measurement,
 }));
+const utcTimestamp = z.string().transform((value) =>
+  /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(value) ? value : `${value.replace(" ", "T")}Z`);
 const transcriptSchema = z.object({
   id: z.number(),
   turn_id: z.string(),
@@ -108,7 +110,7 @@ const transcriptSchema = z.object({
   cache_read_tokens: measurement,
   events: z.array(eventSchema),
   duration_ms: z.number().nullable(),
-  created_at: z.string(),
+  created_at: utcTimestamp,
 });
 const transcriptsResponse = z.object({ transcripts: z.array(transcriptSchema) });
 export type AgentTranscriptsInput = WireInput<typeof transcriptsResponse, Wire.AgentTranscriptsResponse>;
@@ -121,6 +123,41 @@ export async function getAgentTranscripts(agentId: string, limit = 8): Promise<S
     `/api/agents/${encodeURIComponent(agentId)}/transcripts?limit=${limit}`, undefined, transcriptsResponse,
   );
   return data.transcripts;
+}
+
+const conversationTurnSchema = transcriptSchema.extend({
+  event_summary: z.object({ tools: z.number(), errors: z.number(), thinking: z.number() }).optional(),
+});
+const conversationResponse = z.object({
+  transcripts: z.array(conversationTurnSchema),
+  next_before: z.string().nullable(),
+  channels: z.array(z.object({ channel_id: z.string(), name: z.string().nullable(), last_at: z.string() })).optional(),
+});
+export type AgentConversationInput = WireInput<typeof conversationResponse, Wire.AgentTranscriptsResponse>;
+export type AgentTurnRecordInput = WireInput<typeof transcriptSchema, Wire.TranscriptView>;
+export type ConversationTurn = z.infer<typeof conversationTurnSchema>;
+export type ConversationPage = z.infer<typeof conversationResponse>;
+export type ConversationChannel = NonNullable<ConversationPage["channels"]>[number];
+
+export function getAgentConversation(
+  agentId: string,
+  page: { limit: number; channelId: string | null; before: string | null },
+  signal?: AbortSignal,
+): Promise<ConversationPage> {
+  const query = new URLSearchParams({ limit: String(page.limit), events: "summary" });
+  if (page.channelId) query.set("channel_id", page.channelId);
+  if (page.before) query.set("before", page.before);
+  return request(
+    `/api/agents/${encodeURIComponent(agentId)}/transcripts?${query}`, { signal, suppressErrorToast: true, maxRetries: 0 }, conversationResponse,
+  );
+}
+
+export function getAgentTurnRecord(agentId: string, turnId: string, signal?: AbortSignal): Promise<SessionTranscript> {
+  return request(
+    `/api/agents/${encodeURIComponent(agentId)}/transcripts/${encodeURIComponent(turnId)}`,
+    { signal, suppressErrorToast: true, maxRetries: 0 },
+    transcriptSchema,
+  );
 }
 
 export type { AgentTurnResponse as AgentTurnState, TurnToolEvent as AgentTurnToolEvent } from "./generated/dashboardResponses";
