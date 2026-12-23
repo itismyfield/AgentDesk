@@ -95,8 +95,9 @@ pub async fn force_kill_cli<R: CancelRegistry + 'static>(
     headers: &HeaderMap,
     key: &str,
     permit: LegacyPermit,
+    caller: session_forwarding::AuditCaller,
 ) -> Reply {
-    run(state, headers, key, permit.options(), Some(&permit)).await
+    run(state, headers, key, permit.options(), Some(&permit), caller).await
 }
 
 pub(super) async fn run<R: CancelRegistry + 'static>(
@@ -105,15 +106,50 @@ pub(super) async fn run<R: CancelRegistry + 'static>(
     session_key: &str,
     options: &ForceKillOptions,
     permit: Option<&LegacyPermit>,
+    caller: session_forwarding::AuditCaller,
 ) -> Reply {
     let reason = options
         .reason
         .as_deref()
         .unwrap_or("force-kill API invoked");
-    let prepared = match prepare(state, headers, session_key, reason, permit).await {
+    let prepared = match prepare(state, headers, session_key, reason, permit, caller).await {
         Ok(prepared) => prepared,
         Err(reply) => return reply,
     };
+    let target = prepared.session_key.clone();
+    let mut detail = json!({"session_key":target});
+    if let Some(channel) = &prepared.runtime_channel_id {
+        detail["channel_id"] = json!(channel);
+    }
+    let pool = prepared.pool;
+    let reply = execute_local(state, prepared, reason).await;
+    if reply.0.is_success() {
+        use crate::db::discord_audit::{Event, stage};
+        let actor = caller.actor(&mut detail);
+        let event = Event {
+            key: &format!("force_kill:{}", uuid::Uuid::new_v4()),
+            entity_type: "session",
+            entity_id: &target,
+            action: "force_kill",
+            actor,
+            detail,
+        };
+        if let Err(error) = stage(pool, event).await {
+            tracing::error!(%error, "force-kill audit could not be saved");
+            return error_reply(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "force-kill completed but its audit could not be saved",
+            );
+        }
+    }
+    reply
+}
+
+async fn execute_local<R: CancelRegistry + 'static>(
+    state: &AppState<R>,
+    prepared: Prepared<'_>,
+    reason: &str,
+) -> Reply {
     #[cfg(unix)]
     if let Some(reply) = herdr_reply(state, &prepared, reason).await {
         return reply;
@@ -127,6 +163,7 @@ async fn prepare<'a, R>(
     session_key: &'a str,
     reason: &str,
     permit: Option<&LegacyPermit>,
+    caller: session_forwarding::AuditCaller,
 ) -> Result<Prepared<'a>, Reply> {
     if tmux_name_from_session_key(session_key).is_none() {
         return Err(malformed_session_key());
@@ -150,13 +187,18 @@ async fn prepare<'a, R>(
         let local = forward_context.cluster_instance_id.as_deref();
         session_forwarding::enforce_receiver_fence(headers, owner, local)?;
         permit
-            .route(&forward_context, &record.execution, pool)
+            .route(&forward_context, &record.execution, pool, caller)
             .await?;
     } else if let ForwardResolution::Forward(target) =
         resolve_forwarded_session(&forward_context, headers, owner, pool).await?
     {
-        let forwarded =
-            session_forwarding::forward_force_kill(&forward_context, &target, &session_key, reason);
+        let forwarded = session_forwarding::forward_force_kill(
+            &forward_context,
+            &target,
+            &session_key,
+            reason,
+            caller,
+        );
         return Err(forwarded.await);
     }
 
