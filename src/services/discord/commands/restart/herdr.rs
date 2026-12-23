@@ -687,7 +687,9 @@ async fn resume_agy(
         false,
     )
     .await
-    .map_err(HostedResumeError::Database)?;
+    .map_err(HostedResumeError::Database)?
+    .filter(|rows| *rows == 1)
+    .ok_or(HostedResumeError::TransitionBusy)?;
     crate::services::discord::rebind_channel_session(shared, request.channel, &cwd, &native).await;
     Ok(HostedResumeResult {
         cwd,
