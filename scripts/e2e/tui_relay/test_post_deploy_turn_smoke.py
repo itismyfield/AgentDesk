@@ -621,7 +621,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         self.config.write_text(
             "agents:\n"
             "  - id: adk-claude-tui-e2e\n"
-            "    channels: {claude: {id: '1509350490461180105'}}\n"
+            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
             "session_hosts:\n"
             "  herdr:\n"
             "    default_endpoint: mac-book-user\n"
@@ -631,12 +631,12 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
             rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
-                                  "--channel-id", "1509350490461180105"])
+                                  "--channel-id", SAVED_CHANNEL])
         self.assertEqual((rc, output.getvalue().strip()), (0, "herdr"))
         self.config.write_text(
             "agents:\n"
             "  - id: adk-claude-tui-e2e\n"
-            "    channels: {claude: {id: '1509350490461180105'}}\n"
+            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
             "session_hosts:\n"
             "  herdr:\n"
             "    channels: {}\n",
@@ -645,7 +645,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
             rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
-                                  "--channel-id", "1509350490461180105"])
+                                  "--channel-id", SAVED_CHANNEL])
         self.assertEqual((rc, output.getvalue().strip()), (2, ""))
 
 
