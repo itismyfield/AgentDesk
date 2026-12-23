@@ -369,6 +369,7 @@ printf '%s\n' '{}'"#,
                 edits,
                 "the window closed before the turn ended"
             );
+            tokio::task::yield_now().await;
         }
     }
 
@@ -710,12 +711,12 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
                     turn.write_second().await;
                 }
                 turn.proceed();
-                turn.settle().await;
                 turn.port
                     .messages
                     .lock()
                     .unwrap()
                     .retain(|message| message.id != id(999));
+                turn.settle().await;
                 turn.shows(translated).await;
                 assert!(Arc::try_unwrap(owner).is_ok());
             } else {
