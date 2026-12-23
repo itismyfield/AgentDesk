@@ -1,11 +1,16 @@
-use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscriptEvent};
+use crate::db::session_transcripts::{
+    PersistSessionTranscript, SessionTranscriptEvent, persist_ticketless_run_pg,
+};
 use crate::db::turns::TurnTokenUsage;
 use crate::domain::provider::ProviderKind;
 use crate::services::api_friction::{ApiFrictionExtraction, extract_api_friction_reports};
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
+use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::outbound::completed_turn_ledger::o_pending;
+use crate::services::discord::session_locator::channel_key;
+use crate::services::discord::settings::resolve_role_binding;
 use crate::services::discord::turn_finalizer::transcript_lines::{
     WatcherToolState, process_watcher_lines,
 };
@@ -16,9 +21,13 @@ use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
-use crate::services::tui_o::writer::input_facts::native::Evidence;
+use crate::services::tui_o::writer::input_facts::native::{Evidence, QueueRecord, classify};
+use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_o::{
-    shadow::{IDENTITY_VERSION, ShadowProvider, capture::MAX_PARTIAL_BYTES},
+    shadow::{
+        IDENTITY_VERSION, ShadowProvider, capture::MAX_PARTIAL_BYTES,
+        identity::record_is_compact_summary,
+    },
     writer::pieces::UnitDeriver,
 };
 use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
@@ -212,20 +221,17 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
 
 /// The body and events of the run alone: from its opener (never an earlier enqueue) to its closer.
 fn read_run(
-    evidence: &Evidence,
     source: &Source,
+    run: Option<u64>,
+    (start, end): (u64, u64),
     file: &std::fs::File,
 ) -> Result<CompletionPayload, String> {
-    let (start, end) = evidence.range;
-    let start = evidence
-        .run
-        .as_ref()
-        .map_or(start, |run| run.start.max(start));
+    let start = run.map_or(start, |run| run.max(start));
     if start > end {
         return Err("native completion range is not in the source".into());
     }
     let mut file = BufReader::new(file);
-    let mut tools = match (source.provider.as_str(), &evidence.run) {
+    let mut tools = match (source.provider.as_str(), run) {
         ("codex", _) => {
             let mut tools = WatcherToolState::new();
             tools.set_provider(&ProviderKind::Codex);
@@ -234,7 +240,9 @@ fn read_run(
         ("claude", Some(run)) => {
             // The membership can follow the opener. Use its timestamp without widening replay.
             WatcherToolState::for_native_claude_run(
-                read_opener_timestamp(&mut file, run.start, end),
+                read_opener(&mut file, run, end)
+                    .as_ref()
+                    .and_then(claude_transcript_line_timestamp),
                 &source.session_id,
             )
         }
@@ -257,9 +265,11 @@ fn read_run(
         }
         process_watcher_lines(&mut line, &mut state, &mut body, &mut tools);
     }
+    let closed_at = tools.native_claude_through();
     tools.attach_native_claude_tools(&source.transcript);
     Ok(CompletionPayload {
         body,
+        closed_at,
         events: tools.transcript_events,
         usage: TurnTokenUsage {
             input_tokens: state.accum_input_tokens,
@@ -271,15 +281,89 @@ fn read_run(
     })
 }
 
-fn read_opener_timestamp(
+fn read_opener(
     file: &mut BufReader<&std::fs::File>,
     start: u64,
     end: u64,
-) -> Option<chrono::DateTime<chrono::Utc>> {
+) -> Option<serde_json::Value> {
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut line = Vec::new();
     file.take(end - start).read_until(b'\n', &mut line).ok()?;
-    claude_transcript_line_timestamp(&serde_json::from_slice(&line).ok()?)
+    serde_json::from_slice(&line).ok()
+}
+
+fn typed_input(opener: &serde_json::Value) -> Option<String> {
+    let typed = opener["isMeta"] != true
+        && !record_is_compact_summary(opener)
+        && (opener["turnOrigin"].as_str()).is_none_or(|origin| origin == "human");
+    match classify(opener) {
+        Some(QueueRecord::Prompt(text)) if typed => Some(text),
+        _ => None,
+    }
+}
+
+pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
+    shared: &SharedData,
+    pool: &sqlx::PgPool,
+    channel: u64,
+    origin: &NoticeOrigin,
+    range: (u64, u64),
+) -> Result<(), String> {
+    let id = &origin.record.source;
+    let source = Source {
+        target: serde_json::Value::Null,
+        provider: ProviderKind::Claude.as_str().into(),
+        session_id: id.session_id.clone(),
+        transcript: id.path.clone(),
+        file: [id.dev, id.ino],
+        offset: range.0,
+        binding_watermark: None,
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        let file = File::open(&source.transcript).map_err(|error| error.to_string())?;
+        let opener = read_opener(&mut BufReader::new(&file), range.0, range.1)
+            .ok_or("ticketless run opener unavailable")?;
+        let payload = CompletionPayload::capture_range(&source, Some(range.0), range)?;
+        Ok((opener, payload))
+    });
+    let read: Result<_, String> = read.await.map_err(|e| e.to_string()).and_then(|r| r);
+    let read = read.inspect_err(|error| {
+        tracing::warn!(channel_id = channel, %error, "ticketless run transcript omitted");
+    });
+    let Ok((opener, payload)) = read else {
+        return Ok(());
+    };
+    let body = extract_api_friction_reports(&payload.body).cleaned_response;
+    let (Some(uuid), Some(closed_at), false) = (
+        opener["uuid"].as_str(),
+        payload.closed_at,
+        body.trim().is_empty(),
+    ) else {
+        return Ok(());
+    };
+    let (provider, hash) = (&shared.provider, &shared.token_hash);
+    let preferred = build_namespaced_session_key(hash, provider, &origin.logical_session);
+    let session_key = channel_key(shared, provider, channel, preferred)
+        .await
+        .ok_or("ticketless run session unavailable")?;
+    let binding = resolve_role_binding(ChannelId::new(channel), None);
+    let entry = PersistSessionTranscript {
+        turn_id: &format!("claude-run:{channel}:{uuid}"),
+        session_key: Some(&session_key),
+        channel_id: Some(&channel.to_string()),
+        agent_id: binding.as_ref().map(|b| b.role_id.as_str()),
+        provider: Some(provider.as_str()),
+        dispatch_id: None,
+        user_message: &typed_input(&opener).unwrap_or_default(),
+        assistant_message: &body,
+        events: &payload.events,
+        duration_ms: claude_transcript_line_timestamp(&opener)
+            .map(|opened| (closed_at - opened).num_milliseconds()),
+        turn_started_at_millis: None,
+    };
+    persist_ticketless_run_pg(pool, entry, closed_at)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The run's own session becomes the channel's stored and cached provider selector, as a bridge
@@ -368,6 +452,8 @@ pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     body: String,
     events: Vec<SessionTranscriptEvent>,
     #[serde(skip)]
+    closed_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(skip)]
     verified: bool,
     #[serde(skip)]
     pub(in crate::services::discord::turn_finalizer) usage: TurnTokenUsage,
@@ -382,11 +468,16 @@ impl CompletionPayload {
             .source
             .as_ref()
             .ok_or("missing native completion source")?;
-        let (start, end) = evidence.range;
-        let earliest = evidence
-            .run
-            .as_ref()
-            .map_or(start, |run| run.start.min(start));
+        let run = evidence.run.as_ref().map(|run| run.start);
+        Self::capture_range(source, run, evidence.range)
+    }
+
+    fn capture_range(
+        source: &Source,
+        run: Option<u64>,
+        (start, end): (u64, u64),
+    ) -> Result<Self, String> {
+        let earliest = run.map_or(start, |run| run.min(start));
         if end.saturating_sub(earliest) > MAX_PARTIAL_BYTES as u64 {
             return Err("native completion exceeds capture budget".into());
         }
@@ -395,7 +486,7 @@ impl CompletionPayload {
         if stamp.len < end {
             return Err("native completion range is not in the source".into());
         }
-        let payload = read_run(evidence, source, &file)?;
+        let payload = read_run(source, run, (start, end), &file)?;
         if !still_holds(source, &file, &stamp)? {
             return Err("native completion source changed during capture".into());
         }
@@ -462,10 +553,7 @@ impl CompletionPayload {
         .instrument(crate::logging::pg_census::path("native_completion.scope"))
         .await;
         let channel_text = row.channel_id.to_string();
-        let binding = crate::services::discord::settings::resolve_role_binding(
-            channel,
-            row.channel_name.as_deref(),
-        );
+        let binding = resolve_role_binding(channel, row.channel_name.as_deref());
         let friction = extract_api_friction_reports(&self.body);
         let body = if friction.reports.is_empty() {
             &self.body
