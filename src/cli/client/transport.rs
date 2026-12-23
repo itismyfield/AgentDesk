@@ -2,19 +2,25 @@
 use super::*;
 
 pub(super) fn request_json(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
-    request_json_at(&api_base(), method, path, body)
+    request_json_at(&api_base(), method, path, body, Caller::Client)
 }
 
 /// Use a caller-resolved target for local startup diagnostics as well as CLI requests.
 pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, String> {
-    request_json_at(base, "GET", path, None)
+    request_json_at(base, "GET", path, None, Caller::Client)
 }
 
-fn request_json_at(
+pub(super) enum Caller<'a> {
+    Client,
+    Api(Option<&'a str>),
+}
+
+pub(super) fn request_json_at(
     base: &str,
     method: &str,
     path: &str,
     body: Option<&str>,
+    caller: Caller<'_>,
 ) -> Result<Value, String> {
     config::test_instance::environment::validate_api_target(base)?;
     let url = if path.starts_with('/') {
@@ -40,6 +46,9 @@ fn request_json_at(
         req = req.set("Authorization", &format!("Bearer {token}"));
     }
 
+    if let Caller::Api(Some(id)) = caller {
+        req = req.set("X-Agent-Id", id);
+    }
     let method_upper = method.to_ascii_uppercase();
     let resp = if let Some(b) = body {
         req.set("Content-Type", "application/json").send_string(b)
@@ -54,7 +63,12 @@ fn request_json_at(
         Ok(resp) => resp,
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            return Err(status_error_message(code, &body));
+            let message = status_error_message(code, &body);
+            if matches!(caller, Caller::Api(_)) && let Ok(json) = serde_json::from_str::<Value>(&body)
+                && let Some(context) = json.get("context") {
+                return Err(format!("{message}\n{context}"));
+            }
+            return Err(message);
         }
         Err(ureq::Error::Transport(err)) => {
             return Err(connection_error_hint(

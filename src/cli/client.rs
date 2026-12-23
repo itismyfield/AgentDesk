@@ -128,10 +128,6 @@ pub(crate) fn post_json_value(path: &str, body: Value) -> Result<Value, String> 
     post_json(path, Some(body))
 }
 
-fn api_call(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
-    request_json(method, path, body)
-}
-
 fn summarize_discord_health(health: &Value) -> String {
     if let Some(providers) = health.get("providers").and_then(Value::as_array) {
         let total = providers.len();
@@ -541,9 +537,8 @@ pub fn cmd_config_sync_mcp() -> Result<(), String> {
     }
 }
 
-/// `agentdesk api <method> <path> [body]`
-pub fn cmd_api(method: &str, path: &str, body: Option<&str>) -> Result<(), String> {
-    let value = api_call(method, path, body)?;
+pub fn cmd_api(method: &str, path: &str, body: Option<&str>, agent: Option<&str>) -> Result<(), String> {
+    let value = transport::request_json_at(&api_base(), method, path, body, transport::Caller::Api(agent))?;
     print_json(&value);
     Ok(())
 }

@@ -11,11 +11,13 @@ use super::{Project, conflict, invalid, lock, missing, revise, write};
 use crate::domain::pipeline::{Definition, Problem};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS), ts(rename = "PipelineRevision"))]
 pub struct Revision {
     pub id: Uuid,
     pub project_id: String,
     pub revision: i64,
     #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<Value>", optional))]
     pub definition: Value,
     pub actor: String,
     pub reason: String,
@@ -60,6 +62,15 @@ pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
+#[derive(Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS), ts(rename = "PipelineSaveResponse"))]
+pub struct Saved {
+    dry_run: bool,
+    revision: i64,
+    new_definition_items: i64,
+    old_definition_items: i64,
+}
+
 pub async fn save(
     pool: &PgPool,
     project: &str,
@@ -67,7 +78,7 @@ pub async fn save(
     definition: &Value,
     actor: &str,
     reason: &str,
-) -> Result<Project> {
+) -> Result<Saved> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, project).await?;
     project.editable()?;
@@ -82,14 +93,18 @@ pub async fn save(
             .with_context("current_revision", current.revision)
             .with_context("current_actor", current.actor));
     }
-    if dry_run {
-        return Ok(project);
+    let (new_definition_items, old_definition_items): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE pipeline_revision_id IS NULL AND status <> 'cancelled'),
+                count(*) FILTER (WHERE pipeline_revision_id IS NOT NULL AND status NOT IN ('done','cancelled'))
+         FROM project_items WHERE project_id = $1 AND eval IS NULL",
+    ).bind(&project.id).fetch_one(&mut *tx).await?;
+    if !dry_run {
+        project.pipeline_revision += 1;
+        revise(&mut tx, &project, definition, actor, reason).await?;
+        write(&mut tx, &project).await?;
+        let saved = json!({"revision": project.pipeline_revision, "reason": reason});
+        record(&mut tx, project.at(), "pipeline_saved", actor, saved).await?;
     }
-    project.pipeline_revision += 1;
-    revise(&mut tx, &project, definition, actor, reason).await?;
-    write(&mut tx, &project).await?;
-    let saved = json!({"revision": project.pipeline_revision, "reason": reason});
-    record(&mut tx, project.at(), "pipeline_saved", actor, saved).await?;
     tx.commit().await?;
-    Ok(project)
+    Ok(Saved { dry_run, revision: project.pipeline_revision, new_definition_items, old_definition_items })
 }
