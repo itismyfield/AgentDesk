@@ -1,0 +1,47 @@
+projects:
+  max_agent_runs: 8
+  paused_providers: []
+  resources: {land: 1, release_deploy: 1, heavy_static: 2, image_api: 4, video_api: 2, lane_mac: 4, lane_wsl: 8, lane_dots: 6}
+  judge_eval: {min_samples: 15, min_agreement: 0.8}
+workspaces:
+  agentdesk:
+    name: AgentDesk
+    decision_agent: project-agentdesk
+    tools_dir: ~/tools/agentdesk
+    nodes: [release-node]
+    tools:
+      lane_mac: {argv: [lane_run.sh, mac], lane: [claude, codex, antigravity], resource: lane_mac}
+      lane_wsl: {argv: [lane_run.sh, wsl], lane: [claude, codex], resource: lane_wsl}
+      lane_dots: {argv: [lane_run.sh, dots], lane: [codex], resource: lane_dots}
+      code_ready_check: {argv: [code_ready_check.sh], resource: heavy_static, measures: [pushed, prod_net, static_failures, added_tests_not_run]}
+      devverify: {argv: [devverify.sh], measures: [providers_failed, providers_unverified]}
+      review_skip: {argv: [review_skip.sh], measures: [skip]}
+      paid_skip: {argv: [paid_skip.sh], measures: [skip], paid: {usd: 0.01}}
+      land_pr: {argv: [land_pr.sh], resource: land, fail_classes: [conflict]}
+      land_pr_batch: {argv: [land_pr.sh, --batch], resource: land, batch_max: 8, batch_wait_s: 600, fail_classes: [conflict]}
+      ci_status: {argv: [ci_status.sh], measures: [required_failed, required_missing], fail_classes: [rebuild, runner, common]}
+      merge_pr: {argv: [merge_pr.sh], resource: land, fail_classes: [conflict]}
+      deploy_release: {argv: [deploy_release.sh], resource: release_deploy, fail_classes: [main_red]}
+      close_issue: {argv: [close_issue.sh]}
+  cookingheart:
+    name: 쿠킹하트
+    decision_agent: ch-ad
+    tools_dir: ~/tools/cookingheart
+    tools:
+      image_generate: {argv: [image_generate.py, --size, 4K], resource: image_api, paid: {usd: 0.113}}
+      image_inspect: {argv: [image_inspect.py], measures: [short_side_px, aspect_error, clipped_ratio, max_similarity]}
+      art_register: {argv: [art_register.sh]}
+  daily:
+    name: 일상
+    decision_agent: personal-obiseo
+    tools_dir: ~/tools/daily
+    tools:
+      storyboard_check: {argv: [storyboard_check.py], measures: [scene_count, total_seconds, scene_seconds_min, scene_seconds_max, missing_line_ratio]}
+      image_generate: {argv: [image_generate.py, --size, 1K], resource: image_api, paid: {usd: 0.0336}}
+      image_inspect: {argv: [image_inspect.py], measures: [aspect_error, clipped_ratio]}
+      video_generate: {argv: [video_generate.py], resource: video_api, paid: {usd: 0.104, per: seconds}}
+      video_probe: {argv: [video_probe.py], measures: [duration_error_s, height_px, black_ratio]}
+      voice_generate: {argv: [voice_generate.sh], paid: {usd: 0.00045, per: seconds}}
+      voice_check: {argv: [voice_check.py], measures: [word_error_rate, overrun_s]}
+      video_compose: {argv: [video_compose.sh]}
+      av_check: {argv: [av_check.py], measures: [missing_scenes, av_offset_ms], fail_classes: [clip, voice]}
