@@ -310,11 +310,11 @@ fn clear_marker(
     provider: &ProviderKind,
     token: &str,
     channel: ChannelId,
-) -> Result<Option<ClearMarker>, String> {
+) -> Result<Option<(ClearMarker, PendingQueueItem)>, String> {
     capture_clear_marker(provider, token, channel).map(|marker| {
-        marker.map(|(item, digest)| ClearMarker {
-            identity: sources::identity(&item),
-            digest,
+        marker.map(|(item, digest)| {
+            let identity = sources::identity(&item);
+            (ClearMarker { identity, digest }, item)
         })
     })
 }
@@ -374,13 +374,16 @@ impl Owner {
                     }
                 }
                 _ if entry.notice.is_cleared() => {}
-                Some(RetainedDisposition::KnownNotSent) => match key(input) {
-                    Some(key) => retained.push((key, members)),
-                    None => unattempted.push((input.identity.clone(), members)),
-                },
+                Some(RetainedDisposition::KnownNotSent | RetainedDisposition::OpaqueUnsent) => {
+                    match key(input) {
+                        Some(key) => retained.push((key, members)),
+                        None => unattempted.push((input.identity.clone(), members)),
+                    }
+                }
                 _ => return Err("native clear cannot discard an unconfirmed retained input".into()),
             }
         }
+        let marker = clear_marker(&persistence.provider, &persistence.token_hash, channel)?;
         Ok((
             NativeQueueClear {
                 originals: self
@@ -392,7 +395,7 @@ impl Owner {
                     .collect(),
                 reservation,
                 retained,
-                marker: clear_marker(&persistence.provider, &persistence.token_hash, channel)?,
+                marker: marker.map(|(marker, _)| marker),
                 unattempted,
             },
             settled,
@@ -427,35 +430,27 @@ impl Owner {
             }
             return clear_exact_marker(provider, token, channel, marker_digest);
         }
-        if clear_marker(provider, token, channel)? != expected.marker {
+        let (marker, marked) = clear_marker(provider, token, channel)?.unzip();
+        if marker != expected.marker {
             return Err("native clear marker superseded before removal".into());
         }
         let mut next = self.snapshot.clone();
         let at = origin::now_ms();
-        let mut protected = next
-            .head_injection
-            .as_ref()
-            .map_or(0, |input| input.members().count());
-        if let Some(key) = &expected.reservation {
-            let input = next
-                .head_injection
-                .as_ref()
-                .filter(|input| input.phase == HeadPhase::Reserved && key.matches(input))
-                .ok_or("native clear reservation changed")?
-                .clone();
-            if !input.members().map(sources::identity).eq(expected
-                .originals
-                .iter()
-                .take(protected)
-                .cloned())
-            {
-                return Err("native clear reserved originals changed".into());
-            }
+        let mut gone = Vec::new();
+        if let Some(input) = next.head_injection.take_if(|input| {
+            let captured = expected.originals.iter().take(input.members().count());
+            input.phase == HeadPhase::Reserved
+                && input.members().map(sources::identity).eq(captured.cloned())
+        }) {
             next.owe_attempt(&input, TerminalOutcome::Cancelled, at);
-            next.head_injection = None;
-            next.admission_binds.retain(|bind| !matches!(&bind.at, BindAt::Attempt { attempt, .. } if *attempt == key.attempt));
-            protected = 0;
+            if let Some(attempt) = &input.attempt {
+                next.drop_attempt_binds(attempt);
+            }
         }
+        if next.head_injection.is_some() && expected.reservation.is_some() {
+            return Err("native clear reservation changed".into());
+        }
+        let protected = (next.head_injection.as_ref()).map_or(0, |input| input.members().count());
         let indices = expected
             .originals
             .iter()
@@ -478,7 +473,7 @@ impl Owner {
         }
         for index in indices.into_iter().rev() {
             next.owe_queued(index..index + 1, TerminalOutcome::Cancelled, at);
-            next.items.remove(index);
+            gone.push(next.items.remove(index));
         }
         for (key, members) in &expected.retained {
             let held = settled.contains(&key.attempt.nonce);
@@ -514,6 +509,7 @@ impl Owner {
             } else {
                 let entry = &mut next.retained_inputs[index];
                 let debt = control::owes_cancelled(entry).then(|| entry.input.clone());
+                gone.extend(entry.input.members().cloned());
                 entry.notice.mark_cleared();
                 if let Some(debt) = debt {
                     next.owe_attempt(&debt, TerminalOutcome::Cancelled, at);
@@ -525,18 +521,31 @@ impl Owner {
                 .retained_inputs
                 .iter()
                 .position(|entry| {
-                    matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
-                        && entry.input.attempt.is_none()
+                    matches!(
+                        entry.disposition,
+                        Some(RetainedDisposition::KnownNotSent | RetainedDisposition::OpaqueUnsent)
+                    ) && entry.input.attempt.is_none()
                         && entry.input.identity == *identity
                         && entry.input.same_members(members)
                 })
                 .ok_or("native clear unattempted original changed")?;
-            let gone = next.retained_inputs.remove(at).input.original;
-            let body = source_admission::digest(&source_admission::canonical(&gone));
+            let left = next.retained_inputs.remove(at).input.original;
+            let body = source_admission::original_digest(&left);
             next.admission_binds.retain(|bind| {
                 !matches!(bind.at, BindAt::Opaque) || !bind.receipt.ends_with(&format!(":{body}"))
             });
-            next.handoff_input_left(&sources::identity(&gone));
+            next.handoff_input_left(&sources::identity(&left));
+            gone.push(left);
+        }
+        for item in &gone {
+            next.closed.refuse_replay(item, at);
+        }
+        if let Some(item) = marked {
+            let held = next.replay_evidence(at).held;
+            let identity = sources::identity(&item);
+            if !(identity.sources.iter()).all(|source| held.contains(&source.message_id)) {
+                next.closed.refuse_replay(&item, at);
+            }
         }
         next.handoff_fronts_left();
         next.native_clear = Some((request, digest));
