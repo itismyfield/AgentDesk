@@ -610,7 +610,7 @@ E32~E64 — 동의·관계·명령
 | E35 | [intake L587](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L587) · [intake L617](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L617) · [intake L896](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L896) | 바꿈(공통). child custody checkpoint |
 | E36 | busy_inject.rs:86–92 | 남김. 보수적 제외와 owner/큐 drain 유지 |
 | E37 | busy_inject.rs:103–109 | 바꿈, 조회 연결만. provider를 구별하는 next 판정 |
-| E38 | busy_retry.rs:251,269 | 남김. 받은 queue/owner 계약 유지 |
+| E38 | busy_retry.rs (T3 이전 251행),269 | 남김. 받은 queue/owner 계약 유지 |
 | E39 | session_runtime.rs:407–558 | 남김. child 메모리 세션·worktree·cwd 준비 보존 |
 | E40 | checked relation 기록 호출들 | 바꿈(공통). O candidate와 무관하게 관계 기록 |
 | E41 | children.rs:476, cutover.rs:276, surface_policy.rs | 바꿈. relation accessor 사용, 기존 callback 경계 유지 |

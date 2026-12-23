@@ -115,7 +115,7 @@ pub mod services {
     pub(crate) use adk_runtime::services::claude;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::claude_command;
-    
+
     pub(crate) use adk_runtime::services::claude_compact_trigger;
     pub(crate) use adk_runtime::services::claude_tui;
     pub(crate) use adk_runtime::services::cluster;
@@ -127,7 +127,7 @@ pub mod services {
     pub(crate) use adk_runtime::services::herdr_launch;
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
-    
+
     pub(crate) use adk_runtime::services::observability;
     pub(crate) use adk_runtime::services::platform;
     pub(crate) use adk_runtime::services::process;
@@ -287,7 +287,7 @@ pub mod services {
         pub mod restore_context {
             pub const RESTORE_END: &str = "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
         }
-        #[cfg(unix)]
+        #[cfg(all(unix, any(test, feature = "test-support")))]
         #[path = "session_relay_sink/native_codex.rs"]
         pub mod native_codex;
         pub mod routine_presentation;
@@ -354,7 +354,7 @@ pub mod services {
         pub use bot_runtime::check_deferred_restart;
         #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::increment_counter;
-        
+
         #[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
         pub use bot_runtime::mark_reconcile_complete_for_test;
         pub(in crate::services::discord) use bot_runtime::saturating_decrement_counter;
@@ -395,10 +395,10 @@ pub mod services {
         use mailbox_ops::mailbox_snapshot;
         #[cfg(any(test, feature = "test-support"))]
         use mailbox_ops::mailbox_try_start_turn;
-        
+
         use mailbox_ops::maybe_schedule_catch_up_retry_after_queue_drain;
         pub(in crate::services::discord) use mailbox_probe::mailbox_has_blocking_active_turn;
-        
+
         use placeholder_controller::queued_card_gate::{
             self, QueuedCardDisposition, QueuedCardTeardown,
         };
@@ -438,11 +438,9 @@ pub mod services {
         pub use session_idle_cleanup::test_support::mark_session_disconnected_for_idle_cleanup;
         #[cfg(any(test, feature = "test-support"))]
         pub use session_notice::input_notice::input_notice_content;
-        use session_runtime::{
-            DiscordSession, validate_live_channel_routing,
-        };
+        use session_runtime::{DiscordSession, validate_live_channel_routing};
         use session_status_hook::post_legacy as post_adk_session_status;
-        
+
         use settings::{
             RoleBinding, load_last_session_path_async,
             validate_bot_channel_routing_with_provider_channel,
@@ -470,7 +468,7 @@ pub mod services {
         #[cfg(any(test, feature = "test-support"))]
         pub use synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;
         pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
-        
+
         use turn_context::TurnBridgeContext;
         pub(in crate::services::discord) use {
             crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,

@@ -1,16 +1,78 @@
 //! A recorded Herdr start, its durable row and the watcher's evidence after token loss; the
 //! watcher paths' tests take their Herdr rows from `mark_herdr`.
 use super::herdr_turn_evidence::{HerdrTurnEvidence, PersistedHerdrTurnStart};
-pub(in crate::services::discord) use super::herdr_turn_evidence_test_support::*;
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, HostedState};
 use crate::services::discord::turn_finalizer::CompletionSignal::{Done, PausedLive};
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_claude_interrupt::{
     HerdrInterruptState, HerdrTurnStart,
 };
+use crate::services::session_host::{HostKind, HostedRuntimeLocator};
 use serde_json::json;
 use std::sync::Arc;
+
+const LOGICAL: &str = "AgentDesk-herdr-evidence-unlisted";
+
+async fn hosted(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    row: &InflightTurnState,
+    (nonce, state): (&str, HostedState),
+) {
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{record, wire};
+    let (provider, channel) = (row.provider.as_str(), row.channel_id.to_string());
+    let owner = owner(provider, &channel, token_hash);
+    let mut record = record(&owner, nonce, state);
+    if let Some(expected) = record.expected.as_mut() {
+        expected.binding_provider = provider.into();
+    }
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, identity_kind,
+                               discord_token_hash, channel_id, hosted_execution)
+         VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, $5)",
+    )
+    .bind(format!("{provider}/herdr-evidence-{channel}"))
+    .bind(provider)
+    .bind(token_hash)
+    .bind(&channel)
+    .bind(wire(&record))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn herdr_locator() -> host_locator::PersistedHostLocator {
+    host_locator::PersistedHostLocator::Known(HostedRuntimeLocator {
+        execution_node: None,
+        host_kind: HostKind::Herdr,
+        host_session_id: "herdr".into(),
+        pane: Some("p1".into()),
+    })
+}
+
+fn claude_turn(at: chrono::DateTime<chrono::Utc>) -> String {
+    let at = at.to_rfc3339();
+    [
+        json!({"type": "user", "timestamp": at, "message": {"role": "user", "content": "q"}}),
+        json!({"type": "assistant", "timestamp": at, "message": {"role": "assistant",
+            "stop_reason": "end_turn", "content": [{"type": "text", "text": "답"}]}}),
+        json!({"type": "system", "subtype": "turn_duration", "timestamp": at}),
+    ]
+    .map(|record| format!("{record}\n"))
+    .concat()
+}
+
+fn owner(provider: &str, channel: &str, token_hash: &str) -> HostedOwner {
+    HostedOwner {
+        provider: provider.into(),
+        discord_token_hash: token_hash.into(),
+        channel_id: channel.into(),
+        logical_key: LOGICAL.into(),
+        owner_node: "test-node".into(),
+        runtime_root: "/adk/runtime".into(),
+    }
+}
 
 fn identity(path: &Path) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;

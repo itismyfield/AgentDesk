@@ -1,8 +1,11 @@
 pub(in crate::services::discord) use super::test_support::row;
 use super::*;
-use crate::services::discord::gateway::GatewayFuture;
-use crate::services::discord::serenity::MessageId;
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::services::discord::gateway::{DiscordGateway, GatewayFuture};
+use crate::services::discord::serenity::{self, MessageId};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(in crate::services::discord) struct Isolation {
     _guards: [crate::config::TestEnvVarGuard; 2],
@@ -406,102 +409,4 @@ async fn o_ownership_and_unknown_identity_suppress_summary_without_consuming_leg
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     post_live(&gateway, &ProviderKind::Claude, summary).await;
     assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
-}
-
-#[test]
-fn native_terminal_outcome_uses_cancel_then_failure_without_treating_tool_failure_as_turn_failure()
-{
-    for (native, cancelled, expected) in [
-        (
-            r#"{"type":"result","is_error":true}"#,
-            false,
-            Outcome::Failed,
-        ),
-        (
-            r#"{"type":"assistant","isApiErrorMessage":true}"#,
-            false,
-            Outcome::Failed,
-        ),
-        (
-            "{\"type\":\"assistant\",\"isApiErrorMessage\":true}\n{\"type\":\"assistant\"}",
-            false,
-            Outcome::Completed,
-        ),
-        (
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","is_error":true}]}}"#,
-            false,
-            Outcome::Completed,
-        ),
-        (
-            r#"{"type":"result","is_error":true}"#,
-            true,
-            Outcome::Cancelled,
-        ),
-    ] {
-        let mut facts = WatcherOutcome::default();
-        for line in native.lines() {
-            facts.observe(&serde_json::from_str(line).unwrap());
-        }
-        assert_eq!(
-            if cancelled {
-                Outcome::Cancelled
-            } else {
-                facts.outcome()
-            },
-            expected
-        );
-    }
-}
-
-#[cfg(unix)]
-fn parsed_watcher_outcome(native: &str) -> (WatcherOutcome, String) {
-    let mut buffer = native.to_string();
-    let mut state = crate::services::session_backend::StreamLineState::new();
-    let mut response = "answer".to_string();
-    let mut tools = super::super::turn_finalizer::transcript_lines::WatcherToolState::new();
-    super::super::turn_finalizer::transcript_lines::process_watcher_lines_for_turn(
-        &mut buffer,
-        &mut state,
-        &mut response,
-        &mut tools,
-        Some(100),
-        Some(100),
-    );
-    (tools.summary_outcome, buffer)
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn watcher_native_outcome_stops_at_the_consumed_turn_before_followup_errors_or_aborts() {
-    let _isolation = Isolation::new();
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let followup = "{\"type\":\"user\",\"message\":{\"content\":\"next question\"}}\n{\"type\":\"result\",\"is_error\":true}\n{\"type\":\"user\",\"message\":{\"content\":\"[Request interrupted by user]\"}}\n";
-    for (index, (own, outcome, expected)) in [
-        ("{\"type\":\"result\",\"is_error\":false}\n", Outcome::Completed, "-# ✅ 완료"),
-        ("{\"type\":\"result\",\"is_error\":true}\n", Outcome::Failed, "-# ⚠️ 오류"),
-        ("{\"type\":\"assistant\",\"isApiErrorMessage\":true}\n{\"type\":\"result\",\"is_error\":false}\n", Outcome::Failed, "-# ⚠️ 오류"),
-        ("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n", Outcome::Cancelled, "-# ⏹ 중단"),
-    ].into_iter().enumerate() {
-        let native = format!("{own}{followup}");
-        let (facts, remaining) = parsed_watcher_outcome(&native);
-        assert_eq!(facts.outcome(), outcome);
-        // User-boundary evidence is put back for the next turn; it still cancels this turn.
-        assert_eq!(remaining, if outcome == Outcome::Cancelled { native.as_str() } else { followup });
-        let channel = 586_300 + index as u64;
-        let shared = super::super::make_shared_data_for_tests();
-        let _mailbox = shared.mailbox(ChannelId::new(channel));
-        let state = row(channel, 1, "parsed");
-        let channel_id = ChannelId::new(channel);
-        let snapshot = LiveSummary::bridge(
-            channel_id, &state, shared.restart.current_generation, facts.outcome(), None,
-        );
-        let recorder = super::super::recovery_engine::o_cut_recorder::start(channel).await;
-        let gateway = DiscordGateway::new(
-            recorder.http.clone(), shared.clone(), ProviderKind::Claude, None,
-        );
-        gateway.send_message(channel_id, "answer").await.unwrap();
-        post_live(&gateway, &ProviderKind::Claude, snapshot.clone()).await;
-        post_live(&gateway, &ProviderKind::Claude, snapshot).await;
-        assert_eq!(recorder.contents(), ["answer", expected]);
-    }
 }

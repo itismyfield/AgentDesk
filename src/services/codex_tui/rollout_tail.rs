@@ -412,10 +412,8 @@ fn heuristic_finalize_allowed(
 mod tests {
     use super::parser::{observe_rollout_user_prompt, token_count_status};
     use super::*;
-    use std::collections::HashSet;
     use std::io::Write;
     use std::sync::mpsc;
-    use std::time::SystemTime;
 
     #[test]
     fn codex_liveness_confirmed_death_requires_three_probes() {

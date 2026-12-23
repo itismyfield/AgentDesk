@@ -137,7 +137,6 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
         "CLAUDE_CONFIG_DIR",
         root.path(),
     );
-    let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     seed(&pool).await;
     let mut state = state(pool.clone());
@@ -152,11 +151,7 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    tmux.live(pane);
-    let (status, stop) =
-        super::super::agents::stop_agent_turn(State(state.clone()), Path("evidence-agent".into()))
-            .await;
-    assert_eq!(status, StatusCode::OK, "{}", stop.0);
+    crate::services::agents::query::mark_session_disconnected_pg(&pool, &key).await;
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await
         .unwrap()

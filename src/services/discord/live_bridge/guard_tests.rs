@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use poise::serenity_prelude::ChannelId;
 
-use crate::services::discord::SharedData;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::live_bridge::{
     START_WAIT, is_live, register_or_requeue, register_original, retain_original, slot,
@@ -51,121 +50,12 @@ async fn recovery_first_bounds_original_start_without_provider_execution() {
     );
 }
 
-use crate::services::discord::formatting::ReplaceLongMessageOutcome;
-use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
+use crate::services::discord;
+use crate::services::discord::gateway::TurnGateway;
 use crate::services::discord::turn_bridge::spawn_turn_bridge;
 use crate::services::discord::turn_context::TurnBridgeContext;
-use crate::services::discord::{self as discord, Intervention};
-use crate::services::turn_orchestrator::DispatchLease;
 use poise::serenity_prelude::{MessageId, UserId};
 use std::sync::mpsc;
-
-const BODY: &str = "original reader terminal body";
-const NEXT: &str = "next queued item executed";
-
-struct RecordingGateway {
-    shared: Arc<SharedData>,
-    bodies: std::sync::Mutex<Vec<String>>,
-    dispatched: std::sync::Mutex<Vec<MessageId>>,
-}
-
-impl TurnGateway for RecordingGateway {
-    fn send_message<'a>(
-        &'a self,
-        _channel: ChannelId,
-        content: &'a str,
-    ) -> GatewayFuture<'a, Result<MessageId, String>> {
-        Box::pin(async move {
-            self.bodies.lock().unwrap().push(content.to_owned());
-            Ok(MessageId::new(655_200_900))
-        })
-    }
-    fn edit_message<'a>(
-        &'a self,
-        _channel: ChannelId,
-        _message: MessageId,
-        content: &'a str,
-    ) -> GatewayFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            if content.contains(BODY) {
-                self.bodies.lock().unwrap().push(content.to_owned());
-            }
-            Ok(())
-        })
-    }
-    fn replace_message_with_outcome<'a>(
-        &'a self,
-        _channel: ChannelId,
-        _message: MessageId,
-        content: &'a str,
-    ) -> GatewayFuture<'a, Result<ReplaceLongMessageOutcome, String>> {
-        Box::pin(async move {
-            self.bodies.lock().unwrap().push(content.to_owned());
-            Ok(ReplaceLongMessageOutcome::EditedOriginal)
-        })
-    }
-    fn schedule_retry_with_history<'a>(
-        &'a self,
-        _channel: ChannelId,
-        _message: MessageId,
-        _text: &'a str,
-    ) -> GatewayFuture<'a, ()> {
-        Box::pin(async {})
-    }
-    fn dispatch_queued_turn<'a>(
-        &'a self,
-        channel: ChannelId,
-        intervention: &'a Intervention,
-        _request_owner_name: &'a str,
-        _has_more: bool,
-        _lease: Option<Arc<DispatchLease>>,
-    ) -> GatewayFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            assert!(
-                discord::mailbox_try_start_turn(
-                    &self.shared,
-                    channel,
-                    Arc::new(CancelToken::new()),
-                    intervention.author_id,
-                    intervention.message_id
-                )
-                .await
-            );
-            assert!(
-                self.bodies
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|body| body.contains(BODY)),
-                "next admission and watcher pause must follow confirmed BODY"
-            );
-            self.dispatched
-                .lock()
-                .unwrap()
-                .push(intervention.message_id);
-            self.send_message(channel, NEXT).await?;
-            Ok(())
-        })
-    }
-    fn validate_live_routing<'a>(
-        &'a self,
-        _channel: ChannelId,
-    ) -> GatewayFuture<'a, Result<(), String>> {
-        Box::pin(async { Ok(()) })
-    }
-    fn requester_mention(&self) -> Option<String> {
-        None
-    }
-    fn can_chain_locally(&self) -> bool {
-        false
-    }
-    fn can_deliver_directly(&self) -> bool {
-        true
-    }
-    fn bot_owner_provider(&self) -> Option<ProviderKind> {
-        Some(ProviderKind::Codex)
-    }
-}
 
 fn bridge_context(row: InflightTurnState, gateway: Arc<dyn TurnGateway>) -> TurnBridgeContext {
     TurnBridgeContext {

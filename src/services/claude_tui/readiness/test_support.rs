@@ -5,37 +5,6 @@ use super::*;
 use crate::services::tui_prompt_dedupe;
 use std::fs;
 
-thread_local! {
-    pub(crate) static SOURCES: std::cell::RefCell<Vec<tempfile::TempDir>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Existing submission fixtures exercise keys and custody over a completed source.
-pub(crate) fn idle_fixture(session: &str) {
-    if Source::current(session, None).is_some_and(|source| source.path.exists()) {
-        return;
-    }
-    ledger()
-        .entries
-        .retain(|source, _| source.session != session);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("fixture.jsonl");
-    fs::write(
-        &path,
-        "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-    )
-    .unwrap();
-    ledger().entries.insert(
-        Source {
-            session: session.into(),
-            nonce: source::nonce(session).flatten(),
-            native: "fixture".into(),
-            path,
-        },
-        Entry::default(),
-    );
-    SOURCES.with(|sources| sources.borrow_mut().push(dir));
-}
-
 /// A resume accepted before start records existed: its restart finds no record to restore from.
 pub fn lose_resume_record(nonce: &str) {
     fs::remove_file(resume_record::record_path(nonce).unwrap()).unwrap();

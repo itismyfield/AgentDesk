@@ -12,9 +12,13 @@ use futures::FutureExt;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::health::recovery::{
+    HardStopRuntimeResult, RuntimeTurnStopResult, TOKEN_SUPERSEDED_PATH, runtime_stop,
+    stop_result::FINISH_UNOBSERVED_PATH, stop_runtime_turn_preserving_watcher,
+};
 use crate::services::discord::{self as discord, SharedData, inflight};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_lifecycle::{TurnLifecycleStopResult, TurnLifecycleTarget};
+use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
 type Hook = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
@@ -183,10 +187,25 @@ impl Channel {
         }
     }
 
-    async fn force_kill(&self) -> TurnLifecycleStopResult {
-        let kill = crate::services::turn_lifecycle::force_kill_turn;
-        kill(Some(&self.registry), &self.target(), "rs13", "rs13_force").await
+    pub(crate) async fn force_kill(&self) -> RuntimeTurnStopResult {
+        force_kill(&self.registry, self.channel).await
     }
+
+    async fn lookup_stop(&self) -> HardStopRuntimeResult {
+        let channel = Some(self.channel.get());
+        stop_runtime_turn_preserving_watcher(Some(&self.registry), None, channel, None, "rs13")
+            .await
+    }
+}
+
+pub(crate) async fn force_kill(
+    registry: &HealthRegistry,
+    channel: ChannelId,
+) -> RuntimeTurnStopResult {
+    let kill = runtime_stop::force_kill_provider_channel_runtime;
+    kill(registry, claude().as_str(), channel, "rs13", "rs13_force")
+        .await
+        .expect("the channel's runtime")
 }
 
 /// Ends the channel's turn, if any, and admits `Y` in one step, as a turn ending while a queued
@@ -351,7 +370,7 @@ fn a_force_kill_keeps_a_superseded_turn() {
         let fx = Channel::new(5_340_132_000).await;
         let (result, next) = tokio::join!(fx.force_kill(), fx.admit_successor_after_cancel());
         fx.assert_successor_kept(&next, "superseded").await;
-        assert!(result.host_guard_kept(), "superseded: kept, nothing killed");
+        assert_eq!(result.lifecycle_path, TOKEN_SUPERSEDED_PATH);
     });
 }
 
@@ -366,20 +385,10 @@ fn c1_lookup_stop_keeps_runtime_when_live_receiver_drops_judgement_reply() {
         let handle = fx.shared.mailbox_peek(fx.channel).unwrap();
         assert!(!handle.is_closed());
         assert!(handle.cancel_token().await.is_err());
-        let target = TurnLifecycleTarget {
-            provider: None,
-            channel_id: Some(fx.channel),
-            tmux_name: String::new(),
-        };
-        let result = crate::services::turn_lifecycle::stop_turn_preserving_queue(
-            Some(&fx.registry),
-            &target,
-            "live-receiver-reply-lost",
-        )
-        .await;
+        let result = fx.lookup_stop().await;
         fx.assert_runtime_kept("live receiver lost reply").await;
-        assert!(
-            result.host_guard_kept(),
+        assert_eq!(
+            result.cleanup_path, "host-guard-kept",
             "lost judgement reply must not retire the session"
         );
         assert!(!fx.judged.cancelled.load(Ordering::SeqCst));
@@ -426,26 +435,20 @@ fn a_lookup_stop_finishes_only_the_turn_it_judged() {
                     _ => {}
                 }
             });
-            let target = TurnLifecycleTarget {
-                provider: None,
-                channel_id: Some(channel),
-                tmux_name: String::new(),
-            };
-            let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
-            let result = stop(Some(&fx.registry), &target, "rs13").await;
+            let result = fx.lookup_stop().await;
 
             let next = next.lock().unwrap().take();
             match next {
                 Some(next) => fx.assert_successor_kept(&next, case).await,
                 None if case == "unanswered" => {
                     fx.assert_runtime_kept(case).await;
-                    assert!(result.host_guard_kept(), "{case}: kept");
+                    assert_eq!(result.cleanup_path, FINISH_UNOBSERVED_PATH, "{case}: kept");
                 }
                 None => {
                     let session = fx.shared.core.lock().await.sessions.get(&channel).cloned();
                     let session = session.and_then(|session| session.session_id);
                     assert_eq!(session, None, "{case}: the session is cleared");
-                    assert!(!result.host_guard_kept(), "{case}: goes on as main");
+                    assert_eq!(result.cleanup_path, "mailbox_fallback", "{case}");
                 }
             }
             fx.shared.mailboxes.remove_fixture_for_test(channel);

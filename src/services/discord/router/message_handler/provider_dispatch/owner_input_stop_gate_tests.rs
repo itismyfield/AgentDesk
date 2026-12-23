@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[tokio::test]
 async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {

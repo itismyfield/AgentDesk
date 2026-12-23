@@ -14,10 +14,7 @@ IDLE_INPUTS = {
     CODEX_IDLE_ROLLOUT: ("replay_codex_inputs", "codex_replay_restored_handoff_inputs"),
     CLAUDE_IDLE_RUNTIME: ("relay_claude_inputs", "scan_claude_idle_transcript_for_prompt"),
 }
-IDLE_RELAY_SOURCES = IDLE_INPUTS.keys() | {
-    "src/services/discord/tui_prompt_relay.rs",
-    "src/services/discord/tui_prompt_relay/synthetic_start/pending_claim.rs",
-}
+IDLE_RELAY_SOURCES = IDLE_INPUTS.keys() | {"src/services/discord/tui_prompt_relay.rs"}
 RETIRED_IDLE_PRODUCER = re.compile(
     r"\b(?:run_codex_idle_response_tail|spawn_claude_idle_response_tail_once"
     r"|maybe_spawn_claude_idle_response_tail|resume_unpublished|idle_tail_tool_opens|recover_idle_partial_response)\b"

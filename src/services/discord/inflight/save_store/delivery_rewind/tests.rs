@@ -117,8 +117,7 @@ fn rewind_observes_owner_after_lock_contention() {
     let f = Fixture::new(RelayOwnerKind::Watcher);
     f.seed(&f.row);
     let lock = lock_inflight_state_path(&f.path).unwrap();
-    let (_release, latch) = tokio::sync::oneshot::channel();
-    let probe = Probe::new(f.root.clone(), latch);
+    let probe = Probe::new(f.root.clone());
     let root = f.root.clone();
     let desired = f.desired();
     let expected_owner = StreamRelayAuthority::from_state(&f.row);
@@ -135,13 +134,7 @@ fn rewind_observes_owner_after_lock_contention() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let observed = loop {
-        let attempts = probe
-            .counts()
-            .sources
-            .get(&f.path)
-            .copied()
-            .unwrap_or_default();
-        if attempts[0] == 1 {
+        if probe.locks(&f.path) == 1 {
             break true;
         }
         if Instant::now() >= deadline {

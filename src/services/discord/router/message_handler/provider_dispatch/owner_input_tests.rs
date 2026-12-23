@@ -1,6 +1,5 @@
 use super::super::StreamingTurn;
 use super::*;
-use crate::services::claude_tui::busy_inject::Timing;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, claim_turn};
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -13,12 +12,6 @@ use std::time::Duration;
 const PROMPT: &str = "owner busy question";
 const AUTHOR: &str = "7";
 const NAME: &str = "tester";
-static OWNER_TIMING: Timing = Timing {
-    lock_retries: &[Duration::ZERO, Duration::from_millis(20)],
-    settle: Duration::from_millis(30),
-    confirm_window: Duration::from_millis(500),
-    confirm_poll: Duration::from_millis(10),
-};
 
 fn synthetic_id(channel: u64) -> u64 {
     channel + 6_000_000_000_000_000_000

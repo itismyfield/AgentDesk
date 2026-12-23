@@ -241,7 +241,6 @@ agents:
 # For new managed TUI channels on Unix, configure a Herdr endpoint on the execution node.
 # An explicit Herdr channel mapping overrides default_endpoint. Host selection takes effect on restart.
 # Enable runtime.herdr_turn_enabled for Claude or runtime.herdr_codex_turn_enabled for Codex.
-# Leave tmux_channels unset for new channels. For a legacy binding, use its actual Discord channel ID.
 # session_hosts:
 #   herdr:
 #     default_endpoint: example-local
@@ -251,7 +250,6 @@ agents:
 #         socket_path: /example/herdr/herdr.sock
 #         herdr_home: /example/herdr
 #         herdr_session: agentdesk
-#   # tmux_channels: ["123456789012345679"]
 session_hosts:
   herdr:
     endpoints: {}
@@ -303,18 +301,6 @@ placeholder:
   tool_activity_display: summary
 
 runtime:
-  # #5071 T3 execution-identity fence rollout: legacy (default) keeps the
-  # pre-T3-A1 destructive outcome, observe adds captured-vs-current spawn-nonce
-  # counters and logs without ever denying, and enforce refuses the two
-  # automatic watcher-registry removals T3-A1 converted (the relay-recovery
-  # dead-frontier cancel and the TUI stale-FOREIGN demote) unless every pinned
-  # value still matches the live one. Caveats: observe and enforce each read the
-  # per-spawn .spawn_nonce marker twice per destruction decision, so leaving
-  # legacy is what turns that marker I/O on (#5399 stopped legacy from paying
-  # for a comparison it discards). In enforce mode, a missing or unreadable
-  # marker blocks those two legacy watcher removals, including on hosts without
-  # a tmux marker store. No mode restores the #5067 in-flight emission fences.
-  execution_identity_mode: legacy
   publication_permit_mode: legacy
   relay_verdict_source: structural
   intake_delivery_sweep_dispatched_cutoff_secs: null

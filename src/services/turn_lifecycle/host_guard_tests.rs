@@ -1,108 +1,62 @@
-//! Force-kill host-guard tests that seed DL teardown rows and ROOT runtime watchers.
+use std::process::{Command, Stdio};
+
 use crate::services::discord::host_teardown_fixture_test_host::runtime;
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, busy_turn, channel_key, seed, turn_kept,
+    Stored, busy_turn, channel_key, mailbox_turn_active, nameless_turn, seed, turn_kept,
 };
+use crate::services::process::reaping::CommandReapExt;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host;
+use crate::services::provider::cancel_token_cleanup::executor::with_real_pid_kill;
 use crate::services::turn_lifecycle::*;
-use crate::services::turn_lifecycle::{HOST_GUARD_KEPT_PATH, force_kill_verdict};
 use poise::serenity_prelude::ChannelId;
 
-// A force-kill the registry can key reads the stored rows before its tombstone, stop
-// or kill; a missing row keeps main's name-only path, any other trace keeps the turn.
-#[tokio::test]
-async fn force_kill_stops_a_turn_only_after_the_host_guard_admits_it_pg() {
+#[test]
+fn force_kill_stops_a_turn_only_after_the_host_guard_admits_it_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().build().unwrap();
+    with_real_pid_kill(|| runtime.block_on(admitted_force_kills()));
+}
+
+async fn admitted_force_kills() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (shared, registry) = runtime(&pool).await;
-    for (n, stored) in Stored::ALL.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_299_501_000_000 + n as u64);
-        let name = format!("AgentDesk-claude-p4a-kill-{n}");
-        seed(
-            &pool,
-            &channel_key(&shared, &name),
-            &name,
-            channel.get(),
-            stored,
-        )
-        .await;
-        let token = busy_turn(&shared, channel, &name).await;
+    let kill = async |channel, tmux_name| {
         let target = TurnLifecycleTarget {
             provider: Some(ProviderKind::Claude),
             channel_id: Some(channel),
-            tmux_name: name.clone(),
+            tmux_name,
         };
-        let result = force_kill_turn(Some(&registry), &target, "p4a host guard", "p4a").await;
-        let admitted = matches!(stored, Stored::Legacy | Stored::Missing);
-        assert_eq!(
-            result.lifecycle_path != HOST_GUARD_KEPT_PATH,
-            admitted,
-            "{stored:?}"
-        );
-        assert_eq!(
-            !turn_kept(&shared, channel, &token).await,
-            admitted,
-            "{stored:?}"
-        );
+        force_kill_turn(Some(&registry), &target, "p4a host guard", "p4a").await
+    };
+    for (n, stored) in Stored::ALL.into_iter().enumerate() {
+        let channel = ChannelId::new(1_479_671_299_501_000_000 + n as u64);
+        let name = format!("AgentDesk-claude-p4a-kill-{n}");
+        let key = channel_key(&shared, &name);
+        seed(&pool, &key, &name, channel.get(), stored).await;
+        let token = busy_turn(&shared, channel, &name).await;
+        assert!(kill(channel, name).await.host_guard_kept(), "{stored:?}");
+        assert!(turn_kept(&shared, channel, &token).await, "{stored:?}");
     }
+
+    let channel = ChannelId::new(1_479_671_299_668_000_000);
+    let token = nameless_turn(&shared, channel).await;
+    let unverified = kill(channel, String::new()).await;
+    assert!(unverified.host_guard_kept(), "no child was captured");
+    assert!(mailbox_turn_active(&shared, channel).await);
+    let mut child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn_reaping()
+        .unwrap();
+    token.store_child_pid(child.id());
+    let killed = kill(channel, String::new()).await;
+    assert!(!killed.host_guard_kept(), "{killed:?}");
+    assert_eq!(killed.mailbox_foreground_free, Some(true));
+    assert!(!mailbox_turn_active(&shared, channel).await);
+    let exited = child.wait().unwrap();
+    assert!(!exited.success(), "the verified child was killed");
     pool.close().await;
     db.drop().await;
-}
-
-// A kill carries out its verdict: a marker that turns Herdr after the verdict does not make
-// the cleanup judge the host again, while a cleanup with no verdict still reads it.
-#[test]
-fn force_kill_follows_its_verdict_when_the_marker_changes_after_it_pg() {
-    use crate::services::provider::cancel_token_cleanup::executor::{
-        CleanupRequest, TmuxCleanupIntent, tmux_kill_dispatches_for_test,
-        with_executor_dispatch_seam,
-    };
-    // The runtime root (env lock) comes before the dispatch seam, as in the stop host tests.
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let mut executor = tokio::runtime::Builder::new_current_thread();
-    let executor = executor.enable_all().build().unwrap();
-    with_executor_dispatch_seam(|| {
-        executor.block_on(async {
-            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-            let pool = db.connect_and_migrate().await;
-            let (shared, registry) = runtime(&pool).await;
-            let channel = ChannelId::new(1_479_671_299_668_000_000);
-            let name = "AgentDesk-claude-p4r-marker-after";
-            let key = channel_key(&shared, name);
-            seed(&pool, &key, name, channel.get(), Stored::Legacy).await;
-            busy_turn(&shared, channel, name).await;
-            let target = TurnLifecycleTarget {
-                provider: Some(ProviderKind::Claude),
-                channel_id: Some(channel),
-                tmux_name: name.to_string(),
-            };
-            let verdict = force_kill_verdict(Some(&registry), &target, None).await;
-            assert!(!verdict.kept(), "the legacy session is admitted");
-            let marker = session_host::session_temp_path(name, "host_kind");
-            std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-            std::fs::write(&marker, "herdr").unwrap();
-            let kills = tmux_kill_dispatches_for_test();
-            let kill = force_kill_turn_with_verdict(Some(&registry), verdict, "marker", "p4r");
-            assert!(!kill.await.host_guard_kept());
-            let dispatched = tmux_kill_dispatches_for_test() - kills;
-            assert_eq!(dispatched, 0, "no retired host receives a kill");
-            let other = crate::services::provider::CancelToken::new();
-            other.bind_unmanaged_session_name(name);
-            let outcome = other.request_cleanup(CleanupRequest {
-                cancel_source: "no verdict".to_string(),
-                intent: TmuxCleanupIntent::CleanupSession,
-                termination_reason: Some("p4r"),
-                hard_stop_target: None,
-            });
-            assert!(
-                outcome.host_refused,
-                "a cleanup with no verdict still reads the marker"
-            );
-            assert_eq!(tmux_kill_dispatches_for_test() - kills, 0);
-            pool.close().await;
-            db.drop().await;
-        })
-    });
 }

@@ -810,7 +810,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .await;
         let registry = Arc::new(HealthRegistry::new());
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
-        let pane = InjectPane::new(7_896_451, "external");
+        let pane = InjectPane::hosted(7_896_451, "external", &pool, &runtime.token_hash).await;
         pane.set("fail_paste", "");
         let capture = Fake::default();
         let app = handoff_app(

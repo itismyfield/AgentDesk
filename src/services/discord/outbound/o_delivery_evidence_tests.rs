@@ -917,26 +917,6 @@ async fn i8529_trimmed_post_response_confirms_split_pieces() {
             .await
             .is_some()
     );
-    let (http, _http) = f.http().await;
-    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    assert!(
-        tail(
-            &http,
-            &shared,
-            Frame {
-                provider: &ProviderKind::Claude,
-                channel: serenity::ChannelId::new(f.row.channel_id),
-                path: &f.source.path,
-                file: (f.source.dev, f.source.ino),
-                range: (0, f.row.last_offset),
-                body: &f.body,
-                sent: first.body_end,
-            },
-            deadline,
-        )
-        .await
-        .is_some()
-    );
     assert_eq!(f.port.reads.load(Ordering::SeqCst), 0);
     assert_eq!(f.get_calls.load(Ordering::SeqCst), 0);
     assert_eq!(content_transforms(f.row.channel_id), 0);

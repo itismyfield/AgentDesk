@@ -64,7 +64,7 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 |`src/services/cluster/intake_router_hook/owner_record/event.rs:167` (`reserve_on_tx`)|상속 tx(:81) ← custody.rs:153 → :230/:270|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|cluster owner 변경; 서비스 SOURCE=routing_transition|
 |`src/services/cluster/intake_router_hook/owner_record/output.rs:133` (`enqueue_on_tx`)|상속 tx(:129); Scope acquire가 output.rs:62에서 시작|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 producer의 OutboxMessage·artifact 전달; 내용/동적 source를 새로 만들지 않음|
 |`src/services/cluster/intake_router_hook/owner_record/plan.rs:204` (`release_held`)|`src/services/cluster/intake_router_hook/owner_record/plan.rs:192`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|cluster 보류 plan 해제; lifecycle_notifier|
-|`src/services/codex_tui/input/submission.rs:67` (`enqueue_draft_notice`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|Codex 제출/사용자 초안 거절 lifecycle; lifecycle_notifier|
+|`src/services/codex_tui/input/submission.rs` (T3 이전 67행) (`enqueue_draft_notice`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|Codex 제출/사용자 초안 거절 lifecycle; lifecycle_notifier|
 |`src/services/discord/health/recovery/stall_alert.rs:181` (`enqueue_stall_page`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|stall watchdog 시스템; stall_watchdog|
 |`src/services/discord/inflight/removal/custody_notice.rs:105` (`enqueue_custody_notices`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|boot custody 복구 안내; boot_custody_notice|
 |`src/services/discord/outbound/send_gate.rs:447` (`is_allowed_send_source_for`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|송신 시점; SQL tx 밖|공유 direct-send 승인 gate; outbox INSERT caller 아님; 요청 source/caller 입력|
@@ -135,7 +135,7 @@ raw `Option<&str>`와 원문 source/reason/session을 보유하는 값 생성이
 |`src/server/routes/message_outbox.rs:173` (`enqueue_monitor_alert`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|monitor-alert API 명령(에이전트/운영 도구); 서비스 고정 auto-queue-monitor|
 |`src/services/cluster/intake_router_hook/owner_record/event.rs:169` (`reserve_on_tx`)|상속 tx(:81) ← custody.rs:153 → :230/:270|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|cluster owner 변경; 서비스 SOURCE=routing_transition|
 |`src/services/cluster/intake_router_hook/owner_record/plan.rs:206` (`release_held`)|`src/services/cluster/intake_router_hook/owner_record/plan.rs:192`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|cluster 보류 plan 해제; lifecycle_notifier|
-|`src/services/codex_tui/input/submission.rs:69` (`enqueue_draft_notice`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|Codex 제출/사용자 초안 거절 lifecycle; lifecycle_notifier|
+|`src/services/codex_tui/input/submission.rs` (T3 이전 69행) (`enqueue_draft_notice`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|Codex 제출/사용자 초안 거절 lifecycle; lifecycle_notifier|
 |`src/services/discord/health/recovery/stall_alert.rs:183` (`enqueue_stall_page`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|stall watchdog 시스템; stall_watchdog|
 |`src/services/discord/inflight/removal/custody_notice.rs:96` (`enqueue_custody_notices`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|boot custody 복구 안내; boot_custody_notice|
 |`src/services/discord/queue_io/retained_notice.rs:42` (`enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|retained 사용자 입력·초안 복구 안내; retained_input_notice|

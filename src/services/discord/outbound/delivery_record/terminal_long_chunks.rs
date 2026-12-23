@@ -28,14 +28,6 @@ pub struct WatcherDeliveryMutation {
     identity: WatcherDeliveryIdentity,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GuardedWatcherDeliveryResult {
-    Persisted,
-    AdvancedWithoutProof,
-    LandedStale,
-    LandedUnrecorded,
-}
-
 pub fn begin_watcher_delivery_mutation(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -99,46 +91,5 @@ impl WatcherDeliveryMutation {
             terminal_anchor_msg_id,
             delivered_body,
         )
-    }
-}
-
-pub fn record_watcher_terminal_delivery(
-    target: WatcherDeliveryTarget<'_>,
-    identity: WatcherDeliveryIdentity,
-    range: (u64, u64),
-    last_chunk_anchor_msg_id: Option<u64>,
-    delivered_body: &str,
-) -> GuardedWatcherDeliveryResult {
-    let Some(mutation) = begin_watcher_delivery_mutation(
-        target.shared,
-        target.channel_id,
-        target.tmux_session_name,
-        identity,
-    ) else {
-        tracing::warn!(
-            provider = target.provider.as_str(),
-            channel_id = target.channel_id.get(),
-            range = ?range,
-            "watcher frontier reset after delivery lease capture"
-        );
-        return GuardedWatcherDeliveryResult::LandedStale;
-    };
-    if !mutation.advance(
-        target,
-        range.1,
-        "src/services/discord/tmux_watcher/terminal_long_chunks.rs:guarded_watcher_advance",
-    ) {
-        tracing::warn!(
-            provider = target.provider.as_str(),
-            channel_id = target.channel_id.get(),
-            range = ?range,
-            "watcher frontier changed before durable record"
-        );
-        return GuardedWatcherDeliveryResult::LandedStale;
-    }
-    if mutation.persist(target, range, last_chunk_anchor_msg_id, delivered_body) {
-        GuardedWatcherDeliveryResult::Persisted
-    } else {
-        GuardedWatcherDeliveryResult::LandedUnrecorded
     }
 }

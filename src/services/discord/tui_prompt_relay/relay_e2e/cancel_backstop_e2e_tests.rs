@@ -1,8 +1,7 @@
 //! Cancelled foreground ownership through real intake, dequeue, provider and relay.
 
-use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::discord_mock::USER_ID;
@@ -10,7 +9,7 @@ use super::stop_command_catch_up_e2e::{hold_a_turn, queued_ids, recent_snowflake
 use super::{AbortOnDrop, RelayE2eHarness, wait_until};
 use crate::config::test_env_lock::{SharedTestEnvLockGuard, acquire_shared_test_env_lock};
 use crate::services::discord::{self as discord, inflight, mailbox_snapshot, queue_io};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::ProviderKind;
 
 const WAIT: Duration = Duration::from_secs(15);
 const Q: &str = "i6016 preserved queued question [cancel-reclaim-q]";
@@ -18,14 +17,6 @@ const CLAUDE: ProviderKind = ProviderKind::Claude;
 
 fn fixture_env_lock() -> SharedTestEnvLockGuard {
     acquire_shared_test_env_lock()
-}
-
-fn set_fixture_path(
-    _env_lock: &crate::config_live_reload::TestLiveGuard,
-    key: &'static str,
-    value: &Path,
-) -> crate::config::TestEnvVarGuard {
-    crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(key, value)
 }
 
 async fn harness() -> RelayE2eHarness {
@@ -62,40 +53,6 @@ fn run_scenario(scenario: impl std::future::Future<Output = ()>) {
         .build()
         .unwrap()
         .block_on(scenario);
-}
-
-fn seed_row(
-    h: &RelayE2eHarness,
-    active: u64,
-    token: &CancelToken,
-    tmux: Option<&str>,
-    output: Option<&Path>,
-) -> inflight::InflightTurnState {
-    let mut row = inflight::InflightTurnState::new(
-        CLAUDE,
-        h.channel_id.get(),
-        None,
-        USER_ID,
-        active,
-        0,
-        "previous turn before its bridge disappeared".to_string(),
-        None,
-        tmux.map(str::to_string),
-        output.map(|path| path.display().to_string()),
-        None,
-        0,
-    );
-    row.turn_nonce = token.turn_nonce().map(str::to_string);
-    row.turn_start_offset = Some(0);
-    inflight::save_inflight_state(&row).expect("seed the isolated inflight row");
-    inflight::load_inflight_state_read_only(&CLAUDE, h.channel_id.get())
-        .expect("the fixture row was persisted")
-}
-
-fn write_row(row: &inflight::InflightTurnState) {
-    let root = discord::runtime_store::discord_inflight_root().expect("isolated inflight root");
-    let path = inflight::inflight_state_path(&root, &CLAUDE, row.channel_id);
-    std::fs::write(path, serde_json::to_vec_pretty(row).unwrap()).expect("write fixture row");
 }
 
 fn clear_row(h: &RelayE2eHarness, active: u64) {

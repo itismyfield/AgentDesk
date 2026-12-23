@@ -184,18 +184,14 @@ except ModuleNotFoundError:  # imported from a repo-root unittest
 EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
     # -- store 1: durable delivery record ------------------------------------
     "write_delivered_frontier": {},
-    "commit_ordered_jsonl_range": {
-        "src/services/discord/session_relay_sink.rs": 1,
-    },
+    "commit_ordered_jsonl_range": {},
     "reanchor_current_generation_frontier": {
         "src/services/discord/tui_prompt_relay/claude_idle_runtime.rs": 1,
     },
     "record_watcher_owner_channel_context": {
         "src/services/discord/inflight/model.rs": 1,
     },
-    "record_delivered_content_fingerprint": {
-        "src/services/discord/session_relay_sink.rs": 1,
-    },
+    "record_delivered_content_fingerprint": {},
     # -- store 1: the shadow-mirror funnel and its three entry points ---------
     # 4 -> 3 in the T6 unrecorded dead-code sweep slice 1: the unwired
     # `shadow_mirror_same_channel_frontier_with_body` entry point (zero
@@ -217,7 +213,7 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
         "src/services/discord/turn_bridge/terminal_controller_cutover.rs": 2,
     },
     "record_watcher_terminal_delivery": {
-        "src/services/discord/outbound/delivery_record/terminal_long_chunks.rs": 2,
+        "src/services/discord/outbound/delivery_record/terminal_long_chunks.rs": 1,
     },
     "record_recovery_terminal_delivery": {},
     # -- store 1: write APIs with no production caller, pinned at zero -------
@@ -239,18 +235,9 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
     "delete_record": {},
     "shadow_mirror_same_channel_frontier_with_body": {},
     # -- store 1 + store 3: the fresh-sink family's mutation funnel -----------
-    "begin_sink_delivery_mutation": {
-        "src/services/discord/session_relay_sink/delivery_frontier.rs": 1,
-        "src/services/discord/session_relay_sink/short_controller.rs": 1,
-    },
-    "persist_sink_delivery": {
-        "src/services/discord/session_relay_sink/delivery_frontier.rs": 1,
-        "src/services/discord/session_relay_sink/short_controller.rs": 1,
-    },
-    "finish_sink_delivery": {
-        "src/services/discord/session_relay_sink.rs": 3,
-        "src/services/discord/session_relay_sink/task_notification_context.rs": 1,
-    },
+    "begin_sink_delivery_mutation": {},
+    "persist_sink_delivery": {},
+    "finish_sink_delivery": {},
     # -- store 2: completed-turn ledger --------------------------------------
     # The unknown-generation branch lacks a pinned episode.
     "append_completed_turn": {
@@ -267,11 +254,7 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
         "src/services/discord/queue_io/turn_admission.rs": 1,
     },
     # -- store 3: in-memory watermark CAS ------------------------------------
-    # delivery_commit.rs: the fenced terminal advance and the O-delegated idle advance.
-    "advance_watcher_confirmed_end": {
-        "src/services/discord/session_relay_sink.rs": 1,
-        "src/services/discord/session_relay_sink/delivery_commit.rs": 2,
-    },
+    "advance_watcher_confirmed_end": {},
     "advance_watcher_confirmed_end_for_generation": {
         "src/services/discord/outbound/delivery_record/terminal_long_chunks.rs": 1,
     },
@@ -292,10 +275,9 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
         "src/services/discord/turn_bridge/terminal_controller_cutover.rs": 1,
     },
     # Qualified key: this is a receiver-including TmuxRelayCoord method.
-    "TmuxRelayCoord::reset_confirmed_frontier": {
-    },
+    "TmuxRelayCoord::reset_confirmed_frontier": {},
     "TmuxRelayCoord::reset_confirmed_frontier_with_generation": {
-        "src/services/discord/session_relay_sink/idle_jsonl/relay_watermark.rs": 2,
+        "src/services/discord/relay_coord/watermark.rs": 2,
         "src/services/discord/relay_health/frontier.rs": 1,
     },
     "TmuxRelayCoord::advance_untyped_frontier": {

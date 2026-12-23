@@ -454,7 +454,7 @@ fn pane_command(
     evidence::write_snapshot(
         settings.logical,
         &settings.snapshot,
-        Some(&context.execution_nonce),
+        &context.execution_nonce,
     )?;
     Ok(command)
 }
@@ -690,7 +690,11 @@ pub fn record_launch_for_test(
     mut options: CodexLaunchOptions,
 ) -> Result<(), String> {
     options.reasoning_effort = super::effort::resolve(options.reasoning_effort.as_deref(), None);
-    evidence::write(logical, &options, Some(nonce))
+    evidence::write_snapshot(
+        logical,
+        &evidence::LaunchOptionsSnapshot::of(&options),
+        nonce,
+    )
 }
 
 /// The launch-options check of a later prompt, for tests outside this module.

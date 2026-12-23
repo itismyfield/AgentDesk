@@ -16,8 +16,7 @@ acceptance_criteria:
     active user message, and no stale queued placeholder/pending-callback state.
 notes: |
   #2935 regression coverage. After a delivered Claude TUI response the
-  completion-quiescence gate (TUI_COMPLETION_QUIESCENCE_TIMEOUT, a 3s const in
-  src/services/discord/tmux.rs) must release the mailbox so the next prompt is
+  completion-quiescence gate (3s) must release the mailbox so the next prompt is
   not stranded as an indefinite queued placeholder. The 3s gate fires naturally
   at the turn boundary; deterministically *forcing* the timeout would require a
   production-source hook, so this scenario instead exercises the live relay path

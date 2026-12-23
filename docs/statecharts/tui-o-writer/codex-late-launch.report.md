@@ -91,7 +91,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 
 | 소비 경로 | 현재 코드 좌표 (`src/services/` 아래) | B가 지켜야 할 효과 |
 |---|---|---|
-| Cancel / user stop 진입 | `discord/commands/stop.rs:84-110`, `discord/turn_stop/judged_stop.rs:158-199`, `:320-420` | mailbox의 current token을 재확인. cancelled attempt의 checked prefix 재사용 금지 |
+| Cancel / user stop 진입 | `discord/commands/stop.rs:84-110`, `discord/turn_stop/judged_stop.rs:158-199`, T3 이전 320–420행 | mailbox의 current token을 재확인. cancelled attempt의 checked prefix 재사용 금지 |
 | native preserve-stop | [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L55-L92), `:195-281`, `codex_stop_delivery.rs:416` | source incarnation과 turn nonce를 함께 유지. buffered output이 있다고 legacy completion으로 강제 정리하지 않음 |
 | clear commit/retire | `discord/commands/control.rs:510-564`, `control/clear_teardown.rs:61-132`, [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L83-L113), `:205` | 기존 clear boundary/retirement commit 뒤 이전 prefix·baseline을 폐기; confirmed end가 없으면 retirement 권한 확대 금지 |
 | Terminate / teardown | [T3 이전 provider teardown](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/provider_teardown.rs#L40-L82), `session_resume.rs` (`perform_resume_rebind`, `clear_resume_runtime_binding`), `discord/commands/control/clear_teardown.rs:139-201`, `discord/herdr_terminate.rs:223`, `:401` (HTTP 진입은 `src/server/routes/herdr_terminate.rs:40`) | 기존 clearance/execution exclusion만 사용. takeover용 오류가 새로운 kill/delete 허가가 되지 않음 |
@@ -111,7 +111,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | argv create / observe | [T3 이전 first input](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/tui_session_launch/first_input.rs#L45-L55), `:171`, [T3 이전 tail launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/tail_launch.rs#L104) | modal 유무; provider 출력과 actor는 독립 |
 | fresh discovery | [T3 이전 handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/rollout_tail/handoff.rs#L70-L89) | binding absent/present; 발견 자체는 권한 아님 |
 | warm/resume discovery | `codex_tui/rollout_tail.rs:295`, `:420`, `:443`, [T3 이전 tail launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/tail_launch.rs#L75-L99) | 기존 resume proof/offset 유지 |
-| post-tail binding | `codex/tui_session_launch.rs:431`, `codex.rs:556`, `codex_tui/session.rs:304-375` | lateBefore 바인딩 순서 |
+| post-tail binding | `codex/tui_session_launch.rs` (T3 이전 431행), `codex.rs:556`, `codex_tui/session.rs:304-375` | lateBefore 바인딩 순서 |
 | ordinary hook / launched publication | `tui_prompt_dedupe/runtime_binding/codex_hook.rs:15`, `:299-345`, `:441`, `runtime_binding.rs:257-273` | current incarnation authority 확인. shadow first proof(:93-192)는 publication이 아님 |
 | verified ingress / resolution | `runtime_binding/codex_verified.rs:534`, `:616`, `:732`, `:771`, [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L361) | verified proof는 별도. cold 변경으로 우회 금지 |
 | durable event / wake | `tui_prompt_dedupe/binding_events.rs:564-589`, `tui_o/writer/late_adopt.rs:25-35` | bind와 check가 별도 전이 |
@@ -122,7 +122,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | fence / final recheck | `late_adopt/codex.rs:255-286`, `:314-347`, `writer/activation.rs:195-246` | checked 뒤 output 증가; 전송 0/1, unsafe commit 여부 |
 | body claim | `tui_o/channel_policy/adoption.rs:294-343` | Legacy sends 0/1. 1은 첫 send 시작 사실이며 무제한 운영 counter를 1로 제한했다는 뜻 아님 |
 | lifecycle 경로 (전 행은 위 표) | `judged_stop.rs:174`, `native_stop.rs:58`, `control.rs:510`, `clear_teardown.rs:61`, [T3 이전 provider teardown](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/provider_teardown.rs#L75), `host/recover.rs:47` | live/restarted/cancelled/terminated/cleared/stopped. 환경이 한 번 무효화. current/old nonce를 문자열 숫자로 invent하지 않음 |
-| startup reason | `codex_tui/rollout_tail/legacy_selection.rs:14-31`, `codex_tui/input.rs` | waiting/timeout/reasonedFailure |
+| startup reason | `codex_tui/rollout_tail/legacy_selection.rs:14-31` (삭제됨), `codex_tui/input.rs` | waiting/timeout/reasonedFailure |
 
 `lateRevision`은 0(출력 없음), 1(첫 출력까지), 2(checked buffered prefix 뒤 한 번 더 기록이 추가됨)의 유한 ghost다. `lateCheckedRevision`은 initial judge가 읽은 revision이며, 둘이 다르면 eligible append도 Again→재판정해야 한다. `lateCheckedOutput`은 initial에서 buffered 출력을 봤는지 보존하여 그 경우에만 final 재분류를 생략하는 mutant를 표현한다. `LateAppend`는 최신 전체 prefix 분류를 eligible/식별 불가/두 번째 입력/다른 턴/rewrite 중 하나로 바꾼다. append를 무제한 기록열로 모델링하지 않는다.
 

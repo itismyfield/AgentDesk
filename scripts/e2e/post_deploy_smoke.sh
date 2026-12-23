@@ -404,16 +404,7 @@ PYTHON
 }
 
 post_deploy_smoke_herdr_endpoint() (
-    cd "$REPO" || exit 1
-    PYTHONPATH="$REPO/scripts/e2e${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
-import sys
-from pathlib import Path
-from post_deploy_relay_continuity import cell_herdr_endpoint
-endpoint = cell_herdr_endpoint(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
-if not endpoint:
-    raise SystemExit("Herdr cell endpoint is not configured")
-print(endpoint)
-' "$@"
+    cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py cell-endpoint --config "$1" --cell "$2" --channel-id "$3"
 )
 
 post_deploy_smoke_run_driver() (

@@ -9,8 +9,8 @@ pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
 pub use runtime_settings::{
-    ExecutionIdentityMode, ProviderConfig, PublicationPermitMode, RelayVerdictSource,
-    RuntimeSettingsConfig, default_provider_tui_hosting,
+    ProviderConfig, PublicationPermitMode, RelayVerdictSource, RuntimeSettingsConfig,
+    default_provider_tui_hosting,
 };
 /// Runtime-validation fixtures for the tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -359,73 +359,6 @@ mod runtime_hook_registry_config_tests {
         let empty: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
         assert_eq!(empty.tui_hook_buffer_ttl_secs, None);
         assert_eq!(empty.tui_unclaimed_stop_delay_ms, None);
-    }
-
-    #[test]
-    fn execution_identity_mode_defaults_legacy_and_round_trips() {
-        let default = RuntimeSettingsConfig::default();
-        assert_eq!(
-            default.execution_identity_mode,
-            ExecutionIdentityMode::Legacy
-        );
-        assert!(
-            !serde_yaml::to_string(&default)
-                .expect("serialize default runtime")
-                .contains("execution_identity_mode")
-        );
-
-        let absent: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(
-            absent.execution_identity_mode,
-            ExecutionIdentityMode::Legacy
-        );
-        assert!(
-            !absent
-                .execution_identity_mode
-                .records_identity_observations()
-        );
-        assert!(
-            !absent
-                .execution_identity_mode
-                .denies_on_incarnation_mismatch()
-        );
-        // #5399: the default consumes no comparison, so it reads no marker.
-        assert!(!absent.execution_identity_mode.consults_spawn_nonce());
-        assert!(
-            ExecutionIdentityMode::Observe.consults_spawn_nonce()
-                && ExecutionIdentityMode::Enforce.consults_spawn_nonce(),
-            "a mode that counts or refuses must keep its read"
-        );
-        assert!(is_default(&absent));
-
-        for mode in [
-            ExecutionIdentityMode::Legacy,
-            ExecutionIdentityMode::Observe,
-            ExecutionIdentityMode::Enforce,
-        ] {
-            let yaml = format!(
-                "execution_identity_mode: {}\n",
-                serde_yaml::to_value(mode)
-                    .expect("serialize mode")
-                    .as_str()
-                    .expect("mode serializes as a string")
-            );
-            let parsed: RuntimeSettingsConfig =
-                serde_yaml::from_str(&yaml).expect("parse execution identity mode");
-            assert_eq!(parsed.execution_identity_mode, mode);
-            assert_eq!(
-                is_default(&parsed),
-                mode == ExecutionIdentityMode::Legacy,
-                "a non-Legacy mode must keep the runtime section serialized"
-            );
-            assert_eq!(
-                serde_yaml::from_str::<RuntimeSettingsConfig>(
-                    &serde_yaml::to_string(&parsed).expect("serialize runtime")
-                )
-                .expect("reparse runtime"),
-                parsed
-            );
-        }
     }
 
     #[test]

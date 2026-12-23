@@ -233,7 +233,7 @@ identity agree. The waiting input remains queued.
 
 | Transition | Code coordinates |
 |---|---|
-| `HttpExpire` | `src/db/dispatched_sessions.rs:1207` |
+| `HttpExpire` | `src/db/dispatched_sessions.rs` (pre-T3 line 1207) |
 | `HttpForward` | `src/services/session_forwarding/acp_cancel.rs:34` and `src/services/session_forwarding/acp_cancel.rs:77` |
 | `HttpOwnerMoves` | The receiver fence compares the advertised owner, current row owner and receiving node at `src/services/session_forwarding.rs:86`. |
 | `HttpSocketReused` | The relay compares the destination, nonce, log ID and owner at `src/services/agy_acp/relay/cancel.rs:44`. |

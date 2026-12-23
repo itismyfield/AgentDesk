@@ -81,6 +81,43 @@ static PROVIDER_RUNTIME_MODE_BY_CHANNEL: LazyLock<RwLock<BTreeMap<(String, u64),
 #[cfg(any(test, feature = "test-support"))]
 pub static TEST_CONFIG_LOCK: LazyLock<std::sync::Mutex<()>> = LazyLock::new(Default::default);
 
+#[cfg(any(test, feature = "test-support"))]
+pub struct ForcedHosting {
+    previous: Config,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ForcedHosting {
+    pub fn install(config: &Config) -> Self {
+        let lock = TEST_CONFIG_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = crate::config_live_reload::current()
+            .map(|config| (*config).clone())
+            .unwrap_or_default();
+        install_provider_hosting_config(config);
+        Self {
+            previous,
+            _lock: lock,
+        }
+    }
+
+    pub fn non_terminal(provider: &str) -> Self {
+        let mut config = Config::default();
+        let hosting = config.providers.entry(provider.into()).or_default();
+        hosting.tui_hosting = Some(false);
+        Self::install(&config)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for ForcedHosting {
+    fn drop(&mut self) {
+        install_provider_hosting_config(&self.previous);
+    }
+}
+
 pub fn install_provider_hosting_config(config: &Config) {
     let mut values = BTreeMap::new();
     for provider_id in crate::services::provider::supported_provider_ids() {

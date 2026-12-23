@@ -566,7 +566,7 @@ typed states, never wildcards" 원칙의 연장이다.
 - `is_harness_control_assistant_record()`로 harness 제어 레코드 제외
 
 **[제안] 이 규칙을 계약 문서에 명문화하고, Rust/Python 양쪽이 동일한 golden fixture
-코퍼스(`tests/fixtures/relay_obligation/*.jsonl`)로 검증되게 한다.**
+코퍼스(`tests/fixtures/relay_obligation/` (삭제됨)의 `*.jsonl`)로 검증되게 한다.**
 fixture 불일치는 CI 실패다. 이것은 S1의 인수 조건이며 선택 사항이 아니다(§10-A4).
 
 ### 2.5 좌표계 — 새 좌표를 만들지 않는다
@@ -1112,7 +1112,7 @@ typed outcome 원칙(`Delivered`/`FreshDelivered`/`NotDelivered`/`Unknown`)과 �
 > I14의 "컴파일러가 강제한다"와 I15의 타입 제약 주장은 **철회**됐다(소스 린트/리팩터로 대체).
 
 #### I13. 도달 의무는 확정 영수증으로만 소멸한다
-- Definition: `ReachabilityObligation` (신규, `health/reachability/obligation.rs`).
+- Definition: `ReachabilityObligation` (신규, `health/reachability/obligation.rs` (삭제됨)).
 - Producer: 의무 프로버가 독립 해결한 트랜스크립트에서 assistant text range를 산출.
 - Consumer: `ReachabilityVerdict` 계산.
 - Invariant: 의무는 `ConfirmedDeliveryReceipt`(E1) **및** `DeliveredCommit`(E2)이
@@ -1270,7 +1270,7 @@ cargo test --lib services::discord::outbound::receipt_index::tests         -- --
 |---|---|---|
 | `mod.rs` | 타입 재export, 틱 진입점 | ≤120 |
 | `discovery.rs` | 트랜스크립트 독립 해결 (readdir/stat/선택 규칙) | ≤280 |
-| `obligation.rs` | JSONL 파싱 → assistant text range 산출 (§2.4 규칙) | ≤320 |
+| `obligation.rs` (삭제됨) | JSONL 파싱 → assistant text range 산출 (§2.4 규칙) | ≤320 |
 | `ledger.rs` | sidecar 원장 read/write (flock + atomic_write) | ≤240 |
 | `verdict.rs` | 뺄셈 + `ReachabilityVerdict` 합성 (순수 함수) | ≤200 |
 | `divergence.rs` (S4) | 행 좌표 ↔ 해결 좌표 비교 | ≤260 |

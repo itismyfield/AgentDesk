@@ -55,11 +55,6 @@ impl Log {
             .matches(text)
             .count()
     }
-
-    #[cfg(unix)]
-    pub(super) fn contents(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
 }
 
 struct PgOutage {

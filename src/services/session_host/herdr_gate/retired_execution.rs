@@ -195,5 +195,5 @@ impl RetiredEnd {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[path = "retired_execution_tests.rs"]
+#[path = "legacy_return_tests.rs"]
 pub mod tests;

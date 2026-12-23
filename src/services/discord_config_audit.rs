@@ -679,7 +679,7 @@ mod config_secret_write_tests {
             }}}
         });
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let load = |default, explicit, tmux| {
+        let load = |default, explicit, tmux: &[&str]| {
             let mut config = config.clone();
             let hosts = &mut config["session_hosts"];
             hosts["herdr"]["default_endpoint"] = serde_json::json!(default);
@@ -689,31 +689,22 @@ mod config_secret_write_tests {
             load_runtime_config(root)
         };
         let pinned = BTreeMap::from([("42", "pinned")]);
-        for (default, explicit, tmux, expected, missing) in [
+        for (default, explicit, expected, missing) in [
             (
                 Some("local"),
                 BTreeMap::new(),
-                vec![],
                 [Some("local"), Some("local")],
                 false,
             ),
             (
                 Some("local"),
                 pinned.clone(),
-                vec!["41"],
-                [None, Some("pinned")],
+                [Some("local"), Some("pinned")],
                 false,
             ),
-            (
-                None,
-                pinned.clone(),
-                vec!["41"],
-                [None, Some("pinned")],
-                false,
-            ),
-            (None, pinned, vec![], [None, Some("pinned")], true),
+            (None, pinned, [None, Some("pinned")], true),
         ] {
-            let loaded = load(default, explicit, tmux).unwrap();
+            let loaded = load(default, explicit, &[]).unwrap();
             let boot = BootSessionHosts::from_config(&loaded.config).unwrap();
             let endpoint = |id| {
                 boot.herdr_endpoint(id)
@@ -733,14 +724,14 @@ mod config_secret_write_tests {
             (
                 Some("unknown"),
                 BTreeMap::new(),
-                vec![],
+                &[][..],
                 "names unknown endpoint",
             ),
             (
                 None,
                 BTreeMap::from([("41", "local")]),
-                vec!["041"],
-                "is listed in both",
+                &["42"][..],
+                "tmux session hosting has been retired",
             ),
         ] {
             let error = load(default, explicit, tmux).unwrap_err();

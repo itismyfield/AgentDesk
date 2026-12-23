@@ -160,26 +160,6 @@ pub(in crate::services::discord) async fn external_turn_hold(
     }
 }
 
-/// The `/turn/start` hold: the row, then the transcript once a runtime owns the channel; without
-/// one the start itself fails.
-pub async fn external_turn_hold_for_start(
-    registry: Option<&HealthRegistry>,
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<ExternalHold> {
-    if external_turn_holds_channel(provider, channel_id) {
-        return Some(ExternalHold::Row);
-    }
-    if !crate::services::tui_o::turn_mode::transcript_turns(channel_id) {
-        return None;
-    }
-    let channel = ChannelId::new(channel_id);
-    let shared = resolve_direct_channel_shared(registry?, channel, provider)
-        .await
-        .ok()?;
-    external_turn_hold(&shared, provider, channel).await
-}
-
 #[async_trait]
 trait DeliveryPorts: Send + Sync {
     async fn external_hold(&self) -> Option<ExternalHold>;

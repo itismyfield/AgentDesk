@@ -15,14 +15,14 @@ A current active-pane=false scenario denies stop; that is not a model of every c
 
 | Model domain | Code origin and projection |
 |---|---|
-| actual idle/submitted/generation/tool; transcript busy/idle | `src/services/discord/turn_stop/claude_stop_delivery.rs:19`, `:150`; `claude_stop_pane.rs:5`. UserSubmitted alone has no generation evidence. |
+| actual idle/submitted/generation/tool; transcript busy/idle | `src/services/discord/turn_stop/claude_stop_delivery.rs:19`, pre-T3 line 150; `claude_stop_pane.rs:5`. UserSubmitted alone has no generation evidence. |
 | hint unknown/idle/busy; watcher absent/attached | [pre-T3 liveness L386](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/liveness.rs#L386), `:390`; [pre-T3 loop poll prologue L467](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/loop_poll_prologue.rs#L467); `turn_presence/activity.rs:1043`. |
 | one tool_use_id, pre/post open/closed, losses/reorder | `src/services/claude_tui/hook_bundle.rs:20`; `hook_server.rs:414`; `hook_server/hook_event.rs:11`. Pairing is proposed; accepted source classification is abstracted. |
 | one pending child, SubagentStop, exact terminal, process positive veto | `src/services/tmux_common.rs:518`; [pre-T3 tmux turn liveness L175](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tmux_turn_liveness.rs#L175); `claude_tui/hook_server.rs:430`. A process absence is not a completion proof. |
 | source epoch 1..2; one restart | #8080 `ClaudeReadiness.Restart`; `hook_server/hook_event.rs:46` carries captured binding context. |
 | presence present/missing | [pre-T3 tmux turn liveness L31](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tmux_turn_liveness.rs#L31); only the established Missing row cleanup is modeled as cleanup permission. Present remains Keep. |
 | one lease expiration and recovery | proposed 2-second generation lease / 30-second unmatched-tool lease are scaled to one Timeout. Timeout yields Unknown and cannot create Idle/kill permission. A new progress event, not rereading the same tail, renews a lease. This is an event-order proof, not a wall-clock upper-bound proof. |
-| separate stop check and send | `src/services/discord/turn_stop/claude_stop_delivery.rs:421` → `:428`. Token/source/composer fences protect ownership; they cannot lock provider completion. |
+| separate stop check and send | `src/services/discord/turn_stop/claude_stop_delivery.rs` (pre-T3 line 421) → pre-T3 line 428. Token/source/composer fences protect ownership; they cannot lock provider completion. |
 
 ## Rules and the physical boundary
 
@@ -45,7 +45,7 @@ The model's Current hint stays unknown even as new source progress arrives. [pre
 
 ### W2: physical completion between check and Escape
 
-Both physical-race configs show exactly three steps: check current generation authority → provider completes → physical send. Current code reads pane/binding/structured state in the `recheck` closure at `claude_stop_delivery.rs:545-575`, then `write` calls `send_keys(... Escape)` at `:580-588`. Neither the composer mutex nor the interrupt registry serializes Claude's own completion. Proposed source revalidation narrows wrong sends and preserves ownership fences, but cannot provide an absolute physical-state guarantee for this interval. The limitation remains in both configs and must not be reported as RED→GREEN.
+Both physical-race configs show exactly three steps: check current generation authority → provider completes → physical send. Current code reads pane/binding/structured state in the `recheck` closure at `claude_stop_delivery.rs` (pre-T3 lines 545–575), then `write` calls `send_keys(... Escape)` at pre-T3 lines 580–588. Neither the composer mutex nor the interrupt registry serializes Claude's own completion. Proposed source revalidation narrows wrong sends and preserves ownership fences, but cannot provide an absolute physical-state guarantee for this interval. The limitation remains in both configs and must not be reported as RED→GREEN.
 
 ### W3: current idle cleanup misses background-only work
 

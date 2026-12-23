@@ -347,6 +347,8 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
         );
         assert_eq!(HeadlessHost::dispatches(thread), 0);
         drop((tui, hosts));
+        let hosting =
+            crate::services::provider_hosting::ForcedHosting::non_terminal(provider.as_str());
         if index == 1 {
             host.hold_managed_row(parent);
             HeadlessHost::count_dispatches(parent);
@@ -443,7 +445,7 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             assert!(submitted.contains("routine queue check"), "{submitted}");
 
             HeadlessHost::count_dispatches(parent);
-            host.fail_termination();
+            drop(hosting);
             let invalid = json!({"channel_id":parent.to_string(),"prompt":"must not start","new_session":true});
             let (status, answer) = post(&app, &uri, &invalid.to_string()).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
@@ -1126,6 +1128,16 @@ mod s1a {
             seed_external_turn_row_for_tests(&ProviderKind::Claude, self.channel);
         }
 
+        async fn pane(&self) -> InjectPane {
+            InjectPane::hosted(
+                self.channel,
+                "external",
+                &self.pool,
+                &self.shared.token_hash,
+            )
+            .await
+        }
+
         async fn call(&self, enabled: bool, body: Value) -> Answer {
             deliver_with_probe(&self.app, "s1a-agent", enabled, self.probe(), &body).await
         }
@@ -1383,7 +1395,7 @@ mod s1a {
         assert_eq!(f.call(true, known).await, refused);
         f.assert_calls(1);
 
-        let pane = InjectPane::new(f.channel, "external");
+        let pane = f.pane().await;
         // The A-plan reads the pane once before its paste, so this veto now comes from a menu.
         pane.menu();
         inject_hook::fault_handback(f.channel, inject_hook::HandbackFault::AnswerLost);
@@ -1493,12 +1505,6 @@ mod s1a {
             ReplyObligation::new(f.pool.clone(), origin).contract()
         }
 
-        /// The composer folds the framed paste: header, contract, blank line, then `text`.
-        fn fold_contract(f: &Fixture, pane: &InjectPane, origin: &str, text: &str) {
-            let breaks = 3 + contract(f, origin).matches('\n').count();
-            pane.fold_paste(breaks + text.matches('\n').count());
-        }
-
         async fn queue(f: &Fixture) -> Vec<Intervention> {
             let mailboxes = f.shared.queue_fixture_parts().0;
             let channel = ChannelId::new(f.channel);
@@ -1551,8 +1557,7 @@ mod s1a {
         #[tokio::test(flavor = "current_thread")]
         async fn p1_2_e_binding_failure_zero_pane_effect() {
             let f = Fixture::create(8_624_524).await;
-            let pane = InjectPane::new(f.channel, "external");
-            fold_contract(&f, &pane, "bind-after", "status?");
+            let pane = f.pane().await;
             sqlx::raw_sql("CREATE FUNCTION s1b_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 's1b fault'; END $$; CREATE TRIGGER s1b_fault BEFORE UPDATE ON imsg_reply_obligations FOR EACH ROW WHEN (NEW.episode_key IS NOT NULL AND OLD.episode_key IS NULL) EXECUTE FUNCTION s1b_fault()")
                 .execute(&f.pool)
                 .await
@@ -1627,9 +1632,8 @@ mod s1a {
         #[tokio::test(flavor = "current_thread")]
         async fn handback_episode_isolation() {
             let f = Fixture::create(8_624_531).await;
-            let pane = InjectPane::new(f.channel, "external");
+            let pane = f.pane().await;
             let joined = "p:0/JOINED";
-            fold_contract(&f, &pane, joined, "status?");
             let answer = f.call(true, input(Some(joined), "status?", 200)).await;
             assert_eq!(answer.1["delivery"], "injected", "{}", answer.1);
             let e0 = f.row(joined).await.episode_key.unwrap();

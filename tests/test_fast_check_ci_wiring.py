@@ -52,11 +52,9 @@ CFG_SHIM_CONSUMERS = (
     "src/services/discord/router/intake_dispatch/tests.rs",
     "src/services/discord/runtime_bootstrap/recovery_flush.rs",
     "src/services/discord/turn_finalizer.rs",
-    "src/services/discord/destructive_cancel_gate.rs",
     "src/services/discord/placeholder_live_events/tests.rs",
     "src/services/discord/tui_prompt_relay/tests.rs",
     "src/services/discord/tui_prompt_relay/relay_ownership.rs",
-    "src/services/discord/tui_prompt_relay/synthetic_start/claim.rs",
 )
 UNREACHABLE_RUST_FILES = (
     ("src/services/discord/turn_finalizer/transcript_lines/provider_output_guard_tests.rs",

@@ -248,7 +248,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `absence_launch (T3 이전),149,283,293` | 기존 거절·Source 검증 유지, under-source cleanup outer fence | ARecheck; 기존 caller 권한 불변 |
 | `tmux_common/session_markers.rs:125`, `tmux_common.rs:1183,1196` | 정상 writer/cleanup과 under-authority variant가 같은 물리 fence 참여. A는 broad cleanup 호출 금지 | AUnlinkCanonical/AUnlinkAlias의 구현 전제 |
 | `clear_relaunch (T3 이전),220` | 기존 explicit_clear Source closure 앞 fence | AChange(epoch), 권한 불변 |
-| `discord/commands/control/clear_teardown/execution_cleanup.rs:283,298`, `managed_reset.rs:78,117` | fence→try Source, 기존 end/kill 판단 유지. 경합 Retry | AChange(epoch), 권한 불변 |
+| `discord/commands/control/clear_teardown/execution_cleanup.rs:283,298`, `managed_reset.rs (T3 이전 78행),117` | fence→try Source, 기존 end/kill 판단 유지. 경합 Retry | AChange(epoch), 권한 불변 |
 | `herdr_launch/runtime_marker.rs:14,26,68,91` | 기존 Fresh/Retired host·nonce·Missing 관문 유지, outer fence | A와 별도 nonce 엄격 경로 |
 | `session_backend.rs:368,383,507` | process registry present는 정리 불가. 기존 process launch/termination 권한을 A에서 호출하지 않음 | AObserve의 probe/owner evidence; 실제 insert 경합 시험 |
 | `provider_dispatch/owner_input.rs:699,704,852,859,875` | A prelude, 나머지 rest/target/claim 관문 유지. global Unknown→Idle 변경 없음 | AAdmission/AGrant |
@@ -286,7 +286,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `discord/commands/control/managed_reset.rs,93` | end_process | AObserve registry guard; 기존 process 효과 별도 |
 | [T3 이전 relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/control/relaunch.rs#L102) | pane_state_of | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/health/recovery/live_agent_recovery.rs:187` | fence_runtime | AObserve registry guard; 기존 process 효과 별도 |
-| `discord/inflight/host_recovery_guard.rs:59,61` | with_inflight_row | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
+| `discord/inflight/host_recovery_guard.rs (T3 이전 59행),61` | with_inflight_row | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/recovery_engine/manual_rebind_override.rs:64` | runtime_state | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/recovery_engine/rebind_runtime.rs:38` | resolve_rebind_runtime_state | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/router/message_handler/headless_turn.rs:541,562` | start_reserved_headless_turn_admitted | AChange/source evidence; 기존 binding cleanup 별도 |
@@ -298,7 +298,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [T3 이전 terminal readiness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_readiness.rs#L596) | watcher_session_ready_for_input | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/tui_prompt_relay/rehydration.rs` | tmux_session_is_codex_tui | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/turn_stop/mod.rs:69` | tmux_ready_for_input_without_tui_pane | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `discord/turn_stop/claude_stop_delivery.rs:225` | interrupt_observed_claude_session | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
+| `discord/turn_stop/claude_stop_delivery.rs` (T3 이전 225행) | interrupt_observed_claude_session | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L30) | protected | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | [T3 이전 watcher backstop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_finalizer/watcher_backstop.rs#L99) | watcher_backstop_turn_is_terminal | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/turn_presence/activity/unbound.rs:291,292,293,504` | host_scope_result / raw_evidence | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
@@ -320,7 +320,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `tmux_common.rs:5,6,1045,1213` | (module) / cleanup_session_temp_files_under_source_authority / tmux_exact_target | AFenceContender; publisher fence |
 | `tmux_common/session_markers.rs:125,129,134,137` | resolve_tmux_runtime_kind_marker / write_tmux_runtime_kind_marker | AFenceContender; publisher fence |
 | `tui_o/cutover/channel_gate.rs:372` | session_kind | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `tui_prompt_dedupe/runtime_binding.rs:927` | clear_tmux_runtime_binding | AChange/source evidence; 기존 binding cleanup 별도 |
+| `tui_prompt_dedupe/runtime_binding.rs` (T3 이전 927행) | clear_tmux_runtime_binding | AChange/source evidence; 기존 binding cleanup 별도 |
 | `absent_open (T3 이전),99` | runtime_markers_match / target_absent | AObserve registry guard; 기존 process 효과 별도 |
 | [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L119) | dead | AObserve registry guard; 기존 process 효과 별도 |
 

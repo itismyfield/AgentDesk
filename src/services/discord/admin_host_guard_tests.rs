@@ -1,8 +1,6 @@
 //! Admin commands and diagnostics on every stored host case, through their real entries.
 
 use crate::services::session_host;
-use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -187,84 +185,75 @@ pub(crate) fn process(name: &str, pid: u32) -> Arc<AtomicBool> {
     alive
 }
 
-// `/clear` resets and kills the session whatever host the guard reads; a provider reset still
-// refuses a session the guard keeps before it changes anything.
 #[tokio::test]
 async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
+    use crate::services::discord::host_teardown_gate::test_support::Stored;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
-    let shared = shared_on(&pool).await;
+    let mut shared = shared_on(&pool).await;
+    Arc::get_mut(&mut shared).unwrap().token_hash = TOKEN.into();
     let (provider, http) = (ProviderKind::Claude, Arc::new(Http::new("")));
     for (n, case) in Case::ALL.into_iter().enumerate() {
         let channel = ChannelId::new(1_479_671_302_589_000_000 + n as u64);
         let channel_name = format!("p4c2-clear-{n}");
         let name = provider.build_tmux_session_name(&channel_name);
         map_channel(&shared, channel, &channel_name).await;
-        let mut core = shared.core.lock().await;
-        core.sessions.get_mut(&channel).unwrap().session_id = Some("sid".into());
-        drop(core);
+        let remember = async || {
+            let mut core = shared.core.lock().await;
+            core.sessions.get_mut(&channel).unwrap().session_id = Some("sid".into());
+        };
+        remember().await;
         case.seed(&pool, &channel_key(&shared, &name), &name, channel.get())
             .await;
         let alive = process(&name, n as u32 + 64_000);
-        tmux.take_calls();
 
         let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
-        assert!(!alive.load(Ordering::SeqCst), "{case:?}: the clear kills");
         assert!(
             !session_id(&shared, channel).await,
             "{case:?}: the clear forgets"
         );
-        if case.admitted() {
-            continue;
+        let kept = matches!(
+            case,
+            Case::Conflict | Case::Stored(Stored::Hosted | Stored::Future)
+        );
+        if kept {
+            remember().await;
+            let reset =
+                reset_channel_provider_state(&http, &shared, &provider, channel, true, false, None);
+            let reset = reset.await;
+            assert!(
+                matches!(reset, ManagedReset::Refused(_)),
+                "{case:?}: {reset:?}"
+            );
+            let pending = &shared.overrides.model_session_reset_pending;
+            pending.insert(channel);
+            let discord = Recorder::start().await;
+            reset_provider_session_if_pending(
+                &discord.http,
+                &shared,
+                &provider,
+                channel,
+                channel,
+                None,
+            )
+            .await;
+            let notices = discord.take();
+            assert_eq!(notices.len(), 1, "{case:?}: {notices:?}");
+            assert!(
+                !notices[0].contains("model session reset pending"),
+                "{notices:?}"
+            );
+            assert!(
+                pending.contains(&channel),
+                "{case:?}: the pending reset is kept"
+            );
+            assert!(session_id(&shared, channel).await, "{case:?}: session kept");
         }
-        let alive = process(&name, n as u32 + 64_500);
-        shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&channel)
-            .unwrap()
-            .session_id = Some("sid".into());
-        tmux.take_calls();
-        let reset =
-            reset_channel_provider_state(&http, &shared, &provider, channel, true, false, None);
-        let reset = reset.await;
-        let refused = matches!(&reset, ManagedReset::Refused(reason) if reason.contains(&name));
-        assert!(refused, "{case:?}: {reset:?}");
-        let pending = &shared.overrides.model_session_reset_pending;
-        pending.insert(channel);
-        let discord = Recorder::start().await;
-        reset_provider_session_if_pending(
-            &discord.http,
-            &shared,
-            &provider,
-            channel,
-            channel,
-            None,
-        )
-        .await;
-        let notices = discord.take();
-        assert_eq!(notices.len(), 1, "{case:?}: {notices:?}");
-        assert!(
-            !notices[0].contains("model session reset pending"),
-            "{notices:?}"
-        );
-        assert!(
-            pending.contains(&channel),
-            "{case:?}: the pending reset is kept"
-        );
         assert!(
             alive.load(Ordering::SeqCst),
-            "{case:?}: the process is kept"
-        );
-        assert!(session_id(&shared, channel).await, "{case:?}: session kept");
-        assert_eq!(
-            tmux.take_calls(),
-            Vec::<String>::new(),
-            "{case:?}: no tmux call"
+            "{case:?}: an unverified process is left alone"
         );
         crate::services::session_backend::remove_process_session(&name);
     }
@@ -359,126 +348,7 @@ fn dispatch_api(thread: ChannelId, parent: ChannelId) -> Answer {
     })
 }
 
-/// One stored host case: the shared stored-row cases plus two `.host_kind` markers no
-/// tmux reading accepts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Host {
-    Case(Case),
-    /// The marker path is a directory, so the marker cannot be read.
-    MarkerUnreadable,
-    /// The marker names a host this build does not know.
-    MarkerZellij,
-}
-
-impl Host {
-    pub(crate) const ALL: [Self; 9] = [
-        Self::Case(Case::ALL[0]),
-        Self::Case(Case::ALL[1]),
-        Self::Case(Case::ALL[2]),
-        Self::Case(Case::ALL[3]),
-        Self::Case(Case::ALL[4]),
-        Self::Case(Case::ALL[5]),
-        Self::Case(Case::ALL[6]),
-        Self::MarkerUnreadable,
-        Self::MarkerZellij,
-    ];
-
-    pub(crate) fn admitted(self) -> bool {
-        matches!(self, Self::Case(case) if case.admitted())
-    }
-
-    /// Whether a tmux liveness probe of the session runs: a marker naming no tmux skips it.
-    pub(crate) fn probed(self) -> bool {
-        use crate::services::discord::host_teardown_gate::test_support::Stored;
-        matches!(
-            self,
-            Self::Case(Case::Conflict)
-                | Self::Case(Case::Stored(
-                    Stored::Legacy | Stored::Hosted | Stored::Future | Stored::Missing
-                ))
-        )
-    }
-
-    pub(crate) async fn seed(self, pool: &sqlx::PgPool, key: &str, name: &str, channel: u64) {
-        let marker = session_host::session_temp_path(name, "host_kind");
-        match self {
-            Self::Case(case) => case.seed(pool, key, name, channel).await,
-            Self::MarkerUnreadable => std::fs::create_dir_all(&marker).unwrap(),
-            Self::MarkerZellij => {
-                std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-                std::fs::write(marker, "zellij").unwrap();
-            }
-        }
-    }
-}
-
-/// What tmux answers: every session up, a server without the session, no binary, no server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tmux {
-    Live,
-    Dead,
-    Missing,
-    NoSocket,
-}
-
-impl Tmux {
-    pub(crate) const ALL: [Self; 4] = [Self::Live, Self::Dead, Self::Missing, Self::NoSocket];
-}
-
-/// PATH-first tmux logging each call and answering as the current [`Tmux`] mode says.
-pub(crate) struct ModeTmux {
-    dir: tempfile::TempDir,
-    _env: crate::config::TestEnvVarGuard,
-}
-
-impl ModeTmux {
-    /// Needs the shared test-env lock held, e.g. by a `TestRuntimeRootGuard`.
-    pub(crate) fn install() -> Self {
-        let dir = tempfile::TempDir::new().expect("tmux dir");
-        let binary = dir.path().join("tmux");
-        let mut file = std::fs::File::create(&binary).expect("mode tmux");
-        writeln!(
-            file,
-            "#!/bin/sh\n[ \"$1\" = -u ] && shift\nd=\"$(dirname \"$0\")\"\n\
-             echo \"$*\" >> \"$d/calls\"\ncase \"$(cat \"$d/mode\")\" in\n\
-             missing) exit 127 ;;\n\
-             nosocket) echo \"no server running on $d/socket\" >&2; exit 1 ;;\n\
-             live) case \"$1\" in list-panes) echo 0 ;; capture-pane) echo pane ;; esac; exit 0 ;;\n\
-             esac\necho \"can't find session: $3\" >&2; exit 1"
-        )
-        .expect("mode tmux body");
-        drop(file);
-        let permissions = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(&binary, permissions).unwrap();
-        let mut paths = vec![dir.path().to_path_buf()];
-        paths.extend(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ));
-        let path = std::env::join_paths(paths).expect("join PATH");
-        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-        let env = set("PATH", std::path::Path::new(&path));
-        Self { dir, _env: env }
-    }
-
-    pub(crate) fn serve(&self, mode: Tmux) {
-        let mode = format!("{mode:?}").to_lowercase();
-        std::fs::write(self.dir.path().join("mode"), mode).unwrap();
-    }
-
-    /// The logged calls that would kill or type into a session, clearing the log.
-    pub(crate) fn take_writes(&self) -> Vec<String> {
-        let log = self.dir.path().join("calls");
-        let calls = std::fs::read_to_string(&log).unwrap_or_default();
-        let _ = std::fs::remove_file(log);
-        let writes = ["kill-", "send-keys", "respawn", "new-session"];
-        let write = |call: &&str| writes.iter().any(|verb| call.starts_with(verb));
-        calls.lines().filter(write).map(str::to_string).collect()
-    }
-}
-
-/// A channel with a legacy row whose live pane runs another runtime kind than the turn expects,
-/// so main's runtime recreate kills it; returns its pane name.
-async fn mismatched_live_pane(
+async fn stored_session(
     shared: &crate::services::discord::SharedData,
     pool: &sqlx::PgPool,
     channel: ChannelId,
@@ -513,19 +383,16 @@ async fn mismatched_live_pane(
     name
 }
 
-/// What a runtime recreate of `name` did: killed it, forgot its binding, removed its files.
-fn recreated(tmux: &ModeTmux, name: &str) -> [bool; 3] {
-    let writes = tmux.take_writes();
-    let killed = writes
-        .iter()
-        .any(|w| w.starts_with("kill-session") && w.contains(name));
+fn assert_untouched(tmux: &ScriptedTmux, name: &str) {
+    assert_eq!(
+        tmux.take_calls(),
+        Vec::<String>::new(),
+        "{name}: no tmux call"
+    );
     let bound = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(name);
+    assert!(bound.is_some(), "{name}: the binding is kept");
     let prompt = session_host::session_temp_path(name, "prompt");
-    [
-        killed,
-        bound.is_none(),
-        !std::path::Path::new(&prompt).exists(),
-    ]
+    assert!(std::path::Path::new(&prompt).exists(), "{name}: files kept");
 }
 
 /// A real provider CLI must not start if a regression reaches the launch.
@@ -580,8 +447,6 @@ fn assert_refusal_notice(calls: &[String], channel: u64) {
     );
 }
 
-// A Herdr-configured channel's message, O writer ready or not, is refused through intake before
-// the runtime recreate touches its live pane, and its input goes back; unconfigured, main recreates.
 #[tokio::test]
 async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -591,8 +456,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ModeTmux::install();
-    tmux.serve(Tmux::Live);
+    let tmux = ScriptedTmux::install();
     stub_provider_clis();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
@@ -608,20 +472,20 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         crate::services::tui_o::cutover::test_override::force_channels(&[(ready, ClaudeTui)]);
     let _writer = force_writer_accepts(Some(true));
     let cases = [
-        (unready, Some("o_writer_not_ready")),
-        (ready, Some("executor_not_wired")),
-        (base + 2, None),
+        (unready, "o_writer_not_ready"),
+        (ready, "executor_not_wired"),
+        (base + 2, "host_unconfigured"),
     ];
     for (channel, refusal) in cases {
         let channel = ChannelId::new(channel);
-        let name = mismatched_live_pane(&shared, &pool, channel, workdir.path()).await;
-        let _hosts = refusal.map(|_| {
+        let name = stored_session(&shared, &pool, channel, workdir.path()).await;
+        let _hosts = (refusal != "host_unconfigured").then(|| {
             crate::config::session_hosts::force_for_test(
                 Some("mac-mini"),
                 &[(channel.get(), "mac-mini")],
             )
         });
-        tmux.take_writes();
+        tmux.take_calls();
         api.take();
 
         let intake = crate::services::discord::execute_intake_turn_core;
@@ -631,15 +495,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
             .await
             .expect("intake");
 
-        let effects = recreated(&tmux, &name);
-        let Some(refusal) = refusal else {
-            assert_eq!(effects, [true; 3], "main recreates an unconfigured pane");
-            continue;
-        };
-        assert_eq!(
-            effects, [false; 3],
-            "{refusal}: nothing of the pane is touched"
-        );
+        assert_untouched(&tmux, &name);
         let core = shared.core.lock().await;
         let session = &core.sessions[&channel];
         assert_eq!(session.session_id.as_deref(), Some("sid"), "{refusal}");
@@ -716,8 +572,6 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     db.drop().await;
 }
 
-// A headless turn on a Herdr-configured channel fails as an invalid target before it claims the
-// mailbox or recreates the live pane; unconfigured, main starts it and recreates the pane.
 #[tokio::test]
 async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     use crate::services::discord::router::{
@@ -729,8 +583,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ModeTmux::install();
-    tmux.serve(Tmux::Live);
+    let tmux = ScriptedTmux::install();
     stub_provider_clis();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
@@ -740,14 +593,14 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let workdir = tempfile::tempdir().unwrap();
     for configured in [true, false] {
         let channel = ChannelId::new(1_479_671_303_423_000_000 + u64::from(configured));
-        let name = mismatched_live_pane(&shared, &pool, channel, workdir.path()).await;
+        let name = stored_session(&shared, &pool, channel, workdir.path()).await;
         let _hosts = configured.then(|| {
             crate::config::session_hosts::force_for_test(
                 Some("mac-mini"),
                 &[(channel.get(), "mac-mini")],
             )
         });
-        tmux.take_writes();
+        tmux.take_calls();
 
         let start = |reservation| {
             start_reserved_headless_turn_with_owner(
@@ -767,25 +620,31 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         };
         let started = start(reserve_headless_turn()).await;
 
-        let effects = recreated(&tmux, &name);
-        if !configured {
-            assert!(started.is_ok(), "{started:?}");
-            assert_eq!(effects, [true; 3], "main recreates an unconfigured pane");
-            continue;
-        }
-        assert_eq!(effects, [false; 3], "nothing of the pane is touched");
+        assert_untouched(&tmux, &name);
         assert!(!shared.mailbox(channel).has_active_turn().await.unwrap());
         assert!(
             session_id(&shared, channel).await,
             "the provider session is kept"
         );
-        let refused = "herdr turn refused: o_writer_not_ready".to_string();
-        assert_eq!(started, Err(HeadlessTurnStartError::InvalidTarget(refused)));
+        let code = if configured {
+            "o_writer_not_ready"
+        } else {
+            "host_unconfigured"
+        };
+        let refused = HeadlessTurnStartError::InvalidTarget(format!("herdr turn refused: {code}"));
+        assert_eq!(started, Err(refused.clone()));
         let reservation = reserve_headless_turn().http_start();
-        let queued = crate::services::discord::OWNER_ADOPTS_FOR_TEST
+        let http = crate::services::discord::OWNER_ADOPTS_FOR_TEST
             .scope(false, start(reservation))
-            .await
-            .unwrap();
+            .await;
+        assert_untouched(&tmux, &name);
+        if !configured {
+            assert_eq!(http, Err(refused));
+            let snapshot = shared.mailbox(channel).snapshot().await;
+            assert!(snapshot.intervention_queue.is_empty());
+            continue;
+        }
+        let queued = http.unwrap();
         assert_eq!(queued.status.as_str(), "queued");
         assert_eq!(queued.turn_id, reservation.turn_id(channel));
         let snapshot = shared.mailbox(channel).snapshot().await;
@@ -796,7 +655,6 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
             reservation.user_msg_id()
         );
         assert_eq!(snapshot.intervention_queue[0].text, "status");
-        assert_eq!(recreated(&tmux, &name), [false; 3]);
     }
     db.drop().await;
 }

@@ -165,47 +165,6 @@ impl LiveSummary {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct WatcherOutcome {
-    failed: bool,
-    aborted: bool,
-}
-
-impl WatcherOutcome {
-    pub(in crate::services::discord) fn observe(&mut self, value: &serde_json::Value) {
-        match value["type"].as_str() {
-            Some("assistant") => self.failed = value["isApiErrorMessage"] == true,
-            Some("result") => self.failed |= value["is_error"] == true,
-            Some("user") => {
-                let content = &value["message"]["content"];
-                let interrupted = |text: &str| text.starts_with("[Request interrupted by user");
-                self.aborted |= content.as_str().is_some_and(interrupted)
-                    || content.as_array().is_some_and(|parts| {
-                        parts
-                            .iter()
-                            .any(|part| part["text"].as_str().is_some_and(interrupted))
-                    });
-            }
-            _ => {}
-        }
-    }
-
-    pub(in crate::services::discord) fn native(
-        &mut self,
-        message: &crate::services::agent_protocol::StreamMessage,
-    ) {
-        use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
-        match message {
-            StreamMessage::Error { .. } => self.failed = true,
-            StreamMessage::CodexTuiTerminalDone {
-                kind: NativeTerminalKind::Aborted,
-                ..
-            } => self.aborted = true,
-            _ => {}
-        }
-    }
-}
-
 pub async fn post_live<G: TurnGateway + ?Sized>(
     gateway: &G,
     provider: &ProviderKind,

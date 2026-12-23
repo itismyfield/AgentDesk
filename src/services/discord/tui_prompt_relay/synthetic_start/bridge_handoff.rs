@@ -6,12 +6,10 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::services::discord::inflight::InflightEpisodePin;
 
-#[cfg(unix)]
-use crate::services::discord::inflight::synthetic_claim::{DormantSyntheticClaim, TuiDirectExternalInputLeaseGuard};
 use crate::services::discord::inflight::synthetic_claim::{CLAIMS, Witness};
-#[cfg(test)]
-pub(in crate::services::discord::tui_prompt_relay) use crate::services::discord::inflight::synthetic_claim::{
-    preserve_admitted_source, preserve_stamped_source,
+#[cfg(unix)]
+use crate::services::discord::inflight::synthetic_claim::{
+    DormantSyntheticClaim, TuiDirectExternalInputLeaseGuard,
 };
 
 /// Actor proof of a claim delegated to a non-bridge owner. Kept apart from `CLAIMS`

@@ -116,7 +116,7 @@ async fn a_redelivered_injected_message_ends_at_the_lookup_pg() {
     rt.h.deliver_user_message(restarted.get(), "status?")
         .await
         .unwrap();
-    observed.push(("restarted", hook::seen(restarted.get()).offers, rt.starts()));
+    observed.push(("restarted", rt.starts()));
     let now = std::time::Instant::now();
     for case in ["idle", "held"] {
         if case == "held" {
@@ -128,10 +128,10 @@ async fn a_redelivered_injected_message_ends_at_the_lookup_pg() {
         rt.h.deliver_user_message(message.get(), "status?")
             .await
             .unwrap();
-        observed.push((case, hook::seen(message.get()).offers, rt.starts()));
+        observed.push((case, rt.starts()));
     }
     let left = (rt.queue().await, rt.h.checkpoint());
-    let none = [("restarted", 0, 0), ("idle", 0, 0), ("held", 0, 0)];
+    let none = [("restarted", 0), ("idle", 0), ("held", 0)];
     rt.finish().await;
     assert_eq!((observed, left), (none.to_vec(), (vec![], None)));
 }

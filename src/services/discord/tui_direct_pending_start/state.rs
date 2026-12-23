@@ -182,9 +182,6 @@ pub fn persist(record: &TuiDirectPendingStart) -> Result<(), String> {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if clear_waiting::cleared(&record.key()) {
-        return Err("pending input superseded by clear".into());
-    }
     present().insert(record.key());
     write_record(record)?;
     Ok(())

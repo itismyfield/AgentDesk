@@ -170,6 +170,36 @@ impl HostedPaneRig {
     }
 }
 
+pub(crate) struct HerdrReadyClaude {
+    _hosts: crate::config::session_hosts::ForcedSessionHosts,
+    _switch: crate::services::turn_host::ForcedSwitch,
+    _admission: crate::services::herdr_admission::ForcedAdmission,
+    _owned: crate::services::tui_o::cutover::test_override::ChannelsGuard,
+    _writer: crate::services::herdr_launch::WriterAcceptsGuard,
+}
+
+impl HerdrReadyClaude {
+    pub(crate) fn new(channel: u64) -> Self {
+        use crate::services::herdr_admission::{Admission, force_for_test};
+        use crate::services::session_host::herdr_socket_rig_tests::NODE;
+        let root = crate::config::runtime_root().expect("isolated fixture root");
+        let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, &[channel]);
+        let mut seeded = store.open_channel(&era, channel).unwrap().unwrap();
+        seeded.set_binding_checkpoint(1).unwrap();
+        let stop = root.join("fixture-admission-off");
+        Self {
+            _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)]),
+            _switch: crate::services::turn_host::force_switch_for_test(Some(true)),
+            _admission: force_for_test(Admission::new(true, Some(stop))),
+            _owned: crate::services::tui_o::cutover::test_override::force_channels(&[(
+                channel,
+                RuntimeHandoffKind::ClaudeTui,
+            )]),
+            _writer: crate::services::herdr_launch::force_writer_accepts(Some(true)),
+        }
+    }
+}
+
 pub(crate) struct InjectPane {
     dir: tempfile::TempDir,
     channel: u64,
@@ -195,7 +225,6 @@ impl InjectPane {
             "cap.before",
             &format!("⏺ Working on it.\n\n{SPINNER}\n\n{BORDER}\n❯\u{00a0}\n{BORDER}\n{FOOTER}"),
         );
-        pane.draw_paste(None);
         let program = pane.path("tmux");
         pane.set(
             "tmux",
@@ -232,6 +261,20 @@ impl InjectPane {
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(&session, binding);
         test_hook::set(channel, InjectMode::parse(Some(mode)), program);
         pane
+    }
+
+    pub(crate) async fn hosted(channel: u64, mode: &str, pool: &sqlx::PgPool, token: &str) -> Self {
+        let mut pane = Self::new(channel, mode);
+        pane.bind_hosted(pool, token).await;
+        pane
+    }
+
+    pub(crate) fn release_host(&mut self) {
+        self.hosted = None;
+    }
+
+    pub(crate) fn lose_paste_answer(&self) {
+        self.hosted.as_ref().expect("hosted pane").unanswered(true);
     }
 
     pub(crate) async fn bind_hosted(&mut self, pool: &sqlx::PgPool, token: &str) {
@@ -329,22 +372,6 @@ impl InjectPane {
         fs::read_to_string(self.path(name)).ok()
     }
 
-    pub(crate) fn applied(&self) -> Vec<String> {
-        self.lines("applied")
-    }
-
-    pub(crate) fn alarm_count(&self, event_type: &str) -> usize {
-        let session = self.session();
-        crate::services::observability::events::recent(usize::MAX)
-            .into_iter()
-            .filter(|event| event.event_type == event_type)
-            .filter(|event| {
-                event.channel_id == Some(self.channel)
-                    || event.payload["tmux_session"].as_str() == Some(session.as_str())
-            })
-            .count()
-    }
-
     pub(crate) fn records(&self) -> Vec<String> {
         self.lines(Self::TRANSCRIPT)
             .into_iter()
@@ -375,17 +402,6 @@ impl InjectPane {
         self.read("nonce").map(|id| id.trim().to_string())
     }
 
-    /// Leaves only the channel name to name the pane.
-    pub(in crate::services::discord) async fn drop_row(&self, shared: &SharedData) {
-        crate::services::discord::inflight::clear_inflight_state(
-            &ProviderKind::Claude,
-            self.channel,
-        );
-        let name = format!("inject-{}", self.channel);
-        let map = crate::services::discord::host_defer_gate::tests::map_channel;
-        map(shared, ChannelId::new(self.channel), &name).await;
-    }
-
     pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
@@ -404,31 +420,6 @@ impl InjectPane {
     fn lines(&self, name: &str) -> Vec<String> {
         let text = fs::read_to_string(self.path(name)).unwrap_or_default();
         text.lines().map(str::to_string).collect()
-    }
-
-    /// The composer after the paste shows a folded placeholder of `lines` line breaks.
-    pub(crate) fn fold_paste(&self, lines: usize) {
-        match fs::remove_file(self.path("draw")) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => panic!("remove fixture flat drawing: {error}"),
-        }
-        let folded = format!("[Pasted text #1 +{lines} lines]");
-        let pane =
-            format!("⏺ Working on it.\n\n{SPINNER}\n\n{BORDER}\n❯ {folded}\n{BORDER}\n{FOOTER}");
-        self.set("cap.pasted", &pane);
-    }
-
-    /// The composer after the paste shows it flat: continuation rows two columns in, or `rows`.
-    fn draw_paste(&self, rows: Option<&[String]>) {
-        if let Some(rows) = rows {
-            self.set("draw.rows", &format!("{}\n", rows.join("\n")));
-        }
-        self.set(
-            "draw",
-            &format!("⏺ Working on it.\n\n{SPINNER}\n\n{BORDER}\n"),
-        );
-        self.set("draw.tail", &format!("{BORDER}\n{FOOTER}"));
     }
 
     pub(crate) fn tmux_calls(&self) -> usize {
@@ -566,31 +557,6 @@ pub(crate) async fn claim_kinded(
     token
 }
 
-fn queued(message: u64) -> Intervention {
-    let generation = crate::services::discord::runtime_store::process_generation();
-    let id = MessageId::new(message);
-    Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: id,
-        queued_generation: generation,
-        source_message_ids: vec![id],
-        source_message_queued_generations: vec![
-            crate::services::turn_orchestrator::SourceMessageQueuedGeneration::user_instruction(
-                id, generation,
-            ),
-        ],
-        source_text_segments: Vec::new(),
-        text: "earlier input".to_string(),
-        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
-}
-
 #[test]
 fn the_switch_opens_only_on_external_or_all() {
     assert_eq!(inject::INJECT_ENV, "ADK_BUSY_INJECT");
@@ -644,19 +610,4 @@ impl InjectPane {
         let pane = format!("⏺ Done.\n\n{BORDER}\n❯\u{00a0}\n{BORDER}\n{FOOTER}");
         self.set("cap.before", &pane);
     }
-}
-
-/// Input sent while a delivery holds its reservation, as Discord intake would queue it.
-pub(crate) async fn send_meanwhile(
-    shared: &Arc<SharedData>,
-    channel: u64,
-    message: u64,
-    text: &str,
-) {
-    let mut item = queued(message);
-    item.text = text.to_string();
-    let enqueue = crate::services::discord::mailbox_enqueue_intervention;
-    let channel = ChannelId::new(channel);
-    let sent = enqueue(shared, &ProviderKind::Claude, channel, item).await;
-    assert!(sent.enqueued, "{:?}", sent.refusal_reason);
 }

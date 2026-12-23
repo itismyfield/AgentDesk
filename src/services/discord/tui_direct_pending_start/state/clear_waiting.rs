@@ -3,8 +3,6 @@ use super::*;
 use poise::serenity_prelude::MessageId;
 use std::collections::BTreeSet;
 
-static CLEARED: LazyLock<Mutex<HashSet<AnchorKey>>> = LazyLock::new(Default::default);
-
 #[cfg(any(test, feature = "test-support"))]
 type BeforeUnlinkHook = Box<dyn FnOnce(&std::path::Path)>;
 #[cfg(any(test, feature = "test-support"))]
@@ -71,10 +69,6 @@ pub fn discard_legacy_waiting(
         {
             continue;
         }
-        CLEARED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(record.key());
         mark_absent(&record.key());
         super::super::release_prompt_anchor_slot(&record);
         #[cfg(any(test, feature = "test-support"))]

@@ -6,7 +6,6 @@ use crate::config::test_instance::{
     MARKER_FOR_TEST as MARKER, load_instance_declaration_for_test as load_instance_declaration,
     read_json_for_test as read_json,
 };
-use crate::services::session_host;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

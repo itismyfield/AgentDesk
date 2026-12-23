@@ -229,6 +229,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
 #[tokio::test(flavor = "current_thread")]
 async fn s1b_watcher_start_queues_once_behind_busy_claude_pg() {
     let fixture = Fixture::with_provider(7_896_453, ProviderKind::Claude).await;
+    let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
     let _gateway = crate::services::discord::health::test_support::gateway_ready_for_tests(
         &fixture.shared,
         &[fixture.destination],

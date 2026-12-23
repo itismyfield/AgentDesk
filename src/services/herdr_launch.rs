@@ -111,8 +111,6 @@ pub fn o_writer_ready(channel: u64, kind: RuntimeHandoffKind) -> bool {
 /// O owns the channel's output, its writer accepts work, and its store holds a binding
 /// checkpoint, which only a found baseline or an applied binding writes; the store is not opened.
 fn o_ready_at(runtime_root: Option<&Path>, channel: u64, kind: RuntimeHandoffKind) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    READINESS_READS.with(|reads| reads.set(reads.get() + 1));
     o_owns_seeded(runtime_root, channel, kind, || writer_accepts(channel))
 }
 
@@ -321,7 +319,6 @@ pub enum HerdrLaunchError {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static WRITER_ACCEPTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    static READINESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Stands in for the writer's readiness on this thread until dropped.
@@ -362,11 +359,6 @@ pub async fn retire_unsent_for_test(
     error: HerdrLaunchError,
 ) -> HerdrLaunchError {
     retire_unsent(pool, (owner, CHANNEL_OWNER), nonce, error).await
-}
-
-#[cfg(test)]
-pub(crate) fn readiness_reads_on_this_thread() -> usize {
-    READINESS_READS.with(std::cell::Cell::get)
 }
 
 /// An O store sealed over `channels` with no checkpoint yet, as a writer's first start leaves it.

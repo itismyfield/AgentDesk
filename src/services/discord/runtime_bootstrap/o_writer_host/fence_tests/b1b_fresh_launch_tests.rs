@@ -15,9 +15,6 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Mutex, atomic::Ordering};
 
-#[path = "b1b_terminal_tests.rs"]
-mod native_output;
-pub(in crate::services::discord::runtime_bootstrap::o_writer_host) use native_output::terminal;
 mod ordinary_restart_tests;
 
 struct Discord {
@@ -110,33 +107,6 @@ impl Drop for Discord {
     fn drop(&mut self) {
         self.server.abort();
     }
-}
-
-pub(in crate::services::discord::runtime_bootstrap::o_writer_host) fn input() -> IntakeSubmission {
-    let message = serenity::MessageId::new(CANARY_CHANNEL + 101);
-    IntakeSubmission::text_for_tests(
-        ProviderKind::Codex,
-        IntakeRequest {
-            intake_outbox_id: None,
-            channel_id: serenity::ChannelId::new(CANARY_CHANNEL),
-            user_msg_id: message,
-            source_message_ids: vec![message],
-            busy_followup_retry_user_msg_id: message,
-            request_owner: serenity::UserId::new(1),
-            request_owner_name: "restored-owner".into(),
-            user_text: "B1 restored FIFO first instruction".into(),
-            reply_to_user_message: false,
-            defer_watcher_resume: false,
-            wait_for_completion: false,
-            merge_consecutive: false,
-            reply_context: None,
-            has_reply_boundary: false,
-            dm_hint: Some(false),
-            turn_kind: TurnKind::Foreground,
-            preserve_on_cancel: false,
-        },
-        IntakeOrigin::QueuedDrain(None),
-    )
 }
 
 async fn eventually(mut done: impl FnMut() -> bool, what: &str) {

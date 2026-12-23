@@ -50,12 +50,10 @@ fn provider() -> ProviderKind {
 /// receipt coverage under the `(provider, session, generation)` key
 /// attributable to THIS incarnation.
 fn proven_incarnation() -> LedgerIncarnation {
-    LedgerIncarnation::new(
-        SESSION.to_string(),
-        GENERATION,
-        Some("nonce-b6".to_string()),
-        TranscriptFileId { dev: 7, ino: 11 },
-    )
+    LedgerIncarnation {
+        spawn_nonce: Some("nonce-b6".to_string()),
+        ..unproven_incarnation()
+    }
 }
 
 fn ledger_with(
@@ -349,12 +347,7 @@ fn a_stale_high_frontier_does_not_retire_an_obligation_past_the_transcript_eof()
 /// does exist.
 #[test]
 fn coverage_under_an_unproven_generation_is_not_promoted_to_green() {
-    let unproven = LedgerIncarnation::new(
-        SESSION.to_string(),
-        GENERATION,
-        None,
-        TranscriptFileId { dev: 7, ino: 11 },
-    );
+    let unproven = unproven_incarnation();
     let (receipts, _dir) = receipts_covering(0, 9_000, GENERATION);
     let aged = |incarnation: LedgerIncarnation| Case {
         ledger: Some(ledger_with(
@@ -663,12 +656,13 @@ const ROWLESS_OBLIGATION_AGE_SECS: u64 = 300;
 /// An incarnation with NO spawn nonce: receipt coverage under its generation
 /// key is not attributable to it, which is what `unproven_ranges` reports.
 fn unproven_incarnation() -> LedgerIncarnation {
-    LedgerIncarnation::new(
-        SESSION.to_string(),
-        GENERATION,
-        None,
-        TranscriptFileId { dev: 7, ino: 11 },
-    )
+    LedgerIncarnation {
+        tmux_session_name: SESSION.to_string(),
+        generation_mtime_ns: GENERATION,
+        spawn_nonce: None,
+        transcript_dev: 7,
+        transcript_ino: 11,
+    }
 }
 
 /// Drive the REAL entry point — `observe_relay_verdict` — against real files at

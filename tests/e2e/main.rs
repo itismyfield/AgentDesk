@@ -119,20 +119,6 @@ mod scenario {
                 let _ = fs::write(self.evidence.join("herdr-pane-screen.txt"), screen);
             }
             self.server.take();
-            let tmp = self.root.path().join("tmp");
-            if let Some(socket) = tmp
-                .metadata()
-                .ok()
-                .map(|meta| tmp.join(format!("tmux-{}/default", meta.uid())))
-                .filter(|socket| socket.exists())
-            {
-                let _ = Command::new("tmux")
-                    .env_clear()
-                    .arg("-S")
-                    .arg(socket)
-                    .arg("kill-server")
-                    .status();
-            }
             self.herdr.take();
             self.transport.abort();
             self.database.drop_database();
@@ -334,30 +320,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if matches!(name, "clear" | "agy-clear") {
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
             }
-            if name == "upgrade-thread" {
-                config["discord"]["bots"]["provider"]["agent"] = json!("scenario");
-                config["discord"]["bots"]["provider_2"]["agent"] = json!("other");
-                config["session_hosts"]["herdr"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("default_endpoint");
-                config["session_hosts"]["tmux_channels"] = json!([(CHANNEL_ID + 10).to_string()]);
-                config["agents"][0]["channels"][kind]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("name");
-                config["providers"]["codex"] = json!({"runtime":"tui"});
-                config["agents"].as_array_mut().unwrap().push(json!({
-                    "id":"other","name":"Other","provider":"codex","channels":{
-                        "codex":{"id":(CHANNEL_ID + 10).to_string(),"workspace":r.join("work"),
-                            "prompt_file":r.join("prompt.md"),"runtime":"tui"}
-                    }
-                }));
-            }
             if matches!(
                 name,
                 "new-thread"
-                    | "upgrade-thread"
                     | "missing-workspace"
                     | "agy-owner-restart"
                     | "agy-clear"
@@ -383,7 +348,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let mock = DiscordMockState::new();
             mock.park_first_placeholder.store(false, Ordering::SeqCst);
             mock.allow_guild_channel(CHANNEL_ID, "scenario");
-            mock.allow_guild_channel(CHANNEL_ID + 10, "other");
             mock.add_thread(THREAD_ID, CHANNEL_ID);
             *mock.events.lock().unwrap() =
                 Some(fs::File::create(evidence.join("fake-discord-events.jsonl")).unwrap());
@@ -519,13 +483,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 row["hosted_execution_nonce"].is_string(),
                 row["native_stop_user_pin"].is_object()
             );
-            if self.channel == THREAD_ID {
-                let path = self.evidence.join("script.json");
-                let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-                control["pane_env"] = json!("HERDR_PANE_ID");
-                control["agentdesk"] = json!(executable().canonicalize().unwrap());
-                fs::write(path, control.to_string()).unwrap();
-            }
             self.restart().await;
         }
 
@@ -1725,23 +1682,15 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 test.attachment_proxy =
                     Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
             }
-            let pane_env = if name == "upgrade-thread" {
-                "TMUX_PANE"
-            } else {
-                "HERDR_PANE_ID"
-            };
             if control["observed_binding"].is_array() {
                 control["binding_channel"] = json!(test.channel);
             }
-            control["pane_env"] = json!(pane_env);
+            control["pane_env"] = json!("HERDR_PANE_ID");
             control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());
             control["agentdesk"] = json!(binary.canonicalize().unwrap());
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
             test.restart_with(binary).await;
-            if matches!(
-                name,
-                "thread" | "new-thread" | "upgrade-thread" | "missing-workspace"
-            ) {
+            if matches!(name, "thread" | "new-thread" | "missing-workspace") {
                 test.channel = THREAD_ID;
             }
             test

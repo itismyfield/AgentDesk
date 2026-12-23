@@ -180,10 +180,9 @@ fn queued_placeholders_persist_lock_identity() {
 // outcome verbatim and never collapses NotDelivered/Unknown into Delivered,
 // so the caller can refuse to advance the offset for the ambiguous arms.
 mod a0_failure_signal_characterization_tests {
+    use super::super::delivery_lease_cell::LeaseSnapshot;
     use super::super::turn_finalizer::TurnKey;
-    use super::super::{
-        DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot,
-    };
+    use super::super::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome};
     use serenity::model::id::ChannelId;
 
     fn turn() -> DeliveryLeaseKey {

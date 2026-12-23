@@ -322,43 +322,6 @@ pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_p
     })
 }
 
-/// Installs the hold before spawning the provider, only for a fresh local Codex turn.
-pub fn admit_codex_first(
-    channel: u64,
-    provider: &crate::services::provider::ProviderKind,
-    session: Option<&str>,
-    prompt: &str,
-    token: &crate::services::provider::CancelToken,
-    tmux: Option<&str>,
-) -> Option<channel_policy::FirstAdmission> {
-    use super::writer::binding::{BindingEvents, ChannelBindingLog};
-    if *provider != crate::services::provider::ProviderKind::Codex || session.is_some() {
-        return None;
-    }
-    token
-        .with_live_admission(|| {
-            test_override::with_channels(|boot| {
-                let boot = boot.filter(|b| {
-                    b.late_adopt_capable()
-                        && b.site(channel) == &Site::Home
-                        && b.kind(channel) == Some(RuntimeHandoffKind::CodexTui)
-                })?;
-                boot.output_candidate(channel)?.admit_first(
-                    channel,
-                    token.turn_nonce()?,
-                    prompt,
-                    tmux?,
-                    || {
-                        ChannelBindingLog::new(channel, super::shadow::ShadowProvider::Codex)
-                            .binding_events_since(channel, 0)
-                            .map(|events| events.last().map_or(0, |event| event.seq))
-                    },
-                )
-            })
-        })
-        .flatten()
-}
-
 pub fn pause_codex_first(channel: u64) -> Option<channel_policy::FirstPause> {
     test_override::with_channels(|boot| {
         let boot = boot.filter(|b| b.kind(channel) == Some(RuntimeHandoffKind::CodexTui))?;

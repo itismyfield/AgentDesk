@@ -56,12 +56,6 @@ pub(super) const CLAUDE_IDLE_TICK_PHASES: [ClaudeIdleTickPhase; 3] = [
     ClaudeIdleTickPhase::Input,
 ];
 
-#[cfg(test)]
-pub(super) async fn relay_idle_claude_bindings(shared: &Arc<SharedData>) {
-    let candidates = super::source_tick::claude_source_phase(shared).await;
-    relay_claude_inputs(shared, candidates).await;
-}
-
 #[cfg(unix)]
 async fn relay_claude_inputs(
     shared: &Arc<SharedData>,

@@ -363,22 +363,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn binding(
-        path: &std::path::Path,
-        session_id: &str,
-    ) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some(session_id.to_string()),
-            last_offset: 0,
-            relay_last_offset: None,
-        }
-    }
-
     // The drain wait must be BOUNDED: a tail that died mid-drain must not hold the
     // channel forever, which would just re-create the wedge under a new name.
     #[test]

@@ -34,8 +34,6 @@ pub(in crate::services::discord::router) mod boot_custody;
 pub(in crate::services::discord) mod boot_probe;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use boot_custody::abort_transient_watch_for_test;
-#[cfg(test)]
-mod initial_fresh_tests;
 mod local_turn;
 mod notice;
 mod policy_channel;
@@ -156,13 +154,6 @@ pub(crate) enum IntakeAdmission {
     Blocked {
         reason: IntakeBlockedReason,
     },
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-impl IntakeAdmission {
-    pub(in crate::services::discord) fn is_local_for_tests(&self) -> bool {
-        matches!(self, Self::Local(_))
-    }
 }
 
 /// Common convenience path for producers that do not already own a durable

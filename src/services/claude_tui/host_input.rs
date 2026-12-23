@@ -565,25 +565,6 @@ pub enum HostInputOutcome {
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-impl HostInputOutcome {
-    pub(crate) fn allows_submit(&self) -> bool {
-        matches!(self, Self::Cleared | Self::ReadySameExecution)
-    }
-
-    /// The outcome of a plan that stopped before applying every step.
-    pub(crate) fn from_stopped_run(run: &InputRun) -> Option<Self> {
-        match run {
-            InputRun::Applied => None,
-            InputRun::Refused(refusal) => Some(Self::Refused(*refusal)),
-            InputRun::Cancelled { .. } => Some(Self::Cancelled),
-            InputRun::Indeterminate { confirmed, .. } => Some(Self::Indeterminate {
-                confirmed: *confirmed,
-            }),
-        }
-    }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn classify(
     target: &InputTarget,
     liveness: SessionLiveness,

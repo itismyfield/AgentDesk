@@ -31,7 +31,7 @@ this run exists yet. Before this change a queued input stayed held until a perso
 | End of a Herdr turn | `claude/herdr_turn/first_input.rs:242` | runtime binding at the turn's end |
 | Source selection | `readiness/source.rs:23 Source::current` | reads marker nonce, context, `starts`, binding, entries |
 | Judge | `readiness/mod.rs:84 observe`, resumed start at `:221`; `readiness/evidence.rs:58 quiet_from` | proof only |
-| End of a readiness budget | `readiness/mod.rs:249 watched`, `:263 unproven`; Herdr `claude/herdr_turn/composer.rs:164`, tmux `claude_tui/input.rs:391` | none: says whether a later look can still clear the wait |
+| End of a readiness budget | `readiness/mod.rs:249 watched`, `:263 unproven`; Herdr `claude/herdr_turn/composer.rs:164`, tmux `claude_tui/input.rs` (pre-T3 line 391) | none: says whether a later look can still clear the wait |
 
 ## Before and after
 

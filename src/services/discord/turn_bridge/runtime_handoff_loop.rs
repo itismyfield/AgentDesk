@@ -2,8 +2,6 @@
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoff;
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::inflight::GuardedSaveOutcome;
 use guarded_save::{RuntimeLocator, tmux_ready_state_dirty_after_guarded_save};
 use std::sync::Arc;

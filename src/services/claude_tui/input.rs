@@ -3,9 +3,6 @@ use std::time::Duration;
 #[cfg(unix)]
 pub mod compact;
 mod preparation_hold;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[path = "input/isolated_fixture_tests.rs"]
-pub mod test_support;
 mod user_receipt;
 #[cfg(unix)]
 pub use preparation_hold::EffectPhase;

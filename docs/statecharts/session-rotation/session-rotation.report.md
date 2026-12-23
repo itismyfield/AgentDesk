@@ -21,7 +21,7 @@
 | R09–R10 | `src/services/tui_o/writer/host.rs:296–320`, `src/services/tui_o/writer/actor.rs:58–80,573–625` | capture frontier, 관측 단계·source, 부채 0의 결합 |
 | R11–R12 | `src/services/tui_o/writer/pieces.rs:46–50,121–132`, `src/services/tui_o/writer/deliver.rs:565–611,753–844` | 동일 source의 구간·occurrence·piece를 인덱스로 고정. 전달 키별 Prepared·외부 생성·ACK/history 분리 |
 | R13–R14 | `src/services/tui_o/writer/local_retry.rs:22–49,83–120`, `src/services/tui_o/writer/restart_end.rs:23–45,235–259,454–467` | 증거 있는 동일 piece 재시도, 최종 경계, Old source 은퇴 |
-| R15–R16 | `src/services/claude/session_handoff.rs:53–107`, `src/services/session_host/herdr_gate.rs:630–644`, `src/services/session_host/herdr/model.rs:246–283` | raw partial·PTY ACK 대조와 지원 계약의 queue·issue·accept·효과별 취소 폐쇄 |
+| R15–R16 | `src/services/claude/session_handoff.rs` (T3 이전 53–107행), `src/services/session_host/herdr_gate.rs:630–644`, `src/services/session_host/herdr/model.rs:246–283` | raw partial·PTY ACK 대조와 지원 계약의 queue·issue·accept·효과별 취소 폐쇄 |
 | R17–R18 | `src/services/session_host/create.rs:30–76,173–195`, `src/services/session_host/recover.rs:249–286` | 고정된 New 실행과 launch 효과, recover의 읽기 증거 |
 | R19–R20 | `src/services/claude/herdr_turn/pending.rs:15–69,99–116`, `src/services/claude_tui/session.rs:297–310,444–473` | 위치·프로세스 증거·자기 시작·attach·첫 user record의 서로 다른 단계 |
 | R21–R22 | `src/services/claude/tui_session_launch/prepared.rs,119–151`, `src/services/claude/herdr_turn/hold_record.rs:93–98`, `src/services/claude/herdr_turn/hold_resolve.rs:154–227` | 사전에 준비한 정확한 실행, 일반 hold와 startup seed 구분 |

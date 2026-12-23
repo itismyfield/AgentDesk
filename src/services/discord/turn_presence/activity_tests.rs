@@ -991,8 +991,8 @@ fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_tur
 async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
     use crate::domain::human_input::HumanInputDelivery;
     use crate::services::discord::health::{
-        HealthRegistry, deliver_human_input, external_turn_hold_for_start, register_inject_runtime,
-        start_without_gateway,
+        HealthRegistry, deliver_human_input, register_inject_runtime, start_without_gateway,
+        turn_deliver::external_turn_hold,
     };
     use crate::services::discord::queue_io::human_input::HumanInputRequest;
     let _runtime = crate::config::TestRuntimeRootGuard::new();
@@ -1026,7 +1026,7 @@ async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
         matches!(delivered, Ok(HumanInputDelivery::Started { .. })),
         "{delivered:?}"
     );
-    let held = external_turn_hold_for_start(Some(&registry), &provider, channel).await;
+    let held = external_turn_hold(&shared, &provider, ChannelId::new(channel)).await;
     let taken = crate::services::discord::mailbox_take_next_automatic_intervention(
         &shared,
         &provider,

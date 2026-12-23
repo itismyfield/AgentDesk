@@ -72,10 +72,6 @@ mod writer_turn;
 
 use self::goal_lifecycle::*;
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use self::provider_dispatch::{
-    CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
-};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe,
@@ -299,8 +295,3 @@ mod turn_context;
 use input_payload::TurnContext;
 pub(super) use turn_context::render_input_chunks;
 pub(in crate::services::discord) use turn_context::retired_dm_target;
-
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn input_result_for_tests(at: (u64, String)) -> impl Drop {
-    provider_dispatch::input_result::set_result(at.0, at.1)
-}

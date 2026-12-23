@@ -554,6 +554,7 @@ mod tests {
     use crate::services::provider_auth_profile::{
         login_script_contents, overlay_for_home, vendor_login_argv,
     };
+    use serde_json::json;
 
     #[test]
     fn test_012_login_payload_and_script_have_no_secrets() {

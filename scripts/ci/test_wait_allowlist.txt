@@ -21,7 +21,6 @@ src/services/codex_tui/rollout_tail.rs
 src/services/codex_tui/rollout_tail/following_source_tests.rs
 src/services/codex_tui/session/source_observation_tests.rs
 src/services/discord/delivery_lease_cell/exact_lease/tests.rs
-src/services/discord/health/reachability/ledger_tests.rs
 src/services/discord/health/recovery/self_watchdog/tests/mod.rs
 src/services/discord/health/snapshot/health_observation_tests.rs
 src/services/discord/health/turn_deliver/inject/first_input/pg_tests.rs

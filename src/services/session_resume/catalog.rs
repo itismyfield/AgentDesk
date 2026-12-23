@@ -433,16 +433,6 @@ pub mod test_support {
     use filetime::{FileTime, set_file_mtime};
     use std::time::Duration;
 
-    pub fn start_critical_section_watchdog(
-        channel_id: poise::serenity_prelude::ChannelId,
-        provider: &crate::services::provider::ProviderKind,
-    ) -> (Duration, impl Drop) {
-        let warn_after = super::super::RESUME_CRITICAL_SECTION_WARN_AFTER;
-        let watchdog =
-            super::super::start_resume_critical_section_watchdog(channel_id, provider, warn_after);
-        (warn_after, watchdog)
-    }
-
     pub struct Fixture {
         pub root: tempfile::TempDir,
         pub home: PathBuf,

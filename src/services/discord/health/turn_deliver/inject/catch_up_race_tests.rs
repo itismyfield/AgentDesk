@@ -12,7 +12,6 @@ use std::time::Instant;
 use crate::services::discord::health::{
     HealthRegistry, InjectPane, claim_kinded, register_inject_runtime,
 };
-use crate::services::discord::router;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::turn_orchestrator::{InterventionMode, SourceMessageQueuedGeneration};
 use poise::serenity_prelude::{self as serenity, UserId};
@@ -195,10 +194,6 @@ impl Transport {
             .unwrap()
             .iter()
             .any(|marker| marker.eq_ignore_ascii_case("%F0%9F%93%AC") || marker == "📬")
-    }
-
-    fn notice_count(&self) -> usize {
-        self.state.notices.load(Ordering::SeqCst)
     }
 
     fn injected_put_count(&self) -> usize {

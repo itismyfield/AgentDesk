@@ -879,13 +879,6 @@ impl crate::services::discord::gateway::TurnGateway for RelayContractFakeGateway
     }
 }
 
-impl SessionBoundDiscordRelaySink {
-    pub(in crate::services::discord) fn enable_delivery_for_test(&self) {
-        crate::services::discord::relay_coord::SESSION_BOUND_DISCORD_DELIVERY_ENABLED
-            .store(true, Ordering::Release);
-    }
-}
-
 // With a non-empty writer list, an unknown destination is held before typed IDs or transport.
 #[tokio::test]
 async fn writer_channel_unknown_destination_is_held_before_transport() {

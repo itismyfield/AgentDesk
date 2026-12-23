@@ -95,34 +95,12 @@ impl LaunchOptionsSnapshot {
     }
 }
 
-pub fn write_codex_tui_launch_options_evidence(
-    tmux_session_name: &str,
-    options: &CodexLaunchOptions,
-) -> Result<(), String> {
-    write(tmux_session_name, options, None)
-}
-
-pub(crate) fn write(
-    tmux_session_name: &str,
-    options: &CodexLaunchOptions,
-    nonce: Option<&str>,
-) -> Result<(), String> {
-    write_snapshot(
-        tmux_session_name,
-        &LaunchOptionsSnapshot::of(options),
-        nonce,
-    )
-}
-
 pub(crate) fn write_snapshot(
     tmux_session_name: &str,
     snapshot: &LaunchOptionsSnapshot,
-    nonce: Option<&str>,
+    nonce: &str,
 ) -> Result<(), String> {
-    let fingerprint = match nonce {
-        Some(nonce) => format!("{nonce} {}", snapshot.fingerprint),
-        None => snapshot.fingerprint.clone(),
-    };
+    let fingerprint = format!("{nonce} {}", snapshot.fingerprint);
     session::write_codex_tui_launch_options_fingerprint(tmux_session_name, &fingerprint)?;
     let written = serde_json::to_string(snapshot)
         .map_err(|error| error.to_string())
@@ -273,7 +251,7 @@ fn stored_launch_options_snapshot(
 pub(crate) fn judge_snapshot(
     tmux_session_name: &str,
     current: &LaunchOptionsSnapshot,
-    nonce: Option<&str>,
+    nonce: &str,
 ) -> Result<(), LaunchOptionsMismatch> {
     let stored_fingerprint =
         match session::read_codex_tui_launch_options_fingerprint_file(tmux_session_name) {
@@ -283,17 +261,14 @@ pub(crate) fn judge_snapshot(
             }
             LaunchEvidenceFile::Present(fingerprint) => fingerprint,
         };
-    let stored_fingerprint = match nonce {
-        Some(nonce) => match stored_fingerprint.split_once(' ') {
-            Some((stored, digest)) if stored == nonce => digest,
-            Some(_) => return Err(LaunchOptionsMismatch::Foreign),
-            None => {
-                return Err(LaunchOptionsMismatch::Unreadable(
-                    "missing execution nonce".into(),
-                ));
-            }
-        },
-        None => stored_fingerprint.as_str(),
+    let stored_fingerprint = match stored_fingerprint.split_once(' ') {
+        Some((stored, digest)) if stored == nonce => digest,
+        Some(_) => return Err(LaunchOptionsMismatch::Foreign),
+        None => {
+            return Err(LaunchOptionsMismatch::Unreadable(
+                "missing execution nonce".into(),
+            ));
+        }
     };
     if stored_fingerprint.len() != 64
         || !stored_fingerprint

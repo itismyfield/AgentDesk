@@ -75,7 +75,7 @@ if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldow
 
 - `3425–3552`는 정확히 128줄, 외부 `continue`/`break`/`return` **0개**, `?` 연산자 **없음** → `Outcome` enum 불필요
 - S-A는 `slot_guard.release()`(`:2885-2887`) **이후**에 위치 → `RelaySlotGuard` drop 순서와 **무관**
-- `liveness.rs`의 contract 앵커 무영향, `MIN_CONTRACT_ANCHORS = 20` 정확(현재 실측 38개)
+- `liveness.rs` (삭제됨)의 contract 앵커 무영향, `MIN_CONTRACT_ANCHORS = 20` 정확(현재 실측 38개)
 - PR #4972가 실제로 [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) + 3개 래칫 매니페스트를 수정하는 것은 사실
 - #4229에 W1–W8 설계가 **실재**하며 S-A/S-B/S-C 구조가 대체로 일치
 - `docs/relay-state-contract.md`의 배달 권위 불변식을 S-A가 직접 깨는 지점은 **발견되지 않음**
@@ -334,7 +334,7 @@ use crate::services::discord::tmux::advance_watcher_confirmed_end as _;
 
 **W8 관련 하드 제약**: `tmux_output_watcher_with_restore`는 **[T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)의 직속 자식으로 남아야 한다.** W8 "closing pass"가 이걸 옮기거나 이름을 바꾸면 `check_fast` 레인에서 컴파일 실패.
 
-추가로 `check_contract_symbol_refs.py:104-113`의 `REFERENCE_SOURCE_MODULES`와 `ci-pr.yml:190-193`의 `relay_contract` 경로 필터가 둘 다 `liveness.rs`를 하드코딩하고 CI 주석이 *"Keep this list in sync"*라 한다. 계약 앵커 심볼을 `liveness.rs` 밖으로 옮기면 **둘 다** 같은 PR에서 갱신해야 한다. `MIN_CONTRACT_ANCHORS = 20`은 절대 낮추면 안 되는 하한(#4269). **S-A~S-C는 `liveness.rs`를 건드리지 않는다.**
+추가로 `check_contract_symbol_refs.py:104-113`의 `REFERENCE_SOURCE_MODULES`와 `ci-pr.yml:190-193`의 `relay_contract` 경로 필터가 둘 다 `liveness.rs` (삭제됨)를 하드코딩하고 CI 주석이 *"Keep this list in sync"*라 한다. 계약 앵커 심볼을 `liveness.rs` (삭제됨) 밖으로 옮기면 **둘 다** 같은 PR에서 갱신해야 한다. `MIN_CONTRACT_ANCHORS = 20`은 절대 낮추면 안 되는 하한(#4269). **S-A~S-C는 `liveness.rs` (삭제됨)를 건드리지 않는다.**
 
 ### 6.4 가시성 변경이 필요한가?
 

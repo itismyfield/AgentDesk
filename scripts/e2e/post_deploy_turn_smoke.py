@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provider_quota
 import run_tui_relay as cell_driver  # noqa: E402
 from post_deploy_relay_continuity import (  # noqa: E402
-    SmokeConfigError, _channel_id_from_config, channel_is_herdr, load_channel_id_from_config,
+    SmokeConfigError, _channel_id_from_config, cell_herdr_endpoint, channel_is_herdr, load_channel_id_from_config,
 )
 from tui_relay import mailbox_evidence, preflight_evidence  # noqa: E402
 
@@ -269,6 +269,13 @@ def cell_path(config_path: Path, cell: str, channel_id: str) -> str:
     if cell_driver.cell_runtime(cell) == "herdr":
         raise SmokeConfigError("Herdr cell has no configured local endpoint binding")
     return cell_driver.cell_runtime(cell)
+
+
+def cell_endpoint(config_path: Path, cell: str, channel_id: str) -> str:
+    endpoint = cell_herdr_endpoint(config_path, cell, channel_id)
+    if not endpoint:
+        raise SmokeConfigError("Herdr cell endpoint is not configured")
+    return endpoint
 
 
 def gateway_observation(detail: Any, *, provider: str, channel_id: str) -> str | None:
@@ -638,10 +645,11 @@ def main(argv: list[str] | None = None) -> int:
     status.add_argument("--reset-state", required=True)
     status.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
     status.add_argument("--channel-id", required=True)
-    path = sub.add_parser("cell-path")
-    path.add_argument("--config", required=True)
-    path.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
-    path.add_argument("--channel-id", required=True)
+    for name in ("cell-path", "cell-endpoint"):
+        lookup = sub.add_parser(name)
+        lookup.add_argument("--config", required=True)
+        lookup.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
+        lookup.add_argument("--channel-id", required=True)
     quota = sub.add_parser("quota")
     quota.add_argument("--base-url", required=True)
     quota.add_argument("--channel-id", required=True)
@@ -686,9 +694,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "cell-reset":
         return _reset_smoke_cells(args)
 
-    if args.command == "cell-path":
+    if args.command in ("cell-path", "cell-endpoint"):
+        lookup_cell = cell_path if args.command == "cell-path" else cell_endpoint
         try:
-            print(cell_path(Path(args.config), args.cell, args.channel_id))
+            print(lookup_cell(Path(args.config), args.cell, args.channel_id))
         except (OSError, ValueError, yaml.YAMLError) as error:
             print(f"{type(error).__name__}: {error}", file=sys.stderr)
             return 2

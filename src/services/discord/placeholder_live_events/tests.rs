@@ -355,7 +355,7 @@ fn status_panel_marker_preserves_terminal_status_after_codex_task() {
 fn status_panel_marker_survives_utf16_truncation_and_costs_four_units() {
     use super::super::formatting::{PLACEHOLDER_PROBE_MARKER, discord_message_units};
     let mut snapshot = StatusPanelState::default();
-    snapshot.task = Some(TaskPanelSnapshot {
+    snapshot.task = Some(super::task_panel::TaskPanelSnapshot {
         dispatch_id: "fixture".into(),
         card_id: None,
         dispatch_type: None,
@@ -846,8 +846,10 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
     // TUI-direct paths now make right after `create_session`).
     crate::services::tmux_common::spawn_markers::write_spawn_nonce(&tmux_name)
         .expect("tui spawn 1 nonce");
-    let key1 = crate::services::discord::turn_bridge::session_panel_instance_key(&tmux_name)
-        .expect("tui spawn 1 must produce an instance key");
+    let key1 = crate::services::discord::turn_bridge::panel_lifecycle::session_panel_instance_key(
+        &tmux_name,
+    )
+    .expect("tui spawn 1 must produce an instance key");
     assert!(events.set_session_panel_lifecycle_event(
         channel_id,
         Some(&key1),
@@ -859,8 +861,10 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
     // TUI-direct spawn #2 (same tmux name) mints a DISTINCT nonce → distinct key.
     crate::services::tmux_common::spawn_markers::write_spawn_nonce(&tmux_name)
         .expect("tui spawn 2 nonce");
-    let key2 = crate::services::discord::turn_bridge::session_panel_instance_key(&tmux_name)
-        .expect("tui spawn 2 must produce an instance key");
+    let key2 = crate::services::discord::turn_bridge::panel_lifecycle::session_panel_instance_key(
+        &tmux_name,
+    )
+    .expect("tui spawn 2 must produce an instance key");
     assert_ne!(
         key1, key2,
         "a new TUI-direct spawn must change the instance key (fresh nonce)"

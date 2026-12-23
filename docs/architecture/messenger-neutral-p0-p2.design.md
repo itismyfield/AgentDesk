@@ -422,7 +422,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/session_relay_sink/task_notification_context.rs`
 - `src/services/discord/session_relay_sink/tests.rs`
 - `src/services/discord/standby_relay.rs` (삭제됨)
-- `src/services/discord/tmux_overload_retry.rs`
+- `src/services/discord/tmux_overload_retry.rs` (삭제됨)
 - [T3 이전 terminal long chunks](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_long_chunks.rs)
 - [T3 이전 terminal send](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_send.rs)
 - `src/services/discord/tmux_watcher/tests.rs`

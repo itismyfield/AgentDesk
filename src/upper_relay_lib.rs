@@ -8,8 +8,6 @@
 
 #[cfg(test)]
 mod services {
-    #[cfg(unix)]
-    pub(crate) use adk_runtime::services::provider;
     pub(crate) use adk_runtime::services::{agent_protocol, codex_tui, session_backend};
 
     pub(crate) mod discord {

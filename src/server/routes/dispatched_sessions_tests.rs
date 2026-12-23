@@ -7,7 +7,6 @@ use axum::{
     http::StatusCode,
 };
 
-use super::AppState;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::services::discord::host_teardown_fixture_test_host as host_runtime;
@@ -1074,6 +1073,18 @@ async fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
     assert_eq!(dispatched_row(&pool, &key).await, before);
     pool.close().await;
     db.drop().await;
+}
+
+#[test]
+fn transition_busy_response_exposes_retryable_korean_contract() {
+    use crate::services::session_resume::ResumeRebindError;
+    let (status, Json(body)) = ResumeRebindError::TransitionBusy.into_response();
+    assert_eq!(status, StatusCode::CONFLICT);
+    let error = body["error"]
+        .as_str()
+        .expect("busy response has error text");
+    assert!(error.contains("3초"));
+    assert!(error.contains("/resume을 다시 시도"));
 }
 
 #[test]

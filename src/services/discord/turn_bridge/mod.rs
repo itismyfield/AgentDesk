@@ -12,7 +12,7 @@ pub(super) mod guards;
 pub mod headless_delivery;
 pub(super) mod memory_lifecycle;
 pub mod output_lifecycle;
-mod panel_lifecycle;
+pub(in crate::services::discord) mod panel_lifecycle;
 mod post_loop_finalize;
 pub(super) mod recall_feedback;
 pub mod recovery_text;

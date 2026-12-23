@@ -326,6 +326,7 @@ pub(super) struct RelayE2eHarness {
     _provider_guard: crate::config::TestEnvVarGuard,
     _config_guard: crate::config::TestEnvVarGuard,
     _root_guard: crate::config::TestEnvVarGuard,
+    _hosting: Option<crate::services::provider_hosting::ForcedHosting>,
     _env_lock: crate::config_live_reload::TestLiveGuard,
     root: tempfile::TempDir,
 }
@@ -439,6 +440,9 @@ impl RelayE2eHarness {
         // Storage opens after the shared test-env lock, the canonical lock order.
         let pool = storage.await;
         let unbound = pool.is_some() && !bind_with_pool;
+        let hosting = (!unbound).then(|| {
+            crate::services::provider_hosting::ForcedHosting::non_terminal(provider.as_str())
+        });
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         if unbound {
@@ -499,6 +503,7 @@ impl RelayE2eHarness {
             _provider_guard: provider_guard,
             _config_guard: config_guard,
             _root_guard: root_guard,
+            _hosting: hosting,
             _env_lock: live_guard,
             root,
         }

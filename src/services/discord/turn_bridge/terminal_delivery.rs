@@ -797,9 +797,7 @@ mod tests {
     use crate::services::discord::formatting;
     use crate::services::discord::formatting::ReplaceLongMessageOutcome;
     use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
-    use crate::services::discord::{
-        DeliveryLeaseKey, InflightTurnState, make_shared_data_for_tests,
-    };
+    use crate::services::discord::{InflightTurnState, make_shared_data_for_tests};
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::{ChannelId, MessageId};
     use std::sync::{Arc, Mutex};
@@ -1248,10 +1246,11 @@ mod tests {
     // `start_paused` keeps the heartbeat's `tokio::time::interval` from doing real
     // sleeps; the lease deadline reclaim is driven via explicit `now_ms` args.
     mod bridge_delivery_lease {
+        use crate::services::discord::delivery_lease_cell::LeaseSnapshot;
         use crate::services::discord::turn_finalizer::TurnKey;
         use crate::services::discord::{
-            DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot,
-            lease_now_ms, make_shared_data_for_tests,
+            DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, lease_now_ms,
+            make_shared_data_for_tests,
         };
         use poise::serenity_prelude::ChannelId;
 
@@ -2103,7 +2102,7 @@ mod tests {
                 assert_eq!(record.delivered_frontier, Some(g2_frontier));
                 assert!(dr::historical_pinned_delivery_exists(&source, 5_264_005));
                 #[rustfmt::skip]
-                assert!(matches!(stale_shared.delivery_lease(ch).read(), crate::services::discord::LeaseSnapshot::Unleased));
+                assert!(matches!(stale_shared.delivery_lease(ch).read(), crate::services::discord::delivery_lease_cell::LeaseSnapshot::Unleased));
             }
         }
     }

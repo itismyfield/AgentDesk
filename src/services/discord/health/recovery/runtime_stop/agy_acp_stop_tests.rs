@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use poise::serenity_prelude::ChannelId;
 
+use super::super::InflightDisposition;
 use super::super::stop_judgement::judged_finish_tests::{Channel, claude};
 use crate::services::agy_acp::lifecycle_tests::{acp_turn, alive, eventually, log, pid_file};
 use crate::services::provider::CancelToken;
-use crate::services::turn_lifecycle::{TurnLifecycleTarget, force_kill_turn};
+use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
 
 /// Under the 15 s cancel deadline: only a forced stop ends a silent child this fast.
@@ -93,8 +94,9 @@ fn a_force_kill_ends_the_acp_child_at_once_and_a_preserving_stop_keeps_it() {
                 };
                 await_within(asked, WAIT_CAP).await;
                 if force {
-                    let kill = force_kill_turn(Some(&fx.registry), &target, "acp force", "acp");
-                    assert!(!kill.await.host_guard_kept(), "{mode}: the force-kill ran");
+                    let kept = InflightDisposition::PreservedByHostGuard;
+                    let killed = fx.force_kill().await;
+                    assert_ne!(killed.inflight, kept, "{mode}: the force-kill ran");
                 }
             };
             tokio::join!(preserving, killing);

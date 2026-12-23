@@ -149,7 +149,6 @@ pub(in crate::services::discord) async fn slash_skill_for_test(
     registered: bool,
 ) -> Vec<Value> {
     let workspace = tempfile::tempdir().unwrap();
-    let tmux = missing_tmux(&workspace);
     let path = workspace.path().display().to_string();
     {
         let mut core = data.shared.core.lock().await;
@@ -173,7 +172,7 @@ pub(in crate::services::discord) async fn slash_skill_for_test(
         json!([{"name":"skill","type":3,"value":"custody-check"}]),
     );
     assert!(crate::test_support::wait::await_within(run, std::time::Duration::from_secs(10)).await);
-    drop((api, tmux));
+    drop(api);
     transport.replies.lock().unwrap().clone()
 }
 
@@ -284,15 +283,6 @@ pub(super) async fn invoke_real_slash_action_with_options(
     has_sent_initial_response.load(Ordering::SeqCst)
 }
 
-fn missing_tmux(root: &tempfile::TempDir) -> crate::config::TestEnvVarGuard {
-    use std::os::unix::fs::PermissionsExt;
-    let binary = root.path().join("tmux");
-    std::fs::write(&binary, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\necho 'no server running on test socket' >&2\nexit 1\n").expect("mock tmux");
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
-        .expect("executable mock tmux");
-    crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(root.path())
-}
-
 fn pending(author: serenity::UserId, id: serenity::MessageId) -> Intervention {
     Intervention {
         author_id: author,
@@ -316,7 +306,6 @@ fn pending(author: serenity::UserId, id: serenity::MessageId) -> Intervention {
 fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
     let root = tempfile::tempdir().expect("command runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux(&root);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

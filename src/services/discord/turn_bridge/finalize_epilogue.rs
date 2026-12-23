@@ -208,7 +208,6 @@ mod tests {
     type TestGatewayFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
     struct FailingQueuedDispatchGateway;
-    struct DisconnectedGateway;
 
     struct RecordingFailingQueuedDispatchGateway {
         dispatched_message_ids: Arc<std::sync::Mutex<Vec<MessageId>>>,
@@ -280,65 +279,6 @@ mod tests {
 
         fn bot_owner_provider(&self) -> Option<ProviderKind> {
             Some(ProviderKind::Claude)
-        }
-    }
-
-    impl TurnGateway for DisconnectedGateway {
-        fn send_message<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _content: &'a str,
-        ) -> TestGatewayFuture<'a, Result<MessageId, String>> {
-            Box::pin(async { unreachable!() })
-        }
-        fn edit_message<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _message_id: MessageId,
-            _content: &'a str,
-        ) -> TestGatewayFuture<'a, Result<(), String>> {
-            Box::pin(async { unreachable!() })
-        }
-        fn replace_message_with_outcome<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _message_id: MessageId,
-            _content: &'a str,
-        ) -> TestGatewayFuture<'a, Result<ReplaceLongMessageOutcome, String>> {
-            Box::pin(async { unreachable!() })
-        }
-        fn schedule_retry_with_history<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _user_message_id: MessageId,
-            _user_text: &'a str,
-        ) -> TestGatewayFuture<'a, ()> {
-            Box::pin(async {})
-        }
-        fn dispatch_queued_turn<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _intervention: &'a Intervention,
-            _request_owner_name: &'a str,
-            _has_more_queued_turns: bool,
-            _dispatch_lease: Option<Arc<crate::services::turn_orchestrator::DispatchLease>>,
-        ) -> TestGatewayFuture<'a, Result<(), String>> {
-            Box::pin(async { unreachable!() })
-        }
-        fn validate_live_routing<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-        ) -> TestGatewayFuture<'a, Result<(), String>> {
-            Box::pin(async { unreachable!() })
-        }
-        fn requester_mention(&self) -> Option<String> {
-            None
-        }
-        fn can_chain_locally(&self) -> bool {
-            false
-        }
-        fn bot_owner_provider(&self) -> Option<ProviderKind> {
-            None
         }
     }
 

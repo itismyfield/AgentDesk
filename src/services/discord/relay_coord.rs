@@ -9,7 +9,6 @@ use super::inflight::{InflightTurnState, RelayOwnerKind};
 use crate::services::discord::health::relay_state::coord::RelayState;
 
 #[cfg(unix)]
-#[path = "session_relay_sink/idle_jsonl/relay_watermark.rs"]
 pub mod watermark;
 
 /// Per-channel coordination for watcher-to-Discord relay emission.

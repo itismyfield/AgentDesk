@@ -209,40 +209,6 @@ fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it()
 }
 
 #[cfg(test)]
-/// The end of a turn as Claude writes it: the answer, each Stop hook output, the summary, the
-/// duration. `stops` are `(command, stdout)` pairs sharing the summary's tool use id.
-fn ended_turn(r: &Rig, answered: DateTime<Utc>, stops: &[(String, &str)], summary: Value) {
-    ended_turn_as(r, answered, stops, summary, &|_, id| json!(id));
-}
-#[cfg(test)]
-/// `link` maps each Stop output's index and the summary's tool use id to the output's id; null drops it.
-fn ended_turn_as(
-    r: &Rig,
-    answered: DateTime<Utc>,
-    stops: &[(String, &str)],
-    summary: Value,
-    link: &dyn Fn(usize, &str) -> Value,
-) {
-    let id = uuid::Uuid::new_v4().to_string();
-    r.append(json!({"type":"assistant","timestamp":answered,
-        "message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}));
-    for (i, (command, stdout)) in stops.iter().enumerate() {
-        let mut output = json!({"type":"hook_success","hookName":"Stop","hookEvent":"Stop",
-            "command":command,"stdout":stdout,"stderr":"","exitCode":0});
-        let linked = link(i, &id);
-        if !linked.is_null() {
-            output["toolUseID"] = linked;
-        }
-        r.append(json!({"type":"attachment","timestamp":Utc::now(),"attachment":output}));
-    }
-    let mut summary = summary;
-    summary["type"] = json!("system");
-    summary["subtype"] = json!("stop_hook_summary");
-    summary["toolUseID"] = json!(id);
-    summary["timestamp"] = json!(Utc::now());
-    r.append(summary);
-}
-#[cfg(test)]
 fn relay(r: &Rig) -> String {
     let native = r.ctx.expected_native_session_id.as_deref().unwrap();
     format!(
@@ -256,51 +222,6 @@ fn quiet_summary() -> Value {
 #[cfg(test)]
 const QUIET: &str = "{\"suppressOutput\":true}\n";
 
-#[cfg(test)]
-/// A Claude relaunched with `--resume` over `history`: its accepted SessionStart, then the resume's
-/// own metadata.
-fn resumed_over(history: &dyn Fn(&Rig)) -> Rig {
-    let r = Rig::new();
-    history(&r);
-    r.append(json!({"type":"last-prompt"}));
-    r.hook("resume");
-    r.append(json!({"type":"tools-used"}));
-    r
-}
-#[cfg(test)]
-fn old_history(r: &Rig, rows: &[Value]) {
-    let old = Utc::now() - chrono::Duration::hours(1);
-    for row in rows {
-        let mut row = row.clone();
-        row["timestamp"] = json!(old);
-        r.append(row);
-    }
-}
-#[cfg(test)]
-fn finished(r: &Rig) {
-    old_history(
-        r,
-        &[
-            json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"earlier answer"}]}}),
-            json!({"type":"system","subtype":"turn_duration"}),
-        ],
-    );
-}
-#[cfg(test)]
-fn cut_short(r: &Rig) {
-    old_history(
-        r,
-        &[
-            json!({"type":"user","message":{"role":"user","content":"earlier prompt"}}),
-            json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{}}]}}),
-        ],
-    );
-}
-#[cfg(test)]
-fn permission_marked(r: &Rig) {
-    cut_short(r);
-    r.append(json!({"type":"permission-mode","permissionMode":"bypassPermissions"}));
-}
 #[cfg(test)]
 fn typed(r: &Rig) {
     r.append(json!({"type":"user","timestamp":Utc::now(),"message":{"role":"user","content":"typed in the pane"}}));
@@ -402,7 +323,7 @@ fn idle_compaction_proves_readiness_without_a_later_stop_hook() {
     reservation.not_sent();
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn append_local_compact(r: &Rig) {
     for line in
         include_str!("../../../../tests/fixtures/claude_compact/local-command-2.1.322.jsonl")

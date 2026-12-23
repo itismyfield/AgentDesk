@@ -41,7 +41,7 @@ async fn bridge(
         token.clone()
     };
     assert!(
-        crate::services::discord::mailbox_try_start_turn_kinded(
+        crate::services::discord::mailbox_ops::mailbox_try_start_turn_kinded(
             &shared,
             channel,
             owner,

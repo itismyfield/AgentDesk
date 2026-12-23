@@ -1,6 +1,6 @@
 //! The real poise slash action keeps authorization and interaction responses in the clear path.
 
-use super::{ActionTransport, invoke_real_slash_action, missing_tmux};
+use super::{ActionTransport, invoke_real_slash_action};
 use crate::db::dispatched_sessions::provider_resume_fence;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
@@ -108,8 +108,6 @@ fn current_thread() -> tokio::runtime::Runtime {
 #[test]
 fn actual_slash_clear_commits_herdr_resume_fence_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = tempfile::tempdir().expect("mock tmux directory");
-    let _tmux = missing_tmux(&tmux);
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
     let _hosts = crate::config::session_hosts::force_for_test(
         Some("slash-clear-node"),

@@ -7,7 +7,7 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::turn_stop::judged_stop::{ChannelStop, CommandStop, begin_user_stop};
 use crate::services::discord::turn_stop::stop_host::tests::{
-    Fixture, Mark, SERVERS, Server, bound_token, generating_turn, mark, preserve_stop_cases, run,
+    Fixture, Mark, SERVERS, Server, bound_token, mark, preserve_stop_cases, run,
 };
 use crate::services::discord::{SharedData, inflight};
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -56,19 +56,6 @@ fn inflight_row(provider: &ProviderKind, channel: ChannelId, name: &str, compat:
     path
 }
 
-fn native_inflight_row(channel: ChannelId, token: &Arc<CancelToken>, session: &str) -> PathBuf {
-    let path = inflight_row(&ProviderKind::Claude, channel, session, false);
-    let mut row =
-        inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).unwrap();
-    row.turn_nonce = token.turn_nonce().map(str::to_owned);
-    assert!(
-        row.output_path.is_none(),
-        "native prelaunch has no transcript path"
-    );
-    inflight::save_inflight_state(&row).unwrap();
-    path
-}
-
 fn file_state(path: &PathBuf) -> Option<(Vec<u8>, std::time::SystemTime)> {
     let bytes = std::fs::read(path).ok()?;
     Some((bytes, std::fs::metadata(path).ok()?.modified().ok()?))
@@ -108,12 +95,8 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
                 let result = stop_turn_preserving_queue(Some(&registry), &target, "p6asb").await;
 
                 let case = format!("{server:?} {host:?} named={named}");
-                let legacy = matches!(host, Mark::Absent);
-                assert_eq!(result.host_guard_kept(), !legacy, "{case}");
-                assert_eq!(token.cancelled.load(Ordering::SeqCst), legacy, "{case}");
-                if legacy {
-                    continue;
-                }
+                assert!(result.host_guard_kept(), "{case}");
+                assert!(!token.cancelled.load(Ordering::SeqCst), "{case}");
                 let reply = crate::services::discord::commands::stop::run_slash_stop(
                     &shared,
                     &ProviderKind::Claude,

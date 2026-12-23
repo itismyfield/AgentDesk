@@ -377,7 +377,7 @@ async fn record_raw_provider_transcript_len_watermark_if_observed(
 #[cfg(test)]
 mod provider_resume_tests {
     use crate::db::dispatched_sessions::ProviderSessionIds;
-    use crate::services::session_selector_validity::selected_provider_resume_selector_with_claude_home;
+    use crate::services::session_selector_validity::selected_provider_session;
 
     fn ids(
         claude_session_id: Option<&str>,
@@ -452,7 +452,7 @@ mod provider_resume_tests {
         );
 
         assert_eq!(
-            selected_provider_resume_selector_with_claude_home(&ids, Some(claude_home.path())),
+            selected_provider_session(Some("claude"), &ids, Some(claude_home.path())),
             Some(cached_session_id.as_str()),
             "recent raw mtime alone is not growth evidence"
         );
@@ -465,7 +465,7 @@ mod provider_resume_tests {
         .expect("refresh raw mtime");
 
         assert_eq!(
-            selected_provider_resume_selector_with_claude_home(&ids, Some(claude_home.path())),
+            selected_provider_session(Some("claude"), &ids, Some(claude_home.path())),
             Some(raw_session_id.as_str()),
             "the second raw sample with a larger length is required before flipping"
         );
@@ -516,7 +516,7 @@ mod provider_resume_tests {
         );
 
         assert_eq!(
-            selected_provider_resume_selector_with_claude_home(&ids, Some(claude_home.path())),
+            selected_provider_session(Some("claude"), &ids, Some(claude_home.path())),
             Some(raw_session_id.as_str()),
             "a persisted raw length watermark below the current length is durable growth evidence"
         );
@@ -568,7 +568,7 @@ mod provider_resume_tests {
         );
 
         assert_eq!(
-            selected_provider_resume_selector_with_claude_home(&ids, Some(claude_home.path())),
+            selected_provider_session(Some("claude"), &ids, Some(claude_home.path())),
             Some(cached_session_id.as_str()),
             "an equal persisted watermark means the raw transcript has not grown"
         );
@@ -621,7 +621,7 @@ mod provider_resume_tests {
         ids.raw_provider_transcript_watermark_session_id = Some(stale_watermark_session_id);
 
         assert_eq!(
-            selected_provider_resume_selector_with_claude_home(&ids, Some(claude_home.path())),
+            selected_provider_session(Some("claude"), &ids, Some(claude_home.path())),
             Some(cached_session_id.as_str()),
             "watermark and sticky growth proof belong only to their recorded raw id"
         );

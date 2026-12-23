@@ -1175,7 +1175,7 @@ async fn durable_response_fence_is_exact_and_survives_stale_ownership_pg() {
         task_id: None,
         tool_use_id: None,
         kind: TaskNotificationKind::Background.as_str().to_string(),
-        payload: TaskCardPayload::Task(TaskNotification {
+        payload: TaskCardPayload::Task(super::super::tui_task_card::TaskNotification {
             status: Some("completed".to_string()),
             summary: Some("Recovered task completion".to_string()),
             ..Default::default()

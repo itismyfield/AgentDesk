@@ -97,8 +97,8 @@ pub fn read_source_epoch_witness(session: &str) -> SourceWitness {
                 Some(GenerationSourceIdentity::Unsupported { mtime_ns })
             }
         });
-    let incarnation = super::super::execution_identity::SessionIncarnationRef::capture(session);
-    let spawn_nonce_hash = incarnation.spawn_nonce().map(|nonce| {
+    let nonce = super::super::execution_identity::read_spawn_nonce(session);
+    let spawn_nonce_hash = nonce.map(|nonce| {
         use sha2::{Digest, Sha256};
         Sha256::digest(nonce.as_bytes()).into()
     });

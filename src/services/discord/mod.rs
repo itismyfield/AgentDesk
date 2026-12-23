@@ -281,8 +281,6 @@ use crate::services::claude;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::ui::ai_screen::{self, HistoryItem, HistoryType};
 use adk_session::{build_adk_session_key, derive_adk_session_info};
-#[cfg(test)]
-pub(in crate::services) use compact_turn_authority::ManagedCompactTurnIdentity;
 use formatting::truncate_str;
 use inflight::InflightTurnState;
 pub(crate) use inflight::clear_inflight_state;
@@ -372,8 +370,6 @@ pub(in crate::services::discord) use queue_io::{
 };
 
 #[cfg(test)]
-pub(crate) use router::try_intake_runtime_transition_after_redirect;
-#[cfg(test)]
 pub(crate) use session_runtime::resume_launch_state_for_tests;
 
 use session_runtime::{
@@ -437,9 +433,6 @@ pub(in crate::services::discord) use queue_exit::drain_pending_queue_exit_placeh
 use queue_exit::queue_exit_drain_queued_placeholders;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use queue_exit::queue_exit_feedback_emoji;
-
-#[cfg(test)]
-pub(in crate::services::discord) use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
 
 #[cfg(test)]
 use queue_dispatch::kickoff::kickoff_idle_queue_channel;

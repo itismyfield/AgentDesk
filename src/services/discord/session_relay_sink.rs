@@ -23,14 +23,11 @@ use super::health::HealthRegistry;
 use super::inflight::{self, InflightTurnState, RelayOwnerKind, TurnSource};
 use super::outbound::delivery_record as dr;
 use super::replace_outcome_policy::edit_fail_fallback_disposition;
-use super::{DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder, task_supervisor};
+use super::{DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder};
 use crate::services::cluster::stream_relay::{
     RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame,
 };
-#[cfg(test)]
-use crate::services::cluster::watcher_supervisor::{SupervisorConfig, run_watcher_supervisor_loop};
 use crate::services::provider::ProviderKind;
-use tracing::Instrument;
 
 mod routing;
 pub(in crate::services::discord) use super::relay_coord::session_bound_discord_relay_can_own_terminal_delivery;

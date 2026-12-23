@@ -24,12 +24,14 @@ impl PreparationHold {
     pub const COLD_PANE_UNOBSERVED: &str = "cold_pane_unobserved";
     #[cfg(any(test, feature = "test-support"))]
     pub fn before_for_test(session: &str, reason: &'static str, detail: String) -> Self {
-        Self::before(session, reason, detail)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn uncertain_for_test(session: &str, detail: String) -> Self {
-        Self::uncertain(session, detail)
+        Self {
+            target: session.into(),
+            reason,
+            phase: EffectPhase::BeforePayload,
+            detail,
+            modal: false,
+            unproven: None,
+        }
     }
 
     pub fn may_requeue(&self) -> bool {

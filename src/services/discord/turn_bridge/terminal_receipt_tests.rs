@@ -140,7 +140,7 @@ async fn run_with(
         message_id,
     );
     assert!(start.await);
-    discord::increment_global_active(&shared, "test_bridge_admission");
+    discord::bot_runtime::increment_global_active(&shared, "test_bridge_admission");
     inflight::save_inflight_state(&row).unwrap();
     let entry = inflight::load_inflight_state(&ProviderKind::Codex, channel).unwrap();
 

@@ -74,35 +74,3 @@ pub fn before_first_payload() -> Result<(), String> {
         None => Ok(()),
     }
 }
-
-/// A fence whose write always fails, for callers that branch on the typed refusal.
-#[cfg(test)]
-pub(crate) mod test_support {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use super::{PreSubmitPersistenceRefused, SubmissionFence};
-
-    #[derive(Default)]
-    pub(crate) struct RefusingFence {
-        asked: AtomicBool,
-    }
-
-    impl RefusingFence {
-        fn refused() -> PreSubmitPersistenceRefused {
-            PreSubmitPersistenceRefused {
-                reason: "injected fence write failure".into(),
-            }
-        }
-    }
-
-    impl SubmissionFence for RefusingFence {
-        fn before_first_payload(&self) -> Result<(), PreSubmitPersistenceRefused> {
-            self.asked.store(true, Ordering::SeqCst);
-            Err(Self::refused())
-        }
-
-        fn refusal(&self) -> Option<PreSubmitPersistenceRefused> {
-            self.asked.load(Ordering::SeqCst).then(Self::refused)
-        }
-    }
-}

@@ -117,7 +117,7 @@ fn inflight_state_lock_path(path: &Path) -> PathBuf {
 /// Cooperating cleanup must keep held sidecars. Closing the handle, including on exit, unlocks it.
 pub fn lock_inflight_state_path(path: &Path) -> Result<InflightStateFileLock, String> {
     #[cfg(any(test, feature = "test-support"))]
-    boot_observation::attempt(path, boot_observation::Attempt::Lock);
+    boot_observation::lock_attempt(path);
     acquire_inflight_lock(path, InflightLockMode::Blocking, |_| {}).map_err(TryLockRefusal::detail)
 }
 
@@ -223,55 +223,36 @@ pub(super) mod boot_observation {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
-    use tokio::sync::oneshot;
 
-    #[derive(Clone, Debug, Default)]
-    pub struct Counts {
-        pub(crate) preparations: usize,
-        pub(crate) reservations: usize,
-        pub sources: BTreeMap<PathBuf, [usize; 3]>,
-    }
+    type LockAttempts = Mutex<BTreeMap<PathBuf, usize>>;
 
-    pub(crate) enum Attempt {
-        Lock,
-        Read,
-        Unlink,
-    }
-
-    struct Observation {
-        counts: Mutex<Counts>,
-        latch: Mutex<Option<oneshot::Receiver<()>>>,
-    }
-
-    fn registry() -> &'static Mutex<BTreeMap<PathBuf, Arc<Observation>>> {
-        static ROOTS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Observation>>>> = OnceLock::new();
+    fn registry() -> &'static Mutex<BTreeMap<PathBuf, Arc<LockAttempts>>> {
+        static ROOTS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<LockAttempts>>>> = OnceLock::new();
         ROOTS.get_or_init(Mutex::default)
     }
 
     // Root-keyed process state follows custody/reaper work onto blocking threads.
     pub struct Probe {
         root: PathBuf,
-        observation: Arc<Observation>,
+        attempts: Arc<LockAttempts>,
     }
 
     impl Probe {
-        pub fn new(root: PathBuf, latch: oneshot::Receiver<()>) -> Self {
-            let observation = Arc::new(Observation {
-                counts: Mutex::new(Counts::default()),
-                latch: Mutex::new(Some(latch)),
-            });
+        pub(crate) fn new(root: PathBuf) -> Self {
+            let attempts = Arc::<LockAttempts>::default();
             assert!(
                 registry()
                     .lock()
                     .unwrap()
-                    .insert(root.clone(), observation.clone())
+                    .insert(root.clone(), attempts.clone())
                     .is_none()
             );
-            Self { root, observation }
+            Self { root, attempts }
         }
 
-        pub fn counts(&self) -> Counts {
-            self.observation.counts.lock().unwrap().clone()
+        pub(crate) fn locks(&self, path: &Path) -> usize {
+            let attempts = self.attempts.lock().unwrap();
+            attempts.get(path).copied().unwrap_or_default()
         }
     }
 
@@ -281,43 +262,15 @@ pub(super) mod boot_observation {
         }
     }
 
-    fn at(path: &Path) -> Option<Arc<Observation>> {
-        registry()
+    pub(crate) fn lock_attempt(path: &Path) {
+        let attempts = registry()
             .lock()
             .unwrap()
             .iter()
             .find(|(root, _)| path.starts_with(root))
-            .map(|(_, observation)| observation.clone())
-    }
-
-    pub(crate) fn attempt(path: &Path, attempt: Attempt) {
-        if let Some(observation) = at(path) {
-            let index = match attempt {
-                Attempt::Lock => 0,
-                Attempt::Read => 1,
-                Attempt::Unlink => 2,
-            };
-            observation
-                .counts
-                .lock()
-                .unwrap()
-                .sources
-                .entry(path.to_owned())
-                .or_default()[index] += 1;
-        }
-    }
-
-    pub(crate) fn preparing() -> Option<oneshot::Receiver<()>> {
-        let observation = at(&crate::services::discord::runtime_store::runtime_root()?)?;
-        observation.counts.lock().unwrap().preparations += 1;
-        observation.latch.lock().unwrap().take()
-    }
-
-    pub(crate) fn reserved() {
-        if let Some(observation) =
-            crate::services::discord::runtime_store::runtime_root().and_then(|root| at(&root))
-        {
-            observation.counts.lock().unwrap().reservations += 1;
+            .map(|(_, attempts)| attempts.clone());
+        if let Some(attempts) = attempts {
+            *attempts.lock().unwrap().entry(path.to_owned()).or_default() += 1;
         }
     }
 }

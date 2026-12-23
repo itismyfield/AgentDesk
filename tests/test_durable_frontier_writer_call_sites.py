@@ -74,7 +74,7 @@ MANUAL_CLASSIFICATION = [
     ("src/services/discord/outbound/delivery_record.rs", "append_completed_turn", 1, 1),
     ("src/services/discord/outbound/delivery_record.rs", "append_completed_episode", 2, 2),
     ("src/services/discord/outbound/delivery_record.rs", "shadow_mirror_delivered_frontier_inner", 2, 2),
-    ("src/services/discord/outbound/delivery_record/terminal_long_chunks.rs", "record_watcher_terminal_delivery", 2, 2),
+    ("src/services/discord/outbound/delivery_record/terminal_long_chunks.rs", "record_watcher_terminal_delivery", 1, 1),
     ("src/services/discord/turn_bridge/terminal_controller_cutover.rs", "record_long_chunk_terminal_delivery", 2, 2),
 ]
 

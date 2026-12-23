@@ -583,7 +583,6 @@ async fn lost_lease() {
     let check = crate::services::tui_o::channel_policy::BodyCheck::watch(A, &leg.body);
     leg.gateway.check.set(check.clone()).unwrap();
     let channel = ChannelId::new(A);
-    let session = &leg.binding.expected_session_name;
     let generation = shared.restart.current_generation;
     let key = crate::services::discord::DeliveryLeaseKey::new_for_site_with_fallback_offset(
         channel,

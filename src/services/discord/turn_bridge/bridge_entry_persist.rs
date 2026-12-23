@@ -638,7 +638,6 @@ mod tests {
     fn a_rowless_entry_patch_keeps_its_pre_persist_detached_locals() {
         let temp = tempfile::TempDir::new().expect("runtime root");
         let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
         let owner = ChannelId::new(4_259_702);
         let mut durable = rowless_entry_state(owner.get());
         durable.full_response = "durable row bytes".to_string();

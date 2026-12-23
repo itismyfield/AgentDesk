@@ -12,8 +12,6 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::services::discord::runtime_store::channel_store_path::channel_file_path_in_root;
-#[cfg(test)]
-use crate::services::discord::status_panel_orphan_store::PendingBindCheckError;
 use crate::services::discord::{inflight, runtime_store};
 use crate::services::provider::ProviderKind;
 

@@ -34,7 +34,3 @@ pub(crate) fn first_nonempty_str(payload: &serde_json::Value, keys: &[&str]) -> 
 pub(crate) fn payload_text(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
     first_nonempty_str(payload, keys).or_else(|| payload_text(payload.get("payload")?, keys))
 }
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[path = "isolated_fixture_tests.rs"]
-pub mod test_support;

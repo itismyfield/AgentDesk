@@ -12,7 +12,7 @@ use crate::services::discord::{
 use crate::services::provider::ProviderKind;
 
 use crate::services::discord::health::{HealthRegistry, schedule_pending_queue_drain_after_cancel};
-use crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture;
+use crate::services::discord::turn_finalizer::test_support::register_ended_process;
 use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
@@ -72,7 +72,6 @@ fn capture_dispatch(
 async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
     let root = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux_fixture(&root);
     let channel = ChannelId::new(6_016_201_000);
     let shared = make_shared_data_for_tests();
     let registry = HealthRegistry::new();
@@ -162,7 +161,7 @@ async fn anchor_fixture(
     cancelled: bool,
 ) -> Arc<CancelToken> {
     let token = Arc::new(CancelToken::new());
-    token.bind_unmanaged_session_name(&format!("AgentDesk-claude-cancel-unit-{}", channel.get()));
+    register_ended_process(&token);
     assert!(
         shared
             .mailbox(channel)
@@ -256,7 +255,6 @@ fn record_kicks(channel: ChannelId) -> (Arc<AtomicUsize>, IdleQueueKickHookReset
 async fn cancelled_live_bridge_is_preserved_for_five_actual_slow_cycles() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux_fixture(&root);
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_202_200);
     let token = anchor_fixture(&shared, channel, true).await;
@@ -301,7 +299,6 @@ async fn cancelled_live_bridge_is_preserved_for_five_actual_slow_cycles() {
 async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux_fixture(&root);
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_205_000);
     let token = anchor_fixture(&shared, channel, true).await;
@@ -337,10 +334,6 @@ async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
             .contains_key(&channel)
     );
     assert_eq!(kicks.load(Ordering::SeqCst), 0);
-    assert!(
-        !root.path().join("tmux.calls").exists(),
-        "matching residue is judged before zombie terminal probes"
-    );
 
     shared.turn_finalizer.register_start(
         TurnKey::new(channel, channel.get() + 1, 0).with_episode_nonce(token.turn_nonce()),
@@ -372,7 +365,6 @@ async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
 async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux_fixture(&root);
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_205_100);
     let token = anchor_fixture(&shared, channel, true).await;
@@ -393,12 +385,6 @@ async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner()
     let before = support::completed_fires(channel);
     tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
     barrier.wait(Duration::from_secs(10)).await;
-    assert!(
-        std::fs::read_to_string(root.path().join("tmux.calls"))
-            .unwrap()
-            .contains("has-session"),
-        "the residue arrives only after the actual terminal Release evidence"
-    );
     let observed = shared.mailbox(channel).snapshot().await;
     assert!(
         observed

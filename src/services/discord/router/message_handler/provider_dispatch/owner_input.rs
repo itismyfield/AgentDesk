@@ -362,10 +362,7 @@ pub(in crate::services::discord) fn owner_drive(
         settled
     });
     #[cfg(any(test, feature = "test-support"))]
-    let settled = owned_busy::observe_settlement(
-        channel,
-        root_recovery_probe::observe_settlement(channel, settled),
-    );
+    let settled = owned_busy::observe_settlement(channel, settled);
     Drive {
         mailbox,
         channel,

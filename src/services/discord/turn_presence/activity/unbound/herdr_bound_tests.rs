@@ -153,7 +153,6 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
         Case::OtherNonce => admit_herdr_execution(&name, "another-execution"),
         _ => admit_herdr_execution(&name, "restarted"),
     }
-    let provider = ProviderKind::Claude;
     // A retired or never created run leaves no binding; were it judged Bound it would read no turn.
     let _turn = if matches!(case, Case::Retired | Case::Missing) {
         crate::services::tui_o::turn_mode::TestConfirmation::new(id)

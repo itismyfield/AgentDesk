@@ -12,6 +12,7 @@ use crate::services::claude_tui::hook_server::observation_ingress::{
 };
 use crate::services::codex::{CodexSourceMode, SOURCE_MODE_TEST};
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
+use crate::services::provider_hosting::ForcedHosting;
 use crate::services::session_host;
 use crate::services::tui_o::turn_mode::TestConfirmation;
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -47,33 +48,6 @@ impl Drop for SourceMode {
     }
 }
 
-struct Hosting {
-    previous: crate::config::Config,
-    _lock: std::sync::MutexGuard<'static, ()>,
-}
-
-impl Hosting {
-    fn install(config: &crate::config::Config) -> Self {
-        let lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let previous = crate::config_live_reload::current()
-            .map(|config| (*config).clone())
-            .unwrap_or_default();
-        crate::services::provider_hosting::install_provider_hosting_config(config);
-        Self {
-            previous,
-            _lock: lock,
-        }
-    }
-}
-
-impl Drop for Hosting {
-    fn drop(&mut self) {
-        crate::services::provider_hosting::install_provider_hosting_config(&self.previous);
-    }
-}
-
 struct Isolation {
     _dedupe: std::sync::MutexGuard<'static, ()>,
     _live: crate::config_live_reload::TestLiveGuard,
@@ -92,7 +66,7 @@ pub(in crate::services::discord) struct CanaryFixture {
     _source_env: crate::config::TestEnvVarGuard,
     _host_env: Option<crate::config::TestEnvVarGuard>,
     _binding_env: crate::config::TestEnvVarGuard,
-    _hosting: Hosting,
+    _hosting: ForcedHosting,
     _isolation: Isolation,
 }
 
@@ -141,7 +115,7 @@ impl CanaryFixture {
         let disk = crate::runtime_layout::config_file_path(root.path());
         fs::create_dir_all(disk.parent().unwrap()).unwrap();
         fs::write(disk, &yaml).unwrap();
-        let hosting = Hosting::install(&config);
+        let hosting = ForcedHosting::install(&config);
         crate::config_live_reload::install(config);
         assert_eq!(
             crate::services::discord::settings::resolve_workspace(
@@ -419,10 +393,4 @@ where
     observed
         .expect("owner observation remained transient past the bounded reread timeout")
         .expect("owner observation remained transient through the bounded reread limit")
-}
-
-pub(in crate::services::discord) fn owner_epoch_error<T, E: AsRef<str>>(
-    observed: &Result<T, E>,
-) -> bool {
-    matches!(observed, Err(reason) if reason.as_ref() == "owner_epoch")
 }

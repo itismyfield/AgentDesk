@@ -707,7 +707,6 @@ pub mod test_support;
 pub(super) mod tests {
     pub(in crate::services::discord) use super::test_support::with_isolated_runtime_root;
     use super::*;
-    use crate::services::discord::LeaseHolder;
     use std::sync::atomic::Ordering;
 
     fn key(ch: u64) -> TurnKey {

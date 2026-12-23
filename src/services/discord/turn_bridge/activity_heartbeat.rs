@@ -166,9 +166,6 @@ pub async fn refresh_session_heartbeat_from_tmux_output(
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    pub(in crate::services::discord) const ACTIVITY_HEARTBEAT_INTERVAL: std::time::Duration =
-        std::time::Duration::from_secs(30);
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
     use std::time::Duration;

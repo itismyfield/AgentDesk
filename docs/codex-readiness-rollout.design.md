@@ -100,7 +100,7 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 | 26 | [당시 `pane_has_codex_prompt_draft`](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L1476) | 초안 | `input.rs` |
 | 26 | `pane_has_codex_active_turn_in_pane` `input.rs`, [당시 `line_is_codex_active_turn_marker`](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L1459-L1463) | 작업 중 | `input.rs`, `input/composer_status.rs:274`(초안 판독기 안), [`submission_busy_in_pane`](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/submission.rs#L248-L252) |
 | 27 | `composer_status.rs:46` `model_first_status`, `:145` `short_composer_footer`, `:183` `pane_has_dim_composer`, `composer_status.rs`의 `compact_composer_prompt`, `:247` `composer_draft_with_start_in_pane` | 상태줄 모양·흐린 입력창 | `input.rs`, [당시 `pane_has_dim_legacy_codex_prompt_in_pane`](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L1438-L1440), [당시 `recent_has_codex_compact_composer`](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L1472-L1474), `input/submission.rs`, [T3 이전 inline banner](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/input/inline_banner.rs#L35), `input/composer_content.rs`의 `compact_content`, [당시 `active_compact_row_is_dim`](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/herdr_cancel.rs#L21-L41) |
-| 28 | `wait_until_codex_tui_input_ready` `input.rs` → `_with_policy` , `decide_rollout_ready_snapshot` `:254` | 준비 대기 | `warm_followup.rs`, `codex/tui_session_launch.rs:434`(PostTurnHandoff, 200ms), `discord/router/message_handler/intake_turn.rs` |
+| 28 | `wait_until_codex_tui_input_ready` `input.rs` → `_with_policy` , `decide_rollout_ready_snapshot` `:254` | 준비 대기 | `warm_followup.rs`, `codex/tui_session_launch.rs` (T3 이전 434행)(PostTurnHandoff, 200ms), `discord/router/message_handler/intake_turn.rs` |
 | 28 | `decide_warm_input` `warm_followup.rs`, `snapshot_has_stranded_draft`  | **준비 대기 시간 초과 → pane 교체** | `warm_followup.rs`(대기 전), (시간 초과 사유), (대기 뒤) → `Fallback` → [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L248)~`:261` → `Replacement::begin` `:274` → `cleanup_existing_codex_tui_session` `:280`(`codex.rs:1213`) → argv 재기동 |
 | 30 | `submission_readiness_from_ansi_pane` `input/submission.rs`, `submission_busy_in_pane`  | 제출 직전 준비·작업 중 | `input/submission.rs`(`admit_codex_prompt_under_lock` `input.rs`), `tui_input/actor/gate.rs`(`judge_codex`·`own_draft`·`submission_busy`), `busy_inject/screen.rs:108` |
 | 30 | `prompt_submission_fits_pane` `input/submission.rs` | pane 크기 | `host_input.rs:534` (tmux `pane_size`, 유지) |
@@ -109,7 +109,7 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 | 32 | `composer` `codex/herdr_turn/busy.rs:46` | herdr busy 입력의 초안·모달 | `busy.rs:69`·`:106` (바꾸지 않음) |
 | 33 | [`herdr_turn_in_progress`](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/herdr_cancel.rs#L12-L18) | herdr /stop | `discord/turn_stop/codex_stop_delivery.rs:805` |
 | 29 | `pane_shows_codex_interactive_modal` `input.rs`, `submission_modal_in_pane` `submission.rs:207`, [T3 이전 inline banner](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/input/inline_banner.rs#L8)·`:12`·`:44` | 모달·배너 | `herdr_turn.rs:322`, `busy_inject/screen.rs:59`·`:78`·`:79`, `tui_input/actor/gate.rs`의 `judge_codex`, `input.rs` |
-| 이슈 댓글 | `CodexPaneBusySignalTracker` `input.rs` | pending-tool 회복 보류 | [T3 이전 handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/rollout_tail/handoff.rs#L9) → `rollout_tail.rs:235`, `handoff.rs:28`, `following_source.rs:57` → 소비 `following_source.rs:506`~`:530` |
+| 이슈 댓글 | `CodexPaneBusySignalTracker` `input.rs` | pending-tool 회복 보류 | [T3 이전 handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/rollout_tail/handoff.rs#L9) → `rollout_tail.rs:235`, `handoff.rs:28`, `following_source.rs:57` → 소비 `following_source.rs` (T3 이전 506행)~T3 이전 530행 |
 
 이슈가 적은 줄 번호(1fe3a57d)는 이 base에서 `input.rs`만 85줄 앞당겨졌다(`:1331`→`:1246`, `:1375`→`:1290`, `:1544`→`:1459`, `:1561`→`:1476`, 댓글의 `:1407`→`:1322`). 나머지 파일은 그대로다.
 
@@ -137,7 +137,7 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 | Discord 사전 확인 | `intake_turn.rs`~(느슨한 판독이 busy면 대기 없이 큐), 시간 초과 뒤 busy 알림 ~, `busy_retry::defer_owned_front`  | 사전 확인을 2절 판정으로 바꾼다. 사유 있는 보류는 이 알림·재시도 경로를 쓴다 |
 | 부팅 재수화 | `discord/recovery_engine/rebind_runtime/codex_spawn.rs:92` `tail_recovery_rollout_for_tmux` → `following_source.rs:57`(pane busy probe), `codex.rs:552` `register_codex_tui_idle_relay_binding` | probe 교체 대상. 재시작 뒤에는 메모리 증거가 비어 있다 |
 | idle 정리·회복 | [T3 이전 tmux turn liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tmux_turn_liveness.rs#L159)~`:166`, `discord/relay_recovery/idle_tmux.rs:221`~`:231` → `provider.rs:643` | Codex 분기의 화면 준비 판독을 뺀다 |
-| 준비 래치 | `input.rs:298`~`:362`. 지우는 곳은 `take`(`:342`)와 시험 전용 `:326`뿐이다 | 래치는 깨우는 용도로만 남긴다 |
+| 준비 래치 | `input.rs:298`~T3 이전 362행. 지우는 곳은 `take`(T3 이전 342행)와 시험 전용 `:326`뿐이다 | 래치는 깨우는 용도로만 남긴다 |
 
 ### 1.4 재시작·부팅·incarnation
 
@@ -161,7 +161,7 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 
 ### 1.6 `composer_marker_detected`와 준비 snapshot의 소비자 전수
 
-설계가 정의를 바꾸는 값은 `PromptReadinessSnapshot.composer_marker_detected`(`input.rs:366`) 하나다. 지금은 `pane_looks_ready_for_codex_prompt_with_ansi`(`input.rs`)가 채우고, 화면에 작업 중 표시나 모달이 보이면 false다(~). `git grep composer_marker_detected -- 'src/**/*.rs'`에서 시험과 Claude 쪽 동명 필드를 뺀 전부를 적는다.
+설계가 정의를 바꾸는 값은 `PromptReadinessSnapshot.composer_marker_detected`(`input.rs` (T3 이전 366행)) 하나다. 지금은 `pane_looks_ready_for_codex_prompt_with_ansi`(`input.rs`)가 채우고, 화면에 작업 중 표시나 모달이 보이면 false다(~). `git grep composer_marker_detected -- 'src/**/*.rs'`에서 시험과 Claude 쪽 동명 필드를 뺀 전부를 적는다.
 
 | 소비자 | 좌표 | 쓰임 | 분류 | 옮긴 뒤 |
 |---|---|---|---|---|
@@ -207,7 +207,7 @@ Enter 뒤 확인을 rollout 영수증(`busy_inject/rollout.rs:419` `submitted`)�
 
 **구현 위치**: [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L251)~`:252`에서 받은 `warm_fallback_reason`으로 갈라, `:274` 앞에서 위 표의 "확인한다" 사유(`InputReadinessFailed`, `StrandedDraft`)일 때만 판정을 읽는다. 재전송(`submit.rs:68`)은 `Busy`만 본다. 방금 `Idle` 증명 아래에서 Enter를 보낸 직후이기 때문이다.
 
-**거부했을 때의 반환 계약**: `CodexWarmFollowupOutcome`(`warm_followup.rs:58`)에 `Deferred(CodexWarmFallbackReason)`를 더한다. `absence_launch`는 이를 준비 시간 초과 오류(`input.rs`의 `is_prompt_ready_timeout_error`가 참인 형식)로 올리고, pane·세션 파일·binding은 건드리지 않는다. turn 층은 Claude가 같은 상황에서 쓰는 길로 입력을 다시 큐에 넣는다: Enter 전 시간 초과를 재시도 가능한 오류로 올리고([T3 이전 warm followup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/warm_followup.rs#L334)~`:341`), turn bridge가 다시 넣는다(`turn_orchestrator/followup/mod.rs:94` `requeue_if_needed` → `:120`). [C] 이 재큐는 지금 Claude 전용이다. 후보 분류가 provider `Claude`와 runtime `ClaudeTui`를 요구한다(`discord/turn_bridge/streaming_edit_text.rs:185`~`:198`). Codex의 준비 시간 초과 오류(`input.rs:165` 접두어, `:411` `is_prompt_ready_timeout_error`)는 지금 turn 실패로 끝난다. 그래서 조각 C가 이 분류와 재큐에 Codex 분기를 더한다. [U] 재시도 상한에 닿았을 때의 끝은 조각 C의 첫 작업에서 좌표로 고정한다.
+**거부했을 때의 반환 계약**: `CodexWarmFollowupOutcome`(`warm_followup.rs:58`)에 `Deferred(CodexWarmFallbackReason)`를 더한다. `absence_launch`는 이를 준비 시간 초과 오류(`input.rs`의 `is_prompt_ready_timeout_error`가 참인 형식)로 올리고, pane·세션 파일·binding은 건드리지 않는다. turn 층은 Claude가 같은 상황에서 쓰는 길로 입력을 다시 큐에 넣는다: Enter 전 시간 초과를 재시도 가능한 오류로 올리고([T3 이전 warm followup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/warm_followup.rs#L334)~`:341`), turn bridge가 다시 넣는다(`turn_orchestrator/followup/mod.rs:94` `requeue_if_needed` → `:120`). [C] 이 재큐는 지금 Claude 전용이다. 후보 분류가 provider `Claude`와 runtime `ClaudeTui`를 요구한다(`discord/turn_bridge/streaming_edit_text.rs:185`~`:198`). Codex의 준비 시간 초과 오류(`input.rs:165` 접두어, T3 이전 411행 `is_prompt_ready_timeout_error`)는 지금 turn 실패로 끝난다. 그래서 조각 C가 이 분류와 재큐에 Codex 분기를 더한다. [U] 재시도 상한에 닿았을 때의 끝은 조각 C의 첫 작업에서 좌표로 고정한다.
 
 **`Deferred`가 거절로 굳지 않게 하는 조건**: busy 재시도 상한은 6회다(`discord/busy_followup_retry_store.rs:23` `MAX_BUSY_RETRY_COUNT`). 45초 대기를 여섯 번 돌아도 270초라, `Unknown`의 단계 4(600초)가 열리기 전에 상한에 닿을 수 있다. 그래서 `Deferred`는 사유를 싣고, turn 층은 이렇게 다룬다. `Busy`로 미룬 입력은 지금의 busy 큐처럼 턴이 끝날 때 다시 시도한다. `Unknown`으로 미룬 입력은 재시도 횟수를 쓰지 않고, 단계 4가 열리는 시각(마지막 rollout 변화 + 600초)에 맞춰 한 번 예약한다(`turn_orchestrator/followup/mod.rs:78` `schedule_deferred_idle_queue_kickoff`와 같은 예약). 이 조건이 없으면 d3의 확인이 새 거절 경로가 된다.
 
@@ -241,7 +241,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 
 ### 준비
 
-1. 호출자는 `Idle(proof)`를 받을 때까지 기다린다. 깨우는 신호는 지금과 같다: rollout `composer_ready` 래치 알림(`input.rs:360`), Stop 훅 알림(`hook_server.rs:42`), 그리고 100ms~1s 재판독(`input.rs`~의 기한·취소 계약 유지).
+1. 호출자는 `Idle(proof)`를 받을 때까지 기다린다. 깨우는 신호는 지금과 같다: rollout `composer_ready` 래치 알림(`input.rs` (T3 이전 360행)), Stop 훅 알림(`hook_server.rs:42`), 그리고 100ms~1s 재판독(`input.rs`~의 기한·취소 계약 유지).
 2. 래치는 **깨우기 전용**이다. 래치만으로 준비를 인정하지 않는다. 래치는 `task_started`에서 지워지지 않고 세션 이름으로만 구분되므로(`parser.rs:467`~`:480`, `input.rs:312`) 다음 턴·다음 실행에 남는다(`CodexReadyLatchAuthority` RED).
 3. 첫 키 직전, composer lock 안에서 `proof.current()`를 다시 확인한다. 실행 nonce·파일 `(dev, ino)`·최신 턴 id·종료 상태가 그대로일 때만 쓴다(`CodexReadyNoRevalidate` RED). 위치는 tmux `admit_codex_prompt_under_lock`(`input.rs`), herdr `followup_write` 직전(`herdr_turn.rs:614`)이다.
 4. **floor**: `NativeEnd`는 이 실행이 뜬 뒤의 기록만 읽는다. 근거는 운영 코드가 실제로 남기는 것만 쓴다.
@@ -256,7 +256,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 ### 작업 중
 
 - `Busy{turn}` = 판정표의 (a) 또는 (b). `tui_busy_followup_diagnostic`(`tui_followup.rs`)의 Codex 분기도 이 판정으로 바꾼다. 지금 쓰는 느슨한 판독은 `turn_aborted`를 Streaming으로 분류한다([C] `tui_turn_state.rs:727`~`:736`의 기본 분기). 중단된 턴 뒤 다음 입력이 busy로 분류될 수 있는 후보다(시험·운영 재현 아님).
-- pending-tool 회복 보류(`following_source.rs:506`~`:530`)의 pane 경과 시간 표시는 "rollout stamp가 보류 시작 뒤 자랐는가 또는 provider 프로세스에 자식이 있는가"로 바꾼다. 자식 관측은 tmux에서는 B1의 `claude_tui/activity/processes.rs:19` `observe`를 그대로 쓰고, herdr에서는 아래 단계 4의 어댑터를 쓴다(`Descendants::Present` = Fresh, `NoneObserved` = Idle, `Unknown` = Unavailable). 보류 상한(`pane_busy_veto_cap`)은 그대로다.
+- pending-tool 회복 보류(`following_source.rs` (T3 이전 506행)~T3 이전 530행)의 pane 경과 시간 표시는 "rollout stamp가 보류 시작 뒤 자랐는가 또는 provider 프로세스에 자식이 있는가"로 바꾼다. 자식 관측은 tmux에서는 B1의 `claude_tui/activity/processes.rs:19` `observe`를 그대로 쓰고, herdr에서는 아래 단계 4의 어댑터를 쓴다(`Descendants::Present` = Fresh, `NoneObserved` = Idle, `Unknown` = Unavailable). 보류 상한(`pane_busy_veto_cap`)은 그대로다.
 
 ### 종료
 
@@ -338,7 +338,7 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 | 재전송 교체 | [T3 이전 submit](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/warm_followup/submit.rs#L48)~`:92` | rollout 길이 가드 그대로 + 판정이 `Busy`가 아님(1.7) | C |
 | warm 재사용 결정 | `warm_followup.rs` `decide_warm_input` | 초안이 읽히면 `StrandedDraft`. 교체 전 확인은 `InputReadinessFailed`와 같다(1.7) | C |
 | 취소 정리 | `input.rs` | 자기 초안 조각이 읽히면 지운다 | D |
-| provider 회복 진입 | `tui_followup.rs:151`~`:158` | 같다 | D |
+| provider 회복 진입 | `tui_followup.rs` (T3 이전 151행)~T3 이전 158행 | 같다 | D |
 | 진단 API·시간 초과 로그 | `agents.rs:384`·`:386`, `codex_tui/input.rs`의 `log_prompt_ready_timeout` | 판정 값과 사유를 싣는다 | A |
 
 증명 시험(조각 D, `warm_followup.rs`의 시험 묶음 `:1030`~`:1110`과 같은 fixture 형식): 세 pane에서 Enter 뒤 분류 결과를 수정 전/후 표로 고정한다.
@@ -425,7 +425,7 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 | `try_codex_tui_warm_followup` | `warm_followup.rs` ← [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L235) | Discord 메시지(유휴) | 조각 C 착수 전 확인 | |
 | ↳ 이 행이 "포함"이면 사라지는 것 | `warm_followup.rs`, [T3 이전 submit](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/warm_followup/submit.rs), [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L234)~`:262` | — | legacy warm 경로와 함께 eligibility fallback 세 사유, `InputReadinessFailed`·`StrandedDraft`·`SubmitFailed`, 두 `Replacement::begin` 호출과 1.7의 교체 전 확인·`Deferred` 계약이 모두 삭제 대상이 된다. 남는 것은 `LegacyPath`의 세션 정리뿐이다 | 1.7 |
 | Discord 사전 대기 | `intake_turn.rs` | Discord 메시지(유휴) | 조각 C 착수 전 확인 | |
-| PostTurnHandoff(200ms) | `codex/tui_session_launch.rs:434` | 턴 종료 직후 넘김 | 조각 C 착수 전 확인 | |
+| PostTurnHandoff(200ms) | `codex/tui_session_launch.rs` (T3 이전 434행) | 턴 종료 직후 넘김 | 조각 C 착수 전 확인 | |
 | API·health 전달 | `discord/health/turn_deliver/inject.rs`의 `busy_turn`·`run_codex` | API·health | 조각 C 착수 전 확인 | |
 | 루틴·예약·HTTP 시작 | `owner_input.rs:847`~`:852` | 루틴·예약·HTTP | 포함(이미 owner) | `owner_input.rs:835` `start_idle` |
 | lock 안 제출 | `input.rs` `admit_codex_prompt_under_lock` | 위 legacy 호출자 전부 | 조각 C 착수 전 확인 | |

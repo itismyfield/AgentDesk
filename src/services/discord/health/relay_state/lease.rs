@@ -1,5 +1,7 @@
 use poise::serenity_prelude::ChannelId;
 use std::num::NonZeroU64;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]

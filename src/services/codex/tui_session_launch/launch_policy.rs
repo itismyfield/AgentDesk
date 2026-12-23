@@ -69,7 +69,11 @@ pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
     args
 }
 
-fn render_codex_tui_launch_script(env_lines: &str, codex_bin: &str, args: &[String]) -> String {
+pub(in crate::services::codex) fn render_codex_tui_launch_script(
+    env_lines: &str,
+    codex_bin: &str,
+    args: &[String],
+) -> String {
     let rendered_args = args
         .iter()
         .map(|arg| shell_escape(arg))
@@ -268,8 +272,6 @@ pub fn validate_herdr_fresh_argv(
 
 #[cfg(all(test, unix))]
 mod fresh_tests;
-#[cfg(test)]
-mod option_contract_tests;
 #[cfg(all(test, unix))]
 mod resume_tests;
 #[cfg(all(test, unix))]

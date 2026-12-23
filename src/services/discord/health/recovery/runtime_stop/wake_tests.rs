@@ -5,14 +5,13 @@ use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::super::stop_judgement::judged_finish_tests::{Channel, claude, run};
+use super::super::stop_judgement::judged_finish_tests::{Channel, claude, force_kill, run};
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::test_support::WakeHook;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::{self as discord, inflight};
 use crate::services::provider::CancelToken;
-use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
@@ -101,15 +100,9 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
             let mut events =
                 discord::turn_completion_events::subscribe_turn_completion_events(&shared);
 
-            let target = TurnLifecycleTarget {
-                provider: Some(claude()),
-                channel_id: Some(channel),
-                tmux_name: String::new(),
-            };
-            let kill = crate::services::turn_lifecycle::force_kill_turn;
-            let result = kill(Some(&registry), &target, "stop_wake", "stop_wake_force").await;
-            assert!(
-                !result.host_guard_kept(),
+            let result = force_kill(&registry, channel).await;
+            assert_eq!(
+                result.lifecycle_path, "runtime-fallback",
                 "{case:?}: the judged turn was stopped"
             );
             assert!(

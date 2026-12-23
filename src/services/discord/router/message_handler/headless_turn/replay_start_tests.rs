@@ -35,12 +35,16 @@ pub(crate) struct Host {
     vars: Vec<crate::config::TestEnvVarGuard>,
     db: TestPostgresDb,
     _legacy: crate::services::tui_o::cutover::test_override::ChannelsGuard,
+    hosting: Option<crate::services::provider_hosting::ForcedHosting>,
     root: crate::config::TestRuntimeRootGuard,
 }
 
 impl Host {
     async fn new(channels: &[ChannelId]) -> Self {
-        Self::with_storage(channels, true).await
+        let mut host = Self::with_storage(channels, true).await;
+        host.hosting =
+            Some(crate::services::provider_hosting::ForcedHosting::non_terminal("claude"));
+        host
     }
 
     async fn with_storage(channels: &[ChannelId], storage: bool) -> Self {
@@ -213,6 +217,7 @@ impl Host {
             vars,
             db,
             _legacy: legacy,
+            hosting: None,
             root,
         }
     }
@@ -287,14 +292,6 @@ impl Host {
                 .cancel_token
                 .is_none()
         );
-    }
-
-    pub(crate) fn fail_termination(&self) {
-        std::fs::write(
-            self._workspace.path().join("tmux"),
-            "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n",
-        )
-        .unwrap();
     }
 
     pub(crate) fn count_dispatches(channel: ChannelId) {

@@ -1,5 +1,5 @@
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+    HostedLookup, HostedLookupKey, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;

@@ -330,7 +330,7 @@ fn bound_native_codex_writes_large_multiline_once_without_geometry_replay() {
         None,
         (path, at),
         &target,
-        &plan,
+        (&prompt, &plan),
     )
     .unwrap();
     assert!(written);
@@ -418,7 +418,7 @@ fn native_followup_submits_once_across_cut_and_generalized_footers() {
                 None,
                 (&idle.rollout, at),
                 &target,
-                &plan,
+                ("fixture follow-up", &plan),
             )
             .unwrap()
         );
@@ -630,7 +630,7 @@ fn native_guarded_followup_withholds_enter_after_lost_or_changed_composer() {
                 cause: StopCause::Refused(InputRefusal::Composer(wanted)),
             }
         );
-        assert!(!composer_untouched(&run));
+        assert!(!run.composer_untouched());
         let sends = rig.sends();
         assert_eq!(sends.len(), 1);
         assert_eq!(sends[0]["text"], "x");

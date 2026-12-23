@@ -1356,7 +1356,7 @@ mod tests {
         let _root = test_root();
         // The prior turn (999) committed just before the claim.
         record_commit_tombstone_at(50_000, "claude", "tmux-100", 100, 999, FOREIGN_STARTED_AT);
-        let marker = record_for_deferred_claim(
+        let marker = super::deferred_claim::record_for_deferred_claim(
             "claude".into(),
             100,
             701,

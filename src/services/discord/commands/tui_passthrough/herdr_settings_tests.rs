@@ -341,7 +341,7 @@ fn herdr_effort_applies_by_value_whatever_the_pane_shows_pg() {
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     let rig = HerdrRig::start();
-    runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
+    runtime(&rig).block_on(async {
         let fx = Fixture::new(&rig).await;
         let reworded = "  Effort\n  max · xhigh · high · medium · low\n  ← → adjust · enter saves";
         for (level, shown) in [

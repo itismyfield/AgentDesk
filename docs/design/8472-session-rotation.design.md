@@ -756,7 +756,7 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | R12 | `src/services/tui_o/writer/deliver.rs:565–611,753–844` | 기존 Prepared·POST·불명 정산 |
 | R13 | `src/services/tui_o/writer/local_retry.rs:22–49,83–120` | 같은 원문 piece의 제한된 재시도 |
 | R14 | `src/services/tui_o/writer/restart_end.rs:23–45,235–259,454–467` | exact Old 종료·최종 cutoff |
-| R15 | `src/services/claude/session_handoff.rs:53–107` | 기존 분리 exit 계획을 회전에 사용하지 않음 |
+| R15 | `src/services/claude/session_handoff.rs` (T3 이전 53–107행) | 기존 분리 exit 계획을 회전에 사용하지 않음 |
 | R16 | `src/services/session_host/herdr_gate.rs:630–643` | 단일 line 기반은 재사용 가능; 의미적 정산 능력은 별도 검증 |
 | R17 | `src/services/session_host/create.rs:30–76,173–195` | `FreshExact(initial_seed)`·효과 결과 연결 |
 | R18 | `src/services/session_host/recover.rs:249–286` | 읽기 recover와 mutable settlement 구분 |
@@ -770,7 +770,7 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | R26 | `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:188–214` | 일반 wake 전 회전 복원 |
 | R27 | `src/services/discord/runtime_bootstrap/queued_recovery.rs:54–58,335–343` | Gateway·worker 복구와 intake 개방 |
 | R28 | `src/services/discord/queue_io/input_owner/notice.rs:8–35,90–112` 및 `retained_notice.rs:47` | 회전 NoticeIntent·persistent dedupe·receipt |
-| R29 | 회전 상태 기계 모듈(transcript_rotation 아래 machine, 예정), `recovery.rs`, `drain.rs` [신규] | host 종류를 모르는 공통 상태기계 |
+| R29 | 회전 상태 기계 모듈(transcript_rotation 아래 machine, 예정), `recovery.rs`, `drain.rs` (삭제됨) [신규] | host 종류를 모르는 공통 상태기계 |
 
 ### 9.2 직접 입력과 완료 경계
 

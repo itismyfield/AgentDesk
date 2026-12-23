@@ -59,7 +59,7 @@ async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
         "{delivered:?}"
     );
     assert_eq!(
-        turn_deliver::external_turn_hold_for_start(Some(&registry), &provider, CHANNEL).await,
+        turn_deliver::turn_deliver::external_turn_hold(&shared, &provider, channel).await,
         None
     );
     let before = observer.calls(Site::Verdict);

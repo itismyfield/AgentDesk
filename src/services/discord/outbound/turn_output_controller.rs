@@ -714,7 +714,7 @@ fn commit_not_delivered_and_release<L: DeliveryLease + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::LeaseSnapshot;
+    use crate::services::discord::delivery_lease_cell::LeaseSnapshot;
     use crate::services::discord::formatting::{MonitorHandoffReason, ReplaceLongMessageOutcome};
     use crate::services::discord::gateway::GatewayFuture;
     use crate::services::discord::placeholder_controller::PlaceholderActiveInput;

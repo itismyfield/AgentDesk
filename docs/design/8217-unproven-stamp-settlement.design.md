@@ -21,12 +21,12 @@ Rust 시험은 이 레그에서 돌리지 않았다. 아래는 코드를 읽어 
 
 | 단계 | tmux | Herdr |
 |---|---|---|
-| 대기 시작, Stamp 보관 | `src/services/claude_tui/input.rs:375` → `readiness/mod.rs:359-369` | `src/services/claude/herdr_turn/composer.rs:145` |
+| 대기 시작, Stamp 보관 | `src/services/claude_tui/input.rs` (T3 이전 375행) → `readiness/mod.rs:359-369` | `src/services/claude/herdr_turn/composer.rs:145` |
 | 대기 | [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs#L7-L48) (`observe`, 100ms) | `composer.rs:146-173` (`observe_restored`, 200ms, 예산 10초 `:13`) |
 | 대기 중 `ai-title` 한 줄 | 턴 상태는 Idle 그대로다: `src/services/tui_turn_state.rs:629`가 `None`을 돌려 walk가 직전 `turn_duration`(`:626`)까지 내려간다. 증거 읽기도 중립이다(`readiness/evidence.rs:184-194`) | 같음 |
-| 예산 끝 | `input.rs:391` `watched.unproven()` | `composer.rs:192` |
+| 예산 끝 | `input.rs` (T3 이전 391행) `watched.unproven()` | `composer.rs:192` |
 | Stamp 불일치로 false | `readiness/mod.rs:385-389` | 같음 |
-| 보류로 반환 | `input.rs:392-399`(warm),  → `Held(idle_evidence_pending, unproven=false)` | `composer.rs:193` `Refused(Unknown)` → `herdr_turn/first_input.rs:232-240`, `:308-318` |
+| 보류로 반환 | `input.rs` (T3 이전 392–399행)(warm),  → `Held(idle_evidence_pending, unproven=false)` | `composer.rs:193` `Refused(Unknown)` → `herdr_turn/first_input.rs:232-240`, `:308-318` |
 | owner 정산 선택 | `src/services/discord/queue_io/input_owner/effect.rs:184-189` `held()`가 `Completion::Held` → `:116-117` `hold_not_sent` (`unproven=true`였다면 `:118` `retain_not_sent`) | `effect.rs:233` 같은 `held()` |
 | 보류 감시 | `input_owner/drive.rs:113-115` → `held_watch.rs:88-149`. probe는 `readiness/mod.rs`의 `watch()`: `observe()`가 `Some`이어야 Ready | probe `first_input.rs:204-231`: `observe_restored()`가 `Some`이어야 Ready |
 | 깨움 없음 | `held_watch.rs:62-68`에서 Unknown은 Keep. owner가 있는 채널에는 시간 기반 깨움이 없다(`src/services/discord/turn_presence/supervisor.rs:688-695`: `due`는 `!owned`일 때만) | 같음 |
@@ -44,18 +44,18 @@ Herdr에서 재시작 증명(`readiness/mod.rs:315-333`)이 서는 pane은 `ai-t
 |---|---|---|
 | Stamp 정의·읽기 | `src/services/claude_tui/readiness/evidence.rs:8-34` | 그대로 |
 | 기록: `watched()` | `readiness/mod.rs:354-369` | child로 이동, 창마다 Stamp만 갱신 |
-| 기록 호출(tmux) | `claude_tui/input.rs:375` | `prepare()` 안으로 이동 |
+| 기록 호출(tmux) | `claude_tui/input.rs` (T3 이전 375행) | `prepare()` 안으로 이동 |
 | 기록 호출(Herdr) | `claude/herdr_turn/composer.rs:145` | 그대로 |
 | 비교: `Watched::unproven()` | `readiness/mod.rs:373-420` (Stamp 비교 `:385-389`) | 3분류 판정으로 교체(§4.1) |
 | 대기 루프(tmux) | [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs#L7-L48) (timeout `:34-36`) | 창 연장 지점 |
 | 대기 루프(Herdr) | `composer.rs:137-195` (`wait_for` `:46-71`은 공용, 그대로) | 창 연장 지점 |
-| 소비(tmux) | `input.rs:391`, `:392-399` | 호출 교체 |
+| 소비(tmux) | `input.rs` (T3 이전 391행), T3 이전 392–399행 | 호출 교체 |
 | 소비(Herdr) | `composer.rs:192-193`, `first_input.rs:232-240` | 호출 교체 / 그대로 |
-| 판정 운반 | `claude_tui/input/preparation_hold.rs:19`, `:54-59`, `claude_tui/host_input.rs:43` (`InputRefusal::Unproven`) | 주석만 |
+| 판정 운반 | `claude_tui/input/preparation_hold.rs:19`, T3 이전 54–59행, `claude_tui/host_input.rs:43` (`InputRefusal::Unproven`) | 주석만 |
 | owner 분기 | `input_owner/effect.rs:184-189`, `:215`, `:233` | 그대로 |
 | held probe 기록 | `readiness/mod.rs`의 `watch_draft`·`watch_modal`·`watch_current`, `first_input.rs:182-183`, `:204-231`, [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L158-L180) | 그대로 |
 | held probe 실행 | `input_owner/held_watch.rs:62-68`, `:88-149` (`LOOK` 2초 `:15`) | 그대로 |
-| tmux 대기 호출자 | [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L35), [T3 이전 warm followup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/warm_followup.rs#L248), `src/services/discord/router/message_handler/intake_turn.rs`, `claude_tui/input.rs:349-360` ← `effect.rs:201`, `claude_tui/guarded_outcome.rs`, `warm_followup.rs` | 그대로(같은 내부 함수를 지난다) |
+| tmux 대기 호출자 | [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L35), [T3 이전 warm followup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/warm_followup.rs#L248), `src/services/discord/router/message_handler/intake_turn.rs`, `claude_tui/input.rs` (T3 이전 349–360행) ← `effect.rs:201`, `claude_tui/guarded_outcome.rs`, `warm_followup.rs` | 그대로(같은 내부 함수를 지난다) |
 | Herdr 대기 호출자 | `first_input.rs:170` (`composer::run_ready` `composer.rs:120-134`) | 그대로 |
 | Stamp를 쓰지만 대기 판정이 아닌 곳 | `readiness/mod.rs:259`, `:422-435`(`reserve`), `:479-488`(`Reservation::current`), `claude_tui/host_input/busy/herdr.rs:294-300`, `src/services/discord/turn_presence/activity/claude_activity.rs:82` | 그대로 |
 
@@ -82,7 +82,7 @@ Herdr에서 재시작 증명(`readiness/mod.rs:315-333`)이 서는 pane은 `ai-t
 | 새 incarnation·source 교체 | `readiness/mod.rs:379`, `:598-609` | source가 달라지면 정산하지 않는다(S1). 창은 source를 다시 읽지 않는다(§4.2) |
 | 데몬 재시작·부팅 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:748-759` (`recover` 뒤 `wake`) | 창 상태는 시도의 스택에만 있다. 재시작 뒤 새 시도가 처음부터 다시 센다 |
 | 사람 입력 우선 | `queued_head/v2.rs:125-149` `prefer_person` | 보류 front만 대상. 창은 시도 안이므로 무관 |
-| 다른 보류 사유 | `v2.rs:488-496` `hold_front`, `v2/claude_handoff.rs:267`, `v2/start_failure.rs`, `v2/effort_continue.rs:111` | 무관 |
+| 다른 보류 사유 | `v2.rs:488-496` `hold_front`, `v2/claude_handoff.rs` (T3 이전 267행), `v2/start_failure.rs`, `v2/effort_continue.rs:111` | 무관 |
 | drive 깨움 | `owner_input.rs:679-689`, `input_owner/start.rs:77`, `held_watch.rs:139`, `drive.rs:154` | 새 깨움을 만들지 않는다 |
 
 ## 3. 입력 출처 분류

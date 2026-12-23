@@ -7,10 +7,8 @@
 
 mod finalizer_identity;
 mod herdr_turn_evidence;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod herdr_turn_evidence_test_support;
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) mod herdr_turn_evidence_tests;
+mod herdr_turn_evidence_tests;
 pub use herdr_turn_evidence::{herdr_fresh_idle_signal, herdr_turn_held, install_turn_start_sink};
 mod host_locator;
 pub use host_locator::PersistedHostLocator;
@@ -82,8 +80,6 @@ pub use episode_guard::{
 #[cfg(any(test, feature = "test-support"))]
 pub use managed_submission::SubmissionPhase;
 pub(in crate::services::discord) use store::InflightDeliveryRewindReason;
-#[cfg(any(test, feature = "test-support"))]
-pub use store::boot_observation::Probe as SidecarAttemptProbe;
 pub use store::inflight_state_path;
 pub use store::lock_inflight_state_path;
 pub use store::try_lock_inflight_state_path;
@@ -1842,9 +1838,9 @@ mod rebind_origin_reap_tests {
     //! reap so a genuinely-live rebind is never destroyed (#3154 / #3540
     //! no-regression pins).
     use super::{
-        InflightTurnState, REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, RebindReapOutcome, RelayOwnerKind,
-        TurnSource, rebind_reap::reap_abandoned_rebind_origin_locked_in_root,
-        save_inflight_state_in_root, should_reap_abandoned_rebind_origin, test_rows::saved_rows,
+        InflightTurnState, REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, RebindReapOutcome, TurnSource,
+        rebind_reap::reap_abandoned_rebind_origin_locked_in_root, save_inflight_state_in_root,
+        should_reap_abandoned_rebind_origin, test_rows::saved_rows,
     };
     use crate::services::provider::ProviderKind;
     use tempfile::TempDir;

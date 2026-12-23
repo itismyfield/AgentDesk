@@ -1703,7 +1703,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   creation until the answer placeholder exists so the panel lands BELOW the answer
   (answer-first), opens this turn's `status_panel_generation` epoch atomically with
   the existing `bind_status_panel` publish (the bind guard bumps the generation
-  from the on-disk row under the inflight flock in `inflight/ownership_ops.rs`),
+  from the on-disk row under the inflight flock in `inflight/ownership_ops.rs` (삭제됨)),
   and skips a stale
   completion edit superseded by a newer epoch for the SAME owned panel — reusing
   the SAME generation-staleness predicate as the sink (re-exported from

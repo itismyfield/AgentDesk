@@ -26,10 +26,6 @@ impl Rig {
             temp.path(),
         );
         reset_present_for_tests();
-        CLEARED
-            .lock()
-            .unwrap()
-            .retain(|(_, channel, _)| *channel != CHANNEL);
         Self {
             _worker: worker,
             _env: env,
@@ -78,10 +74,6 @@ impl Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         BEFORE_UNLINK.with(|slot| *slot.borrow_mut() = None);
-        CLEARED
-            .lock()
-            .unwrap()
-            .retain(|(_, channel, _)| *channel != CHANNEL);
         reset_present_for_tests();
     }
 }
@@ -165,18 +157,11 @@ fn clear_discards_only_exact_legacy_waiting_and_preserves_proved_or_active_input
         !rig.path(&selected).exists(),
         "the selected old waiting JSON must be removed"
     );
-    assert!(cleared(&selected.key()));
     for (path, bytes) in before {
         assert_eq!(
             std::fs::read(path).unwrap(),
             bytes,
             "preserved pending must remain byte-identical"
-        );
-    }
-    for record in &preserved {
-        assert!(
-            !cleared(&record.key()),
-            "a preserved pending must not be revoked"
         );
     }
     assert_eq!(load_all().len(), preserved.len());
@@ -212,10 +197,4 @@ fn clear_unlink_failure_reports_unknown_and_keeps_late_writers_revoked() {
         "the real unlink boundary was reached"
     );
     assert!(rig.path(&old).is_dir());
-    assert!(cleared(&old.key()));
-    assert!(persist(&old).is_err());
-    assert!(
-        rig.path(&old).is_dir(),
-        "a late writer must not replace the failed-unlink entry"
-    );
 }

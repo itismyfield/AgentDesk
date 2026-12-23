@@ -67,7 +67,7 @@ pub(in crate::services::discord) use super::shared_state::health_ports::UnboundR
 
 // Keep the reservation type re-exported for the reserve/start API surface.
 #[cfg(all(test, unix))]
-pub(crate) use super::turn_presence::activity::tests::{BindingRoot, ReadyPane, settled_reason};
+pub(crate) use super::turn_presence::activity::tests::settled_reason;
 mod presence_unknown;
 pub(crate) use super::turn_presence::supervisor::status as turn_presence_status;
 #[cfg(all(test, unix))]
@@ -75,7 +75,7 @@ pub(crate) use super::turn_presence::supervisor::tests::seed_long_unknown_for_te
 #[cfg(test)]
 pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
 #[cfg(test)]
-pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
+pub use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 pub(crate) use crate::services::discord::outbound::send_api::handle_send;
 pub(crate) use crate::services::discord::outbound::send_gate::ManualOutboundOptions;
 #[allow(unused_imports)]
@@ -92,8 +92,8 @@ pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
-    InjectPane, claim_kinded, end_turn, inject_hook, queue_texts, register_inject_runtime,
-    register_inject_runtime_for_provider, send_meanwhile, start_without_gateway,
+    HerdrReadyClaude, InjectPane, claim_kinded, end_turn, inject_hook, queue_texts,
+    register_inject_runtime, register_inject_runtime_for_provider, start_without_gateway,
 };
 pub use turn_deliver::{HumanInputRequest, deliver_human_input};
 pub(crate) use turn_deliver::{InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input};
