@@ -384,6 +384,16 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("runtime");
         let guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut config = crate::config::Config::default();
+        config.agents.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "registered", "name": "Registered", "provider": "claude",
+                "channels": {"claude": {"id": "34", "prompt_file": "prompt.md"}}
+            }))
+            .unwrap(),
+        );
+        crate::config_live_reload::install(config);
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("dcserver.pid"), "42").unwrap();
         let boot = crate::runtime_layout::boot_id::current_boot_id_at(temp.path()).unwrap();
@@ -414,7 +424,7 @@ mod tests {
             .unwrap();
         lock.lock().unwrap();
         set_mtime(&locked, old);
-        let scans = ["31", "32", "33"].map(|channel| {
+        let scans = ["31", "32", "33", "34"].map(|channel| {
             let path = root.join(format!("last_message/claude/{channel}.sweep.json"));
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, "{}").unwrap();
@@ -423,6 +433,9 @@ mod tests {
             }
             path
         });
+        let intake = scans[3].with_file_name("34.txt");
+        fs::write(&intake, "1234").unwrap();
+        set_mtime(&intake, old);
         let scan_lock = fs::File::create(scans[2].with_extension("json.lock")).unwrap();
         scan_lock.lock().unwrap();
         let current = root.join(format!("doctor/startup/{boot}.json"));
@@ -450,8 +463,9 @@ mod tests {
         assert_eq!((current.exists(), current_lock.exists()), (true, true));
         assert!(paths[5].exists() && locked.exists());
         assert!(paths[..5].iter().all(|path| !path.exists()));
-        assert_eq!(scans.map(|path| path.exists()), [false, true, true]);
-        drop((scan_lock, producer_lock, lock, guard));
+        assert_eq!(scans.map(|path| path.exists()), [false, true, true, true]);
+        assert_eq!(fs::read_to_string(intake).unwrap(), "1234");
+        drop((scan_lock, producer_lock, lock, live, guard));
     }
 
     fn prefixes() -> Vec<String> {
