@@ -44,7 +44,7 @@ expected_shards.each do |job_id, shard|
   if shard != "guards" && steps.any? { |step| step.to_s.include?("quality-tools") || step.to_s.include?("scripts/ci/python-quality-requirements.txt") }
     errors << "#{label} must not install guards-only Python quality tools"
   end
-  depth = %w[guards contracts contracts2 e2e].include?(shard) ? 0 : 2
+  depth = %w[guards contracts].include?(shard) ? 0 : 2
   errors << "#{label} must check out depth #{depth} first" unless steps.first(2) == PrNextestWiring.checkout_pair(checkout_action, depth)
   runs = steps.select { |step| step.is_a?(Hash) && step["run"].to_s.include?("ci-script-checks.sh") }
   run = runs.first
@@ -66,8 +66,8 @@ uploads = jobs.flat_map do |job_id, job|
   Array(job["steps"]).select { |step| step.is_a?(Hash) && step["uses"].to_s.start_with?("actions/upload-artifact") }.map { |step| [job_id, step] }
 end
 evidence = uploads.select { |_, step| step["name"] == "Upload giant-file progress evidence" }
-unless evidence == [["scripts_census", {"name" => "Upload giant-file progress evidence", "if" => "always()", "timeout-minutes" => 10, "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}]]
-  errors << "giant-file progress evidence upload must remain exact, unconditional and only in the census shard job"
+unless evidence == [["scripts_guards", {"name" => "Upload giant-file progress evidence", "if" => "always()", "timeout-minutes" => 10, "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}]]
+  errors << "giant-file progress evidence upload must remain exact, unconditional and only in the guards shard job"
 end
 clippy_upload = {"name" => "Upload Clippy observation", "uses" => upload_action, "with" => {"name" => "clippy-observation-${{ github.sha }}", "path" => "target/clippy-observation/", "if-no-files-found" => "error"}}
 generated_uploads = expected_shards.transform_values { |shard| GeneratedArtifactSteps.tail(shard, "main", upload_action) }

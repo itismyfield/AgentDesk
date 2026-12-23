@@ -37,13 +37,13 @@ early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
 verify_helper_hash scripts/ci/actions_supply_chain.rb 4b92249ff433d818b55f3b3211cba1f3ba679ec8d653371ccf09da70f38feb9a || exit 1
-verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a26161fc8cc1c99a59e5a3f470ca207c85c4ff3c0bc2203 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py b64e0df8b83a56e5fd8c15cb8b0a471b9ef3ef395d34554a27fb426df1098a98 || exit 1
-verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
+verify_helper_hash scripts/ci/generated_artifact_steps.rb 66dc5c7c693903f15b6a039d8948cb63262568a7042c53eb913da94aaa2eba85 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 03c184bee96b93fbff86e9045695c0c91d20b2542d29b59d10a8009be78cecc7 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 9293188b6e18772ce4da492ef5c243a913712c07f06a8d85a4ad238a62b58310 || exit 1
+verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 75bb9a69fdfa221ec0d6d15141fe5adbdafe85a6bcacc1388289d6d2da35b894 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 3d90855f8e664d4f7a69087e897e1e0dc8116a0d9f2ee3af64c03a406aaccd9e || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -607,7 +607,7 @@ unless execution_contract(script_check_execution, expected_script_check_executio
   exit 1
 end
 evidence_upload = {"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => true, "timeout-minutes" => 10, "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}
-evidence_steps = Array(jobs.dig("scripts_census", "steps")).select { |step| step.is_a?(Hash) && step["name"] == "Upload giant-file progress evidence" }
+evidence_steps = Array(jobs.dig("scripts_guards", "steps")).select { |step| step.is_a?(Hash) && step["name"] == "Upload giant-file progress evidence" }
 unless evidence_steps == [evidence_upload]
   warn "#{path}: giant-file progress evidence upload must remain exact and unconditional"
   exit 1
@@ -691,10 +691,8 @@ end
 
 # Test results travel only as the plan artifact and per-attempt worker artifacts the audit reads.
 expected_uploads = {
-  "scripts_census" => [evidence_upload],
-  "scripts_contracts" => GeneratedArtifactSteps.uploads("pr", upload_action),
-  "scripts_contracts2" => GeneratedArtifactSteps.tail("contracts2", "pr", upload_action),
-  "scripts_e2e" => GeneratedArtifactSteps.tail("e2e", "pr", upload_action),
+  "scripts_guards" => [evidence_upload, *GeneratedArtifactSteps.tail("guards", "pr", upload_action)],
+  "scripts_contracts" => GeneratedArtifactSteps.tail("contracts", "pr", upload_action),
   "test_evidence" => [{"name" => "Upload PR scope observation", "if" => "${{ !cancelled() }}", "uses" => upload_action, "with" => {"name" => "nextest-pr-scope-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/scope-observation.json", "if-no-files-found" => "error", "retention-days" => 14}},
     PrNextestWiring.proof_upload(upload_action)],
   "rust_build" => [{"name" => "Upload nextest plan", "uses" => upload_action, "with" => {"name" => "nextest-plan", "path" => "${{ runner.temp }}/nextest", "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0}}, {"name" => "Upload nextest plan metadata", "uses" => upload_action, "with" => {"name" => "nextest-plan-meta", "path" => "${{ runner.temp }}/nextest/plan/plan.json\n${{ runner.temp }}/nextest/universe.json\n", "if-no-files-found" => "error", "retention-days" => 1}}],
@@ -940,7 +938,7 @@ memory_specs = PrNextestWiring.memory_steps(memory_json, upload_action)
 pr_jobs = cached_yaml(pr_path).fetch("jobs", {})
 nightly_jobs = cached_yaml(nightly_path).fetch("jobs", {})
 errors = []
-depths = {"rust_build" => 2, "rust_tests" => nil, "test_inventory" => nil, "test_evidence" => nil, "lint" => 2, "test_non_lib" => 2}.merge(PrNextestWiring::SCRIPT_JOBS.transform_values { |s| %w[guards contracts contracts2 e2e].include?(s) ? 0 : 2 })
+depths = {"rust_build" => 2, "rust_tests" => nil, "test_inventory" => nil, "test_evidence" => nil, "lint" => 2, "test_non_lib" => 2}.merge(PrNextestWiring::SCRIPT_JOBS.transform_values { |s| %w[guards contracts].include?(s) ? 0 : 2 })
 checkout_pairs = depths.transform_values { |depth| PrNextestWiring.checkout_pair(checkout_action, depth) }
 [[main_path, main_jobs, checkout_pairs], [pr_path, pr_jobs, checkout_pairs.slice("test_non_lib")]].each do |path, jobs, pairs|
   pairs.each do |job_id, pair|
