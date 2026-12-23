@@ -2345,6 +2345,133 @@ async fn no_reply_only_turn_posts_only_its_footer() {
     }
 }
 
+#[tokio::test]
+async fn acp_midturn_text_posts_before_cards_once_across_recovery() {
+    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+    use serde_json::{Value, json};
+    use std::process::Stdio;
+
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    let update = |update: Value| {
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}}).to_string()
+    };
+    let chunk = |kind: &str, text: &str| {
+        update(json!({"sessionUpdate":kind,"content":{"type":"text","text":text}}))
+    };
+    let tool = |id: &str, command: &str| {
+        update(json!({"sessionUpdate":"tool_call","toolCallId":id,"kind":"execute","status":"in_progress","rawInput":{"CommandLine":command}}))
+    };
+    let first = "먼저 확인합니다.";
+    let second = "이어서 확인합니다.";
+    let whole = format!("{first}\n{second}");
+    for suffix in ["완료했습니다.", "", " \n"] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let root = dir.path();
+        ToolCardSwitch::Tool.set(root, 7, true, 456).unwrap();
+        ToolCardSwitch::Thinking.set(root, 7, true, 456).unwrap();
+        let relay_dir = root.join("relay");
+        let execution = Uuid::new_v4();
+        let header = Header::new(7, execution, "fixture".into());
+        let relay = Relay::create(&relay_dir, header.clone()).unwrap();
+        let child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", r#"IFS= read -r prompt; printf '%s\n' "$1" "$2" "$3" "$4" "$5"; IFS= read -r release; printf '%s\n' "$6" "$7"; IFS= read -r hold"#, "agy"])
+            .args([
+                chunk("agent_message_chunk", first),
+                tool("one", "pwd"),
+                chunk("agent_message_chunk", &format!("\n{second}")),
+                chunk("agent_thought_chunk", "생각 중"),
+                tool("two", "ls"),
+                chunk("agent_message_chunk", suffix),
+                r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#.into(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let running = tokio::spawn(relay.run(child));
+        let lease = TurnLease {
+            key: TurnKey { destination: id(7), id: id(100), nonce: Uuid::new_v4() },
+            revision: id(1),
+        };
+        let owned = OwnershipGate::default();
+        let gate = &owned;
+        let epoch = gate.acquired();
+        let mut live = LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None).unwrap();
+        let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
+        let cause = controller.intent(output::prompt_intent(lease.key)).await.unwrap().start;
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":"original"}]}});
+        controller.accept(Action {
+            key: output::prompt_action(lease.key), cause, members: Vec::new(),
+            direction: Direction::Request, rpc_id: Some(1.into()),
+            raw: format!("{request}\n").into_bytes(),
+        }).await.unwrap();
+        let wire = Wire::default();
+        let prompt = await_within(async {
+            let mut end = controller.frontier().await.unwrap();
+            loop {
+                if let Some(prompt) = output::recorded_prompt(&relay_dir, &header, lease.key).unwrap()
+                    && prompt.output.tools.contains_key("two")
+                {
+                    assert!(prompt.terminal.is_none());
+                    break prompt;
+                }
+                end = controller.after(end).await.unwrap();
+            }
+        }, WAIT_CAP).await;
+        let posts = || wire.messages.lock().unwrap().iter().map(|m| m.content.trim().to_owned()).collect::<Vec<_>>();
+        live.capture(root, &prompt.output, None).unwrap();
+        assert_eq!(live.drain_all(&wire, &Delivery).await.unwrap(), Progress::Complete);
+        let intermediate = [first, "-# ▸ Bash  pwd  ?", second, "-# 💭 생각\n생각 중", "-# ▸ Bash  ls  ?"];
+        assert_eq!(posts(), intermediate);
+        drop(live);
+        gate.lost();
+        let epoch = gate.acquired();
+        let mut live = LiveReplay::open_recorded(root, gate, epoch, lease, execution, None).unwrap();
+        let open = output::recorded_prompt(&relay_dir, &header, lease.key).unwrap().unwrap();
+        live.capture(root, &open.output, None).unwrap();
+        assert_eq!(live.drain_all(&wire, &Delivery).await.unwrap(), Progress::Complete);
+        assert_eq!(posts(), intermediate);
+        assert_eq!(wire.posts(), intermediate.len());
+        let cause = controller.intent(json!({"kind":"complete_fixture"})).await.unwrap().start;
+        controller.accept(Action {
+            key: "fixture-complete".into(), cause, members: Vec::new(),
+            direction: Direction::Notification, rpc_id: None,
+            raw: b"{\"jsonrpc\":\"2.0\",\"method\":\"fixture/complete\"}\n".to_vec(),
+        }).await.unwrap();
+        let done = await_within(async {
+            let mut end = controller.frontier().await.unwrap();
+            loop {
+                if let Some(prompt) = output::recorded_prompt(&relay_dir, &header, lease.key).unwrap()
+                    && prompt.terminal.is_some()
+                {
+                    break prompt;
+                }
+                end = controller.after(end).await.unwrap();
+            }
+        }, WAIT_CAP).await;
+        assert_eq!(done.output.body, format!("{whole}{suffix}"));
+        live.capture(root, &done.output, done.terminal.as_ref()).unwrap();
+        let plan = live.seal(&done, None, &[], None).unwrap();
+        let expected_body = if suffix.trim().is_empty() { whole.as_str() } else { suffix };
+        assert_eq!(plan.done_body().unwrap().trim(), expected_body);
+        drop(live);
+        let effects = Effects::default();
+        for _ in 0..2 {
+            assert!(finish_recorded(root, gate, epoch, &plan, &wire, &Delivery, &effects).await.unwrap());
+        }
+        let expected = intermediate.into_iter().chain([expected_body, plan.footer.payload.trim()]).collect::<Vec<_>>();
+        assert_eq!(posts(), expected);
+        assert_eq!(wire.posts(), expected.len());
+        running.abort();
+    }
+}
+
 #[test]
 fn posted_v1_no_reply_journal_does_not_block_the_next_turn() {
     let fixture = Fixture::new();
