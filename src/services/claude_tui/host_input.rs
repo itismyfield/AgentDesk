@@ -8,7 +8,7 @@ use super::input::{
     literal_action_needs_post_settle, prompt_marker_confirms_prompt_ready,
     prompt_readiness_snapshot_from_capture,
 };
-use super::startup_dialog::detect_claude_startup_dialog;
+use super::startup_dialog::{TrustMenu, detect_claude_startup_dialog};
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::provider::session_probe::SessionLiveness;
@@ -530,6 +530,118 @@ impl TuiInputAction {
             Self::Right => Step::Key(HostKey::Right),
             Self::Backspace(count) => Step::Backspace(*count),
         }
+    }
+}
+
+pub(super) fn confirm_selection(
+    menu: &TrustMenu<'_>,
+    read: impl Fn() -> Option<String>,
+    send: impl Fn(HostKey) -> Result<bool, String>,
+    settle: std::time::Duration,
+) -> Result<bool, String> {
+    let changed = || "Claude workspace trust menu or pane changed before confirmation".to_owned();
+    let shown = read().ok_or_else(changed)?;
+    if TrustMenu::read(&shown).as_ref() != Some(menu) {
+        return Err(changed());
+    }
+    let direction = match menu.selection_order() {
+        std::cmp::Ordering::Less => Some(HostKey::Down),
+        std::cmp::Ordering::Greater => Some(HostKey::Up),
+        std::cmp::Ordering::Equal => None,
+    };
+    if let Some(direction) = direction {
+        if !send(direction)? {
+            return Ok(false);
+        }
+        std::thread::sleep(settle);
+        let shown = read().ok_or_else(changed)?;
+        let shown = TrustMenu::read(&shown).ok_or_else(changed)?;
+        if &shown == menu {
+            return Ok(false);
+        }
+        if !menu.confirmed_by(&shown) {
+            return Err(changed());
+        }
+    }
+    send(HostKey::Enter)
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct HerdrTrust {
+    original: Option<super::startup_dialog::ClaudeStartupDialog>,
+    attempts: usize,
+    confirmed: bool,
+}
+
+#[cfg(unix)]
+impl HerdrTrust {
+    pub(crate) fn finished(&self) -> bool {
+        self.confirmed || self.attempts >= super::startup_dialog::MAX_DISMISSALS
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        target: &HerdrTarget,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), String> {
+        use crate::services::claude_tui::startup_dialog::{
+            ClaudeStartupDialog, workspace_trust_auto_accept_allowed,
+        };
+        let Some(capture) = target.capture(-80) else {
+            return Ok(());
+        };
+        let Some(dialog) = detect_claude_startup_dialog(&capture) else {
+            return Ok(());
+        };
+        let ClaudeStartupDialog::WorkspaceTrust { workspace } = &dialog else {
+            return Ok(());
+        };
+        if !workspace_trust_auto_accept_allowed(workspace, dirs::home_dir().as_deref()) {
+            return Err("Claude refused workspace trust outside the operator home".into());
+        }
+        let Some(menu) = TrustMenu::read(&capture) else {
+            return Ok(());
+        };
+        if self.original.get_or_insert_with(|| dialog.clone()) != &dialog {
+            return Err("Claude workspace changed during trust confirmation".into());
+        }
+        let read = || {
+            target
+                .capture(-80)
+                .filter(|shown| detect_claude_startup_dialog(shown).as_ref() == Some(&dialog))
+        };
+        self.attempts += 1;
+        self.confirmed = confirm_selection(
+            &menu,
+            read,
+            |key| herdr_trust_key(target, key, cancel),
+            super::startup_dialog::SETTLE,
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn herdr_trust_key(
+    target: &HerdrTarget,
+    key: HostKey,
+    cancel: Option<&CancelToken>,
+) -> Result<bool, String> {
+    match writer(
+        target.pane_id(),
+        target,
+        AuthorizedHostTarget::herdr(target),
+        cancel,
+        Protocol::Claude {
+            post_paste_settle: POST_PASTE_BUFFER_SETTLE,
+        },
+    )
+    .apply(Step::Key(key))
+    {
+        Ok(()) => Ok(true),
+        Err(InputRun::Refused(refusal)) if transient_pane_gap(refusal) => Ok(false),
+        Err(run) => Err(format!("Claude trust key failed: {run:?}")),
     }
 }
 

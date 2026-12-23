@@ -824,6 +824,7 @@ fn unplaced_workspace_setup_reply_loss_recovers_on_the_next_turn_pg() {
                     system_prompt: None,
                     model: None,
                     effort: None,
+                    fast_mode: None,
                     hook_endpoint: Some("http://127.0.0.1:1".into()),
                     cancel: None,
                 },
@@ -1521,6 +1522,7 @@ fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
             system_prompt: None,
             model: None,
             effort: None,
+            fast_mode: None,
             hook_endpoint: None,
             cancel: None,
         };

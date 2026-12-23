@@ -291,6 +291,7 @@ pub mod services {
         #[path = "session_relay_sink/native_codex.rs"]
         pub mod native_codex;
         pub mod routine_presentation;
+        pub mod safety_refusal_card;
         pub mod semantic_boundaries;
         pub mod session_banner;
         pub mod session_canonical_identity;

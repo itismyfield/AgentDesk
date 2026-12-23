@@ -873,6 +873,7 @@ pub mod regression_tests {
                 system_prompt: None,
                 model: None,
                 effort: None,
+                fast_mode: None,
                 hook_endpoint: None,
                 cancel: Some(token),
             };

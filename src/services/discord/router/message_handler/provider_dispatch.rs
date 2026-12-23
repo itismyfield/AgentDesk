@@ -538,6 +538,7 @@ mod herdr {
             system_prompt: turn.system_prompt.filter(|prompt| !prompt.is_empty()),
             model: turn.model,
             effort: turn.effort,
+            fast_mode: turn.native_fast_mode,
             hook_endpoint: crate::services::claude_tui::hook_server::current_hook_endpoint(),
             cancel: Some(Arc::clone(&turn.cancel)),
         }

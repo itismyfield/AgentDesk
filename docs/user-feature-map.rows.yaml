@@ -980,11 +980,11 @@ host_parity:
   - feature_id: effort-model
     scope: Claude `/effort`·`/fast`
     tmux: 저장·apply 의도 반영. 없는 live pane은 다음 실행 적용 분기
-    herdr: live pane 직접 적용. live pane 없음의 거절·저장 차이 확인 대상
+    herdr: live pane 직접 적용. 실행이 끝난 채널은 저장하고 다음 글의 기동부터 적용
     verdict: 다름
     owner: '#8109. 실제 reset이 필요한 fast 설정의 소비는 #8128 R2b'
-    evidence: '`src/services/discord/commands/tui_passthrough.rs:80,341`, `src/services/discord/commands/fast_mode.rs:54,107`,
-      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:246,271`'
+    evidence: '`src/services/discord/commands/tui_passthrough.rs:82,326`, `src/services/discord/commands/fast_mode.rs:54,97`,
+      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:51,331,356`'
   - feature_id: effort-model
     scope: Codex 메시지 본문 `/model`
     tmux: Codex local 컴포저 안내

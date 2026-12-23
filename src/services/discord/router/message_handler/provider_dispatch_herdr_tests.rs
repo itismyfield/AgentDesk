@@ -557,6 +557,7 @@ impl Fixture {
                     system_prompt: None,
                     model: None,
                     effort: None,
+                    fast_mode: None,
                     hook_endpoint: Some("http://127.0.0.1:1".into()),
                     cancel: Some(token),
                 };
@@ -935,6 +936,11 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         turn.effort = effort;
         let launch = herdr::claude_turn(&turn, plan, &pool, owner.clone());
         assert_eq!(launch.effort, effort);
+    }
+    for fast_mode in [None, Some(true), Some(false)] {
+        turn.native_fast_mode = fast_mode;
+        let launch = herdr::claude_turn(&turn, plan, &pool, owner.clone());
+        assert_eq!(launch.fast_mode, fast_mode);
     }
 }
 

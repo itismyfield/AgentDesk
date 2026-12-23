@@ -250,6 +250,7 @@ fn claimed_turn(
                     system_prompt: None,
                     model: None,
                     effort: None,
+                    fast_mode: None,
                     hook_endpoint: Some("http://127.0.0.1:1".into()),
                     cancel: None,
                 },

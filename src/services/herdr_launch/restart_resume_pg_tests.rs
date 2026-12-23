@@ -733,6 +733,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         system_prompt: None,
         model: None,
         effort: None,
+        fast_mode: None,
         hook_endpoint: Some("http://127.0.0.1:9".into()),
         cancel: None,
     };

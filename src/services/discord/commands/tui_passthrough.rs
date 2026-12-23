@@ -115,9 +115,13 @@ pub(super) async fn effort_save_notice(
         };
     }
     if herdr {
+        if let Some(saved) = save_dormant_effort(shared, token, channel_id, level).await {
+            return match saved {
+                Ok(_) => format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다."),
+                Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
+            };
+        }
         return match herdr_settings::effort(shared, token, channel_id, level).await {
-            // Claude Code keeps `max` for the running session only, unlike the other levels.
-            Ok(()) if level == "max" => "effort를 `max`로 적용했습니다. max는 이 Claude 세션에만 유지되어 pane을 새로 띄우면 Claude 기본값으로 돌아갑니다.".into(),
             Ok(()) => format!("effort를 `{level}`로 적용했습니다."),
             Err(error) => format!("effort 적용 미확인: {error}"),
         };
@@ -126,6 +130,21 @@ pub(super) async fn effort_save_notice(
         "effort를 바꾸지 않았습니다: {} 채널에 입력 호스트가 설정되지 않았습니다.",
         provider.display_name()
     )
+}
+
+async fn save_dormant_effort(
+    shared: &std::sync::Arc<SharedData>,
+    token: &str,
+    channel: poise::serenity_prelude::ChannelId,
+    level: &str,
+) -> Option<std::io::Result<bool>> {
+    let transition = shared.session_transition_locks.lock(channel);
+    let _transition = transition.lock().await;
+    if !herdr_settings::dormant(shared, channel).await {
+        return None;
+    }
+    let save = super::config::update_channel_effort;
+    Some(save(shared, token, channel, &ProviderKind::Claude, level).await)
 }
 
 /// What the saved level does next where no immediate restart runs.

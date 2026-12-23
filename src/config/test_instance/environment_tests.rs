@@ -1045,6 +1045,7 @@ mod login_admission_tests {
                     system_prompt: None,
                     model: None,
                     effort: None,
+                    fast_mode: None,
                     hook_endpoint: Some("http://127.0.0.1:18791".into()),
                     cancel: None,
                 };
@@ -1081,6 +1082,7 @@ mod login_admission_tests {
             system_prompt: None,
             model: None,
             effort: None,
+            fast_mode: None,
             hook_endpoint: None,
             cancel: None,
         };

@@ -226,7 +226,7 @@ pub(super) use self::attachments::{
     AttachmentDescriptor, LocalAttachmentPreparationPermit, describe_attachments,
     prepare_admitted_local_attachment, prepare_busy_inject_uploads, prepare_portable_attachments,
 };
-pub(super) use self::control::handle_text_command;
+pub(super) use self::control::{handle_refusal_choice, handle_text_command};
 #[cfg(unix)]
 pub(in crate::services::discord) use self::headless_turn::owner_start_session_key;
 #[allow(unused_imports)]
