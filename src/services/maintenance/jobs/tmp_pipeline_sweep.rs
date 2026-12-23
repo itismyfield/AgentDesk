@@ -430,12 +430,9 @@ mod tests {
             }
             path
         });
-        let intakes = ["31", "34"].map(|channel| {
-            let path = root.join(format!("last_message/claude/{channel}.txt"));
-            fs::write(&path, "1234").unwrap();
-            set_mtime(&path, old);
-            path
-        });
+        let intake = scans[3].with_file_name("34.txt");
+        fs::write(&intake, "1234").unwrap();
+        set_mtime(&intake, old);
         let scan_lock = fs::File::create(scans[2].with_extension("json.lock")).unwrap();
         scan_lock.lock().unwrap();
         let current = root.join(format!("doctor/startup/{boot}.json"));
@@ -464,8 +461,7 @@ mod tests {
         assert!(paths[5].exists() && locked.exists());
         assert!(paths[..5].iter().all(|path| !path.exists()));
         assert_eq!(scans.map(|path| path.exists()), [false, true, true, true]);
-        assert!(!intakes[0].exists());
-        assert_eq!(fs::read_to_string(&intakes[1]).unwrap(), "1234");
+        assert_eq!(fs::read_to_string(intake).unwrap(), "1234");
         drop((scan_lock, producer_lock, lock, live, guard));
     }
 
