@@ -335,7 +335,7 @@ fn redact_urls(input: &str) -> String {
     QUERY.replace_all(&masked, "${1}***").into_owned()
 }
 
-fn redact_token_prefixes(input: &str) -> String {
+pub fn redact_token_prefixes(input: &str) -> String {
     static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
         // Only match at a token boundary (start, or after a char that is not
         // alphanumeric/'-'/'_') so words like `task-notification` stay intact.

@@ -282,6 +282,7 @@ impl SupervisedWorkerRegistry {
                     self.log_skip(spec, "postgres pool unavailable");
                     return Ok(None);
                 };
+                let waker = self.health_registry.clone();
                 self.register_leader_tokio(spec, move || {
                     use crate::services::discord::pg_wakeup::{self, Topic};
 
@@ -289,6 +290,7 @@ impl SupervisedWorkerRegistry {
                         pg_wakeup::subscribe(&pool, Topic::DelegationResult).into_stream();
                     crate::services::agents::delegation::result_card_loop_with_wakeup(
                         pool.as_ref().clone(),
+                        waker.clone().map(|registry| registry as _),
                         wakeups,
                         pg_wakeup::FALLBACK,
                     )
