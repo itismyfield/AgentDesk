@@ -59,3 +59,22 @@ fn buffered_growth_keeps_known_bytes_and_a_closed_turn_never_accepts_new_activit
         Err(Verdict::Refuse(_))
     ));
 }
+
+#[test]
+fn an_async_message_is_first_turn_output_only_when_it_names_that_turn() {
+    for (turn, eligible) in [(Some("t1"), true), (None, false), (Some("t2"), false)] {
+        let mut row = json!({"type":"event_msg","payload":{"type":"item_completed",
+            "item":{"type":"AgentMessage","id":"call_example","delivery":"async",
+                "content":[{"type":"Text","text":"example"}]}}});
+        if let Some(turn) = turn {
+            row["payload"]["turn_id"] = turn.into();
+        }
+        let mut lines = first();
+        lines.push(row.to_string());
+        assert_eq!(
+            matches!(buffered(&rollout(&lines, "").source), Verdict::Eligible(_)),
+            eligible,
+            "{turn:?}"
+        );
+    }
+}

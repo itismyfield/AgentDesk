@@ -102,7 +102,7 @@ where
     let progress = writer::progress::Publisher::new(actor.writer.channel());
     let mut sources_resumed = false;
     let mut observed_first_drain = false;
-    let mut quiescent = false;
+    let mut hold = Some("boot");
     let mut unsettled_cache = UnsettledCache::default();
     let mut tick = idle::Tick::new(&actor);
     let mut restart_notices = writer::restart_notice::Delivery::default();
@@ -139,12 +139,12 @@ where
                 tick.rescoped();
                 unsettled_cache = UnsettledCache::default();
                 actor.writer.wake_repost();
-                quiescent = false;
+                hold = Some("rescoped");
                 sources_resumed = false;
                 resumed.send_replace(false);
             }
             fresh_resume::Rescope::Busy => {
-                quiescent = false;
+                hold = Some("scope_busy");
                 next = None;
                 actor.writer.retry_cycle = None;
                 // Later source reads can take the same lock, so defer the whole poll.
@@ -159,15 +159,26 @@ where
         if actor.writer.is_stopped() {
             break;
         }
-        let can_skip = quiescent
-            && actor
-                .card_deadline()
-                .is_none_or(|deadline| deadline > tokio::time::Instant::now())
-            && actor.debt_waits()
-            && !restart_notices.pending()
-            && !owing.demand.wanted()
-            && !actor.transitions.pending()
-            && !actor.sources.reader_maintenance_due(actor.writer.store());
+        let blocked = if hold.is_some() {
+            hold
+        } else if actor
+            .card_deadline()
+            .is_some_and(|deadline| deadline <= tokio::time::Instant::now())
+        {
+            Some("card_deadline")
+        } else if !actor.debt_waits() {
+            Some("debt")
+        } else if restart_notices.pending() {
+            Some("restart_notices")
+        } else if owing.demand.wanted() {
+            Some("owing")
+        } else if actor.transitions.pending() {
+            Some("transitions")
+        } else if actor.sources.reader_maintenance_due(actor.writer.store()) {
+            Some("reader_maint")
+        } else {
+            None
+        };
         #[cfg(unix)]
         let before_sources = actor.sources.native_state();
         #[cfg(unix)]
@@ -175,12 +186,12 @@ where
         #[cfg(not(unix))]
         let native_work = None;
         let (needs_work, _offer) =
-            tick.needs_work(actor.writer.store(), provider, can_skip, native_work);
+            tick.needs_work(actor.writer.store(), provider, blocked, native_work);
         if !needs_work {
             let serial = actor.writer.store().ledger().next_serial();
             actor.repost_if_ready(sources_resumed).await;
             if actor.writer.store().ledger().next_serial() != serial {
-                quiescent = false;
+                hold = Some("reposted");
                 progress.publish(actor.progress());
             }
             // Retention health advances on the observation even when output waits for input.
@@ -391,19 +402,31 @@ where
             }
         }
         // Explicit signals drain new work promptly. A timer keeps the stop boundary before delivery.
-        if matches!(wake, idle::Wake::Signal) && quiescent && position.debt != 0 {
+        if matches!(wake, idle::Wake::Signal) && hold.is_none() && position.debt != 0 {
             next = Some(Duration::ZERO);
         }
         // Buffered projections stay in the deriver until a new record or restart witness arrives.
-        quiescent = sources_resumed
-            && restart_ready
-            && actor.debt_waits()
-            && !position.unsealed
-            && !(notice_pending && actor.writer.stale_backlog.is_some())
-            && !actor.replay_deferred
-            && actor.scope_hold.is_none()
-            && actor.sources.quiescent_for_stamp()
-            && !actor.transitions.pending();
+        hold = if !sources_resumed {
+            Some("resume")
+        } else if !restart_ready {
+            Some("restart_witness")
+        } else if !actor.debt_waits() {
+            Some("debt")
+        } else if position.unsealed {
+            Some("unsealed")
+        } else if notice_pending && actor.writer.stale_backlog.is_some() {
+            Some("stale_notice")
+        } else if actor.replay_deferred {
+            Some("replay_deferred")
+        } else if actor.scope_hold.is_some() {
+            Some("scope_hold")
+        } else if !actor.sources.quiescent_for_stamp() {
+            Some("sources")
+        } else if actor.transitions.pending() {
+            Some("transitions")
+        } else {
+            None
+        };
     }
     actor.writer.stop_cause().cloned()
 }
