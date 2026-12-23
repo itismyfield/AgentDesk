@@ -368,21 +368,16 @@ impl RoutineStore {
 
         if let (Some(run), Some(caller)) = (&claimed, caller) {
             let snowflake = super::provider_choice::channel_snowflake;
-            let thread = run.discord_thread_id.as_deref().and_then(snowflake);
-            let channel = match (
-                placement.execution_mode.as_deref(),
-                thread,
-                run.agent_id.as_deref(),
-            ) {
-                (Some("channel"), _, Some(agent)) | (_, None, Some(agent)) => {
-                    crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
-                        .await?
-                        .and_then(|row| row.primary_channel())
-                        .as_deref()
-                        .and_then(snowflake)
-                }
-                (_, thread, _) => thread,
-            };
+            let mut channel = run.discord_thread_id.as_deref().and_then(snowflake);
+            if let Some(agent) = run.agent_id.as_deref()
+                && (placement.execution_mode.as_deref() == Some("channel") || channel.is_none())
+            {
+                channel = crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
+                    .await?
+                    .and_then(|row| row.primary_channel())
+                    .as_deref()
+                    .and_then(snowflake);
+            }
             let mut detail = json!({"routine_id":routine_id, "run_id":run.run_id});
             let (entity, key) = if let Some(channel) = channel {
                 detail["channel_id"] = json!(channel.to_string());

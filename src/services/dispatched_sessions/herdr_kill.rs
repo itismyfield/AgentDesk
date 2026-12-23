@@ -27,6 +27,7 @@ pub(super) struct HerdrKill<'a> {
 }
 
 pub(super) struct HerdrKillOutcome {
+    pub(super) applied: bool,
     pub(super) result: &'static str,
     pub(super) detail: String,
     pub(super) error: Option<(bool, String)>,
@@ -83,6 +84,7 @@ pub(super) async fn herdr_force_kill<R: crate::services::queue::CancelRegistry +
         }),
     };
     Some(HerdrKillOutcome {
+        applied: effects.is_some(),
         result,
         detail,
         error,

@@ -1678,6 +1678,27 @@ async fn force_kill_audits_the_resolved_target_and_verified_actor_once_pg() {
         assert_eq!(rows.len(), index + 1);
         assert_eq!(rows[index], ("session".into(), key, actor.into(), detail));
     }
+    let name = "AgentDesk-claude-audit-partial";
+    let channel = "864600000000000102";
+    seed_dispatch(&pool, name, None).await;
+    let key = seed_host_row(&pool, "legacy-null", name, channel, name).await;
+    sqlx::query("ALTER TABLE sessions ADD CHECK (status <> 'disconnected') NOT VALID")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_fake, _stub) = install_tmux_probe(
+        "[ \"$1\" = -u ] && shift\ncase \"$1\" in has-session|kill-session) exit 0;; *) exit 1;; esac",
+    );
+    let (status, _) = force_kill_entry(&state, "route", &key, channel).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action='force_kill' AND entity_id=$1",
+    )
+    .bind(key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
     pool.close().await;
     db.drop().await;
 }

@@ -919,8 +919,8 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
             .live
             .capture(self.root, &prompt.output, prompt.terminal.as_ref())
             .map_err(problem)?;
+        self.translations.start(thoughts);
         if prompt.terminal.is_none() {
-            self.translations.start(thoughts);
             self.live
                 .apply_translations(&mut self.translations)
                 .map_err(problem)?;
