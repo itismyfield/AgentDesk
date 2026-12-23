@@ -15,28 +15,6 @@ runs:
     - name: Start PostgreSQL service
       shell: bash
       run: ./scripts/ci/postgres-service.sh start
-    # Rollback rehearsal executes the runbook's literal rg command.
-    - name: Install ripgrep
-      id: ripgrep
-      if: runner.environment == 'github-hosted'
-      continue-on-error: true
-      uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-      with:
-        tool: ripgrep
-    # A release download outage must not stop the workers; any packaged rg runs the runbook command.
-    - name: Install ripgrep from the OS package manager
-      if: runner.environment == 'github-hosted' && steps.ripgrep.outcome != 'success'
-      shell: bash
-      run: |
-        echo "::warning title=ripgrep download failed::installing ripgrep from the ${RUNNER_OS} package manager"
-        case "$RUNNER_OS" in
-          Linux) sudo apt-get install -y ripgrep || { sudo apt-get update && sudo apt-get install -y ripgrep; } ;;
-          macOS) brew install ripgrep ;;
-          Windows) choco install ripgrep --yes --no-progress ;;
-        esac
-    - name: Require ripgrep
-      shell: bash
-      run: rg --version
     - name: Ensure tmux for test fixtures
       if: runner.environment == 'github-hosted'
       shell: bash
