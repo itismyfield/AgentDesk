@@ -81,7 +81,12 @@ async fn owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg() {
     admit(&handle, item(3, &[3], None), "notice-3").await;
     attempt(&handle, "submitted", Some(true)).await;
 
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await.unwrap(), 2);
+    assert_eq!(
+        drain(&pool, &handle, "claude", CHANNEL, None)
+            .await
+            .unwrap(),
+        2
+    );
     let posted = posts(&pool).await;
     assert_eq!(
         posted.len(),
@@ -110,7 +115,9 @@ async fn owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg() {
     assert!(opaque_unsent["input"]["attempt"].is_null());
     assert_eq!(opaque_unsent["notice"]["enqueued"], true);
     assert_eq!(
-        drain(&pool, &handle, "claude", CHANNEL).await.unwrap(),
+        drain(&pool, &handle, "claude", CHANNEL, None)
+            .await
+            .unwrap(),
         0,
         "both retained originals have acknowledged notices"
     );
@@ -244,7 +251,7 @@ async fn a_refusal_notice_enqueued_before_a_crash_is_reused_after_restart_pg() {
     });
     let refused = refused.await.unwrap();
     let enqueue = crate::services::discord::queue_io::retained_notice::enqueue;
-    enqueue(&pool, "claude", CHANNEL, "held", &refused)
+    enqueue(&pool, "claude", CHANNEL, "held", &refused, None)
         .await
         .unwrap();
     drop((handle, before));
@@ -277,7 +284,12 @@ async fn a_refusal_notice_enqueued_before_a_crash_is_reused_after_restart_pg() {
         !snapshot.to_string().contains("input 1"),
         "no body is kept or requeued"
     );
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await.unwrap(), 0);
+    assert_eq!(
+        drain(&pool, &handle, "claude", CHANNEL, None)
+            .await
+            .unwrap(),
+        0
+    );
     pool.close().await;
     db.drop().await;
 }
@@ -350,7 +362,7 @@ async fn expired_unattempted_input_leaves_boot_idle_and_the_next_input_delivers_
         .unwrap();
     admit(&handle, item(1, &[1], None), "expired-1").await;
     expire_unattempted_start_wait(&handle).await;
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(1));
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
     drop((handle, registry));
 
     assert!(!v2_channels(&provider, token).contains(&channel));
@@ -433,7 +445,9 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
     assert!(matches!(owed, Some(Waiting::Owed(ref receipt))
         if receipt.message_id == wake_watch.message_id
         && receipt.outcome == crate::db::turns::TerminalOutcome::Failed));
-    drain(&pool, &handle, "claude", CHANNEL).await.unwrap();
+    drain(&pool, &handle, "claude", CHANNEL, None)
+        .await
+        .unwrap();
     assert!(
         posts(&pool).await.is_empty(),
         "an HTTP start did not ask a person to resend"
@@ -459,7 +473,7 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
 
     admit(&handle, item(2, &[2], None), "expiry-person").await;
     expire_unattempted_start_wait(&handle).await;
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(1));
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
     let posted = posts(&pool).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(
@@ -513,8 +527,8 @@ async fn expired_unattempted_http_without_origin_owes_one_retained_notice_pg() {
             .await
             .unwrap()
     );
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(1));
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(0));
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(0));
     let posted = posts(&pool).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert_eq!(posted[0].2, "retained_input_notice");
@@ -664,7 +678,7 @@ async fn told_retained_inputs_stay_and_an_untold_one_is_handed_on_once_pg() {
     assert_eq!(*handed.lock().unwrap(), [BASE + 5]);
     let snapshot = handle.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
     assert_eq!(told(&snapshot.await.unwrap()), before);
-    let notified = super::super::notice::drain(&pool, &handle, "claude", CHANNEL).await;
+    let notified = super::super::notice::drain(&pool, &handle, "claude", CHANNEL, None).await;
     assert_eq!(notified, Ok(0));
     assert_eq!(
         posts(&pool).await,
