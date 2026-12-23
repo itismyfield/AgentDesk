@@ -11,7 +11,6 @@ use uuid::Uuid;
 mod kernel;
 
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
-pub(super) use kernel::MAX_AGE;
 use kernel::TranscriptProtection;
 pub(super) use transcript_evidence::MAX_IDLE;
 

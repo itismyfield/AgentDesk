@@ -147,19 +147,19 @@ pub async fn load_live_bound_session_ids_pg(
 
 pub async fn load_transcript_retained_session_ids_pg(
     pool: &PgPool,
-    closed_idle_limit: std::time::Duration,
     idle_limit: std::time::Duration,
 ) -> Result<std::collections::HashSet<String>, String> {
-    load_bound_session_ids_pg(pool, Some((closed_idle_limit, idle_limit))).await
+    load_bound_session_ids_pg(pool, Some(idle_limit)).await
 }
 
-const TRANSCRIPT_IDLE_RETAINED: &str = "(LOWER(BTRIM(status)) = 'idle'
-    AND GREATEST(last_heartbeat, last_tool_at, claude_session_id_recorded_at, created_at)
-        < NOW() - make_interval(secs => $2::FLOAT8)
-    AND active_dispatch_id IS NULL AND active_turn_nonce IS NULL AND active_children = 0
-    AND agentdesk_hosted_execution_deletable(hosted_execution)
-    AND NOT EXISTS (SELECT 1 FROM sessions child
-        WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL)) IS NOT TRUE";
+const TRANSCRIPT_RETAINED: &str = "(GREATEST(last_heartbeat, last_tool_at, claude_session_id_recorded_at, created_at)
+        < NOW() - make_interval(secs => $1::FLOAT8)
+    AND (LOWER(BTRIM(status)) IN ('disconnected', 'aborted')
+        OR (LOWER(BTRIM(status)) = 'idle'
+            AND active_dispatch_id IS NULL AND active_children = 0
+            AND agentdesk_hosted_execution_deletable(hosted_execution)
+            AND NOT EXISTS (SELECT 1 FROM sessions child
+                WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL)))) IS NOT TRUE";
 
 pub async fn load_local_codex_retained_sources_pg(
     pool: &PgPool,
@@ -169,31 +169,26 @@ pub async fn load_local_codex_retained_sources_pg(
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT hosted_execution->'source_ref'->>'initial_source'
          FROM sessions WHERE provider = 'codex'
-         AND hosted_execution->'owner'->>'owner_node' = $1
-         AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL AND {TRANSCRIPT_IDLE_RETAINED}",
+         AND hosted_execution->'owner'->>'owner_node' = $2
+         AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL AND {TRANSCRIPT_RETAINED}",
     )))
-    .bind(local_node)
     .bind(idle_limit.as_secs_f64())
+    .bind(local_node)
     .fetch_all(pool)
     .await
 }
 
 async fn load_bound_session_ids_pg(
     pool: &PgPool,
-    limits: Option<(std::time::Duration, std::time::Duration)>,
+    idle_limit: Option<std::time::Duration>,
 ) -> Result<std::collections::HashSet<String>, String> {
     let rows = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT bound.id FROM sessions,
          LATERAL (VALUES (claude_session_id), (raw_provider_session_id)) AS bound(id)
          WHERE bound.id IS NOT NULL AND BTRIM(bound.id) <> ''
-         AND ($1::FLOAT8 IS NULL
-              OR ({TRANSCRIPT_IDLE_RETAINED}
-                  AND (COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
-                       OR GREATEST(last_heartbeat, claude_session_id_recorded_at, created_at)
-                          > NOW() - make_interval(secs => $1))))",
+         AND ($1::FLOAT8 IS NULL OR {TRANSCRIPT_RETAINED})",
     )))
-    .bind(limits.map(|(closed, _)| closed.as_secs_f64()))
-    .bind(limits.map(|(_, idle)| idle.as_secs_f64()))
+    .bind(idle_limit.map(|limit| limit.as_secs_f64()))
     .fetch_all(pool)
     .await
     .map_err(|error| format!("load live-bound session ids: {error}"))?;

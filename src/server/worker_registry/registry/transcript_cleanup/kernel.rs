@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
-pub(in super::super) const MAX_AGE: Duration = Duration::from_secs(30 * 86_400);
+const MAX_AGE: Duration = Duration::from_secs(30 * 86_400);
 const MAX_RECORD: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 32_768;
 const MAX_DEPTH: usize = 32;
