@@ -293,13 +293,9 @@ async fn missing_active_source_without_successor_alarms_then_keeps_claim_quarant
         Some(WriterAlarm::HaltedMissingSource { .. })
     ));
     tokio::time::sleep(std::time::Duration::from_secs(920)).await;
-    let alarms = h.alarms.taken();
-    assert!(matches!(
-        alarms.as_slice(),
-        [.., WriterAlarm::Halted { detail: wait }, WriterAlarm::Halted { detail: exhausted }]
-            if wait.contains("missing-source evidence wait cap reached")
-                && exhausted == "writer host: writer recovery exhausted"
-    ));
+    assert!(
+        matches!(h.alarms.raised.lock().unwrap().last(), Some(WriterAlarm::Halted { detail }) if detail.contains("missing-source evidence wait cap reached"))
+    );
     assert_eq!(*h.lease.unavailable.lock().unwrap(), [CHANNEL]);
     std::fs::rename(&saved, &path).unwrap();
     append(&path, &row("later", "still no proof after quarantine"));
@@ -308,5 +304,44 @@ async fn missing_active_source_without_successor_alarms_then_keeps_claim_quarant
     assert_eq!(io.boots.load(Ordering::SeqCst), 1);
     assert!(!ready.accepts(CHANNEL));
     assert!(host.live());
+    host.stop_and_join().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn schema_blocked_quarantine_does_not_emit_a_second_halted_alarm() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::schema_blocked_quarantine_does_not_emit_a_second_halted_alarm"
+    )) {
+        return;
+    }
+    let (h, path, _, bindings) = started_empty(b"");
+    let _selected = cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL);
+    let io = Arc::new(AliasIo {
+        port: h.port.clone(),
+        lease: h.lease.clone(),
+        alarms: h.alarms.clone(),
+        bindings,
+        absent: AtomicBool::new(false),
+        probes: AtomicUsize::new(0),
+        boots: AtomicUsize::new(0),
+    });
+    let ready = Arc::new(Readiness::default());
+    let host = hosted(&h, &io, &ready);
+    until(&h, || ready.accepts(CHANNEL)).await;
+    assert!(ready.accepts(CHANNEL));
+    let line = serde_json::json!({
+        "type": "assistant", "uuid": "ambiguous", "apiBlockIndex": 0,
+        "message": {"id": "ambiguous", "content": [{"type": "text", "text": "a"}, {"type": "image"}]}
+    });
+    append(&path, format!("{line}\n").as_bytes());
+    until(&h, || !h.lease.unavailable.lock().unwrap().is_empty()).await;
+    assert_eq!(*h.lease.unavailable.lock().unwrap(), [CHANNEL]);
+    let alarms = h.alarms.taken();
+    assert!(
+        matches!(alarms.as_slice(), [WriterAlarm::SchemaBlocked { .. }]),
+        "{alarms:?}"
+    );
     host.stop_and_join().await.unwrap();
 }
