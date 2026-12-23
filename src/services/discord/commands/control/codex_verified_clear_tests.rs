@@ -134,7 +134,7 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn codex_verified_managed_reset_refuses_and_preserves_history() {
+fn codex_verified_managed_reset_refuses_history_reset_and_recreation() {
     let fixture = Fixture::new("verified");
     runtime().block_on(async {
         let shared = fixture.shared().await;
