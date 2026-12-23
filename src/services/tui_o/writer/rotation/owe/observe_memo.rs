@@ -78,6 +78,10 @@ impl Seed {
         self.projection.as_ref().map_err(Clone::clone)
     }
 
+    pub(super) fn closed_through(&self) -> u64 {
+        self.projection().map_or(0, Projection::closed_through)
+    }
+
     /// A record the prefix cannot take ends the seed until its source is reopened.
     pub(super) fn append(&mut self, record: &CapturedRecord) {
         if let Ok(projection) = &mut self.projection

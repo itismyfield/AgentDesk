@@ -25,6 +25,8 @@ mod terminal_capture;
 use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
 use super::super::input_notices::NoticeOrigin;
 #[cfg(unix)]
+use super::super::reply_anchor::anchor_of;
+#[cfg(unix)]
 struct OriginMemo {
     tail: u64,
     index: std::sync::Arc<NativeBindings>,
@@ -527,11 +529,20 @@ impl NativeSources {
         registrations: &[super::super::input_facts::native::Registration],
     ) -> bool {
         let source = &origin.record.source;
-        (registrations.iter()).any(|r| r.candidate && r.ticket.source.is_none())
-            || self.seeds.get(source).is_none_or(|seed| {
-                let runs = self.anchors.ticketless(source);
-                port.inner.save_ticketless(origin, runs, &seed.saved)
-            })
+        let waiting = (registrations.iter()).any(|r| r.candidate && r.ticket.source.is_none());
+        let Some(seed) = self.seeds.get(source).filter(|_| !waiting) else {
+            return true;
+        };
+        let received = registrations.iter().filter(|r| !r.receipts.is_empty());
+        let first_input = received.filter_map(|r| anchor_of(&r.ticket)).min();
+        let done = first_input.is_none_or(|first_input| {
+            let runs = self.anchors.ticketless(source);
+            (port.inner).save_ticketless(origin, first_input, runs, &seed.saved)
+        });
+        if done && let Ok(mut saved) = seed.saved.try_lock() {
+            *saved = seed.closed_through();
+        }
+        done
     }
 
     fn append(&mut self, source: &SourceId, record: &CapturedRecord) {
@@ -650,6 +661,13 @@ impl<B: BindingEvents> Sources<B> {
     #[cfg(unix)]
     fn native_seed(&self, source: &SourceId) -> Option<&observe_memo::Seed> {
         self.native.as_ref()?.seeds.get(source)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn owes_ticketless(&self, source: &SourceId) -> bool {
+        self.native_seed(source).is_some_and(|seed| {
+            !(seed.saved.try_lock()).is_ok_and(|saved| seed.closed_through() <= *saved)
+        })
     }
 
     #[cfg(unix)]

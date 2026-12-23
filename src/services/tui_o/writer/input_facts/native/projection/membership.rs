@@ -25,7 +25,7 @@ impl Projection {
             .filter_map(|f| f.receipt.as_ref())
             .collect();
         let mut members: Vec<(String, Ticket, Option<u64>)> = Vec::new();
-        let mut ticketed: Vec<u64> = Vec::new();
+        let mut ticketed = std::collections::HashSet::new();
         // A membership without a row id is evidence only when its record is the absorption.
         let absorptions: std::collections::HashSet<(u64, u64)> = self
             .facts
@@ -40,7 +40,7 @@ impl Projection {
             &scoped,
             self.through,
             Some(&mut |registration, range, row| {
-                ticketed.push(range.0);
+                ticketed.insert(range.0);
                 let known = members.iter().any(|(namespace, ticket, _)| {
                     *namespace == registration.namespace && *ticket == registration.ticket
                 });
@@ -58,13 +58,6 @@ impl Projection {
             None,
         )?;
         let mut runs: Vec<RunAnchor> = Vec::new();
-        let receipted = |row: &String| registrations.iter().any(|r| r.receipts.contains(row));
-        let openers = self.facts.iter().filter(|f| !f.boundaries.is_empty());
-        ticketed.extend(
-            openers
-                .filter(|f| f.row.as_ref().is_some_and(receipted))
-                .map(|f| f.range.0),
-        );
         for edge in self.facts.iter().flat_map(|fact| &fact.boundaries) {
             match edge {
                 Edge::Opened { range, .. } => runs.push(RunAnchor::opened(range.0)),
@@ -79,20 +72,21 @@ impl Projection {
                 }
             }
         }
-        let place = |runs: &[RunAnchor], at: u64| {
-            if let Some(index) = runs.iter().position(|run| run.start == at) {
-                return Some((index, true));
-            }
-            runs.iter()
-                .rposition(|run| run.start < at && run.end.is_none_or(|end| at < end))
-                .map(|index| (index, false))
-                .or_else(|| Some((runs.iter().position(|run| run.start > at)?, true)))
-        };
-        for at in ticketed {
-            if let Some((index, _)) = place(&runs, at) {
-                let run = &mut runs[index];
-                let at = at.max(run.start);
-                run.ticketed = Some(run.ticketed.map_or(at, |first| first.min(at)));
+        let known: std::collections::HashSet<&String> =
+            registrations.iter().flat_map(|r| &r.receipts).collect();
+        for fact in &self.facts {
+            let at = fact.range.0;
+            let ours =
+                ticketed.contains(&at) || fact.row.as_ref().is_some_and(|row| known.contains(row));
+            let next = runs.partition_point(|run| run.start <= at);
+            let inside = next > 0 && runs[next - 1].end.is_none_or(|end| at < end);
+            let Some(run) = runs.get_mut(next - usize::from(inside)) else {
+                continue;
+            };
+            let covered = matches!(fact.event, Some(Event::Human(_)))
+                && run.pieces.last().is_some_and(|piece| piece.1);
+            if ours || (fact.typed && inside && run.start < at && !covered) {
+                run.pieces.push((at.max(run.start), ours));
             }
         }
         let mut placed: Vec<(usize, bool, u64, u64)> = Vec::new();
@@ -100,7 +94,21 @@ impl Projection {
             let (Some(at), Some(anchor)) = (at, anchor_of(ticket)) else {
                 continue;
             };
-            if let Some((index, opener)) = place(&runs, *at) {
+            // A record that opens a run is its opener; a later record inside an open run joined it.
+            let place = match runs.iter().position(|run| run.start == *at) {
+                Some(index) => Some((index, true)),
+                None => match runs
+                    .iter()
+                    .rposition(|run| run.start < *at && run.end.is_none_or(|end| *at < end))
+                {
+                    Some(index) => Some((index, false)),
+                    None => runs
+                        .iter()
+                        .position(|run| run.start > *at)
+                        .map(|i| (i, true)),
+                },
+            };
+            if let Some((index, opener)) = place {
                 placed.push((index, opener, anchor, *at));
             }
         }

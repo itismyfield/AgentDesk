@@ -1,5 +1,6 @@
 use crate::db::session_transcripts::{
-    PersistSessionTranscript, SessionTranscriptEvent, persist_ticketless_run_pg,
+    PersistSessionTranscript, SessionTranscriptEvent, discord_message_started_at_millis,
+    persist_ticketless_run_pg,
 };
 use crate::db::turns::TurnTokenUsage;
 use crate::domain::provider::ProviderKind;
@@ -21,16 +22,14 @@ use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
-use crate::services::tui_o::writer::input_facts::native::{Evidence, QueueRecord, classify};
+use crate::services::tui_o::writer::input_facts::native::{Evidence, classify, typed};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_o::{
-    shadow::{
-        IDENTITY_VERSION, ShadowProvider, capture::MAX_PARTIAL_BYTES,
-        identity::record_is_compact_summary,
-    },
+    shadow::{IDENTITY_VERSION, ShadowProvider, capture::MAX_PARTIAL_BYTES},
     writer::pieces::UnitDeriver,
 };
 use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
+use crate::utils::format::safe_truncate;
 use adk_runtime::services::provider::CancelToken;
 use poise::serenity_prelude::MessageId;
 use std::sync::Arc;
@@ -255,15 +254,26 @@ fn read_run(
     let mut state = crate::services::session_backend::StreamLineState::new();
     let mut body = String::new();
     let mut line = String::new();
+    let mut kept = 0;
     while input.limit() > 0 {
         line.clear();
-        if input.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+        let mut row = input.by_ref().take(MAX_PARTIAL_BYTES as u64 + 1);
+        if row.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
             return Err("native completion range read short".into());
+        }
+        if line.len() > MAX_PARTIAL_BYTES {
+            return Err("native completion record exceeds capture budget".into());
         }
         if !line.ends_with('\n') {
             line.push('\n');
         }
+        let seen = tools.transcript_events.len();
         process_watcher_lines(&mut line, &mut state, &mut body, &mut tools);
+        safe_truncate(&mut body, MAX_PARTIAL_BYTES);
+        for event in &mut tools.transcript_events[seen..] {
+            safe_truncate(&mut event.content, MAX_PARTIAL_BYTES - kept);
+            kept += event.content.len();
+        }
     }
     let closed_at = tools.native_claude_through();
     tools.attach_native_claude_tools(&source.transcript);
@@ -292,23 +302,15 @@ fn read_opener(
     serde_json::from_slice(&line).ok()
 }
 
-fn typed_input(opener: &serde_json::Value) -> Option<String> {
-    let typed = opener["isMeta"] != true
-        && !record_is_compact_summary(opener)
-        && (opener["turnOrigin"].as_str()).is_none_or(|origin| origin == "human");
-    match classify(opener) {
-        Some(QueueRecord::Prompt(text)) if typed => Some(text),
-        _ => None,
-    }
-}
-
 pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     shared: &SharedData,
     pool: &sqlx::PgPool,
     channel: u64,
+    first_input: u64,
     origin: &NoticeOrigin,
     range: (u64, u64),
 ) -> Result<(), String> {
+    let registered_at = discord_message_started_at_millis(Some(MessageId::new(first_input)));
     let id = &origin.record.source;
     let source = Source {
         target: serde_json::Value::Null,
@@ -323,24 +325,22 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let file = File::open(&source.transcript).map_err(|error| error.to_string())?;
         let opener = read_opener(&mut BufReader::new(&file), range.0, range.1)
             .ok_or("ticketless run opener unavailable")?;
+        let opened = claude_transcript_line_timestamp(&opener).map(|at| at.timestamp_millis());
+        if opened < registered_at {
+            return Ok(None);
+        }
         let payload = CompletionPayload::capture_range(&source, Some(range.0), range)?;
-        Ok((opener, payload))
+        Ok::<_, String>(Some((opener, payload)))
     });
-    let read: Result<_, String> = read.await.map_err(|e| e.to_string()).and_then(|r| r);
-    let read = read.inspect_err(|error| {
-        tracing::warn!(channel_id = channel, %error, "ticketless run transcript omitted");
-    });
-    let Ok((opener, payload)) = read else {
+    let Some((opener, payload)) = read.await.map_err(|e| e.to_string())?? else {
+        return Ok(());
+    };
+    let (Some(uuid), Some(closed_at)) = (opener["uuid"].as_str(), payload.closed_at) else {
         return Ok(());
     };
     let body = extract_api_friction_reports(&payload.body).cleaned_response;
-    let (Some(uuid), Some(closed_at), false) = (
-        opener["uuid"].as_str(),
-        payload.closed_at,
-        body.trim().is_empty(),
-    ) else {
-        return Ok(());
-    };
+    let input = classify(&opener).filter(|_| !payload.events.is_empty());
+    let input = input.as_ref().and_then(|input| typed(input, &opener));
     let (provider, hash) = (&shared.provider, &shared.token_hash);
     let preferred = build_namespaced_session_key(hash, provider, &origin.logical_session);
     let session_key = channel_key(shared, provider, channel, preferred)
@@ -354,7 +354,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         agent_id: binding.as_ref().map(|b| b.role_id.as_str()),
         provider: Some(provider.as_str()),
         dispatch_id: None,
-        user_message: &typed_input(&opener).unwrap_or_default(),
+        user_message: input.unwrap_or_default(),
         assistant_message: &body,
         events: &payload.events,
         duration_ms: claude_transcript_line_timestamp(&opener)
@@ -469,6 +469,11 @@ impl CompletionPayload {
             .as_ref()
             .ok_or("missing native completion source")?;
         let run = evidence.run.as_ref().map(|run| run.start);
+        let (start, end) = evidence.range;
+        let earliest = run.map_or(start, |run| run.min(start));
+        if end.saturating_sub(earliest) > MAX_PARTIAL_BYTES as u64 {
+            return Err("native completion exceeds capture budget".into());
+        }
         Self::capture_range(source, run, evidence.range)
     }
 
@@ -477,10 +482,6 @@ impl CompletionPayload {
         run: Option<u64>,
         (start, end): (u64, u64),
     ) -> Result<Self, String> {
-        let earliest = run.map_or(start, |run| run.min(start));
-        if end.saturating_sub(earliest) > MAX_PARTIAL_BYTES as u64 {
-            return Err("native completion exceeds capture budget".into());
-        }
         let file = std::fs::File::open(&source.transcript).map_err(|error| error.to_string())?;
         let stamp = capture_stamp(source, &file)?;
         if stamp.len < end {

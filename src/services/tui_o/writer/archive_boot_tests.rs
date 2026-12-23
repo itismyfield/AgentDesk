@@ -493,6 +493,7 @@ mod retired_native {
         fn save_ticketless(
             &self,
             _: &NoticeOrigin,
+            _: u64,
             runs: Vec<(u64, u64)>,
             _: &Arc<tokio::sync::Mutex<u64>>,
         ) -> bool {
