@@ -133,21 +133,7 @@ pub async fn readopt(
     Ok(adopted)
 }
 
-type EpisodeFront = Option<(Option<String>, u64, u64)>;
-
 impl Owner {
-    pub fn episode_front(&self) -> Result<EpisodeFront, String> {
-        let front = self.front();
-        if self.pending.is_some()
-            || self.native_reservation.is_some()
-            || self.snapshot.head_injection.is_some()
-            || (front.is_none() && !self.snapshot.items.is_empty())
-        {
-            return Err("queue front is reserved".into());
-        }
-        Ok(front.map(|(ticket, item)| (ticket, item.message_id, item.queued_generation)))
-    }
-
     /// The committed snapshot a checked purge compares, namespace included.
     pub fn fingerprint(&self) -> Result<String, String> {
         serde_json::to_string(&self.snapshot).map_err(|e| e.to_string())

@@ -8,7 +8,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecor
 use crate::domain::human_input::HumanInputError;
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{self, HostKind};
+use crate::services::session_host;
 
 pub(super) enum ThreadHost {
     Live,
@@ -96,14 +96,6 @@ impl ThreadTurnRuntime {
 
     pub(crate) async fn author_allowed(&self, author_id: u64) -> Result<(), HumanInputError> {
         super::turn_deliver::authorize_on_shared(&self.shared, author_id).await
-    }
-
-    /// Reads the child's current execution before the routes can reserve an original.
-    pub(crate) async fn check_live(&self) -> Result<HostKind, &'static str> {
-        match self.host().await? {
-            ThreadHost::Live => Ok(HostKind::Herdr),
-            ThreadHost::Cold { .. } => Err("thread_cold"),
-        }
     }
 
     pub(crate) async fn start_allowed(&mut self) -> Result<bool, ()> {

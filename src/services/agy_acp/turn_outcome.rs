@@ -20,8 +20,6 @@ use serde_json::Value;
 pub const ERROR_STEP_TYPE: i64 = 17;
 /// CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn.
 pub const PLANNER_RESPONSE_STEP_TYPE: i64 = 15;
-/// CORTEX_STEP_STATUS_DONE.
-pub const DONE_STEP_STATUS: i64 = 3;
 /// The harness error text leads the payload; a Go stack trace follows it.
 pub const MAX_ERROR_PAYLOAD_BYTES: usize = 16_384;
 
@@ -369,25 +367,6 @@ pub fn turn_failure(
     })
 }
 
-/// A retired prompt is checked long after its error, so a relative reset delay has no anchor.
-pub fn prompt_outcome(
-    stop_reason: &str,
-    step: Option<&LastStep>,
-    now: Option<DateTime<Utc>>,
-    retired: bool,
-) -> Option<Outcome> {
-    let failure = turn_failure(stop_reason, step, if retired { None } else { now });
-    let finished = retired
-        && failure.is_none()
-        && step.is_some_and(|step| {
-            step.step_type == PLANNER_RESPONSE_STEP_TYPE && step.status == Some(DONE_STEP_STATUS)
-        });
-    if finished {
-        return Some(Outcome::Completed);
-    }
-    failure.map(Outcome::Failed)
-}
-
 /// Where the current prompt's steps start in this session's own log, read before the prompt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptBaseline {
@@ -628,12 +607,7 @@ mod tests {
         )
         .unwrap();
         for idx in rows {
-            let row = (
-                idx,
-                PLANNER_RESPONSE_STEP_TYPE,
-                DONE_STEP_STATUS,
-                b"ok".to_vec(),
-            );
+            let row = (idx, PLANNER_RESPONSE_STEP_TYPE, 3_i64, b"ok".to_vec());
             db.execute("INSERT INTO steps VALUES (?1, ?2, ?3, ?4)", row)
                 .unwrap();
         }
@@ -698,31 +672,6 @@ mod tests {
             std::os::unix::fs::symlink(foreign_log.parent().unwrap(), &conversations).unwrap();
             assert_eq!(read_prompt_step(&baseline, None), None);
         }
-    }
-
-    #[test]
-    fn retired_prompt_with_finished_reply_completes() {
-        let done = LastStep {
-            step_type: PLANNER_RESPONSE_STEP_TYPE,
-            status: Some(DONE_STEP_STATUS),
-            payload: Vec::new(),
-            reached_model: true,
-        };
-        assert_eq!(
-            prompt_outcome("end_turn", Some(&done), now(), true),
-            Some(Outcome::Completed)
-        );
-        assert_eq!(prompt_outcome("end_turn", Some(&done), now(), false), None);
-        let rate = error_step(
-            "Error 503, Message: busy, Status: UNAVAILABLE retryDelay: 5s ",
-            false,
-        );
-        let Some(Outcome::Failed(retired)) = prompt_outcome("end_turn", Some(&rate), now(), true)
-        else {
-            panic!("a retired error step still fails");
-        };
-        // A retired check has no anchor for a relative delay.
-        assert_eq!((retired.retryable, retired.reset_at), (true, None));
     }
 }
 

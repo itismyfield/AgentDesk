@@ -16,6 +16,7 @@ pub use adk_base::domain::memory;
 pub(crate) mod memory_guidance;
 pub mod message_split;
 pub mod outbound;
+pub mod pipeline;
 pub mod process_incarnation;
 pub use adk_base::domain::provider;
 pub use adk_base::domain::provider_auth_profile;

@@ -18,9 +18,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serenity::model::id::{ChannelId, MessageId};
 
-use crate::services::discord::turn_finalizer::{
-    FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey,
-};
+use crate::services::discord::turn_finalizer::TurnKey;
 use crate::services::discord::{SharedData, adk_session::build_namespaced_session_key, inflight};
 use crate::services::{
     provider::{CancelToken, ProviderKind},
@@ -219,16 +217,6 @@ fn matching_inflight_for_actor(
     Ok(Some(row))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub async fn release_on(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    request: ReleaseRequest,
-) -> Result<serde_json::Value, LeaseError> {
-    release_on_actor(shared, provider, channel, request, None, None).await
-}
-
 pub(super) fn release_session_key(
     token_hash: &str,
     provider: &ProviderKind,
@@ -237,180 +225,6 @@ pub(super) fn release_session_key(
 ) -> Option<String> {
     row.and_then(|row| row.session_key.clone())
         .or_else(|| session.map(|name| build_namespaced_session_key(token_hash, provider, name)))
-}
-
-async fn release_on_actor(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    request: ReleaseRequest,
-    mailbox: Option<&ChannelMailboxHandle>,
-    hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
-) -> Result<serde_json::Value, LeaseError> {
-    if request.reason.trim().is_empty() {
-        return Err("operator reason is required".into());
-    }
-    if request.expected.generation != shared.restart.current_generation {
-        return Err("runtime generation changed; inspect again".into());
-    }
-    if request.expected.runtime != shared.token_hash {
-        return Err("runtime identity changed; inspect again".into());
-    }
-    let Some(ActiveLease {
-        identity: current,
-        token,
-        ..
-    }) = active_lease(shared, provider, channel, mailbox).await?
-    else {
-        return Ok(serde_json::json!({"released": false, "status": "already_released"}));
-    };
-    if current != request.expected {
-        return Err("lease changed; inspect again".into());
-    }
-    let row = matching_inflight_for_actor(provider, &current, mailbox.is_some())?;
-    let session = token
-        .tmux_session_name()
-        .or_else(|| row.as_ref().and_then(|row| row.tmux_session_name.clone()));
-    let presence = session.as_deref().and_then(|session| {
-        crate::services::discord::turn_presence::activity::operator_boundary::capture(
-            channel, session,
-        )
-    });
-    let session_key = release_session_key(
-        &shared.token_hash,
-        provider,
-        row.as_ref(),
-        session.as_deref(),
-    );
-    let provider_preserved = token.turn_nonce() == Some(current.turn_nonce.as_str())
-        && (token.herdr_interrupt_state().is_some()
-            || token.tmux_session_name().is_some_and(|name| {
-                #[cfg(unix)]
-                {
-                    crate::services::discord::turn_stop::herdr_marked(&name)
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = name;
-                    false
-                }
-            }));
-    // The mailbox CAS (`release_turn_lease_if_matches`) binds an exact
-    // `MessageId`, and an episode that never bound one has no such key —
-    // `MessageId::new(0)` panics. Refuse explicitly instead of releasing an
-    // unidentified lease through an unguarded finish.
-    if current.user_message_id == 0 {
-        return Err(
-            "lease cannot be released: episode has no bound message identity for the release CAS"
-                .into(),
-        );
-    }
-    let key = TurnKey::new(channel, current.user_message_id, current.generation)
-        .with_episode_nonce(Some(&current.turn_nonce));
-    #[cfg(unix)]
-    if *provider == ProviderKind::Claude
-        && let Some(owners) = shared.restart.native_channel_owners.get()
-        && let Some(released) = (owners.effects().release)(
-            shared,
-            super::super::native_owners::Release {
-                channel,
-                message: current.user_message_id,
-                generation: current.generation,
-                nonce: &current.turn_nonce,
-            },
-            row.as_ref(),
-            hold_bound_receipt.as_ref().map(|(_, id)| *id),
-        )
-        .await?
-    {
-        if !released {
-            return Err("native operator release remains unconfirmed".into());
-        }
-        if let Some(presence) = presence {
-            presence.commit();
-        }
-        return Ok(serde_json::json!({
-            "released": true,
-            "status": "operator_released",
-            "settlement": "operator_released",
-            "provider_preserved": provider_preserved,
-            "provider_terminal_confirmed": false,
-            "rebind_pin_verified": true,
-        }));
-    }
-    let clear_outcome = Arc::new(OnceLock::new());
-    let event = TerminalEvent::OperatorRelease(Box::new(OperatorRelease {
-        request,
-        mailbox: mailbox.cloned(),
-        hold_bound_receipt,
-        observed_before: Instant::now(),
-        clear_outcome: clear_outcome.clone(),
-    }));
-    match shared
-        .turn_finalizer
-        .submit_terminal(
-            key,
-            provider.clone(),
-            event,
-            FinalizeContext::bridge(),
-            shared.clone(),
-        )
-        .await
-    {
-        FinalizeOutcome::Finalized {
-            removed_token: Some(_),
-            ..
-        } => {
-            if let Some(presence) = presence {
-                presence.commit();
-            }
-            let session_idle = if let (Some(pool), Some(session_key)) =
-                (shared.pg_pool.as_ref(), session_key.as_deref())
-            {
-                crate::db::dispatched_sessions::idle_released_turn_pg(
-                    pool, session_key, provider.as_str(), &current.turn_nonce,
-                ).await.map_err(|error| {
-                    tracing::warn!(%error, channel_id = channel.get(), "released turn session projection failed");
-                    LeaseError::Conflict("lease released but session cleanup failed".into())
-                })
-            } else {
-                Ok(())
-            };
-            session_idle?;
-            if !matches!(
-                clear_outcome.get(),
-                Some(
-                    inflight::GuardedClearOutcome::Cleared | inflight::GuardedClearOutcome::Missing
-                )
-            ) {
-                return Err(LeaseError::Conflict(format!(
-                    "lease released but inflight cleanup is incomplete ({:?}); provider preserved",
-                    clear_outcome.get()
-                )));
-            }
-            // `rebind_origin` has no in-memory counterpart, so a release that
-            // cleared no row could not observe it. Report that instead of
-            // implying every pin was checked.
-            Ok(serde_json::json!({
-                "released": true,
-                "status": "operator_released",
-                "settlement": "operator_released",
-                "provider_preserved": provider_preserved,
-                "provider_terminal_confirmed": false,
-                "rebind_pin_verified": matches!(
-                    clear_outcome.get(),
-                    Some(inflight::GuardedClearOutcome::Cleared)
-                ),
-            }))
-        }
-        _ if active_lease(shared, provider, channel, mailbox)
-            .await?
-            .is_none() =>
-        {
-            Ok(serde_json::json!({"released": false, "status": "already_released"}))
-        }
-        _ => Err("lease changed before release committed; inspect again".into()),
-    }
 }
 
 impl SharedData {
@@ -484,11 +298,6 @@ impl OperatorRelease {
         }
         let strict = self.mailbox.is_some();
         let row = matching_inflight_for_actor(provider, &self.request.expected, strict).ok()?;
-        // `MessageId::new(0)` panics and an unbound episode carries no CAS key.
-        // `release_on` already refuses id 0 before building the `TurnKey`, so
-        // this is unreachable from the HTTP lane; it is the guard for a direct
-        // `claim` caller, and `claim_refuses_unbound_message_id_without_panic`
-        // exercises exactly that entry.
         if key.user_msg_id == 0 {
             return None;
         }
