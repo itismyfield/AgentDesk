@@ -279,9 +279,6 @@ async fn discard_waiting(
                 cleared.discarded_message_ids.iter().map(|id| id.get()),
             );
             report.absorb(&cleared);
-            report
-                .settle_consents(shared, provider, channel, &cleared)
-                .await;
             tracing::info!(channel_id = channel.get(), discarded_ids = ?cleared.discarded_message_ids, failed = ?report.failed, "herdr_clear_waiting_discard");
         }
         Err(_) => {

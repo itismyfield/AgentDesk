@@ -731,31 +731,26 @@ mod verified_admission_tests {
     use crate::services::agent_protocol::StreamMessage;
     use crate::services::claude::herdr_turn::gate;
     use crate::services::herdr_launch::{
-        EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchEndpoint,
-        HerdrLaunchHost, OwnerPort, launch_herdr_session,
+        EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchHost,
+        OwnerPort, launch_herdr_session,
+        policy::{PermitFuture, UserDefaultCreateRequest, fixture},
     };
     use crate::services::provider::CancelToken;
     use crate::services::session_host::herdr_socket_rig_tests::{
         HerdrRig, IdleCodex, KEY, NODE, PANE, SESSION,
     };
-    use crate::services::session_host::{EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
+    use crate::services::session_host::{EvidenceGap, HerdrTarget};
     use crate::services::tui_prompt_dedupe::binding_context::{self, PreparedIncarnation};
     use std::{path::Path, sync::Arc, time::Duration};
 
     struct NoEffects;
 
     impl HerdrLaunchHost for NoEffects {
-        fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-            crate::config::session_hosts::EndpointMode::LegacyDedicated
+        fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
+            fixture::permit(endpoint, 1)
         }
 
-        fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-            RestoreResume::Off {
-                witness: ServerWitness::for_test(1),
-            }
-        }
-
-        fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+        fn create_user_default(&self, _: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
             panic!("refusal must precede any create")
         }
 

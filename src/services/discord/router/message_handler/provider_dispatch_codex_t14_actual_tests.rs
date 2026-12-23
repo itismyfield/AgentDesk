@@ -96,11 +96,11 @@ fn codex_actual_client_and_executor_keep_one_live_execution_pg() {
         "agents": [{"id":"t14", "name":"T14", "provider":"codex", "channels":{
             "codex":{"id":CHANNEL.to_string(), "name":FALLBACK, "workspace":cwd, "runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[CHANNEL]}},
-        "session_hosts":{"herdr":{"endpoints":{"mini":{"execution_node":NODE,
+        "session_hosts":{"herdr":{"endpoints":{"mini":{"mode":"user_default","execution_node":NODE,
             "socket_path":server.socket(), "herdr_home":server.home(), "herdr_session":server.session()}},
             "channels":{CHANNEL.to_string():KEY}}}
     })).unwrap();
-    crate::config::validate_config(&config).expect("complete supported Legacy binding");
+    crate::config::validate_config(&config).expect("complete supported user_default binding");
     std::fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
     crate::config::session_hosts::install(&config).unwrap();
     let boot = crate::config::session_hosts::BootSessionHosts::from_config(&config).unwrap();
@@ -382,7 +382,7 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     ));
     eprintln!(
         "T14_ACTUAL_CODEX {}",
-        json!({"mode":"legacy_dedicated", "ingress":"mock_full_event",
+        json!({"mode":"user_default", "ingress":"mock_full_event",
         "provider_pid":pid, "nonce":bound.execution_nonce, "pane":pane, "source":path,
         "input_receipts":server.input_receipts_path(), "native_client_screen":client.screen_path(),
         "native_client_receipt":client.receipt_path(), "provider":provider,

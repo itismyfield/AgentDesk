@@ -250,7 +250,8 @@ def _herdr_endpoint(config: Any, config_path: Path, cell: str, channel_id: str) 
         raise SmokeConfigError("Herdr channels mapping unreadable")
     matches = [endpoint for key, endpoint in channels.items() if str(key) == str(channel_id)]
     if not matches:
-        return None
+        default = herdr.get("default_endpoint")
+        return default.strip() if isinstance(default, str) and default.strip() else None
     if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0].strip():
         raise SmokeConfigError("Herdr endpoint mapping invalid or ambiguous")
     return matches[0]

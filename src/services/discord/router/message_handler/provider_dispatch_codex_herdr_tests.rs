@@ -20,12 +20,12 @@ use crate::services::claude_tui::hook_server::observation_ingress::tests::Ingres
 use crate::services::codex::herdr_turn::{self, CodexHerdrPorts, CodexHerdrTurn};
 use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
 use crate::services::session_host::herdr_socket_rig_tests::{
     HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
 };
-use crate::services::session_host::{self, EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
+use crate::services::session_host::{self, EvidenceGap, HerdrTarget, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
@@ -37,6 +37,7 @@ const LIMIT: Duration = Duration::from_secs(30);
 const READY: &str = "earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace";
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
 struct Launcher {
+    fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     rig: Arc<HerdrRig>,
     parent: Option<u64>,
     creates: AtomicUsize,
@@ -46,14 +47,19 @@ struct Launcher {
 }
 
 impl HerdrLaunchHost for Launcher {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
     }
-
-    fn restore_resume(&self, _endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.fixture_grants
     }
 
     fn parent_workspace(
@@ -69,7 +75,10 @@ impl HerdrLaunchHost for Launcher {
         }
     }
 
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        request: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         if self.parent.is_some()
             && !matches!(&request.placement, crate::services::herdr_launch::HerdrPlacement::ParentTab { workspace_id, parent } if workspace_id == "parent-workspace" && parent.pane == "parent-pane")
         {
@@ -347,6 +356,7 @@ impl Fixture {
 
     fn launcher(&self, parent: Option<u64>) -> Arc<Launcher> {
         Arc::new(Launcher {
+            fixture_grants: Default::default(),
             rig: self.rig.clone(),
             parent,
             creates: AtomicUsize::new(0),

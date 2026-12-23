@@ -11,7 +11,7 @@ pub(super) fn recording_runtime(
     let install: Box<dyn Fn() + Send + Sync> = if launch {
         Box::new(fx.rig.thread_installer_with_launch(NODE, KEY, SESSION))
     } else {
-        Box::new(fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION))
+        Box::new(fx.rig.thread_installer(NODE, KEY, SESSION))
     };
     let config = crate::config_live_reload::current().unwrap();
     let boot = cutover::boot_snapshot().expect("the managed writer's adopted boot snapshot");

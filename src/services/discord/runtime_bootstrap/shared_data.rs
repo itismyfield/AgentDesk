@@ -4,7 +4,7 @@ use crate::services::discord::shared_state::RuntimePorts;
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     catch_up_retry_sweep: crate::services::discord::catch_up::catch_up_missed_messages_for_retry,
     #[cfg(unix)]
-    consent_endpoint: crate::services::discord::router::herdr_consent::endpoint,
+    consent_endpoint: crate::services::discord::recovery_engine::consent_endpoint::endpoint,
 };
 
 /// #3479 Item 3: runtime services/handles/backends consumed by the SharedData

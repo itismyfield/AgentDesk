@@ -13,13 +13,10 @@ use crate::services::discord::router::message_handler::{
 };
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-    OwnerPort,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{
-    EvidenceGap, HerdrTarget, RestoreResume, ServerWitness, execution_closing,
-};
+use crate::services::session_host::{EvidenceGap, HerdrTarget, ServerWitness, execution_closing};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
 use crate::services::turn_orchestrator::{
     PendingQueueItem, RetryWaitCause, assert_original_and_ticket_kept, v2_queue,
@@ -133,20 +130,31 @@ async fn consume_claimed_wait(node: &Node, first: FrontClaim, cause: RetryWaitCa
 }
 
 #[derive(Default)]
-struct UnprovenLaunch(AtomicUsize);
+struct UnprovenLaunch(
+    AtomicUsize,
+    crate::services::herdr_launch::policy::fixture::Grants,
+);
 
 impl HerdrLaunchHost for UnprovenLaunch {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+    }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.1
     }
 
-    fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
-    }
-
-    fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        _: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         self.0.fetch_add(1, Ordering::SeqCst);
         HerdrCreateOutcome::Created {
             pane_id: PANE.into(),

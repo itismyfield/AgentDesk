@@ -19,9 +19,6 @@ struct PolicyLauncher {
 }
 
 impl HerdrLaunchHost for PolicyLauncher {
-    fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        self.policy.mode(endpoint)
-    }
     fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
         self.policy.create_permit(endpoint)
     }
@@ -44,21 +41,7 @@ impl HerdrLaunchHost for PolicyLauncher {
         {
             return HerdrCreateOutcome::NotSent(format!("{error:?}"));
         }
-        self.io.create(&HerdrCreateRequest {
-            placement: request.placement.clone(),
-            endpoint: request.endpoint.clone(),
-            label: request.label.clone(),
-            nonce: request.nonce.clone(),
-            cwd: request.cwd.clone(),
-            command: request.command.clone(),
-            restore_off_witness: request.permit.witness_for_test().clone(),
-        })
-    }
-    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.io.restore_resume(endpoint)
-    }
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.io.create(request)
+        self.io.create_user_default(request)
     }
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         self.io.launch_evidence(probe)
@@ -122,14 +105,7 @@ fn claimed_turn(
         socket_addr: endpoint.socket_path.display().to_string(),
         herdr_session: endpoint.herdr_session,
     };
-    let _registry = source.is_none().then(|| {
-        fx.rig.registry_as_on_this_thread(
-            &endpoint.execution_node,
-            &endpoint.config_key,
-            Path::new(&endpoint.socket_addr),
-            &endpoint.herdr_session,
-        )
-    });
+    let _registry = source.is_none().then(|| fx.rig.registry_on_this_thread());
     let launcher = Arc::new(Launcher::default());
     let host: Arc<dyn HerdrLaunchHost> = match source {
         Some(source) => Arc::new(PolicyLauncher {

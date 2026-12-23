@@ -793,7 +793,7 @@ fn run_receipt_kickoff(refused: bool) {
         "agents":[{"id":"receipt","name":"Receipt","provider":"claude",
             "channels":{"claude":{"id":CHANNEL.to_string(),"name":LABEL,"runtime":"tui"}}}],
         "cluster":{"instance_id":NODE},"runtime":{"herdr_turn_enabled":true},
-        "session_hosts":{"herdr":{"endpoints":{(KEY):{"execution_node":NODE,"socket_path":rig.socket(),
+        "session_hosts":{"herdr":{"endpoints":{(KEY):{"mode": "user_default", "execution_node":NODE,"socket_path":rig.socket(),
             "herdr_home":"/adk/herdr","herdr_session":SESSION}},"channels":{(CHANNEL.to_string()):KEY}}},
         "tui_o":{"writer":{"channels":[CHANNEL]},"turn":{"all_owned":false}}
     })).unwrap();
@@ -826,7 +826,7 @@ fn run_receipt_kickoff(refused: bool) {
     thread_local! {
         static WORKER: std::cell::RefCell<Option<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(None) };
     }
-    let install = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let install = rig.thread_installer(NODE, KEY, SESSION);
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

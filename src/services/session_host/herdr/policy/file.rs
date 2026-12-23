@@ -53,31 +53,8 @@ pub(crate) struct FileSnapshot {
 }
 
 impl FileToken {
-    #[cfg(unix)]
-    pub(crate) fn fingerprint(&self) -> Result<[u8; 32], Unverified> {
-        let bytes = serde_json::to_vec(self).map_err(|_| Unverified::File)?;
-        Ok(Sha256::digest(bytes).into())
-    }
-
     pub fn digest(&self) -> [u8; 32] {
         self.hash
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn resolved_path(&self) -> &Path {
-        &self.resolved_path
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn ownership(&self) -> (u32, u32, u32) {
-        (self.identity.uid, self.identity.gid, self.identity.mode)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn same_path(&self, other: &Self) -> bool {
-        self.logical_path == other.logical_path
-            && self.resolved_path == other.resolved_path
-            && self.symlink_chain == other.symlink_chain
     }
 
     pub(crate) fn logical_path(&self) -> &Path {
@@ -290,57 +267,3 @@ fn identity(_: &Metadata) -> Result<FileIdentity, Unverified> {
 #[cfg(all(test, unix))]
 #[path = "file_tests.rs"]
 mod tests;
-
-#[cfg(unix)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MissingToken {
-    logical: PathBuf,
-    pub(crate) target: PathBuf,
-    parent: (u64, u64),
-    chain: Vec<SymlinkIdentity>,
-}
-
-#[cfg(unix)]
-impl MissingToken {
-    pub(crate) fn read(logical: &Path) -> Result<Self, Unverified> {
-        if !matches!(std::fs::symlink_metadata(logical), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-        {
-            return Err(Unverified::File);
-        }
-        let parent = logical.parent().ok_or(Unverified::File)?;
-        let (resolved, chain) = resolve(parent)?;
-        let target = resolved.join(logical.file_name().ok_or(Unverified::File)?);
-        Ok(Self {
-            logical: logical.into(),
-            target,
-            parent: directory_identity(&resolved)?,
-            chain,
-        })
-    }
-
-    pub(crate) fn fingerprint(&self) -> Result<[u8; 32], Unverified> {
-        let bytes = serde_json::to_vec(&(
-            "absent",
-            &self.logical,
-            &self.target,
-            self.parent,
-            &self.chain,
-        ))
-        .map_err(|_| Unverified::File)?;
-        Ok(Sha256::digest(bytes).into())
-    }
-
-    pub(crate) fn unchanged(&self) -> Result<(), Unverified> {
-        if &Self::read(&self.logical)? == self {
-            Ok(())
-        } else {
-            Err(Unverified::Changed)
-        }
-    }
-
-    pub(crate) fn matches_path(&self, token: &FileToken) -> bool {
-        self.logical == token.logical_path
-            && self.target == token.resolved_path
-            && self.chain == token.symlink_chain
-    }
-}

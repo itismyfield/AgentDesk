@@ -60,6 +60,16 @@ async fn thread_launch_decision_table_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (herdr_parent, nonherdr_parent) = (8_118_470, 8_118_480);
+    #[cfg(unix)]
+    let socket_rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+    #[cfg(unix)]
+    let _hosts = crate::config::session_hosts::force_at_for_test(
+        Some("test-node"),
+        &[(herdr_parent, "test-node")],
+        socket_rig.socket(),
+        None,
+    );
+    #[cfg(not(unix))]
     let _hosts = force_hosts(Some("test-node"), &[(herdr_parent, "test-node")]);
     let endpoint = crate::config::session_hosts::herdr_endpoint(herdr_parent).unwrap();
     let classify = |decision| match decision {
@@ -156,20 +166,18 @@ async fn thread_launch_decision_table_pg() {
         };
         assert_same_host().await;
         #[cfg(unix)]
-        let rig = (want == Bound)
-            .then(crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start);
+        let rig = (want == Bound).then_some(&socket_rig);
         #[cfg(unix)]
-        let _registry = rig.as_ref().map(|rig| {
+        let _registry = rig.map(|rig| {
             rig.show_panes(&[]);
             rig.registry_as_on_this_thread(
                 &endpoint.execution_node,
                 &endpoint.key,
-                &endpoint.socket_path,
                 &endpoint.herdr_session,
             )
         });
         #[cfg(unix)]
-        if let Some(rig) = &rig {
+        if let Some(rig) = rig {
             assert_eq!(classify(facts.judge(&provider)), Hold);
             assert_same_host().await;
             rig.show_panes(&["pane-1"]);

@@ -292,20 +292,24 @@ async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() 
 }
 
 /// A Bound row of `CHANNEL`'s owner on `node`'s forced endpoint, as the turn host verifies it.
-pub(crate) fn bound_on_forced_endpoint(channel: u64, node: &str) -> Option<Value> {
+pub(crate) fn bound_on_forced_endpoint(
+    channel: u64,
+    node: &str,
+    socket: &std::path::Path,
+) -> Option<Value> {
     let mut owner = owner(&channel.to_string());
     owner.owner_node = node.into();
     owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
-    bound_for_owner(&owner)
+    bound_for_owner(&owner, socket)
 }
 
-fn bound_for_owner(owner: &HostedOwner) -> Option<Value> {
+fn bound_for_owner(owner: &HostedOwner, socket: &std::path::Path) -> Option<Value> {
     let mut record = record(owner, "nonce-bound", HostedState::Bound);
     record.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
     let location = record.location.as_mut().unwrap();
     location.execution_node = owner.owner_node.clone();
     location.endpoint_config_key = format!("{}-endpoint", owner.owner_node);
-    location.socket_addr = "/adk/herdr/agentdesk.sock".into();
+    location.socket_addr = socket.display().to_string();
     location.named_session = "agentdesk".into();
     Some(serde_json::to_value(record).unwrap())
 }
@@ -343,22 +347,31 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (8_118_320, 8_118_321);
-    let _hosts = force_hosts(Some("test-node"), &[(parent, "test-node")]);
-    let _child = force_relation_for_test(child, Relation::Child { parent });
-    let judge = || for_turn(Some(&pool), &ProviderKind::Claude, child, Some(SESSION_KEY));
-    seed_channel(&pool, child, bound_on_forced_endpoint(child, "test-node")).await;
     #[cfg(unix)]
     let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
+    #[cfg(unix)]
+    let socket = rig.socket();
+    #[cfg(not(unix))]
+    let socket = std::path::Path::new("/adk/herdr/agentdesk.sock");
+    let _hosts = crate::config::session_hosts::force_at_for_test(
+        Some("test-node"),
+        &[(parent, "test-node")],
+        socket,
+        None,
+    );
+    let _child = force_relation_for_test(child, Relation::Child { parent });
+    let judge = || for_turn(Some(&pool), &ProviderKind::Claude, child, Some(SESSION_KEY));
+    seed_channel(
+        &pool,
+        child,
+        bound_on_forced_endpoint(child, "test-node", socket),
+    )
+    .await;
     #[cfg(unix)]
     let _registry = {
         let at = crate::config::session_hosts::herdr_endpoint(parent).unwrap();
         rig.show_panes(&["pane-1"]);
-        rig.registry_as_on_this_thread(
-            &at.execution_node,
-            &at.key,
-            &at.socket_path,
-            &at.herdr_session,
-        )
+        rig.registry_as_on_this_thread(&at.execution_node, &at.key, &at.herdr_session)
     };
     let _open = force_admission(Admission::new(true, None));
     let first = judge().await;
@@ -523,9 +536,12 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let other = CHANNEL + 1;
-    let _hosts = force_hosts(
+    let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
+    let _hosts = session_hosts::force_at_for_test(
         Some("mac-mini"),
         &[(CHANNEL, "mac-mini"), (other, "mac-mini")],
+        rig.socket(),
+        None,
     );
     let _open = force_admission(Admission::new(
         true,
@@ -600,16 +616,10 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         TurnHost::Refused(_)
     ));
     let owner = expected_owner(&agy, child, Some(key)).unwrap();
-    seed_owned(&pool, key, &owner, bound_for_owner(&owner)).await;
-    let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
+    seed_owned(&pool, key, &owner, bound_for_owner(&owner, rig.socket())).await;
     rig.show_panes(&["pane-1"]);
     let at = session_hosts::herdr_endpoint(CHANNEL).unwrap();
-    let _registry = rig.registry_as_on_this_thread(
-        &at.execution_node,
-        &at.key,
-        &at.socket_path,
-        &at.herdr_session,
-    );
+    let _registry = rig.registry_as_on_this_thread(&at.execution_node, &at.key, &at.herdr_session);
     let judge = || for_turn(Some(&pool), &agy, child, Some(key));
     for host in [
         judge().await,
@@ -689,7 +699,12 @@ async fn unnamed_herdr_requests_respect_admission_before_and_after_binding_pg() 
         )
     };
     let cold = judge().await;
-    seed(&pool, bound_on_forced_endpoint(CHANNEL, "test-node")).await;
+    let socket = std::path::Path::new("/adk/herdr/agentdesk.sock");
+    seed(
+        &pool,
+        bound_on_forced_endpoint(CHANNEL, "test-node", socket),
+    )
+    .await;
     let bound = judge().await;
     pool.close().await;
     db.drop().await;

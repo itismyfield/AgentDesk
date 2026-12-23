@@ -22,12 +22,15 @@ async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
     let pass = move || {
         let _runtime = runtime.enter();
         let _binding = BindingRoot::enter(&root);
-        let _hosts =
-            crate::config::session_hosts::force_for_test(Some("test-node"), &[(id, "test-node")]);
+        let _hosts = crate::config::session_hosts::force_at_for_test(
+            Some("test-node"),
+            &[(id, "test-node")],
+            herdr.socket(),
+            None,
+        );
         let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
-        let socket = at.socket_path.as_path();
         let node = at.execution_node.as_str();
-        let _registry = herdr.registry_as_on_this_thread(node, &at.key, socket, &at.herdr_session);
+        let _registry = herdr.registry_as_on_this_thread(node, &at.key, &at.herdr_session);
         reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
         reconnect_counts()
     };
@@ -57,6 +60,12 @@ async fn restarted(
     let provider = ProviderKind::Claude;
     let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
     let herdr = HerdrRig::start();
+    let _hosts = crate::config::session_hosts::force_at_for_test(
+        Some("test-node"),
+        &[(id, "test-node")],
+        herdr.socket(),
+        None,
+    );
     herdr.run_provider(&herdr.context(NONCE), false);
     herdr.show_panes(&[PANE]);
     let expected = herdr.expected(NONCE);
