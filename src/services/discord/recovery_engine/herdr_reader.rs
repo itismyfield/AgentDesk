@@ -412,7 +412,7 @@ fn reconnect_pass(
         {
             quiet
                 .admitted
-                .push((id, record.clone(), route, result.reconnect));
+                .push((id, (**record).clone(), route, result.reconnect));
         }
         after.insert(row.session_id(), result);
     }
