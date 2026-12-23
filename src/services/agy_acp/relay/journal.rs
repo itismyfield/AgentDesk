@@ -193,6 +193,8 @@ pub enum Record {
         action: Action,
     },
     Inbound {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal_at: Option<chrono::DateTime<chrono::Utc>>,
         #[serde(rename = "raw_b64", with = "raw_bytes")]
         raw: Vec<u8>,
     },
