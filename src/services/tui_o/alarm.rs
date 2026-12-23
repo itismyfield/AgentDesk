@@ -1,5 +1,3 @@
-//! Routes O writer alarms to health reasons and the operator channel, never to the failing channel.
-
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -18,7 +16,6 @@ mod sink;
 pub(crate) const NOT_FOUND_THRESHOLD: usize = 3;
 pub(crate) const NOT_FOUND_WINDOW: Duration = Duration::from_secs(3600);
 
-/// Outbox source label and reason prefix for operator-channel alarm messages.
 pub(crate) const ALARM_SOURCE: &str = "tui_o_alarm";
 pub(crate) const ALARM_REASON_CODE: &str = "tui_o.writer_alarm";
 const ENQUEUE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -27,7 +24,6 @@ const ENQUEUE_ATTEMPT_CAP: u32 = 12;
 /// Two hourly sweep opportunities before a below-limit backlog is considered stuck.
 const READER_RETENTION_GRACE: Duration = Duration::from_secs(2 * 3600);
 
-/// Sends one alarm line to the operator channel.
 pub trait AlarmNotifier: Send + Sync {
     fn notify(&self, alert_channel: u64, alarm: AlarmNotification, attempt: NotificationAttempt);
 }
@@ -181,6 +177,10 @@ impl AlarmHealth {
         active.remove(&format!("tui_o:blocked:{channel}"));
     }
 
+    fn clear_unresolved(&self, channel: u64) {
+        locked(&self.active).remove(&format!("tui_o:unresolved:{channel}"));
+    }
+
     /// Conditions in force at `now`; NotFound frequency is re-counted against the window here.
     pub fn current_at(&self, now: Instant) -> Vec<String> {
         let mut current = locked(&self.active).clone();
@@ -247,6 +247,25 @@ fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
         WriterAlarm::WaitingTooLong { .. } => WAITING_TOO_LONG,
         WriterAlarm::NotFound { .. } | WriterAlarm::CleanupRetired { .. } => return None,
     })
+}
+
+fn stalls_output(alarm: &WriterAlarm) -> bool {
+    matches!(
+        alarm,
+        WriterAlarm::Blocked { .. }
+            | WriterAlarm::PausedNoGateway
+            | WriterAlarm::SchemaBlocked { .. }
+            | WriterAlarm::LedgerViolation { .. }
+            | WriterAlarm::Halted { .. }
+            | WriterAlarm::Unresolved { .. }
+            | WriterAlarm::SpoolFull
+            | WriterAlarm::BindingGap { .. }
+            | WriterAlarm::BindingLogUnavailable { .. }
+            | WriterAlarm::BindingPending { .. }
+            | WriterAlarm::BoundaryPending { .. }
+            | WriterAlarm::RotationStalled { .. }
+            | WriterAlarm::WaitingTooLong { .. }
+    )
 }
 
 const AGY_POST: &str = "agy_delivery_unconfirmed_post";
@@ -331,17 +350,22 @@ impl AlarmRouter {
                 tracing::warn!(channel, kind, ?alarm, "[tui_o] writer alarm");
             }
         }
-        let (Some(alert_channel), Some(notifier)) = (self.alert_channel, &self.notifier) else {
+        let Some(notifier) = &self.notifier else {
             return;
         };
-        if alert_channel == channel {
-            tracing::warn!(
-                channel,
-                kind,
-                "[tui_o] alert channel is the failing channel; not sent"
-            );
-            return;
-        }
+        let alert_channel = match self.alert_channel {
+            Some(target) if target == channel => {
+                tracing::warn!(
+                    channel,
+                    kind,
+                    "[tui_o] alert channel is the failing channel; not sent"
+                );
+                return;
+            }
+            Some(target) => target,
+            None if channel != 0 && stalls_output(alarm) => channel,
+            None => return,
+        };
         // Growth of a source with a cleanup history is told apart from earlier growth here.
         let incident = incident.or_else(|| match alarm {
             WriterAlarm::RetiredSourceGrew {
@@ -357,10 +381,15 @@ impl AlarmRouter {
         else {
             return;
         };
-        let guidance = if matches!(alarm, WriterAlarm::ReaderRetentionStalled { .. }) {
-            "; check retention sweep skips and cleanup evidence"
+        let text = if self.alert_channel.is_some() {
+            let guidance = if matches!(alarm, WriterAlarm::ReaderRetentionStalled { .. }) {
+                "; check retention sweep skips and cleanup evidence"
+            } else {
+                ""
+            };
+            format!("[tui_o] {kind} on channel {channel}: {alarm:?}{guidance}")
         } else {
-            ""
+            "이 채널의 응답 전달이 지연되고 있습니다. 관리자에게 알려 주세요.".to_owned()
         };
         notifier.notify(
             alert_channel,
@@ -368,7 +397,7 @@ impl AlarmRouter {
                 channel,
                 kind,
                 incident,
-                text: format!("[tui_o] {kind} on channel {channel}: {alarm:?}{guidance}"),
+                text,
             },
             attempt,
         );
@@ -473,6 +502,7 @@ async fn enqueue_with_retry<F, Fut, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tui_o::shadow::SourceId;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
 
     const ALERT: u64 = 900;
@@ -632,6 +662,75 @@ mod tests {
     }
 
     #[test]
+    fn output_stalls_without_an_operator_channel_send_one_local_notice_per_incident() {
+        let (alarms, recorder, _) = router(None);
+        let blocked = || WriterAlarm::SchemaBlocked {
+            reason: "private writer diagnostic\nsecond line".into(),
+        };
+        for channel in [FAILING, FAILING + 1, FAILING, 0] {
+            alarms.raise(channel, blocked());
+        }
+        alarms.raise(FAILING, WriterAlarm::ResumeChromeSkipped { at: 7 });
+        let ledger = || WriterAlarm::LedgerViolation {
+            detail: "private ledger detail".into(),
+        };
+        alarms.raise(FAILING, ledger());
+        let line = "이 채널의 응답 전달이 지연되고 있습니다. 관리자에게 알려 주세요.".to_owned();
+        let mut notices = sent(&recorder).into_iter();
+        for channel in [FAILING, FAILING + 1, FAILING] {
+            assert_eq!(notices.next(), Some((channel, line.clone())));
+        }
+        assert!(notices.next().is_none());
+
+        let (operator, recorder, _) = router(Some(ALERT));
+        operator.raise(ALERT, ledger());
+        operator.raise(FAILING, ledger());
+        assert!(
+            matches!(sent(&recorder).as_slice(), [(ALERT, text)] if text.contains("private ledger detail"))
+        );
+    }
+
+    fn source() -> SourceId {
+        SourceId {
+            session_id: "private".into(),
+            path: "private.jsonl".into(),
+            dev: 1,
+            ino: 2,
+        }
+    }
+
+    #[test]
+    fn a_pending_boundary_without_an_operator_channel_sends_a_local_notice() {
+        let (alarms, recorder, _) = router(None);
+        alarms.raise(FAILING, WriterAlarm::BoundaryPending { source: source() });
+        assert!(
+            matches!(sent(&recorder).as_slice(), [(FAILING, text)] if text.contains("응답 전달") && !text.contains("private"))
+        );
+    }
+
+    #[test]
+    fn a_self_healed_missing_source_neither_notifies_nor_spends_the_halt_slot() {
+        let (alarms, recorder, health) = router(None);
+        alarms.raise(
+            FAILING,
+            WriterAlarm::HaltedMissingSource {
+                source: source(),
+                detail: "missing".into(),
+            },
+        );
+        alarms.halt_cleared(FAILING);
+        assert!(sent(&recorder).is_empty());
+        assert!(locked(&health.notifications).is_empty());
+        alarms.raise(
+            FAILING,
+            WriterAlarm::Halted {
+                detail: "writer recovery exhausted".into(),
+            },
+        );
+        assert!(matches!(sent(&recorder).as_slice(), [(FAILING, _)]));
+    }
+
+    #[test]
     fn agy_post_alarm_is_incident_scoped_with_or_without_an_operator_channel() {
         let (router, recorder, health) = router(Some(ALERT));
         let key = TurnKey {
@@ -670,7 +769,7 @@ mod tests {
             nonce: uuid::Uuid::new_v4(),
             ..key
         };
-        let no_alert = AlarmRouter::new(None, None, health.clone());
+        let no_alert = AlarmRouter::new(None, Some(recorder.clone()), health.clone());
         post.serial = 1 << 62;
         post.is_card = true;
         no_alert.agy_post(successor, &post);
@@ -799,6 +898,40 @@ mod tests {
             matches!(sent.as_slice(), [(ALERT, text)] if text.contains("released on channel 42")),
             "{sent:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn next_confirmed_post_clears_unresolved_but_keeps_history() {
+        use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
+        use crate::services::tui_o::writer::test_support::{CHANNEL, Harness, Reply, piece};
+        use std::sync::atomic::Ordering;
+
+        let (router, _, health) = router(None);
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let mut writer = ChannelWriter::new(
+            harness.channel(),
+            harness.gate.clone(),
+            harness.port.clone(),
+            harness.lease.clone(),
+            Arc::new(router),
+        );
+        harness
+            .port
+            .replies
+            .lock()
+            .unwrap()
+            .push_back(Reply::Unsent);
+        harness.port.unreadable.store(true, Ordering::SeqCst);
+        assert_eq!(writer.deliver(&piece("m1", "first")).await, Step::Done);
+        let reason = [format!("tui_o:unresolved:{CHANNEL}")];
+        assert_eq!(health.current_at(Instant::now()), reason);
+
+        harness.port.unreadable.store(false, Ordering::SeqCst);
+        assert_eq!(writer.deliver(&piece("m2", "second")).await, Step::Done);
+        assert!(health.current_at(Instant::now()).is_empty());
+        assert_eq!(health.history(), reason);
     }
 
     #[test]

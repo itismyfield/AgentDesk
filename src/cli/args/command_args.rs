@@ -165,6 +165,8 @@ pub(crate) struct DiagArgs {
 
 #[derive(Args)]
 pub(crate) struct ApiArgs {
+    #[arg(long, value_name = "ID", help = "Send this agent ID in X-Agent-Id")]
+    pub(crate) agent: Option<String>,
     /// HTTP method (GET, POST, PATCH, PUT, DELETE)
     pub(crate) method: String,
     /// API path (e.g. /api/health)
