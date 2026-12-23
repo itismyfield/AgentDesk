@@ -8,17 +8,17 @@ The chart is drawn by hand from the model. The TLC table is measured.
 
 | Transition | Model action | Code | Rule |
 |---|---|---|---|
-| None -> Bound | `Check`, `Commit` | `src/services/discord/external_adopt.rs:382`, `src/db/dispatched_sessions/hosted_execution/external.rs:205`, `src/db/dispatched_sessions/hosted_execution/external.rs:120` | Locks in the order thread, pane, provider session; one transaction writes owner and session rows |
-| Bound -> Connected | `Restore`, `Reconnect` | `src/services/discord/external_adopt.rs:448`, `src/services/session_host/adopted.rs:53`, `src/services/tui_o/writer/host/first_init.rs:301` | Registry, permit, then binding log and output store from the pinned offsets |
-| Connected -> Hold | `Disconnect` | `src/services/session_host/pane_state.rs:19`, `src/services/discord/external_adopt.rs:636` | Unreachable server or unproven end keeps row and ownership |
+| None -> Bound | `Check`, `Commit` | `src/services/discord/external_adopt.rs:380`, `src/db/dispatched_sessions/hosted_execution/external.rs:205`, `src/db/dispatched_sessions/hosted_execution/external.rs:120` | Locks in the order thread, pane, provider session; one transaction writes owner and session rows |
+| Bound -> Connected | `Restore`, `Reconnect` | `src/services/discord/external_adopt.rs:446`, `src/services/session_host/adopted.rs:67`, `src/services/tui_o/writer/host/first_init.rs:301` | Registry, permit, then binding log and output store from the pinned offsets |
+| Connected -> Hold | `Disconnect` | `src/services/session_host/pane_state.rs:19`, `src/services/discord/external_adopt.rs:634` | Unreachable server or unproven end keeps row and ownership |
 | Connected output | `Produce`, `Post` | `src/services/tui_o/writer/rotation/adopted_children.rs:38`, `src/services/tui_o/writer/rotation/claude_boundary.rs:332` | Parent and child transcripts share one writer and its message seals |
-| Connected input | `Queue`, `Admit`, `Write` | `src/services/session_host/herdr_gate.rs:1138`, `src/db/dispatched_sessions/hosted_execution/record.rs:114` | Adoption-time server witness, pinned process and conversation at the judgment; the Bound row and its owner are held in PostgreSQL until the write returns |
-| Bound -> Closing | `Close` | `src/services/discord/external_adopt.rs:554`, `src/services/session_host/herdr_gate.rs:184` | Refused while a mutation is in flight; no new write after the fence |
-| Closing -> Bound | `Reopen` | `src/services/discord/external_adopt.rs:546` | A failed drain or refused retirement reopens input |
+| Connected input | `Queue`, `Admit`, `Write` | `src/services/session_host/herdr_gate.rs:1144`, `src/db/dispatched_sessions/hosted_execution/record.rs:114` | Adoption-time server witness, pinned process and conversation at the judgment; the Bound row and its owner are held in PostgreSQL until the write returns |
+| Bound -> Closing | `Close` | `src/services/discord/external_adopt.rs:552`, `src/services/session_host/herdr_gate.rs:177` | Refused while a mutation is in flight; no new write after the fence |
+| Closing -> Bound | `Reopen` | `src/services/discord/external_adopt.rs:544` | A failed drain or refused retirement reopens input |
 | Closing -> Retired | `Retire` | `src/services/cluster/intake_router_hook/owner_record/plan.rs:273`, `src/db/dispatched_sessions/hosted_execution/external.rs:294` | One transaction: row, owner release, open input cancel, unbind notice |
-| Bound -> Retired, offline | outside model: operator asserts the node is gone | `src/services/discord/external_adopt.rs:621` | Database only; the retirement waits for a write already holding the row and refuses every later one, on any node |
-| Restart | `Restart`, `Restore` | `src/services/discord/runtime_bootstrap/owner_execution.rs:151`, `src/services/session_host/adopted.rs:73` | Bound rows restore the registry; the output permit also needs the server, process and conversation proof |
-| External exit | `Exit`, `ReplaceServer`, then `Close`, `Retire` | `src/services/discord/runtime_bootstrap/owner_cleanup.rs:125`, `src/services/discord/external_adopt.rs:648` | The permit proof names the end or the moved conversation; remaining output is drained, then the row retires without a close call |
+| Bound -> Retired, offline | outside model: operator asserts the node is gone | `src/services/discord/external_adopt.rs:619` | Database only; the retirement waits for a write already holding the row and refuses every later one, on any node |
+| Restart | `Restart`, `Restore` | `src/services/discord/runtime_bootstrap/owner_execution.rs:151`, `src/services/session_host/adopted.rs:88` | Bound rows restore the registry; the output permit also needs the server, process and conversation proof |
+| External exit | `Exit`, `ReplaceServer`, then `Close`, `Retire` | `src/services/discord/runtime_bootstrap/owner_cleanup.rs:125`, `src/services/discord/external_adopt.rs:646` | The permit proof names the end or the moved conversation; remaining output is drained, then the row retires without a close call |
 
 ## Entry points that must refuse an adopted session
 
