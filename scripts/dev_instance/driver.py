@@ -132,10 +132,34 @@ def observe_messages(client, manifest, provider, target, message):
     return rows, None
 
 
-def poll_message_evidence(client, manifest, provider, target, message, deadline, diagnostics, read_evidence):
+def log_end(manifest):
+    with suppress(OSError, InstanceError), open_instance_log(Path(manifest['root'])) as log:
+        return log.seek(0, os.SEEK_END)
+    return 0
+
+
+def turn_refusal(manifest, target, offset):
+    if offset is not None:
+        with suppress(OSError, InstanceError), open_instance_log(Path(manifest['root'])) as log:
+            log.seek(offset)
+            data = log.read(8*1024*1024)
+            end = data.rfind(b'\n') + 1
+            text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data[:end].decode(errors='replace'))
+            match = re.search(r'(?m)^(?:[0-9]{4}-\S+[ \t]+)?[ \t]*WARN[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
+                              r'(?:\w+::)+\w+: herdr turn refused: ([a-z_]+)(?:\(.*?\))? channel_id='
+                              + re.escape(target) + r'(?=\s|$)', text)
+            return offset + end, match[1] if match else None
+    return offset, None
+
+
+def poll_message_evidence(client, manifest, provider, target, message, deadline, diagnostics, read_evidence, offset):
     observed = False
     while time.monotonic() < deadline:
         try:
+            offset, reason = turn_refusal(manifest, target, offset)
+            if reason:
+                yield None, {'status':f'UNEVALUABLE({reason})', 'observation_error':reason, 'blocked_reason':reason}
+                return
             rows, refusal = observe_messages(client, manifest, provider, target, message)
             evidence = None if refusal else read_evidence(rows)
         except (OSError, ValueError, TypeError, AttributeError, RecursionError, http.client.HTTPException) as error:
@@ -406,10 +430,11 @@ def finish_thread_lifecycle(summary, client, assertions, manifest, provider, tar
             return summary
         summary['transmission_attempts'] += 1
         summary['transmissions'] = None
+        offset = None if verdict else log_end(manifest)
         message = step['in'] = client.send_prompt(target, prompt)
         summary['transmissions'] = summary['transmission_attempts']
         for result, refusal in poll_message_evidence(
-                client, manifest, provider, target, message, deadline, step, read_step):
+                client, manifest, provider, target, message, deadline, step, read_step, offset):
             if refusal:
                 return {**summary, **refusal}
             if result is not None:
@@ -463,16 +488,19 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
 
     if input_target == 'both':
         channel = observe('channel')
-        if channel['status'] == 'UNEVALUABLE(intake_blocked)':
-            thread = {'status':'NOT_RUN(intake_blocked)', 'transmissions':0, 'transmission_attempts':0}
+        if 'blocked_reason' in channel:
+            thread = {'status':channel['status'].replace('UNEVALUABLE', 'NOT_RUN'), 'transmissions':0, 'transmission_attempts':0}
         elif time.monotonic() < deadline:
             thread = observe('thread')
         else:
             thread = {
                 'status':'UNEVALUABLE(timeout)', 'transmissions':0, 'transmission_attempts':0}
+        primary = thread if channel['status'] == 'OBSERVED' else channel
+        if 'observation_error' in primary:
+            summary['observation_error'] = primary['observation_error']
         counts = channel['transmissions'], thread['transmissions']
         summary.update(observations={'channel':channel, 'thread':thread},
-                       status=thread['status'] if channel['status'] == 'OBSERVED' else channel['status'],
+                       status=primary['status'],
                        transmissions=None if None in counts else sum(counts),
                        transmission_attempts=channel['transmission_attempts'] + thread['transmission_attempts'])
     else:
@@ -511,7 +539,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
             if busy_wake:
                 prompt = f'Post {marker} as a progress update, then run a 20 second timer with a tool before finishing.'
                 second = 'ADK_WAKE_'+uuid.uuid4().hex
-            offset = log.seek(0, os.SEEK_END) if log else None
+            offset = log.seek(0, os.SEEK_END) if log else log_end(manifest)
             start = datetime.now(timezone.utc)
             summary['transmission_attempts'] += 1
             message = client.send_prompt(target, f'DISPATCH:{instance_id}\n{prompt}')
@@ -547,7 +575,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                 return responses, settled
 
             for evidence, refusal in poll_message_evidence(
-                    client, manifest, provider, target, message, first_deadline, summary, read_first):
+                    client, manifest, provider, target, message, first_deadline, summary, read_first, offset):
                 if refusal:
                     return {**summary, **refusal}
                 responses, settled = evidence

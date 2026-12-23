@@ -919,6 +919,35 @@ class DriverTests(unittest.TestCase):
             },
         })
 
+    def test_codex_host_refusal_ends_observation_without_waiting(self):
+        from types import SimpleNamespace
+        driver, _, _ = self.modules()
+        manifest = {**self.manifest, "codex_login": {}}
+        admitted = SimpleNamespace(manifest=manifest, run=self.record)
+        other, target = manifest["profile"]["channels"]
+        log = self.root / "logs/dcserver.stdout.log"
+        prefix = "WARN adk_discord::router::message_handler::intake_turn::host_refusal: herdr turn refused: "
+        log.write_text(f"{prefix}admission_stopped channel_id={target}\n")
+        client = mock.Mock()
+        client.select_parent.return_value = target
+        client.messages.return_value = []
+
+        def send(channel, prompt):
+            with log.open("a") as output:
+                output.write(f"{prefix}provider_unsupported(codex) channel_id={other}\n")
+                output.write(f"{prefix}host_unconfigured channel_id={channel}\n")
+            return "900009"
+
+        client.send_prompt.side_effect = send
+        with mock.patch.object(driver, "admit", return_value=admitted), \
+             mock.patch.object(driver, "request_json", return_value={"transcripts": []}), \
+             mock.patch.object(driver.time, "sleep", side_effect=AssertionError("waited after refusal")):
+            result = driver.run(self.fixture.base, self.root.name, "codex", 420, input_target="both",
+                                rest_factory=lambda *_: client)
+        self.assertEqual(result["status"], "UNEVALUABLE(host_unconfigured)")
+        self.assertEqual(result["observation_error"], "host_unconfigured")
+        self.assertEqual(result["transmissions"], 1)
+
     def test_permanent_notice_ends_only_its_own_input_and_preserves_each_attempt(self):
         driver, _, _ = self.modules()
         saved = []
