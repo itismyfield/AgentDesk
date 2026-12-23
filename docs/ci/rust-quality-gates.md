@@ -110,7 +110,7 @@ production-only, test-aware, or repo-wide before adding hard gates.
 `just test-non-pg` runs the classifier's non-PG lib tests locally using the same
 helper as nightly Windows. During a fresh sweep, `rust_build` archives the
 lib tests and plans every listed test. Main and PRs targeting main or from
-`land/` use one 12-worker wave. Other PRs can start with a scope wave.
+`land/` use one 12-worker wave. Other PRs can run scope workers alongside the remaining workers.
 Nightly uses six workers. See [verified sweep reuse](main-sweep-reuse.md)
 for when CI Main and CI PR can use an earlier result. Each worker has its own PostgreSQL service. `test_evidence` audits
 that every planned test ran. Main also compares the compiled inventory with
