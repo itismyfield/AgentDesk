@@ -288,6 +288,34 @@ fn a_task_notification_turn_never_settles_a_herdr_claude_input() {
 }
 
 #[test]
+fn a_task_notification_answer_never_completes_an_unanswered_herdr_input() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let parse = |line: &str| serde_json::from_str::<serde_json::Value>(line).unwrap();
+    let own = json!({"type":"user","uuid":"own","message":{"role":"user","content":"실제 입력"}});
+    let note = json!({"type":"user","uuid":"note","origin":{"kind":"task-notification"},
+        "message":{"role":"user","content":"<task-notification>done</task-notification>"}});
+    let path = dir.path().join("unanswered.jsonl");
+    let rows = [own.clone(), note.clone(), parse(ASSISTANT), parse(TURN_END)];
+    assert_eq!(
+        read_and_replay(&path, &rows, Duration::from_millis(400)),
+        (None, None)
+    );
+    let path = dir.path().join("answered.jsonl");
+    let rows = [
+        own,
+        parse(ASSISTANT),
+        note,
+        parse(ASSISTANT),
+        parse(TURN_END),
+    ];
+    let (live, replay) = read_and_replay(&path, &rows, Duration::from_secs(5));
+    let end = std::fs::metadata(&path).unwrap().len();
+    let completed = Some((0, NativeTerminalKind::Completed, end));
+    assert_eq!((live, replay), (completed, completed));
+}
+
+#[test]
 fn claude_replay_requires_the_sampled_extent_and_a_live_row_requires_complete_lines() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("turn.jsonl");
