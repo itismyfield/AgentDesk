@@ -1414,6 +1414,118 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
 }
 
 #[test]
+fn resume_rebinds_the_running_agy_conversation_and_worktree_pg() {
+    use crate::services::agy_acp::relay::{
+        Action, Controller, Direction, Relay, launch::RelayLaunch,
+    };
+    use crate::services::session_resume::{ResumePreviousOptions, perform_resume_rebind};
+    use crate::services::tui_o::writer::agy_delivery;
+    let Some((rig, runtime)) = rig_child(
+        "restart_channel_tests::resume_rebinds_the_running_agy_conversation_and_worktree_pg",
+    ) else {
+        return;
+    };
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    runtime.block_on(async {
+        let provider = ProviderKind::Antigravity;
+        let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
+        crate::services::claude::herdr_turn::release_hold(herdr::EXECUTION);
+        let state = herdr::HostedState::Bound;
+        let mut record = rig.record_as((&node.shared.token_hash, &node.key), state, provider.as_str());
+        let own = root.path().join("own");
+        let rotated = root.path().join("rotated");
+        for cwd in [&own, &rotated] {
+            std::fs::create_dir(cwd).unwrap();
+        }
+        let agent = crate::services::agy_acp::lifecycle_tests::fake_launch(&own, "uuid");
+        let launch = RelayLaunch::prepare(
+            &std::path::Path::new(&record.owner.runtime_root).join("ar"),
+            crate::services::agy_acp::plan::RecordedStdio {
+                logical_channel: CHANNEL,
+                endpoint: crate::services::turn_host::recorded_endpoint(CHANNEL, CHANNEL).unwrap(),
+                owner: record.owner.clone(),
+                identity: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
+                execution_nonce: herdr::EXECUTION.parse().unwrap(),
+                witness: crate::services::session_host::ServerWitness::for_test(1),
+            },
+            &agent,
+            "fixture".into(),
+            std::path::Path::new("/bin/false"),
+        )
+        .unwrap();
+        let relay = Relay::create(launch.dir(), launch.header().clone()).unwrap();
+        let child = tokio::process::Command::new(&agent.program)
+            .args(&agent.args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let running = tokio::spawn(relay.run(child));
+        let mut controller = Controller::attach(launch.dir(), launch.header()).await.unwrap();
+        for (id, method) in [(1, "initialize"), (2, "session/new")] {
+            let cause = controller.intent(json!({"kind": method})).await.unwrap().start;
+            let mut raw = serde_json::to_vec(
+                &json!({"jsonrpc":"2.0","id":id,"method":method,"params":{}}),
+            )
+            .unwrap();
+            raw.push(b'\n');
+            controller
+                .accept(Action {
+                    key: method.into(), cause, members: Vec::new(),
+                    direction: Direction::Request, rpc_id: Some(id.into()), raw,
+                })
+                .await
+                .unwrap();
+        }
+        record.source_ref.initial_source = launch.cancel_source();
+        until("the agy conversation is recorded", async || {
+            agy_delivery::recorded_conversation(&record).is_some()
+        })
+        .await;
+        sqlx::query("UPDATE sessions SET cwd = $2, hosted_execution = $3 WHERE session_key = $1")
+            .bind(&node.key)
+            .bind(rotated.to_str().unwrap())
+            .bind(sqlx::types::Json(&record))
+            .execute(&node.pool)
+            .await
+            .unwrap();
+
+        let logical = node.key.rsplit_once(':').unwrap().1;
+        let resumed = perform_resume_rebind(
+            &node.pool, crate::services::discord::health::resume_ports(Some(&node.registry)),
+            &node.key, Some(provider.clone()), Some(channel()), logical,
+            &ResumePreviousOptions::default(),
+        )
+        .await
+        .unwrap();
+        let (own, conversation) = (own.to_str().unwrap(), "7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        assert_eq!((resumed.target_cwd.as_str(), resumed.target_session_id.as_str()), (own, conversation));
+        let cwd: String = sqlx::query_scalar("SELECT cwd FROM sessions WHERE session_key = $1")
+            .bind(&node.key)
+            .fetch_one(&node.pool)
+            .await
+            .unwrap();
+        assert_eq!(cwd, own);
+        assert_eq!(
+            agy_delivery::recorded_resume_selector(
+                &node.pool, (root.path(), &node.shared.token_hash), (CHANNEL, Some(&node.key)),
+            )
+            .await
+            .as_deref(),
+            Some(conversation),
+        );
+        assert_eq!(
+            crate::services::discord::resume_launch_state_for_tests(&node.shared, channel()).await,
+            Some((Some(conversation.into()), own.into())),
+        );
+        assert_eq!(node.effects(&rig).await.closes(), 0);
+        running.abort();
+        node.finish().await;
+    });
+}
+
+#[test]
 fn restart_closes_a_rowless_active_herdr_turn_pg() {
     let Some((rig, runtime)) =
         rig_child("restart_channel_tests::restart_closes_a_rowless_active_herdr_turn_pg")
