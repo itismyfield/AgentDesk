@@ -60,29 +60,14 @@ fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-fn class_inner(text: &str) -> Option<&str> {
-    let text = text.trim();
-    let token = |id: &str| {
-        id.len() == 4
-            && id
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    };
-    text.strip_prefix("<pasted_content id=\"")
-        .and_then(|rest| {
-            let (id, rest) = rest.split_at_checked(4)?;
-            token(id).then_some(())?;
-            rest.strip_prefix("\">\n")?
-                .strip_suffix(&format!("\n</pasted_content id=\"{id}\">"))
-        })
-        .or_else(|| {
-            // A prefix reader can begin at the user header inside one complete paste block.
-            text.starts_with("[User: ")
-                .then(|| text.rsplit_once("\n</pasted_content id=\""))
-                .flatten()
-                .filter(|(_, end)| end.strip_suffix("\">").is_some_and(token))
-                .map(|(inner, _)| inner)
-        })
+pub(super) fn class_inner(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix("<pasted_content id=\"")?;
+    let (id, rest) = rest.split_at_checked(4)?;
+    id.bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        .then_some(())?;
+    rest.strip_prefix("\">\n")?
+        .strip_suffix(&format!("\n</pasted_content id=\"{id}\">"))
 }
 
 fn class_hashes(text: &str) -> Vec<String> {
@@ -795,7 +780,6 @@ mod tests {
             frame.to_string(),
             wrapped.clone(),
             format!("\n\n{wrapped}\n"),
-            format!("{frame}\n</pasted_content id=\"dfd9\">"),
         ];
         for (index, form) in forms.iter().enumerate() {
             assert!(known(form), "replay form {index}");
@@ -822,6 +806,7 @@ mod tests {
             ObservedAttempt::None
         ));
         for foreign in [
+            format!("{frame}\n</pasted_content id=\"dfd9\">"),
             wrapped.replace(
                 "</pasted_content id=\"dfd9\">",
                 "</pasted_content id=\"aaaa\">",
