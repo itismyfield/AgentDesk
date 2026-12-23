@@ -265,8 +265,6 @@ mod notice_settlement;
 mod notice_work;
 #[cfg(any(test, feature = "test-support"))]
 pub mod notice_work;
-#[cfg(any(test, feature = "test-support"))]
-pub use fresh_resume::{BEFORE_SCOPE_ATTEMPT, work_for_tests};
 pub(in crate::services::tui_o::writer) mod automatic_age;
 #[cfg(test)]
 #[path = "actor/codex_history.rs"]
