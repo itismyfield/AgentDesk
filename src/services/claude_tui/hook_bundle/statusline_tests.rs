@@ -27,7 +27,9 @@ impl Fixture {
     }
 
     fn counting() -> Self {
-        let fixture = Self::new(Some(r#"printf x >> "$HOME/calls"; cat "$HOME/calls"; printf '\000\377'; exit 7"#));
+        let fixture = Self::new(Some(
+            r#"printf x >> "$HOME/calls"; cat "$HOME/calls"; printf '\000\377'; exit 7"#,
+        ));
         std::fs::write(
             fixture.home.join("sitecustomize.py"),
             "import os, time\ntime.time = lambda: float(os.environ['STATUSLINE_FIXTURE_NOW'])\n",
@@ -213,10 +215,12 @@ fn concurrent_ticks_share_one_complete_display() {
     let barrier = std::sync::Barrier::new(6);
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..6)
-            .map(|_| scope.spawn(|| {
-                barrier.wait();
-                fixture.run_at(br#"{"session_id":"shared"}"#, 100)
-            }))
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    fixture.run_at(br#"{"session_id":"shared"}"#, 100)
+                })
+            })
             .collect();
         for handle in handles {
             let output = handle.join().unwrap();
