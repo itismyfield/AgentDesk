@@ -735,7 +735,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let store = self.writer.store();
         let prepared = usize::from(store.ledger().unresolved().is_some());
         let (rotation, checkpoint, _) = store.binding_snapshot().ok()?;
-        let mut uncaptured = 0;
+        let mut uncaptured = self.sources.unattached_children(store)?;
         let mut captured = Vec::new();
         for cursor in store
             .cursors()

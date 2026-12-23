@@ -142,7 +142,7 @@ fn return_plan(provider: &ProviderKind, row: &RowRead) -> Option<ReturnPlan> {
         HostedState::Retired => !returned(&record.owner.logical_key, &record.execution_nonce),
         HostedState::Pending => false,
     };
-    let (row, record) = (observed.clone(), record.clone());
+    let (row, record) = (observed.clone(), (**record).clone());
     (ours && due).then_some(ReturnPlan { row, record })
 }
 
@@ -788,7 +788,7 @@ fn bootstrap_eligible(
 }
 
 /// The owner a turn under `session_key` would write, as the Codex Herdr turn builds it.
-pub(crate) fn expected_owner(
+pub fn expected_owner(
     provider: &ProviderKind,
     channel: u64,
     session_key: Option<&str>,

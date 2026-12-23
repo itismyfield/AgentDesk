@@ -559,7 +559,7 @@ impl Rig {
                 .await
                 .unwrap();
         match HostedRecord::decode(raw.as_ref()) {
-            HostedRecord::Known(record) => record,
+            HostedRecord::Known(record) => *record,
             other => panic!("{other:?}"),
         }
     }
@@ -852,7 +852,7 @@ fn unplaced_workspace_setup_reply_loss_recovers_on_the_next_turn_pg() {
             assert_eq!(herdr.foreground(&pane), [shell]);
             (pane, shell)
         };
-        let row = HostedRecord::Known(pending.clone());
+        let row = HostedRecord::Known(Box::new(pending.clone()));
         let outcome = turn(Some(&row));
         if !outcome.contains("hook events closed") {
             failures.push((method, outcome));

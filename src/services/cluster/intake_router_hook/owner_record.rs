@@ -3,6 +3,7 @@
 
 // reason: acquire/adopt and stamped admission await production activation; tests exercise them.
 
+use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
@@ -181,6 +182,8 @@ pub async fn acquire_owner_in_tx<F>(
 where
     F: Fn(&str) -> bool,
 {
+    external::lock_thread_claim(tx, id.raw_channel_id()).await?;
+    let adopted = external::thread_is_external_pg(&mut **tx, id.raw_channel_id()).await?;
     let latest = sqlx::query_as::<_, LatestOwnerAndCount>(
         "SELECT o.owner_instance_id, o.generation, o.status,
                 (SELECT COUNT(*) FROM intake_session_owners a
@@ -195,6 +198,26 @@ where
     .bind(id.raw_channel_id())
     .fetch_optional(&mut **tx)
     .await?;
+
+    if adopted {
+        return Ok(match latest {
+            Some(latest) if latest.status == "active" && latest.active_count == 1 => {
+                if latest.owner_instance_id == self_instance_id {
+                    AcquireOutcome::AcquiredLocal {
+                        generation: latest.generation,
+                    }
+                } else {
+                    AcquireOutcome::ObservedForeign {
+                        owner_instance_id: latest.owner_instance_id,
+                        generation: latest.generation,
+                    }
+                }
+            }
+            _ => AcquireOutcome::Blocked {
+                reason: "external_owned".to_string(),
+            },
+        });
+    }
 
     let Some(latest) = latest else {
         // No history: this instance takes generation 0.
@@ -359,6 +382,9 @@ where
 {
     let latest = read_latest_owner_in_tx(tx, id).await?;
     after_read(latest.as_ref()).await;
+    if external::thread_is_external_pg(&mut **tx, id.raw_channel_id()).await? {
+        return Ok(TransferOutcome::CasConflict);
+    }
 
     let Some(latest) = latest else {
         return Ok(TransferOutcome::ChannelClosed);

@@ -228,7 +228,7 @@ pub(super) async fn available_for(
         let HostedRecord::Known(record) = &current.record else {
             return Ok(current);
         };
-        if expected.is_some_and(|expected| expected != record) {
+        if expected.is_some_and(|expected| *expected != **record) {
             return Err("agy boot Pending execution changed".into());
         }
         if record.owner != *owner || !transition.covers(owner) {
@@ -746,7 +746,7 @@ async fn launch_and_prompt(
         port,
         delivery,
         pool: turn.pool,
-        record,
+        record: *record,
         raw,
         turn_nonce: turn.lease.key.nonce,
         cancel: turn.request.cancel.clone(),
