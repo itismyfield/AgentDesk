@@ -214,8 +214,6 @@ fn unanswered_input_then_notification(f: &Fixture) {
 
 #[test]
 fn a_notification_turn_never_completes_an_unanswered_input() {
-    let f = Fixture::new();
-    unanswered_input_then_notification(&f);
     let reply = json!({"type":"assistant","uuid":"answer","sessionId":"parent","apiBlockIndex":0,
         "message":{"id":"reply","stop_reason":"end_turn","content":[{"type":"text","text":"task done"}]}});
     let refused = Fixture::new();
@@ -228,6 +226,9 @@ fn a_notification_turn_never_completes_an_unanswered_input() {
     assert_eq!(resumed.evidence.len(), 1);
     assert_eq!(resumed.evidence[0].disposition, Disposition::Executed);
 
+    drop(refused);
+    let f = Fixture::new();
+    unanswered_input_then_notification(&f);
     f.append(&[reply, close()]);
     f.analysis();
     let registrations = f.history.native_evidence_registrations().unwrap();
