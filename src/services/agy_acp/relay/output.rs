@@ -605,7 +605,7 @@ impl<'a> SessionOutput<'a> {
             Some(Notification { method, params })
                 if !sent
                     && method == "session/update"
-                    && !self.turn.dialect.from_subagent(&params["update"]) =>
+                    && !self.turn.dialect.sent_by_subagent(&params["update"]) =>
             {
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),

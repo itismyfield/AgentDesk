@@ -209,7 +209,7 @@ impl Dialect {
         }
     }
 
-    pub(super) fn from_subagent(self, update: &Value) -> bool {
+    pub(super) fn sent_by_subagent(self, update: &Value) -> bool {
         self == Self::Claude && update["_meta"]["claudeCode"]["parentToolUseId"].is_string()
     }
 }

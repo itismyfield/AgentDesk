@@ -838,7 +838,7 @@ impl Segments {
             return false;
         }
         let output = &self.session.turn;
-        !output.dialect.from_subagent(&params["update"])
+        !output.dialect.sent_by_subagent(&params["update"])
             && match wire::session_update(params, self.session()) {
                 Some(SessionUpdate::Text(text, _) | SessionUpdate::Thought(text)) => {
                     !text.is_empty()
