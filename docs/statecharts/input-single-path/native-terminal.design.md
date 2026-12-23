@@ -92,7 +92,7 @@ Cancel/Terminate/clear/stop의 기존 control witness는 native strict-closer pr
 | Herdr physical E | `discord/herdr_terminate.rs:192,223`; `db/dispatched_sessions/hosted_execution.rs:545` | read-only Ended 재사용, Retired bit 단독 금지, 새 retire/close 호출 없음 |
 | producer live reader | `claude/herdr_turn/live_reader.rs:8`; `claude/herdr_turn/first_input.rs:395,436` | 기존 typed terminal/wake 유지, 새 O proof의 필수 생산자로 만들지 않음 |
 | 기존 raw EOF reader | `claude/herdr_turn/terminal_replay.rs:201,217` | whole/strict/gone 의미 참고. ended_tail/ended_turn의 전체 prefix 재독을 새 O 경로에서 호출하지 않음 |
-| watcher | `discord/tmux_watcher/turn_stream_collector.rs:33,400`; `discord/turn_bridge/stream_loop.rs:212` | 관측/wake 가능, unscoped Done으로 native cleanup 우회 불가 |
+| watcher | `turn_stream_collector (T3 이전),400`; `discord/turn_bridge/stream_loop.rs:212` | 관측/wake 가능, unscoped Done으로 native cleanup 우회 불가 |
 | legacy completion 거절 | `discord/turn_bridge/native_input.rs:21,55,70`; `discord/turn_bridge/mod.rs:678` | Pending/Settled native 소유 구분과 neutral exit 유지 |
 | live recovery E/terminal | `discord/recovery_engine/herdr_row_end_live.rs:30,54,62,95,120` | 기존 Some(true) 양보를 O proof/wake에 연결 가능. 그 자체 native result/row 삭제 안 함 |
 | restarted recovery | `discord/recovery_engine/herdr_row_end.rs:116,386,467,488,538` | 기존 end/notice 정책, exact source 읽기, retirement/notice를 proof로 오인하지 않음 |
@@ -104,7 +104,7 @@ Cancel/Terminate/clear/stop의 기존 control witness는 native strict-closer pr
 | Cancel/HTTP cancel | `discord/commands/stop.rs:98`; `[native_policy (묶음 A 기록 L41)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs#L41),132`; `turn_orchestrator/policy_close.rs:72` | exact control CAS 우선, native outcome 덮어쓰기 금지 |
 | Terminate/force | `discord/herdr_terminate.rs:353`; `discord/herdr_terminate/http_force.rs:17` | 기존 explicit authority만, raw proof로 종료/정리 권한 증가 없음 |
 | clear | `discord/commands/control.rs:546,834`; `discord/commands/control/clear_teardown.rs:63,243`; `turn_orchestrator/queued_head/v2/clear.rs:17` | 기존 boundary/control/retained 입력 정책, terminal overlay와 별도 |
-| stop | `discord/commands/stop.rs:84`; `discord/turn_stop/judged_stop.rs:300,310`; `discord/turn_stop/owned_input_stop.rs:26` | 기존 Stop witness/신호만, proof 생성으로 key/kill 송신 안 함 |
+| stop | `discord/commands/stop.rs:84`; `discord/turn_stop/judged_stop.rs:300,310`; [T3 이전 owned input stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/owned_input_stop.rs#L26) | 기존 Stop witness/신호만, proof 생성으로 key/kill 송신 안 함 |
 | foreign barrier/abstention | `tui_input/human_frame/history/v2/native_barrier.rs:58`; [native_abstain (묶음 A 기록 L54)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_abstain.rs#L54) | genuine foreign/모호성은 계속 Hold/기존 명시 정리. strict interrupt만 오분류 제거 |
 
 ## 크기와 리뷰 조각 분할

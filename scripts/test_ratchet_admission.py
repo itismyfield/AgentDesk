@@ -287,6 +287,12 @@ class HotfileRatchetTest(unittest.TestCase):
         rc, _, err = self.run_check()
         self.assertEqual(rc, 1, err)
         self.assertIn("uncertain hotfile retirement", err)
+        self.manifest.write_text(self.manifest.read_text() + '\n[retired]\n"src/extra.rs" = 7651\n')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "declare the retired source")
+        rc, out, err = self.run_check()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("retired hotfile: src/extra.rs", out)
 
     def test_committed_pin_only_removal_keeps_file_blocked(self):
         self.extra_base()

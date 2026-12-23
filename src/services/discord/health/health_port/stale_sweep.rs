@@ -28,9 +28,3 @@ pub trait StaleSweepPort<Site>: Sync {
         site: Site,
     ) -> BoxFuture<'a, bool>;
 }
-
-pub fn stale_sweep_port<Site, R: StaleSweepPort<Site>>(
-    registry: Option<&R>,
-) -> Option<&dyn StaleSweepPort<Site>> {
-    registry.map(|registry| registry as &dyn StaleSweepPort<Site>)
-}

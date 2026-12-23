@@ -2,7 +2,7 @@
 
 use super::{IntakeRoute, RemoteWriter, RuntimeHandoffKind, TransientIntake};
 use crate::services::tui_o::writer::host;
-use crate::services::tui_prompt_dedupe::clear_relaunch;
+use crate::services::tui_prompt_dedupe::herdr_bootstrap_pin;
 
 const FRESH_REFUSAL: &str = "O writer refused fresh input";
 
@@ -222,34 +222,13 @@ fn judge_at(
         if kind != RuntimeHandoffKind::CodexTui {
             return super::writer_route(provider, channel);
         }
-        if clear_relaunch::successor_unproved_for_channel(channel) {
-            reason = "successor_unproved";
-            return IntakeRoute::Hold(format!("O channel {channel} successor_unproved"));
-        }
         if super::accepts(channel) {
             return IntakeRoute::Gateway;
         }
-        if let Some(refusal) = host::initial_fresh_refusal(channel) {
+        let refusal = host::initial_fresh_refusal(channel);
+        if let Some(refusal) = refusal.or_else(|| herdr_bootstrap_pin(channel).err()) {
             reason = refusal;
             return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {refusal}"));
-        }
-        // The turn host judges the retired row; placement only sees the pin and the vacant pane.
-        let herdr = clear_relaunch::herdr_bootstrap::local_eligible(channel).is_ok();
-        if !herdr && clear_relaunch::input_reason_for_channel(channel).is_none() {
-            reason = clear_relaunch::input_hold_reason_for_channel(channel);
-            return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {reason}"));
-        }
-        if let Some(refusal) = host::initial_fresh_refusal(channel) {
-            reason = refusal;
-            return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {refusal}"));
-        }
-        if herdr && phase == "placement" {
-            tracing::info!(
-                channel,
-                provider,
-                reason = "herdr_retired_bootstrap",
-                "[tui_o] input admission passed"
-            );
         }
         IntakeRoute::Gateway
     });

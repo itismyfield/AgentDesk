@@ -430,7 +430,7 @@ impl Effects for Fake {
         Ok(())
     }
 
-    async fn inject_target(&self, _: u64) -> Option<(String, String)> {
+    async fn inject_target(&self, _: &str) -> Option<(String, String)> {
         None
     }
 }

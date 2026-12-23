@@ -191,9 +191,7 @@ const MODAL_FOOTERS: &[&str] = &[
     "enter submit · esc back",
 ];
 
-pub(in crate::services::codex_tui) fn startup_modal(
-    pane: &str,
-) -> Option<(&'static str, &'static str)> {
+pub(crate) fn startup_modal(pane: &str) -> Option<(&'static str, &'static str)> {
     let plain = strip_ansi_escape_sequences(pane);
     let lines: Vec<_> = plain
         .lines()

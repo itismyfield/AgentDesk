@@ -73,7 +73,7 @@ pub(super) async fn load_for_hosted_execution_pg(
     .map_err(|error| error.to_string())
 }
 
-pub fn exclusive_provider_session(provider: Option<&ProviderKind>) -> bool {
+fn exclusive_provider_session(provider: Option<&ProviderKind>) -> bool {
     matches!(provider, Some(ProviderKind::Claude | ProviderKind::Codex))
 }
 

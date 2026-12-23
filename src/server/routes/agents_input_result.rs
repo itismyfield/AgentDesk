@@ -107,6 +107,14 @@ async fn result_body(
             channel_id,
             execution_id,
         } => (channel_id.to_string(), execution_id, Value::Null),
+        InputResult::Retained(receipt) => {
+            return Ok(json!({
+                "ok": true, "contract": CONTRACT, "origin_id": origin_id, "agent_id": agent_id,
+                "channel_id": receipt.channel_id, "consumption": "retained",
+                "retained_reason": receipt.retained_reason,
+                "execution_id": null, "turn_id": null, "terminal": null,
+            }));
+        }
         InputResult::Terminal(receipt) => {
             let details = terminal_details(pool, &receipt, agent_id).await?;
             let answer = details.answer.as_ref();

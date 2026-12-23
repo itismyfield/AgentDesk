@@ -78,7 +78,7 @@ Claude와 Codex의 tmux·Herdr 입력은 초안 유무를 확인하지 않는다
 | R2 | `src/services/claude/herdr_turn.rs:270` Pending → `not_held` | 위와 같음 | 위와 같음(`pending_source`가 키를 보내지 않는다는 것은 S1 수용 시험으로 확인) |
 | R3 | `src/services/codex/herdr_turn.rs:161` Bound | 위와 같음 | S3 |
 | R4 | `src/services/codex/herdr_turn.rs:165` Pending | 위와 같음 | S3 |
-| R5 | `src/services/claude/herdr_return.rs:69` | 표지가 있으면 tmux 복귀를 거절 | 변화 없음(후속) |
+| R5 | [T3 이전 herdr return](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/herdr_return.rs#L69) | 표지가 있으면 tmux 복귀를 거절 | 변화 없음(후속) |
 | R6 | `src/services/discord/recovery_engine/herdr_reader.rs:249` | 재연결 패스에서 표지 수만 센다 | 변화 없음(키 없음) |
 | R7 | `src/server/routes/health_api/runtime_profile.rs:74` | health 표시 | v1·v2를 모두 읽음 |
 | R8 | `src/cli/herdr.rs` `status` | 실행별 `recorded_at` 표시 | `send_outcome`·`cleanup_phase`·`unclear_passes`·알림 기록 추가(원문 없음) |

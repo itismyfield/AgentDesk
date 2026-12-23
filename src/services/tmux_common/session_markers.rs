@@ -17,16 +17,6 @@ pub fn tmux_session_auth_profile_matches(session_name: &str, requested_profile_i
     }
 }
 
-/// Persist the selected profile beside a newly-created provider wrapper so warm
-/// follow-ups are never routed across account boundaries.
-pub fn write_tmux_session_auth_profile(session_name: &str, profile_id: &str) -> Result<(), String> {
-    std::fs::write(
-        session_temp_path(session_name, TMUX_AUTH_PROFILE_TEMP_EXT),
-        profile_id.trim(),
-    )
-    .map_err(|error| format!("write tmux auth profile marker: {error}"))
-}
-
 /// Record the account for this exact Claude session ID, or clear it with an empty ID.
 pub fn write_claude_session_auth(
     session_name: &str,

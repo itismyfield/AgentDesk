@@ -1,10 +1,8 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
-#[cfg(unix)]
-use crate::services::platform::tmux::session_inventory::{Inventory, observe_inventory};
-use crate::services::session_host::{HostKind, HostSessionRef, herdr_endpoints, host_for};
+use crate::services::session_host::herdr_endpoints;
 use sqlx::Row;
 
 pub(super) async fn hosted_cwds(
@@ -52,50 +50,7 @@ pub(super) fn with_sessions(
 }
 
 pub(super) fn probe() -> Option<HashSet<String>> {
-    let host = host_for(HostKind::Tmux);
-    let query = |name: &str| host.current_working_dir(HostSessionRef::tmux(name)).ok()?;
-    #[cfg(unix)]
-    {
-        let observed = observe_inventory(0);
-        let paths = paths_from(&observed.inventory, query)?;
-        observed.current().then_some(paths)
-    }
-    #[cfg(not(unix))]
-    {
-        let names = crate::services::session_host::TmuxHost
-            .list_session_names()
-            .ok()?;
-        fold_pane_paths(&names, query)
-    }
-}
-
-#[cfg(unix)]
-pub(super) fn paths_from(
-    inventory: &Inventory,
-    query: impl Fn(&str) -> Option<PathBuf>,
-) -> Option<HashSet<String>> {
-    let sessions = match inventory {
-        Inventory::Sessions(sessions) => sessions.as_slice(),
-        Inventory::Empty(_) => &[],
-        Inventory::ProbeFailed(_) => return None,
-    };
-    fold_pane_paths(sessions, query)
-}
-
-pub(super) fn fold_pane_paths(
-    sessions: &[String],
-    query: impl Fn(&str) -> Option<PathBuf>,
-) -> Option<HashSet<String>> {
     let mut paths = HashSet::new();
-    let service = std::env::var("AGENTDESK_RELEASE_TMUX_SESSION").ok();
-    for session in sessions {
-        if session.starts_with("AgentDesk-")
-            || session.starts_with("adk-login-")
-            || service.as_deref().map(str::trim) == Some(session.as_str())
-        {
-            keep(&mut paths, &query(session)?)?;
-        }
-    }
     for path in herdr_endpoints().live_working_dirs().ok()? {
         keep(&mut paths, &path)?;
     }

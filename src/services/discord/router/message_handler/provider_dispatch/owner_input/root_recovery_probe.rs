@@ -1,68 +1,19 @@
 use super::*;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
-
-#[derive(Clone)]
-pub(crate) struct SettlementProbe {
-    pub(crate) settled: std::sync::mpsc::Sender<()>,
-    pub(crate) created: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-pub(crate) static SETTLEMENT_PROBES: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<u64, SettlementProbe>>,
-> = std::sync::OnceLock::new();
-
-pub(crate) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option<Owed> {
-    let probe = SETTLEMENT_PROBES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .get(&channel)
-        .cloned();
-    let Some(probe) = probe else {
-        return previous;
-    };
-    probe
-        .created
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    Some(Arc::new(move || {
-        let (probe, previous) = (probe.clone(), previous.clone());
-        Box::pin(async move {
-            if let Some(previous) = previous {
-                previous().await;
-            }
-            let _ = probe.settled.send(());
-        })
-    }))
-}
 
 pub(crate) type RootRecoveryLaunch = Box<dyn FnOnce(OwnerTurn, &str) -> Result<(), String>>;
 
 pub(crate) enum RootRecoveryDriveEvent {
     Handoff(u64, Result<(), String>),
-    Launch {
-        owner: Box<OwnerTurn>,
-        text: String,
-        reply: std::sync::mpsc::SyncSender<Result<(), String>>,
-    },
 }
 
-type RootRecoveryDriveProbes =
-    std::collections::HashMap<ChannelId, (Sender<RootRecoveryDriveEvent>, bool)>;
+type RootRecoveryDriveProbes = std::collections::HashMap<ChannelId, Sender<RootRecoveryDriveEvent>>;
 
 static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<Mutex<RootRecoveryDriveProbes>> =
     std::sync::LazyLock::new(Default::default);
 
 pub(crate) struct RootRecoveryDriveProbe {
     channel: ChannelId,
-    created: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl RootRecoveryDriveProbe {
-    pub(crate) fn created(&self) -> usize {
-        self.created.load(std::sync::atomic::Ordering::SeqCst)
-    }
 }
 
 impl Drop for RootRecoveryDriveProbe {
@@ -71,43 +22,21 @@ impl Drop for RootRecoveryDriveProbe {
             .lock()
             .unwrap()
             .remove(&self.channel);
-        SETTLEMENT_PROBES
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap()
-            .remove(&self.channel.get());
     }
 }
 
 pub(crate) fn install_root_recovery_drive_probe(
     channel: ChannelId,
-    intercept_launch: bool,
 ) -> (RootRecoveryDriveProbe, Receiver<RootRecoveryDriveEvent>) {
     let (sender, receiver) = std::sync::mpsc::channel();
-    let (settled, _) = std::sync::mpsc::channel();
-    let created = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    assert!(
-        SETTLEMENT_PROBES
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap()
-            .insert(
-                channel.get(),
-                SettlementProbe {
-                    settled,
-                    created: created.clone(),
-                },
-            )
-            .is_none()
-    );
     assert!(
         ROOT_RECOVERY_DRIVE_PROBES
             .lock()
             .unwrap()
-            .insert(channel, (sender, intercept_launch))
+            .insert(channel, sender)
             .is_none()
     );
-    (RootRecoveryDriveProbe { channel, created }, receiver)
+    (RootRecoveryDriveProbe { channel }, receiver)
 }
 
 pub(crate) fn observe_root_recovery_handoff(
@@ -115,7 +44,7 @@ pub(crate) fn observe_root_recovery_handoff(
     message: u64,
     result: &Result<(), String>,
 ) {
-    if let Some((sender, _)) = ROOT_RECOVERY_DRIVE_PROBES
+    if let Some(sender) = ROOT_RECOVERY_DRIVE_PROBES
         .lock()
         .unwrap()
         .get(&ChannelId::new(channel))
@@ -152,28 +81,6 @@ pub(crate) fn root_recovery_launch(
     owner: OwnerTurn,
     text: &str,
 ) -> Result<OwnerTurn, Result<(), String>> {
-    let probe = ROOT_RECOVERY_DRIVE_PROBES
-        .lock()
-        .unwrap()
-        .get(&channel)
-        .and_then(|(sender, intercept_launch)| intercept_launch.then(|| sender.clone()));
-    if let Some(probe) = probe {
-        let (reply, result) = std::sync::mpsc::sync_channel(1);
-        if probe
-            .send(RootRecoveryDriveEvent::Launch {
-                owner: Box::new(owner),
-                text: text.into(),
-                reply,
-            })
-            .is_err()
-        {
-            return Err(Err("recovery launch observer closed".into()));
-        }
-        return Err(tokio::task::block_in_place(|| {
-            let reply = result.recv_timeout(Duration::from_secs(60));
-            reply.unwrap_or_else(|error| Err(error.to_string()))
-        }));
-    }
     let launch = ROOT_RECOVERY_LAUNCH.with(|slot| {
         let mut slot = slot.borrow_mut();
         slot.as_ref()

@@ -27,7 +27,7 @@ pub enum ThreadLaunch {
         endpoint: ChannelEndpoint,
         kind: HerdrLaunchKind,
     },
-    Tmux,
+    Unconfigured,
     Hold(HoldReason),
 }
 
@@ -58,10 +58,6 @@ impl<'a> ThreadLaunchFacts<'a> {
         self
     }
 
-    pub(crate) fn needs_turn_key(&self) -> bool {
-        !matches!(self.policy, PolicyHost::Tmux)
-    }
-
     pub(crate) fn preflight(&self, provider: Option<&ProviderKind>) -> Option<ThreadLaunch> {
         self.judge_policy(provider).ok()
     }
@@ -71,7 +67,7 @@ impl<'a> ThreadLaunchFacts<'a> {
         provider: Option<&ProviderKind>,
     ) -> Result<ThreadLaunch, &ChannelEndpoint> {
         match &self.policy {
-            PolicyHost::Tmux => Ok(ThreadLaunch::Tmux),
+            PolicyHost::Unconfigured => Ok(ThreadLaunch::Unconfigured),
             PolicyHost::Unknown(_) => Ok(ThreadLaunch::Hold(HoldReason::RelationUnresolved)),
             PolicyHost::Herdr {
                 endpoint,

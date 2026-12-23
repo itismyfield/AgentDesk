@@ -54,13 +54,9 @@ def classify(
     needle: str,
     after_id: str,
     head: str | None,
-    prompt_draft_present: bool | None,
     health: dict[str, Any],
     provider: str | None = None,
 ) -> str:
-    if prompt_draft_present is True:
-        return "prompt_not_submitted_input_buffer_still_contains_prompt"
-
     relay_has_needle = any(
         (body := assertions.relay_body(message)) is not None and needle in body
         for message in window.messages
