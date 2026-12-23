@@ -63,11 +63,9 @@ fn claim_reason_follows_gate_returns_without_changing_ownership() {
         test_override::with_channels(|snapshot| {
             decide_with_snapshot(
                 snapshot,
-                channel,
+                BodyClaim::new(channel, Some(ClaudeTui)),
                 Use::Body,
                 None,
-                Evidence::default(),
-                || Some(ClaudeTui),
             )
             .unwrap()
         })
@@ -259,7 +257,8 @@ fn pending_thread(channel: u64, parent: u64) -> channel_policy::Candidate {
     use crate::services::session_host::surface_policy::VerifiedSurface;
     let thread = serde_json::from_value(serde_json::json!({
         "id":channel.to_string(), "parent_id":parent.to_string(), "type":11, "name":"fixture"
-    })).unwrap();
+    }))
+    .unwrap();
     let checked = VerifiedSurface::from_discord(&thread, RuntimeHandoffKind::ClaudeTui).unwrap();
     test_override::with_channels(|boot| {
         let boot = boot.unwrap();
@@ -273,10 +272,15 @@ fn policy_halted(channel: u64) -> bool {
 }
 
 fn identity_errors(log: &tempfile::NamedTempFile, channel: u64) -> usize {
-    std::fs::read_to_string(log.path()).unwrap().lines().filter(|line| {
-        line.contains("tui_o output identity held") && line.contains("reason=IdentityHeld")
-            && line.contains(&format!("channel_id={channel}"))
-    }).count()
+    std::fs::read_to_string(log.path())
+        .unwrap()
+        .lines()
+        .filter(|line| {
+            line.contains("tui_o output identity held")
+                && line.contains("reason=IdentityHeld")
+                && line.contains(&format!("channel_id={channel}"))
+        })
+        .count()
 }
 
 #[tokio::test(start_paused = true)]
@@ -285,7 +289,7 @@ async fn five_first_thread_claims_resolve_without_a_halt_or_identity_error() {
     let parent = 9_879_001;
     let _boot = test_override::force_channels(&[(parent, ClaudeTui)]);
     let (log, _tracing) = policy_log();
-    for channel in parent+1..=parent+5 {
+    for channel in parent + 1..=parent + 5 {
         let candidate = pending_thread(channel, parent);
         let claim = || o_owns_tui_output_for_channel(channel, Some(ClaudeTui));
         assert_eq!(claim(), Err(IdentityError::ChildHeld));
@@ -293,7 +297,7 @@ async fn five_first_thread_claims_resolve_without_a_halt_or_identity_error() {
         assert_eq!(identity_errors(&log, channel), 0);
         tokio::time::advance(std::time::Duration::from_secs(4)).await;
         assert!(candidate.confirm_store_for_test());
-        if channel != parent+5 {
+        if channel != parent + 5 {
             assert_eq!(claim(), Ok(true));
         }
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
