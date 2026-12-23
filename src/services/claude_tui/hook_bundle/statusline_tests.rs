@@ -211,22 +211,25 @@ fn display_ttl_is_measured_from_execution_not_the_last_hit() {
 
 #[test]
 fn concurrent_ticks_share_one_complete_display() {
-    let fixture = Fixture::counting();
-    let barrier = std::sync::Barrier::new(6);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..6)
-            .map(|_| {
-                scope.spawn(|| {
-                    barrier.wait();
-                    fixture.run_at(br#"{"session_id":"shared"}"#, 100)
-                })
+    use std::sync::{Arc, Barrier};
+
+    const TICKS: usize = 6;
+    let fixture = Arc::new(Fixture::counting());
+    let barrier = Arc::new(Barrier::new(TICKS));
+    let handles: Vec<_> = (0..TICKS)
+        .map(|_| {
+            let fixture = Arc::clone(&fixture);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                fixture.run_at(br#"{"session_id":"shared"}"#, 100)
             })
-            .collect();
-        for handle in handles {
-            let output = handle.join().unwrap();
-            assert_eq!(output.stdout, b"x\x00\xff");
-            assert_eq!(output.status.code(), Some(7));
-        }
-    });
+        })
+        .collect();
+    for handle in handles {
+        let output = handle.join().unwrap();
+        assert_eq!(output.stdout, b"x\x00\xff");
+        assert_eq!(output.status.code(), Some(7));
+    }
     assert_eq!(std::fs::read(fixture.home.join("calls")).unwrap(), b"x");
 }
