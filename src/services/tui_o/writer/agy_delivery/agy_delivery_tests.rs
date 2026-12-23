@@ -302,6 +302,7 @@ impl DeliveryLease for Delivery {
 pub(super) struct Effects {
     usage_pool: Option<sqlx::PgPool>,
     delivered_usage: Cell<Option<crate::db::turns::TurnTokenUsage>>,
+    transcript: RefCell<Option<String>>,
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
@@ -330,11 +331,12 @@ impl Projection for Effects {
         _: TurnLease,
         _: (Uuid, &[String], Option<&TranscriptSource>),
         _: crate::db::turns::TerminalOutcome,
-        _: Option<&str>,
+        body: Option<&str>,
         _: (&[u64], [u8; 32]),
         usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
+        *self.transcript.borrow_mut() = body.map(str::to_owned);
         std::future::ready(Ok(()))
     }
 
