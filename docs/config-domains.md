@@ -86,7 +86,7 @@ Thread inheritance belongs to `agents[].channels.<provider>.thread_inherit`. It 
 
 For the runtime side, the relevant modules are:
 
-- `src/services/discord_config_audit.rs` — bot-settings ingestion and YAML validation.
+- `src/services/discord_config_audit.rs` — YAML validation and agent DB sync.
 - `src/services/settings.rs` — runtime-config + dashboard surface plumbing.
 - `src/services/mcp_config.rs` — MCP server declarations (a separate sub-vector under `agentdesk.yaml` documented in `source-of-truth.md`).
 - `src/runtime_layout/paths.rs` — canonical paths used by all three domains.
