@@ -140,7 +140,7 @@ struct QuietPass {
     wake: Subscription,
     node: String,
     root: Option<std::path::PathBuf>,
-    endpoints: &'static crate::services::session_host::HerdrRegistry,
+    endpoints: &'static crate::services::session_host::herdr_registry::HerdrRegistry,
     admitted: Vec<(u64, HostedExecution, ReattachRoute, Reconnect)>,
 }
 
