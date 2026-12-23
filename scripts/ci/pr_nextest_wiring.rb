@@ -24,8 +24,7 @@ module PrNextestWiring
   BUILD_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}")
   TEST_READY = "!github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
   BUILT_GATE = cache_gate("${{ #{TEST_READY} }}")
-  FAST_CHECKS = %w[fake_e2e lint scripts scripts_census scripts_contracts scripts_contracts2 scripts_contracts3
-                   scripts_e2e scripts_guards dashboard test_non_lib].freeze
+  FAST_CHECKS = ["fake_e2e", "lint", *SCRIPT_JOBS.keys.sort, "dashboard", "test_non_lib"].freeze
   WORKER_READY = ([TEST_READY] + FAST_CHECKS.map do |job|
     "(needs.#{job}.result == 'success' || needs.#{job}.result == 'skipped')"
   end).join(" && ")
@@ -247,7 +246,7 @@ module PrNextestWiring
       "rust_scope" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
         "needs" => %w[changes rust_build] + FAST_CHECKS, "if" => SCOPE_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "62d77afd63fdb582e22dab6a2d691cd0267b25063eb2a56d47c8fefff51119cb", "require_debug_env" => false,
+        "job_timeout_minutes" => 75, "job_sha256" => "38457c17e62fb7cc0fbf7b41ef610c89871367a710b0bcc9fe5368aa48e0168a", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -263,7 +262,7 @@ module PrNextestWiring
       "rust_tests" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
         "needs" => %w[changes rust_build rust_scope] + FAST_CHECKS, "if" => SWEEP_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "eb7507d2bb03e0a40aaea02ed76bc6749d439ccda4f379ac556baa0043598acf", "require_debug_env" => false,
+        "job_timeout_minutes" => 75, "job_sha256" => "9e0c61439ec62b1196bc6fe799bea352ba03aa284010cbf631ebd83cc29bd988", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -319,11 +318,10 @@ module PrNextestWiring
     env = expected_script_check_execution["step_env"]
       .reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }
       .merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
-    env = env.merge("PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}") if shard == "census"
+    env = env.merge("PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}") if shard == "guards"
     env = env.merge("CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0") if shard == "windows"
-    timeout = %w[contracts contracts2 contracts3].include?(shard) ? "60" : "45"
-    timeout = "12" if shard == "windows"
-    depth = %w[census contracts contracts2 guards e2e].include?(shard) ? "0" : "2"
+    timeout = {"contracts" => "60", "windows" => "12"}.fetch(shard, "45")
+    depth = %w[guards contracts].include?(shard) ? "0" : "2"
     windows_steps = if shard == "windows"
       rust_action = action_pin(jobs.slice("rust_build"), "dtolnay/rust-toolchain")
       rust_cache = action_pin(jobs.slice("rust_build"), "Swatinem/rust-cache")
@@ -340,7 +338,7 @@ module PrNextestWiring
     else
       []
     end
-    census_tail = shard == "census" ? [{"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => "true", "timeout-minutes" => "10", "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}] : []
+    evidence_tail = shard == "guards" ? [{"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => "true", "timeout-minutes" => "10", "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}] : []
     raw_job = {
       "name" => "Script checks runner (#{shard})", "needs" => "changes", "if" => script_gate,
       "runs-on" => SCRIPTS_RUNNER, "timeout-minutes" => timeout,
@@ -348,7 +346,7 @@ module PrNextestWiring
         {"uses" => checkout_action, "with" => {"fetch-depth" => depth, "persist-credentials" => "false"}},
         *windows_steps, script_setup_step(shard),
         {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => env},
-      ] + census_tail + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),
+      ] + evidence_tail + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),
     }
     [raw_job, env, timeout]
   end

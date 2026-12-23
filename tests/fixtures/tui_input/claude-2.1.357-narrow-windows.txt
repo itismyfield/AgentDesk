@@ -1,0 +1,2292 @@
+=== w43-help
+
+           [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m ▐[48;5;233m▛███▛█[39m[49m   [38;5;240mHaiku 5.5 with high effort[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxx[39m
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mHelp [38;5;16m[48;5;153m General [0m  Commands
+        Custom commands
+
+  Claude understands your codebase, makes
+  edits with your permission, and runs
+  commands — right from your terminal.
+
+  [38;5;248mNew here? Run [38;5;153m/powerup [38;5;248mto learn the[39m
+[38;5;248m  features most people miss.[39m
+
+[38;5;248m  [1m[39mShortcuts[0m
+[1m  [0m! for      esc twice to    ctrl+shift+_
+  shell      clear input     to undo
+  mode       shift+tab to    ctrl+z to
+  / for      cycle modes     suspend
+  commands   ctrl+x =/- to   ctrl+v to
+  @ for      change effort   paste images
+  file       ctrl+o to see   opt+p to
+  paths      full            switch model
+  /btw for   transcript      opt+o to
+  side       ctrl+t to       toggle fast
+  question   toggle tasks    mode
+  shift+←    \ then enter    ctrl+s to
+  to select  to add a line   stash prompt
+  text                       ctrl+g to
+  ctrl+] to                  edit in
+  open the                   $EDITOR
+  link at                    /keybindings
+  the                        to
+  cursor                     customize
+
+  For more help: ]8;id=sdguk7;https://code.claude.com/docs/en/overview\https://code.claude.com/]8;;\
+  ]8;id=sdguk7;https://code.claude.com/docs/en/overview\docs/en/overview]8;;\
+
+  [38;5;248mSomething else? Use /feedback to report[39m
+  [38;5;248mbugs or request features.[39m
+
+  [38;5;248m←/→ to switch · esc to close[39m
+=== w43-hooks
+
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mHooks[0m
+  [38;5;248m26 hooks on 10 events[39m
+
+  [38;5;248mThis menu is read-only. To add or[39m
+[38;5;248m  change a hook, edit settings.json or[39m
+[38;5;248m  ask Claude. ]8;id=1pj8vua;https://code.claude.com/docs/en/hooks\Learn more[39m]8;;\
+
+    [1mPreToolUse  [0m[38;5;248mbefore tool execution[39m
+[38;5;248m  [38;5;153m❯ [38;5;248m[User]   [38;5;153m'/xxx/xxxx…   [38;5;248mAskUserQue…[39m
+[38;5;248m    [User]   [39mxxxx "[xxx…   [38;5;248mBash[39m
+[38;5;248m    [User]   [39m/xxx/xxxx …   [38;5;248mBash[39m
+[38;5;248m    [User]   [39m/xxx/xxx/x…   [38;5;248mBash[39m
+[38;5;248m    [User]   [39m/xxx/xxx/x…   [38;5;248mBash[39m
+[38;5;248m    [User]   [39m/xxx/xxx/x…   [38;5;248mBash[39m
+[38;5;248m    [User]   [39m'/xxx/xxxx…   [38;5;248mExitPlanMo…[39m
+[38;5;248m    [User]   [39m/xxx/xxxxx…   [38;5;248mRead[39m
+
+[38;5;248m    [1m[39mPostToolUse  [0m[38;5;248mafter tool execution[39m
+[38;5;248m    [User]   [39m'/xxx/xxxx…   [38;5;248mAskUserQue…[39m
+[38;5;248m    [User]   [39m'/xxx/xxxx…   [38;5;248mExitPlanMo…[39m
+[38;5;248m    [User]   [39mxxxx '[xxx…   [38;5;248mxxx__xxxxx…[39m
+[38;5;248m    [User]   [39mxx xxxx "$…   [38;5;248mWrite|Edit[39m
+[38;5;248m    [User]   [39mxx xxxx "$…   [38;5;248mWrite|Edit[39m
+
+[38;5;248m    [1m[39mNotification  [0m[38;5;248mwhen notifications …[39m
+[38;5;248m    [User]   [39m'/xxx/xxxx…   [38;5;248mpermission…[39m
+
+[38;5;248m    [1m[39mUserPromptSubmit  [0m[38;5;248mwhen the user s…[39m
+[38;5;248m    [User]   [39m'/xxx/xxxx…   [38;5;248mcommand[39m
+
+    [1mSessionStart  [0m[38;5;248mwhen a new session …[39m
+    [38;5;248m[User]   [39m'/xxx/xxxx…   [38;5;248mcommand[39m
+    [38;5;248m[Plugin] [39mxxxx "${xx…   [38;5;248mxxxxx@xxxx…[39m
+    [38;5;248m[User]   [39mxxxx '/xxx…   [38;5;248m* · command[39m
+
+    [1mStop  [0m[38;5;248mright before Claude conclud…[39m
+    [38;5;248m[User]   [39m'/xxx/xxxx…   [38;5;248mcommand[39m
+    [38;5;248m[User]   [39m/xxx/xxx/x…   [38;5;248mcommand[39m
+    [38;5;248m[Plugin] [39mxxxx "${xx…   [38;5;248mxxxxx@xxxx…[39m
+    [38;5;248m↓ 6 more[39m
+
+  [38;5;248menter to view · esc to close[39m
+=== w43-mcp
+
+           [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m ▐[48;5;233m▛███▛█[39m[49m   [38;5;240mHaiku 5.5 with high effort[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxx[39m
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m
+[39m[49m  [38;5;240m⎿  [38;5;242mResume cancelled
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[39m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mMCP servers[0m
+[1m  [0m[38;5;248m7 servers[39m
+
+[38;5;248m    [1m[39mUser MCPs [0m[38;5;248m(/fixture/workspace/xxxxxxx[39m
+[38;5;248m  [38;5;153m❯ [38;5;114m✔ [38;5;153mxxxxx-xxxxxx[39m               [38;5;248m9 tools[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxx                    [38;5;248m22 tools[39m
+
+[38;5;248m    [1m[39mPlugin MCPs [0m[38;5;248m(/plugin to manage)[39m
+[38;5;248m    [38;5;114m✔ [39measel                      [38;5;248m1 tool[39m
+[38;5;248m    [38;5;114m✔ [39mplugin:claude-platform:…   [38;5;248m4 tools[39m
+
+[38;5;248m    [1m[39mOther MCPs[0m
+[1m    [0m[38;5;114m✔ [39mclaude-artifacts           [38;5;248m43 tools[39m
+[38;5;248m    [38;5;114m✔ [39mclaude-in-chrome           [38;5;248m20 tools[39m
+[38;5;248m    ◯ [39mcomputer-use
+
+  [38;5;248mLearn more:[39m
+[38;5;248m  ]8;id=c415zw;https://code.claude.com/docs/en/mcp\https://code.claude.com/docs/en/mcp[39m]8;;\
+
+[38;5;248m  enter to view · esc to close[39m
+=== w43-memory
+
+           [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m ▐[48;5;233m▛███▛█[39m[49m   [38;5;240mHaiku 5.5 with high effort[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxx[39m
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/skills[38;5;242m
+[39m[49m  [38;5;240m⎿  [38;5;242mNo changes[39m
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/plugin[38;5;242m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[39m[49m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mMemory[0m
+
+[1m  [0m[38;5;248m❯ [39mAuto-memory  [38;5;248moff[39m
+[38;5;248m    CLAUDE_CODE_DISABLE_AUTO_MEMORY is[39m
+[38;5;248m    set[39m
+
+  [38;5;153m❯ User instructions   [38;5;248mSaved in /fixture[39m
+[38;5;248m    [39mProject instructions
+    [38;5;248mSaved in ./CLAUDE.md[39m
+
+  [38;5;248mLearn more:[39m
+  [38;5;248m]8;id=1qzeytb;https://code.claude.com/docs/en/memory\https://code.claude.com/docs/en/memory[39m]8;;\
+
+  [38;5;248menter to select · esc to close[39m
+=== w43-permissions
+
+           [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m ▐[48;5;233m▛███▛█[39m[49m   [38;5;240mHaiku 5.5 with high effort[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxx[39m
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m
+[39m[49m  [38;5;240m⎿  [38;5;242mResume cancelled
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[39m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mPermissions  [0mRecently blocked  [1m[38;5;16m[48;5;153m Allow [0m
+   Ask   Deny   Auto mode   Workspace
+
+  Claude Code won't ask before using
+  allowed tools.
+
+  [38;5;248m⌕ type to search[39m
+
+  [38;5;248m❯ [39mAdd a new rule…
+    xxx__xxxxxxxx-xxx__xxx_xx_xxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxx
+    xxx__xxxxxxxx-xxx__xxx_xxxx_xxxxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxx
+    [38;5;248m↓ 32 more[39m
+
+  [38;5;248m/ to search · esc to close[39m
+=== w43-plugin
+
+  [38;5;240m⎿  [38;5;242mNo changes[39m
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mPlugins [7m Discover [0m  Installed
+           Built-in   Marketplaces
+           Errors   Stats
+
+  [38;5;248m1 mod active · moshi-hook[39m
+
+  [38;5;248m⌕ Search plugins…[39m
+
+   [1m[38;5;153mAll 6892 [0m[38;5;248m· Anthropic Directory 6784 ·[39m
+[38;5;248m   claude-plugins-official 310 ·[39m
+[38;5;248m   claude-code-lsps 28  (ctrl+s to filter[39m
+[38;5;248m   by marketplace)[39m
+
+[38;5;248m  [38;5;153m❯ [39m[ ] [38;5;153mSuperpowers[39m      [38;5;248mAnthropic Di…[39m
+        [38;5;248mCore skills library for Claud…[39m
+[38;5;248m    [39m[ ] context7         [38;5;248mAnthropic Di…[39m
+        [38;5;248mUpstash Context7 MCP server f…[39m
+[38;5;248m    [39m[ ] skill-creator    [38;5;248mAnthropic Di…[39m
+        [38;5;248mCreate new skills, improve ex…[39m
+[38;5;248m    [39m[ ] code-simplifi…   [38;5;248mAnthropic Di…[39m
+        [38;5;248mAgent that simplifies and ref…[39m
+[38;5;248m    [39m[ ] playwright       [38;5;248mAnthropic Di…[39m
+        [38;5;248mBrowser automation and end-to…[39m
+[38;5;248m    [39m[ ] github           [38;5;248mAnthropic Di…[39m
+        [38;5;248mOfficial GitHub MCP server fo…[39m
+[38;5;248m    [39m[ ] Vercel           [38;5;248mAnthropic Di…[39m
+        [38;5;248mBuild and deploy web apps and…[39m
+[38;5;248m    [39m[ ] claude-md-man…   [38;5;248mAnthropic Di…[39m
+        [38;5;248mTools to maintain and improve…[39m
+[38;5;248m    [39m[ ] Security Guid…   [38;5;248mAnthropic Di…[39m
+        [38;5;248mSecurity review for Claude-ge…[39m
+[38;5;248m    [39m[ ] feature-dev      [38;5;248mAnthropic Di…[39m
+[38;5;248m        Comprehensive feature develop…[39m
+    [ ] typescript-lsp   [38;5;248mclaude-plugi…[39m
+        [38;5;248mTypeScript/JavaScript languag…[39m
+[38;5;248m    [39m[ ] claude-code-s…   [38;5;248mAnthropic Di…[39m
+        [38;5;248mAnalyze codebases and recomme…[39m
+
+    [38;5;248m↓ 6880 more[39m
+
+  [38;5;248mspace to toggle · / to search · esc to[39m
+[38;5;248m  close[39m
+=== w43-resume
+
+           [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m ▐[48;5;233m▛███▛█[39m[49m   [38;5;240mHaiku 5.5 with high effort[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxx[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mResume session[0m
+
+  [38;5;248m⌕ type to search[39m
+[38;5;248m    nogit[39m
+
+  [38;5;248mNo sessions in this project yet[39m
+
+  [38;5;248mctrl+a to show all projects · ctrl+b to[39m
+[38;5;248m  only show current branch · esc to[39m
+[38;5;248m  close[39m
+=== w43-rewind
+
+           [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m ▐[48;5;233m▛███▛█[39m[49m   [38;5;240mHaiku 5.5 with high effort[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxx[39m
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/skills[38;5;242m
+[39m[49m  [38;5;240m⎿  [38;5;242mNo changes[39m
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/plugin[38;5;242m
+
+[38;5;240m❯[38;5;242m [38;5;243m/memory[38;5;242m
+[39m[49m  [38;5;240m⎿  [38;5;242mClosed memory[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mRewind[0m
+
+[1m  [0mRestore the code and/or conversation to
+  the point before…
+
+    /plugin
+    [38;5;248mNo code changes[39m
+
+  [38;5;153m❯ [3m(current)[0m
+
+
+
+  [38;5;248menter to continue · esc to cancel[39m
+=== w43-skills
+
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mSkills[0m
+  [38;5;248m56 skills[39m
+
+  [38;5;248m⌕ Search skills…[39m
+
+  [38;5;153m❯ [38;5;114m✔ [38;5;153mxxxxxxx-xxxxxx…   [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxxxx-xxxx…   [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxxxx-xxxx…   [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxx-xx-xxxxx…   [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxxx    [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx              [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx              [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxxx…   [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxx     [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxx-…   [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxx           [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxx               [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx              [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxx-xxxxxxx     [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx              [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mcodex:codex-cl…   [38;5;248mlocked by plu…[39m
+[38;5;248m    [38;5;114m✔ [39mcodex:codex-re…   [38;5;248mlocked by plu…[39m
+[38;5;248m    [38;5;114m✔ [39mcodex:gpt-5-4-…   [38;5;248mlocked by plu…[39m
+[38;5;248m    [38;5;114m✔ [39mfrontend-desig…   [38;5;248mlocked by plu…[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korea…   [38;5;248mlocked by aut…[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korea…   [38;5;248mlocked by plu…[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korea…   [38;5;248mlocked by aut…[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korea…   [38;5;248mlocked by plu…[39m
+[38;5;248m    [38;5;114m✔ [39mplayground:pla…   [38;5;248mlocked by plu…[39m
+[38;5;248m    [38;5;114m✔ [39mxxx-xxxxxxx       [38;5;248muser[39m
+    [38;5;114m✔ [39mxxxxxxxxx-xxxx…   [38;5;248muser[39m
+[38;5;248m    ↓ 30 more[39m
+
+  [38;5;248mPlugin skills are managed via /plugin[39m
+
+  [38;5;248m/computer-use and /deep-research are[39m
+  [38;5;248mtaken by other commands or unavailable[39m
+  [38;5;248min this session, so they don't run your[39m
+  [38;5;248mclaude.ai skills.[39m
+
+  [38;5;248mspace to change · / to search · t to[39m
+[38;5;248m  sort · esc to close[39m
+=== w43-status
+ [38;5;240m▝▝   ▝▝   /fixture/workspace/xxx[39m
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mSettings [38;5;16m[48;5;153m Status [0m  Config   Usage
+            Stats
+
+  [38;5;248mVersion:[39m                2.1.357
+  [38;5;248mSession name:[39m           [38;5;248m/rename to add[39m
+                          [38;5;248ma name[39m
+[38;5;248m  Session ID:[39m
+[38;5;248m  [39mxxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+  [38;5;248mSession kind:[39m           interactive
+  [38;5;248mPeer address:[39m
+[38;5;248m  [39muds:/fixture/xxxxxxxxxx.sock
+  [38;5;248mcwd:[39m
+[38;5;248m  [39m/fixture/workspace/xxxxxxxxxxxxxxxxxxxx
+  xxxxxxxxxxxxxxxxxxx
+  [38;5;248mLogin method:[39m
+[38;5;248m  [39mClaude Ultra account
+  [38;5;248mOrganization:[39m
+[38;5;248m  [39mx@example.invalid's Organization
+  [38;5;248mEmail:[39m
+[38;5;248m  [39mx@example.invalid
+  [38;5;248mCloud sessions:[39m
+[38;5;248m  [39mGitHub connected
+  [38;5;248mProxy:[39m
+[38;5;248m  [39mhttp://xxxxxxxxxxx.invalid/
+  [38;5;248mAdditional CA cert(s):[39m
+[38;5;248m  [39m/fixture/workspace/xxxxxxxxxxxxxxxxxxxx
+  xxxxxxxxxx.pem
+
+  [38;5;248mModel:[39m
+[38;5;248m  [39mhaiku (claude-haiku-5-5) ·
+  claude-sonnet-5-6 in plan mode
+  [38;5;248mMCP servers: [39m      [38;5;248m     [38;5;114m6 connected[39m, [38;5;248m1[39m
+                   [38;5;248m [39m [38;5;248m     disabled · /mcp[39m
+[38;5;248m  Setting sources:        [39mUser settings
+  [38;5;248mAuto mode server:[39m       Disabled
+
+  [1mSystem diagnostics[0m
+  [38;5;220m⚠ /fixture/workspace/xxxxxxxxxxxxxxxxx[39m
+[38;5;220m    was not created by the native[39m
+[38;5;220m    installer (it is not a symlink into[39m
+[38;5;220m    the versions/ directory), so[39m
+[38;5;220m    auto-update leaves it untouched.[39m      [38;5;248m↓
+=== w43-tasks
+
+           [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m ▐[48;5;233m▛███▛█[39m[49m   [38;5;240mHaiku 5.5 with high effort[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxx[39m
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mBackground[0m
+
+  [38;5;248mNo tasks currently running[39m
+
+  [38;5;153m❯ Earlier in this session[39m [38;5;153m(0)[39m
+
+  [38;5;248mesc to close[39m
+=== w43-usage
+     [38;5;242mDocs: [38;5;23m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\https://code.claude.com/docs/en/]8;;\
+[39m     [38;5;23m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\sub-agents[39m]8;;\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mSettings  [0mStatus   Config  [1m[38;5;16m[48;5;153m Usage [0m
+[38;5;248m [39m           Stats
+
+
+  [38;5;244m⠉⠒⠢⡤⠤⢄⣀⣀⣀⣀⠤⠤⠤⠒⠊⠉⠒⠢⡤⠤⢄⣀⣀⣀⣀⠤⠔⠒⠉⠑⠒⢤⠤⠤⣀⣀⣀⣀⡠[39m
+[38;5;244m   [38;5;95m⡰⢏[38;5;210m●[38;5;95m⡦⠣ [38;5;101m⣂[38;5;137m⠶[38;5;221m●[38;5;137m⡴[38;5;101m⣠    [38;5;60m⢈[38;5;66m⣨[38;5;75m●[38;5;66m⠧[38;5;60m⠃ [38;5;59m⣂[38;5;65m⣋[38;5;78m●[38;5;65m⣢[38;5;59m⠥  [38;5;95m⣐[38;5;132m⠮[38;5;211m●[38;5;132m⢣[38;5;95m⠲ ⡈⡜[38;5;210m●[38;5;95m⣒[39m
+[38;5;95m   ⠈⠋⠙⠥⠂ [38;5;101m⠐⠙[38;5;137m⠚[38;5;101m⠥[39m     [38;5;60m⠐⠩[38;5;66m⠹[38;5;60m⠕⠂ [38;5;59m⠈⠍[38;5;65m⠝[38;5;59m⠥⠂  [38;5;95m⠐⠍[38;5;132m⠹[38;5;95m⠇⠁  ⠜⠞⠍[39m
+
+
+  [1mCurrent week (all models) [38;5;248m· [38;5;153mUp to #x [0m[38;5;248m·[39m
+[38;5;248m  Resets Dec ## at #pm (xxxx/xxxxx)[39m
+  [38;5;153mUp to #x usage until Jan #, #pm PT ·[39m
+[38;5;153m  Terms apply: clau.de/#x-terms[39m
+[38;5;153m  [48;5;102m░░░░░░░░░░░░░░░░░░░░░░░░░░░░[38;5;231m┃[38;5;153m          [39m[49m
+  ##% used [38;5;248m· day # of #[39m
+
+  [1mWhat's contributing to your usage?[0m
+  [38;5;248mApproximate · sessions on this computer[39m
+[38;5;248m  only[39m
+
+  [38;5;231m✢ [39mScanning local sessions…
+
+  [38;5;248mFast mode draws from usage credits,[39m
+[38;5;248m  even if your plan has usage left.[39m
+
+  [38;5;248mPer-model breakdown unavailable (rate[39m
+[38;5;248m  limited until #:##pm)[39m
+
+  [1mSession[0m
+  [38;5;248mEstimated cost:        $#.####[39m
+  [38;5;248mTotal duration (API):  #s[39m
+  [38;5;248mTotal duration (wall): ##s[39m
+  [38;5;248mTotal code changes:    # lines added, #[39m
+[38;5;248m  lines removed[39m
+  [38;5;248mUsage:                 # input, #[39m
+  [38;5;248moutput, # cache read, # cache write[39m
+
+
+  [1mPlugin skill-listing footprint[0m
+  [38;5;248mWhat each plugin's skill descriptions[39m
+  [38;5;248madd to the system prompt (cached input[39m
+[38;5;248m  after the first turn). Agents and MCP[39m   [38;5;248m↓
+=== w60-help
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxx · ]8;id=jvhb4w;https://claude.ai/\/rc[39m]8;;\
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mHelp [38;5;16m[48;5;153m General [0m  Commands   Custom commands
+
+  Claude understands your codebase, makes edits with your
+  permission, and runs commands — right from your
+  terminal.
+
+  [38;5;248mNew here? Run [38;5;153m/powerup [38;5;248mto learn the features most people[39m
+[38;5;248m  miss.[39m
+
+[38;5;248m  [1m[39mShortcuts[0m
+[1m  [0m! for shell     esc twice to clear     ctrl+shift+_ to
+  mode            input                  undo
+  / for commands  shift+tab to cycle     ctrl+z to suspend
+  @ for file      modes                  ctrl+v to paste
+  paths           ctrl+x =/- to change   images
+  /btw for side   effort                 opt+p to switch
+  question        ctrl+o to see full     model
+  shift+← to      transcript             opt+o to toggle
+  select text     ctrl+t to toggle       fast mode
+  ctrl+] to open  tasks                  ctrl+s to stash
+  the link at     \ then enter to add a  prompt
+  the cursor      line                   ctrl+g to edit in
+                                        [38;5;248m [39m$EDITOR
+                                         /keybindings to
+                                         customize
+
+  For more help: ]8;id=sdguk7;https://code.claude.com/docs/en/overview\https://code.claude.com/docs/en/overview]8;;\
+
+  [38;5;248mSomething else? Use /feedback to report bugs or request[39m
+  [38;5;248mfeatures.[39m
+
+  [38;5;248m←/→ to switch · esc to close[39m
+=== w60-hooks
+
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mHooks[0m
+  [38;5;248m26 hooks on 10 events[39m
+
+[38;5;248m  This menu is read-only. To add or change a hook, edit[39m
+[38;5;248m  settings.json or ask Claude. ]8;id=1pj8vua;https://code.claude.com/docs/en/hooks\Learn more[39m]8;;\
+
+    [1mPreToolUse  [0m[38;5;248mbefore tool execution[39m
+[38;5;248m  [38;5;153m❯ [38;5;248m[User]   [38;5;153m'/xxx/xxxxxxxx/xxx/…   [38;5;248mAskUserQuestion[39m
+[38;5;248m    [User]   [39mxxxx "[xxx] xxxx=$(…   [38;5;248mBash · command[39m
+[38;5;248m    [User]   [39m/xxx/xxxx /xxxxx/xx…   [38;5;248mBash · command[39m
+[38;5;248m    [User]   [39m/xxx/xxx/xxxxxxx /x…   [38;5;248mBash · command[39m
+[38;5;248m    [User]   [39m/xxx/xxx/xxxxxxx /x…   [38;5;248mBash · command[39m
+[38;5;248m    [User]   [39m/xxx/xxx/xxxxxxx /x…   [38;5;248mBash · command[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/…   [38;5;248mExitPlanMode[39m
+[38;5;248m    [User]   [39m/xxx/xxxxxxxx/xxx/x…   [38;5;248mRead · command[39m
+
+[38;5;248m    [1m[39mPostToolUse  [0m[38;5;248mafter tool execution[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/…   [38;5;248mAskUserQuestion[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/…   [38;5;248mExitPlanMode[39m
+[38;5;248m    [User]   [39mxxxx '[xxxxxxx] xxx…   [38;5;248mxxx__xxxxxxx__xxxx…[39m
+[38;5;248m    [User]   [39mxx xxxx "$xxxxxx_xx…   [38;5;248mWrite|Edit[39m
+[38;5;248m    [User]   [39mxx xxxx "$xxxxxx_xx…   [38;5;248mWrite|Edit[39m
+
+[38;5;248m    [1m[39mNotification  [0m[38;5;248mwhen notifications are sent[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/…   [38;5;248mpermission_prompt[39m
+
+[38;5;248m    [1m[39mUserPromptSubmit  [0m[38;5;248mwhen the user submits a prompt[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/…   [38;5;248mcommand[39m
+
+[38;5;248m    [1m[39mSessionStart  [0m[38;5;248mwhen a new session is started[39m
+    [38;5;248m[User]   [39m'/xxx/xxxxxxxx/xxx/…   [38;5;248mcommand[39m
+[38;5;248m    [Plugin] [39mxxxx "${xxxxxx_xxxx… [38;5;248m [39m [38;5;248mxxxxx@xxxxxx-xxxxx[39m
+[38;5;248m    [User]   [39mxxxx '/xxxxx/xxxxxx…   [38;5;248m* · command[39m
+
+    [1mStop  [0m[38;5;248mright before Claude concludes its response[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/…   [38;5;248mcommand[39m
+    [38;5;248m[User]   [39m/xxx/xxx/xxxxxxx /x…   [38;5;248mcommand[39m
+    [38;5;248m[Plugin] [39mxxxx "${xxxxxx_xxxx…   [38;5;248mxxxxx@xxxxxx-xxxxx[39m
+
+    [38;5;248m↓ 6 more[39m
+
+  [38;5;248m↑/↓ to navigate · enter to view · esc to close[39m
+=== w60-mcp
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxx · ]8;id=jvhb4w;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mMCP servers[0m
+[1m  [0m[38;5;248m7 servers[39m
+
+[38;5;248m    [1m[39mUser MCPs [0m[38;5;248m(/fixture/workspace/xxxxxxxxxxxx)[39m
+[38;5;248m  [38;5;153m❯ [38;5;114m✔ [38;5;153mxxxxx-xxxxxx[39m                  [38;5;248m9 tools[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxx                       [38;5;248m22 tools[39m
+
+[38;5;248m    [1m[39mPlugin MCPs [0m[38;5;248m(/plugin to manage)[39m
+[38;5;248m    [38;5;114m✔ [39measel                         [38;5;248m1 tool[39m
+[38;5;248m    [38;5;114m✔ [39mplugin:claude-platform:docs   [38;5;248m4 tools[39m
+
+[38;5;248m    [1m[39mOther MCPs[0m
+[1m    [0m[38;5;114m✔ [39mclaude-artifacts              [38;5;248m43 tools[39m
+[38;5;248m    [38;5;114m✔ [39mclaude-in-chrome              [38;5;248m20 tools[39m
+[38;5;248m    ◯ [39mcomputer-use
+
+  [38;5;248mLearn more: ]8;id=c415zw;https://code.claude.com/docs/en/mcp\https://code.claude.com/docs/en/mcp[39m]8;;\
+
+[38;5;248m  ↑/↓ to navigate · enter to view · esc to close[39m
+=== w60-memory
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxx · ]8;id=jvhb4w;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/skills[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mNo changes
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/plugin[38;5;242m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[39m[49m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mMemory[0m
+
+[1m  [0m[38;5;248m❯ [39mAuto-memory  [38;5;248moff[39m
+[38;5;248m    CLAUDE_CODE_DISABLE_AUTO_MEMORY is set[39m
+
+  [38;5;153m❯ User instructions[39m      [38;5;248mSaved in /fixture/xxxxxxxxxx[39m
+[38;5;248m    [39mProject instructions   [38;5;248mSaved in ./CLAUDE.md[39m
+
+  [38;5;248mLearn more: ]8;id=1qzeytb;https://code.claude.com/docs/en/memory\https://code.claude.com/docs/en/memory[39m]8;;\
+
+[38;5;248m  ↑/↓ to navigate · enter to select · esc to close[39m
+=== w60-permissions
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxx · ]8;id=jvhb4w;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mPermissions  [0mRecently blocked  [1m[38;5;16m[48;5;153m Allow [0m  Ask   Deny
+               Auto mode   Workspace
+
+  Claude Code won't ask before using allowed tools.
+
+  [38;5;248m⌕ type to search[39m
+
+  [38;5;248m❯ [39mAdd a new rule…
+    xxx__xxxxxxxx-xxx__xxx_xx_xxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxx
+    xxx__xxxxxxxx-xxx__xxx_xxxx_xxxxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxx
+    [38;5;248m↓ 32 more[39m
+
+  [38;5;248m←/→ to switch · / to search · esc to close[39m
+=== w60-plugin
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/skills[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mNo changes[39m
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mPlugins [7m Discover [0m  Installed   Built-in   Marketplaces
+           Errors   Stats
+
+  [38;5;248m1 mod active · moshi-hook[39m
+
+[38;5;248m  ⌕ Search plugins…[39m
+
+   [1m[38;5;153mAll 6892 [0m[38;5;248m· Anthropic Directory 6784 ·[39m
+[38;5;248m   claude-plugins-official 310 · claude-code-lsps 28[39m
+[38;5;248m   (ctrl+s to filter by marketplace)[39m
+
+[38;5;248m  [38;5;153m❯ [39m[ ] [38;5;153mSuperpowers[39m              [38;5;248mAnthropic Directory[39m
+        [38;5;248mCore skills library for Claude Code: TDD, debu…[39m
+[38;5;248m    [39m[ ] context7                 [38;5;248mAnthropic Directory[39m
+        [38;5;248mUpstash Context7 MCP server for up-to-date doc…[39m
+[38;5;248m    [39m[ ] skill-creator            [38;5;248mAnthropic Directory[39m
+        [38;5;248mCreate new skills, improve existing skills, an…[39m
+[38;5;248m    [39m[ ] code-simplifier          [38;5;248mAnthropic Directory[39m
+        [38;5;248mAgent that simplifies and refines code for cla…[39m
+[38;5;248m    [39m[ ] playwright               [38;5;248mAnthropic Directory[39m
+        [38;5;248mBrowser automation and end-to-end testing MCP …[39m
+[38;5;248m    [39m[ ] github                   [38;5;248mAnthropic Directory[39m
+        [38;5;248mOfficial GitHub MCP server for repository mana…[39m
+[38;5;248m    [39m[ ] Vercel                   [38;5;248mAnthropic Directory[39m
+        [38;5;248mBuild and deploy web apps and agents[39m
+[38;5;248m    [39m[ ] claude-md-management     [38;5;248mAnthropic Directory[39m
+        [38;5;248mTools to maintain and improve CLAUDE.md files …[39m
+[38;5;248m    [39m[ ] Security Guidance        [38;5;248mAnthropic Directory[39m
+        [38;5;248mSecurity review for Claude-generated code. Pat…[39m
+[38;5;248m    [39m[ ] feature-dev              [38;5;248mAnthropic Directory[39m
+        [38;5;248mComprehensive feature development workflow wit…[39m
+[38;5;248m    [39m[ ] typescript-lsp           [38;5;248mclaude-plugins-offici…[39m
+[38;5;248m        TypeScript/JavaScript language server for enha…[39m
+    [ ] claude-code-setup        [38;5;248mAnthropic Directory[39m
+        [38;5;248mAnalyze codebases and recommend tailored Claud…[39m
+[38;5;248m    [39m[ ] ralph-loop               [38;5;248mAnthropic Directory[39m
+[38;5;248m        Continuous self-referential AI loops for inter…[39m
+
+[38;5;248m    ↓ 6879 more[39m
+
+  [38;5;248mspace to toggle · / to search · esc to close[39m
+=== w60-resume
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxx · ]8;id=jvhb4w;https://claude.ai/\/rc[39m]8;;\
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mResume session[0m
+
+[1m  [0m[38;5;248m⌕ type to search[39m
+    [38;5;248mnogit[39m
+
+  [38;5;248mNo sessions in this project yet[39m
+
+  [38;5;248mctrl+a to show all projects · ctrl+b to only show[39m
+[38;5;248m  current branch · esc to close[39m
+=== w60-rewind
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxx · ]8;id=jvhb4w;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/skills[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mNo changes
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/plugin[38;5;242m
+
+[38;5;240m❯[38;5;242m [38;5;243m/memory[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mClosed memory[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mRewind[0m
+
+[1m  [0mRestore the code and/or conversation to the point
+  before…
+
+    /plugin
+    [38;5;248mNo code changes[39m
+
+  [38;5;153m❯ [3m(current)[0m
+
+
+
+  [38;5;248m↑/↓ to navigate · enter to continue · esc to cancel[39m
+=== w60-skills
+
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mSkills[0m
+  [38;5;248m56 skills[39m
+
+[38;5;248m  ⌕ Search skills…[39m
+
+  [38;5;153m❯ [38;5;114m✔ [38;5;153mxxxxxxx-xxxxxx-xxxxxxx[39m         [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxxxx-xxxxxx:xxxxxxxx-x…   [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxxxx-xxxxxx:xxxx-xxxxx…   [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxx-xx-xxxxxxx               [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxxx                 [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx                           [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx                           [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxxxxx               [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxx                  [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxx-xxxxxxx          [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxx                        [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxx                            [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx                           [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxx-xxxxxxx                  [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx                           [38;5;248mclaude.ai sync[39m
+[38;5;248m    [38;5;114m✔ [39mcodex:codex-cli-runtime        [38;5;248mlocked by plugin[39m
+[38;5;248m    [38;5;114m✔ [39mcodex:codex-result-handling    [38;5;248mlocked by plugin[39m
+[38;5;248m    [38;5;114m✔ [39mcodex:gpt-5-4-prompting        [38;5;248mlocked by plugin[39m
+[38;5;248m    [38;5;114m✔ [39mfrontend-design:frontend-de…   [38;5;248mlocked by plugin[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korean:humanize       [38;5;248mlocked by author[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korean:humanize-ko…   [38;5;248mlocked by plugin[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korean:humanize-re…   [38;5;248mlocked by author[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korean:humanize-sc…   [38;5;248mlocked by plugin[39m
+[38;5;248m    [38;5;114m✔ [39mplayground:playground          [38;5;248mlocked by plugin[39m
+[38;5;248m    [38;5;114m✔ [39mxxx-xxxxxxx                    [38;5;248muser · ~20 tokens[39m
+    [38;5;114m✔ [39mxxxxxxxxx-xxxxx-xxxxxxxx       [38;5;248muser · ~60 tokens[39m
+    [38;5;114m✔ [39mxxxxxxxxx-xxxx-xxxxxx-xxxxxx   [38;5;248muser · ~50 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxxxx-xxxxx-xxxxx          [38;5;248muser · ~70 tokens[39m
+    [38;5;248m↓ 28 more[39m
+
+  [38;5;248mPlugin skills are managed via /plugin[39m
+
+  [38;5;248m/computer-use and /deep-research are taken by other[39m
+  [38;5;248mcommands or unavailable in this session, so they don't[39m
+  [38;5;248mrun your claude.ai skills.[39m
+
+  [38;5;248mspace to change · / to search · t to sort · esc to close[39m
+=== w60-status
+ [38;5;240m▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxx · ]8;id=jvhb4w;https://claude.ai/\/rc[39m]8;;\
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mSettings [38;5;16m[48;5;153m Status [0m  Config   Usage   Stats
+
+  [38;5;248mVersion:[39m                2.1.357
+  [38;5;248mSession name:[39m           [38;5;248m/rename to add a name[39m
+[38;5;248m  Session ID:[39m             xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxx
+                          xxxx
+  [38;5;248mSession kind:[39m           interactive
+  [38;5;248mPeer address:[39m           uds:/fixture/xxxxxxxxxx.sock
+  [38;5;248mcwd:[39m                    /fixture/workspace/xxxxxxxxxxxxx
+                          xxxxxxxxxxxxxxxxxxxxxxxxxx
+  [38;5;248mLogin method:[39m           Claude Ultra account
+  [38;5;248mOrganization:[39m           x@example.invalid's Organization
+  [38;5;248mEmail:[39m                  x@example.invalid
+  [38;5;248mCloud sessions:[39m         GitHub connected
+  [38;5;248mProxy:[39m                  http://xxxxxxxxxxx.invalid/
+  [38;5;248mAdditional CA cert(s):  [39m/fixture/workspace/xxxxxxxxxxxxx
+                          xxxxxxxxxxxxxxxxx.pem
+
+  [38;5;248mModel:[39m                  haiku (claude-haiku-5-5) ·
+                          claude-sonnet-5-6 in plan mode
+  [38;5;248mMCP servers:[39m            [38;5;114m6 connected[39m, [38;5;248m1 disabled · /mcp[39m
+[38;5;248m  Setting sources:[39m        User settings
+  [38;5;248mAuto mode server:[39m       Disabled
+
+  [1mSystem diagnostics[0m
+  [38;5;220m⚠ /fixture/workspace/xxxxxxxxxxxxxxxxx was not created[39m
+[38;5;220m    by the native installer (it is not a symlink into the[39m
+[38;5;220m    versions/ directory), so auto-update leaves it[39m
+[38;5;220m    untouched.[39m
+[38;5;220m    [38;5;248mIf you put a launcher wrapper there on purpose, this[39m
+[38;5;248m    is expected — new versions still install under[39m
+[38;5;248m    $XDG_DATA_HOME/claude/versions, your launcher decides[39m
+[38;5;248m    what runs, and automatic version cleanup is disabled[39m
+[38;5;248m    on this machine (the installer cannot tell which[39m
+[38;5;248m    version your launcher needs, so it keeps them all). To[39m
+[38;5;248m    let Claude Code manage the launcher again, remove[39m
+[38;5;248m    /fixture/workspace/xxxxxxxxxxxxxxxxx and run `claude[39m
+[38;5;248m    update`.[39m
+
+[38;5;248m  ←/→ to switch · esc to close
+
+
+=== w60-tasks
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxx · ]8;id=jvhb4w;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mBackground[0m
+
+  [38;5;248mNo tasks currently running[39m
+
+  [38;5;153m❯ Earlier in this session[39m [38;5;153m(0)[39m
+
+  [38;5;248mesc to close[39m
+=== w60-usage
+
+     [38;5;242mDocs: [38;5;23m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\https://code.claude.com/docs/en/sub-agents[39m]8;;\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mSettings  [0mStatus   Config  [1m[38;5;16m[48;5;153m Usage [0m  Stats
+
+
+  [38;5;244m⠉⠒⠢⡤⠤⢄⣀⣀⣀⣀⠤⠤⠤⠒⠊⠉⠒⠢⡤⠤⢄⣀⣀⣀⣀⠤⠔⠒⠉⠑⠒⢤⠤⠤⣀⣀⣀⣀⡠⠤⠒⠊⠉⠒⢤⠤⠤⣀⣀⣀⣀⡠⠤⠤⠔⠊[39m
+[38;5;244m   [38;5;95m⡰⢏[38;5;210m●[38;5;95m⡦⠣ [38;5;101m⣂[38;5;137m⠶[38;5;221m●[38;5;137m⡴[38;5;101m⣠    [38;5;60m⢈[38;5;66m⣨[38;5;75m●[38;5;66m⠧[38;5;60m⠃ [38;5;59m⣂[38;5;65m⣋[38;5;78m●[38;5;65m⣢[38;5;59m⠥  [38;5;95m⣐[38;5;132m⠮[38;5;211m●[38;5;132m⢣[38;5;95m⠲ ⡈⡜[38;5;210m●[38;5;95m⣒⠇  [38;5;101m⢰[38;5;137m⢜[38;5;221m●[38;5;137m⣑[38;5;101m⠣ [38;5;60m⡤[38;5;66m⢎[38;5;75m●[38;5;66m⣩[38;5;60m⡑[39m
+[38;5;60m   [38;5;95m⠈⠋⠙⠥⠂ [38;5;101m⠐⠙[38;5;137m⠚[38;5;101m⠥[39m     [38;5;60m⠐⠩[38;5;66m⠹[38;5;60m⠕⠂ [38;5;59m⠈⠍[38;5;65m⠝[38;5;59m⠥⠂  [38;5;95m⠐⠍[38;5;132m⠹[38;5;95m⠇⠁  ⠜⠞⠍⠁  [38;5;101m⠈⠬[38;5;137m⠝[38;5;101m⠙⠂  [38;5;60m⠸[38;5;66m⠫[38;5;60m⠓⠁[39m
+
+
+  [1mCurrent week (all models) [38;5;248m· [38;5;153mUp to #x [0m[38;5;248m· Resets Dec ## at[39m
+[38;5;248m  #pm (xxxx/xxxxx)[39m
+  [38;5;153mUp to #x usage until Jan #, #pm PT · Terms apply:[39m
+[38;5;153m  clau.de/#x-terms[39m
+[38;5;153m  [48;5;102m░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░[38;5;231m┃[38;5;153m               [39m[49m
+  ##% used [38;5;248m· day # of #[39m
+
+  [1mWhat's contributing to your usage?[0m
+  [38;5;248mApproximate · sessions on this computer only[39m
+
+  [38;5;231m✳ [39mScanning local sessions…
+
+  [38;5;248mFast mode draws from usage credits, even if your plan[39m
+[38;5;248m  has usage left.[39m
+
+  [38;5;248mPer-model breakdown unavailable (rate limited until[39m
+[38;5;248m  #:##pm)[39m
+
+  [1mSession[0m
+  [1mEstimated cost:         [0m$#.####
+  [1mTotal duration (API):   [0m#s
+  [1mTotal duration (wall):  [0m##s
+  [1mTotal code changes:[0m     # lines added, # lines removed
+  [1mUsage:[0m                  # input, # output, # cache read,
+                          # cache write
+
+
+  [1mPlugin skill-listing footprint[0m
+  [38;5;248mWhat each plugin's skill descriptions add to the system[39m
+[38;5;248m  prompt (cached input after the first turn). Agents and[39m
+[38;5;248m  MCP tools not yet counted.[39m
+
+  [38;5;248mcodex                 [39m      [38;5;248m# skills · ~## tok/turn[39m
+[38;5;248m  code-review[39m                 [38;5;248m# skill · ~## tok/turn[39m       [38;5;248m↓
+=== w76-help
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · ]8;id=w3bza6;https://claude.ai/\/rc[39m]8;;\
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mHelp [38;5;16m[48;5;153m General [0m  Commands   Custom commands
+
+  Claude understands your codebase, makes edits with your permission, and
+  runs commands — right from your terminal.
+
+  [38;5;248mNew here? Run [38;5;153m/powerup [38;5;248mto learn the features most people miss.[39m
+
+[38;5;248m  [1m[39mShortcuts[0m
+[1m  [0m! for shell mode     esc twice to clear input      ctrl+shift+_ to undo
+  / for commands       shift+tab to cycle modes      ctrl+z to suspend
+  @ for file paths     ctrl+x =/- to change effort   ctrl+v to paste
+  /btw for side        ctrl+o to see full            images
+  question             transcript                    opt+p to switch model
+  shift+← to select    ctrl+t to toggle tasks        opt+o to toggle fast
+  text                 \ then enter to add a line    mode
+  ctrl+] to open the                          [38;5;248m [39m      ctrl+s to stash
+  link at the cursor                                 prompt
+                                                     ctrl+g to edit in
+                                                     $EDITOR
+                                                     /keybindings to
+                                                     customize
+
+  For more help: ]8;id=sdguk7;https://code.claude.com/docs/en/overview\https://code.claude.com/docs/en/overview]8;;\
+
+  [38;5;248mSomething else? Use /feedback to report bugs or request features.[39m
+
+  [38;5;248m←/→ to switch · esc to close[39m
+=== w76-hooks
+
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mHooks[0m
+  [38;5;248m26 hooks on 10 events[39m
+
+[38;5;248m  This menu is read-only. To add or change a hook, edit settings.json or[39m
+[38;5;248m  ask Claude. ]8;id=1pj8vua;https://code.claude.com/docs/en/hooks\Learn more[39m]8;;\
+
+    [1mPreToolUse  [0m[38;5;248mbefore tool execution[39m
+[38;5;248m  [38;5;153m❯ [38;5;248m[User]   [38;5;153m'/xxx/xxxxxxxx/xxx/xxxxx-xx…   [38;5;248mAskUserQuestion · command[39m
+[38;5;248m    [User]   [39mxxxx "[xxx] xxxx=$(xxxxxxxx…   [38;5;248mBash · command[39m
+[38;5;248m    [User]   [39m/xxx/xxxx /xxxxx/xxxxxxxxxx…   [38;5;248mBash · command[39m
+[38;5;248m    [User]   [39m/xxx/xxx/xxxxxxx /xxxxx/xxx…   [38;5;248mBash · command[39m
+[38;5;248m    [User]   [39m/xxx/xxx/xxxxxxx /xxxxx/xxx…   [38;5;248mBash · command[39m
+[38;5;248m    [User]   [39m/xxx/xxx/xxxxxxx /xxxxx/xxx…   [38;5;248mBash · command[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/xxxxx-xx…   [38;5;248mExitPlanMode · command[39m
+[38;5;248m    [User]   [39m/xxx/xxxxxxxx/xxx/xxxx /xxx…   [38;5;248mRead · command[39m
+
+[38;5;248m    [1m[39mPostToolUse  [0m[38;5;248mafter tool execution[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/xxxxx-xx…   [38;5;248mAskUserQuestion · command[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/xxxxx-xx…   [38;5;248mExitPlanMode · command[39m
+[38;5;248m    [User]   [39mxxxx '[xxxxxxx] xxxxxx ｘｘ…   [38;5;248mxxx__xxxxxxx__xxxxxx[39m
+[38;5;248m    [User]   [39mxx xxxx "$xxxxxx_xxxx_xxxxx…   [38;5;248mWrite|Edit · command[39m
+[38;5;248m    [User]   [39mxx xxxx "$xxxxxx_xxxx_xxxxx…   [38;5;248mWrite|Edit · command[39m
+
+[38;5;248m    [1m[39mNotification  [0m[38;5;248mwhen notifications are sent[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/xxxxx-xx…   [38;5;248mpermission_prompt · command[39m
+
+[38;5;248m    [1m[39mUserPromptSubmit  [0m[38;5;248mwhen the user submits a prompt[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/xxxxx-xx…   [38;5;248mcommand[39m
+
+    [1mSessionStart  [0m[38;5;248mwhen a new session is started[39m
+    [38;5;248m[User]   [39m'/xxx/xxxxxxxx/xxx/xxxxx-xx…   [38;5;248mcommand[39m
+    [38;5;248m[Plugin] [39mxxxx "${xxxxxx_xxxxxx_xxxx}…   [38;5;248mxxxxx@xxxxxx-xxxxx[39m
+    [38;5;248m[User]   [39mxxxx '/xxxxx/xxxxxxxxxxx/.x…   [38;5;248m* · command[39m
+
+    [1mStop  [0m[38;5;248mright before Claude concludes its response[39m
+[38;5;248m    [User]   [39m'/xxx/xxxxxxxx/xxx/xxxxx-xx…   [38;5;248mcommand[39m
+    [38;5;248m[User]   [39m/xxx/xxx/xxxxxxx /xxxxx/xxx…   [38;5;248mcommand[39m
+    [38;5;248m[Plugin] [39mxxxx "${xxxxxx_xxxxxx_xxxx}…   [38;5;248mxxxxx@xxxxxx-xxxxx[39m
+
+    [38;5;248m↓ 6 more[39m
+
+  [38;5;248m↑/↓ to navigate · enter to view · esc to close[39m
+=== w76-mcp
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · ]8;id=w3bza6;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mMCP servers[0m
+[1m  [0m[38;5;248m7 servers[39m
+
+[38;5;248m    [1m[39mUser MCPs [0m[38;5;248m(/fixture/workspace/xxxxxxxxxxxx)[39m
+[38;5;248m  [38;5;153m❯ [38;5;114m✔ [38;5;153mxxxxx-xxxxxx[39m                  [38;5;248m9 tools[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxx                       [38;5;248m22 tools[39m
+
+[38;5;248m    [1m[39mPlugin MCPs [0m[38;5;248m(/plugin to manage)[39m
+[38;5;248m    [38;5;114m✔ [39measel                         [38;5;248m1 tool[39m
+[38;5;248m    [38;5;114m✔ [39mplugin:claude-platform:docs   [38;5;248m4 tools[39m
+
+[38;5;248m    [1m[39mOther MCPs[0m
+[1m    [0m[38;5;114m✔ [39mclaude-artifacts              [38;5;248m43 tools[39m
+[38;5;248m    [38;5;114m✔ [39mclaude-in-chrome              [38;5;248m20 tools[39m
+[38;5;248m    ◯ [39mcomputer-use
+
+  [38;5;248mLearn more: ]8;id=c415zw;https://code.claude.com/docs/en/mcp\https://code.claude.com/docs/en/mcp[39m]8;;\
+
+[38;5;248m  ↑/↓ to navigate · enter to view · esc to close[39m
+=== w76-memory
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · ]8;id=w3bza6;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/skills[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mNo changes[39m
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/plugin[38;5;242m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[39m[49m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mMemory[0m
+
+[1m  [0m[38;5;248m❯ [39mAuto-memory  [38;5;248moff[39m
+[38;5;248m    CLAUDE_CODE_DISABLE_AUTO_MEMORY is set[39m
+
+  [38;5;153m❯ User instructions[39m      [38;5;248mSaved in /fixture/xxxxxxxxxx[39m
+[38;5;248m    [39mProject instructions   [38;5;248mSaved in ./CLAUDE.md[39m
+
+  [38;5;248mLearn more: ]8;id=1qzeytb;https://code.claude.com/docs/en/memory\https://code.claude.com/docs/en/memory[39m]8;;\
+
+[38;5;248m  ↑/↓ to navigate · enter to select · esc to close[39m
+=== w76-permissions
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · ]8;id=w3bza6;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mPermissions  [0mRecently blocked  [1m[38;5;16m[48;5;153m Allow [0m  Ask   Deny   Auto mode
+               Workspace
+
+  Claude Code won't ask before using allowed tools.
+
+  [38;5;248m⌕ type to search[39m
+
+  [38;5;248m❯ [39mAdd a new rule…
+    xxx__xxxxxxxx-xxx__xxx_xx_xxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxx
+    xxx__xxxxxxxx-xxx__xxx_xxxx_xxxxxxx
+    xxx__xxxxxxxx-xxx__xxx_xxxx
+    [38;5;248m↓ 32 more[39m
+
+  [38;5;248m↓ to navigate · ←/→ to switch · / to search · esc to close[39m
+=== w76-plugin
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/skills[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mNo changes[39m
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mPlugins [7m Discover [0m  Installed   Built-in   Marketplaces   Errors
+           Stats
+
+  [38;5;248m1 mod active · moshi-hook[39m
+
+[38;5;248m  ⌕ Search plugins…[39m
+
+   [1m[38;5;153mAll 6892 [0m[38;5;248m· Anthropic Directory 6784 · claude-plugins-official 310 ·[39m
+[38;5;248m   claude-code-lsps 28  (ctrl+s to filter by marketplace)[39m
+
+[38;5;248m  [38;5;153m❯ [39m[ ] [38;5;153mSuperpowers[39m                             [38;5;248mAnthropic Directory[39m
+        [38;5;248mCore skills library for Claude Code: TDD, debugging, collabora…[39m
+[38;5;248m    [39m[ ] context7                                [38;5;248mAnthropic Directory[39m
+        [38;5;248mUpstash Context7 MCP server for up-to-date documentation looku…[39m
+[38;5;248m    [39m[ ] skill-creator                           [38;5;248mAnthropic Directory[39m
+        [38;5;248mCreate new skills, improve existing skills, and measure skill …[39m
+[38;5;248m    [39m[ ] code-simplifier                         [38;5;248mAnthropic Directory[39m
+        [38;5;248mAgent that simplifies and refines code for clarity, consistenc…[39m
+[38;5;248m    [39m[ ] playwright                              [38;5;248mAnthropic Directory[39m
+        [38;5;248mBrowser automation and end-to-end testing MCP server by Micros…[39m
+[38;5;248m    [39m[ ] github                                  [38;5;248mAnthropic Directory[39m
+        [38;5;248mOfficial GitHub MCP server for repository management. Create i…[39m
+[38;5;248m    [39m[ ] Vercel                                  [38;5;248mAnthropic Directory[39m
+        [38;5;248mBuild and deploy web apps and agents[39m
+[38;5;248m    [39m[ ] claude-md-management                    [38;5;248mAnthropic Directory[39m
+        [38;5;248mTools to maintain and improve CLAUDE.md files - audit quality,…[39m
+[38;5;248m    [39m[ ] Security Guidance                       [38;5;248mAnthropic Directory[39m
+        [38;5;248mSecurity review for Claude-generated code. Pattern-based warni…[39m
+[38;5;248m    [39m[ ] feature-dev                             [38;5;248mAnthropic Directory[39m
+        [38;5;248mComprehensive feature development workflow with specialized ag…[39m
+[38;5;248m    [39m[ ] typescript-lsp                          [38;5;248mclaude-plugins-official[39m
+        [38;5;248mTypeScript/JavaScript language server for enhanced code intell…[39m
+[38;5;248m    [39m[ ] claude-code-setup                       [38;5;248mAnthropic Directory[39m
+        [38;5;248mAnalyze codebases and recommend tailored Claude Code automatio…[39m
+[38;5;248m    [39m[ ] ralph-loop                              [38;5;248mAnthropic Directory[39m
+        [38;5;248mContinuous self-referential AI loops for interactive iterative…[39m
+[38;5;248m    [39m[ ] figma                                   [38;5;248mclaude-plugins-official[39m
+        [38;5;248mFigma design platform integration. Access design files, extrac…[39m
+[38;5;248m    ↓ 6878 more[39m
+
+  [38;5;248mspace to toggle · / to search · enter to select · esc to close[39m
+=== w76-resume
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · ]8;id=w3bza6;https://claude.ai/\/rc[39m]8;;\
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mResume session[0m
+
+[1m  [0m[38;5;248m⌕ type to search[39m
+    [38;5;248mnogit[39m
+
+  [38;5;248mNo sessions in this project yet[39m
+
+  [38;5;248mctrl+a to show all projects · ctrl+b to only show current branch · esc[39m
+[38;5;248m  to close[39m
+=== w76-rewind
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · ]8;id=w3bza6;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/skills[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mNo changes[39m
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/plugin[38;5;242m
+
+[38;5;240m❯[38;5;242m [38;5;243m/memory[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mClosed memory[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mRewind[0m
+
+  Restore the code and/or conversation to the point before…
+
+    /plugin
+    [38;5;248mNo code changes
+
+[39m  [38;5;153m❯ [3m(current)[0m
+
+
+
+  [38;5;248m↑/↓ to navigate · enter to continue · esc to cancel[39m
+=== w76-skills
+
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mSkills[0m
+  [38;5;248m56 skills[39m
+
+[38;5;248m  ⌕ Search skills…[39m
+
+  [38;5;153m❯ [38;5;114m✔ [38;5;153mxxxxxxx-xxxxxx-xxxxxxx[39m            [38;5;248mclaude.ai sync · ~260 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxxxx-xxxxxx:xxxxxxxx-xxx     [38;5;248mclaude.ai sync · ~320 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxxxx-xxxxxx:xxxx-xxxxxxxx    [38;5;248mclaude.ai sync · ~200 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxx-xx-xxxxxxx                  [38;5;248mclaude.ai sync · ~280 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxxx                    [38;5;248mclaude.ai sync · ~260 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx                              [38;5;248mclaude.ai sync · ~340 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx                              [38;5;248mclaude.ai sync · ~320 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxxxxx                  [38;5;248mclaude.ai sync · ~330 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxx                     [38;5;248mclaude.ai sync · ~60 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxx-xxxxxx-xxxxxxx             [38;5;248mclaude.ai sync · ~280 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxxxx                           [38;5;248mclaude.ai sync · ~120 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxx                               [38;5;248mclaude.ai sync · ~150 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx                              [38;5;248mclaude.ai sync · ~330 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxxx-xxxxxxx                     [38;5;248mclaude.ai sync · ~120 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxxx                              [38;5;248mclaude.ai sync · ~320 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mcodex:codex-cli-runtime           [38;5;248mlocked by plugin · ~40 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mcodex:codex-result-handling       [38;5;248mlocked by plugin · ~30 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mcodex:gpt-5-4-prompting           [38;5;248mlocked by plugin · ~60 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mfrontend-design:frontend-design   [38;5;248mlocked by plugin · ~80 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korean:humanize          [38;5;248mlocked by author · user-only[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korean:humanize-korean   [38;5;248mlocked by plugin · ~230 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korean:humanize-redo     [38;5;248mlocked by author · user-only[39m
+[38;5;248m    [38;5;114m✔ [39mhumanize-korean:humanize-scan     [38;5;248mlocked by plugin · ~110 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mplayground:playground             [38;5;248mlocked by plugin · ~100 tokens[39m
+[38;5;248m    [38;5;114m✔ [39mxxx-xxxxxxx                       [38;5;248muser · ~20 tokens[39m
+    [38;5;114m✔ [39mxxxxxxxxx-xxxxx-xxxxxxxx          [38;5;248muser · ~60 tokens[39m
+    [38;5;114m✔ [39mxxxxxxxxx-xxxx-xxxxxx-xxxxxx      [38;5;248muser · ~50 tokens[39m
+    [38;5;114m✔ [39mxxxxxxxxx-xxxxx-xxxxx             [38;5;248muser · ~70 tokens[39m
+    [38;5;114m✔ [39mxxxxxxxxx-xxxxx-xxx               [38;5;248muser · ~30 tokens[39m
+    [38;5;248m↓ 27 more[39m
+
+  [38;5;248mPlugin skills are managed via /plugin[39m
+
+  [38;5;248m/computer-use and /deep-research are taken by other commands or[39m
+  [38;5;248munavailable in this session, so they don't run your claude.ai skills.[39m
+
+  [38;5;248mspace to change · / to search · t to sort · esc to close[39m
+=== w76-status
+ [38;5;240m▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · ]8;id=w3bza6;https://claude.ai/\/rc[39m]8;;\
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mSettings [38;5;16m[48;5;153m Status [0m  Config   Usage   Stats
+
+  [38;5;248mVersion:[39m                2.1.357
+  [38;5;248mSession name:[39m           [38;5;248m/rename to add a name[39m
+[38;5;248m  Session ID:[39m             xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+  [38;5;248mSession kind:[39m           interactive
+  [38;5;248mPeer address:[39m           uds:/fixture/xxxxxxxxxx.sock
+  [38;5;248mcwd:[39m                    /fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+                          xxxxxxxxxx
+  [38;5;248mLogin method:[39m           Claude Ultra account
+  [38;5;248mOrganization:[39m           x@example.invalid's Organization
+  [38;5;248mEmail:[39m                  x@example.invalid
+  [38;5;248mCloud sessions:[39m         GitHub connected
+  [38;5;248mProxy:[39m                  http://xxxxxxxxxxx.invalid/
+  [38;5;248mAdditional CA cert(s):  [39m/fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+                          x.pem
+
+  [38;5;248mModel:[39m                  haiku (claude-haiku-5-5) · claude-sonnet-5-6 in
+                          plan mode
+  [38;5;248mMCP servers:[39m            [38;5;114m6 connected[39m, [38;5;248m1 disabled · /mcp[39m
+[38;5;248m  Setting sources:[39m        User settings
+  [38;5;248mAuto mode server:[39m       Disabled
+
+  [1mSystem diagnostics[0m
+  [38;5;220m⚠ /fixture/workspace/xxxxxxxxxxxxxxxxx was not created by the native[39m
+[38;5;220m    installer (it is not a symlink into the versions/ directory), so[39m
+[38;5;220m    auto-update leaves it untouched.[39m
+[38;5;220m    [38;5;248mIf you put a launcher wrapper there on purpose, this is expected — new[39m
+[38;5;248m    versions still install under $XDG_DATA_HOME/claude/versions, your[39m
+[38;5;248m    launcher decides what runs, and automatic version cleanup is disabled[39m
+[38;5;248m    on this machine (the installer cannot tell which version your launcher[39m
+[38;5;248m    needs, so it keeps them all). To let Claude Code manage the launcher[39m
+[38;5;248m    again, remove /fixture/workspace/xxxxxxxxxxxxxxxxx and run `claude[39m
+[38;5;248m    update`.[39m
+
+[38;5;248m  ←/→ to switch · esc to close[39m
+
+
+
+
+
+
+=== w76-tasks
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.357[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 with high effort · Claude Ultra[39m
+[38;5;240m ▝▝   ▝▝   /fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · ]8;id=w3bza6;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mBackground[0m
+
+  [38;5;248mNo tasks currently running[39m
+
+  [38;5;153m❯ Earlier in this session[39m [38;5;153m(0)[39m
+
+  [38;5;248mesc to close[39m
+=== w76-usage
+
+     [38;5;242mDocs: [38;5;23m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\https://code.claude.com/docs/en/sub-agents[39m]8;;\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mSettings  [0mStatus   Config  [1m[38;5;16m[48;5;153m Usage [0m  Stats
+
+
+  [38;5;244m⠉⠒⠢⡤⠤⢄⣀⣀⣀⣀⠤⠤⠤⠒⠊⠉⠒⠢⡤⠤⢄⣀⣀⣀⣀⠤⠔⠒⠉⠑⠒⢤⠤⠤⣀⣀⣀⣀⡠⠤⠒⠊⠉⠒⢤⠤⠤⣀⣀⣀⣀⡠⠤⠤⠔⠊⠉⠒⠢⡤⠤⣀⣀⣀⣀⡠⠤⠤⠔⠒⠤⠤[39m
+[38;5;244m   [38;5;95m⡰⢏[38;5;210m●[38;5;95m⡦⠣ [38;5;101m⣂[38;5;137m⠶[38;5;221m●[38;5;137m⡴[38;5;101m⣠    [38;5;60m⢈[38;5;66m⣨[38;5;75m●[38;5;66m⠧[38;5;60m⠃ [38;5;59m⣂[38;5;65m⣋[38;5;78m●[38;5;65m⣢[38;5;59m⠥  [38;5;95m⣐[38;5;132m⠮[38;5;211m●[38;5;132m⢣[38;5;95m⠲ ⡈⡜[38;5;210m●[38;5;95m⣒⠇  [38;5;101m⢰[38;5;137m⢜[38;5;221m●[38;5;137m⣑[38;5;101m⠣ [38;5;60m⡤[38;5;66m⢎[38;5;75m●[38;5;66m⣩[38;5;60m⡑    [38;5;59m⢌[38;5;65m⢧[38;5;78m●[38;5;65m⡮[38;5;59m⡃[38;5;95m⣀[38;5;132m⡎[38;5;211m●[38;5;132m⠟[38;5;95m⢢    ⡊[39m
+[38;5;95m   ⠈⠋⠙⠥⠂ [38;5;101m⠐⠙[38;5;137m⠚[38;5;101m⠥[39m     [38;5;60m⠐⠩[38;5;66m⠹[38;5;60m⠕⠂ [38;5;59m⠈⠍[38;5;65m⠝[38;5;59m⠥⠂  [38;5;95m⠐⠍[38;5;132m⠹[38;5;95m⠇⠁  ⠜⠞⠍⠁  [38;5;101m⠈⠬[38;5;137m⠝[38;5;101m⠙⠂  [38;5;60m⠸[38;5;66m⠫[38;5;60m⠓⠁    [38;5;59m⠐⠬[38;5;65m⠓[38;5;59m⠇⠂[38;5;95m⠐⠜[38;5;132m⠳[38;5;95m⠣[39m     [38;5;95m⠈[39m
+
+
+  [1mCurrent week (all models) [38;5;248m· [38;5;153mUp to #x
+  [0m[38;5;153m[48;5;102m░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░[38;5;231m┃[38;5;153m             [39m[49m ##% used
+  [38;5;248mResets Dec ## at #pm (xxxx/xxxxx) · day # of #[39m
+[38;5;248m  [38;5;153mUp to #x usage until Jan #, #pm PT · Terms apply: clau.de/#x-terms[39m
+
+  [1mWhat's contributing to your usage?[0m
+[1m  [0m[38;5;248mApproximate · sessions on this computer only[39m
+
+  [38;5;231m✢ [39mScanning local sessions…
+
+  [38;5;248mFast mode draws from usage credits, even if your plan has usage left.[39m
+
+[38;5;231m  [38;5;248mPer-model breakdown unavailable (rate limited until #:##pm)[39m
+
+  [1mSession[0m
+[1m  Estimated cost:         [0m$#.####
+  [1mTotal duration (API):   [0m#s
+  [1mTotal duration (wall):  [0m##s
+  [1mTotal code changes:[0m     # lines added, # lines removed
+  [1mUsage:[0m                  # input, # output, # cache read, # cache write
+
+
+  [1mPlugin skill-listing footprint[0m
+  [38;5;248mWhat each plugin's skill descriptions add to the system prompt (cached[39m
+  [38;5;248minput after the first turn). Agents and MCP tools not yet counted.[39m
+
+  [38;5;248mcodex [39m                      [38;5;248m# skills · ~## tok/turn[39m
+[38;5;248m  code-review[39m                 [38;5;248m# skill · ~## tok/turn[39m
+
+  Total                       ~## tok/turn
+
+  [38;5;248m←/→ to switch · r to retry · esc to close[39m
+
+
+=== nm-idle
+ [38;5;231m [39m             [38;5;102m⡀[39m      [38;5;102m [39m                               [38;5;146m⠄[39m                    [38;5;102m⡀
+[39m [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with high effort · Claude Ultra[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · [38;5;114m]8;id=1dusnxp;https://claude.ai/\/rc[39m]8;;\
+        [38;5;146m⠄[39m
+                                                          [38;5;146m⠐[39m          [38;5;145m*[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                         [38;5;248m/snow to turn off[39m
+  [38;5;248mtmux focus-events off · add 'set -g focus-events on' to /fixture/xxx an…[39m
+[38;5;244m─────────────────────────────────────────────────────────── 판독 시험 이름 ─
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#% [2m[38;5;248m│ [0m[38;5;222m$#.##[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F: [38;5;151m#% [38;5;248m(#d##h)[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx[39m
+  [38;5;249mMCP: 2[39m
+[38;5;244m  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m
+=== nm-typed
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with high effort · Claude Ultra[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · [38;5;114m]8;id=1dusnxp;https://claude.ai/\/rc[39m]8;;\
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  [38;5;248mtmux focus-events off · add 'set -g focus-events on' to /fixture/xxx an…[39m
+[38;5;244m─────────────────────────────────────────────────────────── 판독 시험 이름 ─
+[39m❯ 붙여 둔 글입니다
+[38;5;244m────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#% [2m[38;5;248m│ [0m[38;5;222m$#.##[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F: [38;5;151m#% [38;5;248m(#d##h)[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx[39m
+  [38;5;249mMCP: 2[39m
+[38;5;244m  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m
+=== nm43-idle
+         [38;5;102m [39m            [38;5;231m  [38;5;102m⠂[39m
+[38;5;146m     [39m   [38;5;102m⠂[39m  [1mClaude Code [0m[38;5;248mv2.1.357[39m           [38;5;102m⠐
+[38;5;248m [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [38;5;248mHaiku 5.5 with high effort[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mClaude Ultra[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxx[39m
+                                 [38;5;146m⠄[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                        [38;5;248m/snow to turn off[39m
+  [38;5;248mtmux focus-events off · add 'set -g fo…[39m
+[38;5;244m────────────────────────── 판독 시험 이름 ─
+[39m❯ 
+[38;5;244m───────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#…[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F:…[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx
+[39m  [38;5;249mMCP: 2[39m
+[38;5;244m  [38;5;211m⏵⏵ bypass permissions on[39m
+=== nm43-typed
+
+[38;5;146m     [39m   [38;5;102m  [39m [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;248m [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [38;5;248mHaiku 5.5 with high effort[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mClaude Ultra[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxx[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  [38;5;248mtmux focus-events off · add 'set -g fo…[39m
+[38;5;244m────────────────────────── 판독 시험 이름 ─
+[39m❯ 붙여 둔 글입니다
+[38;5;244m───────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#…[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F:…[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx
+[39m  [38;5;249mMCP: 2[39m
+[38;5;244m  [38;5;211m⏵⏵ bypass permissions on[39m
+=== stop-nm
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with high effort · Claude Ultra[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · [38;5;114m]8;id=1dusnxp;https://claude.ai/\/rc[39m]8;;\
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                              [38;5;248mctrl+y to paste deleted text[39m
+[38;5;244m─────────────────────────────────────────────────────────── 판독 시험 이름 ─
+[39m❯ 하나부터 스물까지 한 줄에 하나씩 세어 줘
+[38;5;244m────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#% [2m[38;5;248m│ [0m[38;5;222m$#.##[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F: [38;5;151m#% [38;5;248m(#d##h)[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx[39m
+  [38;5;249mMCP: 2[39m
+[38;5;244m  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m
+=== w43-idle
+                      [38;5;145m*  [38;5;146m⠄[39m
+[38;5;146m     [39m      [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;248m [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [38;5;248mHaiku 5.5 with high effort[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mClaude Ultra[39m           [38;5;146m⡀[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxx[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                        [38;5;248m/snow to turn off[39m
+  [38;5;248mtmux focus-events off · add 'set -g fo…[39m
+[38;5;244m───────────────────────────────────────────
+[39m❯ 
+[38;5;244m───────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#…[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F:…[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx
+[39m  [38;5;249mMCP: 2[39m
+[38;5;244m  [38;5;211m⏵⏵ bypass permissions on[39m
+=== w43-agents
+
+           [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;248m [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [38;5;248mHaiku 5.5 with high effort[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mClaude Ultra[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxx[39m
+
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/resume[39m [49m
+  [38;5;248m⎿  [39mResume cancelled
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/skills[39m
+[49m  [38;5;248m⎿  [39mNo changes
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/plugin[39m
+
+[38;5;248m❯[39m [38;5;231m/memory[39m
+[49m  [38;5;248m⎿  [39mClosed memory
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/agents[39m
+[49m  [38;5;248m⎿  [39mThe /agents wizard has been removed.
+
+     Ask Claude to create or update
+     subagents for you (e.g. "create a
+     code-reviewer subagent that ..."),
+     or edit the files directly:
+       • .claude/agents/       (this
+     project)
+       • /fixture/xxxxxxxx     (all
+     projects)
+
+     Docs: [94m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\https://code.claude.com/docs/en/]8;;\
+[39m     [94m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\sub-agents[39m]8;;\
+
+
+
+
+[38;5;244m───────────────────────────────────────────
+[39m❯ 
+[38;5;244m───────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#…[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F:…[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx
+[39m  [38;5;249mMCP: 2 [2m[38;5;248m│ [0m[38;5;249mTools: 0 done[39m
+[38;5;249m  [38;5;211m⏵⏵ bypass permissions on[39m
+=== w43-context
+       • .claude/agents/       (this
+     project)
+       • /fixture/xxxxxxxx     (all
+     projects)
+
+     Docs: [94m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\https://code.claude.com/docs/en/]8;;\
+[39m     [94m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\sub-agents[39m]8;;\
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/context[39m [49m
+  [38;5;248m⎿  [1m[39mContext usage[0m
+[1m     [0m[38;5;244m⛀ [38;5;248m⛀ [38;5;37m⛀ [38;5;35m⛀ [38;5;153m⛀   [39mHaiku #.#
+     [38;5;220m⛀ [38;5;140m⛀ [38;5;248m⛶ ⛶ ⛶   claude-haiku-5-5[39m
+[38;5;248m     ⛶ ⛶ ⛶ ⛶ ⛶   ##.#k/###k tokens (#%)[39m
+[38;5;248m     ⛶ ⛶ ⛶ ⛶ ⛶[39m
+     [38;5;248m⛶ ⛶ ⛶ ⛝ ⛝   Estimated tokens by[39m
+                 [38;5;248mcategory[39m
+                 [38;5;244m⛁ [39mSystem prompt:
+                   [38;5;248m4.4k (0.9%)[39m
+     [38;5;248m            ⛁ [39mSystem tools: [38;5;248m##k (#%)[39m
+     [38;5;248m            [38;5;37m⛁ [39mMCP tools: [38;5;248m#.#k (#%)[39m
+                 [38;5;35m⛁ [39mMCP server instructions:
+
+               [38;5;248m4.4k (0.9%)[39m
+             [38;5;153m⛁ [39mCustom agents:
+               [38;5;248m2.9k (0.6%)[39m
+             [38;5;220m⛁ [39mSkills: [38;5;248m#.#k (#%)[39m
+             [38;5;140m⛁ [39mMessages: [38;5;248m#.#k (#.#%)[39m
+     [38;5;248m        ⛶ [39mFree space: [38;5;248m###.#k (##%)[39m
+             [38;5;248m⛝ Autocompact buffer:[39m
+               [38;5;248m33k (7%)[39m
+[38;5;248m     [1m[39mAuto-compact window:  [0m500k tokens
+
+     [38;5;248m99 MCP tools (loaded on-demand) · 14[39m
+[38;5;248m     agents · 74 skills[39m
+[38;5;248m     /context all to expand[39m
+
+[38;5;244m───────────────────────────────────────────
+[39m❯ 
+[38;5;244m───────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#…[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F:…[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx
+[39m  [38;5;249mMCP: 2 [2m[38;5;248m│ [0m[38;5;249mTools: 0 done[39m
+  [38;5;211m⏵⏵ bypass permissions on[39m
+=== w60-idle
+                               [38;5;145m*[39m   [38;5;146m⠄[39m
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with high effort · Claude Ultra[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxxxxxxxxxxxxxxxxx · [38;5;114m]8;id=jvhb4w;https://claude.ai/\/rc[39m]8;;\
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                         [38;5;248m/snow to turn off[39m
+  [38;5;248mtmux focus-events off · add 'set -g focus-events on' to…[39m
+[38;5;244m────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#% [2m[38;5;248m│ [0m[38;5;222m$#.##[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F: [38;5;151m#% [38;5;248m(#d##h)[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx[39m
+  [38;5;249mMCP: 2[39m
+[38;5;244m  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m
+=== w60-agents
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with high effort · Claude Ultra[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxxxxxxxxxxxxxxxxx · [38;5;114m]8;id=jvhb4w;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/resume[39m [49m
+  [38;5;248m⎿  [39mResume cancelled
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/skills[39m [49m
+  [38;5;248m⎿  [39mNo changes
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/plugin[39m
+
+[38;5;248m❯[39m [38;5;231m/memory[39m [49m
+  [38;5;248m⎿  [39mClosed memory
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/agents[39m
+[49m  [38;5;248m⎿  [39mThe /agents wizard has been removed.
+
+     Ask Claude to create or update subagents for you (e.g.
+     "create a code-reviewer subagent that ..."),
+     or edit the files directly:
+       • .claude/agents/       (this project)
+       • /fixture/xxxxxxxx     (all projects)
+
+     Docs: [94m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\https://code.claude.com/docs/en/sub-agents[39m]8;;\
+
+
+
+
+
+
+
+
+
+[38;5;244m────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#% [2m[38;5;248m│ [0m[38;5;222m$#.##[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F: [38;5;151m#% [38;5;248m(#d##h)[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx[39m
+  [38;5;249mMCP: 2 [2m[38;5;248m│ [0m[38;5;249mTools: 0 done[39m
+[38;5;249m  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m
+=== w60-context
+
+  [38;5;248m⎿  [39mClosed memory
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/agents[39m
+[49m  [38;5;248m⎿  [39mThe /agents wizard has been removed.
+
+     Ask Claude to create or update subagents for you (e.g.
+     "create a code-reviewer subagent that ..."),
+     or edit the files directly:
+       • .claude/agents/       (this project)
+       • /fixture/xxxxxxxx     (all projects)
+
+     Docs: [94m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\https://code.claude.com/docs/en/sub-agents[39m]8;;\
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/context[39m [49m
+  [38;5;248m⎿  [1m[39mContext usage[0m
+     [38;5;244m⛀ [38;5;248m⛀ [38;5;37m⛀ [38;5;35m⛀ [38;5;153m⛀   [39mHaiku #.#
+     [38;5;220m⛀ [38;5;140m⛀ [38;5;248m⛶ ⛶ ⛶   claude-haiku-5-5[39m
+     [38;5;248m⛶ ⛶ ⛶ ⛶ ⛶  [39m [38;5;248m##.#k/###k tokens (#%)[39m
+     [38;5;248m⛶ ⛶ ⛶ ⛶ ⛶[39m
+     [38;5;248m⛶ ⛶ ⛶ ⛝ ⛝ [39m [38;5;248m Estimated tokens by category[39m
+                 [38;5;244m⛁ [39mSystem prompt: [38;5;248m#.#k (#.#%)[39m
+                 [38;5;248m⛁ [39mSystem tools: [38;5;248m##k (#%)[39m
+       [38;5;248m          [38;5;37m⛁ [39mMCP tools: [38;5;248m#.#k (#%)[39m
+                 [38;5;35m⛁ [39mMCP server instructions: [38;5;248m#.#k (#.#%)[39m
+                 [38;5;153m⛁ [39mCustom agents: [38;5;248m#.#k (#.#%)[39m
+     [38;5;248m            [38;5;220m⛁ [39mSkills: [38;5;248m#.#k (#%)[39m
+                 [38;5;140m⛁ [39mMessages: [38;5;248m#.#k (#.#%)[39m
+                 [38;5;248m⛶ [39mFree space: [38;5;248m###.#k (##%)[39m
+                 [38;5;248m⛝ Autocompact buffer: ##k (#%)[39m
+
+     [1mAuto-compact window:  [0m500k tokens
+
+     [38;5;248m99 MCP tools (loaded on-demand) · 14 agents · 74 skills
+     /context all to expand[39m
+
+[38;5;244m────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#% [2m[38;5;248m│ [0m[38;5;222m$#.##[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F: [38;5;151m#% [38;5;248m(#d##h)[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx[39m
+  [38;5;249mMCP: 2 [2m[38;5;248m│ [0m[38;5;249mTools: 0 done[39m
+  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m
+=== w76-idle
+ [38;5;231m✻[39m                    [38;5;145m*[39m                 [38;5;145m*[39m   [38;5;145m [38;5;146m⡀[39m
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with high effort · Claude Ultra[39m    [38;5;146m [38;5;102m⠄ ⠂[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · [38;5;114m]8;id=w3bza6;https://claude.ai/\/rc[39m]8;;\
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                         [38;5;248m/snow to turn off[39m
+  [38;5;248mtmux focus-events off · add 'set -g focus-events on' to /fixture/xxx an…[39m
+[38;5;244m────────────────────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#% [2m[38;5;248m│ [0m[38;5;222m$#.##[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F: [38;5;151m#% [38;5;248m(#d##h)[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx[39m
+  [38;5;249mMCP: 2[39m
+[38;5;244m  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m
+=== w76-agents
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with high effort · Claude Ultra[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/fixture/workspace/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · [38;5;114m]8;id=w3bza6;https://claude.ai/\/rc[39m]8;;\
+
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/resume[39m [49m
+  [38;5;248m⎿  [39mResume cancelled
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/skills[39m [49m
+  [38;5;248m⎿  [39mNo changes
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/plugin[39m
+
+[38;5;248m❯[39m [38;5;231m/memory[39m [49m
+  [38;5;248m⎿  [39mClosed memory
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/agents[39m
+[49m  [38;5;248m⎿  [39mThe /agents wizard has been removed.
+
+     Ask Claude to create or update subagents for you (e.g. "create a
+     code-reviewer subagent that ..."),
+     or edit the files directly:
+       • .claude/agents/       (this project)
+       • /fixture/xxxxxxxx     (all projects)
+
+     Docs: [94m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\https://code.claude.com/docs/en/sub-agents[39m]8;;\
+
+
+
+
+
+
+
+
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#% [2m[38;5;248m│ [0m[38;5;222m$#.##[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F: [38;5;151m#% [38;5;248m(#d##h)[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx[39m
+  [38;5;249mMCP: 2 [2m[38;5;248m│ [0m[38;5;249mTools: 0 done[39m
+[38;5;249m  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m
+=== w76-context
+
+  [38;5;248m⎿  [39mClosed memory
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/agents[39m
+[49m  [38;5;248m⎿  [39mThe /agents wizard has been removed.
+
+     Ask Claude to create or update subagents for you (e.g. "create a
+     code-reviewer subagent that ..."),
+     or edit the files directly:
+       • .claude/agents/       (this project)
+       • /fixture/xxxxxxxx     (all projects)
+
+     Docs: [94m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\https://code.claude.com/docs/en/sub-agents[39m]8;;\
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/context[39m [49m
+  [38;5;248m⎿  [1m[39mContext usage[0m
+     [38;5;244m⛀ [38;5;248m⛀ [38;5;37m⛀ [38;5;35m⛀ [38;5;153m⛀   [39mHaiku #.#
+     [38;5;220m⛀ [38;5;140m⛀ [38;5;248m⛶ ⛶ ⛶   claude-haiku-5-5[39m
+     [38;5;248m⛶ ⛶ ⛶ ⛶ ⛶  [39m [38;5;248m##.#k/###k tokens (#%)[39m
+     [38;5;248m⛶ ⛶ ⛶ ⛶ ⛶[39m
+     [38;5;248m⛶ ⛶ ⛶ ⛝ ⛝ [39m [38;5;248m Estimated tokens by category[39m
+                 [38;5;244m⛁ [39mSystem prompt: [38;5;248m#.#k (#.#%)[39m
+     [38;5;248m            ⛁ [39mSystem tools: [38;5;248m##k (#%)[39m
+       [38;5;248m          [38;5;37m⛁ [39mMCP tools: [38;5;248m#.#k (#%)[39m
+                 [38;5;35m⛁ [39mMCP server instructions: [38;5;248m#.#k (#.#%)[39m
+                 [38;5;153m⛁ [39mCustom agents: [38;5;248m#.#k (#.#%)[39m
+     [38;5;248m            [38;5;220m⛁ [39mSkills: [38;5;248m#.#k (#%)[39m
+                 [38;5;140m⛁ [39mMessages: [38;5;248m#.#k (#.#%)[39m
+                 [38;5;248m⛶ [39mFree space: [38;5;248m###.#k (##%)[39m
+                 [38;5;248m⛝ Autocompact buffer: ##k (#%)[39m
+
+     [1mAuto-compact window:  [0m500k tokens
+
+     [38;5;248m99 MCP tools (loaded on-demand) · 14 agents · 74 skills[39m
+[38;5;248m     /context all to expand[39m
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;249m⏱ #m [2m[38;5;248m│ [0m[38;5;151m░░░░░░░░░░ [2m[38;5;248m│ [0m[38;5;151m#% [2m[38;5;248m│ [0m[38;5;248m#/#.#M [2m│ [0m[38;5;248m📦️ [38;5;210m#% [2m[38;5;248m│ [0m[38;5;222m$#.##[39m
+  [38;5;117m◆ Haiku [2m[38;5;248m│ [0m[38;5;222m⚠️ [2m[38;5;248m│ [0m[38;5;248m#d: [38;5;151m##% [38;5;248m(#d##h) [2m│ [0m[38;5;248m#d-F: [38;5;151m#% [38;5;248m(#d##h)[39m
+  [38;5;117m🔷️ [38;5;248mgpt-#.#-astra [2m│ [0m[38;5;248m#h: [38;5;151m##% [38;5;248m(#d##h)[39m
+  [38;5;222m📁️ xxxxx[39m
+  [38;5;249mMCP: 2 [2m[38;5;248m│ [0m[38;5;249mTools: 0 done[39m
+[38;5;249m  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m

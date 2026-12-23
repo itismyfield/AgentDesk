@@ -181,6 +181,14 @@ pub(super) fn session_update<'a>(params: &'a Value, session: &str) -> Option<Ses
     })
 }
 
+pub(super) fn tool_open(new_call: bool, status: Option<&str>) -> Option<bool> {
+    match status {
+        Some("completed" | "failed" | "cancelled" | "canceled") => Some(false),
+        Some("pending" | "in_progress") => Some(true),
+        _ => new_call.then_some(true),
+    }
+}
+
 pub(super) fn stream_update(
     update: SessionUpdate<'_>,
     executing: &mut HashSet<String>,
