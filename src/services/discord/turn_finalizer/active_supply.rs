@@ -1117,7 +1117,7 @@ impl EvidencePort for Port {
     fn save_ticketless(
         &self,
         origin: &NoticeOrigin,
-        first_input: u64,
+        first_input: Option<u64>,
         mut runs: Vec<(u64, u64)>,
         saved: &Arc<tokio::sync::Mutex<u64>>,
     ) -> bool {

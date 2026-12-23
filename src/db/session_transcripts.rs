@@ -4,7 +4,6 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
-use crate::utils::format::safe_truncate;
 
 #[path = "session_transcripts/event.rs"]
 mod event;
@@ -248,8 +247,6 @@ pub async fn persist_native_completion_cas_db(
     })
 }
 
-const SEARCH_TEXT_BYTES: usize = 256 * 1024;
-
 pub async fn persist_ticketless_run_pg(
     pool: &PgPool,
     entry: PersistSessionTranscript<'_>,
@@ -260,9 +257,6 @@ pub async fn persist_ticketless_run_pg(
     };
     prepared.channel_context = false;
     prepared.duration_ms = prepared.duration_ms.map(|ms| ms.min(i32::MAX.into()));
-    safe_truncate(&mut prepared.user_message, SEARCH_TEXT_BYTES / 2);
-    let left = SEARCH_TEXT_BYTES - prepared.user_message.len();
-    safe_truncate(&mut prepared.assistant_message, left);
     let mut tx = pool.begin().await?;
     if write_turn_pg_on(&mut *tx, &prepared, false).await? {
         sqlx::query("UPDATE session_transcripts SET created_at = $2 WHERE turn_id = $1")

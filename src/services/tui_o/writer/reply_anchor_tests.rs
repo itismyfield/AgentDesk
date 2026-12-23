@@ -264,6 +264,11 @@ async fn http_turn_first_body_posts_without_a_discord_reply() {
 const NOTICE: &str =
     "<task-notification>\n<task-id>bg</task-id>\n<status>completed</status>\n</task-notification>";
 
+fn notice() -> Value {
+    json!({"type":"user", "uuid":"opener", "sessionId":"parent", "turnOrigin":"task_notification",
+        "promptSource":"system", "origin":{"kind":"task-notification"}, "message":{"content":NOTICE}})
+}
+
 #[test]
 fn direct_human_join_splits_ticketless_run() {
     let line = "typed while it ran";
@@ -280,11 +285,11 @@ fn direct_human_join_splits_ticketless_run() {
         let f = Fixture::new();
         let (opener, ours) = if registered {
             f.register("b", "ours");
-            ("ours", registrations(&f, &[("b", B)]))
+            (user("opener", "ours"), registrations(&f, &[("b", B)]))
         } else {
-            (NOTICE, Vec::new())
+            (notice(), Vec::new())
         };
-        let cut = append(&f, &[user("opener", opener), answer("front"), join]).start;
+        let cut = append(&f, &[opener, answer("front"), join]).start;
         let end = append(&f, &[answer("back"), close()]).end;
         let anchors = Anchors::default();
         settle(&f, &anchors, &ours);
@@ -300,7 +305,7 @@ fn direct_human_join_splits_ticketless_run() {
 fn copied_join_receipt_cuts_ticketless_prefix() {
     let f = Fixture::new();
     f.register("b", "ours");
-    f.append(&[user("opener", NOTICE), answer("front")]);
+    f.append(&[notice(), answer("front")]);
     f.append(&[queue("enqueue", "ours"), absorbed("ours")]);
     let cut = append(&f, &[command("command", "ours")]).start;
     f.append(&[answer("back"), close()]);

@@ -76,12 +76,18 @@ pub fn typed<'a>(record: &'a QueueRecord, value: &Value) -> Option<&'a str> {
     use crate::services::tui_prompt_control as control;
     let text = match record {
         QueueRecord::Human(text) => text,
-        QueueRecord::Prompt(text) if value["promptSource"] != "system" => text,
+        QueueRecord::Prompt(text)
+            if value["promptSource"] != "system"
+                && value["turnOrigin"] != "task_notification"
+                && value["origin"]["kind"] != "task-notification" =>
+        {
+            text
+        }
         _ => return None,
     };
-    let machine = control::is_start_anchored_task_notification_prompt(text)
-        || control::classify_local_only_slash_control(text).is_some();
-    (!machine).then_some(text)
+    control::classify_local_only_slash_control(text)
+        .is_none()
+        .then_some(text)
 }
 
 /// A body as Claude records it: a string, or its text blocks joined.

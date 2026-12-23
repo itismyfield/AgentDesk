@@ -27,6 +27,8 @@ use super::super::input_notices::NoticeOrigin;
 #[cfg(unix)]
 use super::super::reply_anchor::anchor_of;
 #[cfg(unix)]
+use crate::services::tui_input::human_frame::history::v2::native::same_registered_file;
+#[cfg(unix)]
 struct OriginMemo {
     tail: u64,
     index: std::sync::Arc<NativeBindings>,
@@ -899,18 +901,40 @@ impl<B: BindingEvents> Sources<B> {
                     return None;
                 }
                 let seed = native.seeds.get(&source)?;
-                let received = registrations.iter().filter(|r| !r.receipts.is_empty());
-                let first = received.filter_map(|r| anchor_of(&r.ticket)).min();
+                let first = registrations
+                    .iter()
+                    .filter(|r| !r.receipts.is_empty())
+                    .map(|r| {
+                        let offset = r
+                            .ticket
+                            .source
+                            .as_ref()
+                            .filter(|s| {
+                                s.transcript == source.path
+                                    && same_registered_file(
+                                        s.file,
+                                        [source.dev, source.ino],
+                                        &devices,
+                                    )
+                            })
+                            .map_or(0, |s| s.offset);
+                        (offset, anchor_of(&r.ticket))
+                    })
+                    .min();
                 if registrations
                     .iter()
                     .any(|r| r.candidate && (r.ticket.source.is_none() || first.is_none()))
                 {
                     return Some(true);
                 }
-                let done = first.is_none_or(|id| {
-                    let runs = native.anchors.ticketless(&source);
-                    port.inner.save_ticketless(&origin, id, runs, &seed.saved)
-                });
+                let done = if let Some((offset, anchor)) = first {
+                    let mut runs = native.anchors.ticketless(&source);
+                    runs.retain(|run| run.0 >= offset);
+                    port.inner
+                        .save_ticketless(&origin, anchor, runs, &seed.saved)
+                } else {
+                    true
+                };
                 if done && let Ok(mut saved) = seed.saved.try_lock() {
                     *saved = seed.closed_through();
                 }

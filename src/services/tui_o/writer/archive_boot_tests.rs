@@ -653,7 +653,7 @@ mod retired_native {
         fn save_ticketless(
             &self,
             _: &NoticeOrigin,
-            _: u64,
+            _: Option<u64>,
             runs: Vec<(u64, u64)>,
             _: &Arc<tokio::sync::Mutex<u64>>,
         ) -> bool {
@@ -674,10 +674,8 @@ mod retired_native {
         f.register("own", "own prompt");
         let mut registrations = f.history.native_evidence_registrations().unwrap();
         let own = Arc::make_mut(&mut registrations[0]);
-        let mut key = own.ticket.key.to_value();
-        key["identity"]["primary"] = json!(9001);
-        own.ticket.key = key.into();
         own.receipts = vec!["own".into()];
+        own.candidate = false;
         let port = Arc::new(Unsaved {
             registrations,
             ..Unsaved::default()
@@ -686,7 +684,8 @@ mod retired_native {
             inner: port.clone(),
         };
 
-        let notice = json!({"type":"user", "uuid":"notice", "message":{
+        let notice = json!({"type":"user", "uuid":"notice", "turnOrigin":"task_notification",
+            "promptSource":"system", "origin":{"kind":"task-notification"}, "message":{
             "content":"<task-notification><task-id>bg</task-id></task-notification>"}});
         let mut run = format!("{notice}\n").into_bytes();
         run.extend(row("answer", "notice reply"));

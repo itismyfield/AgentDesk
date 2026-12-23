@@ -272,6 +272,7 @@ fn read_run(
         safe_truncate(&mut body, MAX_PARTIAL_BYTES);
         for event in &mut tools.transcript_events[seen..] {
             safe_truncate(&mut event.content, MAX_PARTIAL_BYTES - kept);
+            event.content.shrink_to_fit();
             kept += event.content.len();
         }
     }
@@ -306,11 +307,11 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     shared: &SharedData,
     pool: &sqlx::PgPool,
     channel: u64,
-    first_input: u64,
+    first_input: Option<u64>,
     origin: &NoticeOrigin,
     range: (u64, u64),
 ) -> Result<(), String> {
-    let registered_at = discord_message_started_at_millis(Some(MessageId::new(first_input)));
+    let registered_at = discord_message_started_at_millis(first_input.map(MessageId::new));
     let id = &origin.record.source;
     let source = Source {
         target: serde_json::Value::Null,
