@@ -125,10 +125,20 @@ pub enum InputResult {
         execution_id: String,
     },
     Terminal(OriginReceipt),
+    Retained(OriginReceipt),
     /// Admitted and still waiting in the channel's owner queue; no execution has taken it.
     Accepted {
         channel_id: u64,
     },
+}
+
+impl From<OriginReceipt> for InputResult {
+    fn from(receipt: OriginReceipt) -> Self {
+        match receipt.retained_reason {
+            Some(_) => Self::Retained(receipt),
+            None => Self::Terminal(receipt),
+        }
+    }
 }
 
 /// Reads queue files, inflight rows, then receipts, each writer committing the next before removing
@@ -151,9 +161,12 @@ pub async fn lookup(
         .map(|channel| channel.channel_id.to_string())
         .collect();
     let marked = matches!(running, Some(InputResult::Terminal(_)));
-    let owed = matches!(waiting, Ok(Some(InputResult::Terminal(_))));
+    let owed = matches!(
+        waiting,
+        Ok(Some(InputResult::Terminal(_) | InputResult::Retained(_)))
+    );
     match find_agent_input_receipt(pool, origin_id, agent_id, &channel_ids).await {
-        Ok(Some(receipt)) => Ok(Some(InputResult::Terminal(receipt))),
+        Ok(Some(receipt)) => Ok(Some(receipt.into())),
         // A terminal not yet in the database: a marked row's, then a removal still owed.
         _ if marked => Ok(running),
         _ if owed => waiting,
@@ -173,14 +186,15 @@ fn queued(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputRes
             Some(Waiting::Owed(owed)) => {
                 let at = chrono::DateTime::from_timestamp_millis(owed.at_ms as i64)
                     .ok_or("owed receipt instant out of range")?;
-                return Ok(Some(InputResult::Terminal(OriginReceipt {
+                let receipt = OriginReceipt {
                     provider: Some(channel.provider.clone()),
                     turn_id: format!("discord:{id}:{}", owed.message_id),
                     channel_id: id.to_string(),
                     terminal_outcome: owed.outcome.as_str().to_string(),
                     terminal_confirmed_at: at,
                     retained_reason: owed.retained_reason,
-                })));
+                };
+                return Ok(Some(receipt.into()));
             }
             None => {}
         }
@@ -385,6 +399,7 @@ pub async fn terminal_details(
     };
     let next_human_action = field("next_human_action").and_then(text);
     let status = match (receipt.terminal_outcome.as_str(), declared_status) {
+        _ if receipt.retained_reason.is_some() => "retained",
         ("failed", _) | ("completed", Some("failed")) => "failed",
         _ if answer_absence == Some(AnswerAbsenceReason::ErrorResultEvent) => "failed",
         ("cancelled", _) | ("completed", Some("cancelled")) => "cancelled",

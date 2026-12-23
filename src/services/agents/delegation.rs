@@ -242,7 +242,7 @@ pub async fn require_superseded_stopped(
         return Err((403, "superseded_requester_mismatch"));
     }
     let refusal = match recorded.state(pool).await.map_err(unconfirmed) {
-        Ok(Some(InputResult::Terminal(_))) => return Ok(()),
+        Ok(Some(InputResult::Terminal(_) | InputResult::Retained(_))) => return Ok(()),
         Ok(Some(_)) => (409, "superseded_delegation_not_stopped"),
         Ok(None) => (409, "superseded_stop_unconfirmed"),
         Err(refusal) => refusal,
@@ -325,7 +325,9 @@ impl StopFence {
                 .and_then(|id| id.parse().ok())
                 .map(|message_id| FencedTarget::Running { message_id })
                 .ok_or((409, "delegation_execution_changed")),
-            Some(InputResult::Terminal(_)) => Err((409, "delegation_already_ended")),
+            Some(InputResult::Terminal(_) | InputResult::Retained(_)) => {
+                Err((409, "delegation_already_ended"))
+            }
             Some(_) => Err((409, "delegation_execution_changed")),
             None => Err((409, "delegation_execution_unconfirmed")),
         }
@@ -770,6 +772,8 @@ pub async fn click_reply(
     }
 }
 
+const RETAINED_LABEL: &str = "📥 실행하지 않고 보관";
+
 fn outcome_label(outcome: &str) -> &str {
     match outcome {
         "completed" => "✅ 완료",
@@ -789,6 +793,10 @@ fn status_line(state: &Value) -> String {
             let outcome = terminal["outcome"].as_str().unwrap_or("?");
             let at = terminal["confirmed_at"].as_str().unwrap_or("?");
             format!("{} · {at} · <#{channel}>", outcome_label(outcome))
+        }
+        (Some("retained"), _) => {
+            let reason = short_text(state["retained_reason"].as_str().unwrap_or("?"));
+            format!("{RETAINED_LABEL} · {reason} · <#{channel}>")
         }
         _ => "상태를 알 수 없습니다.".to_string(),
     }
@@ -812,6 +820,7 @@ fn result_label(details: &TerminalDetails) -> &'static str {
         "success" => "✅ 완료",
         "failed" => "❌ 실패",
         "cancelled" => "⏹ 중단됨",
+        "retained" => RETAINED_LABEL,
         _ if details.answer.is_none() && details.summary.is_none() => "∅ 빈 응답",
         _ => "⚠️ 부분 결과",
     }
@@ -829,12 +838,19 @@ fn without_secrets(text: &str) -> String {
     crate::domain::tool_summary::redact_token_prefixes(&masked)
 }
 
+fn short_text(text: &str) -> String {
+    let text = crate::domain::tool_text::redact_sensitive_for_placeholder(text);
+    let (cut, clipped) = clip(&without_secrets(&text), 160);
+    format!("{cut}{}", if clipped { "…" } else { "" })
+}
+
 fn result_details(receipt: &OriginReceipt, details: &TerminalDetails) -> String {
-    let line = |label: &str, text: &str| {
-        let text = crate::domain::tool_text::redact_sensitive_for_placeholder(text);
-        let (cut, clipped) = clip(&without_secrets(&text), 160);
-        format!("\n{label}: {cut}{}", if clipped { "…" } else { "" })
-    };
+    let channel = &receipt.channel_id;
+    if let Some(reason) = receipt.retained_reason.as_deref() {
+        let reason = short_text(reason);
+        return format!("사유: {reason}\n워커 채널 <#{channel}>에서 확인하세요.");
+    }
+    let line = |label: &str, text: &str| format!("\n{label}: {}", short_text(text));
     let mut tail = String::new();
     let shown = details.attempted_methods.len().min(ATTEMPTED_METHODS_SHOWN);
     if shown > 0 {
@@ -846,7 +862,6 @@ fn result_details(receipt: &OriginReceipt, details: &TerminalDetails) -> String 
     }
     let answer = (details.summary.as_deref())
         .or_else(|| details.answer.as_ref().map(|answer| answer.text.as_str()));
-    let channel = &receipt.channel_id;
     let body = match (answer, details.answer_absence) {
         (Some(text), _) => {
             let limit = ANSWER_PREVIEW_CHARS.saturating_sub(tail.chars().count());

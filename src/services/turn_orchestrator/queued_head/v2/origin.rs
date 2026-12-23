@@ -57,6 +57,16 @@ impl SnapshotV2 {
         outcome: TerminalOutcome,
         at_ms: u64,
     ) {
+        self.owe_attempt_with_reason(input, outcome, at_ms, None);
+    }
+
+    pub(super) fn owe_attempt_with_reason(
+        &mut self,
+        input: &InputAttempt,
+        outcome: TerminalOutcome,
+        at_ms: u64,
+        retained_reason: Option<&str>,
+    ) {
         let Some(attempt) = &input.attempt else {
             return;
         };
@@ -64,7 +74,8 @@ impl SnapshotV2 {
             .filter(|b| matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt))
             .flat_map(origins_of)
             .collect();
-        self.owe(input.original.message_id, origins, outcome, at_ms, None);
+        let message_id = input.original.message_id;
+        self.owe(message_id, origins, outcome, at_ms, retained_reason);
     }
 
     pub(super) fn owe(
