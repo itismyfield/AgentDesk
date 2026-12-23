@@ -62,19 +62,6 @@ test module:
     `obj.reset_confirmed_frontier(..)` is counted even when `obj` is a trait
     object; the lexical match cannot prove that the receiver has the pinned
     type.
-  * NAME COLLISION -- PRESENT IN THIS TREE, NOT HYPOTHETICAL. Two distinct
-    functions are both named `record_watcher_terminal_delivery`: the durable
-    funnel at `outbound/delivery_record.rs:2520` and a local wrapper at
-    `outbound/delivery_record/terminal_long_chunks.rs`. The two production sites this
-    map pins for that file are one call to each (`dr::…` at :124, bare at
-    :222). The integer is therefore a count of the SPELLING, not of calls to
-    one function. It is still the right pin here because the wrapper's only
-    job is to reach the funnel, but a future collision under a pinned name
-    would be counted the same way and the map would not say so.
-    `EXPECTED_DEFINITION_FILE_COUNTS` below closes that hole: every pinned
-    spelling whose production `fn` definitions occupy two or more files must
-    have an exact per-file definition map. The current collision is
-    `2 = leaf 1 + wrapper 1`.
   * SPELLING COUPLING. Because the completion criterion is a literal grep, the
     whole contract is bound to the spelling. Renaming a symbol does not weaken
     the gate silently -- the count drops to 0 and it fails -- but any route that
@@ -289,10 +276,6 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
 
 # Collision pin: two or more production definition files require exact counts.
 EXPECTED_DEFINITION_FILE_COUNTS: dict[str, dict[str, int]] = {
-    "record_watcher_terminal_delivery": {
-        "src/services/discord/outbound/delivery_record.rs": 1,
-        "src/services/discord/outbound/delivery_record/terminal_long_chunks.rs": 1,
-    },
     "TmuxRelayCoord::reset_confirmed_frontier_with_generation": {
         "src/services/discord/relay_health/frontier.rs": 1,
         "src/services/discord/health/relay_state.rs": 1,

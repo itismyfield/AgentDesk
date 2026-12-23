@@ -18,7 +18,6 @@ src/services/claude_tui/hook_server.rs
 src/services/claude_tui/hook_server/observation_ingress_tests.rs
 src/services/codex.rs
 src/services/codex_tui/rollout_tail.rs
-src/services/codex_tui/rollout_tail/following_source_tests.rs
 src/services/codex_tui/session/source_observation_tests.rs
 src/services/discord/delivery_lease_cell/exact_lease/tests.rs
 src/services/discord/health/recovery/self_watchdog/tests/mod.rs

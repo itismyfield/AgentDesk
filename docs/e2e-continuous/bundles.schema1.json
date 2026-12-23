@@ -459,24 +459,11 @@
   "scenario_catalog": {
     "E-1": {
       "path": "tests/e2e/tui_relay/scenarios/E-1-single-prompt.yaml",
-      "sha256": "ad0707bb9c20b02b1603b091a90e1abe5bd1a8601c00923097e746dc8fc746aa",
+      "sha256": "f94d7328d145b26c8864594c7f198290e7ff341c28c32009a3d3c0ec45559b5f",
       "coverage_class": "live",
       "cells": [
-        "claude-pipe",
-        "claude-tui",
-        "codex-pipe",
-        "codex-tui",
         "claude-herdr",
         "codex-herdr"
-      ]
-    },
-    "E-10": {
-      "path": "tests/e2e/tui_relay/scenarios/E-10-stranded-draft.yaml",
-      "sha256": "f271c1c52bfaddc4f489f1540932a2d2dd0b224f0cfbe1341961609ab85b966d",
-      "coverage_class": "live",
-      "cells": [
-        "claude-tui",
-        "codex-tui"
       ]
     },
     "E-11": {
@@ -484,17 +471,6 @@
       "sha256": "ab16e0787101399d6e27e87ec429aa7f42b5ba6e017f8c3aef50b007aa5218ab",
       "coverage_class": "live",
       "cells": []
-    },
-    "E-12": {
-      "path": "tests/e2e/tui_relay/scenarios/E-12-tmux-pane-kill.yaml",
-      "sha256": "98dfe2147508ad821a9d08bb313c166c664fd603571811cf37a6babddf538b50",
-      "coverage_class": "live",
-      "cells": [
-        "claude-tui",
-        "codex-tui",
-        "claude-herdr",
-        "codex-herdr"
-      ]
     },
     "E-13": {
       "path": "tests/e2e/tui_relay/scenarios/E-13-claude-scheduled-wakeup-monitor.yaml",
@@ -504,33 +480,13 @@
         "claude-pipe"
       ]
     },
-    "E-14": {
-      "path": "tests/e2e/tui_relay/scenarios/E-14-claude-tui-thread-stale-reattach.yaml",
-      "sha256": "942c24b85d9dd0312839077883a9a73f7bdf361e36ff38faf64b666a31098cff",
-      "coverage_class": "live",
-      "cells": [
-        "claude-tui"
-      ]
-    },
     "E-15": {
       "path": "tests/e2e/tui_relay/scenarios/E-15-long-response-chunk-completeness.yaml",
-      "sha256": "46e1d3ae0f2a19468e271f6b1fe5ead9b76646f8e30845c1d382d1eef271ce92",
+      "sha256": "bf8fa36e2ed8afa8bfb1adcd2d905321a7b6b0b3f2268328e48ef6b58eff1a7b",
       "coverage_class": "live",
       "cells": [
-        "claude-pipe",
-        "claude-tui",
-        "codex-pipe",
-        "codex-tui",
         "claude-herdr",
         "codex-herdr"
-      ]
-    },
-    "E-16": {
-      "path": "tests/e2e/tui_relay/scenarios/E-16-claude-tui-quiescence-timeout-release.yaml",
-      "sha256": "bfc4f18378061768ddb105be2a5444310e6048f9ab0def91a137bcc8070c6166",
-      "coverage_class": "live",
-      "cells": [
-        "claude-tui"
       ]
     },
     "E-17": {
@@ -554,46 +510,29 @@
     },
     "E-19": {
       "path": "tests/e2e/tui_relay/scenarios/E-19-session-continuity-after-restart.yaml",
-      "sha256": "89111dfe82d83063580d13acea5f1c9cee251be4137fa4e906b533598449d56b",
+      "sha256": "49302be8d2e419e2362d93aa4c8e310439bf06e252305bee78bbfd397e2e4302",
       "coverage_class": "live",
       "cells": [
-        "claude-tui",
-        "codex-tui",
         "claude-herdr",
         "codex-herdr"
       ]
     },
     "E-2": {
       "path": "tests/e2e/tui_relay/scenarios/E-2-three-turns.yaml",
-      "sha256": "4e2c29bfdff0670e80d010bc5d276acbd1d70ca7d15afd81eb5597c9ef94bc62",
+      "sha256": "bb2cef6c19187b997ef075aa3aa7a77f0fa0ca7636cb178b61ec68b63580d6bf",
       "coverage_class": "live",
       "cells": [
-        "claude-pipe",
-        "claude-tui",
-        "codex-pipe",
-        "codex-tui",
         "claude-herdr",
         "codex-herdr"
       ]
     },
     "E-20": {
       "path": "tests/e2e/tui_relay/scenarios/E-20-same-session-concurrent-dispatch.yaml",
-      "sha256": "47adeec9ec27a9e185c9ae47e4e9344c5e1e2b9c7fa1764ecaeef453a032a935",
+      "sha256": "3862ad0c64f4fe68b2b0a4898f4420e96eb454a446bad3f7dfc67ec7eed2fb67",
       "coverage_class": "live",
       "cells": [
-        "claude-pipe",
-        "claude-tui",
-        "codex-pipe",
-        "codex-tui"
-      ]
-    },
-    "E-21": {
-      "path": "tests/e2e/tui_relay/scenarios/E-21-direct-input-control-strip.yaml",
-      "sha256": "0a7f219cc07cdf814343412382c83baf38cad8a1273456e078feb6891c59dfc9",
-      "coverage_class": "live",
-      "cells": [
-        "claude-tui",
-        "codex-tui"
+        "claude-herdr",
+        "codex-herdr"
       ]
     },
     "E-22": {
@@ -608,11 +547,10 @@
     },
     "E-23": {
       "path": "tests/e2e/tui_relay/scenarios/E-23-premature-completion-guard.yaml",
-      "sha256": "3d3a96df6c4439fa6d7771d2bdc5026f0296a96e4ba8df7fc2990aa817a89a39",
+      "sha256": "593576af73872c1b1123633ca5c1e6e7ac5fce56b63e855865a421b49d12dc84",
       "coverage_class": "live",
       "cells": [
-        "claude-pipe",
-        "claude-tui"
+        "claude-herdr"
       ]
     },
     "E-24": {
@@ -621,15 +559,6 @@
       "coverage_class": "fixture",
       "cells": [
         "claude-pipe"
-      ]
-    },
-    "E-25": {
-      "path": "tests/e2e/tui_relay/scenarios/E-25-codex-modern-schema-fixture.yaml",
-      "sha256": "e188daea52bd78fb72d83b9bc0b6d6c3ef2f7ad33fa2360f2d37ec8a63083b34",
-      "coverage_class": "fixture",
-      "cells": [
-        "codex-pipe",
-        "codex-tui"
       ]
     },
     "E-26": {
@@ -642,41 +571,26 @@
     },
     "E-27": {
       "path": "tests/e2e/tui_relay/scenarios/E-27-codex-modern-schema-live-known-gap.yaml",
-      "sha256": "b7c0554e48c9a544d4d72f642ff38a630285890230ac3f29c2b460f7c45bffc6",
+      "sha256": "277383e1cfe8538981e08e7872216cf2d5c5bf7bca0fe05227cc53fcb2243963",
       "coverage_class": "unsupported-known-gap",
       "cells": [
-        "codex-pipe",
-        "codex-tui"
+        "codex-herdr"
       ]
     },
     "E-28": {
       "path": "tests/e2e/tui_relay/scenarios/E-28-codex-live-tool-command-known-gap.yaml",
-      "sha256": "002e1d27bd8ffb6379f660fbcba70de3011395d3dd8e588193ab6c08fccf25ab",
+      "sha256": "5d3d4e974af7c3c1e22f2a45ca968c269c963d1ca823bb7d549315abbb6eb7e1",
       "coverage_class": "unsupported-known-gap",
       "cells": [
-        "codex-pipe",
-        "codex-tui"
+        "codex-herdr"
       ]
     },
     "E-3": {
       "path": "tests/e2e/tui_relay/scenarios/E-3-utf8-multiline.yaml",
-      "sha256": "0862988a3f49e3fc19525d52ad83ee5838f862e88bfe570fc6f69c3a99db2769",
+      "sha256": "89b01af95c9b5fb343738bc8ae7b3964b9ec1d52fe27aa52b840361c4fc59e86",
       "coverage_class": "live",
       "cells": [
-        "claude-pipe",
-        "claude-tui",
-        "codex-pipe",
-        "codex-tui",
         "claude-herdr",
-        "codex-herdr"
-      ]
-    },
-    "E-30": {
-      "path": "tests/e2e/tui_relay/scenarios/E-30-codex-warm-followup-pane-reuse.yaml",
-      "sha256": "4f280e2c699826d464243a55f87c680a1487259ddf8322a9db7c52207c88f2dd",
-      "coverage_class": "live",
-      "cells": [
-        "codex-tui",
         "codex-herdr"
       ]
     },
@@ -718,24 +632,11 @@
         "codex-tui"
       ]
     },
-    "E-4": {
-      "path": "tests/e2e/tui_relay/scenarios/E-4-direct-input-relay.yaml",
-      "sha256": "f1202b837f85ccdeba575cae288abc5259635de4e15d217844a424620df8d661",
-      "coverage_class": "live",
-      "cells": [
-        "claude-tui",
-        "codex-tui"
-      ]
-    },
     "E-5": {
       "path": "tests/e2e/tui_relay/scenarios/E-5-turn-separation.yaml",
-      "sha256": "3e6e6bd91b4dc4cf132a74c61d1d01970ad7834cde077c1d38dd5e160fb2cf2a",
+      "sha256": "6df2378c56ff3edafbc890536d62d63111e4e4b3ce876f4899b43ea923725fd5",
       "coverage_class": "live",
       "cells": [
-        "claude-pipe",
-        "claude-tui",
-        "codex-pipe",
-        "codex-tui",
         "claude-herdr",
         "codex-herdr"
       ]
@@ -762,13 +663,11 @@
     },
     "E-52": {
       "path": "tests/e2e/tui_relay/scenarios/E-52-bulk-three-turns.yaml",
-      "sha256": "ae66346c2667abf8f8e2238e0944577d99f6ca663b9b95b9ad97778f6f38b16e",
+      "sha256": "e376f2b2b53390b553dfff6fe71427f3ac248f479a85e09b408c4bc2fab8e3da",
       "coverage_class": "live",
       "cells": [
-        "claude-pipe",
-        "claude-tui",
-        "codex-pipe",
-        "codex-tui"
+        "claude-herdr",
+        "codex-herdr"
       ]
     },
     "E-53": {
@@ -832,22 +731,6 @@
         "claude-tui"
       ]
     },
-    "E-64": {
-      "path": "tests/e2e/tui_relay/scenarios/E-64-claude-local-control-exactly-once.yaml",
-      "sha256": "2539a5e8a5c6d14ebf9cdbb5cafed981b391e17a12fa9ec1b3bd821b694df6c0",
-      "coverage_class": "live",
-      "cells": [
-        "claude-tui"
-      ]
-    },
-    "E-68": {
-      "path": "tests/e2e/tui_relay/scenarios/E-68-claude-tui-discord-during-terminal-turn.yaml",
-      "sha256": "6aa7376ab1ce6905293f9bc5f193cc216bf4c4cce93f78b7e26462d3c81dbca9",
-      "coverage_class": "live",
-      "cells": [
-        "claude-tui"
-      ]
-    },
     "E-7": {
       "path": "tests/e2e/tui_relay/scenarios/E-7-codex-compact-readiness.yaml",
       "sha256": "f961b701855c372cea14ada9ec473a811123fe5c4fb2d252b3508f19bae4303b",
@@ -859,13 +742,9 @@
     },
     "E-8": {
       "path": "tests/e2e/tui_relay/scenarios/E-8-restart-between-turns.yaml",
-      "sha256": "c03b083e744c7f49836e503e253c64b6403f6183a75c4c9a46211c6798dbc0d0",
+      "sha256": "7d3bd870b03bc844e9328bc7706bcbf09568dbec9a590daafcaa3b671de6000f",
       "coverage_class": "live",
       "cells": [
-        "claude-pipe",
-        "claude-tui",
-        "codex-pipe",
-        "codex-tui",
         "claude-herdr",
         "codex-herdr"
       ]
@@ -880,13 +759,11 @@
     },
     "E-9": {
       "path": "tests/e2e/tui_relay/scenarios/E-9-restart-mid-stream.yaml",
-      "sha256": "deaeb830c74f0a1baf18f6b3415fc8116b2902192a633a0b5573cbe731186dae",
+      "sha256": "b905b57de86e4de40065957515f546f73811090428fdc15f5f92047277a620dd",
       "coverage_class": "live",
       "cells": [
-        "claude-pipe",
-        "claude-tui",
-        "codex-pipe",
-        "codex-tui"
+        "claude-herdr",
+        "codex-herdr"
       ]
     }
   },

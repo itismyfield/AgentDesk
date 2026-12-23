@@ -109,7 +109,6 @@
 ["src/services/discord/runtime_store.rs", "cfg-test-statement", "# [ cfg ( test ) ] checkpoint_lock_tests : : after_read ( ) ;", "site", 1]
 ["src/services/discord/runtime_store/durable_ancestors.rs", "cfg-test-statement", "# [ cfg ( test ) ] let born = born . filter ( | _ | ! no_birth_time : : covers ( dir ) ) ;", "site", 1]
 ["src/services/git/runner.rs", "cfg-test-item", "# [ cfg ( test ) ] pub fn stderr ( & self ) - > & [ u8 ]", "site", 1]
-["src/services/herdr_launch.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn readiness_reads_on_this_thread ( ) - > usize", "site", 1]
 ["src/services/herdr_launch/retired_hold/tests.rs", "cfg-test-item", "# [ cfg ( test ) ] use crate : : services : : herdr_launch : : retired_hold : : { RetiredHoldOutcome , release }", "site", 1]
 ["src/services/mcp_config.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn claude_mcp_config_arg_from_config ( config : & Config , dispatch_type : Option < & str > , ) - > Option < String >", "site", 1]
 ["src/services/observability/recovery_audit.rs", "cfg-test-item", "# [ cfg ( test ) ] async fn fetch_recovery_audit_for_turn ( pool : & PgPool , turn_id : impl AsRef < str > , ) - > Result < Option < RecoveryAuditRecord > >", "site", 1]
