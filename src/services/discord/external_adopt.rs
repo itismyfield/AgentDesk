@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use poise::serenity_prelude::{
-    AutoArchiveDuration, ChannelId, ChannelType, CreateThread, EditThread, GuildChannel, Http,
+    AutoArchiveDuration, Channel, ChannelId, ChannelType, CreateThread, EditThread, GuildChannel,
+    Http,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,7 +11,7 @@ use sqlx::PgPool;
 
 use super::SharedData;
 use super::recovery_engine::herdr_reader::first_input_waits;
-use super::session_runtime::checked_thread_parent;
+use super::session_runtime::{is_actual_thread_kind, timed_channel_read};
 use super::shared_state::health_ports::RuntimeHealth;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal, AdoptRow};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -60,8 +61,12 @@ async fn discord_reads_no_thread(shared: &SharedData, channel: ChannelId) -> boo
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         return false;
     };
-    let read = checked_thread_parent(&http, channel);
-    matches!(tokio::time::timeout(LOCK_WAIT, read).await, Ok(Ok(None)))
+    let read = timed_channel_read(&http, channel, "external_ownership");
+    match tokio::time::timeout(LOCK_WAIT, read).await {
+        Ok(Ok(Channel::Guild(gc))) => gc.id == channel && !is_actual_thread_kind(gc.kind),
+        Ok(Ok(Channel::Private(dm))) => dm.id == channel,
+        _ => false,
+    }
 }
 
 pub async fn external_refusal(shared: &SharedData, channel: ChannelId) -> Option<&'static str> {
