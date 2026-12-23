@@ -195,9 +195,6 @@ fn unknown_reason_str(reason: ReachabilityUnknownReason) -> &'static str {
         ReachabilityUnknownReason::IncarnationNotAliveWitnessed(
             NotAliveObligationState::WithinGrace,
         ) => "incarnation_not_alive_within_grace",
-        ReachabilityUnknownReason::TranscriptCoordinateDivergence => {
-            "transcript_coordinate_divergence"
-        }
         ReachabilityUnknownReason::ReadTruncated => "read_truncated",
         ReachabilityUnknownReason::ReceiptStoreUnreadable => "receipt_store_unreadable",
     }

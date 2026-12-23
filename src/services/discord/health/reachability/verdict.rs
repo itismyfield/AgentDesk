@@ -80,9 +80,6 @@ pub(in crate::services::discord) enum ReachabilityUnknownReason {
     ProviderUnresolved,
     /// The ladder resolved and the incarnation is not witnessed alive (the producer is the unknown here, not the transcript).
     IncarnationNotAliveWitnessed(NotAliveObligationState),
-    /// Two independently resolved coordinates name different files, or the
-    /// file under an established cursor changed identity.
-    TranscriptCoordinateDivergence,
     ReadTruncated,
     /// The receipt store could not be read — a malformed ledger is
     /// `Unknown`, never `Unreachable` (4987 §-1.4 counterexample 7).
