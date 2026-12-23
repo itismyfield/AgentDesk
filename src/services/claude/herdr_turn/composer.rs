@@ -1,4 +1,3 @@
-use crate::services::claude::herdr_unanswered_stop::settled_end;
 use crate::services::claude_tui::busy_inject::screen::Screen;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
@@ -240,8 +239,7 @@ fn submit_reserved(
     result
 }
 
-/// A dialog or an interactive modal covers the composer; no key goes under it.
-fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Screen> {
+pub(crate) fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Screen> {
     use crate::services::claude_tui::{
         busy_inject::ModalScan,
         dialog::{DialogKind, session_dialog_kind},
@@ -250,14 +248,10 @@ fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Scre
     use crate::services::codex_tui::input::strip_ansi_escape_sequences;
     use crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES as SCAN_LINES;
     let pane = pane?;
-    if let Some(kind) = session_dialog_kind(session, path, pane) {
-        let matched_line = match kind {
-            DialogKind::SessionPaused => "Session paused",
-            DialogKind::Numbered => "Esc to cancel",
-        };
+    if let Some(DialogKind::SessionPaused) = session_dialog_kind(session, path, pane) {
         return Some(Screen::Modal {
             branch: "session_dialog_kind",
-            matched_line,
+            matched_line: "Session paused",
         });
     }
     if let Some(matched_line) =
@@ -269,10 +263,8 @@ fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Scre
         });
     }
     let controls = ModalScan::Submit.measured_controls(pane);
-    if let Some(matched_line) = controls.matched_line
-        && (crate::services::claude_tui::busy_inject::screen::typed(pane).is_some()
-            || settled_end(path).is_none()
-            || controls.selector)
+    if controls.selector
+        && let Some(matched_line) = controls.matched_line
     {
         return Some(Screen::Modal {
             branch: "measured_controls",

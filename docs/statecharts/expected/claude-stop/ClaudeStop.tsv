@@ -8,6 +8,9 @@ claude-stop/ClaudeStopForegroundFixed.cfg	ClaudeStop	-	-
 claude-stop/ClaudeStopNoScreenFirst.cfg	ClaudeStop	ActiveScreenStops	-
 claude-stop/ClaudeStopNoUnreadFooter.cfg	ClaudeStop	UnreadFooterStops	-
 claude-stop/ClaudeStopOpenTailOnly.cfg	ClaudeStop	ActiveScreenStops	-
+claude-stop/ClaudeStopStructuredBefore.cfg	ClaudeStop	StopReachesLiveTurn	-
+claude-stop/ClaudeStopStructuredFixed.cfg	ClaudeStop	-	-
+claude-stop/ClaudeStopStructuredNoRecheck.cfg	ClaudeStop	StructuredEscapeNeedsForeground,StructuredEscapeStaysInExecution	-
 claude-stop/ClaudeStopUnreadEnded.cfg	ClaudeStop	UnreadFooterStops	-
 claude-stop/ClaudeStopUnreadSpinner.cfg	ClaudeStop	UnreadNeedsFooter	-
 claude-stop/ClaudeStopWideReader.cfg	ClaudeStop	NoEscapeOnIdleScreen,UnreadNeedsFooter	-

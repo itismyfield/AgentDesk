@@ -1598,7 +1598,7 @@ fn run(
                     .observation
                     .as_ref()
                     .ok_or_else(unobserved)?
-                    .prepare_busy(),
+                    .prepare_busy(r.origin.is_person()),
                 session: session()?.into(),
                 transcript: r.transcript,
                 channel: turn.channel_id,

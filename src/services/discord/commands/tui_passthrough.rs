@@ -535,9 +535,12 @@ mod host_guard_tests {
         let codex_draft = "› my unsent draft\n  • Working (esc to interrupt)\n\n  gpt-5.4 · Fast off · Context 100% left";
         let codex_staged = codex_draft.replace("\n\n", "/compact\n\n");
         let border = "─".repeat(160);
-        let ready = format!(
-            "\n{border}\n❯\u{a0}\n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
-        );
+        let view = |body: &str| {
+            format!(
+                "\n{border}\n❯\u{a0}{body}\n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+            )
+        };
+        let ready = view("");
         let retired_transport = ScriptedTmux::install();
         runtime.block_on(await_within(async {
             let (db, pool) = postgres().await;
@@ -554,34 +557,37 @@ mod host_guard_tests {
                 session.current_path = Some("/work".into());
             }
             let nonce = uuid::Uuid::new_v4().simple().to_string();
-            let context = if codex {
-                use crate::services::tui_prompt_dedupe::binding_context::{
-                    BindingContext, PreparedIncarnation,
-                };
-                let context = PreparedIncarnation::create(BindingContext {
-                    schema: 1,
-                    provider: provider.as_str().into(),
-                    created_at: chrono::Utc::now(),
-                    execution_nonce: nonce.clone(),
-                    tmux_session: logical.clone(),
-                    channel_id: Some(thread.get()),
-                    owner_runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
-                    host: None,
-                    expected_native_session_id: None,
-                    launch_mode: "fresh".into(),
-                    provider_root: None,
-                    first_prompt_digest: None,
-                    source_policy: None,
-                    resume_start: None,
-                }).unwrap();
-                rig.provider_seen_without_children(&context.path);
-                rig.foreground(&[crate::services::session_host::herdr_socket_rig_tests::PROVIDER]);
-                context.path
-            } else {
-                let context = rig.context(&nonce);
-                rig.run_provider(&context, false);
-                context
+            use crate::services::tui_prompt_dedupe::binding_context::{
+                BindingContext, PreparedIncarnation,
             };
+            let context = PreparedIncarnation::create(BindingContext {
+                schema: 1,
+                provider: provider.as_str().into(),
+                created_at: chrono::Utc::now(),
+                execution_nonce: nonce.clone(),
+                tmux_session: logical.clone(),
+                channel_id: Some(thread.get()),
+                owner_runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
+                host: None,
+                expected_native_session_id: None,
+                launch_mode: "fresh".into(),
+                provider_root: None,
+                first_prompt_digest: None,
+                source_policy: None,
+                resume_start: None,
+            }).unwrap().path;
+            if codex {
+                rig.provider_seen_without_children(&context);
+                rig.foreground(&[crate::services::session_host::herdr_socket_rig_tests::PROVIDER]);
+            } else {
+                rig.run_provider(&context, false);
+                std::fs::write(
+                    crate::services::session_host::session_temp_path(&logical, "spawn_nonce"),
+                    &nonce,
+                ).unwrap();
+                let source = crate::config::runtime_root().unwrap().join(format!("{native}.jsonl"));
+                crate::services::claude_tui::readiness::test_support::pre_source(&logical, &source);
+            }
             rig.show_panes(&[PANE]);
             let owner = HostedOwner {
                 provider: provider.as_str().into(), discord_token_hash: shared.token_hash.clone(),
@@ -653,6 +659,9 @@ mod host_guard_tests {
                 set_screen(codex_draft);
                 rig.answer_after_send("pane.read", screen_reply(&codex_staged));
                 rig.answer_after_key("enter", "pane.read", screen_reply(codex_ready));
+            } else {
+                rig.answer_after_send("pane.read", screen_reply(&view("/compact")));
+                rig.answer_after_key("enter", "pane.read", screen_reply(&ready));
             }
             let notice = compact::notice(&shared, &provider, thread, &logical, ClaudeSlashPassthrough::Compact).await;
             assert!(notice.contains("전달했습니다"), "{notice}");
@@ -667,6 +676,14 @@ mod host_guard_tests {
             assert!(retired_transport.take_calls().is_empty());
             if !codex {
                 assert_compact_relay(&shared, thread, &logical, &mock).await;
+                rig.answer_after_send("pane.read", screen_reply(&view("/compact changed draft")));
+                let before = rig.sends().len();
+                let approved = compact::prepare(&shared, &provider, thread, &logical).await.unwrap();
+                assert!(matches!(approved.send(&shared, thread).await, Outcome::Indeterminate(_)));
+                let sent = rig.sends();
+                assert_eq!(sent.len(), before + 1);
+                assert_eq!(sent[before]["text"], "/compact");
+                set_screen(&ready);
             }
 
             if codex {
