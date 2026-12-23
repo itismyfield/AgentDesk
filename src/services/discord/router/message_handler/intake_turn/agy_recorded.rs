@@ -2487,6 +2487,7 @@ mod tests {
                 dispatch_id: None,
                 user_text: state.user_text.clone(),
                 started_at: state.started_at.clone(),
+                default_usage_profile: request.auth_overlay.is_default(),
                 channel_context: true,
             },
             state: Box::new(state),
