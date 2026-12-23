@@ -1,17 +1,14 @@
 //! Render the A2UI 1.0 Surface subset as Discord Components V2.
 
-mod fence;
-pub mod projection;
+mod fallback;
 mod render;
-pub mod store;
 #[cfg(test)]
 mod tests;
 
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub use fence::{DetectedReply, DetectedSurface, detect_surfaces};
-pub use render::{Control, DiscordMessage, RenderedSurface};
+pub use render::{Control, DiscordMessage, OPENUI, RenderedSurface};
 
 pub const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 
@@ -21,6 +18,9 @@ pub struct SurfaceError(&'static str);
 
 #[derive(Clone)]
 pub struct Surface {
+    catalog: &'static str,
+    publication: bool,
+    one_shot: Option<bool>,
     id: String,
     nodes: Vec<Value>,
     model: Value,
@@ -28,25 +28,43 @@ pub struct Surface {
 
 impl Surface {
     pub fn new(envelope: &Value) -> Result<Self, SurfaceError> {
+        let surface = Self::parse(envelope, false)?;
+        render::validate(&surface)?;
+        Ok(surface)
+    }
+
+    pub fn publication(envelope: &Value) -> Result<Self, SurfaceError> {
+        Self::parse(envelope, true)
+    }
+
+    fn parse(envelope: &Value, publication: bool) -> Result<Self, SurfaceError> {
         fields(envelope, &["version", "createSurface"], &[])?;
         let source = fields(
             &envelope["createSurface"],
             &["surfaceId", "catalogId", "components"],
-            &["dataModel"],
+            &["dataModel", "oneShot"],
         )?;
-        if envelope["version"] != "1.0" || source["catalogId"] != CATALOG {
-            return Err(SurfaceError("expected the A2UI 1.0 basic catalog"));
+        let catalog = match text(&source["catalogId"])? {
+            CATALOG => CATALOG,
+            OPENUI if publication => OPENUI,
+            _ => return Err(SurfaceError("unsupported catalog")),
+        };
+        let one_shot = source.get("oneShot");
+        if envelope["version"] != "1.0" || one_shot.is_some_and(|v| !publication || !v.is_boolean())
+        {
+            return Err(SurfaceError("invalid version or oneShot"));
         }
-        let surface = Self {
+        Ok(Self {
+            publication,
+            catalog,
+            one_shot: one_shot.and_then(Value::as_bool),
             id: text(&source["surfaceId"])?.to_owned(),
             nodes: components(&source["components"])?.clone(),
             model: source
                 .get("dataModel")
                 .cloned()
                 .unwrap_or_else(|| json!({})),
-        };
-        render::validate(&surface)?;
-        Ok(surface)
+        })
     }
 
     pub fn id(&self) -> &str {
@@ -58,18 +76,78 @@ impl Surface {
     }
 
     pub fn snapshot(&self) -> Value {
-        json!({"version": "1.0", "createSurface": {
-            "surfaceId": self.id, "catalogId": CATALOG, "components": self.nodes,
+        let mut snapshot = json!({"version": "1.0", "createSurface": {
+            "surfaceId": self.id, "catalogId": self.catalog, "components": self.nodes,
             "dataModel": self.model,
-        }})
+        }});
+        if let Some(value) = self.one_shot {
+            snapshot["createSurface"]["oneShot"] = json!(value);
+        }
+        snapshot
+    }
+
+    pub fn fallback(&self) -> Result<Vec<String>, SurfaceError> {
+        let rendered = render::message(self, |_, i| i.to_string(), false, false)?;
+        Ok(fallback::render_markdown(&rendered.message.components[0]))
+    }
+
+    pub fn card(
+        &self,
+        token: &str,
+        revision: i64,
+        closed: bool,
+    ) -> Result<RenderedSurface, SurfaceError> {
+        let id = |_: &Value, i| format!("a2c:{token}:{revision}:{i}");
+        render::message(self, id, true, closed)
+    }
+
+    pub fn activate(
+        &mut self,
+        index: usize,
+        selection: Option<&[String]>,
+    ) -> Result<(Option<Value>, bool), SurfaceError> {
+        let mut target = None;
+        let rendered = render::message(
+            self,
+            |node, i| {
+                if i == index {
+                    target = Some(node);
+                }
+                i.to_string()
+            },
+            true,
+            false,
+        )?;
+        let node = target.ok_or(SurfaceError("unknown control"))?;
+        let control = &rendered.controls[&index.to_string()];
+        let close = node["oneShot"].as_bool().or(self.one_shot).unwrap_or(false);
+        match (control, selection) {
+            (button @ Control::Button { .. }, None) => {
+                Ok((button.button_action_at(chrono::Utc::now()), close))
+            }
+            (Control::ChoicePicker { path }, Some(values)) => {
+                let submit = node["submitOnSelect"].as_bool().unwrap_or(true);
+                let selected: Vec<_> = values.iter().cloned().map(Value::String).collect();
+                let payload = submit.then(|| {
+                    json!({"version":"1.0","action":{
+                        "surfaceId":self.id,"sourceComponentId":node["id"],"name":"select",
+                        "context":{"path":path,"values":selected}
+                    }})
+                });
+                self.select(path, &selected)?;
+                Ok((payload, submit && close))
+            }
+            _ => Err(SurfaceError("control type mismatch")),
+        }
     }
 
     /// The caller supplies a server-issued custom ID for each mounted control.
     pub fn render(
         &self,
-        custom_id: impl FnMut(&str) -> String,
+        mut custom_id: impl FnMut(&str) -> String,
     ) -> Result<RenderedSurface, SurfaceError> {
-        render::message(self, custom_id)
+        let id = |node: &Value, _| custom_id(node["id"].as_str().expect("indexed component"));
+        render::message(self, id, true, false)
     }
 
     pub fn apply(&mut self, envelope: &Value) -> Result<(), SurfaceError> {

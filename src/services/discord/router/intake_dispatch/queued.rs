@@ -321,15 +321,19 @@ async fn queued_agy_input(
         return if intervention
             .source_message_queued_generations
             .iter()
-            .any(|source| source.origin.as_deref() == Some(agy_input::QUEUED_ORIGIN))
-        {
-            Err("durable agy iMessage queue binding missing".into())
+            .any(|source| {
+                matches!(
+                    source.origin.as_deref(),
+                    Some(agy_input::QUEUED_ORIGIN | "a2ui_card")
+                )
+            }) {
+            Err("durable agy queue binding missing".into())
         } else {
             Ok(None)
         };
     };
     if request.source_message_ids.as_slice() != [request.user_msg_id] {
-        return Err("mixed sources in agy iMessage queue entry".into());
+        return Err("mixed sources in agy queue entry".into());
     }
     agy_input::restore_queued(
         &row,

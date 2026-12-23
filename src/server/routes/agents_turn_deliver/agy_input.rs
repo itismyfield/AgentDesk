@@ -30,7 +30,7 @@ pub(super) fn validate_origin<'a>(
     source: &str,
     origin: Option<&'a str>,
 ) -> Result<ValidOrigin<'a>, RouteResponse> {
-    if source != "imessage" {
+    if !matches!(source, "imessage" | "a2ui_card") {
         return Err(failure(
             StatusCode::UNPROCESSABLE_ENTITY,
             "unsupported_input_origin",
@@ -39,7 +39,12 @@ pub(super) fn validate_origin<'a>(
     let origin = origin
         .filter(|origin| !origin.trim().is_empty())
         .ok_or_else(|| bad_request("origin_id_required"))?;
-    let source = ImessageSource::from_guid(origin).ok_or_else(|| bad_request("invalid_origin"))?;
+    let source = if source == "a2ui_card" {
+        ImessageSource::from_card(origin)
+    } else {
+        ImessageSource::from_guid(origin)
+    }
+    .ok_or_else(|| bad_request("invalid_origin"))?;
     Ok(ValidOrigin(origin, source))
 }
 
@@ -58,13 +63,14 @@ pub(super) async fn deliver(
         return delivery_response(destination, Err(error));
     }
     let text = request.text.clone();
+    let request_source = request.source.clone();
     let input = imsg_reply::AdmissionInput {
         origin_id: origin,
         agent_id: agent,
         provider: target.provider.as_str(),
         channel_id: destination,
         author_id: request.author_id,
-        source: "imessage",
+        source: &request_source,
         text: &text,
     };
     let storage_source = if obligations_enabled {

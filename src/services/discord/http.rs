@@ -352,10 +352,10 @@ pub async fn edit_channel_message(
     dispatch_channel_edit(http, channel_id, message_id, edit).await
 }
 
-pub(super) async fn dispatch_channel_card(
+pub async fn dispatch_channel_card(
     http: &serenity::Http,
     channel_id: ChannelId,
-    card: &super::a2ui::DiscordMessage,
+    card: &impl serde::Serialize,
 ) -> serenity::Result<Message> {
     super::outbound::raw_output::request(
         channel_id,

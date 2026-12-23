@@ -333,3 +333,7 @@ pub async fn clear_kv_prefix(prefix: &str) -> Result<(), String> {
         .map_err(|err| format!("delete pg kv_meta prefix {prefix}: {err}"))?;
     Ok(())
 }
+
+pub async fn post_card_input(path: &str, body: &Value) -> Result<Value, String> {
+    request_body(Method::POST, path, body).await
+}
