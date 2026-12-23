@@ -227,7 +227,7 @@ async fn scenario(cleanup_first: bool, superseded_first: bool, dormant: bool) {
         + 2 * u64::from(superseded_first)
         + 100 * u64::from(dormant);
     let name = format!("park-missing-{channel}");
-    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
+    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(channel, "mac-a")]);
     let config: crate::config::Config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"park-agent","name":"fixture","provider":"claude",

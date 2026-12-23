@@ -646,7 +646,7 @@ mod tests {
                 "facts_halted",
             ),
             (6_100_033, format!("{user}\n{end}\n"), "closed"),
-            (6_100_034, String::new(), "binding_unreadable"),
+            (6_100_034, String::new(), "session_identity_unresolved"),
         ];
         let mut observed = Vec::new();
         for (channel, transcript, reason) in &cases {
@@ -742,7 +742,7 @@ mod tests {
                 ("open", 0, 1, false),
                 ("facts_halted", 0, 1, false),
                 ("closed", 1, 1, true),
-                ("binding_unreadable", 0, 1, false),
+                ("session_identity_unresolved", 0, 1, false),
             ]
         );
     }

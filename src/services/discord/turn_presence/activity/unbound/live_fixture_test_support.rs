@@ -113,6 +113,7 @@ impl Rig {
             runtime_root: self.root.path().display().to_string(),
         };
         let mut execution = record(&owner, nonce, HostedState::Bound);
+        execution.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
         execution.location = Some(HostedLocation {
             host: "herdr".into(),
             execution_node: endpoint.execution_node.clone(),

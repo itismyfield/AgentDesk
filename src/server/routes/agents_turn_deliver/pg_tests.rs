@@ -910,7 +910,12 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
             format!("{user}\n{{\"type\":\"user\"\n"),
             "facts_halted",
         ),
-        ("tm-missing", 6_845_303, String::new(), "binding_unreadable"),
+        (
+            "tm-missing",
+            6_845_303,
+            String::new(),
+            "session_identity_unresolved",
+        ),
     ];
     let input = json!({"text": "status?", "author_discord_user_id": "200"}).to_string();
     let start = json!({"prompt": "next status?"}).to_string();
@@ -918,7 +923,8 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
     let mut presence = Vec::new();
     for (index, (agent, channel, transcript, reason)) in agents.iter().enumerate() {
         let provider = ProviderKind::Claude;
-        let rig = Rig::hosted_for(*channel, &provider).await;
+        let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+        let rig = Rig::new_on(make, *channel, true, false).await;
         let shared = rig.shared.clone();
         let pool = rig.pool().clone();
         let seed = crate::db::agents::insert_agent_channels_for_tests;

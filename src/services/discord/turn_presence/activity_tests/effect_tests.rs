@@ -343,7 +343,9 @@ async fn s1_append_after_bootstrap_snapshot_cannot_release_old_closed_fact() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_new_binding_source_cannot_reuse_previous_codex_opener() {
-    use crate::services::tui_prompt_dedupe::binding_events as p5;
+    use crate::services::tui_prompt_dedupe::{
+        TuiRuntimeBinding, binding_events as p5, register_tmux_runtime_binding,
+    };
     let channel = 69_183_920;
     let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
     let shared = rig.shared.clone();
@@ -384,6 +386,10 @@ async fn s1_new_binding_source_cannot_reuse_previous_codex_opener() {
         p5::Committed::Appended
     );
     assert_eq!(*p5::subscribe_binding_events(channel).unwrap().borrow(), 2);
+    register_tmux_runtime_binding(
+        &session,
+        TuiRuntimeBinding::codex(&next, Some("replacement".into()), 0, (None, None)),
+    );
     let reason = settled_reason(&shared, &ProviderKind::Codex, channel).await;
     gate(&shared, &ProviderKind::Codex, channel, false).await;
     assert_eq!(reason, "no_turn_boundary");
