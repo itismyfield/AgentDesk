@@ -105,8 +105,8 @@ mod tests {
     #[test]
     fn only_routine_workspaces_use_one_hour() {
         let hours = |count| Duration::from_secs(count * 3600);
-        assert_eq!(workspace_idle_for(true, hours(6)), hours(1));
         for configured in [hours(6), hours(9)] {
+            assert_eq!(workspace_idle_for(true, configured), hours(1));
             assert_eq!(workspace_idle_for(false, configured), configured);
         }
     }
