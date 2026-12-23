@@ -561,6 +561,7 @@ async fn persist_native_turn_pg_on(
              AND dispatch_id IS NOT DISTINCT FROM $5
              AND user_message = $6 AND assistant_message = $7 AND events_json = CAST($8 AS jsonb)
              AND (NOT channel_context OR $9)
+             AND COALESCE(NULLIF(record_ids, '{}') && NULLIF($10::text[], '{}'), TRUE)
          FROM session_transcripts WHERE turn_id = $1 AND channel_id = $2 FOR UPDATE",
     )
     .bind(&entry.turn_id)
@@ -572,6 +573,7 @@ async fn persist_native_turn_pg_on(
     .bind(&entry.assistant_message)
     .bind(&entry.events_json)
     .bind(entry.channel_context)
+    .bind(&entry.record_ids)
     .fetch_optional(&mut **tx)
     .await?;
     Ok(same == Some(true))
