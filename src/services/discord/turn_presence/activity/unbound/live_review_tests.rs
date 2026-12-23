@@ -1056,3 +1056,22 @@ async fn unbound_notice_keeps_the_canonical_nonce_and_hold_leaf_in_its_publicati
     assert!(!notice.progress);
     assert!(reading.publish_if_current(|| ()).await.is_some());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn idle_tmux_channel_holds_on_the_next_tick_when_parent_becomes_unresolved_pg() {
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+
+    let id = 69_182_765;
+    let rig = Rig::new_on(make, id, false, false).await;
+    let _turn = TestConfirmation::new(id);
+    let worker = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+    let initial = tokio::time::Instant::now();
+    worker.tick_at(initial).await;
+    assert_eq!(worker.state()["activity"], "idle");
+
+    let _relation = force_relation_for_test(id, Relation::Unresolved);
+    worker.tick_at(initial + LiveSupervisor::SUPERVISOR_TICK).await;
+    assert_eq!(worker.state()["reason"], "session_identity_unresolved");
+}
