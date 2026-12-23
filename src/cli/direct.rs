@@ -169,6 +169,31 @@ fn install_runner_config(path: &std::path::Path, config: &Config) -> Result<(), 
     Ok(())
 }
 
+#[cfg(test)]
+mod runner_config_tests {
+    use super::{PostgresTarget, RunnerJoin, install_runner_config};
+
+    #[test]
+    fn cluster_join_installs_config_loadable_with_server_defaults() {
+        let config = RunnerJoin {
+            hub_id: "hub".into(),
+            hub_origin: "https://hub.example.ts.net".into(),
+            runner_id: "runner".into(),
+            runner_origin: "https://runner.example.ts.net".into(),
+            postgres: PostgresTarget::new("db.example.test", 5433, "runner_test").unwrap(),
+        }
+        .prepare()
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runner.yaml");
+        install_runner_config(&path, &config).unwrap();
+        let loaded = crate::config::load_from_path(&path).unwrap();
+        assert_eq!(loaded.server, config.server);
+        assert_eq!(loaded.database, config.database);
+        assert_eq!(loaded.cluster, config.cluster);
+    }
+}
+
 fn print_json(value: &Value) {
     println!(
         "{}",
