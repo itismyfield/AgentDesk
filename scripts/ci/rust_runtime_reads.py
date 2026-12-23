@@ -33,7 +33,7 @@ class ParseOnlyReader:
 # Whole-source pins make an added raw-text assertion revoke the exception.
 PARSE_ONLY_READERS = {
     SCENARIO_READER: ParseOnlyReader(
-        "dfbeb339d20dd5db78c93fe7a6921015962ab40421ca8490514f44aee86b078f",
+        "542f4cd5bca8d87355498c791d7656cc631a4f007716e4867c1663bac6027aff",
         "tests/e2e/tui_relay/scenarios",
         75,
         78,
