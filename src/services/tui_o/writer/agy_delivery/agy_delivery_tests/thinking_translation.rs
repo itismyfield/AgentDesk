@@ -188,8 +188,42 @@ struct Resumed {
     running: tokio::task::JoinHandle<io::Result<()>>,
 }
 
+fn acp_update(update: Value) -> Option<Value> {
+    let params = json!({"sessionId":SESSION,"update":update});
+    Some(json!({"jsonrpc":"2.0","method":"session/update","params":params}))
+}
+
+fn acp_chunk(kind: &str, text: &str) -> Option<Value> {
+    acp_update(json!({"sessionUpdate":kind,"content":{"type":"text","text":text}}))
+}
+
+fn acp_end() -> Option<Value> {
+    Some(json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}))
+}
+
 impl Resumed {
     async fn new() -> Self {
+        let resumed = Self::start([
+            acp_chunk("agent_thought_chunk", ENGLISH),
+            acp_chunk("agent_message_chunk", " "),
+            None,
+            acp_chunk("agent_thought_chunk", SECOND),
+            acp_chunk("agent_message_chunk", "Part two."),
+            None,
+            acp_end(),
+        ])
+        .await;
+        let prompt = resumed.recorded(" ").await;
+        let mut live = resumed.live();
+        live.capture(resumed.turn.root.path(), &prompt.output, None)
+            .unwrap();
+        live.drain_all(&resumed.port, &Delivery).await.unwrap();
+        drop(live);
+        assert_eq!(resumed.thoughts(), [ENGLISH]);
+        resumed
+    }
+
+    async fn start(frames: impl IntoIterator<Item = Option<Value>>) -> Self {
         let turn = Recorded::new(tempfile::tempdir_in("/tmp").unwrap());
         let (root, lease) = (turn.root.path().to_owned(), turn.lease);
         let (relay_dir, fifo) = (root.join("relay"), root.join("held"));
@@ -197,29 +231,20 @@ impl Resumed {
         assert!(mkfifo.unwrap().success());
         let header = Header::new(7, Uuid::new_v4(), "fixture".into());
         let relay = Relay::create(&relay_dir, header.clone()).unwrap();
-        let chunk = |kind: &str, text: &str| {
-            let content = json!({"type": "text", "text": text});
-            let update = json!({"sessionUpdate": kind, "content": content});
-            let params = json!({"sessionId": SESSION, "update": update});
-            json!({"jsonrpc": "2.0", "method": "session/update", "params": params})
-        };
-        let script = format!(
-            r#"set -e
+        let script = r#"set -e
 read -r prompt
-printf '%s\n' '{}' '{}'
-read -r go < "$1"
-printf '%s\n' '{}' '{}'
-read -r go < "$1"
-printf '%s\n' '{}'"#,
-            chunk("agent_thought_chunk", ENGLISH),
-            chunk("agent_message_chunk", " "),
-            chunk("agent_thought_chunk", SECOND),
-            chunk("agent_message_chunk", "Part two."),
-            json!({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}}),
-        );
+fifo=$1
+shift
+for frame in "$@"; do
+    if [ -n "$frame" ]; then printf '%s\n' "$frame"; else read -r go < "$fifo"; fi
+done"#;
+        let args = frames
+            .into_iter()
+            .map(|f| f.map(|v| v.to_string()).unwrap_or_default());
         let child = tokio::process::Command::new("/bin/sh")
-            .args(["-c", &script, "sh"])
+            .args(["-c", script, "sh"])
             .arg(&fifo)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -258,12 +283,6 @@ printf '%s\n' '{}'"#,
             raw: format!("{frame}\n").into_bytes(),
         };
         controller.accept(prompt).await.unwrap();
-        let prompt = resumed.recorded(" ").await;
-        let mut live = resumed.live();
-        live.capture(&root, &prompt.output, None).unwrap();
-        live.drain_all(&resumed.port, &Delivery).await.unwrap();
-        drop(live);
-        assert_eq!(resumed.thoughts(), [ENGLISH]);
         resumed
     }
 
@@ -352,6 +371,88 @@ printf '%s\n' '{}'"#,
         assert_eq!(self.edits(), edits);
         assert_eq!(self.effects.releases.get(), 1);
         self.running.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn acp_midturn_text_posts_before_cards_once_across_recovery() {
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let (first, second) = ("먼저 확인합니다.", "\n이어서 확인합니다.");
+    let whole = format!("{first}{second}");
+    let tool = |id: &str, command: &str| {
+        let input = json!({"CommandLine":command});
+        acp_update(
+            json!({"sessionUpdate":"tool_call","toolCallId":id,"kind":"execute","rawInput":input}),
+        )
+    };
+    for (suffix, use_full) in [("완료했습니다.", false), ("", true), (" \n", true)] {
+        let turn = Resumed::start([
+            acp_chunk("agent_message_chunk", first),
+            tool("one", "pwd"),
+            acp_chunk("agent_message_chunk", second),
+            acp_chunk("agent_thought_chunk", "생각 중"),
+            tool("two", "ls"),
+            None,
+            acp_chunk("agent_message_chunk", suffix),
+            acp_end(),
+        ])
+        .await;
+        let root = turn.turn.root.path();
+        let recorded = || async {
+            output::recorded_prompt(&turn.relay_dir, &turn.header, turn.turn.lease.key)
+                .map_err(|e| e.to_string())?
+                .filter(|p| p.output.tools.contains_key("two"))
+                .ok_or_else(|| "tool not recorded".to_owned())
+        };
+        let intermediate = [
+            first,
+            "-# ▸ Bash  pwd  ?",
+            second,
+            "-# 💭 생각\n생각 중",
+            "-# ▸ Bash  ls  ?",
+        ];
+        let posts = || {
+            messages(&turn.port)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+        };
+        for recovery in [false, true] {
+            if recovery {
+                turn.turn.gate.lost();
+                turn.turn.gate.acquired();
+            }
+            let second_tool = poll_within(recorded, WAIT_CAP, "second tool");
+            let prompt = second_tool.await.unwrap();
+            assert!(prompt.terminal.is_none());
+            assert_eq!(prompt.output.body, whole);
+            let mut live = turn.live();
+            live.capture(root, &prompt.output, None).unwrap();
+            let progress = live.drain_all(&turn.port, &Delivery).await.unwrap();
+            assert_eq!(progress, Progress::Complete);
+            assert_eq!(posts(), intermediate);
+        }
+        turn.proceed();
+        await_within(turn.settle(), WAIT_CAP).await;
+        assert!(turn.recover().await);
+        let state = survey(root, 7).unwrap().remove(0);
+        assert_eq!(state.ended, Some(Stage::Complete));
+        let plan = state.restore_plan().unwrap();
+        let full = format!("{whole}{suffix}");
+        let body = if use_full { full.as_str() } else { suffix };
+        assert_eq!(plan.done_body(), Some(body));
+        let expected = intermediate
+            .into_iter()
+            .chain([body, plan.footer.payload.as_str()])
+            .collect::<Vec<_>>();
+        assert_eq!(posts(), expected);
+        assert_eq!(turn.port.posts(), expected.len());
+        assert_eq!(turn.effects.releases.get(), 1);
+        turn.recorded(&full).await;
+        await_within(turn.running, WAIT_CAP).await.unwrap().unwrap();
     }
 }
 

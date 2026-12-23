@@ -236,7 +236,7 @@ impl TurnOutput {
 
     fn boundaries(&self) -> impl DoubleEndedIterator<Item = (usize, &(usize, Activity))> {
         self.activity.iter().enumerate().filter(
-            |(_, (_, item))| !matches!(item, Activity::Tool(id) if !self.tools.contains_key(id)),
+            move |(_, (_, item))| !matches!(item, Activity::Tool(id) if !self.tools.contains_key(id)),
         )
     }
 
@@ -256,12 +256,11 @@ impl TurnOutput {
         let end = if finished {
             self.activity.len()
         } else {
-            self.activity
-                .iter()
-                .rposition(|(offset, item)| {
+            self.boundaries()
+                .rfind(|(_, (offset, item))| {
                     *offset < self.body.len() || matches!(item, Activity::Tool(_))
                 })
-                .map_or(0, |index| index + 1)
+                .map_or(0, |(index, _)| index + 1)
         };
         let mut rendered = Vec::new();
         let mut activity = self.boundaries().peekable();
