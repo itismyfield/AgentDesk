@@ -6,52 +6,6 @@
 //! only on `std::fs` + `serde_json`, so they live in this leaf module. Async
 //! drain helpers and analytics/transcript persistence stay in the root module.
 
-/// Check whether a **successful** result record exists after the given offset.
-/// Error results are not considered completion — they should not trigger the
-/// recovery completed-turn path (✅ reaction, idle dispatch, etc.).
-pub fn success_result_end_offset_after_offset(output_path: &str, start_offset: u64) -> Option<u64> {
-    let Ok(bytes) = std::fs::read(output_path) else {
-        return None;
-    };
-    let start = usize::try_from(start_offset)
-        .ok()
-        .map(|offset| offset.min(bytes.len()))
-        .unwrap_or(bytes.len());
-
-    let mut absolute_end = start as u64;
-    for segment in bytes[start..].split_inclusive(|byte| *byte == b'\n') {
-        absolute_end = absolute_end.saturating_add(segment.len() as u64);
-        let line = String::from_utf8_lossy(segment);
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            continue;
-        };
-        let is_result = value.get("type").and_then(|v| v.as_str()) == Some("result");
-        let is_error = value
-            .get("is_error")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if is_result && !is_error {
-            return Some(absolute_end);
-        }
-    }
-
-    None
-}
-
-pub(super) fn legacy_body_from_output<'a>(
-    saved: &'a str,
-    path: Option<&str>,
-    start: u64,
-) -> std::borrow::Cow<'a, str> {
-    path.map(|path| extract_response_from_output_pub(path, start))
-        .filter(|body| !body.trim().is_empty())
-        .map_or_else(|| saved.into(), Into::into)
-}
-
 /// Public wrapper for turn_bridge fallback recovery.
 ///
 /// Mirrors the `resolve_done_response` logic from `turn_bridge.rs`:

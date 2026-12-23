@@ -56,37 +56,6 @@ pub fn source_for_turn(
     Some((cursor, version))
 }
 
-#[cfg(unix)]
-pub fn source_for_live_end(
-    root: &Path,
-    channel: u64,
-    path: &Path,
-    file: (u64, u64),
-    range: (u64, u64),
-    deadline: Instant,
-) -> Option<(spool::Cursor, u32)> {
-    let (dir, _publication, cursor) =
-        source_snapshot(root, channel, path, file, Some((range.0, deadline)))?;
-    let version = spool::turn_version(
-        &dir,
-        &cursor,
-        range,
-        Some(crate::services::tui_o::shadow::IDENTITY_VERSION),
-        deadline,
-    )?;
-    Some((cursor, version))
-}
-
-/// Checks whether a bound source can still be captured when its turn has no readable layout.
-pub fn source_cursor(
-    root: &Path,
-    channel: u64,
-    path: &Path,
-    file: (u64, u64),
-) -> Option<spool::Cursor> {
-    source_snapshot(root, channel, path, file, None).map(|(_, _, cursor)| cursor)
-}
-
 fn source_snapshot(
     root: &Path,
     channel: u64,

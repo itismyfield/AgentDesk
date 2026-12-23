@@ -315,7 +315,7 @@ T2a만 착지한 동안 #8125 전체는 부분 완료다. 다만 살아 있는 �
 
 ### 저장소 밖 스킬의 후속 수정
 
-정본 경로 `/Users/itismyfield/ObsidianVault/RemoteVault/99_Skills/imessage-send/scripts/`.
+정본 경로 `/Users/example/example-vault/99_Skills/imessage-send/scripts/`.
 
 - `imsg_send.py:227-272 caller_target`: 현재 `:239-240` thread suffix를 부모 이름으로 제거하고 `:265` bound를 그대로 target으로 쓰며 `:266-268` Herdr binding은 target을 비운다. T1 배포·수용 뒤 Herdr 제외를 해제하고, agent/provider 권한 발견용 parent와 실제 `context.channel_id` child를 분리해 `register_thread :288-294`에 **child channel_id**를 저장한다. 설정의 parent H 여부는 actual native host 증거가 아니며 스레드 이름 파싱은 권한 증거가 아니다.
 - `imsg_inbound.py:220-226 start_turn`: 현재 `origin`/`person` 인자를 받지만 body에 GUID가 없다. `origin_id=origin`을 추가해 main `agents.rs:673 start_metadata`가 stable imessage identity를 만들도록 한다. `deliver_turn :229-238`는 GUID·author를 이미 보낸다. 두 endpoint에서 child/provider/source/GUID를 유지한다.

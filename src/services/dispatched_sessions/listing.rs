@@ -58,6 +58,7 @@ struct DashboardDispatchedSession {
     resolved_thread_channel_id: Option<String>,
     session_info: Option<String>,
     session_info_raw: Option<String>,
+    status_raw: Option<String>,
     session_key: Option<String>,
     sprite_number: Option<i64>,
     status: String,
@@ -79,6 +80,7 @@ struct DashboardRecoveryIdentifiers {
 pub async fn list_dispatched_sessions<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<ListDispatchedSessionsQuery>,
+    turn_busy: fn(Option<&str>) -> Option<bool>,
 ) -> AppResult<(StatusCode, Json<impl serde::Serialize>)> {
     let mode = match (params.view.as_deref(), params.include_merged.as_deref()) {
         (Some("live"), _) => SessionListingMode::Live,
@@ -86,7 +88,7 @@ pub async fn list_dispatched_sessions<R>(
         _ => SessionListingMode::Dispatched,
     };
     let pool = state.database_pool()?;
-    let mut sessions = list_dispatched_sessions_with_mode_pg(pool, mode)
+    let mut sessions = list_dispatched_sessions_with_mode_pg(pool, mode, turn_busy)
         .await
         .map_err(AppError::database)?;
     let worker_nodes = match crate::services::cluster::node_registry::list_worker_nodes(
@@ -127,7 +129,7 @@ pub async fn list_dispatched_sessions_pg(
     } else {
         SessionListingMode::Dispatched
     };
-    list_dispatched_sessions_with_mode_pg(pool, mode)
+    list_dispatched_sessions_with_mode_pg(pool, mode, |_| None)
         .await?
         .into_iter()
         .map(|session| serde_json::to_value(session).map_err(|error| error.to_string()))
@@ -137,6 +139,7 @@ pub async fn list_dispatched_sessions_pg(
 async fn list_dispatched_sessions_with_mode_pg(
     pool: &sqlx::PgPool,
     mode: SessionListingMode,
+    turn_busy: fn(Option<&str>) -> Option<bool>,
 ) -> Result<Vec<DashboardDispatchedSession>, String> {
     let snapshots =
         dispatched_sessions_db::list_dispatched_session_snapshots_pg(pool, mode).await?;
@@ -162,6 +165,7 @@ async fn list_dispatched_sessions_with_mode_pg(
             session_info,
             sprite_number,
             avatar_emoji,
+            channel_id,
             thread_channel_id,
             dispatch_thread_id,
             dispatch_type,
@@ -179,13 +183,20 @@ async fn list_dispatched_sessions_with_mode_pg(
                     .and_then(parse_thread_channel_id_from_session_key)
             });
 
-        let effective = resolve_activity(
+        let mut effective = resolve_activity(
             &mut resolver,
             session_key.as_deref(),
             status.as_deref(),
             active_dispatch_id.as_deref(),
             last_heartbeat.as_deref(),
         );
+        if mode == SessionListingMode::Live {
+            let channel = thread_channel_id
+                .as_deref()
+                .or(channel_id.as_deref())
+                .or(resolved_thread_channel_id.as_deref());
+            effective.apply_presence(status.as_deref(), turn_busy(channel));
+        }
         if mode == SessionListingMode::Dispatched
             && !effective.is_working
             && (effective.active_dispatch_id.is_none() || thread_channel_id.is_some())
@@ -254,6 +265,7 @@ async fn list_dispatched_sessions_with_mode_pg(
             resolved_thread_channel_id,
             session_info: session_info_effective,
             session_info_raw: session_info,
+            status_raw: status,
             session_key,
             sprite_number,
             status: effective.status.to_owned(),

@@ -47,14 +47,6 @@ pub fn transcript_turns(channel: u64) -> bool {
     })
 }
 
-/// The channels confirmed for turn mode in this process.
-pub fn confirmed_channels() -> Vec<u64> {
-    CONFIRMED.get().map_or_else(Vec::new, |channels| {
-        let channels = channels.read().unwrap_or_else(|e| e.into_inner());
-        channels.iter().copied().collect()
-    })
-}
-
 // Returns whether this call added the channel to the confirmed set.
 pub fn confirm(channel: u64) -> bool {
     channel != 0
