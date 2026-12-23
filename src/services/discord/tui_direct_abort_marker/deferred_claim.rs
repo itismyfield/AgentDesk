@@ -44,11 +44,6 @@
 
 use super::{AbortedAnchorMarker, MarkerDisposition, MarkerOrigin};
 
-/// One sweep pass's live-inflight observation for a marker, computed from a
-/// SINGLE `load_inflight_state` read (#3303). `defers` is the Abort-kind hold
-/// predicate ([`super::inflight_defers_sweep`]); `is_pinned_turn` is the
-/// DeferredClaim-kind hold predicate: the live row IS the marker's pinned own
-/// turn (`user_msg_id` / `started_at` / tmux session name all match).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveInflightProbe {
     pub defers: bool,

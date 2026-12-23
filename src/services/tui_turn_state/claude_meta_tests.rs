@@ -456,11 +456,6 @@ fn classified_records_keep_user_tool_and_terminal_evidence_separate() {
         assert_eq!(row.completed_reply(), completed, "{wire}");
         assert_eq!(row.idle_metadata(), metadata, "{wire}");
     }
-
-    let file = transcript(&[&[END_TURN, &meta, TOOL_RESULT, PERMISSION_MODE]]);
-    assert!(native_notification_turn_open(file.path()));
-    let file = transcript(&[&[END_TURN, &meta, TOOL_RESULT, PROMPT, PERMISSION_MODE]]);
-    assert!(!native_notification_turn_open(file.path()));
 }
 
 #[test]

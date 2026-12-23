@@ -10,15 +10,3 @@ pub enum TerminalKind {
     Done,
     Error,
 }
-
-/// Borrowed identity observed from the saved local snapshot, without recovery authority.
-pub struct SnapshotIdentity<'a> {
-    pub(crate) replay_receipt_id: Option<i64>,
-    pub(crate) provider: &'a str,
-    pub(crate) channel_id: u64,
-    pub(crate) user_msg_id: u64,
-    pub(crate) request_owner_user_id: u64,
-    pub(crate) user_text: &'a str,
-    pub(crate) source_message_ids: &'a [u64],
-    pub(crate) turn_nonce: Option<&'a str>,
-}
