@@ -51,6 +51,14 @@
   padding-left: 1.2rem;
 }
 
+.pcd-markdown ul {
+  list-style: disc;
+}
+
+.pcd-markdown ol {
+  list-style: decimal;
+}
+
 .pcd-markdown li + li {
   margin-top: 0.35rem;
 }

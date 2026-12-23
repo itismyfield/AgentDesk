@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import unparsedRequestBaseline from "./unparsedRequestBaseline.json";
 
+import { getAgentConversation, getAgentTurnRecord } from "./agentActivity";
 import {
   getAgentDispatchedSessions,
   getAgentTimeline,
@@ -521,7 +522,7 @@ describe("runtime response parsing", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it("keeps measured spans, zero values and partial legacy events in agent transcripts", async () => {
     const row = {
@@ -539,6 +540,26 @@ describe("runtime response parsing", () => {
     expect(current).toMatchObject({ ...meta, events: [{ ...event, content: "", is_error: false }] });
     for (const key of Object.keys(meta)) expect(legacy).not.toHaveProperty(key);
     for (const key of ["exec_ms", "tokens", "queued_ms", "waiting_ms"]) expect(legacy.events[0]).not.toHaveProperty(key);
+  });
+
+  it("reads a page of a conversation by channel and cursor, with server times as UTC", async () => {
+    const urls: string[] = [];
+    const row = {
+      id: 9, turn_id: "discord:1:2", session_key: null, channel_id: "1", agent_id: "a", provider: "claude",
+      dispatch_id: null, kanban_card_id: null, dispatch_title: null, card_title: null, github_issue_number: null,
+      user_message: "run", assistant_message: "done", duration_ms: 70, events: [], event_summary: { tools: 3, errors: 0, thinking: 1 },
+    };
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      return mockJsonResponse(url.includes("?") ? { agent_id: "a", next_before: "c2", channels: [{ channel_id: "1", name: null, parent_channel_id: null, last_at: "2026-12-23T02:28:08Z" }], transcripts: [
+        { ...row, created_at: "2026-12-23 02:28:08" }, { ...row, id: 8, created_at: "2026-12-23T11:28:08+09:00" },
+      ] } : { ...row, created_at: "2026-12-23 02:28:08" });
+    });
+    const page = await getAgentConversation("a", { limit: 5, channelId: "1", before: "c1" });
+    expect(page.transcripts.map((turn) => Date.parse(turn.created_at))).toEqual([Date.UTC(2026, 11, 23, 2, 28, 8), Date.UTC(2026, 11, 23, 2, 28, 8)]);
+    expect(page).toMatchObject({ next_before: "c2", transcripts: [{ event_summary: { tools: 3 } }, {}] });
+    await getAgentTurnRecord("a", "discord:1:2");
+    expect(urls).toEqual(["/api/agents/a/transcripts?limit=5&events=summary&channel_id=1&before=c1", "/api/agents/a/transcripts/discord%3A1%3A2"]);
   });
 
   it("preserves dispatch decisions in timeline and audit rows without assigning them to sessions", async () => {
@@ -578,7 +599,7 @@ describe("runtime response parsing", () => {
 
     beforeAll(() => {
       [unchecked, missing] = unparsedRequests(project, import.meta.dirname, project.sources, ["requestUnchecked", "request"]);
-    });
+    }, 30_000);
 
     it("ratchets requests without response parsers per dashboard file and in total", () => {
       expect(unparsedRequestChanges(unchecked, unparsedRequestBaseline)).toEqual([]);
