@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -313,6 +315,28 @@ class ScriptCheckRegistry(unittest.TestCase):
                     os.killpg(run.pid, 15)
                     self.fail("runner hung after its worker group was killed")
             self.assertEqual(run.returncode, 137, stdout + stderr)
+
+    def test_finished_check_does_not_wait_on_a_log_follower_that_missed_term(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-follower-") as tmp:
+            root = Path(tmp)
+            (runner_root(root) / "0010-one.sh").write_text(
+                'if run_check guards "fixture one"; then\nsleep 1\necho "ran one"\nfi\n')
+            tail, pids = root / "bin/tail", root / "pids"
+            tail.parent.mkdir()
+            tail.write_text(f"#!/bin/sh\ntrap '' TERM\necho $$ >> '{pids}'\nexec '{shutil.which('tail')}' \"$@\"\n")
+            tail.chmod(0o755)
+            with subprocess.Popen(["bash", str(root / RUNNER), "--shard", "guards"], cwd=root,
+                                  env={**clean_env(), "PATH": f"{tail.parent}:{os.environ['PATH']}"},
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
+                try:
+                    stdout, stderr = run.communicate(timeout=20)
+                except subprocess.TimeoutExpired:
+                    for pid in pids.read_text().split():
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(int(pid), signal.SIGKILL)
+                    self.fail("runner hung on a log follower after its check had finished")
+            self.assertEqual((run.returncode, stderr), (0, ""))
+            self.assertIn("ran one", stdout.splitlines())
 
     def test_contracts_classification_leaves_no_temporary_files(self) -> None:
         with tempfile.TemporaryDirectory(prefix="script-check-classify-") as tmp:

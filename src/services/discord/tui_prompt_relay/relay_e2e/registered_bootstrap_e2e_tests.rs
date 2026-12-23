@@ -7,9 +7,7 @@ use crate::services::discord::{ProviderKind, kickoff_idle_queue_channel, router}
 pub(super) const FALLBACK: &str = "p4c1f-registered";
 
 pub(super) fn recent_message_id() -> u64 {
-    const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
-    let discord_ms = chrono::Utc::now().timestamp_millis() - 30_000 - DISCORD_EPOCH_MS;
-    (u64::try_from(discord_ms).expect("after Discord epoch") << 22) | 1
+    super::stop_command_catch_up_e2e::recent_snowflake_base() | 1
 }
 
 pub(super) fn register_channel(harness: &RelayE2eHarness) {

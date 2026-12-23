@@ -3,7 +3,7 @@ pub use super::missing::read_missing_producer;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::binding::{
-    BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
+    BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget, ChannelBindingLog,
 };
 use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
 
@@ -46,6 +46,55 @@ pub async fn wait_metadata(
             super::hold(alarms, store.init().channel, reason);
             false
         }
+    }
+}
+
+#[derive(Default)]
+pub struct BindingLogHost {
+    pub posts: Arc<Posts>,
+    pub alarms: Alarms,
+}
+
+impl HostIo for BindingLogHost {
+    type Port = Posts;
+    type Lease = AnyLease;
+    type Alarms = Alarms;
+    type Bindings = ChannelBindingLog;
+
+    fn port(&self) -> impl Future<Output = Arc<Posts>> + Send {
+        std::future::ready(Arc::clone(&self.posts))
+    }
+
+    fn lease(&self) -> AnyLease {
+        AnyLease
+    }
+
+    fn alarms(&self) -> Alarms {
+        self.alarms.clone()
+    }
+
+    fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<ChannelBindingLog> {
+        Arc::new(ChannelBindingLog::new(channel, provider))
+    }
+
+    fn activation_facts(
+        &self,
+        _: u64,
+        _: ShadowProvider,
+    ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
+        std::future::ready(Ok(Default::default()))
+    }
+
+    fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
+        Ok(Custody::Free)
+    }
+
+    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    fn relaying(&self, _: u64) -> bool {
+        false
     }
 }
 
