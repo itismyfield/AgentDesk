@@ -388,7 +388,7 @@ pub(super) fn reduce(
                     continue;
                 }
                 let matches = matching_inputs(
-                    &inputs,
+                    &mut inputs,
                     bodies.candidates(body),
                     absorption,
                     command,

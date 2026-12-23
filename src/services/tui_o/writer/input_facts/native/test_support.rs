@@ -251,11 +251,7 @@ pub(crate) fn analyze_batch(
                 })
                 .map(|(i, _)| i)
                 .collect();
-            if candidates.len() == 1 {
-                candidates.first().copied()
-            } else {
-                None
-            }
+            (candidates.len() == 1).then(|| candidates[0])
         };
         let Some(event) = classify_queued_record(&record.value) else {
             continue;
@@ -369,14 +365,14 @@ pub(crate) fn analyze_batch(
                     continue;
                 }
                 let prompt = dequeue_text(&record.value);
-                let candidates = inputs
+                let hits = inputs
                     .iter()
                     .enumerate()
                     .filter(|(_, i)| i.holds(&body))
                     .map(|(at, _)| at)
                     .collect();
                 let matches =
-                    matching_inputs(&inputs, candidates, absorption, command, prompt.as_deref());
+                    matching_inputs(&mut inputs, hits, absorption, command, prompt.as_deref());
                 let at = (matches.len() == 1).then(|| matches[0]);
                 let owner = receipt
                     .or_else(|| {

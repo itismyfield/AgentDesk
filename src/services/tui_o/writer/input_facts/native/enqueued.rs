@@ -31,7 +31,7 @@ pub(super) fn finish_taken<B>(inputs: &mut [Input<'_, B>], opened: u64) {
 }
 
 pub(super) fn matching_inputs<B>(
-    inputs: &[Input<'_, B>],
+    inputs: &mut [Input<'_, B>],
     mut candidates: Vec<usize>,
     absorption: bool,
     command: bool,
@@ -43,8 +43,7 @@ pub(super) fn matching_inputs<B>(
             (Stage::Removed, _, _) => false,
             (_, true, _) => !input.absorbed,
             (_, _, true) => !input.command,
-            (Stage::Taken(_) | Stage::Attached, ..) => true,
-            _ => false,
+            (stage, ..) => matches!(stage, Stage::Taken(_) | Stage::Attached),
         }
     };
     if absorption || command || candidates.iter().any(active) {
@@ -61,11 +60,12 @@ pub(super) fn matching_inputs<B>(
             && input.stage == Stage::Waiting
             && input.exact.as_deref().map(dequeue_key) == Some(prompt)
     });
-    if candidates.len() == 1
+    if let [at] = candidates.as_slice()
         && inputs
             .iter()
             .any(|i| i.exact.is_none() && matches!(i.stage, Stage::Waiting | Stage::Taken(_)))
     {
+        inputs[*at].owner = None;
         candidates.clear();
     }
     candidates

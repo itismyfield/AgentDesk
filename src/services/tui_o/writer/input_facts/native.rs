@@ -517,12 +517,12 @@ mod projection {
                 let mut scoped = registrations.to_vec();
                 for registration in &mut scoped {
                     let registration = std::sync::Arc::make_mut(registration);
-                    registration.candidate =
-                        registration.namespace == namespace && registration.ticket == *ticket;
-                    registration.barrier = None;
-                    if registration.candidate {
-                        // Confirmation cannot require the receipt being confirmed.
+                    if registration.namespace == namespace && registration.ticket == *ticket {
+                        registration.candidate = true;
+                        registration.barrier = None;
                         registration.receipts.clear();
+                    } else {
+                        registration.candidate &= !registration.receipts.is_empty();
                     }
                 }
                 let mut matched = false;
