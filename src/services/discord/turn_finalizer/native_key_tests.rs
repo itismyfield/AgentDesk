@@ -28,9 +28,7 @@ fn primary_row(f: &Fixture) -> inflight::InflightTurnState {
         episode.user_message_id,
         episode.user_message_id,
         "cold request".into(),
-        f.ticket.key["attempt"]["source"]["expected_session_id"]
-            .as_str()
-            .map(str::to_owned),
+        f.ticket.key.session().map(str::to_owned),
         Some(f.logical.clone()),
         Some(f.path.display().to_string()),
         None,
@@ -184,10 +182,7 @@ async fn tmux_cancel_retires_only_the_execution_pinned_before_the_first_key_pg()
         inflight::GuardedSaveOutcome::Saved
     );
     let row = current().unwrap();
-    assert_eq!(
-        row.session_id.as_deref(),
-        f.ticket.key["attempt"]["source"]["expected_session_id"].as_str()
-    );
+    assert_eq!(row.session_id.as_deref(), f.ticket.key.session());
     assert_eq!(row.tmux_execution_nonce.as_deref(), Some(f.nonce.as_str()));
     assert_eq!(row.last_offset, 512);
     assert!(row.input_fifo_path.is_none());
@@ -244,8 +239,8 @@ async fn key_and_bind(order: Order) {
     assert!(f.phase().await.may_have_sent());
     let rig = HerdrRig::start();
     let socket = rig.socket().to_path_buf();
-    let mut target = f.ticket.key["attempt"]["target"].clone();
-    target["_attempt"] = f.ticket.key.clone();
+    let mut target = f.ticket.key.target();
+    target["_attempt"] = f.ticket.key.to_value();
     let key = tokio::task::spawn_blocking(move || {
         let (_, proof) = owner_input::capture_scope(
             "claude".into(),
@@ -340,7 +335,7 @@ async fn native_8148_coldsource_key_witnesses_pin_identity_and_preserve_exclusiv
         .unwrap();
 
     let prove = |attempt: serde_json::Value, channel| {
-        let mut target = f.ticket.key["attempt"]["target"].clone();
+        let mut target = f.ticket.key.target();
         target["_attempt"] = attempt;
         owner_input::capture_scope(
             "claude".into(),
@@ -354,7 +349,7 @@ async fn native_8148_coldsource_key_witnesses_pin_identity_and_preserve_exclusiv
         .1
         .unwrap()
     };
-    let mut wrong_attempt = f.ticket.key.clone();
+    let mut wrong_attempt = f.ticket.key.to_value();
     wrong_attempt["attempt"]["nonce"] = json!("foreign");
     let mut owner = f.owner.lock().await;
     let mut wrong_id = f.id.clone();
@@ -363,12 +358,12 @@ async fn native_8148_coldsource_key_witnesses_pin_identity_and_preserve_exclusiv
     assert!(owner.authorize_first_key(&wrong_id).await.is_err());
     for proof in [
         prove(wrong_attempt, f.ticket.channel_id),
-        prove(f.ticket.key.clone(), f.ticket.channel_id + 1),
+        prove(f.ticket.key.to_value(), f.ticket.channel_id + 1),
     ] {
         assert!(owner.confirm_no_first_key(&f.id, &proof).await.is_err());
     }
     assert_eq!(owner.settlement().revision(), before);
-    let proof = prove(f.ticket.key.clone(), f.ticket.channel_id);
+    let proof = prove(f.ticket.key.to_value(), f.ticket.channel_id);
     owner.confirm_no_first_key(&f.id, &proof).await.unwrap();
     assert!(owner.authorize_first_key(&f.id).await.is_err());
     assert!(matches!(

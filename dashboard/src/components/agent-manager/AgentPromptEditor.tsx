@@ -4,7 +4,7 @@ import { useInRouterContext, useNavigate } from "react-router";
 import { Button } from "../../kit/free/button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { TreeView, type TreeNode } from "../../kit/free/tree-view-clean";
-import { InlineDiff, type InlineDiffLabels } from "../../kit/pro/inline-diff";
+import { InlineDiff } from "../../kit/pro/inline-diff";
 import { Cap, StatusDot } from "../common/KitPrimitives";
 
 export interface PromptHeadingNode {

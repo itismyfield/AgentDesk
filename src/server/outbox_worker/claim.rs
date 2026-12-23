@@ -123,3 +123,19 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
     claimed.sort_by_key(|row| row.id);
     claimed
 }
+
+pub(in crate::server) async fn holds_claim_lease_pg(
+    pool: &PgPool,
+    row: &PendingMessageOutboxRow,
+) -> Result<bool, sqlx::Error> {
+    let held = sqlx::query(
+        "UPDATE message_outbox SET delivery_fence_checked_at = NOW()
+          WHERE id = $1 AND claim_owner = $2 AND claimed_at = $3 AND status = 'processing'",
+    )
+    .bind(row.id)
+    .bind(&row.claim_owner)
+    .bind(row.claimed_at)
+    .execute(pool)
+    .await?;
+    Ok(held.rows_affected() == 1)
+}

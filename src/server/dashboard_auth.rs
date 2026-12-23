@@ -44,7 +44,7 @@ impl DashboardAccess {
         self
     }
 
-    fn request_origin(&self, headers: &HeaderMap) -> Result<String, StatusCode> {
+    pub(crate) fn request_origin(&self, headers: &HeaderMap) -> Result<String, StatusCode> {
         if self
             .browser_guard
             .as_ref()

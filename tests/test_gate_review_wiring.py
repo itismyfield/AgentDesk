@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 import yaml
 
@@ -18,6 +17,8 @@ from check_generated_doc_drift import GENERATED_DOCS as DOCS
 from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/landing"))
+from regen_after_merge import COMMANDS, OUTPUTS
 
 
 class GateReviewWiring(unittest.TestCase):
@@ -89,12 +90,13 @@ class GateReviewWiring(unittest.TestCase):
         self.assertNotIn("::warning", result.stdout)
         self.assertIn("fixture git diff crashed", result.stderr)
 
-    def test_weekly_regeneration_git_failure_is_fatal(self):
+    def test_daily_regeneration_git_failure_is_fatal(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
         step = next(step for step in workflow["jobs"]["regen"]["steps"] if step.get("id") == "drift")
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp,
-                                    env={**os.environ, "GITHUB_OUTPUT": str(Path(tmp) / "output")},
+                                    env={**os.environ, "GITHUB_OUTPUT": str(Path(tmp) / "output"),
+                                         "REGEN_OUTPUTS": " ".join(OUTPUTS)},
                                     capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
 
@@ -213,24 +215,16 @@ pub enum Commands { Fixture }
                 for path in self.root.rglob("*")
                 if path.is_file() and ".git" not in path.relative_to(self.root).parts}
 
-    def assert_real_output_scope(self, *, weekly):
-        if weekly:
-            workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
-            weekly_run = next(step["run"] for step in workflow["jobs"]["regen"]["steps"]
-                              if step.get("name") == "Generate inventory docs")
+    def test_push_hook_real_generators_write_only_five_docs(self):
         for existing in (False, True):
             with self.subTest(existing_snapshots=existing):
                 self.real_generator_fixture(existing_snapshots=existing)
                 before = self.all_file_bytes()
                 env = {**os.environ, "PYTHON": sys.executable, "PYTHONDONTWRITEBYTECODE": "1"}
-                if weekly:
-                    result = subprocess.run(["bash", "-euo", "pipefail", "-c", weekly_run],
-                                            cwd=self.root, env=env, capture_output=True, text=True)
-                else:
-                    head = self.git("rev-parse", "HEAD").stdout.strip()
-                    result = subprocess.run(["bash", str(self.root / ".githooks/pre-push")],
-                                            input=f"refs/heads/topic {head} refs/heads/topic {self.base}\n",
-                                            cwd=self.root, env=env, capture_output=True, text=True)
+                head = self.git("rev-parse", "HEAD").stdout.strip()
+                result = subprocess.run(["bash", str(self.root / ".githooks/pre-push")],
+                                        input=f"refs/heads/topic {head} refs/heads/topic {self.base}\n",
+                                        cwd=self.root, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                 after = self.all_file_bytes()
                 changed = {path for path in before.keys() | after.keys()
@@ -238,13 +232,27 @@ pub enum Commands { Fixture }
                 self.assertEqual(changed, set(DOCS), result.stdout)
                 self.assertEqual(self.git("diff", "--cached", "--name-only").stdout, "")
 
-    def test_push_hook_real_generators_write_only_five_docs(self):
-        self.assert_real_output_scope(weekly=False)
-
-    def test_weekly_real_generators_write_only_five_docs(self):
-        with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
-            self.assert_real_output_scope(weekly=True)
-        parse.assert_called_once()
+    def test_daily_regeneration_schedule_and_outputs(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
+        with self.subTest(contract="schedule"):
+            self.assertEqual(workflow[True]["schedule"], [{"cron": "0 19 * * *"}])
+        steps = workflow["jobs"]["regen"]["steps"]
+        generate = next(step["run"] for step in steps if step.get("name") == "Generate inventory docs")
+        drift = next(step["run"] for step in steps if step.get("id") == "drift")
+        (self.root / "scripts").mkdir()
+        for directory in ("landing", "ci"):
+            (self.root / "scripts" / directory).symlink_to(ROOT / "scripts" / directory)
+        for script, *_ in COMMANDS:
+            self.write(script, "import sys, json, os\nprint(json.dumps([os.path.relpath(__file__), *sys.argv[1:]]))\n")
+        env = {**os.environ, "GITHUB_ENV": str(self.root / "env"), "GITHUB_OUTPUT": str(self.root / "output")}
+        run = subprocess.run(["bash", "-ec", generate], cwd=self.root, env=env,
+                             check=True, capture_output=True, text=True)
+        self.assertEqual([json.loads(line) for line in run.stdout.splitlines()], [list(c) for c in COMMANDS])
+        env.update(line.split("=", 1) for line in (self.root / "env").read_text().splitlines())
+        self.assertEqual(env["REGEN_OUTPUTS"].split(), list(OUTPUTS))
+        probe = 'git() { printf "%s\\n" "$@" > args; return 1; }\n'
+        subprocess.run(["bash", "-ec", probe + drift], cwd=self.root, env=env, check=True)
+        self.assertEqual((self.root / "args").read_text().splitlines(), ["diff", "--quiet", "--", *OUTPUTS])
 
     def test_document_only_push_warns_for_each_generated_path_without_changing_head(self):
         self.real_generator_fixture(existing_snapshots=True)

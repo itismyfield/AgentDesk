@@ -20,6 +20,20 @@
 - 루틴은 `pause`의 `decision`으로 같은 요청을 만든다. 이 요청은 `record_only`이고 `expires_at`을 가지며, 기한이 지나면 선택 유무를 다시 확인한 뒤 닫힌다. 계약은 [루틴 조건 문서](routines/conditional-triggers.md#wait-for-a-decision)에 있다.
 - 캠페인 노드는 `decision` 대기의 답을 `stale` 사유(`wait_satisfied`·`wait_rejected`)로만 읽는다. 결속은 요청의 `campaign_wait`로 하며, 그 계약은 [캠페인 원장](campaign-ledger.md)에 있다.
 
+## 대시보드 선택·의견 (#10106)
+
+- 대시보드의 `/api/decision-inbox`와 Discord 버튼·답글은 같은 `admit` 트랜잭션을 쓴다. 요청 행을 `FOR UPDATE`로 잠그고 `selection:<request_id>`가 유일하므로 먼저 기록된 선택만 남는다. 기존 `/api/decisions`의 ask·show·reply·close 권한은 그대로다.
+- 대시보드 입력은 `decision_input_events.source = 'dashboard'`이고 `source_message_id`가 없다. 의견 알림의 멱등 키는 `COALESCE(source_message_id, event_id)`이며 답글 참조와 멘션이 없다.
+- 선택과 의견은 소유자 기기 세션만 보낼 수 있다. 연결 승인은 `src/services/discord/user_pairing.rs`가 소유자 DM으로 보낸 버튼 하나로 하고, 화면에 입력하는 코드는 없다. DB에는 임시 쿠키·버튼·세션 값의 해시만 남는다.
+- 결정 테이블 트리거가 `adk_dashboard`로 변경을 알린다. `scanned_at` 갱신은 알리지 않는다.
+
+## 받는 사람 (#10260)
+
+- 요청의 `recipient`(Discord 사용자 ID)는 `decision_requests.recipient_user_id`에 저장한다. 비우면 소유자다. 소유자이거나 글을 올리는 봇 설정의 `allowed_user_ids`에 있어야 하며, 아니면 저장 전에 403 `recipient_not_allowed`다.
+- 멘션과 버튼·답글 권한은 `src/services/discord/decisions/publication.rs`의 `Audience`가 정한다. 답할 때도 현재 설정으로 다시 확인하므로 목록에서 빠진 사람의 답은 받지 않고 멘션은 소유자로 돌아간다. 소유자는 모든 글에 답할 수 있다.
+- 캠페인 대기는 소유자 승인만 읽으므로 `campaign_wait`와 `recipient`를 함께 쓴 요청은 `campaign_wait_invalid`다.
+- 세션 입력의 머리는 `[사용자 결정 ref=<ref> · <이름> (ID: <id>)]`, `[사용자 의견 ref=<ref> · <이름> (ID: <id>)]`다.
+
 ## 설계
 
 ### 1. 계약·수명

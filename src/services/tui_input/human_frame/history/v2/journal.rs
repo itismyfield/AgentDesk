@@ -21,13 +21,11 @@ fn shard(provider: &str, session: &str) -> u8 {
 }
 
 pub(super) fn registration_shard(registration: &Registration) -> u8 {
-    let attempt = &registration.key["attempt"];
-    let source = &attempt["source"];
-    let provider = attempt["provider"].as_str().unwrap_or_default();
-    let session = source["session_id"]
-        .as_str()
-        .or_else(|| source["expected_session_id"].as_str())
-        .or_else(|| attempt["target"]["owner"].as_str())
+    let key = &registration.key;
+    let provider = key.provider().unwrap_or_default();
+    let session = key
+        .session()
+        .or_else(|| key.owner())
         .unwrap_or(&registration.namespace);
     shard(provider, session)
 }

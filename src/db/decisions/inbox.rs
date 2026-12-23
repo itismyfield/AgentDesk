@@ -1,0 +1,184 @@
+use chrono::{DateTime, Utc};
+use sqlx::postgres::PgRow;
+use sqlx::{FromRow, PgPool, Row};
+use uuid::Uuid;
+
+use super::requests::{Image, Lifecycle, lifecycle};
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Selection {
+    pub ordinal: i16,
+    label: Option<String>,
+    selected_at: DateTime<Utc>,
+    selected_by: String,
+    source: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(transparent)]
+pub struct Chosen(pub Option<Selection>);
+
+impl<'r> FromRow<'r, PgRow> for Chosen {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        let Some(ordinal) = row.try_get("selected_ordinal")? else {
+            return Ok(Self(None));
+        };
+        Ok(Self(Some(Selection {
+            ordinal,
+            label: row.try_get("selected_label")?,
+            selected_at: row.try_get("selected_at")?,
+            selected_by: row.try_get("selected_by")?,
+            source: row.try_get("selected_source")?,
+        })))
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+struct DiscordPost {
+    publication: String,
+    thread_id: Option<String>,
+    thread_url: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+pub struct Opinion {
+    event_id: Uuid,
+    source: String,
+    created_at: DateTime<Utc>,
+    text: Option<String>,
+    delivery: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+pub struct Entry {
+    pub request_id: Uuid,
+    #[serde(rename = "ref")]
+    request_ref: String,
+    title: String,
+    context: String,
+    agent_id: String,
+    record_only: bool,
+    pub created_at: DateTime<Utc>,
+    pub lifecycle: Lifecycle,
+    selectable: bool,
+    not_selectable_reason: Option<String>,
+    options: serde_json::Value,
+    #[sqlx(flatten)]
+    pub selection: Chosen,
+    delivery: Option<String>,
+    delivery_detail: Option<String>,
+    opinion_count: i64,
+    #[sqlx(json)]
+    images: Vec<Image>,
+    conclusion: Option<String>,
+    closed_at: Option<DateTime<Utc>>,
+    #[sqlx(flatten)]
+    discord: DiscordPost,
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opinions: Option<Vec<Opinion>>,
+}
+
+const ENTRIES: &str = concat!(
+    "SELECT q.*, q.not_selectable_reason IS NULL AS selectable FROM (
+         SELECT r.request_id, r.request_ref, r.title, r.context, r.requester_agent_id AS agent_id,
+                r.record_only, r.created_at, r.images, r.conclusion, r.closed_at, ",
+    lifecycle!(),
+    ",
+                CASE WHEN s.event_id IS NOT NULL THEN 'already_selected'
+                     WHEN r.closed_at IS NOT NULL THEN 'closed'
+                     WHEN p.state IS DISTINCT FROM 'disabled' THEN 'not_published'
+                     END AS not_selectable_reason,
+                (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                            'ordinal', o.ordinal, 'label', o.label, 'key', o.option_key,
+                            'detail', o.detail, 'recommendation_percent', o.recommendation_percent)
+                            ORDER BY o.ordinal), '[]')
+                 FROM decision_options o WHERE o.request_id = r.request_id) AS options,
+                s.option_ordinal AS selected_ordinal, s.created_at AS selected_at,
+                s.actor_user_id AS selected_by, s.source AS selected_source,
+                (SELECT o.label FROM decision_options o
+                 WHERE o.request_id = r.request_id AND o.ordinal = s.option_ordinal)
+                    AS selected_label,
+                a.state AS delivery, a.detail AS delivery_detail,
+                (SELECT COUNT(*) FROM decision_input_events o
+                 WHERE o.request_id = r.request_id AND o.kind = 'opinion') AS opinion_count,
+                CASE COALESCE(p.state, 'pending') WHEN 'disabled' THEN 'published'
+                     ELSE COALESCE(p.state, 'pending') END AS publication,
+                p.forum_thread_id AS thread_id,
+                'https://discord.com/channels/' || f.guild_id || '/' || p.forum_thread_id
+                    AS thread_url
+         FROM decision_requests r
+         LEFT JOIN decision_publications p USING (request_id)
+         LEFT JOIN decision_forums f ON f.forum_id = p.forum_id
+         LEFT JOIN decision_input_events s
+                ON s.request_id = r.request_id AND s.kind = 'selection'
+         LEFT JOIN decision_delivery_attempts a ON a.event_id = s.event_id
+     ) q
+     WHERE ($1::UUID IS NULL OR q.request_id = $1)
+       AND ($2::TEXT IS NULL OR q.lifecycle = $2)
+       AND ($3::TIMESTAMPTZ IS NULL OR (q.created_at, q.request_id) < ($3, $4))
+     ORDER BY q.created_at DESC, q.request_id DESC LIMIT $5"
+);
+
+const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+
+pub async fn page(
+    pool: &PgPool,
+    lifecycle: Option<&str>,
+    before: Option<(DateTime<Utc>, Uuid)>,
+    limit: i64,
+) -> Result<(i64, Vec<Entry>), sqlx::Error> {
+    let mut tx = pool.begin_with(SNAPSHOT).await?;
+    let open_count = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM decision_requests r
+         WHERE r.closed_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM decision_input_events s
+                           WHERE s.request_id = r.request_id AND s.kind = 'selection')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let entries = sqlx::query_as(ENTRIES)
+        .bind(None::<Uuid>)
+        .bind(lifecycle)
+        .bind(before.map(|(at, _)| at))
+        .bind(before.map(|(_, id)| id))
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((open_count, entries))
+}
+
+pub async fn entry<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    id: Uuid,
+) -> Result<Option<Entry>, sqlx::Error> {
+    sqlx::query_as(ENTRIES)
+        .bind(id)
+        .bind(None::<&str>)
+        .bind(None::<DateTime<Utc>>)
+        .bind(None::<Uuid>)
+        .bind(1_i64)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn detail(pool: &PgPool, id: Uuid) -> Result<Option<Entry>, sqlx::Error> {
+    let mut tx = pool.begin_with(SNAPSHOT).await?;
+    let Some(mut entry) = entry(&mut *tx, id).await? else {
+        return Ok(None);
+    };
+    let opinions = sqlx::query_as(
+        "SELECT e.event_id, e.source, e.created_at, a.state AS delivery,
+                CASE WHEN r.record_only THEN e.pending_text END AS text
+         FROM decision_input_events e JOIN decision_requests r USING (request_id)
+         LEFT JOIN decision_delivery_attempts a USING (event_id)
+         WHERE e.request_id = $1 AND e.kind = 'opinion' ORDER BY e.admission_sequence",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    entry.opinions = Some(opinions);
+    Ok(Some(entry))
+}

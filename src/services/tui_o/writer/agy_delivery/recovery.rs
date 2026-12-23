@@ -4,8 +4,16 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use uuid::Uuid;
 
-use super::{Effect, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease};
-use crate::services::agy_acp::relay::{Header, launch::recover_prompt, output::RecordedPrompt};
+use super::live::{CardChanges, VisibleCard, visible_cards};
+use super::translate::{ThoughtPiece, Translations};
+use super::{
+    Effect, Error, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease,
+};
+use crate::services::agy_acp::relay::{
+    Header,
+    launch::{RecordedObserver, recover_prompt},
+    output::RecordedPrompt,
+};
 use crate::services::provider::CancelToken;
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -14,6 +22,28 @@ use crate::services::tui_o::store::agy_delivery::{Journal, Stage, TurnKey, surve
 use crate::services::tui_o::writer::DeliveryLease;
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
+type OpenTurn = (TurnKey, Uuid);
+type TurnTranslations = Arc<tokio::sync::Mutex<Translations>>;
+
+static TRANSLATIONS: Mutex<Vec<(OpenTurn, TurnTranslations)>> = Mutex::new(Vec::new());
+
+pub(super) fn translations_of(turn: OpenTurn) -> TurnTranslations {
+    let mut turns = TRANSLATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, translations)) = turns.iter().find(|(open, _)| *open == turn) {
+        return translations.clone();
+    }
+    let translations = TurnTranslations::new(Translations::new().into());
+    turns.push((turn, translations.clone()));
+    translations
+}
+
+fn end_translations(turn: OpenTurn) {
+    TRANSLATIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|(open, _)| *open != turn);
+}
 
 pub fn record_custody_scan(root: &Path, channels: impl IntoIterator<Item = u64>) {
     if channels
@@ -129,11 +159,31 @@ pub async fn recover_custody(
                     .and_then(|nonce| Uuid::parse_str(nonce).ok())
                     == Some(key.nonce)
             });
+            let translations = translations_of((key, execution));
+            let mut translations = translations.lock().await;
             if same_turn
                 && host == Some(HostRecovery::SameExecution)
                 && let Some(open) = prompt.as_ref().filter(|prompt| prompt.terminal.is_none())
             {
-                match recover_prompt((dir, header, key), open, cancel, (gate, epoch)).await {
+                let relay = (dir, header, key);
+                let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
+                let mut resumed = ResumedTurn {
+                    root,
+                    channel,
+                    changes: activity.changes(),
+                    translations: &mut translations,
+                    steps,
+                };
+                let (recovered, delivered) = tokio::join!(
+                    async move {
+                        recover_prompt(relay, open, cancel, (gate, epoch), &mut resumed).await
+                    },
+                    deliver_resumed(&mut activity, observed, port, delivery),
+                );
+                delivered.map_err(|error| {
+                    StoreError::Rejected(format!("agy resumed activity held: {error:?}"))
+                })?;
+                match recovered {
                     Ok(Some(terminal)) => prompt = Some(terminal),
                     Ok(None) => prompt = snapshot(dir, header, key, false).await?.0,
                     Err(error) => {
@@ -147,6 +197,11 @@ pub async fn recover_custody(
                     .capture(root, &prompt.output, prompt.terminal.as_ref())
                     .map_err(|error| {
                         StoreError::Rejected(format!("agy activity capture held: {error:?}"))
+                    })?;
+                activity
+                    .apply_translations(&mut translations)
+                    .map_err(|error| {
+                        StoreError::Rejected(format!("agy thinking edit held: {error:?}"))
                     })?;
                 if prompt.terminal.is_some() {
                     let members = projection
@@ -179,6 +234,9 @@ pub async fn recover_custody(
                 }
                 drop(vacant);
             }
+            if plan.is_some() {
+                end_translations((key, execution));
+            }
         }
         match activity.drain_all(port, delivery).await {
             Ok(Progress::Complete) => {}
@@ -196,6 +254,93 @@ pub async fn recover_custody(
         settled &= finish_recorded(root, gate, epoch, &plan, port, delivery, projection).await?;
     }
     Ok(settled)
+}
+
+enum ResumedStep {
+    Cards(Vec<VisibleCard>),
+    Translated(ThoughtPiece),
+}
+
+struct ResumedTurn<'a> {
+    root: &'a Path,
+    channel: u64,
+    changes: CardChanges,
+    translations: &'a mut Translations,
+    steps: tokio::sync::mpsc::UnboundedSender<ResumedStep>,
+}
+
+impl ResumedTurn<'_> {
+    fn hand_over(&self, step: ResumedStep) -> Result<(), String> {
+        self.steps
+            .send(step)
+            .map_err(|_| "agy resumed delivery stopped".into())
+    }
+}
+
+impl RecordedObserver for ResumedTurn<'_> {
+    async fn discard(&mut self, _: &str) -> Result<(), String> {
+        Err("agy resumed turn keeps its recorded selector".into())
+    }
+
+    async fn bind(&mut self, _: &str) -> Result<(), String> {
+        Err("agy resumed turn keeps its recorded selector".into())
+    }
+
+    async fn background_ready(&mut self) {
+        self.translations.ready().await;
+    }
+
+    async fn flush_background(&mut self) -> Result<(), String> {
+        while let Some(thought) = self.translations.next_ready() {
+            self.hand_over(ResumedStep::Translated(thought))?;
+        }
+        Ok(())
+    }
+
+    async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+        let terminal = prompt.terminal.as_ref();
+        let mut cards = visible_cards(self.root, self.channel, &prompt.output, terminal);
+        cards.retain_mut(|card| self.changes.retain(card));
+        if cards.is_empty() {
+            return Ok(());
+        }
+        let thoughts = cards
+            .iter()
+            .filter(|card| card.thought && card.show)
+            .map(|card| &card.activity)
+            .map(|card| (card.ordinal, card.piece, card.payload.clone()))
+            .collect();
+        self.translations.start(thoughts);
+        self.hand_over(ResumedStep::Cards(cards))
+    }
+}
+
+async fn deliver_resumed(
+    live: &mut LiveReplay<'_>,
+    mut steps: tokio::sync::mpsc::UnboundedReceiver<ResumedStep>,
+    port: &impl LiveTransport,
+    delivery: &impl DeliveryLease,
+) -> Result<(), Error> {
+    while let Some(first) = steps.recv().await {
+        let mut next = Some(first);
+        while let Some(step) = next {
+            match step {
+                ResumedStep::Cards(cards) => {
+                    live.record(cards)?;
+                }
+                ResumedStep::Translated((ordinal, piece, text)) => {
+                    live.apply_translation(ordinal, piece, text)?;
+                }
+            }
+            next = steps.try_recv().ok();
+        }
+        match live.drain_all(port, delivery).await {
+            Err(Error::Authority) => return Err(Error::Authority),
+            Ok(Progress::Complete) => {}
+            result => tracing::warn!(?result, "agy resumed activity remains in custody"),
+        }
+    }
+    Ok(())
 }
 
 async fn snapshot(
@@ -264,6 +409,7 @@ pub(super) fn close_turn(
         (current == epoch).then(|| {
             let closed = Journal::close_cleared(root, turn.lease, turn.execution, only_unsealed)?;
             if closed {
+                end_translations((turn.lease.key, turn.execution));
                 crate::services::tui_o::alarm::AlarmRouter::for_process(None, None)
                     .clear_agy_post(turn.lease.key, None);
             }
@@ -343,6 +489,7 @@ pub(super) fn seal_unbound(
     LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
         .and_then(|mut activity| activity.seal_unsent())
         .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;
+    end_translations((lease.key, execution));
     Ok(())
 }
 

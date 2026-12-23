@@ -19,7 +19,7 @@ async fn fresh_channel_read(
     scope_intake_reads(false, timed_channel_read(http, channel, stage)).await
 }
 
-pub(super) async fn timed_channel_read(
+pub async fn timed_channel_read(
     http: &Arc<serenity::Http>,
     channel: ChannelId,
     stage: &'static str,

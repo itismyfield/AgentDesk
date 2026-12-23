@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::future::poll_fn;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::task::Poll;
 
 use sqlx::PgPool;
-use tokio::sync::{Mutex as TurnLock, MutexGuard};
+use tokio::sync::{Mutex as TurnLock, MutexGuard, watch};
 
 use crate::services::agy_acp::relay::{
     Header, SteerRequest, fence_steering, observe_steering_at_barrier, submit_steering,
@@ -25,6 +25,7 @@ pub struct Active {
     gateway: u64,
     cancel: Option<Arc<CancelToken>>,
     open: TurnLock<bool>,
+    recovered: OnceLock<watch::Receiver<()>>,
 }
 
 pub(crate) struct SteeringSeat(Arc<Active>);
@@ -46,6 +47,7 @@ impl SteeringSeat {
             gateway,
             cancel,
             open: TurnLock::new(true),
+            recovered: OnceLock::new(),
         });
         ACTIVE
             .lock()
@@ -56,6 +58,10 @@ impl SteeringSeat {
 
     pub(crate) async fn closing(&self) -> MutexGuard<'_, bool> {
         self.0.open.lock().await
+    }
+
+    pub(crate) fn publish(&self, progress: watch::Receiver<()>) {
+        let _ = self.0.recovered.set(progress);
     }
 }
 
@@ -88,6 +94,12 @@ pub enum SteeringOffer {
 }
 
 impl Active {
+    pub(crate) fn recovered(&self, header: &Header, key: TurnKey) -> Option<watch::Receiver<()>> {
+        (self.key == key && &self.header == header)
+            .then(|| self.recovered.get().cloned())
+            .flatten()
+    }
+
     pub async fn offer(
         &self,
         pool: &PgPool,

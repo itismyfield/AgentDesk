@@ -2,7 +2,7 @@ mod queue_payload;
 
 use std::time::Instant;
 
-use async_trait::async_trait;
+use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 
 use super::super::{Intervention, InterventionMode, MailboxEnqueueOutcome};
@@ -230,32 +230,31 @@ impl IntakeQueueCommitOutcome {
     }
 }
 
-#[async_trait]
 pub(super) trait IntakeQueueCommitEffects {
-    async fn enqueue_soft_intervention(
+    fn enqueue_soft_intervention(
         &mut self,
         intervention: SoftInterventionSpec,
-    ) -> MailboxEnqueueOutcome;
+    ) -> BoxFuture<'_, MailboxEnqueueOutcome>;
 
-    async fn apply_pending_reaction(
+    fn apply_pending_reaction(
         &mut self,
         channel_id: serenity::ChannelId,
         message_id: serenity::MessageId,
         emoji: char,
-    ) -> bool;
+    ) -> BoxFuture<'_, bool>;
 
-    async fn repair_queued_source_pending_reaction(
+    fn repair_queued_source_pending_reaction(
         &mut self,
         channel_id: serenity::ChannelId,
         message_id: serenity::MessageId,
         policy: IntakeQueuePendingReactionPolicy,
-    ) -> Option<PendingReactionRepair>;
+    ) -> BoxFuture<'_, Option<PendingReactionRepair>>;
 
-    async fn notify_pending_reaction_failure(
+    fn notify_pending_reaction_failure(
         &mut self,
         channel_id: serenity::ChannelId,
         message_id: serenity::MessageId,
-    );
+    ) -> BoxFuture<'_, ()>;
 
     fn advance_checkpoint(
         &mut self,
@@ -263,7 +262,7 @@ pub(super) trait IntakeQueueCommitEffects {
         message_id: serenity::MessageId,
     ) -> u64;
 
-    async fn schedule_idle_kickoff(&mut self) -> usize;
+    fn schedule_idle_kickoff(&mut self) -> BoxFuture<'_, usize>;
 }
 
 pub(super) fn queue_pending_reaction_for(outcome: &MailboxEnqueueOutcome) -> char {
@@ -495,48 +494,57 @@ pub(super) mod tests {
         }
     }
 
-    #[async_trait]
     impl IntakeQueueCommitEffects for FakeEffects {
-        async fn enqueue_soft_intervention(
+        fn enqueue_soft_intervention(
             &mut self,
-            _intervention: SoftInterventionSpec,
-        ) -> MailboxEnqueueOutcome {
-            self.enqueue_outcome.clone()
+            intervention: SoftInterventionSpec,
+        ) -> BoxFuture<'_, MailboxEnqueueOutcome> {
+            Box::pin(async move {
+                let outcome = self.enqueue_outcome.clone();
+                drop(intervention);
+                outcome
+            })
         }
 
-        async fn apply_pending_reaction(
+        fn apply_pending_reaction(
             &mut self,
             channel_id: serenity::ChannelId,
             message_id: serenity::MessageId,
             emoji: char,
-        ) -> bool {
-            self.reactions.push((channel_id, message_id, emoji));
-            self.reaction_succeeds
+        ) -> BoxFuture<'_, bool> {
+            Box::pin(async move {
+                self.reactions.push((channel_id, message_id, emoji));
+                self.reaction_succeeds
+            })
         }
 
-        async fn repair_queued_source_pending_reaction(
+        fn repair_queued_source_pending_reaction(
             &mut self,
             channel_id: serenity::ChannelId,
             message_id: serenity::MessageId,
             policy: IntakeQueuePendingReactionPolicy,
-        ) -> Option<PendingReactionRepair> {
-            let emoji = match policy {
-                IntakeQueuePendingReactionPolicy::QueueState => self.repair_reaction?,
-                IntakeQueuePendingReactionPolicy::Static(emoji) => emoji,
-            };
-            self.reactions.push((channel_id, message_id, emoji));
-            Some(PendingReactionRepair {
-                emoji,
-                delivered: true,
+        ) -> BoxFuture<'_, Option<PendingReactionRepair>> {
+            Box::pin(async move {
+                let emoji = match policy {
+                    IntakeQueuePendingReactionPolicy::QueueState => self.repair_reaction?,
+                    IntakeQueuePendingReactionPolicy::Static(emoji) => emoji,
+                };
+                self.reactions.push((channel_id, message_id, emoji));
+                Some(PendingReactionRepair {
+                    emoji,
+                    delivered: true,
+                })
             })
         }
 
-        async fn notify_pending_reaction_failure(
+        fn notify_pending_reaction_failure(
             &mut self,
             channel_id: serenity::ChannelId,
             message_id: serenity::MessageId,
-        ) {
-            self.fallback_notices.push((channel_id, message_id));
+        ) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                self.fallback_notices.push((channel_id, message_id));
+            })
         }
 
         fn advance_checkpoint(
@@ -548,9 +556,11 @@ pub(super) mod tests {
             message_id.get()
         }
 
-        async fn schedule_idle_kickoff(&mut self) -> usize {
-            self.idle_kickoffs += 1;
-            self.idle_kickoffs
+        fn schedule_idle_kickoff(&mut self) -> BoxFuture<'_, usize> {
+            Box::pin(async move {
+                self.idle_kickoffs += 1;
+                self.idle_kickoffs
+            })
         }
     }
 

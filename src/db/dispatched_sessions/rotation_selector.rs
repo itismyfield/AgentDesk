@@ -231,6 +231,12 @@ pub async fn clear_selector_pg(
     let Some(expected) = owner.hosted(&snapshot.row) else {
         return Ok(Unconfirmed);
     };
+    let same_host = |current: &SelectorRow| {
+        current.hosted_execution == snapshot.row.hosted_execution
+            || expected.as_ref().is_some_and(
+                |host| matches!(owner.hosted(current), Some(Some(bound)) if host.bound_as(&bound)),
+            )
+    };
     let (mut tx, fence) =
         crate::db::session_transcripts::channel_clear_fence_tx(pool, owner.channel_id)
             .await
@@ -240,7 +246,7 @@ pub async fn clear_selector_pg(
         .map_err(|error| format!("lock native selector: {error}"))?;
     let observed = match current {
         Some(ref current)
-            if owner.hosted(current) == Some(expected.clone())
+            if same_host(current)
                 && current.selector.is_none()
                 && current.raw_selector.is_none()
                 && current.recorded_at.is_none()
@@ -260,7 +266,7 @@ pub async fn clear_selector_pg(
         }
         Some(current)
             if fence.generation == snapshot.clear_generation
-                && current.hosted_execution == snapshot.row.hosted_execution
+                && same_host(&current)
                 && current.resume_fence == snapshot.row.resume_fence
                 && ((current.selector == snapshot.row.selector
                     && current.raw_selector == snapshot.row.raw_selector

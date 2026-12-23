@@ -100,7 +100,7 @@ impl Fixture {
             panic!("registered actual user must be consumed");
         };
         assert_eq!(row.namespace, "channel");
-        assert_eq!(row.key["identity"]["primary"], primary);
+        assert_eq!(row.key.primary(), Some(primary));
         assert_eq!(row.source.transcript, self.transcript);
         assert_eq!(row.source.target["execution_nonce"], "execution");
         assert_eq!(row.uuid, uuid);
@@ -269,7 +269,7 @@ fn journal_runtime() -> (TestRuntimeRootGuard, PathBuf) {
 
 fn legacy_journal_entry(path: &Path, id: u64, session: &str) -> Entry {
     let key = key(id, path, false);
-    let mut entry = Frame::new("7", "migrated receipt").bind(&key, &source(&key, path));
+    let mut entry = Frame::new("7", "migrated receipt").bind(&Key::from(&key), &source(&key, path));
     entry.session = session.into();
     entry.events.push(Event {
         key: format!("codex:row-{id}"),
@@ -426,7 +426,7 @@ fn steady_frame_commit_appends_one_record_and_leaves_the_other_partition_untouch
     assert_eq!(peer.metadata().unwrap().modified().unwrap(), peer_time);
     assert!(Registry::at(history.path.clone()).registered(
         "history-test",
-        &submission,
+        &Key::from(&submission),
         &transcript,
         "new input"
     ));

@@ -18,7 +18,6 @@ import {
 } from "./homeModel";
 import {
   campaignTodoSource,
-  cleanupStaleIdleSession,
   loadHomeCampaigns,
   loadHomeHealth,
   loadHomeMemento,
@@ -29,6 +28,7 @@ import {
   useAgentTurns,
   usePolled,
 } from "./useHomeData";
+import { useOpenDecisions } from "../decisions/decisionModel";
 import { useProjectScope } from "../projects/workspaces";
 import { CardBoundary } from "../common/CardBoundary";
 
@@ -53,6 +53,7 @@ export default function HomePageView({
   const ownCampaigns = usePolled(loadHomeCampaigns, 60_000, !shared);
   const campaigns = shared ?? ownCampaigns;
   const workspaceCampaigns = scope && campaigns.data ? { ...campaigns, data: { legacy: scope.projects } } : campaigns;
+  const decisions = useOpenDecisions();
   const health = usePolled(loadHomeHealth, 30_000);
   const usage = usePolled(loadHomeUsage, 60_000);
   const runtime = usePolled(loadRuntimeConfig, 300_000);
@@ -84,11 +85,12 @@ export default function HomePageView({
   const todo = useMemo(
     () =>
       buildTodoItems({
+        decisions: decisions.data?.decisions,
         legacy: campaigns.data?.legacy,
         tr,
         isKo,
       }),
-    [campaigns.data, tr, isKo],
+    [decisions.data, campaigns.data, tr, isKo],
   );
   const usageRows = useMemo(() => buildUsageRows(usage.data ?? [], isKo), [usage.data, isKo]);
   const rule = useMemo(() => autoPauseRule(runtime.data), [runtime.data]);
@@ -112,42 +114,23 @@ export default function HomePageView({
     setBusyKeys((prev) => new Set(prev).add(sessionKey));
     try {
       const target = sessions.find((session) => session.session_key === sessionKey);
-      if (target?.status === "idle") {
-        const result = await cleanupStaleIdleSession(sessionKey);
-        if (result.disconnected) {
-          setSessions((prev) =>
-            prev.map((session) =>
-              isSameSessionRow(session, target) ? { ...session, status: "disconnected" } : session,
-            ),
-          );
-          onNotify?.(tr("오래된 세션을 정리했어요.", "Cleaned up the stale session."), "success");
-        } else {
-          onNotify?.(
-            result.reason
-              ? tr(`세션 상태 확인 완료 (${result.reason})`, `Session checked (${result.reason})`)
-              : tr("아직 활성 상태라 세션을 유지했어요.", "Session is still active; kept as-is."),
-            "info",
-          );
-        }
+      const result = await reconcileStaleSessionTurn(sessionKey);
+      if (result.reconciled) {
+        setSessions((prev) =>
+          prev.map((session) =>
+            isSameSessionRow(session, target)
+              ? { ...session, status: "idle", last_seen_at: Date.now() }
+              : session,
+          ),
+        );
+        onNotify?.(tr("멈춘 세션을 정리했어요.", "Reconciled the stale session."), "success");
       } else {
-        const result = await reconcileStaleSessionTurn(sessionKey);
-        if (result.reconciled) {
-          setSessions((prev) =>
-            prev.map((session) =>
-              isSameSessionRow(session, target)
-                ? { ...session, status: "idle", last_seen_at: Date.now() }
-                : session,
-            ),
-          );
-          onNotify?.(tr("멈춘 세션을 정리했어요.", "Reconciled the stale session."), "success");
-        } else {
-          onNotify?.(
-            result.reason
-              ? tr(`세션 상태 확인 완료 (${result.reason})`, `Session checked (${result.reason})`)
-              : tr("멈춘 세션 상태를 확인했어요.", "Checked session state."),
-            "info",
-          );
-        }
+        onNotify?.(
+          result.reason
+            ? tr(`세션 상태 확인 완료 (${result.reason})`, `Session checked (${result.reason})`)
+            : tr("멈춘 세션 상태를 확인했어요.", "Checked session state."),
+          "info",
+        );
       }
       void getDispatchedSessions("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false }).then(setSessions).catch(() => {});
     } catch (error) {
@@ -186,7 +169,8 @@ export default function HomePageView({
   }, [isKo, onNotify, refreshAgents, setSessions, tr]);
 
   const campaignsSource = campaignTodoSource(campaigns);
-  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && campaignsSource === "ok";
+  const decisionsSource = decisions.isError ? "failed" : decisions.data ? "ok" : "loading";
+  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && campaignsSource === "ok" && decisionsSource === "ok";
   const stopName = stopTarget ? agentName(stopTarget, isKo) : "";
 
   return (
@@ -202,8 +186,8 @@ export default function HomePageView({
               items={todo}
               alerts={triageAlerts}
               agents={agents}
+              decisions={decisionsSource}
               campaigns={campaignsSource}
-              isMobile={isMobileViewport}
               tr={tr}
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}
@@ -220,8 +204,8 @@ export default function HomePageView({
               items={todo}
               alerts={triageAlerts}
               agents={agents}
+              decisions={decisionsSource}
               campaigns={campaignsSource}
-              isMobile={isMobileViewport}
               tr={tr}
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}

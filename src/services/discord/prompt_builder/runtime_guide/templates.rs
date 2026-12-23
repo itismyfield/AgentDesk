@@ -216,6 +216,7 @@ pub(super) fn section_template(section: PromptSection) -> (&'static str, Option<
             "secretary-delegation.md",
             Some("settings.render_secretary_delegation"),
         ),
+        PromptSection::ToolOutputEfficiency => (TOOL_OUTPUT_FILE, None),
     }
 }
 

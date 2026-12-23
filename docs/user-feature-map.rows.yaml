@@ -380,8 +380,9 @@ features:
     - human
 - feature_id: dm
   title: DM 대화·사용자 지정 발신 퇴역
-  visible_contract: DM 입력은 턴을 시작하지 않고 API·CLI에서 사용자 ID로 DM을 보낼 수 없다. 멈춤 알림은 원래 채널이나 스레드에서 소유자를 멘션한다.
-  verification: '공개 턴 시작과 REST 큐의 DM 거절, API 라우터에서 삭제된 DM 경로의 POST 404, CLI 명령 목록과 채널 생성 심볼 부재'
+  visible_contract: DM 입력은 턴을 시작하지 않고 API·CLI에서 사용자 ID로 DM을 보낼 수 없다. 봇이 보내는 DM은 대시보드 기기 연결 요청 하나뿐이고 소유자에게만 가며, 그 버튼만 처리한다. 멈춤 알림은
+    원래 채널이나 스레드에서 소유자를 멘션한다.
+  verification: '공개 턴 시작과 REST 큐의 DM 거절, API 라우터에서 삭제된 DM 경로의 POST 404, CLI 명령 목록, 채널 생성 심볼은 기기 연결 파일 하나에만 존재'
   owner: src/services/discord
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: false
@@ -391,6 +392,8 @@ features:
   - src/services/message_outbox/identity_tests.rs::dm_session_routes_outbox_delivery_through_provider_bot
   - src/server/routes/api_transport_tests.rs::pg_less_simple_error_bodies
   - src/cli/args.rs::top_level_command_name_snapshot_preserves_public_cli_surface
+  - src/services/discord/decisions/forum/dashboard_tests.rs::dashboard_pairing_by_dm_button_gives_only_the_asking_browser_one_session_pg
+  - src/services/discord/decisions/forum/dashboard_tests.rs::dashboard_other_dm_buttons_and_dm_messages_stay_unhandled_pg
   - tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_no_discord_dm_channel_resolution
   - tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_restart_reports_have_no_dm_routing
   applicable:
@@ -984,7 +987,7 @@ host_parity:
     verdict: 다름
     owner: '#8109. 실제 reset이 필요한 fast 설정의 소비는 #8128 R2b'
     evidence: '`src/services/discord/commands/tui_passthrough.rs:80,341`, `src/services/discord/commands/fast_mode.rs:54,107`,
-      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:183,282`'
+      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:246,271`'
   - feature_id: effort-model
     scope: Codex 메시지 본문 `/model`
     tmux: Codex local 컴포저 안내

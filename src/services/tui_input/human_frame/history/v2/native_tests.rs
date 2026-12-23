@@ -42,7 +42,7 @@ fn native_8148_v3_reader_keeps_follower_results_through_projection_and_compactio
             .unwrap();
         f.history
             .project(&json!({"namespace":"native-fixture","head_injection":null,
-            "retained_inputs":[],"terminal_identities":[{"identity":f.ticket.key["identity"]}]}))
+            "retained_inputs":[],"terminal_identities":[{"identity":f.ticket.key.identity()}]}))
             .unwrap();
         let reopened = Registry::at(dir.path().join("frames.json"));
         let value = reopened.json().unwrap();
@@ -82,7 +82,11 @@ fn native_8148_full_ticket_cas_rejects_foreign_episode_source_and_missing_regist
                 })
             }
             1 => wrong.source.as_mut().unwrap().target["execution_nonce"] = json!("incarnation-2"),
-            2 => wrong.key["attempt"]["nonce"] = json!("different-attempt"),
+            2 => {
+                let mut key = wrong.key.to_value();
+                key["attempt"]["nonce"] = json!("different-attempt");
+                wrong.key = key.into();
+            }
             _ => wrong.channel_id += 1,
         }
         assert!(

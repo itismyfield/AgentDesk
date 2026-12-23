@@ -1,0 +1,102 @@
+import { z } from "zod";
+import { ApiRequestError, request } from "./httpClient";
+
+const selectionSchema = z.object({
+  ordinal: z.number(),
+  label: z.string().nullable(),
+  selected_at: z.string(),
+  source: z.string(),
+});
+
+const decisionSchema = z.object({
+  request_id: z.string(),
+  title: z.string(),
+  context: z.string(),
+  agent_id: z.string(),
+  created_at: z.string(),
+  lifecycle: z.enum(["open", "selecting", "closed"]),
+  selectable: z.boolean(),
+  options: z.array(z.object({
+    ordinal: z.number(),
+    label: z.string(),
+    detail: z.string(),
+    recommendation_percent: z.number().nullable(),
+  })),
+  selection: selectionSchema.nullable(),
+  delivery: z.string().nullable(),
+  opinion_count: z.number(),
+  images: z.array(z.object({ filename: z.string(), caption: z.string().nullable() })),
+  conclusion: z.string().nullable(),
+  closed_at: z.string().nullable(),
+  discord: z.object({ publication: z.string(), thread_url: z.string().nullable() }),
+  opinions: z.array(z.object({ event_id: z.string(), created_at: z.string(), text: z.string().nullable() })).optional(),
+});
+
+const pageSchema = z.object({
+  open_count: z.number(),
+  decisions: z.array(decisionSchema),
+  next_cursor: z.string().nullable(),
+});
+const detailSchema = z.object({ decision: decisionSchema });
+const recordedSchema = z.object({ recorded: z.boolean() });
+const answeredSchema = decisionSchema.pick({ lifecycle: true, selection: true });
+const alreadySelectedSchema = z.object({ context: z.object({ reason: z.literal("already_selected"), selection: selectionSchema }) });
+
+const pairingSchema = z.object({
+  pairing: z.object({
+    pairing_id: z.string(),
+    display_code: z.string(),
+    state: z.enum(["pending", "approved", "rejected", "expired", "consumed"]),
+    dm_state: z.enum(["pending", "sent", "failed"]),
+  }),
+});
+const sessionSchema = z.object({ authenticated: z.boolean() });
+const refusalSchema = z.object({ context: z.object({ reason: z.string() }) });
+
+export type Decision = z.infer<typeof decisionSchema>;
+export type DecisionPage = z.infer<typeof pageSchema>;
+export type Answered = z.infer<typeof answeredSchema>;
+export type Pairing = z.infer<typeof pairingSchema>["pairing"];
+
+const QUIET = { suppressErrorToast: true } as const;
+const post = (body: unknown, signal?: AbortSignal) => ({ ...QUIET, method: "POST", body: JSON.stringify(body), signal });
+const decisionPath = (id: string) => `/api/decision-inbox/${encodeURIComponent(id)}`;
+
+export function listDecisions(status: "open" | "all", cursor: string | null, signal?: AbortSignal): Promise<DecisionPage> {
+  const query = new URLSearchParams({ status, ...(status === "open" && { limit: "200" }), ...(cursor && { cursor }) });
+  return request(`/api/decision-inbox?${query}`, { ...QUIET, signal }, pageSchema);
+}
+
+export async function getDecision(id: string, signal?: AbortSignal): Promise<Decision> {
+  return (await request(decisionPath(id), { ...QUIET, signal }, detailSchema)).decision;
+}
+
+export const selectOption = (id: string, ordinal: number) =>
+  request(`${decisionPath(id)}/selection`, post({ option_ordinal: ordinal }), answeredSchema);
+
+export const sendOpinion = (id: string, text: string, key: string) =>
+  request(`${decisionPath(id)}/opinions`, post({ text, idempotency_key: key }), recordedSchema);
+
+export const getUserSession = (signal?: AbortSignal) =>
+  request("/api/user-session", { ...QUIET, signal }, sessionSchema);
+
+export async function openPairing(signal: AbortSignal): Promise<Pairing> {
+  return (await request("/api/user-session/pairings", post({}, signal), pairingSchema)).pairing;
+}
+
+export async function getPairing(id: string, signal: AbortSignal): Promise<Pairing> {
+  return (await request(`/api/user-session/pairings/${encodeURIComponent(id)}`, { ...QUIET, signal }, pairingSchema)).pairing;
+}
+
+export const redeemPairing = (id: string, signal: AbortSignal) =>
+  request("/api/user-session", post({ pairing_id: id }, signal), sessionSchema);
+
+export function refusalReason(error: unknown): string | null {
+  const parsed = refusalSchema.safeParse(error instanceof ApiRequestError ? error.body : null);
+  return parsed.success ? parsed.data.context.reason : null;
+}
+
+export function answeredFirst(error: unknown): Answered | null {
+  const parsed = alreadySelectedSchema.safeParse(error instanceof ApiRequestError ? error.body : null);
+  return parsed.success ? { lifecycle: "selecting", selection: parsed.data.context.selection } : null;
+}
