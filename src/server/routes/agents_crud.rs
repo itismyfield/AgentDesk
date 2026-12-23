@@ -19,13 +19,14 @@ use sqlx::postgres::PgRow;
 use super::respond::require_db_pool;
 use super::{AppState, agents_setup};
 use crate::db::agent_read::{AgentChannelColumns, AgentColumnValue, NewAgentRow};
+use crate::db::session_status::presence_status;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::agent_prompt::{resolve_agent_prompt_path, write_prompt_if_changed};
 use crate::services::agents::query::agent_exists_pg;
 use crate::services::cluster::{node_registry, session_routing};
 use crate::services::discord::health::turn_busy;
 use crate::services::discord::org_schema::api_agent_identity;
-use crate::services::observability::session_inventory::{derive_visual_status, presence_status};
+use crate::services::observability::session_inventory::derive_visual_status;
 use crate::utils::input_validation::validate_agent_id;
 
 // ── Query / Body structs ─────────────────────────────────────────

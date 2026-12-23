@@ -5,10 +5,9 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 
 use crate::db::session_status::{
     AWAITING_BG, AWAITING_USER, DISCONNECTED, IDLE, is_active_status, is_bg_wait_status,
-    is_terminal_status, is_user_wait_status, normalize_session_status,
+    is_terminal_status, is_user_wait_status, normalize_session_status, presence_status,
 };
 use crate::domain::session_identity::SessionIdentity;
-use crate::services::observability::session_inventory::presence_status;
 
 #[cfg(unix)]
 use crate::services::session_host::legacy_collapse::tmux_live_pane_bool;

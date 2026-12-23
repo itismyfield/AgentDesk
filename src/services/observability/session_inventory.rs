@@ -3,7 +3,7 @@ use serde::Serialize;
 use sqlx::{PgPool, Row};
 
 use crate::db::session_status::{
-    AWAITING_BG, IDLE, TURN_ACTIVE, is_active_status, is_terminal_status, normalize_session_status,
+    AWAITING_BG, TURN_ACTIVE, normalize_session_status, presence_status,
 };
 
 pub const STALE_CHILD_WINDOW_SECS: i64 = 24 * 60 * 60;
@@ -60,14 +60,6 @@ impl VisualStatus {
 
     pub fn display(self) -> String {
         format!("{} {}", self.emoji(), self.code())
-    }
-}
-
-pub fn presence_status(raw: Option<&str>, busy: Option<bool>) -> Option<&'static str> {
-    match (busy, raw.unwrap_or(IDLE)) {
-        (Some(true), status) if !is_terminal_status(status) => Some(TURN_ACTIVE),
-        (Some(false), status) if is_active_status(status) => Some(IDLE),
-        _ => None,
     }
 }
 
