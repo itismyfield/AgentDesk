@@ -10,7 +10,7 @@ unknown-host-AgentDesk-codex-adk-codex-tui-e2e.sh'
 
 
 › [직전 세션 provider=codex session_id=01a00000-0000-7000-
-  8000-000000000001 path="/Users/fixtureuser/.codex/
+  8000-000000000001 path="/Users/example/dev/.codex/
   sessions/2026/12/24/rollout-2026-12-24T04-08-55-
   01a00000-0000-7000-8000-000000000001.jsonl"]
   필요하면 grep·tail로 이 파일의 필요한 부분만 읽으세요.
