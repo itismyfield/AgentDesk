@@ -138,6 +138,12 @@ mod tests {
                 ProviderKind::Claude,
                 "API Error: Server is temporarily limiting requests (not your usage limit) · The usage limit has been reached",
                 "",
+                Some(("Claude", None)),
+            ),
+            (
+                ProviderKind::Claude,
+                "HTTP 429: Server is temporarily limiting requests (not your usage limit)",
+                "rate_limit_error",
                 None,
             ),
             (ProviderKind::Antigravity, "HTTP 429", "", None),
@@ -165,7 +171,8 @@ mod tests {
                     assert!(!summary.contains("재설정 시각"), "{response}");
                     assert!(!summary.contains("KST"), "{response}");
                 }
-                assert!(!summary.contains("다시 시도"), "{response}");
+                assert_eq!(summary.contains("다시 시도"), name == "Claude", "{response}");
+                assert_eq!(summary.contains("계정으로 전환"), name == "Claude", "{response}");
                 assert!(!summary.contains("!clear"), "{response}");
             } else {
                 assert_eq!(
@@ -176,6 +183,31 @@ mod tests {
                     "{response}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn claude_failed_result_distinguishes_account_limits_from_transport_failures() {
+        use crate::services::agent_protocol::StreamMessage;
+        use crate::services::session_backend::{StreamLineState, parse_stream_message_with_state};
+
+        for (raw, limited) in [
+            ("API Error: 429 rate_limit_error: your organization's rate limit was exceeded", true),
+            ("API Error: quota_exceeded", true),
+            ("HTTP 429 Too Many Requests", false),
+            ("API connection timed out", false),
+        ] {
+            let row = serde_json::json!({"type":"result","is_error":true,"errors":[raw]});
+            let Some(StreamMessage::Error { message, stderr, .. }) =
+                parse_stream_message_with_state(&row, &StreamLineState::new()) else { panic!("expected error") };
+            let ProviderErrorPresentation::Failure(notice) =
+                provider_error_presentation("Claude", &message, &stderr, Utc::now()) else { panic!("expected notice") };
+            let (summary, detail) = notice.split_once("||**상세**").unwrap();
+            assert_eq!(summary.contains("Claude 계정 사용량 한도"), limited, "{raw}");
+            assert_eq!(summary.contains("재설정된 뒤 다시 시도"), limited, "{raw}");
+            assert_eq!(summary.contains("계정으로 전환"), limited, "{raw}");
+            assert_eq!(summary.contains("!clear"), !limited, "{raw}");
+            assert!(detail.contains(raw));
         }
     }
 
