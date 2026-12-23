@@ -226,11 +226,6 @@ impl TurnOutput {
         !self.open_tools.is_empty()
     }
 
-    #[cfg(test)]
-    pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
-        self.render_with_speech(finished, |_, _, _| Vec::new())
-    }
-
     pub fn render_with_speech(
         &self,
         finished: bool,

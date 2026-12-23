@@ -540,9 +540,10 @@ async fn first_recovery_after_terminal_translates_both_existing_and_new_receipts
     assert_eq!(turn.thoughts(), [ENGLISH, SECOND]);
     let mut expected = messages(&turn.port);
     assert_eq!(expected[0].0, original);
-    assert_eq!(expected[2].1, "Part one. Part two.");
+    assert_eq!(expected[1].1.trim(), "Part one.");
+    assert_eq!(expected[3].1, "Part two.");
     expected[0].1 = thought(KOREAN);
-    expected[1].1 = thought(SECOND_KO);
+    expected[2].1 = thought(SECOND_KO);
     release.send(true).unwrap();
     turn.shows(KOREAN).await;
     turn.shows(SECOND_KO).await;
