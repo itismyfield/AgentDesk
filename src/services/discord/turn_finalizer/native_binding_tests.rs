@@ -2,6 +2,7 @@ use super::*;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::{
     native_owners::ChannelOwner, queue_dispatch::persistence_context, shared_state::ChannelOwners,
+    turn_finalizer::execution_context::ExecutionContext,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
@@ -159,11 +160,21 @@ async fn reserve(
         "source_message_ids":[message],"queued_generation":1,"text":"cold request"
     }))
     .unwrap();
+    let mut context = ExecutionContext::new(
+        ProviderKind::Claude,
+        channel,
+        7,
+        message,
+        "cold request".into(),
+    );
+    context.tmux_session_name = target["owner"].as_str().map(str::to_owned);
     let episode = Episode {
         user_message_id: message,
         turn_nonce: "cold-episode".into(),
         generation: 1,
-        extra: Default::default(),
+        extra: [("execution".to_owned(), context.stored())]
+            .into_iter()
+            .collect(),
     };
     let intent = Intent::Primary(episode).attribution(&[message.to_string()]);
     let attempt = serde_json::from_value(json!({
@@ -631,34 +642,8 @@ async fn native_8148_coldsource_pending_successor_is_untouched() {
             id.into(),
         )
         .await;
-    let mut row = crate::services::discord::inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        f.ticket.channel_id,
-        None,
-        7,
-        id,
-        id,
-        "successor".into(),
-        Some(session.clone()),
-        Some(f.logical.clone()),
-        Some(path.display().to_string()),
-        None,
-        0,
-    );
-    row.born_generation = 2;
-    row.turn_nonce = Some("successor-episode".into());
-    row.hosted_execution_nonce = Some(nonce.clone());
-    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     let runtime_before = dedupe::runtime_binding_for_tmux_session(&f.logical)
         .map(|b| (b.session_id, b.output_path, b.last_offset));
-    let row_before = serde_json::to_value(
-        crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            f.ticket.channel_id,
-        )
-        .unwrap(),
-    )
-    .unwrap();
     assert!(f.bind().await.is_err());
     assert_eq!(std::fs::read_to_string(marker).unwrap(), nonce);
     assert_eq!(
@@ -679,17 +664,6 @@ async fn native_8148_coldsource_pending_successor_is_untouched() {
             .unwrap(),
         &actor
     ));
-    assert_eq!(
-        serde_json::to_value(
-            crate::services::discord::inflight::load_inflight_state_read_only(
-                &ProviderKind::Claude,
-                f.ticket.channel_id
-            )
-            .unwrap()
-        )
-        .unwrap(),
-        row_before
-    );
     assert!(f.saved().await.source.is_none());
     assert!(f.intent().await.unwrap().selected.is_none());
 }
@@ -951,7 +925,6 @@ impl BindingEvents for FixtureBindingLog {
 }
 
 async fn finish_with_o(f: &Fixture) {
-    use crate::services::discord::inflight;
     use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
     use crate::services::tui_o::{
         ownership::OwnershipGate,
@@ -1027,10 +1000,6 @@ async fn finish_with_o(f: &Fixture) {
         .find(|input| input.ticket.key == f.ticket.key)
         .unwrap();
     assert_eq!(input.receipts, ["cold-user"]);
-    assert!(
-        inflight::load_inflight_state_read_only(&ProviderKind::Claude, f.ticket.channel_id)
-            .is_none()
-    );
     assert!(f.mailbox().snapshot().await.cancel_token.is_none());
     assert!(f.intent().await.is_none());
 }
@@ -1189,7 +1158,7 @@ async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receip
 
 mod activation {
     use super::*;
-    use crate::services::discord::{inflight, turn_finalizer::native_prepare::adopt_legacy};
+    use crate::services::discord::turn_finalizer::native_prepare::adopt_legacy;
     use crate::services::tui_input::human_frame::history::v2::{Registry, native::RestoredRecord};
     use crate::services::turn_orchestrator::{
         DecisionHeld, native_settlement::StoreError, queued_head::v2::Owner, v2_queue,
@@ -1200,7 +1169,7 @@ mod activation {
         base: &Path,
         shared: &Arc<SharedData>,
         channel: u64,
-    ) -> (PathBuf, RestoredRecord, RestoredRecord) {
+    ) -> (PathBuf, RestoredRecord) {
         let (logical, nonce, session, path) = launch(base, channel);
         let (mailbox, key, _) = reserve(
             shared,
@@ -1231,50 +1200,9 @@ mod activation {
             .prepare_native_intent(&namespace, &key, channel, &intent)
             .unwrap();
         let ticket = history.native_ticket(&namespace, &key).unwrap();
-        let bindings = ChannelBindingLog::new(channel, ShadowProvider::Claude);
-        let events = bindings.binding_history(channel).unwrap();
-        let pin = verified_pin(&ticket, &events).unwrap();
-        let early = history.native_boot_record(&namespace, &ticket).unwrap();
         history.note_native_any_key(&namespace, &ticket).unwrap();
-        write_transcript(&path, &session);
-        resolve_pending(channel, &bindings, &ticket, &pin).unwrap();
-        let verified =
-            bound_source(&bindings.binding_history(channel).unwrap(), &ticket, &pin).unwrap();
-        let source = Source {
-            target: key["attempt"]["target"].clone(),
-            provider: "claude".into(),
-            session_id: session.clone(),
-            transcript: path.clone(),
-            file: [verified.dev, verified.ino],
-            offset: pin.offset,
-            binding_watermark: None,
-        };
-        history
-            .bind_native_source(&namespace, &ticket, &source)
-            .unwrap();
-        let ticket = history.native_ticket(&namespace, &key).unwrap();
-        let episode = ticket.owning_episode.as_ref().unwrap();
-        let mut row = inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            channel,
-            None,
-            7,
-            episode.user_message_id,
-            episode.user_message_id,
-            "cold request".into(),
-            Some(session),
-            Some(logical),
-            Some(path.display().to_string()),
-            None,
-            0,
-        );
-        row.born_generation = episode.generation;
-        row.turn_nonce = Some(episode.turn_nonce.clone());
-        row.hosted_execution_nonce = Some(nonce);
-        inflight::save_inflight_state(&row).unwrap();
         (
             queue,
-            early,
             history.native_boot_record(&namespace, &ticket).unwrap(),
         )
     }
@@ -1288,103 +1216,81 @@ mod activation {
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
         let mut inputs = std::collections::BTreeMap::new();
         for channel in [91, 92] {
-            let (queue, _, record) = legacy_turn(&base, &shared, channel).await;
+            let (queue, record) = legacy_turn(&base, &shared, channel).await;
             let bytes = fs::read(&queue).unwrap();
-            let evidence = record.evidence().unwrap();
-            let ordinal = legacy_ordinal(&evidence.ticket).unwrap();
-            inputs.insert(channel, (queue, bytes, (evidence, ordinal)));
+            inputs.insert(channel, (queue, bytes, record));
         }
         let namespace = format!("claude/{}", shared.token_hash);
         drop(shared);
         let first = OnceCell::new();
         let result = ActivationRoot::activate_with(&root, &base, &namespace, |active| {
-            active.adopt_legacy_queues(
-                |channel| *first.get_or_init(|| channel) != channel,
-                |channel| Some(inputs[&channel].2.clone()),
-            )
+            active.adopt_legacy_queues(|channel| *first.get_or_init(|| channel) != channel)
         });
         assert!(matches!(result, Err(StoreError::Unconfirmed(_))));
-        let (queue, before, (reg, _)) = &inputs[first.get().unwrap()];
-        let ino = reg.ticket.source.as_ref().unwrap().file[1];
-        let directory = base.join("runtime/native-settlement");
-        let preserved = fs::read(queue).unwrap() == *before;
-        let pinned = directory
-            .join("source-addresses")
-            .join(ino.to_string())
-            .exists();
+        let (queue, before, record) = &inputs[first.get().unwrap()];
+        assert_eq!(fs::read(queue).unwrap(), *before);
         assert!(
-            !directory
+            !base
+                .join("runtime/native-settlement")
                 .join(namespace.replace('/', "~"))
                 .join("activation")
                 .exists()
         );
         let active = ActivationRoot::activate_with(&root, &base, &namespace, |active| {
-            active.adopt_legacy_queues(|_| false, |_| None)
+            active.adopt_legacy_queues(|_| false)
         })
         .unwrap();
         assert!(active.protected_channels().unwrap().is_empty());
         let restored = Owner::adopt(queue.clone(), namespace).unwrap();
-        let message = reg.ticket.owning_episode.as_ref().unwrap().user_message_id;
+        let ticket = &record.settlement.ticket;
+        let message = ticket.owning_episode.as_ref().unwrap().user_message_id;
         assert_eq!(
-            (preserved, pinned, restored.decision_held(message, "")),
-            (true, false, DecisionHeld::Unconfirmed)
+            restored.decision_held(message, ""),
+            DecisionHeld::Unconfirmed
         );
     }
 
     #[tokio::test]
-    async fn native_9837_latest_custody_revision_recovers_a_keyed_primary() {
+    async fn native_9837_activation_refuses_a_damaged_custody_copy() {
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let base = runtime.path().canonicalize().unwrap();
         let _bindings = BindingRoot::enter(Some(&base));
         let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let (queue, early, late) = legacy_turn(&base, &shared, 91).await;
-        let (_, _, control) = legacy_turn(&base, &shared, 92).await;
+        let (queue, record) = legacy_turn(&base, &shared, 91).await;
         drop(shared);
-        for (revision, record) in [(1, &early), (2, &late), (1, &control)] {
-            let ticket = &record.settlement.ticket;
-            let key = json!({
-                "provider":"claude", "channel_id":ticket.channel_id,
-                "anchor_id":ticket.owning_episode.as_ref().unwrap().user_message_id,
-                "anchorless":null
-            });
-            let dir = base
-                .join("runtime/discord_custody/claude")
-                .join(format!("{:x}", Sha256::digest(key.to_string().as_bytes())))
-                .join(format!("rev-{revision}"));
-            fs::create_dir_all(&dir).unwrap();
-            let bytes = serde_json::to_vec(record).unwrap();
-            let copy = "0-native_input.json";
-            let manifest = json!({"complete":true, "entries":[{
-                "kind":"native_input","copy":copy,"sha256":format!("{:x}", Sha256::digest(&bytes))
-            }]});
-            fs::write(dir.join(copy), bytes).unwrap();
-            fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
-        }
-        let active =
-            ActivationRoot::activate_with(&root, &base, &late.namespace, adopt_legacy).unwrap();
-        let protected = active.protected_channels().unwrap();
-        assert!(
-            protected.contains(&92),
-            "single custody revision did not transfer"
-        );
-        assert!(
-            protected.contains(&91),
-            "earlier custody revision hid the keyed primary"
-        );
-        let ticket = &late.settlement.ticket;
-        let source = ticket.source.as_ref().unwrap();
-        let (id, _) =
-            SourceBinding::for_source(&late.namespace, 91, source, legacy_ordinal(ticket).unwrap())
-                .unwrap();
-        let route = active
-            .source_route(&id, source.file[0], &source.session_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(route.1.binding.channel, 91);
-        let restored = Owner::adopt(queue, late.namespace.clone()).unwrap();
+        let ticket = &record.settlement.ticket;
         let message = ticket.owning_episode.as_ref().unwrap().user_message_id;
-        assert_eq!(restored.decision_held(message, ""), DecisionHeld::InFlight);
+        let key = json!({
+            "provider":"claude", "channel_id":ticket.channel_id,
+            "anchor_id":message, "anchorless":null
+        });
+        let dir = base
+            .join("runtime/discord_custody/claude")
+            .join(hex::encode(Sha256::digest(key.to_string().as_bytes())))
+            .join("rev-1");
+        fs::create_dir_all(&dir).unwrap();
+        let bytes = serde_json::to_vec(&record).unwrap();
+        let copy = "0-native_input.json";
+        fs::write(dir.join(copy), &bytes).unwrap();
+        let activate = |sha256: String| {
+            let manifest = json!({"complete":true, "entries":[{
+                "kind":"native_input", "copy":copy, "sha256":sha256
+            }]});
+            fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+            ActivationRoot::activate_with(&root, &base, &record.namespace, adopt_legacy)
+        };
+        assert!(matches!(
+            activate("0".repeat(64)),
+            Err(StoreError::Reservation(reason)) if reason.contains("digest mismatch")
+        ));
+        let active = activate(hex::encode(Sha256::digest(&bytes))).unwrap();
+        assert!(active.protected_channels().unwrap().is_empty());
+        let restored = Owner::adopt(queue, record.namespace.clone()).unwrap();
+        assert_eq!(
+            restored.decision_held(message, ""),
+            DecisionHeld::Unconfirmed
+        );
     }
 
     #[test]

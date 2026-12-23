@@ -1,6 +1,5 @@
 use super::*;
 
-use crate::domain::tool_text::ALL_TOOLS;
 use crate::domain::tool_text::redact_sensitive_for_placeholder;
 
 /// Claude Code built-in slash commands

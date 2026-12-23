@@ -1,6 +1,7 @@
 //! Line-delimited JSON-RPC 2.0 framing for the `agy acp` stdio pipe.
 
-use std::io::{BufRead, Write};
+#[cfg(test)]
+use std::io::Write;
 
 use serde_json::{Value, json};
 

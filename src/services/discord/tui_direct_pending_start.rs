@@ -1,8 +1,6 @@
 use crate::services::maintenance::runtime_retention;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{TuiPromptAnchor, clear_prompt_anchor_for_response};
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
 use std::{fs, io, path::Path};
 
 mod state;

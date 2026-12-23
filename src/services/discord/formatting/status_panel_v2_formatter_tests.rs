@@ -1,7 +1,6 @@
 mod a0_characterization_tests {
-    use super::super::{
-        DISCORD_MSG_LIMIT, char_count, long_message_reply_builders, split_message,
-    };
+    use super::super::{char_count, long_message_reply_builders, split_message};
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
     #[test]
     fn a0_split_message_keeps_700_korean_chars_as_one_chunk_issue_4214() {

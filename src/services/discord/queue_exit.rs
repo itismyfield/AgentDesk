@@ -1,10 +1,9 @@
 //! Queue-exit feedback: reactions, queued placeholder cards and internal follow-ups.
 
 use super::{
-    Arc, ChannelId, HashMap, Instant, Intervention, InterventionMode, MessageId, ProviderKind,
-    QueueExitEvent, QueueExitKind, QueuedCardDisposition, QueuedCardTeardown, SharedData, UserId,
-    mailbox_enqueue_intervention, queue_marker, queue_overflow_dlq, queued_card_gate,
-    queued_placeholders_store, schedule_deferred_idle_queue_kickoff, serenity,
+    Arc, ChannelId, HashMap, MessageId, QueueExitEvent, QueueExitKind, QueuedCardDisposition,
+    QueuedCardTeardown, SharedData, queue_marker, queue_overflow_dlq, queued_card_gate,
+    queued_placeholders_store, serenity,
 };
 
 pub fn queue_exit_feedback_emoji(kind: QueueExitKind) -> char {

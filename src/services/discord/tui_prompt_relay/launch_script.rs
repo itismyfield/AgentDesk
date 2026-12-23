@@ -2,7 +2,6 @@
 //! from it.
 
 use super::*;
-use crate::services::session_host::resolve_session_temp_path;
 #[cfg(test)]
 use crate::services::session_host::session_temp_path;
 

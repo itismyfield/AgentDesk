@@ -153,7 +153,7 @@ pub fn adopt_legacy(
             )));
         }
     }
-    active.adopt_legacy_queues(|channel| writer.is_hosted(channel), |_| None)
+    active.adopt_legacy_queues(|channel| writer.is_hosted(channel))
 }
 
 fn revision_index(name: &std::ffi::OsStr) -> Option<u32> {

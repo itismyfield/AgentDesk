@@ -97,7 +97,6 @@ impl ChannelRelayVerdict {
         } else {
             ExecutorWitness::Unwitnessed
         };
-        // The row's output path is only a divergence operand. The verdict never tails it.
         let operands = relay_verdict_probe_operands(
             executor_witness,
             relay_health,
@@ -106,7 +105,6 @@ impl ChannelRelayVerdict {
         let (verdict, output_evidence) = observe_relay_health(RelayVerdictProbe {
             provider: provider_kind,
             channel_id: channel.get(),
-            row_output_path: None,
             registry_output_path: session.watcher_output_path.as_deref(),
             pane_idle_confirmed: operands.pane_idle_confirmed,
             placeholder_present: operands.placeholder_present,

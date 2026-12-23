@@ -14,9 +14,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::binding_context::{
-    self, BindingContext, CapturedContext, HookBindingEnvelope, SpawnNonceMarker,
-};
+use super::binding_context::{self, BindingContext};
 use super::binding_events::{self, BindingTarget, SourceId};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::services::session_host::HostKind;

@@ -1,8 +1,8 @@
 use super::native_redesign_red::{r3_boot, r3_keyed};
-use super::terminal::{EffectOwner, effect_fixture};
+use super::terminal::{EffectOwner, effect_fixture, effect_fixture_with_context};
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::{inflight, turn_finalizer::native_effects::port_for_tests};
+use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Disposition as ResultKind, EffectStep,
 };
@@ -348,18 +348,19 @@ async fn receipt_primary(
     channel: u64,
     origin: &str,
 ) -> (Fixture, AttemptId, EffectOwner, TurnKey, Arc<CancelToken>) {
-    let (f, id, owner) = effect_fixture(
+    let mut run = b2b_context(channel, channel + 1);
+    run.input_origin_ids = vec![origin.into()];
+    let (f, id, owner) = effect_fixture_with_context(
         shared,
         &root.join(format!("runtime/receipt-{channel}.json")),
         channel,
+        run.user_msg_id,
         true,
         receipt_target(shared, root, channel).await,
+        Some(run.stored()),
     )
     .await;
     let (turn, token) = b2b_active(&f, shared).await;
-    let mut row = b2b_row(&f);
-    row.input_origin_ids = vec![origin.into()];
-    inflight::save_inflight_state(&row).unwrap();
     (f, id, owner, turn, token)
 }
 
@@ -376,10 +377,6 @@ fn primary_rows(f: &Fixture, close: bool) -> File {
         writeln!(transcript, "{CLOSE}").unwrap();
     }
     transcript
-}
-
-fn row_at(channel: u64) -> Option<inflight::InflightTurnState> {
-    inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, channel).unwrap()
 }
 
 async fn receipts(pool: &sqlx::PgPool, turn: TurnKey) -> Vec<(Vec<String>, Option<String>)> {
@@ -415,29 +412,16 @@ async fn registered_primary(
     origin: &str,
 ) -> (Fixture, AttemptId, EffectOwner) {
     let message = channel + 1;
-    let mut input = inflight::InflightTurnState::new(
-        shared.provider.clone(),
-        channel,
-        None,
-        7,
-        message,
-        0,
-        FRAME.into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    input.input_origin_ids = vec![origin.into()];
-    super::terminal::effect_fixture_with_context(
+    let mut run = b2b_context(channel, message);
+    run.input_origin_ids = vec![origin.into()];
+    effect_fixture_with_context(
         shared,
         &root.join("runtime/registered.json"),
         channel,
         message,
         true,
         receipt_target(shared, root, channel).await,
-        Some(crate::services::discord::turn_finalizer::native_effects::execution_context(&input)),
+        Some(run.stored()),
     )
     .await
 }
@@ -469,7 +453,6 @@ async fn native_completion_persists_confirmed_origins_without_a_projection_pg() 
             .0
             .contains(&crate::db::turns::discord_delivery_origin(channel, message))
     );
-    assert!(row_at(channel).is_none());
     pool.close().await;
     db.drop().await;
 }
@@ -591,7 +574,7 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
 }
 
 #[tokio::test]
-async fn native_completion_commits_the_row_origin_before_removing_it_pg() {
+async fn native_completion_commits_its_origin_before_releasing_the_turn_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
@@ -600,10 +583,6 @@ async fn native_completion_commits_the_row_origin_before_removing_it_pg() {
     let shared = r3_boot(&root, &authority, &pool, 1);
     let (channel, origin) = (8289001, "dlg:8289:native");
     let (f, id, owner, turn, token) = receipt_primary(&shared, &root, channel, origin).await;
-    let mut row = row_at(channel).unwrap();
-    row.full_response = "streamed".into();
-    inflight::save_inflight_state(&row).unwrap();
-    let rewritten = row_at(channel).unwrap();
     primary_rows(&f, true);
     let mut latch = pool.begin().await.unwrap();
     sqlx::query("INSERT INTO turns (turn_id, channel_id, started_at, finished_at) VALUES ($1, $2, NOW(), NOW())")
@@ -632,10 +611,6 @@ async fn native_completion_commits_the_row_origin_before_removing_it_pg() {
     .await
     .unwrap();
     assert_receipt_debt(&owner, &id, origin).await;
-    let held = row_at(channel).unwrap();
-    assert_eq!(held.updated_at, rewritten.updated_at);
-    assert_eq!(held.save_generation, rewritten.save_generation);
-    assert_eq!(held.full_response, "streamed");
     assert!(Arc::ptr_eq(
         &shared
             .mailbox(turn.channel_id)
@@ -653,7 +628,6 @@ async fn native_completion_commits_the_row_origin_before_removing_it_pg() {
         .unwrap()
         .unwrap();
     retired(&owner, &id, ResultKind::Executed).await;
-    assert!(row_at(channel).is_none());
     assert_eq!(receipts(&pool, turn).await, completed(origin));
     pool.close().await;
     db.drop().await;
@@ -686,7 +660,6 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &live).await;
     assert_receipt_debt(&owner, &id, origin).await;
-    assert!(row_at(channel).is_some_and(|row| row.terminal_receipt.is_none()));
     drop(owner);
     drop(live);
     for (generation, down) in [(2, true), (3, false)] {
@@ -701,12 +674,10 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
         native_poll(&mut capture, &shared).await;
         if down {
             assert_receipt_debt(&owner, &id, origin).await;
-            assert!(row_at(channel).is_some());
             assert!(receipts(&pool, turn).await.is_empty());
         } else {
             retired(&owner, &id, ResultKind::Executed).await;
             assert!(!owner.lock().await.has_pending_recovery());
-            assert!(row_at(channel).is_none());
         }
     }
     assert_eq!(receipts(&pool, turn).await, completed(origin));
@@ -743,7 +714,6 @@ async fn native_result_settles_once_across_restart_without_a_row_pg() {
         native_poll(&mut capture, &live).await;
         if down {
             assert!(receipts(&pool, turn).await.is_empty());
-            assert!(row_at(channel).is_none());
             receipt_outage(&pool, false).await;
         } else {
             retired(&owner, &id, ResultKind::Executed).await;
@@ -764,7 +734,6 @@ async fn native_result_settles_once_across_restart_without_a_row_pg() {
         assert_eq!(saved.len(), 1);
         saved[0].0.sort();
         assert_eq!(saved, vec![(expected.clone(), Some("completed".into()))]);
-        assert!(row_at(channel).is_none());
         pool.close().await;
         db.drop().await;
     }
@@ -1014,27 +983,10 @@ async fn reserve_receipt(
     AttemptId,
     crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef,
 ) {
-    let context = primary.then(|| {
-        let input = inflight::InflightTurnState::new(
-            shared.provider.clone(),
-            channel,
-            None,
-            7,
-            message,
-            0,
-            frame.into(),
-            Some(source.session_id.clone()),
-            Some(source.target["owner"].as_str().unwrap().into()),
-            Some(source.transcript.display().to_string()),
-            None,
-            source.offset,
-        );
-        crate::services::discord::turn_finalizer::native_effects::execution_context(&input)
-    });
     let (id, key) = super::native_redesign_red::r3_reserve_at(
         shared,
         channel,
-        (message, frame, context),
+        (message, frame, None),
         &format!("receipt-attempt-{message}"),
         source,
         primary,
@@ -1305,10 +1257,6 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
         assert_ne!(token.turn_nonce(), actor.turn_nonce());
         assert_eq!(snapshot.active_user_message_id.unwrap().get(), message + 1);
     }
-    if let Some(row) = row_at(CHANNEL) {
-        assert_eq!(row.user_msg_id, message + 1);
-        assert_ne!(row.turn_nonce.as_deref(), actor.turn_nonce());
-    }
     let pending = discord::queue_persistence_context(&shared, &ProviderKind::Claude, channel);
     let (file, ns) = crate::services::turn_orchestrator::v2_queue(&pending, channel).unwrap();
     mailbox.v2_adopt(file, ns).await.unwrap();
@@ -1352,15 +1300,13 @@ async fn complete_independent_cancel(
     )
     .await;
     let (key, token) = b2b_active(&f, shared).await;
-    let row = b2b_row(&f);
     let mailbox = shared.mailbox(key.channel_id);
     let ordinary = shared
         .turn_finalizer
-        .submit_terminal(
+        .submit_host_terminated(
             key,
             ProviderKind::Claude,
-            TerminalEvent::Cancel,
-            FinalizeContext::host_terminated(),
+            Arc::downgrade(&token),
             shared.clone(),
         )
         .await;
@@ -1388,16 +1334,13 @@ async fn complete_independent_cancel(
         )
         .unwrap();
     state.commit_native_control(event).await.unwrap();
-    let row = serde_json::to_value(row).unwrap();
     state
         .publish_effect(
             id.clone(),
-            Command::CommitControl(Control::Cancelled {
-                row: Some(row.clone()),
-            }),
+            Command::CommitControl(Control::Cancelled { row: None }),
             EffectCapture {
                 joined: Vec::new(),
-                row: Some(row),
+                row: None,
                 proof: None,
                 origins: Vec::new(),
                 confirmed_at: chrono::Utc::now(),
@@ -1417,7 +1360,6 @@ async fn complete_independent_cancel(
     let terminal = receipts(shared.pg_pool.as_ref().unwrap(), key).await;
     assert_eq!(terminal.len(), 1);
     assert_eq!(terminal[0].1.as_deref(), Some("cancelled"));
-    assert!(row_at(channel).is_none());
     key
 }
 
@@ -1588,7 +1530,6 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
             state.settlement().attempt(&id).unwrap(),
             &id,
             &evidence,
-            None,
             None,
             Some(revision),
             true,

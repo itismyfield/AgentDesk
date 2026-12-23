@@ -17,8 +17,6 @@ pub(super) fn char_count(s: &str) -> usize {
     s.chars().count()
 }
 
-use crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units};
-
 fn tool_status_identity(line: &str) -> (&str, &str) {
     let trimmed = line.trim();
     if trimmed.starts_with("💭") {

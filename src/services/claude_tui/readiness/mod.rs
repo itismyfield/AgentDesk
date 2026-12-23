@@ -142,8 +142,6 @@ pub struct Proof {
     stamp: Option<Stamp>,
     revision: u64,
     clear: Option<clear::Evidence>,
-    /// Rests on a resume start alone: the transcript's terminal belongs to an earlier run.
-    resumed: bool,
     origin: ProofOrigin,
 }
 impl Proof {
@@ -407,7 +405,6 @@ fn evidence(
         stamp: tail.map(|t| t.stamp),
         revision: entry.revision,
         clear,
-        resumed,
         origin: if settled {
             ProofOrigin::Current
         } else if resumed {
@@ -503,14 +500,12 @@ fn reserve_source(
         .pending
         .get_or_insert((stamp.as_ref().map_or(0, |s| s.len), entry.revision));
     let revision = entry.revision;
-    let recovery = entry.recovery;
     changed(&mut state);
     Some(Reservation {
         source,
         origin: proof.map(|(origin, _)| origin),
         stamp,
         revision,
-        recovery,
         clear,
     })
 }
@@ -519,7 +514,6 @@ pub struct Reservation {
     origin: Option<ProofOrigin>,
     stamp: Option<Stamp>,
     revision: u64,
-    recovery: Option<(u64, DateTime<Utc>)>,
     clear: Option<clear::Evidence>,
 }
 impl Reservation {

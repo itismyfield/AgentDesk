@@ -86,7 +86,6 @@ fn local_control_prompt(tmux: &str, body: &str, entry_id: &str) -> ObservedTuiPr
         ssh_direct_observation_generation:
             crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
         hook_prompt_id: None,
-        row_prompt_id: None,
         native_turn_id: None,
         steer_echo: false,
     }
@@ -123,160 +122,6 @@ fn local_slash_control_note_path_dedupes_and_seals_dropped_half() {
         prepare_local_only_slash_control_note(&loop_prompt, "/loop").is_some(),
         "different command kinds must remain independent"
     );
-}
-
-/// S1T2: the new field is additive on the wire. A pre-#5833 row (no
-/// `external_turn_id` key) still loads, with `None`, every other field intact;
-/// a stamped row round-trips.
-#[cfg(unix)]
-#[test]
-fn s5833_s1t2_legacy_rows_without_external_turn_id_still_deserialize() {
-    let turn_id = "external:claude:42:agentdesk-claude-s1:1788000000000";
-    let mut stamped = InflightTurnState::new(
-        ProviderKind::Claude,
-        42,
-        None,
-        TUI_DIRECT_SYNTHETIC_OWNER_USER_ID,
-        101,
-        101,
-        "typed in TUI".into(),
-        Some("native-s1".into()),
-        Some("agentdesk-claude-s1".into()),
-        Some("/tmp/adk-5833-s1.jsonl".into()),
-        None,
-        333,
-    );
-    stamped.turn_source = TurnSource::ExternalInput;
-    stamped.external_turn_id = Some(turn_id.into());
-    stamped.session_key = Some("token:agentdesk-claude-s1".into());
-
-    let round_tripped: InflightTurnState =
-        serde_json::from_str(&serde_json::to_string(&stamped).expect("serialize stamped row"))
-            .expect("stamped row round-trips");
-    assert_eq!(round_tripped.external_turn_id.as_deref(), Some(turn_id));
-
-    // Build the legacy shape by DELETING the key, so the fixture cannot drift
-    // away from the real row schema the way a hand-written JSON blob would.
-    let mut legacy: serde_json::Value =
-        serde_json::to_value(&stamped).expect("serialize stamped row");
-    assert!(
-        legacy
-            .as_object_mut()
-            .expect("inflight rows serialize as JSON objects")
-            .remove("external_turn_id")
-            .is_some(),
-        "the field must be present on a stamped row before removal"
-    );
-    let loaded: InflightTurnState =
-        serde_json::from_value(legacy).expect("a pre-#5833 row must still deserialize");
-    assert_eq!(
-        loaded.external_turn_id, None,
-        "a legacy row carries no execution key"
-    );
-    assert_eq!(loaded.session_key, stamped.session_key);
-    assert_eq!(loaded.turn_source, stamped.turn_source);
-    assert_eq!(loaded.user_msg_id, stamped.user_msg_id);
-    assert_eq!(loaded.turn_nonce, stamped.turn_nonce);
-    assert_eq!(loaded.output_path, stamped.output_path);
-    assert_eq!(loaded.version, stamped.version);
-}
-
-#[test]
-fn claude_idle_transcript_scan_preserves_partial_trailing_jsonl() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("transcript.jsonl");
-    let complete = "{\"type\":\"system\",\"subtype\":\"init\",\"sessionId\":\"s1\"}\n";
-    let partial = "{\"type\":\"user\",\"message\":{\"role\":\"user\"";
-    std::fs::write(&transcript, format!("{complete}{partial}")).expect("write transcript");
-
-    assert_eq!(
-        scan_claude_idle_transcript_for_prompt(&transcript, 0).expect("scan partial"),
-        ClaudeIdleTranscriptScan::NoPrompt {
-            offset: complete.len() as u64,
-        }
-    );
-}
-
-#[test]
-fn watermark_reset_rescan_of_relayed_entry_does_not_resynthesize_turn() {
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    crate::services::tui_prompt_dedupe::reset_state_for_tests();
-
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("transcript.jsonl");
-    let uuid = "1516934068966000000-uuid";
-    let head = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"earlier answer\"}]},\"sessionId\":\"s1\"}\n";
-    let prompt_line = format!(
-        "{{\"type\":\"user\",\"uuid\":\"{uuid}\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"deploy to make=live\"}}]}},\"sessionId\":\"s1\"}}\n"
-    );
-    std::fs::write(&transcript, format!("{head}{prompt_line}")).expect("write transcript");
-
-    // ---- (1)/(2): first scan + observe → relays, records uuid. ----
-    let scan = scan_claude_idle_transcript_for_prompt(&transcript, 0).expect("first scan");
-    let (prompt, entry_id) = match scan {
-        ClaudeIdleTranscriptScan::Prompt {
-            prompt, entry_id, ..
-        } => (prompt, entry_id),
-        other => panic!("expected Prompt, got {other:?}"),
-    };
-    assert_eq!(prompt, "deploy to make=live");
-    assert_eq!(entry_id.as_deref(), Some(uuid));
-    let first = crate::services::tui_prompt_dedupe::observe_prompt_by_tmux_with_entry_id_at(
-        ProviderKind::Claude.as_str(),
-        "tmux-3540",
-        &prompt,
-        entry_id.as_deref(),
-        chrono::Utc::now(),
-    );
-    assert_eq!(
-        first,
-        crate::services::tui_prompt_dedupe::PromptObservation::PublishedSshDirect,
-        "the freshly-typed prompt relays on first sighting"
-    );
-    // ---- (3): head rotation — same entry survives at a SHIFTED offset. ----
-    let new_head = "{\"type\":\"system\",\"subtype\":\"init\",\"sessionId\":\"s1\"}\n{\"type\":\"system\",\"subtype\":\"compact\",\"sessionId\":\"s1\"}\n";
-    std::fs::write(&transcript, format!("{new_head}{prompt_line}"))
-        .expect("rewrite transcript (rotation)");
-
-    // ---- (4): watermark reset → re-scan from 0, same uuid → suppressed. ----
-    let rescan = scan_claude_idle_transcript_for_prompt(&transcript, 0).expect("re-scan");
-    let (re_prompt, re_entry_id) = match rescan {
-        ClaudeIdleTranscriptScan::Prompt {
-            prompt,
-            entry_id,
-            prompt_start_offset,
-            ..
-        } => {
-            assert_eq!(
-                prompt_start_offset,
-                new_head.len() as u64,
-                "the surviving entry is at a SHIFTED offset after head rotation"
-            );
-            (prompt, entry_id)
-        }
-        other => panic!("expected Prompt, got {other:?}"),
-    };
-    assert_eq!(
-        re_entry_id.as_deref(),
-        Some(uuid),
-        "uuid survives the rotation"
-    );
-    let second = crate::services::tui_prompt_dedupe::observe_prompt_by_tmux_with_entry_id_at(
-        ProviderKind::Claude.as_str(),
-        "tmux-3540",
-        &re_prompt,
-        re_entry_id.as_deref(),
-        chrono::Utc::now(),
-    );
-    assert_eq!(
-        second,
-        crate::services::tui_prompt_dedupe::PromptObservation::SuppressedReplayedEntry,
-        "#3540: the already-relayed entry re-encountered after a watermark \
-             reset / head rotation is suppressed by identity"
-    );
-    crate::services::tui_prompt_dedupe::reset_state_for_tests();
 }
 
 #[cfg(unix)]
@@ -322,19 +167,12 @@ async fn approved_control_note_on_wire_preserves_mentions_without_claiming_a_tur
         serde_json::json!(["users"])
     );
     assert!(
-        super::super::inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
-            .is_none()
-    );
-    assert!(
         super::super::mailbox_snapshot(&shared, channel)
             .await
             .cancel_token
             .is_none()
     );
 }
-
-#[cfg(unix)]
-mod fenced_admission_tests;
 
 #[cfg(unix)]
 mod codex_direct_owner_tests;

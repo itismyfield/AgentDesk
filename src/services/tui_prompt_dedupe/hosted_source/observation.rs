@@ -1,12 +1,8 @@
 //! Source-aware entries keep the existing observation fold and publication path.
 
 use chrono::{DateTime, Utc};
-#[cfg(unix)]
-use std::path::Path;
 
-use super::{HostedSourcePin, capture_hook};
-#[cfg(unix)]
-use crate::services::tui_prompt_dedupe::RecordEvidence;
+use super::capture_hook;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe, PromptObservation, handoff,

@@ -135,7 +135,6 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::provider_cli;
     pub(crate) use adk_runtime::services::provider_hosting;
-    pub(crate) use adk_runtime::services::provider_output_guard;
     pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_host;
     #[cfg(any(test, feature = "test-support"))]
@@ -153,7 +152,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::tui_prompt_dedupe;
     pub(crate) use adk_runtime::services::tui_turn_state;
     pub(crate) use adk_runtime::services::turn_host;
-    pub(crate) use adk_runtime::services::turn_summary_line;
     // A module rather than a re-export so the child re-runs sit beside the tests they start.
     pub(crate) mod tui_o {
         pub(crate) mod cutover {
@@ -295,7 +293,7 @@ pub mod services {
         pub mod turn_view_reconciler;
         pub mod zombie_foreground_release;
 
-        use crate::services::agent_protocol::{DEFAULT_ALLOWED_TOOLS, StreamMessage};
+        use crate::services::agent_protocol::DEFAULT_ALLOWED_TOOLS;
         use crate::services::discord::health::state::EngineRuntime;
         #[cfg(any(test, feature = "test-support"))]
         pub(super) use crate::services::discord::health::state::session::CoreState;
@@ -335,12 +333,10 @@ pub mod services {
         pub(super) use bot_settings_state::UserRecord;
         use discord_io::rate_limit_wait;
         pub use discord_io::{send_file_to_channel, send_message_to_channel};
-        use formatting::{format_tool_input, truncate_str};
         #[cfg(any(unix, test, feature = "test-support"))]
         pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
         #[cfg(any(test, feature = "test-support"))]
         pub use mailbox_finish::{mailbox_clear_channel, mailbox_finish_judged_turn};
-        pub(in crate::services::discord) use mailbox_finish::mailbox_clear_recovery_marker;
         #[cfg(test)]
         pub(in crate::services::discord) use mailbox_finish::{
             mailbox_finish_turn, mailbox_finish_turn_if_matches,
@@ -350,6 +346,7 @@ pub mod services {
         use mailbox_ops::idle_queue_snapshot_has_pending_or_marker_backlog;
         use mailbox_ops::idle_queue_take_next_soft_if_ready;
         pub(in crate::services::discord) use mailbox_ops::mailbox_abandon_pending_dispatch;
+        #[cfg(test)]
         use mailbox_ops::mailbox_enqueue_intervention;
         use mailbox_ops::mailbox_snapshot;
         #[cfg(any(test, feature = "test-support"))]
@@ -385,13 +382,12 @@ pub mod services {
             schedule_deferred_idle_queue_kickoff_immediate,
         };
         pub(crate) use receipt_settle::settle_v2_drops;
-        pub(in crate::services::discord) use recovery_engine as recovery;
         use serenity::{ChannelId, MessageId, UserId};
         #[cfg(any(test, feature = "test-support"))]
         pub use session_idle_cleanup::test_support::mark_session_disconnected_for_idle_cleanup;
         #[cfg(any(test, feature = "test-support"))]
         pub use session_notice::input_notice::input_notice_content;
-        use session_runtime::{DiscordSession, validate_live_channel_routing};
+        use session_runtime::DiscordSession;
 
         use settings::{
             RoleBinding, load_last_session_path_async,
@@ -414,8 +410,8 @@ pub mod services {
         use std::fs;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::mpsc;
         use std::time::{Duration, Instant};
+        #[cfg(test)]
         pub(in crate::services::discord) use synthetic_headless_message_id::INTERNAL_MESSAGE_ID_START;
         #[cfg(any(test, feature = "test-support"))]
         pub use synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;

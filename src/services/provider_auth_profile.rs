@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::config::test_instance::environment as instance_env;
 use crate::services::provider::ProviderKind;

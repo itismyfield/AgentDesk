@@ -18,7 +18,7 @@ async fn codex_notice_after_admission_creates_no_second_turn() {
     prompt.provider = "codex".into();
     let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
     let observation =
-        task_notification_prompt::observe(&shared, &prompt, channel, decision.injected_class);
+        task_notification_prompt::observe(&prompt, channel, decision.injected_class);
     synthetic_start_wiring::post_passive_prompt_notice(
         &shared,
         &prompt,

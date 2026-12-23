@@ -1,16 +1,7 @@
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, CreateAttachment, MessageId};
-use std::sync::Arc;
+use serenity::CreateAttachment;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::{LazyLock, Mutex};
-
-use crate::domain::message_split::DISCORD_MSG_LIMIT;
-
-use super::{
-    SharedData,
-    rate_limit_wait,
-    response_sanitizer::subagent_notification_card,
-};
 
 pub mod text_reply;
 
@@ -21,7 +12,6 @@ type Context<'a> = poise::Context<'a, super::Data, Error>;
 /// with the same handoff header text.
 pub(super) const PLACEHOLDER_PROBE_MARKER: &str = "\u{2063}\u{2062}\u{2063}\u{2062}";
 
-pub(super) use super::reaction_lifecycle::is_real_discord_message_id;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use super::reaction_lifecycle::reaction_target_channel_for_shared;
 

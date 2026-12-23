@@ -5,7 +5,7 @@ use super::provider_dispatch::producer_panic;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::decision_drain;
-use crate::services::provider::{ProviderRuntimeExt, session_prompt};
+use crate::services::provider::session_prompt;
 
 mod admission;
 #[cfg(unix)]

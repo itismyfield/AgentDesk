@@ -216,7 +216,6 @@ pub(crate) fn codex_options(options: &crate::services::codex::CodexLaunchOptions
     );
 }
 
-#[cfg(any(test, feature = "test-support"))]
 pub fn observe(token: &CancelToken, session: &str) {
     observe_launch(token, session, None);
 }

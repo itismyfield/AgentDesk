@@ -1,10 +1,6 @@
 //! ACP v1 message shapes AgentDesk sends to and reads from `agy acp`.
 
-use std::collections::HashSet;
-
 use serde_json::{Value, json};
-
-use super::protocol::ToolCall;
 
 pub(super) const PROTOCOL_VERSION: u64 = 1;
 

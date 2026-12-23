@@ -1,7 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
@@ -12,9 +11,7 @@ use super::outbound::message::{
 };
 use super::outbound::policy::DiscordOutboundPolicy;
 use super::outbound::{SerenityOutboundClient, parse_message_id, shared_outbound_deduper};
-use super::{
-    QueuedCardDisposition, QueuedCardTeardown, SharedData, queued_card_gate, rate_limit_wait,
-};
+use super::{QueuedCardDisposition, QueuedCardTeardown, SharedData, queued_card_gate};
 use crate::domain::outbound::result::DeliveryResult;
 
 mod outbound_messages;

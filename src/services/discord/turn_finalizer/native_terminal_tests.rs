@@ -27,12 +27,16 @@ async fn stored_interrupt_barrier_replays(boot: bool) {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut shared = r3_boot(&root, &authority, &pool, 1);
-    let (f, id, mut owner) = effect_fixture(
+    let mut run = b2b_context(81480481, 81480482);
+    run.session_key = Some("fixture-host:interrupt".into());
+    let (f, id, mut owner) = effect_fixture_with_context(
         &shared,
         &root.join("runtime/interrupt.json"),
-        81480481,
+        run.channel_id,
+        run.user_msg_id,
         true,
         effect_target(&root),
+        Some(run.stored()),
     )
     .await;
     let rows = [
@@ -41,11 +45,9 @@ async fn stored_interrupt_barrier_replays(boot: bool) {
     ].map(|row| format!("{row}\n"));
     std::fs::write(&f.ticket.source.as_ref().unwrap().transcript, rows.concat()).unwrap();
     b2b_active(&f, &shared).await;
-    use crate::services::discord::{admin_host_guard::tests as api, inflight};
-    let mut row = b2b_row(&f);
-    row.session_key = Some("fixture-host:interrupt".into());
-    inflight::save_inflight_state(&row).unwrap();
-    let key = api::start_writer_session(&shared, &row).await;
+    use crate::services::discord::admin_host_guard::tests as api;
+    run.turn_nonce = f.ticket.owning_episode.as_ref().unwrap().turn_nonce.clone();
+    let key = api::start_writer_session(&shared, &run).await;
     let (own, end) = (rows[0].len() as u64, rows.concat().len() as u64);
     exact_member(&owner, &id, &f, own, end).await;
     let hashes = crate::services::tui_input::human_frame::history::v2::native::frame_hashes(mark);
@@ -106,13 +108,6 @@ async fn stored_interrupt_barrier_replays(boot: bool) {
     );
     assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
     api::assert_writer_idle(&pool, &key).await;
-    assert!(
-        crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            f.ticket.channel_id,
-        )
-        .is_none()
-    );
     pool.close().await;
     db.drop().await;
 }
@@ -179,7 +174,6 @@ async fn foreign_prompt_cancels_unanswered_input(
         let end = prompts.len() as u64;
         fs::write(path, prompts).unwrap();
         b2b_active(&f, &shared).await;
-        b2b_row(&f);
         exact_member(&owner, &id, &f, own, end).await;
         if boot {
             let mut before = SupplyCapture::new(&f, &root.join(format!("before-{channel}")), true);
@@ -216,13 +210,6 @@ async fn foreign_prompt_cancels_unanswered_input(
             assert_eq!(proof["supersedes"]["interrupt_row"], "foreign");
         }
         assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
-        assert!(
-            crate::services::discord::inflight::load_inflight_state_read_only(
-                &ProviderKind::Claude,
-                channel
-            )
-            .is_none()
-        );
     }
     pool.close().await;
     db.drop().await;
@@ -249,16 +236,9 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
     let source = f.ticket.source.as_ref().unwrap();
     std::fs::write(&source.transcript, format!("{OWN_ROW}\n{RAW_TAIL}")).unwrap();
     b2b_active(&f, &shared).await;
-    b2b_row(&f);
     let through = (OWN_ROW.len() + 1) as u64;
     exact_member(&owner, &id, &f, through, through).await;
     let mut capture = SupplyCapture::new(&f, &root.join("terminal-store"), true);
-    let row = || {
-        crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            channel,
-        )
-    };
     let (port, calls) = recording_port(&f, &shared, &capture, None, false);
     capture.sources.offer_native(&port).await;
     assert_eq!(
@@ -275,7 +255,6 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
             .phase
             .unresolved()
     );
-    assert!(row().is_some());
     fs::OpenOptions::new()
         .append(true)
         .open(&source.transcript)
@@ -294,7 +273,6 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
         assert!(calls.proofs[0].raw.is_none());
     }
     assert_retired(&owner, &id, settlement::Disposition::Executed).await;
-    assert!(row().is_none());
     pool.close().await;
     db.drop().await;
 }
@@ -477,8 +455,7 @@ async fn check_file_change(
     let path = &source.transcript;
     let rows = format!("{OWN_ROW}\n{RAW_TAIL}");
     fs::write(path, &rows).unwrap();
-    let (key, _) = b2b_active(f, shared).await;
-    b2b_row(f);
+    b2b_active(f, shared).await;
     let through = (OWN_ROW.len() + 1) as u64;
     exact_member(owner, id, f, through, through).await;
 
@@ -549,13 +526,6 @@ async fn check_file_change(
             .phase
             .unresolved(),
         "{case}: refusal preserves custody"
-    );
-    assert!(
-        crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            key.channel_id.get(),
-        )
-        .is_some()
     );
     if let Some(saved) = restore {
         fs::rename(saved, path).unwrap();
@@ -783,7 +753,6 @@ async fn check_writer_rejection(fault: PollFault) {
     fs::write(path, format!("{OWN_ROW}\n{RAW_TAIL}")).unwrap();
     ended_fixture(&pool, &shared, &rig, channel).await;
     b2b_active(&f, &shared).await;
-    b2b_row(&f);
     let through = (OWN_ROW.len() + 1) as u64;
     exact_member(&owner, &id, &f, through, through).await;
 
@@ -849,12 +818,6 @@ async fn check_writer_rejection(fault: PollFault) {
                 .is_err()
         );
     }
-    let row = || {
-        crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            channel,
-        )
-    };
     assert!(
         owner
             .lock()
@@ -865,14 +828,12 @@ async fn check_writer_rejection(fault: PollFault) {
             .phase
             .unresolved()
     );
-    assert!(row().is_some(), "the rejected poll preserves the owned row");
 
     let mut fresh = SupplyCapture::new(&f, &root.join("fresh-store"), true);
     let (port, calls) = recording_port(&f, &shared, &fresh, None, false);
     fresh.sources.offer_native(&port).await;
     let revision = owner.lock().await.settlement().revision();
     assert_retired(&owner, &id, settlement::Disposition::Executed).await;
-    assert!(row().is_none());
     fresh.sources.offer_native(&port).await;
     {
         let calls = calls.lock().unwrap();
@@ -1140,7 +1101,7 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
         hosted_execution::{HostedExecution, HostedOwner, SourceRef},
         rotation_selector::{SelectorClear, capture_selector_pg, clear_selector_pg},
     };
-    use crate::services::discord::{inflight, turn_finalizer::native_effects::NativeEffectPorts};
+    use crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts;
     use crate::services::turn_orchestrator::native_settlement::{
         EffectClaim, EffectConfirmation, Refusal, StoreError,
     };
@@ -1213,13 +1174,11 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
         )
         .await;
         let (key, _) = b2b_active(&f, &shared).await;
-        let row = b2b_row(&f);
         commit_fixture_effect(
             &pool,
             &owner,
             &id,
             &f,
-            &row,
             Some("original reply"),
             Disposition::Executed,
         )
@@ -1254,11 +1213,6 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
             blocked_events.try_recv().is_err(),
             "no early logical wake while A's receipt is pending"
         );
-        let mut next =
-            inflight::load_inflight_state(&ProviderKind::Claude, initial_channel).unwrap();
-        next.turn_nonce = Some("successor".into());
-        next.hosted_execution_nonce = Some("successor-execution".into());
-        inflight::save_inflight_state(&next).unwrap();
         sqlx::query(
             "UPDATE sessions SET hosted_execution = $2, claude_session_id = 'successor-selector',
              raw_provider_session_id = 'successor-selector', claude_session_id_recorded_at = NOW()
@@ -1274,20 +1228,12 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
             .restore_active_turn(
                 at_latch_actor,
                 serenity::model::id::UserId::new(7),
-                serenity::model::id::MessageId::new(next.user_msg_id),
+                serenity::model::id::MessageId::new(initial_channel + 1),
             )
             .await;
         enqueue_waiting(at_latch_shared, initial_channel, queued_id).await;
     })
     .await;
-    let row =
-        inflight::load_inflight_state_read_only(&ProviderKind::Claude, initial_channel).unwrap();
-    assert_eq!(row.turn_nonce.as_deref(), Some("successor"));
-    assert_eq!(row.user_msg_id, initial_channel + 1);
-    assert_eq!(
-        row.hosted_execution_nonce.as_deref(),
-        Some("successor-execution")
-    );
     let snapshot = shared
         .mailbox(ChannelId::new(initial_channel))
         .snapshot()
@@ -1393,12 +1339,11 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     db.drop().await;
 }
 
-async fn commit_fixture_effect(
+pub(super) async fn commit_fixture_effect(
     pool: &sqlx::PgPool,
     owner: &EffectOwner,
     id: &settlement::AttemptId,
     fixture: &Fixture,
-    row: &crate::services::discord::inflight::InflightTurnState,
     body: Option<&str>,
     disposition: Disposition,
 ) {
@@ -1413,11 +1358,13 @@ async fn commit_fixture_effect(
     )
     .await;
     let revision = if disposition == Disposition::Executed {
+        let channel = fixture.ticket.channel_id;
+        let message = fixture.ticket.key.primary().unwrap();
         Some(
             crate::db::session_transcripts::capture_native_transcript_revision(
                 pool,
-                &crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id),
-                &row.channel_id.to_string(),
+                &crate::db::turns::discord_turn_id(channel, message),
+                &channel.to_string(),
             )
             .await
             .unwrap(),
@@ -1430,7 +1377,6 @@ async fn commit_fixture_effect(
         state.settlement().attempt(id).unwrap(),
         id,
         &evidence,
-        Some(row.clone()),
         None,
         revision,
         true,
@@ -1497,25 +1443,17 @@ async fn effect_step(
 async fn replay_released_leases(pool: &sqlx::PgPool) {
     use super::native_redesign_red::r3_boot;
     use crate::services::discord::{
-        inflight, queue_persistence_context,
+        queue_persistence_context,
         runtime_store::durable_probe::{Plan, Step, Watch},
         turn_finalizer::native_effects::NativeEffectPorts,
     };
     use crate::services::turn_orchestrator::native_settlement::EffectStep;
-    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use serenity::model::id::{MessageId, UserId};
     use std::sync::atomic::Ordering;
 
-    for (index, case) in [
-        "persistence",
-        "restart",
-        "restored",
-        "superseded",
-        "later-release",
-        "large",
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, case) in ["persistence", "restart", "restored", "later-release", "large"]
+        .into_iter()
+        .enumerate()
     {
         let runtime = tempfile::tempdir().unwrap();
         let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -1536,68 +1474,22 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
         )
         .await;
         let (key, actor) = b2b_active(&f, &shared).await;
-        let mut row = b2b_row(&f);
         let large = (case == "large").then(|| "x".repeat(17 * 1024 * 1024));
-        if let Some(body) = &large {
-            row.full_response = body.clone();
-        }
         let disposition = if large.is_some() {
             Disposition::Executed
         } else {
             Disposition::Cancelled
         };
-        commit_fixture_effect(pool, &owner, &id, &f, &row, large.as_deref(), disposition).await;
+        commit_fixture_effect(pool, &owner, &id, &f, large.as_deref(), disposition).await;
         assert_eq!(
             effect_step(&shared, &owner, &id).await.unwrap(),
             Some(EffectStep::TerminalReceipt)
         );
-        let path = inflight::inflight_state_path(
-            &inflight::inflight_runtime_root().unwrap(),
-            &ProviderKind::Claude,
-            channel,
-        );
-        let superseded = case == "superseded";
-        let watch = if superseded {
-            fs::rename(&path, path.with_extension("fixture")).unwrap();
-            let mut next = row.clone();
-            next.turn_nonce = Some("next-turn".into());
-            next.hosted_execution_nonce = Some("next-execution".into());
-            next.request_owner_user_id = 8;
-            next.session_key = Some("next-session".into());
-            next.user_msg_id += 1;
-            next.current_msg_id = next.user_msg_id;
-            next.finalizer_turn_id = next.user_msg_id;
-            next.save_generation = 0;
-            inflight::save_inflight_state_create_new(&next).unwrap();
-            let fresh =
-                inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
-            assert_eq!(fresh.save_generation, 1);
-            shared
-                .mailbox(key.channel_id)
-                .restore_active_turn(
-                    Arc::new(CancelToken::from_persisted_turn_nonce(next.turn_nonce)),
-                    UserId::new(8),
-                    MessageId::new(next.user_msg_id),
-                )
-                .await;
-            None
-        } else {
-            Some(
-                inflight::row_removed::watch(&ProviderKind::Claude, channel)
-                    .unwrap()
-                    .unwrap(),
-            )
-        };
-        let staged = if case == "restart" {
-            let original_bytes = fs::read(&path).unwrap();
-            let displaced = path.with_extension("fixture");
-            fs::rename(&path, &displaced).unwrap();
-            assert!(effect_step(&shared, &owner, &id).await.is_err());
-            fs::rename(displaced, &path).unwrap();
-            let snapshot = root
-                .join("runtime/native-settlement")
-                .join(id.namespace.replace('/', "~"))
-                .join(format!("{channel}.json"));
+        let snapshot = root
+            .join("runtime/native-settlement")
+            .join(id.namespace.replace('/', "~"))
+            .join(format!("{channel}.json"));
+        if case == "restart" {
             let revision = owner.lock().await.settlement().revision();
             let failed_ack = Watch::new(
                 &snapshot,
@@ -1609,52 +1501,15 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             assert!(effect_step(&shared, &owner, &id).await.is_err());
             assert_eq!(failed_ack.count(Step::CreateTemp), 1);
             assert_eq!(owner.lock().await.settlement().revision(), revision);
-            assert!(!path.exists());
-            let stem = format!("{channel}.json.");
-            let staged = fs::read_dir(path.parent().unwrap())
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .find(|p| {
-                    p.file_name().unwrap().to_string_lossy().starts_with(&stem)
-                        && p.extension().is_some_and(|ext| ext == "retiring")
-                })
-                .unwrap();
-            assert_eq!(fs::read(&staged).unwrap(), original_bytes);
             drop(failed_ack);
             drop(owner);
             drop(shared);
             shared = r3_boot(&root, &authority, pool, 1);
             owner = effect_owner(&shared, channel).await;
-            fs::write(&staged, b"{}").unwrap();
-            assert!(effect_step(&shared, &owner, &id).await.is_err());
-            fs::write(&staged, original_bytes).unwrap();
-            Some(staged)
-        } else {
-            None
-        };
+        }
         assert_eq!(
             effect_step(&shared, &owner, &id).await.unwrap(),
             Some(EffectStep::Projection)
-        );
-        if let Some(path) = &staged {
-            assert!(
-                path.is_file(),
-                "the only retired row survives its projection ACK"
-            );
-        }
-        if let Some(watch) = watch {
-            await_within(watch.removed(), WAIT_CAP).await;
-        }
-        assert_eq!(
-            owner
-                .lock()
-                .await
-                .claim_effect(&id)
-                .await
-                .unwrap()
-                .unwrap()
-                .superseded(),
-            superseded
         );
         let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, key.channel_id);
         if matches!(case, "persistence" | "later-release" | "large") {
@@ -1664,10 +1519,6 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                 crate::services::turn_orchestrator::v2_queue(&persistence, key.channel_id).unwrap();
             let port = NativeEffectPorts::new(&shared);
             if case != "large" {
-                let snapshot = root
-                    .join("runtime/native-settlement")
-                    .join(id.namespace.replace('/', "~"))
-                    .join(format!("{channel}.json"));
                 let failure_path = if case == "persistence" {
                     &queue
                 } else {
@@ -1745,35 +1596,25 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
             continue;
         }
-        if superseded {
-            let ended = shared
+        let mut absent = b2b_shared(Some(pool.clone()));
+        for generation in [0, 1] {
+            Arc::get_mut(&mut absent)
+                .unwrap()
+                .restart
+                .current_generation = generation;
+            assert!(effect_step(&absent, &owner, &id).await.is_err());
+        }
+        drop(owner);
+        drop(shared);
+        shared = r3_boot(&root, &authority, pool, 2);
+        owner = effect_owner(&shared, channel).await;
+        if case == "restored" {
+            shared
                 .mailbox(key.channel_id)
-                .finish_turn(persistence)
+                .v2_ensure_channel(&persistence, key.channel_id)
                 .await
-                .removed_token
                 .unwrap();
-            assert_eq!(ended.turn_nonce(), Some("next-turn"));
-        } else {
-            let mut absent = b2b_shared(Some(pool.clone()));
-            for generation in [0, 1] {
-                Arc::get_mut(&mut absent)
-                    .unwrap()
-                    .restart
-                    .current_generation = generation;
-                assert!(effect_step(&absent, &owner, &id).await.is_err());
-            }
-            drop(owner);
-            drop(shared);
-            shared = r3_boot(&root, &authority, pool, 2);
-            owner = effect_owner(&shared, channel).await;
-            if case == "restored" {
-                shared
-                    .mailbox(key.channel_id)
-                    .v2_ensure_channel(&persistence, key.channel_id)
-                    .await
-                    .unwrap();
-                b2b_active(&f, &shared).await;
-            }
+            b2b_active(&f, &shared).await;
         }
         let port = NativeEffectPorts::new(&shared);
         let mut store = owner.lock().await;
@@ -1781,16 +1622,12 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             port.dispatch(&mut *store, &id).await.unwrap(),
             Some(EffectStep::ReleaseLease)
         );
-        if let Some(path) = &staged {
-            assert!(
-                !path.exists(),
-                "the acknowledged retired row is reclaimed on lease release"
-            );
-        }
-        let expected = (!superseded).then_some(EffectStep::QueueEligible);
-        assert_eq!(port.dispatch(&mut *store, &id).await.unwrap(), expected);
+        assert_eq!(
+            port.dispatch(&mut *store, &id).await.unwrap(),
+            Some(EffectStep::QueueEligible)
+        );
         assert_eq!(port.dispatch(&mut *store, &id).await.unwrap(), None);
-        assert_eq!(store.settlement().queue_eligible(&id), !superseded);
+        assert!(store.settlement().queue_eligible(&id));
         assert!(
             shared
                 .mailbox(key.channel_id)
@@ -1799,17 +1636,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                 .cancel_token
                 .is_none()
         );
-        if superseded {
-            assert_eq!(
-                inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel)
-                    .unwrap()
-                    .turn_nonce
-                    .as_deref(),
-                Some("next-turn")
-            );
-        } else {
-            assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
-        }
+        assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
     }
 }
 
@@ -1864,7 +1691,6 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
         )
         .await;
         b2b_active(&f, &shared).await;
-        b2b_row(&f);
         supply_rows(&f, true, true);
         let mut capture = SupplyCapture::new(&f, &root.join(format!("withdraw-{channel}")), true);
         capture.poll(&shared).await;
@@ -1894,29 +1720,16 @@ async fn restarted_hold(
     source: &crate::domain::human_input::native_source::Source,
 ) -> settlement::AttemptId {
     use super::native_redesign_red::{r3_keyed, r3_reserve_at};
-    use crate::services::discord::turn_finalizer::native_effects::execution_context;
 
-    let mut input = crate::services::discord::inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        channel,
-        None,
-        7,
-        message,
-        0,
-        nonce.into(),
-        None,
-        source.target["owner"].as_str().map(str::to_owned),
-        None,
-        None,
-        0,
-    );
-    input.session_key = Some("fixture-host:held".into());
-    input.input_origin_ids = vec![format!("origin-{nonce}")];
-    let context = execution_context(&input);
+    let mut run = b2b_context(channel, message);
+    run.user_text = nonce.into();
+    run.tmux_session_name = source.target["owner"].as_str().map(str::to_owned);
+    run.session_key = Some("fixture-host:held".into());
+    run.input_origin_ids = vec![format!("origin-{nonce}")];
     let (id, key) = r3_reserve_at(
         shared,
         channel,
-        (message, nonce, Some(context)),
+        (message, nonce, Some(run.stored())),
         nonce,
         source,
         true,
@@ -1929,15 +1742,9 @@ async fn restarted_hold(
 
 async fn commit_cancel(shared: &Arc<SharedData>, channel: u64, id: &settlement::AttemptId) {
     let owner = super::native_redesign_red::r3_channel(shared, channel).await;
-    crate::services::discord::turn_finalizer::active_supply::cancel_captured(
-        &owner,
-        &ProviderKind::Claude,
-        channel,
-        id,
-        false,
-    )
-    .await
-    .unwrap();
+    crate::services::discord::turn_finalizer::active_supply::cancel_captured(&owner, id)
+        .await
+        .unwrap();
 }
 
 fn held_source(

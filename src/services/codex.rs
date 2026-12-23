@@ -3,7 +3,6 @@ pub(crate) mod fresh_start;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "codex/actual_submit_tests/source_io_tests.rs"]
 pub mod source_io;
-use crate::services::process::reaping::CommandReapExt;
 #[cfg(unix)]
 pub mod herdr_turn;
 #[cfg(test)]
@@ -28,22 +27,18 @@ use serde_json::Value;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use crate::services::agent_protocol::{StreamMessage, is_valid_session_id};
+use crate::services::agent_protocol::is_valid_session_id;
 use crate::services::claude_tui::hook_bundle::{
     HookBundleConfig, codex_hook_config_overrides, run_codex_hook_launch_self_check_with_exec_path,
 };
 use crate::services::claude_tui::hook_server::current_hook_endpoint;
-use crate::services::process::{kill_child_tree, shell_escape};
+use crate::services::process::shell_escape;
 use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
-use crate::services::provider::{
-    CancelToken, ProviderKind, cancel_requested, is_readonly_tool_policy, register_child_pid,
-    spawn_cancel_watchdog,
-};
+use crate::services::provider::{CancelToken, ProviderKind};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodexLaunchOptions {

@@ -46,7 +46,6 @@ pub async fn idle_runtime(
         None => true,
     };
     let idle = idle
-        && expiry_inflight_empty(provider, channel_id)
         && !super::host_defer_gate::nameless_channel_deferred(&shared, provider, channel_id.get())
             .await;
     idle.then_some(shared)

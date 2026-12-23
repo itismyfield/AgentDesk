@@ -447,7 +447,6 @@ async fn watcher_state_snapshot_for_shared(
             observe_relay_verdict(RelayVerdictProbe {
                 provider: Some(provider),
                 channel_id: channel.get(),
-                row_output_path: None,
                 registry_output_path: session.watcher_output_path.as_deref(),
                 pane_idle_confirmed: operands.pane_idle_confirmed,
                 placeholder_present: operands.placeholder_present,

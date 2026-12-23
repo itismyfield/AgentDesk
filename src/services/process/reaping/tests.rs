@@ -6,26 +6,8 @@ use std::time::Instant;
 
 static POLLS: AtomicUsize = AtomicUsize::new(0);
 
-thread_local! {
-    static OUTPUT_JOIN: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const {
-        std::cell::RefCell::new(None)
-    };
-}
-
 pub(super) fn record_poll() {
     POLLS.fetch_add(1, Ordering::Relaxed);
-}
-
-pub(crate) fn observe_output_join(sender: std::sync::mpsc::Sender<()>) {
-    OUTPUT_JOIN.with(|observer| *observer.borrow_mut() = Some(sender));
-}
-
-pub(super) fn output_join_started() {
-    OUTPUT_JOIN.with(|observer| {
-        if let Some(sender) = observer.borrow_mut().take() {
-            sender.send(()).expect("output join observer alive");
-        }
-    });
 }
 
 fn command(script: &str) -> Command {
@@ -113,26 +95,6 @@ async fn unwinding_child_owner_still_reaps_natural_exit() {
     assert!(unwind.is_err());
     drop(input);
     assert_reaped(pid).await;
-}
-
-#[test]
-fn output_wait_keeps_both_pipes_and_the_requested_exit_status() {
-    for (stdout, stderr) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut command =
-            command("head -c 131072 /dev/zero; head -c 131072 /dev/zero >&2; exit 37");
-        let pipe = |enabled| {
-            if enabled {
-                std::process::Stdio::piped()
-            } else {
-                std::process::Stdio::null()
-            }
-        };
-        command.stdout(pipe(stdout)).stderr(pipe(stderr));
-        let output = command.spawn_reaping().unwrap().wait_with_output().unwrap();
-        assert_eq!(output.status.code(), Some(37));
-        assert_eq!(output.stdout.len(), if stdout { 131072 } else { 0 });
-        assert_eq!(output.stderr.len(), if stderr { 131072 } else { 0 });
-    }
 }
 
 #[test]

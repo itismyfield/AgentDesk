@@ -1,5 +1,5 @@
 use super::native_redesign_red::{r3_keyed, r3_reserve};
-use super::{Fixture, SupplyCapture, b2b_active, b2b_row, b2b_shared, supply_rows};
+use super::{Fixture, SupplyCapture, b2b_active, b2b_shared, supply_rows};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::{
@@ -86,7 +86,6 @@ impl Rig {
         };
         supply_rows(&fixture, withdraw, true);
         b2b_active(&fixture, shared).await;
-        b2b_row(&fixture);
         let capture = SupplyCapture::new(&fixture, &root.join(format!("capture-{channel}")), true);
         let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
         Self {

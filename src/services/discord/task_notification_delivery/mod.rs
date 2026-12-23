@@ -321,7 +321,6 @@ pub struct TaskCardEvent {
     scope: TaskCardScope,
     task_id: Option<String>,
     tool_use_id: Option<String>,
-    kind: String,
     payload: TaskCardPayload,
 }
 

@@ -696,8 +696,7 @@ fn process_watcher_lines_suppresses_cumulative_codex_wrapper_result_usage() {
 }
 
 #[test]
-fn claude_output_counts_one_latest_snapshot_per_request_in_live_and_reparsed_turns() {
-    use crate::services::session_backend::extract_turn_analytics_from_output_range as reparse;
+fn claude_output_counts_one_latest_snapshot_per_request() {
     let row = |id: &str, message_id: &str, count: u64| {
         let mut row = serde_json::json!({"type":"assistant","message":{"model":"fixture","usage":{
             "input_tokens":count+1,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":count
@@ -710,8 +709,7 @@ fn claude_output_counts_one_latest_snapshot_per_request_in_live_and_reparsed_tur
         }
         format!("{row}\n")
     };
-    let mut log = row("previous", "", 80);
-    let start = log.len();
+    let mut log = String::new();
     for (request, message, count) in [
         ("a", "first", 4),
         ("b", "", 5),
@@ -726,15 +724,14 @@ fn claude_output_counts_one_latest_snapshot_per_request_in_live_and_reparsed_tur
         log.push_str(&row(request, message, count));
     }
     log.push_str("{\"type\":\"result\",\"usage\":{\"output_tokens\":500}}\n");
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), &log).unwrap();
-    let path = file.path().to_str().unwrap();
-    let usage = reparse(path, start as u64, None).1.unwrap();
-    let (outcome, _, _, state) = parse_lines(&log[start..]);
+    let (outcome, _, _, state) = parse_lines(&log);
     assert!(outcome.found_result);
-    assert_eq!((state.accum_output_tokens, usage.output_tokens), (34, 34));
-    assert_eq!(usage.input_tokens, 7);
-    assert_eq!((usage.cache_read_tokens, usage.cache_create_tokens), (3, 2));
+    assert_eq!(state.accum_output_tokens, 34);
+    assert_eq!(state.accum_input_tokens, 7);
+    assert_eq!(
+        (state.accum_cache_read_tokens, state.accum_cache_create_tokens),
+        (3, 2)
+    );
 }
 
 #[test]

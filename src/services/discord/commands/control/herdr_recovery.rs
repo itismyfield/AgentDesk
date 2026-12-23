@@ -81,7 +81,7 @@ pub(super) async fn clear(
         pool, provider, channel, &row,
     )
     .await;
-    let (original, excluded) = original_execution(shared, provider, channel).await;
+    let (original, excluded) = original_execution(shared, channel).await;
     let reason = original.err();
     let logical = record.owner.logical_key.as_str();
     discard_waiting(shared, provider, channel, Some(logical), &excluded, report).await;
@@ -207,7 +207,6 @@ async fn commit_conversation_reset(
 
 async fn original_execution(
     shared: &Arc<SharedData>,
-    provider: &ProviderKind,
     channel: ChannelId,
 ) -> (Result<(), String>, BTreeSet<MessageId>) {
     let mut excluded = BTreeSet::new();

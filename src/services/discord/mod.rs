@@ -21,7 +21,6 @@ pub(crate) mod chat_cards;
 pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
-use adk_discord::services::discord::delete_ownership;
 use adk_discord::services::discord::discord_io;
 pub(crate) use adk_discord::services::discord::turn_admission;
 pub(crate) mod e2e_control;
@@ -32,7 +31,6 @@ pub use adk_discord::services::discord::gateway_tenure;
 pub(crate) mod health;
 pub(crate) use adk_discord::services::discord::host_defer_gate;
 pub(crate) use adk_discord::services::discord::host_key_derivation;
-pub(crate) use adk_discord::services::discord::host_liveness;
 #[cfg(test)]
 pub(crate) mod host_teardown_fixture_test_host;
 pub(crate) use adk_discord::services::discord::host_teardown_gate;
@@ -50,7 +48,6 @@ pub(crate) mod org_writer;
 pub(crate) use adk_discord::services::discord::outbound;
 mod picker_components;
 use adk_discord::services::discord::placeholder_controller;
-use adk_discord::services::discord::placeholder_sweeper;
 pub(crate) use adk_discord::services::discord::prompt_builder;
 use adk_discord::services::discord::queue_dispatch;
 pub(crate) use adk_discord::services::discord::queue_io;
@@ -183,7 +180,6 @@ pub(in crate::services::discord) use mailbox_probe::{
     mailbox_has_active_turn, mailbox_has_blocking_active_turn,
     mailbox_has_blocking_active_turn_or_unreachable,
 };
-pub(in crate::services::discord) use recovery_engine as recovery;
 // #3038 S1: re-export the extracted cluster type so the `SharedData` field
 // declaration and constructor literals reference it without a module-qualified
 // path (surface freeze, #3294/#3295 pattern).
@@ -234,7 +230,7 @@ use tokio::sync::Mutex;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::claude;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::ui::ai_screen::{self, HistoryItem, HistoryType};
+use crate::ui::ai_screen::{HistoryItem, HistoryType};
 use adk_session::{build_adk_session_key, derive_adk_session_info};
 use formatting::truncate_str;
 use placeholder_controller::queued_card_gate::{self, QueuedCardDisposition};

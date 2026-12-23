@@ -1,6 +1,8 @@
 use sqlx::{PgPool, Row};
 
-use crate::db::session_status::{ABORTED, AWAITING_BG, DISCONNECTED, IDLE, TURN_ACTIVE};
+#[cfg(any(test, feature = "test-support"))]
+use crate::db::session_status::TURN_ACTIVE;
+use crate::db::session_status::{ABORTED, AWAITING_BG, IDLE};
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq)]

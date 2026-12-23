@@ -6,9 +6,8 @@ use super::super::{
     o_writer_io::GatewayPort,
 };
 use super::*;
-use crate::services::discord::{SharedData, serenity};
-use crate::services::tui_o::{cutover, shadow::IDENTITY_VERSION, store::delivery_evidence};
-use std::sync::Arc;
+use crate::services::discord::SharedData;
+use crate::services::tui_o::{shadow::IDENTITY_VERSION, store::delivery_evidence};
 use tokio::time::Instant;
 
 const PENDING_BYTES: usize = 8 * 1024 * 1024;

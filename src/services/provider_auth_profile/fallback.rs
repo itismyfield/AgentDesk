@@ -1,5 +1,5 @@
 //! Same-provider account routing. Prefer healthy accounts, but keep session launch
-//! possible when none are eligible. Automatic retries still require a healthy account.
+//! possible when none are eligible.
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
 
@@ -100,22 +100,18 @@ impl FallbackPolicyRuntime for FallbackPolicy {
 struct Route {
     candidates: Vec<String>,
     selected: String,
-    request: u64,
-    attempted: BTreeSet<String>,
     touched_at: i64,
 }
 
 #[derive(Default)]
 struct Router {
     routes: HashMap<(String, u64), Route>,
-    cooldowns: HashMap<(String, String), i64>,
 }
 
 const ROUTE_TTL_SECONDS: i64 = 86400;
 
 impl Router {
     fn prune(&mut self, now: i64) {
-        self.cooldowns.retain(|_, until| *until > now);
         self.routes
             .retain(|_, route| now.saturating_sub(route.touched_at) < ROUTE_TTL_SECONDS);
     }
@@ -128,12 +124,6 @@ impl Router {
         now: i64,
         available: impl Fn(&str) -> bool,
     ) -> Option<String> {
-        let eligible = |id: &str| {
-            self.cooldowns
-                .get(&(provider.to_string(), id.to_string()))
-                .is_none_or(|until| *until <= now)
-                && available(id)
-        };
         self.routes
             .get(&(provider.to_string(), channel))
             .filter(|route| {
@@ -141,9 +131,9 @@ impl Router {
                     && now.saturating_sub(route.touched_at) < ROUTE_TTL_SECONDS
             })
             .map(|route| &route.selected)
-            .filter(|selected| candidates.contains(selected) && eligible(selected))
+            .filter(|selected| candidates.contains(selected) && available(selected))
             .cloned()
-            .or_else(|| candidates.iter().find(|id| eligible(id)).cloned())
+            .or_else(|| candidates.iter().find(|id| available(id)).cloned())
     }
 
     fn preview_for_launch(
@@ -196,7 +186,6 @@ impl Router {
             return Some(selected);
         }
         // Cached usage must not prevent opening a CLI to use another model or tool.
-        // Record the actual launch account without resetting cooldowns or attempts.
         let primary = candidates.first()?.clone();
         let route = self.routes.get_mut(&(provider.to_string(), channel))?;
         route.selected = primary.clone();
@@ -206,45 +195,6 @@ impl Router {
         Some(primary)
     }
 
-    fn fail(
-        &mut self,
-        provider: &str,
-        channel: u64,
-        request: u64,
-        cooldown_secs: u32,
-        now: i64,
-        available: impl Fn(&str) -> bool,
-    ) -> Option<(String, String)> {
-        self.prune(now);
-        let route = self.routes.get_mut(&(provider.to_string(), channel))?;
-        if request == 0 || route.candidates.len() < 2 {
-            return None;
-        }
-        if route.request != request {
-            route.request = request;
-            route.attempted.clear();
-        }
-        let failed = route.selected.clone();
-        route.attempted.insert(failed.clone());
-        route.touched_at = now;
-        self.cooldowns.insert(
-            (provider.to_string(), failed.clone()),
-            now + i64::from(cooldown_secs),
-        );
-        let next = route
-            .candidates
-            .iter()
-            .find(|id| {
-                !route.attempted.contains(*id)
-                    && !self
-                        .cooldowns
-                        .contains_key(&(provider.to_string(), (*id).clone()))
-                    && available(id)
-            })?
-            .clone();
-        route.selected = next.clone();
-        Some((failed, next))
-    }
 }
 
 static ROUTER: OnceLock<Mutex<Router>> = OnceLock::new();

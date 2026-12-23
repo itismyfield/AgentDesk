@@ -4,7 +4,6 @@ use std::io::{self, Read};
 use std::ops::{Deref, DerefMut};
 use std::process::{Child, Command, ExitStatus, Output};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread::ScopedJoinHandle;
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -207,46 +206,12 @@ impl ReapingChild {
         self.reap_wait = wait.map(|wait| Box::new(wait) as ReapWait);
     }
 
-    pub(crate) fn wait_with_output(mut self) -> io::Result<Output> {
-        drop(self.stdin.take());
-        let stdout = self.stdout.take();
-        let stderr = self.stderr.take();
-        // Drain both pipes concurrently and keep ownership through read/wait errors.
-        std::thread::scope(|scope| {
-            let stdout = stdout.map(|pipe| scope.spawn(|| read_pipe(pipe)));
-            let stderr = stderr.map(|pipe| scope.spawn(|| read_pipe(pipe)));
-            #[cfg(all(test, target_os = "linux"))]
-            tests::output_join_started();
-            let stdout = join_pipe(stdout, "stdout");
-            let stderr = join_pipe(stderr, "stderr");
-            let stdout = stdout?;
-            let stderr = stderr?;
-            let status = self.wait()?;
-            Ok(Output {
-                status,
-                stdout,
-                stderr,
-            })
-        })
-    }
 }
 
 fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     pipe.read_to_end(&mut bytes)?;
     Ok(bytes)
-}
-
-fn join_pipe(
-    reader: Option<ScopedJoinHandle<'_, io::Result<Vec<u8>>>>,
-    name: &str,
-) -> io::Result<Vec<u8>> {
-    match reader {
-        Some(reader) => reader
-            .join()
-            .map_err(|_| io::Error::other(format!("{name} reader panicked")))?,
-        None => Ok(Vec::new()),
-    }
 }
 
 impl Drop for ReapingChild {

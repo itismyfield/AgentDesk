@@ -124,7 +124,6 @@ pub(in crate::services::discord::router::message_handler) async fn defer_unsettl
 ) -> Result<IntakeExecution, Error> {
     use crate::services::discord::gateway::{DiscordGateway, TurnGateway};
     use crate::services::discord::placeholder_controller::edit_message_with_retry;
-    let provider = ProviderKind::Antigravity;
     let gateway = DiscordGateway::new(http.clone(), shared.clone());
     let notify = |destination, existing, text: String| async move {
         if let Some(message) = existing {

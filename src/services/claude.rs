@@ -1,29 +1,14 @@
-use crate::services::process::reaping::CommandReapExt;
 pub mod capability_probe;
 
 #[cfg(unix)]
 pub mod tui_session_launch;
 
-use serde_json::Value;
-use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::Sender;
 
-use crate::services::agent_protocol::{StreamMessage, is_valid_session_id};
 use crate::services::claude_command::ClaudeCommandBuilder;
-use crate::services::claude_compact_context::{
-    apply_auto_compact_window_to_command, configured_launch_auto_compact_window,
-};
-use crate::services::claude_tui::session::LaunchEffort;
-use crate::services::process::kill_child_tree;
-use crate::services::provider::restart_report_env::{
-    RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
-};
+use crate::services::claude_compact_context::apply_auto_compact_window_to_command;
 use crate::services::provider::session_prompt;
-use crate::services::provider::{
-    CancelToken, ProviderKind, cancel_requested, register_child_pid, spawn_cancel_watchdog,
-};
+use crate::services::provider::{CancelToken, ProviderKind};
 #[cfg(unix)]
 pub mod fresh_notice;
 #[cfg(unix)]
@@ -183,16 +168,6 @@ pub struct ClaudeTuiSessionResolution {
     pub resume: bool,
 }
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
-pub fn resolve_claude_tui_session_for_launch(
-    working_dir: &std::path::Path,
-    requested_session_id: Option<&str>,
-    claude_home: Option<&std::path::Path>,
-) -> Result<ClaudeTuiSessionResolution, String> {
-    tui_session_launch::prepared::resolve(working_dir, requested_session_id, claude_home)
-        .map(|(resolution, _)| resolution)
-}
-
 #[cfg(unix)]
 pub(crate) fn fresh_claude_tui_session_resolution(
     working_dir: &std::path::Path,
@@ -214,32 +189,6 @@ pub(crate) fn fresh_claude_tui_session_resolution(
 #[cfg(all(test, unix))]
 mod claude_tui_session_resolution_tests {
     use super::*;
-
-    #[test]
-    fn preserves_existing_resume_transcript() {
-        let cwd = tempfile::tempdir().unwrap();
-        let claude_home = tempfile::tempdir().unwrap();
-        let session_id = uuid::Uuid::new_v4().to_string();
-        let transcript_path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-            cwd.path(),
-            &session_id,
-            Some(claude_home.path()),
-        )
-        .unwrap();
-        std::fs::create_dir_all(transcript_path.parent().unwrap()).unwrap();
-        std::fs::write(&transcript_path, "").unwrap();
-
-        let resolution = resolve_claude_tui_session_for_launch(
-            cwd.path(),
-            Some(&session_id),
-            Some(claude_home.path()),
-        )
-        .unwrap();
-
-        assert!(resolution.resume);
-        assert_eq!(resolution.session_id, session_id);
-        assert_eq!(resolution.transcript_path, transcript_path);
-    }
 
     #[test]
     fn fresh_resolution_forces_non_resume_session() {

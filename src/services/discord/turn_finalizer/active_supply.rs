@@ -218,7 +218,7 @@ pub async fn recover_ended(
     let mut complete = true;
     let mut failure = None;
     for (id, keyed) in ended {
-        match settle_ended(shared, channel, owner, &id, keyed).await {
+        match settle_ended(shared, owner, &id, keyed).await {
             Ok(settled) => complete &= settled,
             Err(detail) => {
                 tracing::warn!(channel_id = channel.get(), attempt = %id.key, %detail, "native execution recovery pending");
@@ -235,7 +235,6 @@ pub async fn recover_ended(
 
 async fn settle_ended(
     shared: &Arc<SharedData>,
-    channel: ChannelId,
     owner: &ChannelOwner,
     id: &AttemptId,
     keyed: bool,

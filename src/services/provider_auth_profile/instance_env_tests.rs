@@ -1,4 +1,5 @@
 use super::*;
+use std::process::Command;
 
 pub fn instance_child(test_name: &str) -> bool {
     crate::config::test_instance::tests::instance_child(test_name, "I2B_PROVIDER_CHILD")

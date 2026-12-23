@@ -1,7 +1,5 @@
 //! Shared formatting for live-turn and completion status subtext.
 
-use serde_json::Value;
-
 const SUBTEXT_PREFIX: &str = "-# ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

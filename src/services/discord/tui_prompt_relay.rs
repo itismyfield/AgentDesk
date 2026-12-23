@@ -5,15 +5,14 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
+use serenity::ChannelId;
 
 use super::SharedData;
-use super::outbound::delivery_record as dr; // #3089 B2c
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::subscribe_hook_events;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{
-    ExternalInputRelayLease, ExternalInputRelayOwner, ObservedTuiPrompt, hosted_source,
+    ExternalInputRelayLease, ObservedTuiPrompt, hosted_source,
 };
 use tracing::Instrument;
 
@@ -48,8 +47,6 @@ use self::idle_transcript_scan::CodexIdleRolloutScan;
 
 #[cfg(unix)]
 pub(in crate::services::discord) mod rehydration;
-#[cfg(unix)]
-use self::rehydration::codex_tui_rehydrated_binding_from_rollout_path;
 
 #[cfg(unix)]
 pub(in crate::services::discord) mod herdr_source;
@@ -62,8 +59,6 @@ use self::launch_script::parse_claude_tui_launch_script;
 mod codex_idle_rollout;
 #[cfg(unix)]
 use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
-#[cfg(test)]
-mod relay_ownership;
 
 mod synthetic_start_wiring; // #4002 shared Path-X wiring with #4082 neutral-note gate
 

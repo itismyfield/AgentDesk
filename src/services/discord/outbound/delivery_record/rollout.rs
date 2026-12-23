@@ -1,5 +1,3 @@
-use super::*;
-
 /// No rollout switch remains; the block keeps its shape for existing dashboards and scripts.
 pub(in crate::services::discord::outbound) fn delivery_record_rollout_health_json()
 -> serde_json::Value {
