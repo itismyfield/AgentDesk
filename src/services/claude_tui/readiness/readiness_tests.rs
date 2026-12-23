@@ -500,9 +500,14 @@ fn standalone_permission_metadata_preserves_only_a_proven_turn_end() {
             Some("assistant/-"),
         ),
         (
-            "unproven suffix",
-            vec![duration, json!({"type":"unknown-record"})],
-            marker,
+            "bookkeeping after measured close",
+            vec![duration.clone(), json!({"type":"unknown-record"})],
+            None,
+        ),
+        (
+            "api request after measured close",
+            vec![duration, json!({"type":"api-request"})],
+            Some("api-request/-"),
         ),
         ("old result", vec![json!({"type":"result"})], marker),
         ("unmeasured close", vec![unmeasured], marker),
