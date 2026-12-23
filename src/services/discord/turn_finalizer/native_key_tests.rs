@@ -39,7 +39,7 @@ fn primary_row(f: &Fixture) -> inflight::InflightTurnState {
     row
 }
 
-async fn start_primary(f: &Fixture) -> Arc<CancelToken> {
+pub(super) async fn start_primary(f: &Fixture) -> Arc<CancelToken> {
     let episode = f.ticket.owning_episode.as_ref().unwrap();
     let mut row = primary_row(f);
     if f.key.attempt.target.host == "herdr" {

@@ -80,16 +80,22 @@ impl SubagentSource {
             }
     }
 
-    fn outcome(mut self) -> Option<&'static str> {
+    fn outcome(mut self, mut fallback: &'static str) -> Option<&'static str> {
         use super::subagent_events::{Event, read_events};
         let mut offset = self.offset;
+        let mut pending = None;
         loop {
             let batch = match read_events(&self.parent, Some(offset), self.launched) {
                 Ok(batch) => batch,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("알 수 없음"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(fallback),
                 Err(_) => return None,
             };
             for event in batch.events {
+                if matches!(&event, Event::Start {agent, tool, resumed: true, ..}
+                    if agent == &self.agent && tool != &self.tool)
+                {
+                    return Some(fallback);
+                }
                 if let Event::End {
                     tool,
                     agent,
@@ -102,6 +108,8 @@ impl SubagentSource {
                 {
                     if waiting {
                         self.resumed = false;
+                        fallback = "알 수 없음";
+                        pending = Some(SUBAGENT_WAITING);
                         continue;
                     }
                     return Some(if success { "완료" } else { "실패" });
@@ -109,7 +117,8 @@ impl SubagentSource {
             }
             if batch.modified.is_some() || batch.next == batch.start {
                 return (chrono::Utc::now() - self.launched >= chrono::Duration::hours(24))
-                    .then_some("알 수 없음");
+                    .then_some(fallback)
+                    .or(pending);
             }
             offset = batch.next;
         }
@@ -497,25 +506,38 @@ async fn reclaim_subagent_card(
     let start = if boxed.is_some() { "\n-# " } else { "**" };
     let text = boxed.or(raw["content"].as_str()).unwrap_or_default();
     let label = |status| format!("{start}백그라운드 서브에이전트 · {status}");
-    let mut open = ["진행 중", SUBAGENT_WAITING].map(label).into_iter();
-    let Some(open) = open.find(|open| text.contains(open)) else {
+    let mut states = ["진행 중", SUBAGENT_WAITING, "완료", "실패"].into_iter();
+    let Some((status, (header, detail))) =
+        states.find_map(|s| Some((s, text.split_once(&label(s))?)))
+    else {
         return true;
     };
+    let terminal = matches!(status, "완료" | "실패");
+    let fallback = if terminal { status } else { "알 수 없음" };
     let target = match source {
-        Some(source) => match tokio::task::spawn_blocking(move || source.outcome()).await {
+        Some(source) => match tokio::task::spawn_blocking(move || source.outcome(fallback)).await {
             Ok(Some(status)) => status,
             _ => return false,
         },
-        None => "알 수 없음",
+        None => fallback,
     };
-    let text = text.replacen(&open, &label(target), 1);
+    let closed = target != SUBAGENT_WAITING;
+    if status == target {
+        return closed;
+    }
+    let detail = match target {
+        SUBAGENT_WAITING | "알 수 없음" if terminal && boxed.is_some() => String::new(),
+        "실패" => detail.replacen(" · Done ", " · ", 1),
+        _ => detail.to_owned(),
+    };
+    let text = format!("{header}{}{detail}", label(target));
     let edit = if boxed.is_some() {
         let body = subagent_message(&text, target, parts.get(1).cloned());
         super::http::dispatch_channel_edit(http, channel, id, body).await
     } else {
         super::http::edit_channel_message(http, channel, id, &text).await
     };
-    edit.map_or_else(|error| super::http::is_unknown_message(&error), |_| true)
+    edit.map_or_else(|error| super::http::is_unknown_message(&error), |_| closed)
 }
 
 /// Track a live status card for restart finalization through the orphan store.
