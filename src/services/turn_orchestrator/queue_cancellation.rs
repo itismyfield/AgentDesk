@@ -72,15 +72,6 @@ pub(crate) fn dequeue_next_soft_intervention(
     }
 }
 
-pub(crate) fn cancel_soft_intervention_by_message_id(
-    queue: &mut Vec<Intervention>,
-    message_id: MessageId,
-) -> CancelQueuedMessageResult {
-    cancel_soft_intervention_matching(queue, |item| {
-        item.message_id == message_id || item.source_message_ids.contains(&message_id)
-    })
-}
-
 /// Remove only a queued intervention whose primary message id exactly matches.
 ///
 /// Explicit user controls must not treat merged source-message aliases as a

@@ -1000,7 +1000,7 @@ mod tests {
     use chrono::Utc;
 
     use super::super::tests::{enabled, initialized};
-    use super::super::{Halt, OEra, OStore, STORE_DIR_NAME, delivery_evidence};
+    use super::super::{Halt, OEra, OStore, STORE_DIR_NAME};
     use super::*;
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::shadow::capture::SourceCapture;
@@ -1106,46 +1106,6 @@ mod tests {
     }
 
     #[test]
-    fn live_end_reads_the_initial_cursor_only_before_the_first_spool_batch() {
-        let start = 3;
-        let fixture = Fixture::new(b"L1\n", Some(start));
-        let mut channel = fixture.open().unwrap();
-        let expected = channel.cursor(&fixture.source).unwrap().clone();
-        let file = (fixture.source.dev, fixture.source.ino);
-        let cursor_path = fixture.cursor_path();
-        let read_end = |from| {
-            delivery_evidence::source_for_live_end(
-                fixture.runtime.path(),
-                7,
-                &fixture.path,
-                file,
-                (from, std::fs::metadata(&fixture.path).unwrap().len()),
-                Instant::now() + std::time::Duration::from_secs(1),
-            )
-        };
-        fixture.grow(b"{}");
-        assert!(!cursor_path.exists());
-        assert_eq!(read_end(start), Some((expected, IDENTITY_VERSION)));
-        assert!(!cursor_path.exists());
-        assert!(read_end(start - 1).is_none());
-
-        std::fs::write(&cursor_path, b"invalid cursor").unwrap();
-        assert!(read_end(start).is_none());
-        std::fs::remove_file(&cursor_path).unwrap();
-
-        let mut capture = SourceCapture::open(fixture.source.clone(), start).unwrap();
-        fixture.grow(b"\n");
-        let (batch, hash) = poll(&mut capture);
-        channel.append_spool(&batch, &hash).unwrap();
-        let spooled = channel.cursor(&fixture.source).unwrap().clone();
-        assert!(spooled.captured_through > start);
-        assert_eq!(read_end(start), Some((spooled, IDENTITY_VERSION)));
-        std::fs::remove_file(&cursor_path).unwrap();
-        assert!(read_end(start).is_none());
-        assert!(!cursor_path.exists());
-    }
-
-    #[test]
     fn a_crash_between_spool_fsync_and_cursor_move_is_recovered_by_recomputation() {
         let fixture = Fixture::new(b"L1\n", None);
         let mut channel = fixture.open().unwrap();
@@ -1222,7 +1182,7 @@ mod tests {
                 &fixture.source,
                 (0, 0, 0),
                 |_, _, _| true,
-                |frame, _, _| first.push(frame.start()),
+                |frame, _, _, _| first.push(frame.start()),
             )
             .unwrap();
         assert_eq!(first, [0, 3, 6]);
@@ -1240,7 +1200,7 @@ mod tests {
                     &fixture.source,
                     (0, 0, 0),
                     |_, _, _| true,
-                    |frame, _, _| {
+                    |frame, _, _, _| {
                         sparse.push(frame.start());
                     }
                 )
@@ -1254,7 +1214,7 @@ mod tests {
                     &fixture.source,
                     (0, 0, 1),
                     |_, _, _| true,
-                    |frame, _, _| changed_policy.push(frame.start()),
+                    |frame, _, _, _| changed_policy.push(frame.start()),
                 )
                 .unwrap()
         );
@@ -1286,7 +1246,7 @@ mod tests {
                     &new,
                     (0, 0, 0),
                     |_, _, _| true,
-                    |frame, _, _| sparse.push(frame.start())
+                    |frame, _, _, _| sparse.push(frame.start())
                 )
                 .unwrap()
         );
@@ -1406,7 +1366,7 @@ mod tests {
                         &fixture.source,
                         (0, 0, 0),
                         |_, _, _| true,
-                        |frame, _, _| out.push(frame.start()),
+                        |frame, _, _, _| out.push(frame.start()),
                     )
                     .unwrap();
                 (sparse, out)

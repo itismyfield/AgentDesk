@@ -238,7 +238,7 @@ pub(super) use self::attachments::{
     AttachmentDescriptor, LocalAttachmentPreparationPermit, describe_attachments,
     prepare_admitted_local_attachment, prepare_busy_inject_uploads, prepare_portable_attachments,
 };
-pub(super) use self::control::handle_text_command;
+pub(super) use self::control::{handle_refusal_choice, handle_text_command};
 #[cfg(unix)]
 pub(in crate::services::discord) use self::headless_turn::owner_start_session_key;
 #[allow(unused_imports)]
@@ -259,7 +259,7 @@ pub(super) async fn finish_admitted_local(
     request: IntakeRequest,
     preserve_on_cancel: bool,
     queued: (
-        bool,
+        Option<std::time::Instant>,
         Option<crate::services::turn_orchestrator::QueuedRoute>,
         Option<OwnerTurn>,
     ),

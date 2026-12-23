@@ -83,9 +83,7 @@ pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 pub(in crate::services::discord) use control::clear_channel_session_state;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use control::reset_channel_provider_state;
-pub(in crate::services::discord) use control::{
-    ResetStart, reset_managed_process_session, reset_provider_session_if_pending,
-};
+pub(in crate::services::discord) use control::{ResetStart, reset_provider_session_if_pending};
 pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
@@ -104,7 +102,7 @@ pub(super) use session::{cmd_pwd, cmd_resume};
 pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;
 pub(super) use system_prompt::cmd_system_prompt;
-pub(in crate::services::discord) use text_commands::handle_text_command;
+pub(in crate::services::discord) use text_commands::{clear_from_component, handle_text_command};
 pub(super) use tool_call::{cmd_thinking, cmd_tool_call};
 pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
 pub(super) use usage_footer::cmd_usage_footer;

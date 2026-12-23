@@ -130,6 +130,7 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
                     system_prompt: None,
                     model: None,
                     effort: None,
+                    fast_mode: None,
                     hook_endpoint: None,
                     cancel: None,
                 };
@@ -383,6 +384,7 @@ fn cold_herdr_thread_first_reservation_pg() {
             system_prompt: None,
             model: None,
             effort: None,
+            fast_mode: None,
             hook_endpoint: None,
             cancel: None,
         };

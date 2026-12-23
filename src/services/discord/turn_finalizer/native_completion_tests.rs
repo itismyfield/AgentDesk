@@ -346,6 +346,20 @@ mod work_dispatch {
             }
             while port.dispatch(&mut store, &id).await.unwrap().is_some() {}
         }
+        use crate::services::discord::safety_refusal_card::refused;
+        let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+        let next = if case == "original" {
+            refused(channel, "second#safety_classifier", None);
+            "third#safety_classifier"
+        } else {
+            "next#safety_classifier"
+        };
+        refused(channel, next, Some(api.http.clone()))
+            .unwrap()
+            .await
+            .unwrap();
+        assert!(api.take().iter().any(|call| call.starts_with("POST ")
+            && call.contains(&format!("/channels/{channel}/messages"))));
         if observe {
             let state = shared.mailbox(key.channel_id).snapshot().await;
             assert!(Arc::ptr_eq(&actor, state.cancel_token.as_ref().unwrap()));
@@ -2499,7 +2513,7 @@ async fn native_claude_tool_offsets_persist_pg() {
 async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::turn_view_reconciler::{
-        note_intake_turn_cleared, note_intake_turn_completed, sweep_orphan_tui_anchor_reactions,
+        note_intake_turn_cleared, note_intake_turn_completed,
     };
     use crate::services::tui_o::cutover::test_override::force_channels;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
@@ -2529,6 +2543,13 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
         )
         .await
     );
+    use crate::services::discord::safety_refusal_card::refused;
+    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+    refused(row.channel_id, "before", None);
+    refused(row.channel_id, "second", Some(api.http.clone()))
+        .unwrap()
+        .await
+        .unwrap();
     fixture
         .commit(&owner, &id, &f, &row, Some("restored answer"))
         .await;
@@ -2537,13 +2558,11 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
             .await
             .unwrap()
     );
+    assert!(api.take().iter().any(|call| call.starts_with("PATCH ")
+        && call.contains(&format!("/channels/{}/messages/900001", row.channel_id))));
+    assert!(refused(row.channel_id, "after", Some(api.http.clone())).is_none());
     let cleared = on_disk(row.channel_id).is_none();
     for _ in 0..3 {
-        await_within(
-            sweep_orphan_tui_anchor_reactions(&shared, &ProviderKind::Claude),
-            WAIT_CAP,
-        )
-        .await;
         // A late watcher commit can carry the captured turn after the native row is gone.
         assert!(
             await_within(

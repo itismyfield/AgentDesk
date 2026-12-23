@@ -33,7 +33,6 @@ pub async fn cancel_owned<'a>(
 
 enum Settle {
     Cancelled,
-    Operator(Option<uuid::Uuid>),
     Closed([u64; 2]),
 }
 
@@ -57,65 +56,6 @@ impl crate::services::discord::native_owners::ChannelOwner {
         }
         (owners.effects().drive)(shared, self, id).await
     }
-}
-
-pub(super) async fn operator_release(
-    shared: &std::sync::Arc<SharedData>,
-    target: super::super::native_owners::Release<'_>,
-    row: Option<&crate::services::discord::inflight::InflightTurnState>,
-    hold_bound_notice: Option<uuid::Uuid>,
-) -> Result<Option<bool>, String> {
-    let Some(owners) = shared.restart.native_channel_owners.get() else {
-        return Ok(None);
-    };
-    let Some(owner) = owners.existing(target.channel.get()).await? else {
-        return Ok(None);
-    };
-    let id = {
-        let state = owner.lock().await;
-        let mut matching = state.settlement().attempts().filter(|(_, input)| {
-            input
-                .attribution
-                .as_ref()
-                .and_then(|attr| attr.owning_episode.as_ref())
-                .is_some_and(|episode| {
-                    episode.user_message_id == target.message
-                        && episode.generation == target.generation
-                        && episode.turn_nonce.as_str() == target.nonce
-                })
-        });
-        let Some((id, input)) = matching.next() else {
-            return Ok(None);
-        };
-        if matching.next().is_some() {
-            return Err("native operator release authority ambiguous".into());
-        }
-        if input.phase.outcome().is_some_and(|outcome| {
-            outcome.disposition
-            != crate::services::turn_orchestrator::native_settlement::Disposition::OperatorReleased
-        }) {
-            return Err("native operator release outcome fixed".into());
-        }
-        id.clone()
-    };
-    let row = row.ok_or("native operator release needs its captured projection")?;
-    settle_owned(
-        &mut *owner.lock().await,
-        &id,
-        Some(row),
-        Settle::Operator(hold_bound_notice),
-    )
-    .await?;
-    #[cfg(any(test, feature = "test-support"))]
-    if hold_bound_notice.is_some()
-        && super::operator_release::HOLD_BOUND_COMMIT_INTERRUPT.with(|slot| slot.take())
-            == Some(target.channel.get())
-    {
-        return Err("hold-bound commit interrupted after control admission".into());
-    }
-    (owners.effects().drive)(shared, &owner, &id)
-        .await
-        .map(Some)
 }
 
 pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Result<Value> {
@@ -152,14 +92,6 @@ async fn settle_owned(
         _ => chrono::Utc::now(),
     };
     let (control, reason, terminal) = match settle {
-        Settle::Operator(hold_bound_notice) => (
-            Control::OperatorReleased {
-                row: row_json.clone(),
-                hold_bound_notice,
-            },
-            EffectReason::OperatorReleased { hold_bound_notice },
-            crate::db::turns::TerminalOutcome::Failed,
-        ),
         Settle::Closed(range) => (
             Control::ClosedEpisode {
                 row: row_json.clone(),

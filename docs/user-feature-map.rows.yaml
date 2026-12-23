@@ -804,7 +804,6 @@ host_parity:
     verdict: 다름
     owner: '#8705 자동 큐 폐지. #8595 루틴은 세션을 직접 초기화하지 않고 채널 입력을 적재한다.'
     evidence: '`src/services/routines/channel_input.rs` (enqueue), `src/services/discord/admin_host_guard.rs` (managed_reset_refusal),
-      `src/services/discord/health/recovery.rs` (clear_provider_channel_runtime),
       `src/server/routes/health_api/session_repair.rs` (with_session, host_refusal, tmux_present)'
   - feature_id: reset-clear
     scope: dcserver 부팅·재시작 뒤 실행 복원
@@ -983,11 +982,11 @@ host_parity:
   - feature_id: effort-model
     scope: Claude `/effort`·`/fast`
     tmux: 저장·apply 의도 반영. 없는 live pane은 다음 실행 적용 분기
-    herdr: live pane 직접 적용. live pane 없음의 거절·저장 차이 확인 대상
+    herdr: live pane 직접 적용. 실행이 끝난 채널은 저장하고 다음 글의 기동부터 적용
     verdict: 다름
     owner: '#8109. 실제 reset이 필요한 fast 설정의 소비는 #8128 R2b'
-    evidence: '`src/services/discord/commands/tui_passthrough.rs:80,341`, `src/services/discord/commands/fast_mode.rs:54,107`,
-      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:246,271`'
+    evidence: '`src/services/discord/commands/tui_passthrough.rs:84,389`, `src/services/discord/commands/fast_mode.rs:54,97`,
+      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:51,331,356`'
   - feature_id: effort-model
     scope: Codex 메시지 본문 `/model`
     tmux: Codex local 컴포저 안내

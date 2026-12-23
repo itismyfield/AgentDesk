@@ -414,6 +414,7 @@ jobs:
               - 'src/services/discord/runtime_bootstrap/**'
               - 'src/services/discord/runtime_store.rs'
               - 'src/services/discord/runtime_store/**'
+              - 'src/services/discord/safety_refusal.rs'
               - 'src/services/discord/session_idle_cleanup.rs'
               - 'src/services/discord/session_locator.rs'
               - 'src/services/discord/settings/**'
@@ -1084,6 +1085,7 @@ jobs:
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
       matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 75
+    permissions: {contents: read, actions: read}
     strategy:
       fail-fast: false
       matrix:
@@ -1100,6 +1102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Download nextest plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1122,6 +1125,8 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
           ADK_TEST_HERDR_BIN: ${{ steps.setup.outputs.herdr-bin }}
         run: bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }} scope
       - name: Stop PostgreSQL service
@@ -1161,6 +1166,7 @@ jobs:
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
       matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 75
+    permissions: {contents: read, actions: read}
     strategy:
       fail-fast: false
       matrix:
@@ -1177,6 +1183,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Download nextest plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1199,6 +1206,8 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
           ADK_TEST_HERDR_BIN: ${{ steps.setup.outputs.herdr-bin }}
         run: bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }}
       - name: Stop PostgreSQL service
@@ -1245,6 +1254,7 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SCOPE_RESULT: ${{ needs.rust_scope.result }}
           FULL_RESULT: ${{ needs.rust_tests.result }}
         run: |
@@ -1367,7 +1377,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh d0221bb6b20dba90db47fd12b9fdaaf1cea95d7bf4dff11f1ac7dc5c8b95a52d
+          pin scripts/check-ci-runner-hardening.sh 9ab860dfa17f59cd84f4678d26d26354ea3537de8cf441063335f1f313b42783
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

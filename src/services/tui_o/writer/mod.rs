@@ -13,8 +13,6 @@ pub mod confirm;
 mod deferred;
 pub mod deliver;
 mod diagnostics;
-#[cfg(unix)]
-pub mod ended_body;
 pub mod host;
 pub mod input_facts;
 pub mod input_notices;
@@ -37,7 +35,6 @@ mod stale_notice;
 pub use replay::ReplaySummary;
 pub mod resume;
 pub mod rotation;
-pub mod round_trip;
 pub(crate) mod suspension;
 mod tool_cards;
 #[cfg(unix)]
@@ -111,6 +108,8 @@ pub const LAST_LOOK: std::time::Duration = std::time::Duration::from_secs(30);
 /// Discord operations used for guarded sends and bounded history confirmation.
 pub trait DiscordPort: Send + Sync + 'static {
     fn bot_id(&self) -> u64;
+
+    fn claude_turn_posted(&self, _channel: u64, _refusal: Option<&str>) {}
 
     fn edit_tool_card(
         &self,
@@ -321,6 +320,8 @@ pub enum WriterAlarm {
     },
     TooManyReaders {
         count: usize,
+        open: usize,
+        uncertain: usize,
     },
     /// Replaced, fully read sources still hold enough readers to require retention attention.
     ReaderRetentionStalled {

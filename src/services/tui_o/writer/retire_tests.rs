@@ -702,3 +702,107 @@ async fn an_ended_source_with_an_unpublished_notice_keeps_its_spool_until_it_set
     }
     assert_eq!(harness.port.posts(), ["b first"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn settled_notice_hole_does_not_reopen_a_closed_retired_turn() {
+    use crate::services::tui_o::writer::{actor::Actor, input_notices::Projection};
+
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let (harness, path, source, bindings) = started(b"");
+    let typed = codex_line(serde_json::json!({"type":"user","uuid":"typed",
+        "message":{"role":"user","content":"typed input"}}));
+    append(&path, &[typed, turn_end()].concat());
+    let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("missing batch")
+    };
+    let mut store = harness.channel();
+    store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+    store.set_retired(&source, true).unwrap();
+    drop(store);
+
+    let resume = || {
+        let provider = ShadowProvider::Claude;
+        let mut actor = Actor::new_for_test(
+            harness.writer(),
+            UnitDeriver::new(CHANNEL, provider)
+                .with_input_notices_for_test(Projection::for_tests()),
+            super::super::super::rotation::Sources::new(CHANNEL, provider, bindings.clone()),
+            bindings.clone(),
+        );
+        actor.resume_sources_for_test().unwrap();
+        actor
+    };
+    let mut actor = resume();
+    let keys = actor.persist_notice_evidence_for_test();
+    assert_eq!(keys.len(), 1);
+    drop(actor);
+
+    let mut actor = resume();
+    assert_eq!(actor.owed_for_test().len(), 1);
+    actor.collect_settled_for_test();
+    let writer = actor.writer_mut_for_test();
+    assert_eq!(writer.store().retained_segments(&source), 1);
+    assert!(!writer.store().settled_replay_allows_gc(&source));
+    writer
+        .record_for_test(LedgerEntry::Excluded {
+            unit_key: keys[0].clone(),
+            reason: "settled by the operator".into(),
+            settled_coord: None,
+        })
+        .unwrap();
+    actor.owed_mut_for_test().clear();
+    actor.collect_settled_for_test();
+    drop(actor);
+    assert_eq!(harness.channel().retained_segments(&source), 0);
+    assert!(resume().owed_for_test().is_empty());
+    assert!(harness.port.posts().is_empty());
+    drop(guard);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
+    let (harness, path, source, bindings) = started(b"");
+    let prompt = codex_line(
+        serde_json::json!({"type":"user","uuid":"typed","sessionId":"s1",
+        "message":{"role":"user","content":"typed input"}}),
+    );
+    let (mut sources, mut writer, mut deriver, mut owed) =
+        reader_engine(&harness, bindings.clone(), None);
+    append(&path, &prompt);
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let scope = sources
+        .replay_scope(&source, deriver.replay_projection(), Some(writer.store()))
+        .unwrap();
+    let range = 0..prompt.len() as u64;
+    writer
+        .store()
+        .backfill_replay(&source, scope, std::slice::from_ref(&range))
+        .unwrap();
+    assert!(!writer.store().settled_replay_allows_gc(&source));
+    drop((sources, writer, deriver, owed));
+
+    let (mut sources, mut writer, mut deriver, mut owed) = reader_engine(&harness, bindings, None);
+    append(
+        &path,
+        &codex_line(
+            serde_json::json!({"type":"system","subtype":"model_refusal_no_fallback",
+        "uuid":"stop","isSidechain":false,"sessionId":"s1","content":"",
+        "refusedUserMessageUuid":"typed"}),
+        ),
+    );
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    for item in owed {
+        writer.deliver(&item).await;
+    }
+    assert_eq!(
+        harness.port.posts(),
+        [
+            "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요."
+        ]
+    );
+}

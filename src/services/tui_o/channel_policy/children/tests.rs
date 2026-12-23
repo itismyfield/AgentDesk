@@ -47,13 +47,9 @@ fn unresolved(boot: &BootChannels, channel: u64, boot_discovered: bool) {
             candidate: None,
             held: true,
             conflict: false,
-            lookup_failed: false,
-            checked_non_thread: false,
-            record_unreadable: false,
-            record_stamp: None,
             boot_discovered,
             surface: None,
-            life: Default::default(),
+            ..ChildEntry::default()
         },
     );
 }
@@ -537,7 +533,7 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_legacy() {
     const CHILD: u64 = 4_803;
     let boot = BootChannels::validate(&config())
@@ -561,13 +557,9 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
             candidate: Some(Candidate::reserved_late()),
             held: false,
             conflict: false,
-            lookup_failed: false,
-            checked_non_thread: false,
-            record_unreadable: false,
-            record_stamp: None,
             boot_discovered: true,
             surface: Some(wrong),
-            life: Default::default(),
+            ..ChildEntry::default()
         },
     );
     let root = tempfile::tempdir().unwrap();
@@ -587,5 +579,8 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
         Err(crate::services::tui_o::cutover::IdentityError::ChildHeld)
     );
     let halted = format!("tui_o:halted:{CHILD}");
+    assert!(!crate::services::tui_o::alarm::health_reasons().contains(&halted));
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::task::yield_now().await;
     assert!(crate::services::tui_o::alarm::health_reasons().contains(&halted));
 }

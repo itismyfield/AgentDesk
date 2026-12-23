@@ -4,7 +4,7 @@
 
 - 레그: 구현 전 PLAN, production 변경 0. 기준 production SHA `08e2336e47986d70d0cbe95e56215858377aed5c`; d1 문서 head `4bf484ed8363bdbdc7734e21013bd157ffc43bd6`.
 - 첫 커밋 `e8f13ac6a744b27bf85da308c8be5ea40766904c`: 기존 모델 :159의 IF 우선순위만 `(IF …)`와 `drift'=TRUE` 별도 conjunct로 수정. amend 없이 먼저 커밋했다.
-- 정본 r2: `/home/adk/adk/lane-runs/i7353/plan-s4-07-2.md`. 현재 문서는 r2 설계 내용을 보존하고, 구현 후 줄 수가 바뀐 DB handoff의 과거 좌표는 r2 기준 SHA 링크로 구분한다. d1은 이력으로 남기며 r2가 이를 대체한다.
+- 정본 r2: `/home/example/adk/lane-runs/i7353/plan-s4-07-2.md`. 현재 문서는 r2 설계 내용을 보존하고, 구현 후 줄 수가 바뀐 DB handoff의 과거 좌표는 r2 기준 SHA 링크로 구분한다. d1은 이력으로 남기며 r2가 이를 대체한다.
 - 선택: **adapter 소유 opaque proof + 기존 o_input만 만들 수 있는 private scope key + 봉인된 service issuer child**. CAS는 기존 bool 그대로, **SpawnPermit/변환 API/저장 가능한 CAS receipt 없음**.
 - 추정 **16 production 파일 / +580 순 코드**(소계+450, 보수 여유+130), 범위 +400~750. d1 14/+520 대비 +2파일/+60. hard cap은 공식 `pr_cap_prod.py:15`의 30/+1500, PLAN 정지선 +1200.
 - WSL 모델 실행기 없음: `SC_RUN=mac-needed`. 새 모델/TLC/state count의 GREEN/RED 관측은 없다. cfg의 결과 표는 예측이다. 기존 모델링과 새 모델링 결과를 섞지 않는다.
@@ -183,7 +183,7 @@ cfg(unix)는 기존 proof와 동일하게 유지한다. non-unix의 mark_spawned
 | `db/replay_disposition/write.rs:208` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write.rs:221` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/hold_notice.rs:97` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
-| `db/replay_disposition/write/hold_notice.rs:254` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
+| [hold_notice (S13 L254)](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/db/replay_disposition/write/hold_notice.rs#L254) | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/settle.rs:12` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/start.rs:151` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/start.rs:235` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
@@ -290,7 +290,7 @@ d1의 worker_status.rs 수정과 worker_status 산하 authority 모듈 신설 �
 
 ## 5. 활성 ref 겹침
 
-fetch/read-only ref 및 merged PR head 조사는 이번 레그에서 갱신했다. 원격 ref가 존재한다는 이유만으로 실행 중인 레인이라고 단정하지 않으며, main/merged PR head 조상·superseded ref를 제외한 보수적 활성 후보를 표로 남긴다. squash 상속 diff는 가장 가까운 merged-head/main merge-base로 제외한다. 다른 worktree, 특히 `/home/adk/adk/wt/i7353-bundle4`는 접근/편집하지 않는다.
+fetch/read-only ref 및 merged PR head 조사는 이번 레그에서 갱신했다. 원격 ref가 존재한다는 이유만으로 실행 중인 레인이라고 단정하지 않으며, main/merged PR head 조상·superseded ref를 제외한 보수적 활성 후보를 표로 남긴다. squash 상속 diff는 가장 가까운 merged-head/main merge-base로 제외한다. 다른 worktree, 특히 `/home/example/adk/wt/i7353-bundle4`는 접근/편집하지 않는다.
 
 원격 snapshot 124 ref: 105 merged/main 조상 제외, 13 superseded 제외, 보수적 활성 후보 6개(같은 head alias 포함). origin/main fetch snapshot은 `1fe3a57d266e1e7fe384796d22a925076f1d99fc`다.
 
@@ -307,7 +307,7 @@ fetch/read-only ref 및 merged PR head 조사는 이번 레그에서 갱신했�
 
 ## 증거 목록
 
-- logs `/home/adk/adk/lane-runs/i7353/logs/s4-07-2/`; d1 source-only 진입점 조사 자료는 production SHA가 같으므로 재사용하고 새 visibility/권한 경계를 이 문서에 추가했다.
+- logs `/home/example/adk/lane-runs/i7353/logs/s4-07-2/`; d1 source-only 진입점 조사 자료는 production SHA가 같으므로 재사용하고 새 visibility/권한 경계를 이 문서에 추가했다.
 - review-s4-07-d1-pro.out.md 원문 P1/P2, 최초 precedence 수정 commit e8f13ac6a744b27bf85da308c8be5ea40766904c.
 - 모델/9 cfg/view/chart/report, Current/D1Public/Proposed 분리, 기존6+신규1 invariant 및 PROPERTY2; WSL SC_RUN=mac-needed. 모든 결과/상태 수는 새 실행 전 N/A.
 - remote-refs.txt/pr-heads.json/overlap-audit.json: 새 fetch 뒤 겹침. 전수표의 기존 source SHA 불변, 생산 코드 diff0.

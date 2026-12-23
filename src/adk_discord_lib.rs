@@ -295,6 +295,7 @@ pub mod services {
             pub const RESTORE_END: &str = "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
         }
         pub mod routine_presentation;
+        pub mod safety_refusal_card;
         pub mod semantic_boundaries;
         pub mod session_banner;
         pub mod session_canonical_identity;
@@ -455,7 +456,6 @@ pub mod services {
         };
         pub(crate) use receipt_settle::settle_v2_drops;
         pub(in crate::services::discord) use recovery_engine as recovery;
-        pub(in crate::services::discord) use recovery_known_ids::queued_message_ids;
         #[allow(unused_imports)]
         pub(in crate::services) use relay_coord::TmuxRelayCoord;
         use serenity::{ChannelId, MessageId, UserId};

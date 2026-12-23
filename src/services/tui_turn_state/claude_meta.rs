@@ -415,20 +415,6 @@ impl<'a> ClaudeRecord<'a> {
         !self.sidechain && matches!(self.kind, Kind::Assistant | Kind::Result)
     }
 
-    pub(crate) fn classifier_target(self, session: Option<&str>) -> Option<&'a str> {
-        if self.kind != Kind::Refusal
-            || self.sidechain
-            || session
-                .zip(self.raw["sessionId"].as_str())
-                .is_some_and(|(a, b)| a != b)
-        {
-            return None;
-        }
-        self.raw["refusedUserMessageUuid"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty())
-    }
-
     pub(crate) fn prompt_id(self) -> Option<&'a str> {
         self.root_prompt()
             .then(|| self.raw["uuid"].as_str())
@@ -437,7 +423,7 @@ impl<'a> ClaudeRecord<'a> {
     }
 
     pub(super) fn turn_state(self) -> Option<TuiTurnState> {
-        if self.sidechain {
+        if self.sidechain || self.api_refusal() {
             return None;
         }
         self.kind.turn_state(self.interrupted())
@@ -487,7 +473,7 @@ impl<'a> ClaudeRecord<'a> {
     }
 
     fn opens_turn(self) -> bool {
-        if self.sidechain {
+        if self.sidechain || self.api_refusal() {
             return false;
         }
         use Kind::*;
@@ -623,38 +609,6 @@ fn walk(
         MalformedJsonlLinePolicy::FallbackToPrevious,
         false,
     )
-}
-
-/// A root notification prompt owns the current turn until a terminal or a new prompt.
-pub fn native_notification_turn_open(path: &Path) -> bool {
-    if crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some() {
-        return false;
-    }
-    tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |window| {
-        for record in window
-            .lines
-            .iter()
-            .rev()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        {
-            let row = ClaudeRecord::new(&record);
-            if row.sidechain {
-                continue;
-            }
-            if row.completed_reply() || row.turn_state() == Some(TuiTurnState::Idle) {
-                return Some(false);
-            }
-            if row.native_notification() {
-                return Some(true);
-            }
-            if row.kind == Kind::User && !row.meta && row.blocks_of("tool_result").next().is_none()
-            {
-                return Some(false);
-            }
-        }
-        window.window_covers_file.then_some(false)
-    })
-    .unwrap_or(false)
 }
 
 /// A torn line cannot show a tool call, so past the markers it only ends the walk.

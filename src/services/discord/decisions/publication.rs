@@ -274,7 +274,18 @@ pub(super) async fn project(
         .is_some_and(|error| matches!(decision_forums::status(error), Some(403 | 404)));
     if closed || error.is_some() {
         let error = error.map(|error| error.to_string());
-        discussion::moderated(pool, request.request_id, error.as_deref(), refused).await?;
+        let showed_scores = request
+            .options
+            .iter()
+            .any(|o| o.recommendation_percent.is_some());
+        discussion::moderated(
+            pool,
+            request.request_id,
+            error.as_deref(),
+            refused,
+            showed_scores,
+        )
+        .await?;
     }
     projected
 }
