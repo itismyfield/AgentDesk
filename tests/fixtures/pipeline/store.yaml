@@ -24,7 +24,7 @@ pipelines:
     pipeline: checked
     release_after: make
     stages:
-      - {id: make, name: 만들기, run: {tool: write}, outputs: {doc: data}, limit: 1, on_limit: [accept, stop]}
+      - {id: make, name: 만들기, run: {tool: write}, outputs: {doc: data}, limit: 1, on_limit: [accept, retry, stop]}
       - {id: check, name: 검사, judges: make, run: {tool: check}, pass: [{measure: score, op: ">=", value: 5}]}
       - {id: ship, name: 내보내기, needs: [make], run: {tool: join}, outputs: {done: data}}
   batched:

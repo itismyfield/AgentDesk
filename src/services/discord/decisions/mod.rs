@@ -7,6 +7,8 @@ pub(crate) mod requester;
 pub(crate) mod runtime;
 pub(crate) mod worker;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -15,6 +17,7 @@ use uuid::Uuid;
 use crate::db::campaigns::validate_id;
 use crate::db::decisions::requests::{self, CampaignWait, NewRequest, Publication, Stored};
 use crate::domain::decision_options::{self, AskOption, OptionRow};
+use crate::services::project_engine::Question;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Target {
@@ -45,6 +48,8 @@ pub(crate) struct Ask {
     options: Vec<AskOption>,
     #[serde(default)]
     campaign_wait: Option<serde_json::Value>,
+    #[serde(skip)]
+    stage_run_id: Option<Uuid>,
 }
 
 impl Ask {
@@ -159,6 +164,7 @@ pub(crate) async fn store(
         expires_at: None,
         campaign_wait: campaign_wait.as_ref(),
         recipient: ask.recipient(),
+        stage_run_id: ask.stage_run_id,
     };
     match requests::create_once(pool, &new).await {
         Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
@@ -166,6 +172,35 @@ pub(crate) async fn store(
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),
     }
+}
+
+pub(crate) async fn ask_for_run(pool: &PgPool, question: Question) -> Result<(), String> {
+    let images = question.images.iter().map(|(key, bytes)| {
+        serde_json::json!({"file": STANDARD.encode(bytes), "place": format!("option:{key}")})
+    });
+    let mut ask = Ask {
+        agent_id: question.agent_id,
+        target: None,
+        record_only: true,
+        provider_hint: None,
+        recipient: None,
+        request_ref: question.run_id.to_string(),
+        idempotency_key: None,
+        title: question.title,
+        context: question.context,
+        images: images.collect(),
+        options: question.options,
+        campaign_wait: None,
+        stage_run_id: Some(question.run_id),
+    };
+    let channels = (question.channel_id, question.channel_id);
+    let capability = hex::encode(rand::random::<[u8; 32]>());
+    let mut stored = store(pool, &ask, channels, &capability).await;
+    if matches!(stored, Err(AskError::Invalid(images::RULE))) {
+        ask.images = images::empty();
+        stored = store(pool, &ask, channels, &capability).await;
+    }
+    stored.map(drop).map_err(|error| format!("{error:?}"))
 }
 
 #[cfg(test)]

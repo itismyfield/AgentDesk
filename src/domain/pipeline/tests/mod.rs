@@ -65,7 +65,7 @@ fn hashes(run: &Run) -> Vec<&str> {
     made.map(|artifact| &*artifact.hash).collect()
 }
 
-type Load = fn(&Stage, &Candidate) -> Result<usize, &'static str>;
+type Load = fn(&Stage, &str, &Candidate) -> Result<usize, &'static str>;
 
 struct Flow {
     source: Value,
@@ -104,7 +104,7 @@ impl Flow {
         };
         Self {
             source,
-            load: |_, _| Ok(0),
+            load: |_, _, _| Ok(0),
             case,
             made: 0,
             scenes: json!([scene("s01", "a"), scene("s02", "b"), scene("s03", "c")]),

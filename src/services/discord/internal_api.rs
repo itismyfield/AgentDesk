@@ -161,6 +161,35 @@ pub async fn cancel_channel_turn(channel_id: &str) -> Result<Value, String> {
     request_json(Method::POST, &format!("/api/turns/{channel_id}/cancel")).await
 }
 
+pub async fn close_session(session_key: &str, reason: &str) -> Result<Value, String> {
+    let key = crate::services::session_forwarding::encode_path_segment(session_key);
+    let path = format!("/api/sessions/{key}/force-kill");
+    request_body(
+        Method::POST,
+        &path,
+        &serde_json::json!({ "reason": reason }),
+    )
+    .await
+}
+
+pub async fn artifact(hash: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let ctx = load_context()?;
+    let path = format!("/api/project-artifacts/{hash}");
+    let failed = |error: reqwest::Error| format!("direct runtime API {path}: {error}");
+    let response = client().get(api_url(&ctx, &path)).send().await;
+    let mut response = response
+        .and_then(|by| by.error_for_status())
+        .map_err(failed)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > limit {
+            return Err(format!("{hash} is larger than {limit} bytes"));
+        }
+    }
+    Ok(bytes)
+}
+
 pub async fn hook_session(
     body: crate::services::dispatched_sessions::HookSessionBody,
 ) -> Result<Value, String> {

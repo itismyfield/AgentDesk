@@ -1,0 +1,247 @@
+use chrono::{DateTime, Duration, Utc};
+use poise::serenity_prelude::{
+    AutoArchiveDuration, ChannelId, ChannelType, CreateThread, EditThread, Error, Http, StatusCode,
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::{Engine, end, excused, mark, work};
+use crate::config::Config;
+use crate::db::projects::runs::{self, Open};
+use crate::db::projects::{Control, invalid};
+use crate::db::turns;
+use crate::domain::pipeline::{Candidate, Kind, Outcome, Run, State};
+use crate::error::{AppError, AppResult};
+use crate::services::discord::internal_api;
+use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
+use crate::services::routines::provider_choice::{
+    AgentProviderChannels, ProviderChoice, channel_snowflake,
+};
+
+pub(super) const THREADS: &str = "threads";
+const START_MINUTES: i64 = 10;
+const NO_TURN: &str = "no active turn found";
+
+fn origin(run: &Run) -> String {
+    match run.evidence["turn"].as_u64().unwrap_or_default() {
+        0 => format!("project-run:{}", run.id),
+        turn => format!("project-run:{}:{turn}", run.id),
+    }
+}
+
+fn thread_of(run: &Run) -> Option<u64> {
+    run.evidence["thread_id"].as_str()?.parse().ok()
+}
+
+fn failed(error: impl std::fmt::Display) -> AppError {
+    invalid("thread_unavailable", error.to_string())
+}
+
+pub(super) async fn parent_of(
+    pool: &PgPool,
+    agent: &str,
+    by: Option<&str>,
+) -> AppResult<(String, u64)> {
+    let choice = ProviderChoice {
+        provider: by.map(str::to_owned),
+        ..ProviderChoice::default()
+    };
+    let channels = AgentProviderChannels::load(pool, agent)
+        .await
+        .map_err(failed)?;
+    let route = channels.route(agent, &choice).map_err(failed)?;
+    let parent = channel_snowflake(&route.channel).ok_or_else(|| failed(&route.channel))?;
+    Ok((route.provider.as_str().to_owned(), parent))
+}
+
+async fn opened(http: &Http, parent: ChannelId, known: Option<u64>, name: &str) -> AppResult<u64> {
+    if let Some(known) = known {
+        let awake = EditThread::new().archived(false).locked(false);
+        match ChannelId::new(known).edit_thread(http, awake).await {
+            Ok(_) => return Ok(known),
+            Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => {}
+            Err(error) => return Err(failed(error)),
+        }
+    }
+    let new = CreateThread::new(name.chars().take(100).collect::<String>())
+        .kind(ChannelType::PublicThread)
+        .auto_archive_duration(AutoArchiveDuration::OneDay);
+    let thread = parent.create_thread(http, new).await.map_err(failed)?;
+    if thread.parent_id != Some(parent) || thread.kind != ChannelType::PublicThread {
+        return Err(failed("thread does not match its parent and public type"));
+    }
+    Ok(thread.id.get())
+}
+
+fn allowed(pool: &PgPool, run: &Run) -> RoutineInputClaim {
+    let (pool, id, epoch) = (pool.clone(), run.id, run.control_epoch);
+    RoutineInputClaim::new(move || {
+        let live = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+             JOIN projects p ON p.id = i.project_id
+             WHERE r.id = $1 AND r.state <> 'settled' AND p.control = 'running'
+               AND r.control_epoch = $2 AND p.control_epoch = $2)",
+        );
+        let pool = pool.clone();
+        Box::pin(async move { Ok(live.bind(id).bind(epoch).fetch_one(&pool).await?) })
+    })
+}
+
+impl Engine {
+    pub(super) async fn tend_thread(
+        &self,
+        config: &Config,
+        open: &Open,
+        run: &Run,
+        by: &Candidate,
+        slots: &mut usize,
+    ) -> AppResult<()> {
+        let evidence = &run.evidence;
+        if evidence["cancel"] == true {
+            return self.hush(config, run, by).await;
+        }
+        if excused(run) {
+            return Ok(());
+        }
+        if run.state == State::Reserved {
+            if *slots == 0 {
+                return Ok(());
+            }
+            *slots -= 1;
+        }
+        if evidence["turn_id"].is_null() {
+            return self.speak(config, open, run, by).await;
+        }
+        let told = work::feedback(&open.case, run).len();
+        let running = open.project.control == Control::Running;
+        let late = running && told > evidence["told"].as_u64().unwrap_or_default() as usize;
+        let due = run.check_after.is_none_or(|at| at <= open.case.now);
+        let (say, asked) = if late {
+            ("늦게 도착한 이유가 더 있습니다. 함께 고치세요.", false)
+        } else if !due || !self.over(run, by).await? {
+            return Ok(());
+        } else if run.check_after.is_some() {
+            (
+                "다시 확인할 시각입니다. 이어서 확인하고 결과를 내세요.",
+                false,
+            )
+        } else if evidence["asked"] == true || !running {
+            let why = "결과를 내지 않고 끝났습니다.";
+            return end(&self.pool, config, run, Outcome::Errored, why).await;
+        } else {
+            ("결과를 받지 못했습니다. 지금 결과를 내세요.", true)
+        };
+        mark(&self.pool, config, run, |run, _| {
+            run.evidence["turn"] = json!(run.evidence["turn"].as_u64().unwrap_or_default() + 1);
+            run.evidence["turn_id"] = Value::Null;
+            run.evidence["say"] = json!(say);
+            run.evidence["asked"] = json!(asked);
+            run.check_after = None;
+        })
+        .await
+    }
+
+    async fn over(&self, run: &Run, by: &Candidate) -> AppResult<bool> {
+        let agent = by.agent.as_deref().unwrap_or_default();
+        let threads: Vec<_> = thread_of(run).iter().map(u64::to_string).collect();
+        let receipt = turns::find_origin_receipt(&self.pool, &origin(run), agent, &threads).await;
+        Ok(receipt.map_err(failed)?.is_some())
+    }
+
+    async fn hush(&self, config: &Config, run: &Run, by: &Candidate) -> AppResult<()> {
+        let over = match thread_of(run) {
+            None => true,
+            Some(_) if self.over(run, by).await? => true,
+            Some(thread) => {
+                let cancelled = internal_api::cancel_channel_turn(&thread.to_string()).await;
+                cancelled.is_err_and(|error| error.starts_with(NO_TURN))
+            }
+        };
+        match over {
+            true => end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await,
+            false => Ok(()),
+        }
+    }
+
+    async fn speak(
+        &self,
+        config: &Config,
+        open: &Open,
+        run: &Run,
+        by: &Candidate,
+    ) -> AppResult<()> {
+        let (Some(bots), Some(agent)) = (&self.bots, by.agent.as_deref()) else {
+            return Ok(());
+        };
+        let (provider, parent) = parent_of(&self.pool, agent, Some(&by.provider)).await?;
+        let target = bots
+            .input_target(&provider, parent, true)
+            .await
+            .map_err(failed)?;
+        let mut run = run.clone();
+        if run.state == State::Reserved {
+            let (workspaces, seats) = (&config.workspaces, &config.projects.resources);
+            let taken = runs::consume(&self.pool, workspaces, seats, run.id, THREADS).await?;
+            run = taken.into_iter().next().unwrap_or(run);
+        }
+        let mine = |old: &&Run| {
+            let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
+            let same = old
+                .agent()
+                .is_some_and(|other| other.subject() == by.subject());
+            old.beside(&run) && watched && same
+        };
+        let earlier = open.case.runs.iter().rev().filter(mine);
+        let known = thread_of(&run).or_else(|| earlier.filter_map(thread_of).next());
+        let name = work::title(open, &run);
+        let thread = opened(&target.owner_http, ChannelId::new(parent), known, &name).await?;
+        let told = work::feedback(&open.case, &run).len();
+        if thread_of(&run) != Some(thread) {
+            mark(&self.pool, config, &run, |run, _| {
+                run.evidence["thread_id"] = json!(thread.to_string());
+            })
+            .await?;
+        }
+        let request = RoutineTurnStartRequest {
+            admission: allowed(&self.pool, &run),
+            provider,
+            parent_channel_id: parent,
+            channel_id: thread,
+            prompt: work::prompt(open, &run, agent),
+            origin_id: origin(&run),
+        };
+        let started = bots.start_agent_turn(&target, request).await;
+        mark(&self.pool, config, &run, |run, now| match &started {
+            Ok(turn) => {
+                run.evidence["turn_id"] = json!(turn.turn_id);
+                run.evidence["told"] = json!(told);
+                run.state = State::Started;
+                run.started_at = run.started_at.or(Some(now));
+            }
+            Err(error) => {
+                run.evidence["error"] = json!(error.to_string());
+                if run.evidence["error_at"].is_null() {
+                    run.evidence["error_at"] = json!(now);
+                }
+            }
+        })
+        .await?;
+        let Err(error) = started else {
+            return Ok(());
+        };
+        let since = run.evidence["error_at"].as_str();
+        let since = since.and_then(|at| at.parse::<DateTime<Utc>>().ok());
+        if since.is_some_and(|since| Utc::now() > since + Duration::minutes(START_MINUTES)) {
+            return end(
+                &self.pool,
+                config,
+                &run,
+                Outcome::Errored,
+                &error.to_string(),
+            )
+            .await;
+        }
+        tracing::warn!(run = %run.id, %error, "project turn not started");
+        Ok(())
+    }
+}

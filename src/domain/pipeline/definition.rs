@@ -155,7 +155,7 @@ pub enum Op {
     Equal,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Criteria {
     Acceptance,
@@ -376,6 +376,24 @@ impl Stage {
 
     pub fn judges(&self) -> Option<&str> {
         self.judge().map(|judge| &*judge.judges)
+    }
+
+    pub fn sends_back(&self) -> Option<&str> {
+        self.on_fail.get(DEFAULT_CLASS).map(String::as_str)
+    }
+
+    pub fn gate(&self, role: &str, by: &Candidate) -> Option<String> {
+        let who = match &by.agent {
+            Some(agent) => json!([agent, by.provider]),
+            None => json!([by.provider, by.model, by.effort]),
+        };
+        match &self.run {
+            Work::Agent { agent, brief } if agent == role => {
+                let judge = self.judge();
+                judge.map(|judge| digest(&(brief, &judge.criteria, who)))
+            }
+            _ => Some(digest(&(role, who))),
+        }
     }
 
     pub(super) fn blames(&self) -> BTreeSet<&str> {

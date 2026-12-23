@@ -1,5 +1,6 @@
 pub mod artifacts;
 pub mod control;
+pub mod evals;
 pub mod events;
 pub mod items;
 pub mod moving;

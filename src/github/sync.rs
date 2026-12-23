@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
 
 mod campaign_nodes;
+mod sub_issues;
 
 const ISSUE_JSON_FIELDS: &str =
     "number,state,title,labels,body,url,closedAt,closedByPullRequestsReferences";
@@ -215,6 +216,12 @@ where
         .await;
     refresh_open_issues(pool, repo, adapter).await;
     let campaign_nodes = campaign_nodes::sync_campaign_nodes(pool, repo, issues, adapter).await;
+    if let Some(config) = crate::config::snapshot() {
+        let followed = sub_issues::sync_sub_issues(pool, repo, adapter, &config.workspaces).await;
+        if let Err(error) = followed {
+            tracing::warn!(repo, %error, "sub-issues not read");
+        }
+    }
     updated.map_err(|error| format!("update last_synced_at: {error}"))?;
     Ok(campaign_nodes)
 }

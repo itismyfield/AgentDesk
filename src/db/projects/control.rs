@@ -54,6 +54,15 @@ pub async fn stop(
     Ok((find(&mut *pool.acquire().await?, id).await?, cancel))
 }
 
+pub async fn sessions(conn: &mut PgConnection, project: &str) -> AppResult<Vec<String>> {
+    let rows = sqlx::query_scalar(
+        "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
+         JOIN sessions s ON r.evidence->>'thread_id' IN (s.thread_channel_id, s.channel_id)
+         WHERE i.project_id = $1 AND s.status NOT IN ('disconnected', 'aborted')",
+    );
+    Ok(rows.bind(project).fetch_all(conn).await?)
+}
+
 pub async fn close_down(pool: &PgPool, id: &str) -> AppResult<()> {
     let project = find(&mut *pool.acquire().await?, id).await?;
     if project.control != Control::Stopping {
@@ -61,7 +70,9 @@ pub async fn close_down(pool: &PgPool, id: &str) -> AppResult<()> {
     }
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
-    if project.control != Control::Stopping || !busy(&mut tx, id).await?.is_empty() {
+    let busy = busy(&mut tx, id).await?;
+    let sessions = sessions(&mut tx, id).await?;
+    if project.control != Control::Stopping || !busy.is_empty() || !sessions.is_empty() {
         return Ok(());
     }
     project.control = Control::Stopped;

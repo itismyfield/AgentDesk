@@ -19,7 +19,7 @@ pub struct Desk<'a> {
     pub owners: &'a BTreeMap<String, Owner>,
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
-    pub load: &'a dyn Fn(&Stage, &Candidate) -> Result<usize, &'static str>,
+    pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -183,6 +183,10 @@ impl Case {
             !open(true) && !open(false) && plan.waiting.is_empty() && plan.shadow.is_empty();
         if let Some(stage) = left.filter(|_| quiet) {
             plan.wait((&stage.id, ""), "stuck", None);
+        }
+        let idle = |run: &&Run| run.state == State::Reserved && run.evidence["idle"] == true;
+        for run in self.runs.iter().filter(idle) {
+            plan.wait((&run.stage_id, &run.instance_key), "no_node", None);
         }
     }
 
@@ -353,7 +357,7 @@ impl Case {
             let failed = |run: &Run| run.ended(Outcome::Errored) && run.input_digest == slot.digest;
             let other = previous.is_some_and(|previous| previous != by);
             let near = makers.iter().any(|maker| maker.provider == by.provider);
-            match (desk.load)(stage, by) {
+            match (desk.load)(stage, role, by) {
                 _ if mine().any(full) => reason = "lane_full",
                 Ok(load) => ranked.push(((mine().any(failed), other, near, load), by)),
                 Err(blocked) => reason = blocked,

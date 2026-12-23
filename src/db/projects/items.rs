@@ -383,7 +383,7 @@ pub async fn all(conn: &mut PgConnection, project: &str, id: Option<&str>) -> Ap
     find(conn, project).await?;
     let rows: Vec<Json<Item>> = sqlx::query_scalar(
         "SELECT to_jsonb(i) FROM project_items i
-         WHERE project_id = $1 AND ($2::TEXT IS NULL OR id = $2)
+         WHERE project_id = $1 AND CASE WHEN $2::TEXT IS NULL THEN eval IS NULL ELSE id = $2 END
          ORDER BY priority NULLS LAST, roi DESC NULLS LAST, id",
     )
     .bind(project)

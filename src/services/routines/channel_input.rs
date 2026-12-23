@@ -90,10 +90,7 @@ pub(super) async fn deliver(
             .start_agent_turn(
                 &target,
                 RoutineTurnStartRequest {
-                    admission: RoutineInputClaim {
-                        store: store.clone(),
-                        run_id: claimed.run_id.clone(),
-                    },
+                    admission: RoutineInputClaim::routine(store.clone(), claimed.run_id.clone()),
                     provider: provider.to_owned(),
                     parent_channel_id: parent,
                     channel_id: channel,

@@ -21,9 +21,9 @@ use crate::domain::pipeline::{
 use crate::error::AppResult;
 
 const TOKEN: &str = "token";
-const TOOL_HASH: &str = "tool_hash";
+pub const TOOL_HASH: &str = "tool_hash";
 
-pub type Load<'a> = dyn Fn(&Stage, &Candidate) -> Result<usize, &'static str> + Sync + 'a;
+pub type Load<'a> = dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str> + Sync + 'a;
 
 #[derive(Clone, Copy)]
 pub struct Seat<'a> {
@@ -37,7 +37,7 @@ pub const NO_SEAT: Seat<'static> = Seat {
     owner: Owner::Server,
     only: None,
     seat: false,
-    load: &|_, _| Err("seat"),
+    load: &|_, _, _| Err("seat"),
 };
 
 pub struct Open {
@@ -201,7 +201,7 @@ impl Open {
         let running = self.project.control == Control::Running;
         let live = running && self.project.status == ProjectStatus::Active;
         let held = matches!(self.item.status, Cancelled | Draft | Waiting);
-        if !live || held || self.item.eval.is_some() {
+        if !live || held || self.item.eval.is_some() && seat.only.is_none() {
             return Plan::default();
         }
         if !self.equipped {
@@ -320,7 +320,7 @@ fn row(run: &&Run) -> Value {
     row
 }
 
-async fn store(conn: &mut PgConnection, old: &[&Run], new: &[&Run]) -> AppResult<()> {
+pub(super) async fn store(conn: &mut PgConnection, old: &[&Run], new: &[&Run]) -> AppResult<()> {
     if !old.is_empty() {
         sqlx::query(
             "UPDATE stage_runs r
@@ -360,6 +360,60 @@ pub async fn views(
     Ok(opened.into_iter().map(Open::view).collect())
 }
 
+pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> AppResult<Vec<Open>> {
+    let mut conn = pool.acquire().await?;
+    let mut opened = Vec::new();
+    for project in super::list(pool).await? {
+        let active = project.status == ProjectStatus::Active;
+        let items: Vec<Json<Item>> = sqlx::query_scalar(
+            "SELECT to_jsonb(i) FROM project_items i
+             WHERE project_id = $1 AND ($2 AND status IN ('ready', 'running', 'needs_decision')
+                 OR EXISTS (SELECT 1 FROM stage_runs r
+                            WHERE r.item_uid = i.uid AND r.state <> 'settled'))
+             ORDER BY eval IS NOT NULL, priority NULLS LAST, roi DESC NULLS LAST,
+                 (SELECT COUNT(*) FROM project_item_deps e WHERE e.depends_on_uid = i.uid) DESC, id",
+        )
+        .bind(&project.id)
+        .bind(active && project.control == Control::Running)
+        .fetch_all(&mut *conn)
+        .await?;
+        let items = items.into_iter().map(|item| item.0).collect();
+        match load(&mut conn, &project, items, workspaces).await {
+            Ok(found) => opened.extend(found),
+            Err(error) => tracing::warn!(project = %project.id, %error, "project not read"),
+        }
+    }
+    Ok(opened)
+}
+
+pub async fn look(pool: &PgPool, workspaces: &Workspaces, run: Uuid) -> AppResult<Open> {
+    let uid = item_of(pool, run).await?;
+    let mut tx = pool.begin().await?;
+    let open = open(&mut tx, uid, false, workspaces).await?;
+    tx.rollback().await?;
+    Ok(open)
+}
+
+pub async fn callable(pool: &PgPool, node: &str) -> AppResult<Vec<(Run, String)>> {
+    let rows: Vec<(Json<Run>, String)> = sqlx::query_as(concat!(
+        "SELECT to_jsonb(r) || jsonb_build_object('input_digest', encode(r.input_digest, 'hex')),
+                w.workspace_id
+         FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+         JOIN projects p ON p.id = i.project_id
+         JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
+         JOIN projects w ON w.id = v.project_id
+         WHERE r.owner = 'server' AND (r.node_id IS NULL OR r.node_id = $1)
+           AND (r.executor->>'type' = 'tool' OR r.executor->>'lane' IS NOT NULL)
+           AND (r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
+        due!(),
+        ") ORDER BY i.priority NULLS LAST, r.reserved_at"
+    ))
+    .bind(node)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(run, by)| (run.0, by)).collect())
+}
+
 pub async fn plan(
     pool: &PgPool,
     workspaces: &Workspaces,
@@ -391,7 +445,7 @@ pub async fn next(
         let seat = Seat {
             owner,
             seat: true,
-            load: &|_, _| Ok(0),
+            load: &|_, _, _| Ok(0),
             ..NO_SEAT
         };
         let plan = open.replan(seat);
@@ -424,7 +478,7 @@ pub async fn claim(
         owner: Owner::Coord,
         only: Some((stage, key)),
         seat: true,
-        load: &|_, _| Ok(0),
+        load: &|_, _, _| Ok(0),
     });
     let run = open
         .case

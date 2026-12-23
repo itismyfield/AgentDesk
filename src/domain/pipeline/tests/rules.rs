@@ -65,7 +65,7 @@ fn a_provider_never_reviews_its_own_commit_even_from_another_host() {
     );
     assert_eq!(flow.works("review"), 0);
 
-    flow.load = |_, _| Ok(0);
+    flow.load = |_, _, _| Ok(0);
     flow.plan();
     let review = flow.only("review");
     let Executor::Agent(reviewer) = &flow.run(review).executor else {
@@ -145,7 +145,7 @@ fn a_failure_names_only_scenes_the_judge_saw() {
 
 #[test]
 fn every_reason_of_a_judge_reaches_the_maker_in_one_round() {
-    let mut flow = ready_to_review(|_, _| Ok(0));
+    let mut flow = ready_to_review(|_, _, _| Ok(0));
     let review = flow.only("review");
     let mut report = flow.bad(review, "default", &[]);
     report["failures"] = json!([{"reasons": ["잠금이 없다"]}, {"reasons": ["시험이 없다"]}]);
@@ -228,7 +228,7 @@ fn a_late_result_never_touches_the_new_round() {
 
 #[test]
 fn a_new_commit_behind_the_same_pr_runs_ci_again() {
-    let mut flow = ready_to_review(|_, _| Ok(0));
+    let mut flow = ready_to_review(|_, _, _| Ok(0));
     for round in 1..=2 {
         let land = flow.only("land");
         let landed = json!({"status": "ok", "outputs": {"pr": {"pr": 123}}});
@@ -431,9 +431,9 @@ fn people_are_asked_at_once_when_no_agent_may_triage() {
     let deploy = flow.only("deploy");
     let slow = json!({"status": "exception", "reason": "두 시간이 지났다"});
     flow.settle(deploy, slow).unwrap();
-    flow.load = |_, _| Err("provider_limit");
+    flow.load = |_, _, _| Err("provider_limit");
     assert_eq!(flow.plan().waiting[0].reason, "provider_limit");
-    flow.load = |_, _| Err("judge_not_evaluated");
+    flow.load = |_, _, _| Err("judge_not_evaluated");
     assert_eq!(flow.plan().status, ItemStatus::NeedsDecision);
     let watch = flow.case.runs.last().unwrap();
     assert_eq!(
@@ -945,7 +945,7 @@ fn a_top_item_waits_for_its_own_candidates() {
     assert_eq!((waiting.len(), waiting[0].reason), (1, "provider_limit"));
     assert_eq!(flow.works("implement"), 0);
 
-    let mut flow = implementing(Some("top"), |_, _| Ok(0));
+    let mut flow = implementing(Some("top"), |_, _, _| Ok(0));
     for name in ["lane_wsl", "lane_mac"] {
         assert_eq!(implementer(&flow), lane(name, "claude"));
         let full = flow.only("implement");
@@ -1050,7 +1050,7 @@ fn only_the_owner_reserves_a_stage() {
         owners: &owners,
         only: None,
         seat: true,
-        load: &|_, _| Ok(0),
+        load: &|_, _, _| Ok(0),
     };
     let plan = case.plan(&server);
     assert_eq!(plan.shadow, [("design".to_owned(), String::new())]);

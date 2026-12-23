@@ -88,7 +88,7 @@ impl Lab {
     async fn plan(&self, uid: Uuid) -> (Plan, Vec<Run>) {
         let seat = Seat {
             seat: true,
-            load: &|_, _| Ok(0),
+            load: &|_, _, _| Ok(0),
             ..NO_SEAT
         };
         runs::plan(&self.pool, &self.workspaces, uid, seat, ME)

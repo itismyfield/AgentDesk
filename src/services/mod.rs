@@ -67,6 +67,7 @@ pub mod observability {
 }
 pub use adk_engine::services::onboarding;
 pub use adk_engine::services::operator_connectors;
+pub use adk_engine::services::project_engine;
 #[cfg(test)]
 pub use adk_engine::services::queue;
 pub use adk_engine::services::routines;

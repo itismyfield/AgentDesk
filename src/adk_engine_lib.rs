@@ -145,6 +145,7 @@ pub mod services {
     pub mod onboarding;
     #[allow(dead_code)]
     pub mod operator_connectors;
+    pub mod project_engine;
     pub mod provider_exec;
     pub mod queue;
     pub mod routines;

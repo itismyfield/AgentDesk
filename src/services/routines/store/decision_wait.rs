@@ -82,6 +82,7 @@ impl RoutineStore {
             expires_at: Some(ask.expires_at),
             campaign_wait: None,
             recipient: None,
+            stage_run_id: None,
         };
         self.close_run(
             run_id,

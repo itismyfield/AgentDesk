@@ -140,7 +140,12 @@ impl Case {
         Ok(Outcome::Passed)
     }
 
-    fn drafts(&self, stage: &Stage, maker: &Maker, report: &Report) -> Result<Vec<Draft>, Refusal> {
+    pub(super) fn drafts(
+        &self,
+        stage: &Stage,
+        maker: &Maker,
+        report: &Report,
+    ) -> Result<Vec<Draft>, Refusal> {
         let single = [Made {
             outputs: report.outputs.clone(),
             preview: None,

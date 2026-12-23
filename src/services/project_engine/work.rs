@@ -1,0 +1,273 @@
+use serde_json::{Map, Value, json};
+
+use crate::db::projects::runs::Open;
+use crate::domain::pipeline::{
+    Artifact, Case, Criteria, Kind, Outcome, OutputKind, Part, Run, Stage, Work,
+};
+
+const TRIAGE: &str = "멈춘 실행입니다. 기록을 읽고 할 일을 하나만 고르세요. \
+    retry_stage는 이 단계를 다시, return_to는 앞 단계(stage, key)부터 다시, wait는 그대로 기다리기입니다. \
+    규칙으로 정할 수 없으면 needs_decision과 질문, 선택지로 사람에게 물으세요.";
+
+pub(super) fn link(open: &Open) -> String {
+    let item = &open.item;
+    match (&item.repo, item.issue_number) {
+        (Some(repo), Some(issue)) => format!("https://github.com/{repo}/issues/{issue}"),
+        _ => format!("일감 {} / {}", item.project_id, item.id),
+    }
+}
+
+pub(super) fn title(open: &Open, run: &Run) -> String {
+    let stage = open.case.definition.stage(&run.stage_id);
+    let stage = stage.map_or(&*run.stage_id, |stage| &*stage.name);
+    let kind = if run.kind == Kind::Triage {
+        " 예외 판단"
+    } else {
+        ""
+    };
+    let key = match &*run.instance_key {
+        "" => String::new(),
+        key => format!("[{key}]"),
+    };
+    format!("{} {stage}{key}{kind}", open.item.id)
+}
+
+pub(super) fn past<'a>(
+    case: &'a Case,
+    run: &'a Run,
+) -> impl DoubleEndedIterator<Item = &'a Run> + Clone {
+    let earlier = move |old: &&Run| old.beside(run) && old.attempt < run.attempt && !old.open();
+    case.runs.iter().filter(earlier)
+}
+
+pub(super) fn feedback(case: &Case, run: &Run) -> Vec<Value> {
+    let same = |old: &&Run| old.worked() && old.input_digest == run.input_digest;
+    let mut rounds = past(case, run).rev().filter(same);
+    let last = rounds.find(|old| !old.ended(Outcome::Errored));
+    let failures = last.iter().flat_map(|old| old.failures.iter().flatten());
+    let mut listed: Vec<_> = failures.map(|failure| json!(failure)).collect();
+    let since = last.map_or(0, |old| old.attempt);
+    let granted = |old: &&Run| old.attempt > since && old.ended(Outcome::Granted);
+    for by in past(case, run).filter(granted) {
+        let ask = by.input.ask.iter().flat_map(|ask| &ask.options);
+        let Some(verdict) = &by.verdict else {
+            continue;
+        };
+        let chosen = ask
+            .filter(|option| option.key == verdict.choice)
+            .map(|by| &*by.label);
+        let note = verdict
+            .comment
+            .as_deref()
+            .or(verdict.report["reason"].as_str());
+        let reasons: Vec<_> = chosen.chain(note).collect();
+        listed.push(json!({"class": "answer", "reasons": reasons, "from": by.id}));
+    }
+    listed
+}
+
+pub(super) fn reasons(case: &Case, run: &Run) -> Vec<String> {
+    let watched = case.runs.iter().find(|by| run.target_run_id == Some(by.id));
+    let mut listed = Vec::new();
+    for field in ["exception", "error"] {
+        let why = watched.and_then(|by| by.evidence[field].as_str());
+        listed.extend(why.map(str::to_owned));
+    }
+    let given = feedback(case, run);
+    let given = given
+        .iter()
+        .flat_map(|by| by["reasons"].as_array().into_iter().flatten());
+    listed.extend(given.filter_map(Value::as_str).map(str::to_owned));
+    listed
+}
+
+fn artifact(made: &Artifact, api: &str) -> Value {
+    match made.kind {
+        OutputKind::Commit => json!({"kind": "commit", "hash": made.hash}),
+        OutputKind::Data => json!({"kind": "data", "hash": made.hash, "value": made.value}),
+        OutputKind::File => {
+            let url = format!("{api}/api/project-artifacts/{}", made.hash);
+            json!({"kind": "file", "hash": made.hash, "url": url})
+        }
+    }
+}
+
+fn inputs(case: &Case, run: &Run, api: &str) -> Value {
+    let (names, stage) = (&run.input.candidates, case.definition.stage(&run.stage_id));
+    let judged = stage.and_then(Stage::judges);
+    let mut inputs = json!({});
+    for by in &run.input.refs {
+        let own = judged == Some(&*by.stage);
+        let made = case.runs.iter().find(|made| made.id == by.run_id);
+        for draft in made
+            .into_iter()
+            .flat_map(|made| made.outputs.iter().flatten())
+        {
+            let made = draft
+                .outputs
+                .get(&by.output)
+                .filter(|made| made.hash == by.hash);
+            let Some(made) = made.filter(|_| !own || names.contains(&draft.name)) else {
+                continue;
+            };
+            let mut place = &mut inputs[&by.stage];
+            if !by.key.is_empty() && by.key != run.instance_key {
+                place = &mut place[&by.key];
+            }
+            if own && names.len() > 1 {
+                place = &mut place[&draft.name];
+            }
+            place[&by.output] = artifact(made, api);
+        }
+    }
+    inputs
+}
+
+fn verdicts(case: &Case, run: &Run) -> Vec<Value> {
+    let seen = |by: &Run| {
+        let mut refs = by.input.refs.iter();
+        refs.any(|own| run.input.refs.iter().any(|r| r.run_id == own.run_id))
+    };
+    let judged = case
+        .runs
+        .iter()
+        .filter(|by| !by.open() && by.id != run.id && seen(by));
+    let judged = judged.filter_map(|by| {
+        let judges = case.definition.stage(&by.stage_id)?.judges().is_some();
+        let report = &by.verdict.as_ref()?.report;
+        (judges && !report.is_null()).then(|| {
+            json!({"stage": by.stage_id, "key": by.instance_key, "outcome": by.outcome, "report": report})
+        })
+    });
+    judged.collect()
+}
+
+pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
+    let (case, item) = (&open.case, &open.item);
+    let direct = |old: &&Run| old.worked() && (run.kind != Kind::Skip || old.agent().is_some());
+    let mut worked = past(case, run).filter(direct);
+    let judged = worked.clone().count();
+    let previous = worked.next_back().map(|old| {
+        json!({
+            "run_id": old.id, "attempt": case.round(old), "outcome": old.outcome,
+            "inputs": inputs(case, old, api), "outputs": old.outputs,
+            "failures": old.failures, "handle": old.handle, "judged": judged,
+        })
+    });
+    json!({
+        "run_id": run.id, "handle": run.handle,
+        "item": {
+            "project": item.project_id, "id": item.id, "title": item.title, "repo": item.repo,
+            "issue": item.issue_number, "priority": item.priority,
+        },
+        "instance": {"key": run.instance_key, "element": run.input.element},
+        "inputs": inputs(case, run, api),
+        "feedback": feedback(case, run), "previous": previous,
+    })
+}
+
+fn criteria(case: &Case, stage: &Stage) -> Value {
+    match &stage.part {
+        Part::Judge(judge) => match &judge.criteria {
+            Some(Criteria::Listed(listed)) => json!(listed),
+            _ => json!(case.spec.acceptance),
+        },
+        Part::Maker(_) => json!(case.spec.acceptance),
+    }
+}
+
+fn form(case: &Case, stage: &Stage, run: &Run) -> Value {
+    if run.kind == Kind::Triage {
+        return json!({"status": "ok", "pick": "retry_stage | return_to | wait", "stage": "",
+            "key": "", "reason": "고른 이유"});
+    }
+    let several = |fill: Value, field: &str| {
+        let names = run
+            .input
+            .candidates
+            .iter()
+            .map(|name| (name.clone(), fill.clone()));
+        json!({"status": "ok", field: names.collect::<Map<_, _>>(), "pick": "", "reason": ""})
+    };
+    match &stage.part {
+        Part::Maker(maker) => {
+            let outputs = maker
+                .outputs
+                .iter()
+                .map(|(name, kind)| (name.clone(), json!(kind)));
+            let outputs = outputs.collect::<Map<_, _>>();
+            match maker.candidates.unwrap_or(1) {
+                1 => json!({"status": "ok", "outputs": outputs}),
+                most => json!({"status": "ok", "candidates": [{"outputs": outputs}], "most": most}),
+            }
+        }
+        Part::Judge(_) => {
+            let listed = criteria(case, stage);
+            let listed = listed.as_array().into_iter().flatten();
+            let marks: Vec<_> = listed
+                .map(|by| json!({"id": by["id"], "pass": true, "reason": "떨어지면 이유"}))
+                .collect();
+            let classes: Vec<_> = stage.on_fail.keys().collect();
+            let mut form = match run.input.candidates.len() {
+                0 | 1 => json!({"status": "ok", "criteria": marks}),
+                _ => several(json!({"criteria": marks}), "candidates"),
+            };
+            form["failures"] = json!([{"class": classes, "keys": [], "reasons": ["떨어진 이유"]}]);
+            form
+        }
+    }
+}
+
+pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
+    let case = &open.case;
+    let mut brief = entry(open, run, api);
+    let stage = case.definition.stage(&run.stage_id);
+    let task = stage.and_then(|stage| match &stage.run {
+        _ if run.kind == Kind::Triage => Some(TRIAGE),
+        Work::Agent { brief, .. } => Some(brief),
+        _ => None,
+    });
+    brief["stage"] = json!({"id": run.stage_id, "name": stage.map(|stage| &stage.name),
+        "round": case.round(run), "brief": task});
+    brief["item"]["body"] = json!(case.spec.body);
+    brief["item"]["input"] = json!(case.spec.input);
+    brief["criteria"] = stage.map_or(Value::Null, |stage| criteria(case, stage));
+    brief["verdicts"] = json!(verdicts(case, run));
+    brief["submit"] = stage.map_or(Value::Null, |stage| form(case, stage, run));
+    brief["submit_other"] = json!([
+        {"status": "pending", "check_after_s": 3600, "reason": "아직 판정할 때가 아닌 이유"},
+        {"status": "needs_decision", "question": "사람에게 물을 것",
+         "options": [{"key": "a", "label": "첫째"}, {"key": "b", "label": "둘째"}]},
+    ]);
+    if run.kind == Kind::Triage {
+        let watched = case
+            .runs
+            .iter()
+            .filter(|by| by.beside(run) && by.id != run.id);
+        let history = watched.map(|by| {
+            json!({"run_id": by.id, "kind": by.kind, "state": by.state, "outcome": by.outcome,
+                "why": reasons(case, by), "error": by.evidence["error"],
+                "exception": by.evidence["exception"], "reserved_at": by.reserved_at})
+        });
+        brief["history"] = history.collect();
+        brief["why"] = json!(reasons(case, run));
+    }
+    brief
+}
+
+pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
+    let (id, token) = (run.id, run.evidence["token"].as_str().unwrap_or_default());
+    let round = open.case.round(run);
+    let head = match run.evidence["say"].as_str() {
+        Some(say) => say.to_owned(),
+        None => "프로젝트 엔진이 맡긴 일입니다.".to_owned(),
+    };
+    format!(
+        "{head}\n\n{} ({round}회차)\n\n\
+         1. `agentdesk project run show {id}`로 할 일, 완료 기준, 입력, 떨어진 이유, 제출 형식을 읽으세요.\n\
+         2. 파일 산출물은 `agentdesk project artifact put --agent {agent} <파일>`로 올리고 받은 해시를 적으세요.\n\
+         3. 끝나면 결과 JSON을 `agentdesk project run submit {id} --agent {agent} --token {token} <JSON 파일>`로 내세요.\n\n\
+         제출해야 끝난 것으로 봅니다. 거절되면 이유를 읽고 고쳐서 다시 내세요.",
+        title(open, run)
+    )
+}
