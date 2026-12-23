@@ -104,6 +104,7 @@ fn run_case(case: Case) {
     let mut expected = rig.expected(nonce);
     expected.binding_provider = "codex".into();
     let record = HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state: HostedState::Pending,
         execution_nonce: nonce.into(),

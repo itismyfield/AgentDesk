@@ -110,6 +110,7 @@ impl<B: BindingEvents> Sources<B> {
         let now = Instant::now();
         let wall = SystemTime::now();
         self.last_wall.is_some_and(|last| wall < last)
+            || self.child_scan.is_some_and(|due| now >= due)
             || self
                 .readers
                 .iter()

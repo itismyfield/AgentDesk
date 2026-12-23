@@ -27,7 +27,7 @@ impl RowSource for Rows {
         let row = MigrationRow {
             id: 7,
             channel: 41,
-            record: HostedRecord::Known(bound),
+            record: HostedRecord::Known(Box::new(bound)),
         };
         Ok(if self.0 { vec![row] } else { Vec::new() })
     }

@@ -347,11 +347,11 @@ impl DiscordMockState {
         });
     }
 
-    pub(crate) fn add_thread_kind(&self, thread: u64, parent: u64, kind: u8) {
+    pub(crate) fn add_thread_kind(&self, thread: u64, parent: impl Into<Option<u64>>, kind: u8) {
         self.threads
             .lock()
             .expect("threads")
-            .insert(thread, thread_channel_json(thread, parent, kind));
+            .insert(thread, thread_channel_json(thread, parent.into(), kind));
         self.allow_channel(thread);
     }
 
@@ -400,12 +400,12 @@ pub(crate) fn guild_discovery_response(path: &str) -> Option<Value> {
         .then(|| json!({"threads": [], "members": [], "has_more": false}))
 }
 
-fn thread_channel_json(id: u64, parent: u64, kind: u8) -> Value {
+fn thread_channel_json(id: u64, parent: Option<u64>, kind: u8) -> Value {
     json!({
         "id": id.to_string(),
         "type": kind,
         "guild_id": GUILD_ID.to_string(),
-        "parent_id": parent.to_string(),
+        "parent_id": parent.map(|id| id.to_string()),
         "name": "busy-thread"
     })
 }
