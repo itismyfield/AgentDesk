@@ -579,9 +579,6 @@ impl Snapshot {
         self.policy_host == thread_host::parent_policy(self.channel.get())
     }
     fn memory_current(&self, check: MemoryCheck) -> Result<(), &'static str> {
-        if !self.policy_current() {
-            return Err("host_policy");
-        }
         let shared = self.shared.upgrade().ok_or("runtime")?;
         if shared
             .tmux_watchers
@@ -888,7 +885,8 @@ impl Quiet {
         }
         let stamp = entry.stamp.clone();
         let local = tokio::task::spawn_blocking(move || stamp.local_poll_unchanged());
-        if !local.await.unwrap_or(false) {
+        let snapshot = entry.stamp.snapshot.as_deref();
+        if !local.await.unwrap_or(false) || !snapshot.is_some_and(Snapshot::policy_current) {
             return false;
         }
         let expired = now.saturating_duration_since(entry.read_at) >= FALLBACK;
