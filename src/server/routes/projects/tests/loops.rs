@@ -51,11 +51,7 @@ async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
 async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg() {
     let mut world = World::open().await;
     let channels = json!({"codex": "4343", "antigravity": "4444"});
-    sqlx::query("UPDATE agents SET provider_channels = $1 WHERE id = 'lab-agent'")
-        .bind(channels)
-        .execute(&world.site.pool)
-        .await
-        .unwrap();
+    world.channels(channels).await;
     let server = world.serve(SOON);
     world.deleted.store(5001, Ordering::SeqCst);
     for (provider, parent, thread) in [
@@ -463,9 +459,8 @@ async fn only_a_listed_node_runs_the_tools_of_a_workspace_pg() {
     let why = item["status_reason"].to_string();
     assert!(!why.contains("no_node"), "{why}");
     world.lift("land-holds.hold");
-    for id in ["holds", "queued"] {
-        assert_eq!(world.steps("code", id).await, PASSED);
-    }
+    assert_eq!(world.steps("code", "holds").await, PASSED);
+    world.status("code", "queued", "done").await;
     assert!(world.calls("lane-waits").is_empty());
 
     world.node = "there";

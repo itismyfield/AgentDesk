@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -65,40 +67,66 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
 }
 
 #[tokio::test]
-async fn a_person_sees_the_picture_of_the_result_to_accept_pg() {
+async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
     const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     let world = World::open().await;
     let server = world.serve(FALLBACK);
     let pixel = STANDARD.decode(PIXEL).unwrap();
-    let path = world.tools.path().join("pixel.png");
-    std::fs::write(&path, &pixel).unwrap();
-    let put = "agentdesk project artifact put --agent lab-agent --media image/png";
-    let (_, stored) = world.cli(&format!("{put} {}", path.display())).await;
-    let drafts = |body: &mut Value| {
-        strict(body);
-        body["pipeline"]["stages"][0]["candidates"] = json!(2);
+    let put = async |name: &str| {
+        let picture = [&pixel[..], name.as_bytes()].concat();
+        let path = world.tools.path().join(name);
+        std::fs::write(&path, &picture).unwrap();
+        let put = "agentdesk project artifact put --agent lab-agent --media image/png";
+        let (_, stored) = world.cli(&format!("{put} {}", path.display())).await;
+        let hash = stored["artifact"]["hash"].as_str().unwrap().to_owned();
+        (hash, picture)
     };
-    world.shaped("code", headless(), drafts).await;
-    let lost = json!(format!("sha256:{}", "0".repeat(64)));
-    let kept = &stored["artifact"]["hash"];
-    for (id, preview, shown) in [("drawn", kept, vec![pixel]), ("lost", &lost, vec![])] {
-        let draft = json!({"outputs": {"doc": {"text": "초안"}}, "preview": preview});
-        let report = json!({"status": "ok", "candidates": [draft]});
-        world.answers(&format!("lane-{id}"), &report);
-        world.add("code", id, "제목").await;
-        let question = world.question("code", id).await;
-        let request = world.request(&question).await;
-        assert_eq!(request.uploads, shown, "{id}");
-        let accept = question["input"]["ask"]["options"][1]["key"].as_str();
-        let place = accept.map(|key| format!("option:{key}"));
-        assert!(request.images.iter().all(|by| by.place == place), "{id}");
-        world.decide(&question, Some("accept")).await;
-        let begun = ["make rejected", "check failed", "make granted"];
-        assert_eq!(
-            world.steps("code", id).await,
-            [&begun[..], &PASSED[2..]].concat()
-        );
-    }
+    let (drawn, _) = put("drawn").await;
+    let (small, preview) = put("small").await;
+    let (whole, picture) = put("whole").await;
+    let (blind, _) = put("blind").await;
+    let nowhere = format!("sha256:{}", "0".repeat(64));
+    let drafts = json!([
+        {"outputs": {"doc": drawn}, "preview": small},
+        {"outputs": {"doc": whole}},
+        {"outputs": {"doc": blind}, "preview": nowhere}]);
+    world.answers("lane-art", &json!({"status": "ok", "candidates": drafts}));
+    let by_a_person = |body: &mut Value| {
+        body["pipeline"]["stages"] = json!([
+            {"id": "make", "name": "구현", "run": {"agent": "writer", "brief": "그린다"},
+             "outputs": {"doc": "file"}, "candidates": 3, "limit": 1, "on_limit": ["accept", "stop"]},
+            {"id": "check", "name": "고르기", "judges": "make", "run": {"decision": {
+                "ask": "어느 것을 쓸까요?",
+                "options": [{"key": "again", "label": "다시", "result": "fail"}]}}}]);
+    };
+    world.shaped("code", headless(), by_a_person).await;
+    world.add("code", "art", "제목").await;
+
+    let place = |choice: &str, hash: &str| format!("option:{choice}-{}", &hash[7..15]);
+    let shown = async |question: &Value| {
+        let request = world.request(question).await;
+        let places = request.images.into_iter().map(|by| by.place.unwrap());
+        places.zip(request.uploads).collect::<BTreeMap<_, _>>()
+    };
+    let question = world.question("code", "art").await;
+    let each = [
+        (place("pick", &drawn), preview),
+        (place("pick", &whole), picture.clone()),
+    ];
+    assert_eq!(shown(&question).await, BTreeMap::from(each));
+    world.decide(&question, Some("again")).await;
+
+    let limit = |runs: &Value| {
+        let mut runs = runs.as_array().unwrap().iter();
+        runs.any(|run| run["kind"] == "limit")
+    };
+    world.until("/project-runs", "runs", limit).await;
+    let question = world.question("code", "art").await;
+    let best = [(place("accept-1", &whole), picture)];
+    assert_eq!(shown(&question).await, BTreeMap::from(best));
+    world.decide(&question, Some("accept")).await;
+    let steps = ["make rejected", "check failed", "make granted"];
+    assert_eq!(world.steps("code", "art").await, steps);
     world.close(server).await;
 }
 
@@ -301,6 +329,7 @@ async fn turns_beyond_the_limit_wait_their_turn_pg() {
     };
     let mut world = World::with(one).await;
     let server = world.serve(SOON);
+    world.channels(json!({"codex": "4343"})).await;
     let paused = json!({"agent": "lab-agent", "provider": "codex"});
     let either = |body: &mut Value| body["pipeline"]["roles"]["writer"] = json!([paused, thread()]);
     world.shaped("code", thread(), either).await;
