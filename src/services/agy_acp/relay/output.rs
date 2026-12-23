@@ -199,8 +199,8 @@ pub struct TurnOutput {
 }
 
 impl TurnOutput {
-    pub(crate) fn token_usage(&self) -> Option<crate::db::turns::TurnTokenUsage> {
-        use crate::db::turns::TurnTokenUsage;
+    pub(crate) fn token_usage(&self) -> Option<crate::domain::token_usage::TurnTokenUsage> {
+        use crate::domain::token_usage::TurnTokenUsage;
         let mut total = None::<TurnTokenUsage>;
         for (_, usage) in self.responses.values() {
             let Some(usage) = usage else { continue };

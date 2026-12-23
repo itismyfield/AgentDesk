@@ -5,31 +5,11 @@ use sqlx::PgPool;
 use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 use crate::db::timestamps::parse_timestamp;
+pub use crate::domain::token_usage::TurnTokenUsage;
 
 #[cfg(all(test, unix))]
 #[path = "turns/timestamp_tests.rs"]
 mod timestamp_tests;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnTokenUsage {
-    pub input_tokens: u64,
-    pub cache_create_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub output_tokens: u64,
-}
-
-impl TurnTokenUsage {
-    /// Tokens occupying the model context for the final request in the turn.
-    ///
-    /// Anthropic reports cache reads, cache writes, and uncached input as
-    /// separate fields for pricing/rate-limit purposes. For context-window
-    /// occupancy, cached prefixes still count as prompt tokens.
-    pub fn context_occupancy_input_tokens(self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.cache_create_tokens)
-            .saturating_add(self.cache_read_tokens)
-    }
-}
 
 #[cfg(test)]
 mod tests {
