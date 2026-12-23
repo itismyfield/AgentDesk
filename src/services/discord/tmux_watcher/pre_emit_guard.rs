@@ -358,6 +358,7 @@ pub async fn run_pre_emit_guard(
                 channel_id,
                 msg_id,
                 "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.",
+                false,
             )
             .await;
         }

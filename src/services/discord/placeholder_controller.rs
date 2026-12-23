@@ -197,7 +197,10 @@ pub async fn edit_message_with_retry<G: TurnGateway + ?Sized>(
 ) -> Result<(), String> {
     let mut last_err = String::new();
     for attempt in 0..EDIT_RETRY_MAX_ATTEMPTS {
-        match gateway.edit_message(channel_id, message_id, content).await {
+        match gateway
+            .edit_message(channel_id, message_id, content, false)
+            .await
+        {
             Ok(()) => return Ok(()),
             Err(err) => {
                 let category = classify_edit_error(&err);
@@ -636,6 +639,7 @@ mod edit_retry_tests {
             &'a self,
             _channel_id: ChannelId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async { Ok(MessageId::new(1)) })
         }
@@ -645,6 +649,7 @@ mod edit_retry_tests {
             _channel_id: ChannelId,
             _message_id: MessageId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
@@ -893,6 +898,7 @@ mod live_events_tests {
             &'a self,
             _channel_id: ChannelId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async { Ok(MessageId::new(1)) })
         }
@@ -902,6 +908,7 @@ mod live_events_tests {
             _channel_id: ChannelId,
             _message_id: MessageId,
             content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<(), String>> {
             let content = content.to_string();
             Box::pin(async move {

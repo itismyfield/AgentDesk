@@ -217,7 +217,7 @@ pub(super) async fn fast_drifted(
 /// The one send of every relaunch notice: a status line, never a turn body.
 pub(super) async fn say(http: &serenity::Http, channel_id: serenity::ChannelId, notice: String) {
     if let Err(error) =
-        crate::services::discord::http::send_channel_message(http, channel_id, &notice).await
+        crate::services::discord::http::send_channel_message(http, channel_id, &notice, false).await
     {
         tracing::warn!(channel_id = channel_id.get(), %error, "relaunch notice failed");
     }

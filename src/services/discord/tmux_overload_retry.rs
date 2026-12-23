@@ -113,6 +113,7 @@ mod completion_release_tests {
             &'a self,
             _channel_id: ChannelId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<serenity::MessageId, String>> {
             Box::pin(async { Ok(serenity::MessageId::new(1)) })
         }
@@ -122,6 +123,7 @@ mod completion_release_tests {
             _channel_id: ChannelId,
             _message_id: serenity::MessageId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async { Ok(()) })
         }

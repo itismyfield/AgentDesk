@@ -28,7 +28,7 @@ pub(in crate::services::discord) async fn replace_with_restart_marker(
     }
     rate_limit_wait(shared, channel_id).await;
     let error = match crate::services::discord::http::edit_channel_message(
-        http, channel_id, message_id, marker,
+        http, channel_id, message_id, marker, false,
     )
     .await
     {
@@ -40,7 +40,9 @@ pub(in crate::services::discord) async fn replace_with_restart_marker(
         return true;
     }
     rate_limit_wait(shared, channel_id).await;
-    match crate::services::discord::http::send_channel_message(http, channel_id, marker).await {
+    match crate::services::discord::http::send_channel_message(http, channel_id, marker, false)
+        .await
+    {
         Ok(_) => true,
         Err(error) => {
             tracing::warn!(channel_id = channel_id.get(), %error, "restart marker repost after rejected edit failed");

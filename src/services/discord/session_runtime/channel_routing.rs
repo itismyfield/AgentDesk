@@ -1,5 +1,9 @@
 use super::*;
 use crate::logging::intake_stage::Span;
+pub use crate::services::channel_roles::config_projection::known_thread_parent;
+use crate::services::channel_roles::config_projection::{
+    remember_channel_identity, remember_thread_parent,
+};
 
 type ChannelReads = std::cell::RefCell<Vec<(Arc<serenity::Http>, serenity::Channel)>>;
 
@@ -52,6 +56,9 @@ pub async fn timed_channel_read(
     if let Ok(value) = &response
         && value.id() == channel
     {
+        if let serenity::Channel::Guild(channel) = value {
+            remember_channel_identity(channel);
+        }
         let _ = INTAKE_READS.try_with(|reads| {
             if let Some(reads) = reads {
                 reads.borrow_mut().push((http.clone(), value.clone()));
@@ -518,25 +525,12 @@ pub async fn resolve_channel_name(
     http: &Arc<serenity::Http>,
     channel_id: serenity::ChannelId,
 ) -> Result<Option<String>, serenity::Error> {
-    Ok(match channel_id.to_channel(http).await? {
-        serenity::Channel::Guild(channel) => Some(channel.name),
-        _ => None,
-    })
-}
-
-/// Parent channel of each thread whose parent a Discord read confirmed in this process.
-static KNOWN_THREAD_PARENTS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<u64, u64>>,
-> = std::sync::LazyLock::new(Default::default);
-
-fn remember_thread_parent(
-    thread: serenity::model::id::ChannelId,
-    parent: serenity::model::id::ChannelId,
-) {
-    let mut known = KNOWN_THREAD_PARENTS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    known.insert(thread.get(), parent.get());
+    Ok(
+        match fresh_channel_read(http, channel_id, "policy_http_channel_name").await? {
+            serenity::Channel::Guild(channel) => Some(channel.name),
+            _ => None,
+        },
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -545,14 +539,6 @@ pub fn remember_thread_parent_for_tests(
     parent: serenity::model::id::ChannelId,
 ) {
     remember_thread_parent(thread, parent);
-}
-
-/// The confirmed parent channel of `thread`, if this process has read it.
-pub fn known_thread_parent(thread: serenity::model::id::ChannelId) -> Option<u64> {
-    let known = KNOWN_THREAD_PARENTS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    known.get(&thread.get()).copied()
 }
 
 /// If `channel_id` is a Discord thread, return the parent channel ID and name.

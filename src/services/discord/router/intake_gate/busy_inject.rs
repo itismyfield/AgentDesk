@@ -400,7 +400,8 @@ async fn say(
     text: &str,
 ) {
     crate::services::discord::discord_io::rate_limit_wait(shared, channel).await;
-    let _ = crate::services::discord::http::send_channel_message(&ctx.http, channel, text).await;
+    let _ =
+        crate::services::discord::http::send_channel_message(&ctx.http, channel, text, false).await;
 }
 
 #[cfg(any(test, feature = "test-support"))]

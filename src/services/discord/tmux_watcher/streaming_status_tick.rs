@@ -490,6 +490,7 @@ pub(super) async fn update_streaming_status_tick(
                     channel_id,
                     msg_id,
                     &plan.frozen_chunk,
+                    true,
                 ))
                 .await
             };
@@ -510,6 +511,7 @@ pub(super) async fn update_streaming_status_tick(
                         &http,
                         channel_id,
                         visible_status,
+                        false,
                     ))
                     .await
                     {
@@ -549,6 +551,7 @@ pub(super) async fn update_streaming_status_tick(
                                 channel_id,
                                 msg_id,
                                 &plan.display_snapshot,
+                                true,
                             ))
                             .await
                             .is_ok()
@@ -609,7 +612,8 @@ pub(super) async fn update_streaming_status_tick(
             raw_current_portion,
             &status_block,
         );
-        if guard_streaming_frame(&watcher_provider, raw_current_portion, &mut display_text)
+        if let Some(carries_body) =
+            guard_streaming_frame(&watcher_provider, raw_current_portion, &mut display_text)
             && crate::services::discord::single_message_panel::streaming_footer_text_changed(
                 single_message_panel_footer_mode,
                 &last_edit_text,
@@ -625,13 +629,19 @@ pub(super) async fn update_streaming_status_tick(
                             channel_id,
                             msg_id,
                             &display_text,
+                            carries_body,
                         ));
                         edit.await.ok().map(|_| msg_id)
                     }
-                    None => Box::pin(send_channel_message(&http, channel_id, &display_text))
-                        .await
-                        .ok()
-                        .map(|msg| msg.id),
+                    None => Box::pin(send_channel_message(
+                        &http,
+                        channel_id,
+                        &display_text,
+                        carries_body,
+                    ))
+                    .await
+                    .ok()
+                    .map(|msg| msg.id),
                 }
             };
             let claim = (!raw_current_portion.trim().is_empty()).then_some(body_claim);

@@ -123,8 +123,11 @@ impl Relay {
                             .content(chunk)
                             .nonce(serenity::Nonce::String(nonce))
                             .enforce_nonce(true);
-                        let sent =
-                            super::http::dispatch_channel_message(http, channel, message).await?;
+                        let agent = tool.is_none().then_some(channel);
+                        let sent = super::http::dispatch_channel_message_with_policy(
+                            http, channel, message, false, agent,
+                        )
+                        .await?;
                         self.sent += 1;
                         if let (Some(tool), Some(line)) = (tool, chunk.strip_suffix('·')) {
                             self.tools.insert(tool.clone(), (sent.id, line.to_owned()));
@@ -137,7 +140,7 @@ impl Relay {
                         };
                         line.push(if *failed { '✗' } else { '✓' });
                         if let Err(error) =
-                            super::http::edit_channel_message(http, channel, id, &line).await
+                            super::http::edit_channel_message(http, channel, id, &line, false).await
                         {
                             tracing::warn!(%error, %id, "background subagent tool edit failed");
                         }
@@ -397,7 +400,7 @@ impl Tail {
 
     async fn apply_event(
         &mut self,
-        http: &serenity::Http,
+        http: &Arc<serenity::Http>,
         channel: ChannelId,
         path: &Path,
         event: Event,
@@ -625,15 +628,15 @@ impl Agent {
 
     async fn post(
         &self,
-        http: &serenity::Http,
+        http: &Arc<serenity::Http>,
         source: ChannelId,
         launched: DateTime<Utc>,
     ) -> serenity::Result<(ChannelId, MessageId, SharedView)> {
-        let mut target = http.get_channel(source).await?;
+        let mut target = timed_channel_read(http, source, "subagent_card_source").await?;
         if let serenity::Channel::Guild(channel) = &target
             && let Some(parent) = super::thread_api::card_parent(channel)
         {
-            let candidate = http.get_channel(parent).await?;
+            let candidate = timed_channel_read(http, parent, "subagent_card_parent").await?;
             if matches!(&candidate, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News))
             {
                 target = candidate;
@@ -670,6 +673,7 @@ fn connect_row(id: impl Into<String>, connected: bool) -> Value {
 }
 
 async fn join(http: &serenity::Http, id: CardId, thread: ChannelId, user: serenity::UserId) {
+    crate::services::channel_roles::config_projection::remember_thread_parent(thread, id.0);
     let view = CARDS.get(&id.1).map(|entry| entry.2.clone());
     let joined = async {
         thread.add_thread_member(http, user).await?;
@@ -792,6 +796,58 @@ mod tests {
     use serde_json::json;
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn reconnected_subagent_output_inherits_parent_previews() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+        isolated(|| {
+            let fixture = Fixture::new();
+            let config = "agents:\n  - id: relay\n    name: Relay\n    link_previews: true\n    channels:\n      claude: {id: '7001'}\n";
+            fixture.install(config, config);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let mock = MockDiscord::start_with(Arc::new(|method, path| {
+                        (method.as_str() == "GET" && path.ends_with("/channels/7009")).then(|| {
+                            (
+                                200,
+                                json!({"id":"7009","parent_id":"7001","type":11,"name":"task"}),
+                            )
+                        })
+                    }))
+                    .await;
+                    let thread = connect_card(
+                        &mock.http,
+                        ChannelId::new(7001),
+                        MessageId::new(7009),
+                        serenity::UserId::new(42),
+                    )
+                    .await
+                    .unwrap();
+                    let mut relay = Relay {
+                        channel: Some(thread),
+                        pending: VecDeque::from([Output::Post(
+                            "https://example.test".into(),
+                            None,
+                        )]),
+                        ..Default::default()
+                    };
+                    relay.flush(&mock.http, 1).await.unwrap();
+                    let channel = thread.get();
+
+                    let post = mock
+                        .requests_for(channel)
+                        .into_iter()
+                        .find(|request| request.starts_with("POST "))
+                        .unwrap();
+                    let payload: serde_json::Value =
+                        serde_json::from_str(post.splitn(3, ' ').nth(2).unwrap()).unwrap();
+                    assert_eq!(payload["flags"], 0, "{post}");
+                });
+        });
+    }
 
     #[tokio::test]
     async fn subagent_tool_results_edit_only_their_original_messages() {

@@ -56,7 +56,7 @@ async fn bridge(
             "answer",
             "⠸ 계속 처리 중",
         );
-        gateway.send_message(channel, &body).await.unwrap();
+        gateway.send_message(channel, &body, true).await.unwrap();
     }
     let fence = tokio::sync::OnceCell::new();
     crate::db::session_transcripts::observe_channel_clear_fence_once(

@@ -58,6 +58,7 @@ impl TurnGateway for StatusPanelFallbackGateway {
         &'a self,
         _channel_id: ChannelId,
         content: &'a str,
+        _: bool,
     ) -> TestGatewayFuture<'a, Result<MessageId, String>> {
         let sent_messages = self.sent_messages.clone();
         let send_id = self.send_id;
@@ -75,6 +76,7 @@ impl TurnGateway for StatusPanelFallbackGateway {
         _channel_id: ChannelId,
         message_id: MessageId,
         content: &'a str,
+        _: bool,
     ) -> TestGatewayFuture<'a, Result<(), String>> {
         self.edited_bodies.lock().unwrap().push(content.to_string());
         let edited_message_ids = self.edited_message_ids.clone();

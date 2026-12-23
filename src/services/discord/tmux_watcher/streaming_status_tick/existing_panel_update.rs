@@ -52,6 +52,7 @@ pub(super) async fn update_existing_panel(
                 channel_id,
                 status_msg_id,
                 &panel_text,
+                false,
             )
             .await
             {

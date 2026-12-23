@@ -202,12 +202,14 @@ async fn edit_chunk0_returning_receipt(
             })
             .map_err(|error| error.to_string());
     }
-    crate::services::discord::http::edit_channel_message(http, channel_id, message_id, content)
-        .await
-        .map(|message| {
-            super::long_send_rollback::transport_receipt(channel_id, message.channel_id, message.id)
-        })
-        .map_err(|error| error.to_string())
+    crate::services::discord::http::edit_channel_message(
+        http, channel_id, message_id, content, true,
+    )
+    .await
+    .map(|message| {
+        super::long_send_rollback::transport_receipt(channel_id, message.channel_id, message.id)
+    })
+    .map_err(|error| error.to_string())
 }
 
 pub(in crate::services::discord) async fn replace_long_message_raw_deferred_returning_receipt(
@@ -407,7 +409,9 @@ pub(in crate::services::discord) async fn replace_long_message_raw_deferred_retu
             "discord send continuation chunk"
         );
         rate_limit_wait(shared, channel_id).await;
-        match crate::services::discord::http::send_channel_message(http, channel_id, chunk).await {
+        match crate::services::discord::http::send_channel_message(http, channel_id, chunk, true)
+            .await
+        {
             Ok(message) => {
                 // #3082 P1-2: this chunk landed — reset the answer-flush
                 // barrier's inactivity window so a long edit/replace answer

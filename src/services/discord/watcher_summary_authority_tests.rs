@@ -65,7 +65,10 @@ impl Fixture {
             ProviderKind::Claude,
             None,
         );
-        gateway.send_message(channel_id, "answer").await.unwrap();
+        gateway
+            .send_message(channel_id, "answer", true)
+            .await
+            .unwrap();
         Self {
             shared,
             recorder,

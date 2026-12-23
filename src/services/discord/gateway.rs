@@ -71,6 +71,7 @@ pub trait TurnGateway: Send + Sync {
         &'a self,
         channel_id: ChannelId,
         content: &'a str,
+        agent_text: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>>;
 
     /// Terminal notices consume their caller's latch before attempting delivery.
@@ -79,7 +80,7 @@ pub trait TurnGateway: Send + Sync {
         channel_id: ChannelId,
         content: &'a str,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
-        TurnGateway::send_message(self, channel_id, content)
+        TurnGateway::send_message(self, channel_id, content, false)
     }
 
     /// Send guidance with a Discord nonce when the gateway supports it.
@@ -110,7 +111,7 @@ pub trait TurnGateway: Send + Sync {
 
             let mut sent_message_ids = Vec::new();
             for (index, chunk) in chunks.iter().enumerate() {
-                match TurnGateway::send_message(self, channel_id, chunk).await {
+                match TurnGateway::send_message(self, channel_id, chunk, true).await {
                     Ok(message_id) => sent_message_ids.push(message_id),
                     Err(error) => {
                         let failure_class =
@@ -162,6 +163,7 @@ pub trait TurnGateway: Send + Sync {
         channel_id: ChannelId,
         message_id: MessageId,
         content: &'a str,
+        agent_text: bool,
     ) -> GatewayFuture<'a, Result<(), String>>;
 
     fn delete_message<'a>(
@@ -423,9 +425,17 @@ impl TurnGateway for DiscordGateway {
         &'a self,
         channel_id: ChannelId,
         content: &'a str,
+        agent_text: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async move {
-            send_outbound_message(self.http.clone(), self.shared.clone(), channel_id, content).await
+            send_outbound_message(
+                self.http.clone(),
+                self.shared.clone(),
+                channel_id,
+                content,
+                agent_text,
+            )
+            .await
         })
     }
 
@@ -468,6 +478,7 @@ impl TurnGateway for DiscordGateway {
         channel_id: ChannelId,
         message_id: MessageId,
         content: &'a str,
+        agent_text: bool,
     ) -> GatewayFuture<'a, Result<(), String>> {
         Box::pin(async move {
             // A synthetic id is a turn's in-memory absence: there is no message to edit.
@@ -476,10 +487,8 @@ impl TurnGateway for DiscordGateway {
             ) {
                 return Err(SYNTHETIC_MESSAGE_EDIT_ERROR.to_string());
             }
-            let client = SerenityOutboundClient {
-                http: self.http.clone(),
-                shared: self.shared.clone(),
-            };
+            let client =
+                SerenityOutboundClient::new(self.http.clone(), self.shared.clone(), agent_text);
             let msg = gateway_outbound_message(channel_id, content)
                 .with_operation(OutboundOperation::Edit { message_id });
             outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
@@ -740,6 +749,7 @@ mod tests {
             &'a self,
             _channel_id: ChannelId,
             content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async move {
                 let mut sent = self.sent.lock().expect("sent lock");
@@ -758,6 +768,7 @@ mod tests {
             _channel_id: ChannelId,
             _message_id: MessageId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async { Ok(()) })
         }

@@ -318,6 +318,7 @@ impl TurnGateway for S3Gateway {
         &'a self,
         _channel_id: ChannelId,
         content: &'a str,
+        _: bool,
     ) -> super::super::gateway::GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async move {
             self.record("send_message", content);
@@ -343,6 +344,7 @@ impl TurnGateway for S3Gateway {
         _channel_id: ChannelId,
         _message_id: MessageId,
         content: &'a str,
+        _: bool,
     ) -> super::super::gateway::GatewayFuture<'a, Result<(), String>> {
         Box::pin(async move {
             self.record("edit_message", content);

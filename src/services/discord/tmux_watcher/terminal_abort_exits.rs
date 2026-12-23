@@ -158,14 +158,15 @@ pub(super) async fn handle_terminal_abort_exits(
             Some(msg_id) => {
                 rate_limit_wait(shared, channel_id).await;
                 let _ = crate::services::discord::http::edit_channel_message(
-                    http, channel_id, msg_id, notice,
+                    http, channel_id, msg_id, notice, false,
                 )
                 .await;
             }
             None => {
-                let _ =
-                    crate::services::discord::http::send_channel_message(http, channel_id, notice)
-                        .await;
+                let _ = crate::services::discord::http::send_channel_message(
+                    http, channel_id, notice, false,
+                )
+                .await;
             }
         }
         // Don't break — let the watcher exit naturally when session-alive check fails

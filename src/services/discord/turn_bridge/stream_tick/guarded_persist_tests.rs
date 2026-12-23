@@ -285,6 +285,7 @@ async fn strict_fence_loses_authority_before_visible_mutation() {
             channel,
             current_msg_id,
             "forbidden stale mutation",
+            false,
         )
         .await
         .expect("test mutation");

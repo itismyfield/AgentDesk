@@ -665,6 +665,7 @@ pub(super) async fn apply_tui_busy_enqueue_refusal(
         channel_id,
         placeholder_msg_id,
         notice,
+        false,
     )
     .await;
 }

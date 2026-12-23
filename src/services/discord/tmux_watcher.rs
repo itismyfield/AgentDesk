@@ -1870,6 +1870,7 @@ pub async fn tmux_output_watcher_with_restore(
                     channel_id,
                     placeholder,
                     &finalized,
+                    true,
                 ),
             ))
             .await

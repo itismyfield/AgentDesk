@@ -39,6 +39,7 @@ mod tests {
             &'a self,
             _channel_id: ChannelId,
             _content: &'a str,
+            _: bool,
         ) -> TestGatewayFuture<'a, Result<MessageId, String>> {
             panic!("prompt-too-long replacement must not send a new message")
         }
@@ -48,6 +49,7 @@ mod tests {
             _channel_id: ChannelId,
             _message_id: MessageId,
             _content: &'a str,
+            _: bool,
         ) -> TestGatewayFuture<'a, Result<(), String>> {
             panic!("prompt-too-long replacement must use replace_message_with_outcome")
         }
