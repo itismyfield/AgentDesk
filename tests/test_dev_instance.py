@@ -138,6 +138,7 @@ class InstanceDeclarationTests(unittest.TestCase):
                          dict.fromkeys(selected["channels"], "test-" + self.instance_id))
         self.assertEqual(declared["runtime"], {
             "herdr_turn_enabled": True,
+            "herdr_codex_turn_enabled": True,
             "herdr_cancel_enabled": True,
             "herdr_terminate_enabled": True,
         })

@@ -503,7 +503,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         }}, "channels": dict.fromkeys(herdr_channels, herdr["endpoint_key"])}},
         **({"runtime": {
             **({"herdr_turn_enabled": True} if herdr_claude else {}),
-            **({"herdr_codex_turn_enabled": True} if herdr_codex else {}),
+            "herdr_codex_turn_enabled": True,
             "herdr_cancel_enabled": True,
             "herdr_terminate_enabled": True,
         }} if herdr_claude or herdr_codex else {}),

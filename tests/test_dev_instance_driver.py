@@ -688,6 +688,9 @@ class DriverTests(unittest.TestCase):
     def test_codex_channel_requires_its_own_herdr_launch(self):
         self._channel_launch_cases("codex", ("ok", "no_launch", "claude_launch", "tmux"))
 
+    def test_codex_writer_not_ready_waits_for_observed_turn(self):
+        self._channel_launch_cases("codex", ("writer_not_ready",))
+
     def _channel_launch_cases(self, provider, cases):
         from types import SimpleNamespace
         driver, _, rest = self.modules()
@@ -710,7 +713,8 @@ class DriverTests(unittest.TestCase):
                 manifest["profile"]["features"][f"herdr_{provider}"] = case != "tmux"
                 if provider == "codex":
                     manifest["codex_login"] = {}
-                    manifest["profile"]["features"]["herdr_claude"] = case == "tmux"
+                    if case in ("claude_launch", "writer_not_ready"):
+                        manifest["profile"]["features"].update(herdr_claude=True, herdr_codex=False)
                 admitted = SimpleNamespace(manifest=manifest, run=self.record, observed=self.observed)
                 context = dict(schema=1, provider=provider, execution_nonce=nonce, channel_id=int(
                     foreign if case == "wrong_channel" else parent), tmux_session="other" if case == "wrong_session" else session,
@@ -737,6 +741,9 @@ class DriverTests(unittest.TestCase):
                         fixture_json(folder, nonce + ".json", context)
                         if case not in ("stale_launch", "no_launch", "both_no_launch", "tmux"):
                             with output.open("a") as stream:
+                                if case == "writer_not_ready":
+                                    print("WARN adk_discord::router::message_handler::intake_turn::host_refusal: "
+                                          f"herdr turn refused: o_writer_not_ready channel_id={parent}", file=stream)
                                 if case in ('unrelated_first', 'ambiguous_launch'):
                                     other = "b" * 32
                                     if case == "ambiguous_launch":
@@ -752,6 +759,8 @@ class DriverTests(unittest.TestCase):
                                 "author": {"id": self.ids["notify_bot_token"]},
                                 "reactions": [{"count": 1, "emoji": {"id": None, "name": "✅"}}]}
                     self.assertEqual((role, path), ("command", f"/channels/{parent}/messages?after={message}&limit=100"))
+                    if case == "writer_not_ready" and now[0] == 1000:
+                        return []
                     return [] if case in ("no_response", "both_timeout") else [{"id": response, "type": 0, "channel_id": parent,
                         "author": {"id": self.ids["codex_bot_token" if case == "wrong_bot" else f"{provider}_bot_token"],
                                    "bot": True}, "content": sent[0]}]
@@ -762,6 +771,8 @@ class DriverTests(unittest.TestCase):
 
                 def transcript(url, deadline, *, max_body_bytes):
                     self.assertEqual(url, manifest["api"]["self_url"] + f"/api/agents/{provider}/transcripts?limit=10")
+                    if case == "writer_not_ready" and now[0] == 1000:
+                        return {"agent_id": provider, "transcripts": []}
                     return {"agent_id": provider, "transcripts": [{"provider": provider, "channel_id": parent,
                         "turn_id": f"discord:{parent}:{'900007' if case == 'other_turn' else message}",
                         "session_key": key, "user_message": sent[0],
@@ -799,12 +810,12 @@ class DriverTests(unittest.TestCase):
                 self.assertNotIn("thread_id", result)
                 self.assertNotIn("lifecycle_steps", result)
                 self.assertEqual((result["transmissions"], len(sent)), (1, 1))
-                self.assertEqual(rc == 0, case in ("ok", "tmux", "unrelated_first"))
+                self.assertEqual(rc == 0, case in ("ok", "tmux", "unrelated_first", "writer_not_ready"))
                 self.assertEqual(result["status"] == "OBSERVED", rc == 0)
                 if rc == 0:
                     self.assertEqual(result["response_ids"], [response])
                     self.assertEqual(result["admission"]["turn_id"], f"discord:{parent}:{message}")
-                if case == "ok":
+                if case in ("ok", "writer_not_ready"):
                     self.assertIn("herdr launch evidence", result["herdr_launch_log"])
                     self.assertNotIn("private-path", result["herdr_launch_log"])
                     self.assertNotIn("private-pane-title", result["herdr_launch_log"])
@@ -927,26 +938,29 @@ class DriverTests(unittest.TestCase):
         other, target = manifest["profile"]["channels"]
         log = self.root / "logs/dcserver.stdout.log"
         prefix = "WARN adk_discord::router::message_handler::intake_turn::host_refusal: herdr turn refused: "
-        log.write_text(f"{prefix}admission_stopped channel_id={target}\n")
         client = mock.Mock()
         client.select_parent.return_value = target
         client.messages.return_value = []
 
         def send(channel, prompt):
+            if rotate:
+                log.rename(log.with_suffix(".old"))
             with log.open("a") as output:
                 output.write(f"{prefix}provider_unsupported(codex) channel_id={other}\n")
                 output.write(f"{prefix}host_unconfigured channel_id={channel}\n")
             return "900009"
 
         client.send_prompt.side_effect = send
-        with mock.patch.object(driver, "admit", return_value=admitted), \
-             mock.patch.object(driver, "request_json", return_value={"transcripts": []}), \
-             mock.patch.object(driver.time, "sleep", side_effect=AssertionError("waited after refusal")):
-            result = driver.run(self.fixture.base, self.root.name, "codex", 420, input_target="both",
-                                rest_factory=lambda *_: client)
-        self.assertEqual(result["status"], "UNEVALUABLE(host_unconfigured)")
-        self.assertEqual(result["observation_error"], "host_unconfigured")
-        self.assertEqual(result["transmissions"], 1)
+        for rotate in (False, True):
+            with self.subTest(rotate=rotate), mock.patch.object(driver, "admit", return_value=admitted), \
+                 mock.patch.object(driver, "request_json", return_value={"transcripts": []}), \
+                 mock.patch.object(driver.time, "sleep", side_effect=AssertionError("waited after refusal")):
+                log.write_text(f"{prefix}executor_not_wired channel_id={target}\n" * 3)
+                result = driver.run(self.fixture.base, self.root.name, "codex", 420, input_target="both",
+                                    rest_factory=lambda *_: client)
+                self.assertEqual(result["status"], "UNEVALUABLE(host_unconfigured)")
+                self.assertEqual(result["observation_error"], "host_unconfigured")
+                self.assertEqual(result["transmissions"], 1)
 
     def test_permanent_notice_ends_only_its_own_input_and_preserves_each_attempt(self):
         driver, _, _ = self.modules()

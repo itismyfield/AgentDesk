@@ -141,12 +141,15 @@ def log_end(manifest):
 def turn_refusal(manifest, target, offset):
     if offset is not None:
         with suppress(OSError, InstanceError), open_instance_log(Path(manifest['root'])) as log:
+            if os.fstat(log.fileno()).st_size < offset:
+                offset = 0
             log.seek(offset)
             data = log.read(8*1024*1024)
             end = data.rfind(b'\n') + 1
             text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data[:end].decode(errors='replace'))
             match = re.search(r'(?m)^(?:[0-9]{4}-\S+[ \t]+)?[ \t]*WARN[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
-                              r'(?:\w+::)+\w+: herdr turn refused: ([a-z_]+)(?:\(.*?\))? channel_id='
+                              r'(?:\w+::)+\w+: herdr turn refused: (host_unconfigured|hosted_herdr_unconfigured|'
+                              r'provider_unsupported|endpoint_not_local|executor_not_wired)(?:\(.*?\))? channel_id='
                               + re.escape(target) + r'(?=\s|$)', text)
             return offset + end, match[1] if match else None
     return offset, None
@@ -522,7 +525,8 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
         first_deadline = min(deadline, time.monotonic() + observation_seconds(manifest, provider))
     if direct:
         summary['status'] = 'UNEVALUABLE(admission)'
-    require_launch = direct and manifest['profile']['features'].get(f'herdr_{provider}')
+    features = manifest['profile']['features']
+    require_launch = direct and (features.get('herdr_claude') or features.get(f'herdr_{provider}'))
     try:
         with load_assertions(bots) as assertions, (open_instance_log(root) if require_launch else nullcontext()) as log:
             client = client_factory(admitted, deadline)
