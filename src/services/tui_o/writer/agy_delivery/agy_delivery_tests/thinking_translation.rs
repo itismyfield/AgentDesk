@@ -134,9 +134,11 @@ async fn translated_thought_card_survives_subsequent_capture_and_restart() {
     let end = (40, RecordedTerminal::Stop(StopReason::EndTurn));
     assert!(live.capture(root, &output, Some(&end)).unwrap().is_empty());
     live.drain_all(&port, &Delivery).await.unwrap();
-    assert_eq!(port.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(port.calls.load(Ordering::Relaxed), 2);
     assert_eq!(port.edits.load(Ordering::Relaxed), 1);
-    assert_eq!(messages(&port), [(message, ko)]);
+    let posted = messages(&port);
+    assert_eq!(posted[0], (message, ko));
+    assert_eq!(posted[1].1, "final answer");
 }
 
 #[tokio::test]
@@ -190,6 +192,10 @@ struct Resumed {
 
 impl Resumed {
     async fn new() -> Self {
+        Self::with_tool_reply(None).await
+    }
+
+    async fn with_tool_reply(tail: Option<&str>) -> Self {
         let turn = Recorded::new(tempfile::tempdir_in("/tmp").unwrap());
         let (root, lease) = (turn.root.path().to_owned(), turn.lease);
         let (relay_dir, fifo) = (root.join("relay"), root.join("held"));
@@ -203,19 +209,41 @@ impl Resumed {
             let params = json!({"sessionId": SESSION, "update": update});
             json!({"jsonrpc": "2.0", "method": "session/update", "params": params})
         };
+        let thought = chunk("agent_thought_chunk", SECOND);
+        let message = chunk("agent_message_chunk", "Part two.");
+        let mut finish = Vec::new();
+        let middle = if let Some(tail) = tail {
+            let tool = json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+                "sessionId": SESSION, "update":{"sessionUpdate":"tool_call","toolCallId":"one",
+                "kind":"execute","status":"completed","rawInput":{"CommandLine":"git status"}}
+            }});
+            if !tail.is_empty() {
+                finish.push(chunk("agent_message_chunk", tail));
+            }
+            vec![tool, message, thought]
+        } else {
+            vec![thought, message]
+        };
+        finish.push(json!({"jsonrpc":"2.0", "id":1, "result":{"stopReason":"end_turn"}}));
+        let lines = |frames: Vec<Value>| {
+            frames
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let script = format!(
             r#"set -e
 read -r prompt
 printf '%s\n' '{}' '{}'
 read -r go < "$1"
-printf '%s\n' '{}' '{}'
+printf '%s\n' '{}'
 read -r go < "$1"
 printf '%s\n' '{}'"#,
             chunk("agent_thought_chunk", ENGLISH),
             chunk("agent_message_chunk", "Part one. "),
-            chunk("agent_thought_chunk", SECOND),
-            chunk("agent_message_chunk", "Part two."),
-            json!({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}}),
+            lines(middle),
+            lines(finish),
         );
         let child = tokio::process::Command::new("/bin/sh")
             .args(["-c", &script, "sh"])
@@ -341,15 +369,60 @@ printf '%s\n' '{}'"#,
                 edits,
                 "the window closed before the turn ended"
             );
+            tokio::task::yield_now().await;
         }
     }
 
     async fn assert_delivered(self, thoughts: [&str; 2], edits: usize) {
         assert_eq!(self.thoughts(), thoughts);
-        assert_eq!(messages(&self.port)[2].1, "Part one. Part two.");
+        let delivered = messages(&self.port);
+        assert_eq!(delivered[1].1.trim(), "Part one.");
+        assert_eq!(delivered[3].1, "Part two.");
+        let replies = delivered.iter().filter(|(_, text)| text == "Part two.");
+        assert_eq!(replies.count(), 1, "{delivered:?}");
         assert_eq!(self.edits(), edits);
         assert_eq!(self.effects.releases.get(), 1);
         self.running.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply() {
+    for (tail, expected) in [("결론", "결론"), ("", "Part one. Part two.")] {
+        let mut turn = Resumed::with_tool_reply(Some(tail)).await;
+        turn.proceed();
+        let read = async || {
+            output::recorded_prompt(&turn.relay_dir, &turn.header, turn.turn.lease.key)
+                .map_err(|error| error.to_string())?
+                .filter(|prompt| prompt.output.activity.len() == 3)
+                .ok_or_else(|| "waiting for thought".to_owned())
+        };
+        let open = poll_within(read, WAIT_CAP, "activity").await.unwrap();
+        for _ in 0..2 {
+            let mut live = turn.live();
+            live.capture(turn.turn.root.path(), &open.output, None)
+                .unwrap();
+            live.drain_all(&turn.port, &Delivery).await.unwrap();
+        }
+        let posted = messages(&turn.port);
+        let texts = posted
+            .iter()
+            .map(|(_, text)| text.trim())
+            .collect::<Vec<_>>();
+        assert_eq!(texts.len(), 4, "{texts:?}");
+        assert_eq!(texts[1], "Part one.");
+        assert!(texts[2].contains("git status"));
+        assert_eq!(texts[3], "Part two.");
+        turn.proceed();
+        (&mut turn.running).await.unwrap().unwrap();
+        let end = output::recorded_prompt(&turn.relay_dir, &turn.header, turn.turn.lease.key)
+            .unwrap()
+            .unwrap();
+        let mut live = turn.live();
+        live.capture(turn.turn.root.path(), &end.output, end.terminal.as_ref())
+            .unwrap();
+        let plan = live.seal(&end, None, &[], None).unwrap();
+        assert_eq!(plan.done_body(), Some(expected));
     }
 }
 
@@ -407,7 +480,8 @@ async fn optional_translation_read_failure_is_consumed_before_terminal_delivery(
         await_within(turn.settle(), READ_TIMEOUT).await;
         let delivered = messages(&turn.port);
         assert_eq!(delivered[0].1, thought(ENGLISH));
-        assert_eq!(delivered[2].1, "Part one. Part two.");
+        assert_eq!(delivered[1].1.trim(), "Part one.");
+        assert_eq!(delivered[3].1, "Part two.");
         assert_eq!(turn.effects.releases.get(), 1);
         turn.running.await.unwrap().unwrap();
     }
@@ -469,9 +543,10 @@ async fn first_recovery_after_terminal_translates_both_existing_and_new_receipts
     assert_eq!(turn.thoughts(), [ENGLISH, SECOND]);
     let mut expected = messages(&turn.port);
     assert_eq!(expected[0].0, original);
-    assert_eq!(expected[2].1, "Part one. Part two.");
+    assert_eq!(expected[1].1.trim(), "Part one.");
+    assert_eq!(expected[3].1, "Part two.");
     expected[0].1 = thought(KOREAN);
-    expected[1].1 = thought(SECOND_KO);
+    expected[2].1 = thought(SECOND_KO);
     release.send(true).unwrap();
     turn.shows(KOREAN).await;
     turn.shows(SECOND_KO).await;
@@ -516,7 +591,7 @@ async fn completed_turn_releases_next_input_before_last_thought_translation_edit
             "re-requested first thought"
         );
         turn.shows(SECOND).await;
-        let original = messages(&turn.port)[1].0;
+        let original = messages(&turn.port)[2].0;
         turn.proceed();
         original
     };
@@ -526,8 +601,9 @@ async fn completed_turn_releases_next_input_before_last_thought_translation_edit
     assert_eq!(turn.edits(), 1);
     assert_eq!(turn.thoughts(), [KOREAN, SECOND]);
     let mut expected = messages(&turn.port);
-    assert_eq!(expected[1], (original, thought(SECOND)));
-    assert_eq!(expected[2].1, "Part one. Part two.");
+    assert_eq!(expected[2], (original, thought(SECOND)));
+    assert_eq!(expected[1].1.trim(), "Part one.");
+    assert_eq!(expected[3].1, "Part two.");
     let state = survey(turn.turn.root.path(), 7).unwrap().remove(0);
     assert_eq!(state.ended, Some(Stage::Complete));
     assert_eq!(
@@ -539,7 +615,7 @@ async fn completed_turn_releases_next_input_before_last_thought_translation_edit
     let translated = thought(SECOND_KO);
     let applied = turn.live().apply_translation(1, 0, translated.clone());
     assert!(!applied.unwrap());
-    expected[1].1 = translated;
+    expected[2].1 = translated;
     let decoy = Evidence {
         id: id(2000),
         channel: 7,
@@ -603,7 +679,7 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
             let unconfirmed = slow == SECOND;
             if unconfirmed {
                 turn.write_second().await;
-                *turn.port.next.lock().unwrap() = Some(Post::Unknown("ack missing".into()));
+                *turn.port.lose_ack_for.lock().unwrap() = Some(thought(SECOND));
                 *turn.port.minted.lock().unwrap() = Some(id(1001));
                 turn.port.messages.lock().unwrap().push(Evidence {
                     id: id(999),
