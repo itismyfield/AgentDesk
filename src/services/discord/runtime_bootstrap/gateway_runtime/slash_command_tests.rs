@@ -195,24 +195,8 @@ impl Rig {
         autocomplete: bool,
     ) -> Value {
         let options = run_bot_framework_options(run_bot_build_slash_commands());
-        let (root_name, child_name) = name
-            .split_once(' ')
-            .map_or((name, None), |(root, child)| (root, Some(child)));
-        let root_command = options
-            .commands
-            .iter()
-            .find(|c| c.name == root_name)
-            .unwrap();
-        let mut command_tree = vec![root_command];
-        if let Some(child) = child_name {
-            command_tree.push(
-                root_command
-                    .subcommands
-                    .iter()
-                    .find(|command| command.name == child)
-                    .unwrap(),
-            );
-        }
+        let registered = options.commands.iter().find(|c| c.name == name).unwrap();
+        let command_tree = [registered];
         let (manager, _) =
             serenity::gateway::ShardManager::new(serenity::gateway::ShardManagerOptions {
                 data: self.ctx.data.clone(),
@@ -228,10 +212,8 @@ impl Rig {
                 intents: serenity::GatewayIntents::empty(),
                 presence: None,
             });
-        let mut raw_options = focused.map_or(json!([]), |(parameter, value)| {
-            let choice = command_tree
-                .last()
-                .unwrap()
+        let raw_options = focused.map_or(json!([]), |(parameter, value)| {
+            let choice = registered
                 .parameters
                 .iter()
                 .find(|arg| arg.name == parameter)
@@ -243,9 +225,6 @@ impl Rig {
                 }
             }
         });
-        if let Some(child) = child_name {
-            raw_options = json!([{"type": 1, "name": child, "options": raw_options}]);
-        }
         let mut user = serenity::User::default();
         user.id = serenity::UserId::new(42);
         user.name = "slash-fixture".into();
@@ -253,7 +232,7 @@ impl Rig {
         let interaction_id = (millis - 1_420_070_400_000) << 22;
         let interaction: serenity::CommandInteraction = serde_json::from_value(json!({
             "id": interaction_id.to_string(), "application_id": discord_mock::BOT_ID.to_string(),
-            "data": {"id": "7678002", "name": root_name, "type": 1, "resolved": {}, "options": raw_options},
+            "data": {"id": "7678002", "name": name, "type": 1, "resolved": {}, "options": raw_options},
             "guild_id": "96326000999", "channel": self.payload, "channel_id": discord_mock::CHANNEL_ID.to_string(),
             "member": null, "user": user, "token": "fixture-token", "version": 1,
             "app_permissions": null, "locale": "en-US", "guild_locale": null,
@@ -387,17 +366,6 @@ fn wrong_provider_command_explains_which_bot_to_choose_once_ephemerally() {
         let content = replies[0]["data"]["content"].as_str().unwrap();
         assert!(content.contains("claude"), "{content}");
         assert!(content.contains("/cancel-queued"), "{content}");
-        rig.replies.lock().unwrap().clear();
-        let nested = rig
-            .invoke(&data(ProviderKind::Codex), "adk inspect", None)
-            .await;
-        assert_eq!(nested["replies"].as_array().unwrap().len(), 1);
-        assert!(
-            nested["replies"][0]["data"]["content"]
-                .as_str()
-                .unwrap()
-                .contains("/adk inspect")
-        );
         rig.replies.lock().unwrap().clear();
         let allowed = rig.invoke(&data(ProviderKind::Claude), "pwd", None).await;
         assert_eq!(allowed["allowed"], true);
@@ -747,25 +715,14 @@ fn wrong_provider_autocomplete_answers_empty_without_running_the_handler() {
 #[test]
 fn registered_choices_cover_every_fixed_slash_parameter() {
     let commands = run_bot_build_slash_commands();
-    assert_eq!(commands.len(), 24);
-    let inspect = commands.iter().find(|c| c.name == "adk").unwrap();
-    assert_eq!(inspect.subcommands.len(), 1);
+    assert_eq!(commands.len(), 23);
     for (command, parameter, expected) in [
         ("tool-call", "action", vec!["on", "off", "status"]),
         ("thinking", "action", vec!["on", "off", "status"]),
         ("allowall", "action", vec!["on", "off", "status"]),
         ("usage", "period", vec!["ratelimit", "month"]),
-        (
-            "inspect",
-            "view",
-            vec!["last", "session", "prompt", "context", "recovery"],
-        ),
     ] {
-        let registered = commands
-            .iter()
-            .chain(&inspect.subcommands)
-            .find(|c| c.name == command)
-            .unwrap();
+        let registered = commands.iter().find(|c| c.name == command).unwrap();
         let parameter = registered
             .parameters
             .iter()

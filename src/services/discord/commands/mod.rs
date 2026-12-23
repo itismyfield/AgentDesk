@@ -33,7 +33,6 @@ mod fast_mode;
 #[cfg(test)]
 pub(in crate::services::discord) use fast_mode::fast_save_notice;
 mod help;
-mod inspect;
 mod model_picker;
 mod model_ui;
 mod node;
@@ -77,8 +76,7 @@ pub(in crate::services::discord) use config::{
     build_model_picker_embed_from_snapshot, channel_effort_level, channel_fast_mode_setting,
     channel_model_and_effort, clear_model_picker_pending, current_working_dir,
     effective_model_snapshot, model_picker_pending_to_override, parse_model_picker_custom_id,
-    resolve_model_for_turn, turn_launch_settings, update_channel_model_override,
-    would_channel_model_override_change,
+    turn_launch_settings, update_channel_model_override, would_channel_model_override_change,
 };
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
@@ -92,7 +90,6 @@ pub(in crate::services::discord) use diagnostics::{build_health_report, build_st
 pub(super) use diagnostics::{cmd_health, cmd_queue, cmd_status};
 pub(super) use fast_mode::cmd_fast;
 pub(super) use help::cmd_help;
-pub(super) use inspect::cmd_adk;
 pub(super) use model_picker::cmd_model;
 pub(super) use node::cmd_node;
 pub(in crate::services::discord) use node::{
