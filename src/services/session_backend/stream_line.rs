@@ -42,6 +42,7 @@ pub struct StreamLineState {
     pub turn_ended: bool,
     pub interrupted: bool,
     claude_prompts: OpenPrompts,
+    pub(crate) submitted_prompt: Option<String>,
 }
 
 impl StreamLineState {
@@ -98,8 +99,9 @@ fn process_stream_line_with_body_policy(
 
     let row = ClaudeRecord::new(&json);
     let classifier_stopped = tui_transcript
-        && state.claude_prompts.refused(row).is_some()
-        && state.claude_prompts.is_empty();
+        && state
+            .claude_prompts
+            .refusal_ends(row, state.submitted_prompt.as_deref());
     if classifier_stopped || row.turn_end() {
         state.turn_ended = true;
         state.interrupted |= classifier_stopped || row.kind == Kind::User;
