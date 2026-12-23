@@ -17,7 +17,8 @@ fn o_view(
         tmux_alive: true,
         bound_transcript_idle_secs: Some(idle),
         turn_age_secs: Some(turn_age),
-        o: Some(OTurn { witness, turn_open }),
+        turn_open,
+        o: Some(witness),
         ..Default::default()
     }
 }

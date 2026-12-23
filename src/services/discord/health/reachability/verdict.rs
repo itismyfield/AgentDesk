@@ -51,8 +51,6 @@ pub(in crate::services::discord) enum ReachabilityVerdict {
 /// receipt would have made the range `Reachable` instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum TransportUnknownEvidence {
-    /// A delivery lease for this incarnation was taken and never released.
-    UnreleasedDeliveryLease,
     /// The uncovered range spans a dcserver restart boundary (the crash window §-1.3b exists for).
     RestartBoundaryCrossed,
     /// A placeholder for the turn exists while its terminal receipt does not.
@@ -82,9 +80,6 @@ pub(in crate::services::discord) enum ReachabilityUnknownReason {
     ProviderUnresolved,
     /// The ladder resolved and the incarnation is not witnessed alive (the producer is the unknown here, not the transcript).
     IncarnationNotAliveWitnessed(NotAliveObligationState),
-    /// Two independently resolved coordinates name different files, or the
-    /// file under an established cursor changed identity.
-    TranscriptCoordinateDivergence,
     ReadTruncated,
     /// The receipt store could not be read — a malformed ledger is
     /// `Unknown`, never `Unreachable` (4987 §-1.4 counterexample 7).

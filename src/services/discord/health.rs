@@ -46,11 +46,9 @@ pub(crate) use channel_clear::ChannelClearError;
 mod runtime_resolve;
 mod session_enrichment;
 mod snapshot;
-pub(in crate::services::discord) mod tail_evidence;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod waiting_inputs;
-pub(in crate::services::discord) use tail_evidence::TailObservation;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
 mod transcript_binding_stall;
 #[cfg(test)]
@@ -232,31 +230,32 @@ pub struct HealthRegistry {
 
 struct UtilityBotRuntime {
     role: UtilityBotRole,
-    http: tokio::sync::Mutex<Option<Arc<serenity::Http>>>,
-    user_id: tokio::sync::Mutex<Option<(u64, u64)>>,
-    token_generation: AtomicU64,
+    client: tokio::sync::Mutex<Arc<UtilityBotClient>>,
+}
+
+#[derive(Default)]
+struct UtilityBotClient {
+    http: Option<Arc<serenity::Http>>,
+    user_id: tokio::sync::OnceCell<u64>,
 }
 
 impl UtilityBotRuntime {
+    async fn install(&self, http: Arc<serenity::Http>) {
+        *self.client.lock().await = Arc::new(UtilityBotClient {
+            http: Some(http),
+            ..Default::default()
+        });
+    }
+
     fn new(role: UtilityBotRole) -> Self {
         Self {
             role,
-            http: tokio::sync::Mutex::new(None),
-            user_id: tokio::sync::Mutex::new(None),
-            token_generation: AtomicU64::new(0),
+            client: Default::default(),
         }
     }
 }
 
 /// Result of resolving one utility bot's Discord user id.
-///
-/// `Unconfigured` is a stable absence: there is no HTTP client for that bot, so
-/// catch-up does not need to wait for an identity that this runtime cannot
-/// produce. `Unavailable` is deliberately distinct: a configured/current HTTP
-/// client exists, but Discord could not resolve its user id (or token rotation
-/// kept changing underneath the lookup). Callers that would make an irreversible
-/// sender-identity decision must defer rather than treating that transient miss
-/// as "not this utility bot".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UtilityBotUserIdResolution {
     Resolved(u64),
@@ -315,7 +314,7 @@ impl HealthRegistry {
         &self,
         role: UtilityBotRole,
     ) -> Option<Arc<serenity::Http>> {
-        self.utility_bot(role).http.lock().await.clone()
+        self.utility_bot(role).client.lock().await.http.clone()
     }
 
     /// Test-only: installs a utility-bot client pointed at a mock Discord.
@@ -325,15 +324,19 @@ impl HealthRegistry {
         role: UtilityBotRole,
         http: Arc<serenity::Http>,
     ) {
-        *self.utility_bot(role).http.lock().await = Some(http);
+        self.utility_bot(role).install(http).await;
     }
 
     /// Test-only: resolves a utility bot to `id` for its current token without a Discord lookup.
     #[cfg(test)]
     pub(crate) async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
-        let runtime = self.utility_bot(role);
-        let generation = runtime.token_generation.load(Ordering::SeqCst);
-        *runtime.user_id.lock().await = Some((id, generation));
+        self.utility_bot(role)
+            .client
+            .lock()
+            .await
+            .user_id
+            .set(id)
+            .unwrap();
     }
 
     /// Snapshot the announce-role HTTP client. This role is where `Manage
@@ -545,9 +548,7 @@ impl HealthRegistry {
             let http = Arc::new(adk_runtime::services::discord_http::build_serenity_http(
                 &format!("Bot {token}"),
             ));
-            *runtime.http.lock().await = Some(http);
-            *runtime.user_id.lock().await = None;
-            runtime.token_generation.fetch_add(1, Ordering::SeqCst);
+            runtime.install(http).await;
             let ts = chrono::Local::now().format("%H:%M:%S");
             let emoji = runtime.role.log_emoji();
             tracing::info!("  [{ts}] {emoji} {bot_name} bot loaded for /api/discord/send routing");
@@ -562,93 +563,24 @@ impl HealthRegistry {
         &self,
         role: UtilityBotRole,
     ) -> UtilityBotUserIdResolution {
-        let runtime = self.utility_bot(role);
-        Self::utility_bot_user_id_resolution_from(
-            &runtime.http,
-            &runtime.user_id,
-            &runtime.token_generation,
-        )
-        .await
-    }
-
-    async fn utility_bot_user_id_resolution_from(
-        http_field: &tokio::sync::Mutex<Option<Arc<serenity::Http>>>,
-        user_id_field: &tokio::sync::Mutex<Option<(u64, u64)>>,
-        token_generation: &AtomicU64,
-    ) -> UtilityBotUserIdResolution {
-        for _ in 0..3 {
-            let current_generation = token_generation.load(Ordering::SeqCst);
-            if let Some((id, cached_generation)) = *user_id_field.lock().await
-                && cached_generation == current_generation
-            {
-                return UtilityBotUserIdResolution::Resolved(id);
-            }
-            let Some(http) = http_field.lock().await.clone() else {
-                return UtilityBotUserIdResolution::Unconfigured;
-            };
-            let observed_generation = token_generation.load(Ordering::SeqCst);
-            let user = match http.get_current_user().await {
-                Ok(user) => user,
-                Err(_) => {
-                    if Self::utility_bot_http_matches_current(http_field, &http).await {
-                        return UtilityBotUserIdResolution::Unavailable;
-                    }
-                    continue;
-                }
-            };
-            let id = user.id.get();
-            if Self::cache_utility_bot_user_id_if_current(
-                http_field,
-                user_id_field,
-                token_generation,
-                observed_generation,
-                &http,
-                id,
-            )
+        let client = self.utility_bot(role).client.lock().await.clone();
+        match client
+            .user_id
+            .get_or_try_init(|| async {
+                let http = client
+                    .http
+                    .as_ref()
+                    .ok_or(UtilityBotUserIdResolution::Unconfigured)?;
+                http.get_current_user()
+                    .await
+                    .map(|user| user.id.get())
+                    .map_err(|_| UtilityBotUserIdResolution::Unavailable)
+            })
             .await
-            {
-                return UtilityBotUserIdResolution::Resolved(id);
-            }
-        }
-        UtilityBotUserIdResolution::Unavailable
-    }
-
-    async fn utility_bot_http_matches_current(
-        http_field: &tokio::sync::Mutex<Option<Arc<serenity::Http>>>,
-        expected_http: &Arc<serenity::Http>,
-    ) -> bool {
-        http_field
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, expected_http))
-    }
-
-    async fn cache_utility_bot_user_id_if_current(
-        http_field: &tokio::sync::Mutex<Option<Arc<serenity::Http>>>,
-        user_id_field: &tokio::sync::Mutex<Option<(u64, u64)>>,
-        token_generation: &AtomicU64,
-        expected_generation: u64,
-        expected_http: &Arc<serenity::Http>,
-        id: u64,
-    ) -> bool {
-        if token_generation.load(Ordering::SeqCst) != expected_generation {
-            return false;
-        }
-        if !Self::utility_bot_http_matches_current(http_field, expected_http).await {
-            return false;
-        }
-        let mut cached_user_id = user_id_field.lock().await;
-        if token_generation.load(Ordering::SeqCst) != expected_generation {
-            return false;
-        }
-        if cached_user_id
-            .as_ref()
-            .is_none_or(|(_, cached_generation)| *cached_generation != expected_generation)
         {
-            *cached_user_id = Some((id, expected_generation));
+            Ok(id) => UtilityBotUserIdResolution::Resolved(*id),
+            Err(reason) => reason,
         }
-        true
     }
 }
 
