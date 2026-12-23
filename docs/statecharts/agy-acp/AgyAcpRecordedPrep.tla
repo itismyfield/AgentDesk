@@ -1,9 +1,9 @@
 ---- MODULE AgyAcpRecordedPrep ----
 EXTENDS Naturals, TLC
-CONSTANTS RetryUnknown, DualPublish
+CONSTANTS RetryUnknown, DualPublish, LeakCancel
 
 VARIABLES retry, selector, hosted, resident, enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop,
-          setup, relay, deadline, contextLost
+          setup, relay, deadline, contextLost, precheck
 turn == <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
 
 lifetime == <<setup, relay, deadline, contextLost>>
@@ -16,6 +16,7 @@ Init == /\ retry = 0 /\ selector = "old" /\ hosted = "None" /\ resident = "Unkno
         /\ legacy = FALSE /\ crossed = FALSE /\ controller = FALSE
         /\ permission = "none" /\ stop = "none"
         /\ setup = "none" /\ relay = "open" /\ deadline = "none" /\ contextLost = FALSE
+        /\ precheck = "unread"
 
 LegacyPost == /\ ~legacy /\ (~enabled \/ DualPublish) /\ (source = "none" \/ DualPublish)
               /\ legacy' = TRUE
@@ -166,6 +167,17 @@ NextLaunch == /\ hosted = "Retired" /\ ReadyForSuccessor /\ hosted' = "Successor
               /\ UNCHANGED <<turn, resident, lifetime>>
 
 Deferred == enabled /\ source = "none" /\ ~crossed
+AtPrecheck == hosted = "Bound" /\ relay = "open" /\ source = "admitted" /\ ~crossed
+Precheck == /\ AtPrecheck /\ precheck = "unread"
+            /\ precheck' \in {"quiet", "handover", "blocked"}
+            /\ UNCHANGED vars
+AnswerInherited == /\ AtPrecheck /\ precheck = "handover"
+                   /\ precheck' \in {"quiet", "cancelled"}
+                   /\ stop' = IF LeakCancel /\ precheck' = "cancelled" THEN "cancel" ELSE stop
+                   /\ UNCHANGED <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, hosted, resident, lifetime>>
+CancelInherited == /\ AtPrecheck /\ precheck = "cancelled"
+                   /\ precheck' \in {"quiet", "blocked"}
+                   /\ UNCHANGED vars
 UnsettledRetry == /\ hosted = "Bound" /\ relay = "open" /\ source = "admitted" /\ ~crossed
                   /\ source' = "none" /\ permit' = FALSE
                   /\ deadline' = "retry1"
@@ -196,8 +208,8 @@ TurnStep == LegacyPost \/ Prepare \/ ProviderWrote
         \/ PrepareCard \/ SendCard \/ ConfirmCard \/ UnjustifiedRetry
         \/ ControllerLost \/ Reattach \/ AskPermission \/ ReplyPermission \/ ForcePrompt
         \/ Seal \/ Complete \/ Boot \/ CustodyChecked \/ SixHoursQuiet \/ Retire
-Next == UnsealedCrash \/ UnsettledRetry \/ ReenterUnsent \/ RetireMismatchedQuiet \/ RetrySetup \/ PreservationNotice \/ DeliverRetry
-        \/ Launch \/ Bind \/ StartupReady \/ ResumeRejected \/ FreshSession \/ StartupFailed \/ Handoff
+Next == UnsealedCrash \/ ReenterUnsent \/ RetireMismatchedQuiet \/ RetrySetup \/ PreservationNotice
+        \/ Launch \/ Bind \/ StartupReady \/ ResumeRejected \/ FreshSession \/ StartupFailed
         \/ SpawnRejected \/ Fail \/ Observe \/ RetirePending \/ BootObservedUnsent \/ BootPendingInherit
         \/ StopPrompt \/ ExactTerminal \/ EofOrExit \/ ExpireCancel \/ ForceRetirement \/ ReapAndSeal
         \/ RetireFailedBound \/ NextLaunch \/ (TurnStep /\ UNCHANGED <<hosted, resident, lifetime>>)
@@ -220,8 +232,13 @@ MediaEnd ==
     /\ \E result \in {"clear","ordinary","budget"} :
           selector' = IF result = "ordinary" THEN selector ELSE "none"
     /\ UNCHANGED retry /\ ExactTerminal
-Step == (Next /\ UNCHANGED <<retry, selector>>) \/ MediaRetry \/ MediaEnd
-Spec == Init /\ [][Step]_<<vars, retry, selector>> /\ WF_vars(RetirePending) /\ WF_vars(NextLaunch)
+Step == \/ (Next /\ UNCHANGED <<retry, selector, precheck>>)
+        \/ ((Precheck \/ AnswerInherited \/ CancelInherited) /\ UNCHANGED <<retry, selector>>)
+        \/ (Handoff /\ precheck = "quiet" /\ UNCHANGED <<retry, selector, precheck>>)
+        \/ (UnsettledRetry /\ precheck = "blocked" /\ precheck' = "unread" /\ UNCHANGED <<retry, selector>>)
+        \/ (DeliverRetry /\ precheck' = "quiet" /\ UNCHANGED <<retry, selector>>)
+        \/ ((MediaRetry \/ MediaEnd) /\ UNCHANGED precheck)
+Spec == Init /\ [][Step]_<<vars, retry, selector, precheck>> /\ WF_vars(RetirePending) /\ WF_vars(NextLaunch)
         /\ WF_vars(StartupFailed) /\ WF_vars(ExpireCancel) /\ WF_vars(ForceRetirement)
         /\ WF_vars(ReapAndSeal) /\ WF_vars(BootPendingInherit)
 
@@ -247,6 +264,7 @@ OneCardPost == posts <= 1 /\ retry <= 1 /\ (retry = 1 => crossed)
 SealOnlyAfterExactEnd == plan => Closed
 UnsentNeverDispatched == source = "failed_setup" => ~crossed
 ExitRequiresHandoff == source = "failed_exit" => crossed
+PromptNeedsQuiet == crossed => precheck = "quiet"
 NoPrematureControl == (controller \/ stop # "none" \/ permission # "none") => crossed
 RetirementKeepsCustody == retired => scan /\ staged /\ plan /\ quiet
                                     /\ card \in {"none", "confirmed"} /\ ~permit
