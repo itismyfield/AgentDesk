@@ -23,6 +23,28 @@ use crate::services::tui_o::writer::DeliveryLease;
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
+type OpenTurn = (TurnKey, Uuid);
+type TurnTranslations = Arc<tokio::sync::Mutex<Translations>>;
+
+static TRANSLATIONS: Mutex<Vec<(OpenTurn, TurnTranslations)>> = Mutex::new(Vec::new());
+
+pub(super) fn translations_of(turn: OpenTurn) -> TurnTranslations {
+    let mut turns = TRANSLATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, translations)) = turns.iter().find(|(open, _)| *open == turn) {
+        return translations.clone();
+    }
+    let translations = TurnTranslations::new(Translations::new().into());
+    turns.push((turn, translations.clone()));
+    translations
+}
+
+fn end_translations(turn: OpenTurn) {
+    TRANSLATIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|(open, _)| *open != turn);
+}
+
 pub fn record_custody_scan(root: &Path, channels: impl IntoIterator<Item = u64>) {
     if channels
         .into_iter()
@@ -137,7 +159,8 @@ pub async fn recover_custody(
                     .and_then(|nonce| Uuid::parse_str(nonce).ok())
                     == Some(key.nonce)
             });
-            let mut translations = Translations::new();
+            let translations = translations_of((key, execution));
+            let mut translations = translations.lock().await;
             if same_turn
                 && host == Some(HostRecovery::SameExecution)
                 && let Some(open) = prompt.as_ref().filter(|prompt| prompt.terminal.is_none())
@@ -210,6 +233,9 @@ pub async fn recover_custody(
                     })?);
                 }
                 drop(vacant);
+            }
+            if plan.is_some() {
+                end_translations((key, execution));
             }
         }
         match activity.drain_all(port, delivery).await {
@@ -383,6 +409,7 @@ pub(super) fn close_turn(
         (current == epoch).then(|| {
             let closed = Journal::close_cleared(root, turn.lease, turn.execution, only_unsealed)?;
             if closed {
+                end_translations((turn.lease.key, turn.execution));
                 crate::services::tui_o::alarm::AlarmRouter::for_process(None, None)
                     .clear_agy_post(turn.lease.key, None);
             }
@@ -462,6 +489,7 @@ pub(super) fn seal_unbound(
     LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
         .and_then(|mut activity| activity.seal_unsent())
         .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;
+    end_translations((lease.key, execution));
     Ok(())
 }
 
