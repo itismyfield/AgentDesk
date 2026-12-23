@@ -906,9 +906,9 @@ mod tests {
         for (index, call) in writes.iter().enumerate() {
             let body: Value = serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
             let status = ["진행 중", "완료"][index % 2];
-            let description = if index < 2 { "\nSkill audit" } else { "" };
-            let card = format!("**백그라운드 서브에이전트 · {status}**{description}");
-            assert_eq!(body["content"], card);
+            let title = if index < 2 { "Skill audit" } else { LABEL };
+            let text = body["components"][0]["components"][0]["content"].as_str().unwrap();
+            assert!(text.starts_with(&format!("**{title}**\n-# {LABEL} · {status} · ")), "{text}");
         }
     }
 }

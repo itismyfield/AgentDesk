@@ -509,24 +509,13 @@ async fn reclaim_subagent_card(
         None => "알 수 없음",
     };
     let text = text.replacen(&open, &label(target), 1);
-    if boxed.is_some() {
+    let edit = if boxed.is_some() {
         let body = subagent_message(&text, target, parts.get(1).cloned());
-        let edit = super::http::dispatch_channel_edit(http, channel, id, body).await;
-        return edit.map_or_else(|error| super::http::is_unknown_message(&error), |_| true);
-    }
-    match super::gateway::edit_outbound_message_classified(
-        http.clone(),
-        shared.clone(),
-        channel,
-        id,
-        &text,
-    )
-    .await
-    {
-        Ok(()) => true,
-        Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_)) => true,
-        Err(_) => false,
-    }
+        super::http::dispatch_channel_edit(http, channel, id, body).await
+    } else {
+        super::http::edit_channel_message(http, channel, id, &text).await
+    };
+    edit.map_or_else(|error| super::http::is_unknown_message(&error), |_| true)
 }
 
 /// Track a live status card for restart finalization through the orphan store.
