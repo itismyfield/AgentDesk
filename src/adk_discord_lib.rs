@@ -110,7 +110,6 @@ pub mod services {
     pub(crate) use adk_engine::services::turn_orchestrator;
     pub(crate) use adk_runtime::services::agent_identity;
     pub(crate) use adk_runtime::services::agent_protocol;
-    pub(crate) use adk_runtime::services::agent_recovery;
     pub(crate) use adk_runtime::services::agy_acp;
     pub(crate) use adk_runtime::services::channel_roles;
     pub(crate) use adk_runtime::services::claude;
@@ -458,7 +457,6 @@ pub mod services {
         };
         pub(crate) use receipt_settle::settle_v2_drops;
         pub(in crate::services::discord) use recovery_engine as recovery;
-        pub(in crate::services::discord) use recovery_known_ids::queued_message_ids;
         #[allow(unused_imports)]
         pub(in crate::services) use relay_coord::TmuxRelayCoord;
         use serenity::{ChannelId, MessageId, UserId};

@@ -105,7 +105,7 @@ fn auth_projection_has_no_document_escape_or_recovery_publication() {
         .split("fn read_document_at(")
         .nth(1)
         .unwrap()
-        .split("trait RecoveryEffects")
+        .split("fn load_runtime_document_at(")
         .next()
         .unwrap();
     for forbidden in ["load_runtime", "install_catalog", "clear_catalog"] {
@@ -177,13 +177,13 @@ fn projected_bindings_preserve_primary_overrides_unknown_providers_and_dangling_
 }
 
 #[test]
-fn runtime_queries_reject_recovery_invalid_while_auth_read_keeps_the_projection() {
+fn runtime_queries_reject_an_unknown_channel_agent_while_auth_read_keeps_the_projection() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let path = crate::runtime_layout::org_schema_path(runtime.path());
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
-    let content = "version: 1\nagents:\n  coder:\n    display_name: Coder\n    provider: codex\n    recovery: {enabled: true, fallback_agent_id: absent}\nchannels:\n  by_id:\n    '42': {agent: coder}\nprovider_auth_primary_profiles: {codex: default}\nprovider_auth_fallbacks:\n  codex: {enabled: false}\n";
+    let content = "version: 1\nagents:\n  coder:\n    display_name: Coder\n    provider: codex\nchannels:\n  by_id:\n    '42': {agent: absent}\nprovider_auth_primary_profiles: {codex: default}\nprovider_auth_fallbacks:\n  codex: {enabled: false}\n";
     fs::write(&path, content).unwrap();
     let auth = read_org_schema(&path).unwrap().unwrap();
     assert_eq!(auth.bindings.len(), 2);
@@ -193,11 +193,7 @@ fn runtime_queries_reject_recovery_invalid_while_auth_read_keeps_the_projection(
     assert!(queries::provider_auth_catalog().is_empty());
     assert!(queries::provider_auth_primary_profiles().is_empty());
     assert!(queries::list_profile_bindings().is_empty());
-    fs::write(
-        &path,
-        content.replace("enabled: true, fallback_agent_id: absent", "enabled: false"),
-    )
-    .unwrap();
+    fs::write(&path, content.replace("absent", "coder")).unwrap();
     assert_eq!(
         queries::provider_auth_primary_profiles()["codex"],
         "default"

@@ -4,7 +4,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub const DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT: i32 = 3;
-const HEADLESS_FAILURE_NOTICE_LIMIT_MAX: i32 = 100;
 const RUN_SPEC_VERSION: i64 = 1;
 
 mod provider_choice;
@@ -208,31 +207,6 @@ pub fn definition_for_patch(
         }
         (None, None) if requested_runner.is_some() => Err("runner requires execution_mode".into()),
         _ => Ok(None),
-    }
-}
-
-pub fn notice_limit_for_create(limit: Option<i32>) -> Result<i32, String> {
-    match limit {
-        None => Ok(DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT),
-        Some(value) => checked_notice_limit(value),
-    }
-}
-
-pub fn notice_limit_for_patch(limit: Option<Option<i32>>) -> Result<Option<i32>, String> {
-    match limit {
-        None => Ok(None),
-        Some(None) => Err("headless_failure_notice_limit cannot be null".into()),
-        Some(Some(value)) => checked_notice_limit(value).map(Some),
-    }
-}
-
-fn checked_notice_limit(value: i32) -> Result<i32, String> {
-    if (1..=HEADLESS_FAILURE_NOTICE_LIMIT_MAX).contains(&value) {
-        Ok(value)
-    } else {
-        Err(format!(
-            "headless_failure_notice_limit must be between 1 and {HEADLESS_FAILURE_NOTICE_LIMIT_MAX}"
-        ))
     }
 }
 
@@ -464,23 +438,6 @@ mod tests {
             for source in [None, Some("daily.js")] {
                 assert!(definition_for_create(Some(mode), Some(&command), None, source).is_err());
             }
-        }
-    }
-
-    #[test]
-    fn notice_limit_defaults_to_three_and_rejects_null_or_out_of_range() {
-        assert_eq!(notice_limit_for_create(None), Ok(3));
-        assert_eq!(notice_limit_for_create(Some(1)), Ok(1));
-        assert_eq!(notice_limit_for_create(Some(100)), Ok(100));
-        assert_eq!(notice_limit_for_patch(None), Ok(None));
-        assert_eq!(notice_limit_for_patch(Some(Some(7))), Ok(Some(7)));
-        for rejected in [
-            notice_limit_for_create(Some(0)),
-            notice_limit_for_create(Some(101)),
-            notice_limit_for_patch(Some(None)).map(|_| 0),
-            notice_limit_for_patch(Some(Some(0))).map(|_| 0),
-        ] {
-            assert!(rejected.is_err(), "{rejected:?}");
         }
     }
 }

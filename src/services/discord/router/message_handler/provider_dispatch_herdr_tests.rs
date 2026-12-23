@@ -932,7 +932,6 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         model: None,
         native_fast_mode: None,
         effort: None,
-        codex_goals: None,
         compact_percent: None,
         compact_lower_bound_tokens: 0,
         compact_token_limit: None,
