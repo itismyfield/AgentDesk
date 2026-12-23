@@ -238,28 +238,26 @@ fn claimed_turn(
         });
         let _launch = crate::services::claude_tui::owner_input::install_launch(launch);
         let (sender, receiver) = std::sync::mpsc::channel();
-        let result = crate::services::tui_o::exact_submission::dispatch(|| {
-            herdr_turn::dispatch::execute(
-                HerdrTurn {
-                    pool: &fx.pool,
-                    owner: fx.owner.clone(),
-                    channel_id: CHANNEL,
-                    endpoint,
-                    row: Some(&row),
-                    prompt: &text,
-                    working_dir: fx.cwd.path().to_str().unwrap(),
-                    session_id: None,
-                    force_fresh: false,
-                    system_prompt: None,
-                    model: None,
-                    effort: None,
-                    hook_endpoint: Some("http://127.0.0.1:1".into()),
-                    cancel: None,
-                },
-                &ports,
-                sender,
-            )
-        });
+        let result = herdr_turn::dispatch::execute(
+            HerdrTurn {
+                pool: &fx.pool,
+                owner: fx.owner.clone(),
+                channel_id: CHANNEL,
+                endpoint,
+                row: Some(&row),
+                prompt: &text,
+                working_dir: fx.cwd.path().to_str().unwrap(),
+                session_id: None,
+                force_fresh: false,
+                system_prompt: None,
+                model: None,
+                effort: None,
+                hook_endpoint: Some("http://127.0.0.1:1".into()),
+                cancel: None,
+            },
+            &ports,
+            sender,
+        );
         fx.finished.store(true, Ordering::SeqCst);
         let _: Vec<_> = receiver.try_iter().collect();
         player.join().unwrap();
