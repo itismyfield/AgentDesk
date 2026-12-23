@@ -499,3 +499,36 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
         assert!(!old.still_expired());
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn resume_failure_archives_the_replaced_cached_session_pg() {
+    use super::reset_shared_for_retry;
+    use crate::services::discord::{
+        adk_session, make_shared_data_for_tests_with_storage, shared_state::test_rest,
+        test_fixtures::archive_tests::ArchiveMock,
+    };
+    use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude::ChannelId;
+    let _host = crate::config::pin_runtime_host_for_test();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(871_594);
+    let id = uuid::Uuid::new_v4().to_string();
+    let key = adk_session::build_namespaced_session_key(&shared.token_hash, &provider, "fixture-retry");
+    sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, claude_session_id) VALUES ($1, 'claude', 'idle', $2, $3)")
+        .bind(&key).bind(channel.to_string()).bind(&id).execute(&pool).await.unwrap();
+    shared.core.lock().await.session_entry(channel).session_id = Some(id.clone());
+    let archive = ArchiveMock::start(channel.get()).await;
+    let _rest = test_rest::install(archive.discord.http.clone());
+    let old = reset_shared_for_retry(&shared, &provider, channel, Some(&key), None).await;
+    assert_eq!(old.as_deref(), Some(id.as_str()));
+    assert!(shared.core.lock().await.sessions[&channel].session_id.is_none());
+    archive.archived_once().await;
+    assert_eq!(reset_shared_for_retry(&shared, &provider, channel, Some(&key), None).await, None);
+    archive.no_new_archive(1).await;
+    pool.close().await;
+    db.drop().await;
+}

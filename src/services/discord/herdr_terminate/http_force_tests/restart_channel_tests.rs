@@ -1365,8 +1365,12 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         assert_eq!(node.effects(&rig).await.closes(), 0);
         assert_eq!(known_thread_parent(channel()), Some(parent.get()));
 
+        let archive = crate::services::discord::test_fixtures::archive_tests::ArchiveMock::start_from(CHANNEL, parent.get(), parent_name).await;
+        let archive_rest = adk_discord::services::discord::shared_state::test_rest::install(archive.discord.http.clone());
         let previous = tokio::time::timeout(WAIT, invoke(&opts))
             .await.expect("resume must not wait on its own transition lock").unwrap();
+        archive.archived_once().await;
+        drop(archive_rest);
         assert!(previous.auto_selected);
         assert_eq!(previous.target_session_id, previous_sid);
         assert_eq!(previous.target_cwd, prior.to_str().unwrap());

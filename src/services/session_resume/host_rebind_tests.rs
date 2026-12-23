@@ -89,6 +89,16 @@ fn resume_production_path_clears_stale_binding_and_rebinds_runtime() {
             .register("claude".to_string(), Arc::clone(&shared))
             .await;
         let channel_id = ChannelId::new(4_794_101);
+        #[cfg(unix)]
+        let archive =
+            crate::services::discord::test_fixtures::archive_tests::ArchiveMock::start(
+                channel_id.get(),
+            )
+            .await;
+        #[cfg(unix)]
+        let _rest = adk_discord::services::discord::shared_state::test_rest::install(
+            archive.discord.http.clone(),
+        );
         let tmux = "AgentDesk-claude-resume-production-path";
         let unrelated = "AgentDesk-claude-resume-unrelated";
         let session_key = &channel_key(&shared, tmux);
@@ -205,6 +215,27 @@ fn resume_production_path_clears_stale_binding_and_rebinds_runtime() {
         assert_eq!(durable.0.as_deref(), Some(target_cwd));
         assert_eq!(durable.1.as_deref(), Some(target_session_id));
         assert_eq!(durable.2.as_deref(), Some(target_session_id));
+
+        #[cfg(unix)]
+        {
+            archive.archived_once().await;
+            let repeated = perform_resume_rebind(
+                &pool,
+                Some(&registry),
+                session_key,
+                Some(ProviderKind::Claude),
+                Some(channel_id),
+                tmux,
+                &ResumePreviousOptions {
+                    session_id: Some(target_session_id.into()),
+                    cwd: Some(target_cwd.into()),
+                },
+            )
+            .await
+            .expect("same session resume");
+            assert_eq!(repeated.target_session_id, target_session_id);
+            archive.no_new_archive(1).await;
+        }
 
         pool.close().await;
         pg_db.drop().await;
