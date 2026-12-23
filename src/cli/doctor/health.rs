@@ -205,7 +205,7 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             Error,
             NotFixable,
             "database is unavailable".to_string(),
-            "check Postgres/SQLite availability and server logs".to_string(),
+            "check Postgres availability and server logs".to_string(),
         ),
         // #4515 PR2: worker-local recovery circuit reasons.
         ["worker_local_loop_owned_terminated", worker] => reason(
@@ -445,7 +445,7 @@ mod health_classification_tests {
                     "severity": "error",
                     "fix_safety": "not_fixable",
                     "summary": "database is unavailable",
-                    "next_step": "check Postgres/SQLite availability and server logs",
+                    "next_step": "check Postgres availability and server logs",
                 }]
             })
         );

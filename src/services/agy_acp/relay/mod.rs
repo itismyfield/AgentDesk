@@ -5,6 +5,9 @@ mod cancel;
 mod idle;
 mod journal;
 pub mod launch;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../lifecycle_tests.rs"]
+pub mod lifecycle_tests;
 #[cfg(test)]
 mod normalization_tests;
 pub mod output;

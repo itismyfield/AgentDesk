@@ -8,8 +8,6 @@ pub mod file_sync;
 pub use adk_base::domain::fix_safety;
 pub use adk_base::domain::host_observation;
 pub mod human_input;
-#[cfg(unix)]
-pub use adk_base::domain::intake_consent;
 pub use adk_base::domain::intake_identity;
 pub use adk_base::domain::lifecycle;
 pub use adk_base::domain::memory;

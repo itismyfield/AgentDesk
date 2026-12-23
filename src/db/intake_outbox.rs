@@ -226,8 +226,6 @@ pub(crate) mod pre_accept_sweep;
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::services::cluster::pre_accept_sweep::sweep_failed_pre_accept_once;
 
-pub mod consent_handoff;
-pub mod consent_projection;
 mod worker_status;
 pub(crate) use worker_status::claim_pending_for_worker;
 #[cfg(test)]

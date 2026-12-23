@@ -67,7 +67,6 @@ pub(super) fn decode(bytes: &[u8]) -> anyhow::Result<Decoded> {
     if schema > SCHEMA {
         return Ok(Decoded::Newer);
     }
-    // Schema zero had no mode; serde's default converts it to LegacyDedicated.
     let mut projection = value
         .get("projection")
         .cloned()

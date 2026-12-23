@@ -79,12 +79,8 @@ impl PlacedPendingTarget {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn with_reads(
-        mut self,
-        restore: fn(&dyn HerdrTransport, &HerdrEndpoint) -> RestoreResume,
-        os: Arc<dyn ProcessOs>,
-    ) -> Self {
-        self.target = self.target.with_reads(restore, os);
+    pub(crate) fn with_reads(mut self, os: Arc<dyn ProcessOs>) -> Self {
+        self.target = self.target.with_reads(os);
         self
     }
 

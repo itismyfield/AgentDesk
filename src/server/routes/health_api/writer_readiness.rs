@@ -152,8 +152,7 @@ mod tests {
         let _hosts = crate::config::session_hosts::force_for_test(
             Some("health-fixture"),
             &[(agy, "health-fixture")],
-        )
-        .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+        );
         let config = serde_json::from_value(json!({
             "server": {},
             "agents": [{

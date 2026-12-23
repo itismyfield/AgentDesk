@@ -287,14 +287,14 @@ design and the recorded relay's separate entry points.
 | Model transition | Code coordinate |
 |---|---|
 | `Arrive` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:188` |
-| `Spawn`, `SweepOrphan` | `src/services/agy_acp/actor.rs:206`, `src/services/agy_acp/child.rs:53`, `src/services/agy_acp/child.rs:133` |
+| `Spawn`, `SweepOrphan` | `src/services/agy_acp/actor.rs:206`, `src/services/agy_acp/child.rs`, `src/services/agy_acp/child.rs` |
 | `NewSession` | `src/services/agy_acp/actor.rs:344` |
 | `Reattach`, `ReattachRefused`, `LoadAnswered`, `ReplayOld` | Design resume and load alternatives. The resume codec is at `src/services/agy_acp/protocol.rs:50`. |
 | `SendPrompt` | `src/services/agy_acp/actor.rs:438` |
 | Uncancelled prompt stutters | `src/services/agy_acp/actor.rs:139` blocks for the next event with the open turn retained. |
 | `AgyResponds` | `src/services/agy_acp/actor.rs:281` matches the request. `src/services/agy_acp/actor.rs:393` finishes the prompt. |
 | `SteerErrored`, `StreamTick` | Steering and origin refresh are design transitions. The direct actor rejects a second turn at `src/services/agy_acp/actor.rs:207`. |
-| `AgyDies` | `src/services/agy_acp/child.rs:98`, `src/services/agy_acp/child.rs:102` → `src/services/agy_acp/actor.rs:186` → `src/services/agy_acp/actor.rs:150` |
+| `AgyDies` | `src/services/agy_acp/child.rs`, `src/services/agy_acp/child.rs:17` → `src/services/agy_acp/actor.rs:186` → `src/services/agy_acp/actor.rs:150` |
 | `UserStop`, `SendCancel` | `src/services/agy_acp/turn.rs:43` → `src/services/agy_acp/actor.rs:174` → `src/services/agy_acp/actor.rs:467` |
 | `CancelDeadline` | `src/services/agy_acp/actor.rs:53`, `src/services/agy_acp/actor.rs:131`, `src/services/agy_acp/actor.rs:150` |
 | `ZombieResponse` | `src/services/agy_acp/actor.rs:185` checks the incarnation, `src/services/agy_acp/actor.rs:281` pairs it with the request ID, and `src/services/agy_acp/actor.rs:493` clears the pending map when a child stops. |
@@ -310,7 +310,7 @@ design and the recorded relay's separate entry points.
 | Entry point | Runtime path |
 |---|---|
 | Human Antigravity turn admitted to the direct ACP driver | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:196` → `src/services/agy_acp/mod.rs:78` → `src/services/agy_acp/turn.rs:27` → `src/services/agy_acp/actor.rs:173`. Eligibility is checked at `stream_json_turn.rs:243`. |
-| Child stdout and waiter | `src/services/agy_acp/child.rs:89` and `:100` → incarnation-gated line, EOF and exit handling at `src/services/agy_acp/actor.rs:164` and `:182`. |
+| Child stdout and waiter | `src/services/agy_acp/child.rs` and `:100` → incarnation-gated line, EOF and exit handling at `src/services/agy_acp/actor.rs:164` and `:182`. |
 | Person stop, teardown or force stop | `src/services/discord/commands/text_commands/native_stop.rs:11` or `src/services/discord/health/recovery/runtime_stop.rs:67` → cancel-token check at `src/services/agy_acp/turn.rs:43` → turn-scoped control at `src/services/agy_acp/actor.rs:174`. |
 | Actor handle shutdown | `src/services/agy_acp/actor.rs:68` sends shutdown and `:142` exits the receive loop. |
 | Recorded Herdr endpoint and forwarded HTTP cancel | `src/services/herdr_launch.rs:503` and `src/services/session_host/create.rs:219` admit the recorded execution. `src/services/agy_acp/relay/launch.rs:176` reattaches by header. The HTTP path above checks the same execution before sending cancel. |
@@ -330,11 +330,11 @@ covers an ignored cancel, a normal cancel acknowledgement and force teardown.
 | Model transition | Code coordinates and entry points |
 |---|---|
 | `NativeInit`, `Arrive` | Human ACP admission enters `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:196`. `src/services/agy_acp/mod.rs:85` submits the turn through `src/services/agy_acp/turn.rs:27` and `src/services/agy_acp/actor.rs:174`. The destination actor initializes at `src/services/agy_acp/actor.rs:75`. |
-| `NativeSpawn` | A turn without a resident session starts the child at `src/services/agy_acp/actor.rs:207`. `src/services/agy_acp/child.rs:67` captures the transcript profile after the final child environment is applied. Profile resolution is at `src/services/agy_acp/child.rs:113`. |
+| `NativeSpawn` | A turn without a resident session starts the child at `src/services/agy_acp/actor.rs:207`. `src/services/agy_acp/child.rs` captures the transcript profile after the final child environment is applied. Profile resolution is at `src/services/agy_acp/child.rs:28`. |
 | `CreateSession` | Initialize and `session/new` replies reach `src/services/agy_acp/actor.rs:328` and `src/services/agy_acp/actor.rs:352`. |
 | `NativeSend` | No model write takes `src/services/agy_acp/actor.rs:434`. An applied model reply takes `src/services/agy_acp/actor.rs:384`. Both capture a baseline at `src/services/agy_acp/actor.rs:462` via `src/services/agy_acp/turn_outcome.rs:429`, then register the pending request before writing at `src/services/agy_acp/actor.rs:256`. |
 | `NativeErrorStep` | The child appends the SQLite step. The read boundary is the `idx > baseline` query at `src/services/agy_acp/turn_outcome.rs:397`. |
-| `NativeResponse`, discarded reply | The stdout reader at `src/services/agy_acp/child.rs:92` tags each line with its incarnation. `src/services/agy_acp/actor.rs:183` fences the child and `src/services/agy_acp/actor.rs:282` removes the matching request once. Replies from another child or for a missing request leave the turn open. |
+| `NativeResponse`, discarded reply | The stdout reader at `src/services/agy_acp/child.rs` tags each line with its incarnation. `src/services/agy_acp/actor.rs:183` fences the child and `src/services/agy_acp/actor.rs:282` removes the matching request once. Replies from another child or for a missing request leave the turn open. |
 | `NativeResponse`, matched reply | `src/services/agy_acp/actor.rs:394` handles the matching prompt reply. `src/services/agy_acp/actor.rs:514` checks the step through `src/services/agy_acp/turn_outcome.rs:467` and classifies it at `src/services/agy_acp/turn_outcome.rs:334`. A missing proof or unreadable log leaves the typed stop reason in force. |
 | `UserStop`, `SendCancel` | Stop intent reaches the token read at `src/services/agy_acp/turn.rs:43` and the actor notification at `src/services/agy_acp/actor.rs:473`. `src/services/agy_acp/turn.rs:153` gives that token priority at terminal output, including when the provider reply arrives before the actor sees the cancel. |
 | `CancelDeadline` | `src/services/agy_acp/actor.rs:132` detects expiry and `src/services/agy_acp/actor.rs:151` ends the child and settles the turn. |
@@ -489,3 +489,5 @@ The scoped checker matched all three expectations (`STEP_RC=0`). The existing re
 | `ReadRetiredProjection`, `ReplaceProjectionRow`, `ReconcileCleared` | `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:481` re-reads the durable journal and projects only the exact local retired execution and turn by SQL compare-and-swap. It is called after the durable clear in `src/services/discord/commands/control/clear_teardown.rs:253` and in the journal-channel scan at `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:330`. |
 | `SettleSession`, `ReleaseLease`, `WakeQueue` | `src/services/tui_o/writer/agy_delivery/mod.rs:309` settlement, `src/services/tui_o/writer/agy_delivery/mod.rs:343` lease release, `src/services/tui_o/writer/agy_delivery/mod.rs:350` queue wake; `src/services/discord/outbound/o_writer_io/agy.rs:309` `confirm_delivery`, `src/services/discord/outbound/o_writer_io/agy.rs:490` `wake_queue`. |
 | `Crash`, `Boot` | Process exit and `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs:7` `recover_pending` (boot and periodic). |
+
+<!-- doc-path-refs: removed src/services/agy_acp/actor.rs src/services/agy_acp/turn.rs -->

@@ -78,7 +78,7 @@ fn crash_then_next_input(case: Left) {
     rig.run_provider(&context, false);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
         .enable_all()
         .build()
         .unwrap();
