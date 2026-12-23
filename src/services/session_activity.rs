@@ -2,7 +2,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 
 use crate::db::session_status::{
     AWAITING_BG, AWAITING_USER, DISCONNECTED, IDLE, is_active_status, is_bg_wait_status,
-    is_terminal_status, is_user_wait_status, normalize_session_status,
+    is_terminal_status, is_user_wait_status, normalize_session_status, presence_status,
 };
 
 const REMOTE_HEARTBEAT_GRACE_SECS: i64 = 90;
@@ -12,6 +12,21 @@ pub struct EffectiveSessionState {
     pub status: &'static str,
     pub active_dispatch_id: Option<String>,
     pub is_working: bool,
+}
+
+impl EffectiveSessionState {
+    pub fn apply_presence(&mut self, raw: Option<&str>, busy: Option<bool>) {
+        if self.status == IDLE && raw.is_some_and(is_active_status) {
+            return;
+        }
+        if let Some(status) = presence_status(Some(self.status), busy) {
+            self.status = status;
+            self.is_working = status != IDLE;
+            if !self.is_working {
+                self.active_dispatch_id = None;
+            }
+        }
+    }
 }
 
 #[derive(Default)]

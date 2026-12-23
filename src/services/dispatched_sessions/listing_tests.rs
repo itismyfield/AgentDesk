@@ -334,6 +334,7 @@ async fn legacy_list_dispatched_sessions_pg(
             "last_heartbeat": last_heartbeat,
             "session_info": session_info_effective,
             "session_info_raw": session_info,
+            "status_raw": status,
             "dispatch_type": dispatch_type,
             "dispatch_row_status": dispatch_row_status,
             "delivery_state": delivery_state,
@@ -528,6 +529,14 @@ async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
             .unwrap();
         assert_eq!(recent["session_info"], "── 구현 dispatch ──");
         assert_eq!(recent["session_info_raw"], "── phase-gate dispatch ──");
+        if include_all {
+            let stale = actual
+                .iter()
+                .find(|row| row["session_key"] == "s410-remote:AgentDesk-claude-stale")
+                .unwrap();
+            assert_eq!(stale["status"], "idle");
+            assert_eq!(stale["status_raw"], "turn_active");
+        }
         assert_eq!(recent["delivery_state"], "codex_active");
         assert_eq!(recent["resolved_thread_channel_id"], "234567890123456");
     }
@@ -783,6 +792,9 @@ async fn listing_live_view_includes_idle_and_direct_input_pg() {
         ("awaiting_user", STALE),
         ("idle", STALE),
     ];
+    let stale_key = format!("{host}:AgentDesk-claude-listing-stale");
+    let expired = (chrono::Utc::now() - chrono::Duration::seconds(91)).to_rfc3339();
+    seed_session(&pool, &stale_key, "turn_active", Some(&expired), false).await;
     let terminal_statuses = ["aborted", "disconnected"];
     for (status, heartbeat) in direct_sessions {
         let key = format!("{host}:AgentDesk-claude-listing-{status}");
@@ -826,9 +838,15 @@ async fn listing_live_view_includes_idle_and_direct_input_pg() {
             assert_eq!(recovery["tmux_session"], name);
             assert_eq!(recovery["thread_channel_id"], "123456789012345");
         }
+        let stale = sessions
+            .iter()
+            .find(|row| row["session_key"] == stale_key)
+            .unwrap();
+        assert_eq!(stale["status"], "idle");
+        assert_eq!(stale["status_raw"], "turn_active");
         assert_eq!(
             sessions.len(),
-            direct_sessions.len(),
+            direct_sessions.len() + 1,
             "{path}: {sessions:?}"
         );
     }
