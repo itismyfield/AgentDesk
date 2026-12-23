@@ -216,7 +216,10 @@ mod tests {
             ),
             ("quota_exceeded", true),
             ("API Error: weekly limit reached", true),
-            ("You have reached your specified API usage limits. You will regain access on 2026-12-31 at 00:00 UTC.", true),
+            (
+                "You have reached your specified API usage limits. You will regain access on 2026-12-31 at 00:00 UTC.",
+                true,
+            ),
             ("You've hit your Opus usage limit", true),
             ("RESOURCE_EXHAUSTED", true),
             ("The proxy exceeded the rate limit", false),
