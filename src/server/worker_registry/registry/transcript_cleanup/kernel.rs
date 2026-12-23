@@ -423,6 +423,10 @@ fn unlink_verified(
     Ok((links > 0).then_some(after))
 }
 
+fn latest<'a>(relinked: &'a BTreeMap<(u64, u64), Stamp>, scanned: &'a Stamp) -> &'a Stamp {
+    relinked.get(&scanned.identity).unwrap_or(scanned)
+}
+
 fn codex_rollout(file: &File, candidate: &Candidate, held: &TranscriptProtection) -> bool {
     if candidate.path.extension().is_some_and(|ext| ext == "zst") {
         return zstd::stream::read::Decoder::new(file.take(2 * MAX_RECORD)).is_ok_and(
@@ -486,6 +490,7 @@ pub(super) fn cleanup(
         return report;
     }
     let (codex_known, agy_known) = protection();
+    let mut relinked = BTreeMap::new();
     for (candidates, known) in [(codex, codex_known), (agy, agy_known)] {
         let Some(known) = known else { continue };
         for candidate in candidates {
@@ -494,8 +499,12 @@ pub(super) fn cleanup(
             }
             if protected(&candidate, &known)
                 || !ancestor_ids(&candidate.path, home).is_ok_and(|ids| ids == candidate.ancestors)
-                || !snapshot(&candidate.path, now, candidate.agy)
-                    .is_ok_and(|files| files == candidate.files)
+                || !snapshot(&candidate.path, now, candidate.agy).is_ok_and(|files| {
+                    files.iter().eq(candidate
+                        .files
+                        .iter()
+                        .map(|(path, stamp)| (path, latest(&relinked, stamp))))
+                })
             {
                 continue;
             }
@@ -512,9 +521,8 @@ pub(super) fn cleanup(
                 continue;
             }
             let mut removed = true;
-            let mut shared = BTreeMap::new();
             for (path, before) in candidate.files.iter().rev() {
-                let before = shared.remove(&before.identity).unwrap_or(*before);
+                let before = *latest(&relinked, before);
                 let expected = path
                     .ancestors()
                     .skip(1)
@@ -536,8 +544,11 @@ pub(super) fn cleanup(
                     break;
                 };
                 if let Some(after) = after {
-                    shared.insert(after.identity, after);
-                } else if !before.dir {
+                    relinked.insert(after.identity, after);
+                    continue;
+                }
+                relinked.remove(&before.identity);
+                if !before.dir {
                     report.agy_freed_bytes = report.agy_freed_bytes.saturating_add(before.len);
                 }
             }

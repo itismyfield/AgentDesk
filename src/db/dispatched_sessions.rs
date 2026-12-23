@@ -152,14 +152,14 @@ pub async fn load_transcript_retained_session_ids_pg(
     load_bound_session_ids_pg(pool, Some(idle_limit)).await
 }
 
-const TRANSCRIPT_RETAINED: &str = "(GREATEST(last_heartbeat, last_tool_at, claude_session_id_recorded_at, created_at)
+const TRANSCRIPT_RETAINED: &str =
+    "(GREATEST(last_heartbeat, last_tool_at, claude_session_id_recorded_at, created_at)
         < NOW() - make_interval(secs => $1::FLOAT8)
-    AND (LOWER(BTRIM(status)) IN ('disconnected', 'aborted')
-        OR (LOWER(BTRIM(status)) = 'idle'
-            AND active_dispatch_id IS NULL AND active_children = 0
-            AND agentdesk_hosted_execution_deletable(hosted_execution)
-            AND NOT EXISTS (SELECT 1 FROM sessions child
-                WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL)))) IS NOT TRUE";
+    AND LOWER(BTRIM(status)) IN ('idle', 'disconnected', 'aborted')
+    AND active_dispatch_id IS NULL AND active_children = 0
+    AND agentdesk_hosted_execution_deletable(hosted_execution)
+    AND NOT EXISTS (SELECT 1 FROM sessions child
+        WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL)) IS NOT TRUE";
 
 pub async fn load_local_codex_retained_sources_pg(
     pool: &PgPool,
