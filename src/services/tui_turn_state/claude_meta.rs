@@ -288,15 +288,6 @@ impl IdleCompaction {
                 || compact_stdout(text))
     }
 
-    /// Unknown bookkeeping can preserve an existing end, but cannot supply one.
-    pub(crate) fn bookkeeping(row: ClaudeRecord<'_>) -> bool {
-        if row.opens_turn() {
-            return false;
-        }
-        row.note_unlisted();
-        true
-    }
-
     pub(crate) fn step(&mut self, row: ClaudeRecord<'_>) -> CompactionStep {
         use CompactionStep as Step;
         if row.sidechain {
@@ -341,13 +332,13 @@ impl IdleCompaction {
                 Step::ManualClosed
             }
             Self::Quiet { after_mode }
-                if (*after_mode && row.kind == Kind::PermissionMode) || Self::bookkeeping(row) =>
+                if (*after_mode && row.kind == Kind::PermissionMode) || row.bookkeeping() =>
             {
                 *after_mode = row.kind == Kind::Mode;
                 Step::Quiet
             }
             Self::Boundary { .. } | Self::Summary { .. } | Self::Command { .. }
-                if row.kind != Kind::User && Self::bookkeeping(row) =>
+                if row.kind != Kind::User && row.bookkeeping() =>
             {
                 Step::Inside
             }
@@ -511,8 +502,16 @@ impl<'a> ClaudeRecord<'a> {
             && !self.requests_tool()
     }
 
+    pub(crate) fn bookkeeping(self) -> bool {
+        if self.opens_turn() {
+            return false;
+        }
+        self.note_unlisted();
+        true
+    }
+
     pub(crate) fn preserves_turn_end(self) -> bool {
-        self.idle_metadata() || (self.kind == Kind::Other && IdleCompaction::bookkeeping(self))
+        self.idle_metadata() || (self.kind == Kind::Other && self.bookkeeping())
     }
 
     pub(crate) fn idle_metadata(self) -> bool {

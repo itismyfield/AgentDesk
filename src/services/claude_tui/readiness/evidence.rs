@@ -67,7 +67,7 @@ pub(super) struct Tail {
 impl Tail {
     fn unlisted(&mut self, record: ClaudeRecord<'_>) {
         self.empty = false;
-        if !IdleCompaction::bookkeeping(record) {
+        if !record.bookkeeping() {
             self.end = End::None;
         }
     }

@@ -1,7 +1,6 @@
 //! Only a confirmed local compact reservation can consume its own command output.
 use super::super::{Reservation, evidence::Stamp};
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
-use crate::services::tui_turn_state::IdleCompaction;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
@@ -76,7 +75,7 @@ pub(in super::super) fn read(
                 }
             }
             Kind::TurnDuration if output == Some(true) => {}
-            Kind::Attachment if IdleCompaction::bookkeeping(record) => {}
+            Kind::Attachment if record.bookkeeping() => {}
             _ if record.preserves_turn_end() => {}
             _ => return None,
         }
