@@ -123,6 +123,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
         crate::services::discord::outbound::o_writer_io::agy::recovery::recover_pending(
             &http_for_tmux,
             &shared_for_tmux2,
+            None,
         )
         .await;
         let ts = chrono::Local::now().format("%H:%M:%S");

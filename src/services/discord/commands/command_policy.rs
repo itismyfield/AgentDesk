@@ -190,7 +190,6 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
         ("/status", ReadOnly),
         ("/queue", ReadOnly),
         ("/usage", ReadOnly),
-        ("/adk", ReadOnly),
         ("/system-prompt", ReadOnly),
         ("/resume", Mutating),
         ("/skill", Mutating),

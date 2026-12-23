@@ -625,7 +625,7 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
                 async || {
                     #[cfg(unix)]
                     {
-                        crate::services::discord::outbound::o_writer_io::agy::recovery::recover_pending(&http, &shared).await;
+                        crate::services::discord::outbound::o_writer_io::agy::recovery::recover_pending(&http, &shared, None).await;
                         super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
                         super::super::turn_finalizer::active_supply::retry_channels(&shared)
                             .await;

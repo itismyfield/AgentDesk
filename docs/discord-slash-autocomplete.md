@@ -1,8 +1,8 @@
 # Discord 슬래시 명령 입력 전수표
 
-기준 main: `832254536a342caf0d94bf91abf281a93f43e2ce`. 실제 등록 진입점은
-`src/services/discord/runtime_bootstrap/framework_setup.rs:208`의
-`run_bot_build_slash_commands`다. 현행 최상위 명령은 24개이며 하위 명령은 1개다.
+초기 조사 기준 main: `832254536a342caf0d94bf91abf281a93f43e2ce`. 실제 등록 진입점은
+`src/services/discord/runtime_bootstrap/framework_setup.rs:117`의
+`run_bot_build_slash_commands`다. 현행 최상위 명령은 23개이며 하위 명령은 없다.
 파일 좌표는 이번 조각의 소스 기준이며 아래 경로는 `src/services/discord/` 기준이다. 인자가 없는 명령도 누락 판단을 위해 적었다.
 
 | 명령 | 인자 | 처리 | 코드 좌표 | 소유 레인 |
@@ -24,8 +24,6 @@
 | `/thinking` | `action` | Antigravity ACP 생각 줄: on / off / status. 켜면 완성된 줄만 표시 | `commands/tool_call.rs` (`cmd_thinking`) | #9630 |
 | `/effort` | `level` | autocomplete: 채널의 provider·모델이 지금 지원하는 effort 값 중 입력 prefix로 시작하는 값(Codex는 모델별, Claude ultra는 capability 확인 시). 직접 입력도 같은 검증을 지나며 미지원 값은 설정 변화 없이 거절 | `commands/tui_passthrough.rs:285` | #8109 |
 | `/compact` | 없음 | 대상 인자 없음 | `commands/tui_passthrough.rs:317` | #7678-1 |
-| `/adk` | 하위 명령 | inspect로 분기, 문자열 인자 없음 | `commands/inspect/mod.rs:60` | #7678-1 |
-| `/adk inspect` | `view` | 기존 choices: last / session / prompt / context / recovery | `commands/inspect/mod.rs:68` | #7678-1 |
 | `/queue` | `all` | Discord 기본 boolean UI, ID·이름 인자 아님 | `commands/diagnostics/mod.rs:66` | #7678-1 |
 | `/health` | 없음 | 대상 인자 없음 | `commands/diagnostics/mod.rs:13` | #7678-1 |
 | `/allowall` | `action` | 기존 choices: on / off / status, 소유 레인 착지 뒤 | `commands/config.rs:556` | #6486 |
