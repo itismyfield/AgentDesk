@@ -2,3 +2,6 @@ input-single-path/InputOwnershipFailoverIntake.cfg	InputOwnershipFailoverIntake	
 input-single-path/InputOwnershipFailoverIntakeBefore.cfg	InputOwnershipFailoverIntake	NoCrossNodeRedelivery	-
 input-single-path/InputOwnershipFailoverIntakeBeforeReverse.cfg	InputOwnershipFailoverIntake	NoCrossNodeRedelivery	-
 input-single-path/InputOwnershipFailoverIntakeIncident.cfg	InputOwnershipFailoverIntake	-	-
+input-single-path/InputOwnershipFailoverIntakeHoldBefore.cfg	InputOwnershipFailoverIntake	NoStandbyRun	-
+input-single-path/InputOwnershipFailoverIntakeExpiryBefore.cfg	InputOwnershipFailoverIntake	NoSilentDrop	-
+input-single-path/InputOwnershipFailoverIntakeHold.cfg	InputOwnershipFailoverIntake	-	-
