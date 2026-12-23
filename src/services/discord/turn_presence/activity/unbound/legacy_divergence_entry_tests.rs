@@ -161,6 +161,22 @@ async fn legacy_divergence_discord_input_behind_backlog_reaches_provider_pg() {
     if !crate::services::tui_o::cutover::test_override::in_empty_list_process(test) {
         return;
     }
+    discord_input(69_193_022, Some(MessageId::new(940_721_900_000_001))).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_divergence_discord_input_during_transition_queues_pg() {
+    let test = concat!(
+        module_path!(),
+        "::legacy_divergence_discord_input_during_transition_queues_pg"
+    );
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(test) {
+        return;
+    }
+    discord_input(69_193_023, None).await;
+}
+
+async fn discord_input(channel_id: u64, backlog: Option<MessageId>) {
     tracing_subscriber::fmt()
         .with_env_filter("agentdesk::services::discord=debug,agentdesk::services::cluster=info")
         .with_test_writer()
@@ -168,7 +184,7 @@ async fn legacy_divergence_discord_input_behind_backlog_reaches_provider_pg() {
         .expect("isolated entry subscriber");
     let api = discord::admin_host_guard::tests::Recorder::start().await;
     discord::internal_api::init(api.port, None);
-    let mut fixture = LegacyFixture::connect_and_migrate(69_193_022).await;
+    let mut fixture = LegacyFixture::connect_and_migrate(channel_id).await;
     Arc::get_mut(&mut fixture.rig.shared)
         .expect("the fixture still owns its runtime exclusively")
         .api_port = api.port;
@@ -186,8 +202,7 @@ async fn legacy_divergence_discord_input_behind_backlog_reaches_provider_pg() {
         .cached_bot_token
         .set("test-token".into())
         .unwrap();
-    let old_id = MessageId::new(940_721_900_000_001);
-    let new_id = MessageId::new(old_id.get() + 1);
+    let new_id = MessageId::new(940_721_900_000_002);
     let mut message = discord_mock::user_message(new_id.get(), "fresh Discord input after clear");
     message.channel_id = channel;
     {
@@ -229,8 +244,47 @@ async fn legacy_divergence_discord_input_behind_backlog_reaches_provider_pg() {
         "fixture must admit the real Discord author"
     );
     assert_eq!(fixture.observation().await, idle());
+    let author_id = message.author.id;
+    let data = Data {
+        shared: rig.shared.clone(),
+        token: "test-token".into(),
+        provider: ProviderKind::Claude,
+    };
+    let event = serenity::FullEvent::Message {
+        new_message: message,
+    };
+    let admit = || {
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            Box::pin(router::handle_event(&transport.ctx, &event, &data)),
+        )
+    };
+    let Some(old_id) = backlog else {
+        let before = mailbox_snapshot(&rig.shared, channel).await;
+        assert!(before.cancel_token.is_none() && before.intervention_queue.is_empty());
+        let transition = rig
+            .shared
+            .session_transition_locks
+            .lock(channel)
+            .lock_owned()
+            .await;
+        admit()
+            .await
+            .expect("transition contention blocked intake")
+            .unwrap();
+        let snapshot = mailbox_snapshot(&rig.shared, channel).await;
+        let ids: Vec<_> = snapshot
+            .intervention_queue
+            .iter()
+            .map(|item| item.message_id)
+            .collect();
+        assert_eq!(ids, [new_id]);
+        assert!(snapshot.cancel_token.is_none());
+        drop(transition);
+        return;
+    };
     let queued = Intervention {
-        author_id: message.author.id,
+        author_id,
         author_is_bot: false,
         message_id: old_id,
         queued_generation: discord::runtime_store::process_generation(),
@@ -251,21 +305,10 @@ async fn legacy_divergence_discord_input_behind_backlog_reaches_provider_pg() {
     assert!(enqueued.enqueued);
     let _first_result = input_result_for_tests((channel.get(), "backlog completed".into()));
     let mut first = ProviderProbe::arm(channel);
-    let data = Data {
-        shared: rig.shared.clone(),
-        token: "test-token".into(),
-        provider: ProviderKind::Claude,
-    };
-    let event = serenity::FullEvent::Message {
-        new_message: message,
-    };
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        Box::pin(router::handle_event(&transport.ctx, &event, &data)),
-    )
-    .await
-    .expect("the real Discord input did not finish admission")
-    .unwrap();
+    admit()
+        .await
+        .expect("the real Discord input did not finish admission")
+        .unwrap();
     let snapshot = mailbox_snapshot(&rig.shared, channel).await;
     let queued: Vec<_> = snapshot
         .intervention_queue

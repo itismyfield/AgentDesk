@@ -73,7 +73,7 @@ pub(super) async fn acquire_after_redirect_or_requeue(
                 channel_id = channel_id.get(),
                 "session transition is busy; preserving intake immediately as a durable queued intervention"
             );
-            race_loss::handle_race_loss_enqueue(
+            Box::pin(race_loss::handle_race_loss_enqueue(
                 http,
                 shared,
                 token,
@@ -94,7 +94,7 @@ pub(super) async fn acquire_after_redirect_or_requeue(
                 preserve_on_cancel,
                 race_loss::QueuedIntakeCause::SessionTransitionBusy,
                 route,
-            )
+            ))
             .await?;
             Ok(None)
         }
