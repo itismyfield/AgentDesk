@@ -48,10 +48,10 @@ falls back to install-action, as on hosted runners.
 
 | Tool | Version | Host path | Installed by |
 | --- | --- | --- | --- |
-| cargo-nextest | 0.9.149 | `/home/example/.cargo/bin/cargo-nextest` | runner `install.sh prepare` (digest pinned) |
+| cargo-nextest | 0.9.149 | `~adk-ci/.cargo/bin/cargo-nextest` | runner `install.sh prepare` (digest pinned) |
 | just | 1.51.0 | `/usr/local/bin/just` (root, 0755) | release tarball, checked against its `SHA256SUMS` |
 
-Check on the host: `sudo -u adk-ci /home/example/.cargo/bin/cargo-nextest nextest --version`
+Check on the host: `sudo -u adk-ci ~adk-ci/.cargo/bin/cargo-nextest nextest --version`
 and `/usr/local/bin/just --version`. To bump a version, change the install step
 and its `Check preinstalled` step together (`scripts/ci/preinstalled_tools_wiring.rb`
 rejects a mismatch). Then install the new prebuilt binary on the host. Until the
