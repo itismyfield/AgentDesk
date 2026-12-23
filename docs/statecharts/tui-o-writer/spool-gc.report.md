@@ -1,11 +1,12 @@
 # 끝난 세션 출력 사본 정리 (#10217)
 
 코드 SHA: 수정 전 `2c2b2332da33d0ead5070e2326eb42d0b5754d6a`, 수정 후 `234f7cfdd3f1675a181a42a61ea420d2ef7ef53d`.
+7일 만료(#10394)의 코드 SHA: 수정 전 `181d01422ba627ced0bbe37ac4465af8d20d7929`, 수정 후 `364ce495fbf77363ad67631d15b9f9b51dc29d07`.
 
 채널의 출력 사본(spool)은 64 MiB 조각으로 쌓이고 1 GiB에서 새 기록을 거절한다.
 수정 전에는 끝난 원본도 마지막 조각을 하나씩 남겼고, 봉인되지 않은 문장이 하나라도 있으면
 아무 원본도 정리하지 않았다. `WriterSpoolGc.tla`는 끝난 원본 넷과 쓰는 중인 원본 하나가
-상한을 꽉 채운 상태에서 시작한다.
+상한을 꽉 채운 상태에서 시작한다. `Expiry`가 비어 있으면 처음 7일이고, `"on"`이면 `done`과 `only`가 7일을 넘긴다.
 
 | 원본 | 상태 |
 |---|---|
@@ -26,18 +27,14 @@
 | `Halt` | `writer/rotation.rs`의 `stalled` 판정을 `collect_settled`가 정리 뒤에 읽는다. |
 | `Grow` | `writer/rotation/idle_reader.rs`가 자란 원본을 다시 연다. |
 | `Restart` | `store/spool.rs`의 `recover_source`, `writer/rotation/readers.rs`의 `resume` |
+| `Bind`, `Resolve`, `Follow` | 바인딩 로그의 커밋과 `writer/rotation.rs`의 `follow`. 아직 이름 없는 `Pending` 앞에서 멈춘다. |
+| `Quiet` | `store/spool.rs`의 `retained_spools`가 주는 마지막 기록 시각에 `SPOOL_RETENTION`을 더한 시각이 지남 |
+| `Postable` | `writer/rotation/spool_retention.rs`의 `undecided`. 적용하지 않은 바인딩이 있으면 7일이 지난 원본의 글만 보류한다. |
+| `Expire`, `Shut` | `writer/actor/expiry.rs`의 `expire_sources`. `retention_caught_up`과 `historical`을 모두 만족하는 원본의 알림(`Settled::Retention`), 본문(`output_expired`), 열린 턴을 닫는다. |
+| `Release`의 7일 조건 | `writer/input_notices/admission.rs`. 7일이 지난 행은 게시만 거절한다. |
+| `Key` | `store/ledger/input_notices/settlement.rs`의 `apply`. 늦게 온 UUID도 이미 닫힌 기록을 따른다. |
 
-```mermaid
-stateDiagram-v2
-    [*] --> 읽는중
-    읽는중 --> 끝남: 전환 뒤 10초 조용함
-    끝남 --> 조각유지: 보류된 알림, 봉인 안 된 본문, 열린 턴, 부모·후보, 증명 없는 갈래
-    조각유지 --> 증명완성: 막던 조건이 풀림, 또는 7일이 지나 알림·본문·턴을 만료로 닫음
-    끝남 --> 증명완성: 미게시 없음
-    증명완성 --> 조각0개: 정리 기록 뒤 삭제
-    조각0개 --> 조각0개: 재시작, 다시 게시할 행 없음
-    조각0개 --> 읽는중: 원본이 늦게 자람
-```
+[상태 차트](spool-gc.chart.mmd)
 
 | 구성 | 바꾼 것 | 깨진 안전 규칙 | 깨진 진행 규칙 |
 |---|---|---|---|
@@ -51,13 +48,24 @@ stateDiagram-v2
 | `DropUnsealed` | 봉인 안 된 본문의 사본도 정리 | `UnpublishedKept` | 없음 |
 | `DropParent` | 부모 원본도 정리 | `ParentKept` | 없음 |
 | `DropProof` | 증명 없는 갈래도 정리 | `EmptySourceOpens` | `EndedSpoolFreed`, `LateRowPosts`, `SentenceContinues` |
+| `Expire` | 7일 만료 수정 후 | 없음 | 없음 |
+| `ExpireBefore` | 7일 만료 수정 전. 아래 `Stale`·`Unheld`·`Keyed`·`Row`의 결함을 모두 가짐 | `LatestNeverExpires`, `QuietEndedNeverPosts` | `QuietEndedFreed` |
+| `ExpireStale` | 적용하지 않은 바인딩이 있어도 만료 | `LatestNeverExpires` | 없음 |
+| `ExpireUnheld` | 적용하지 않은 바인딩이 있어도 글을 보류하지 않음 | `QuietEndedNeverPosts` | 없음 |
+| `ExpireKeyed` | UUID가 없는 알림은 닫지 못함 | 없음 | `QuietEndedFreed` |
+| `ExpireRow` | 행의 나이만 보고 알림을 닫음 | `LatestNeverExpires` | 없음 |
+| `ExpireReopen` | 늦게 온 UUID가 닫힌 알림을 되살림 | `ExpiredStaysClosed` | 없음 |
+
+`LatestNeverExpires`는 바인딩 로그가 마지막으로 가리키는 원본을 닫지 않는지 본다. 아직 이름 없는 `Pending`이 마지막이면
+어느 원본도 닫지 않아야 한다. `QuietEndedNeverPosts`는 7일이 지난 끝난 원본의 글이 게시되지 않는지, `QuietEndedFreed`는
+그런 원본의 조각이 결국 모두 비는지, `ExpiredStaysClosed`는 닫힌 글이 재시작이나 UUID 보강 뒤에도 다시 게시되지 않는지 본다.
 
 `EmptySourceOpens`는 조각이 없는 원본이 커서 위치에서 다시 열리는 조건이다. 갈래는 완전한
 증명도 있어야 한다. 증명 없이 비운 갈래는 다시 증명할 수 없어 기동 때마다 부모 원본 파일을
 읽어야 하고, 그 파일이 없어지면 채널이 멈춘다. `NoDuplicatePost`는 재시작을 두 번까지 넣고
 각 단위가 한 번만 게시되는지 본다.
 
-TLC 1.7.4, `scripts/ci/statecharts_tlc.py`, 이 모델의 구성만: **10/10 일치, 미완료 0, STEP_RC=0**.
+TLC 1.7.4, `scripts/ci/statecharts_tlc.py`, 이 모델의 구성만: **17/17 일치, 미완료 0, STEP_RC=0**.
 
 모델 밖의 한계:
 
@@ -67,10 +75,12 @@ TLC 1.7.4, `scripts/ci/statecharts_tlc.py`, 이 모델의 구성만: **10/10 일
 - 쓰는 중인 원본 하나가 상한을 채우고 문장이 끝내 봉인되지 않는 경우는 풀지 않는다.
 - 턴을 닫지 못하고 끝난 원본은 늦은 종료 행에 시작 행이 필요하므로 7일 동안 조각을 모두 남긴다. 모델은 이 이력을
   `only`의 `open` 하나로 줄여 다루고, 늦은 종료 행의 게시는 Rust 시험이 확인한다.
-- 모델에는 시간이 없다. 보류된 알림, 봉인 안 된 본문, 열린 턴이 조각을 남긴다는 규칙과 `UnpublishedKept`는
-  끝난 원본의 사본이 마지막으로 기록된 지 7일이 되기 전까지만 제품과 같다. 그 뒤에는 `writer/actor/expiry.rs`의
-  `expire_sources`가 알림과 본문을 게시하지 않고 닫고 열린 턴을 버린 다음, 같은 정리 조건을 그대로 적용한다(#10394).
-  부모·후보와 증명 없는 갈래는 7일이 지나도 남는다. 이 만료는 Rust 시험이 확인한다.
+- 만료 구성은 `done`과 `only`만 나이를 먹인다. 부모·후보와 증명 없는 갈래가 7일이 지나도 남는다는 규칙은 나머지 구성과
+  Rust 시험이 확인한다.
+- 모델은 만료 판정과 장부 기록을 한 단계로 본다. 제품은 폴마다 판정한 직후 기록하므로, 그 사이에 커밋된 바인딩은
+  만료보다 나중에 일어난 일로 처리된다.
+- 바인딩 기록이 손상되어 최신 원본을 알 수 없으면 제품은 만료도 회수도 하지 않고 종전처럼 게시한다. 모델은 이 상태를 다루지 않는다.
+- 보류된 글이 이미 재전송을 기다리던 글이면, 바인딩이 적용될 때까지 채널의 다른 글도 함께 기다린다. 모델은 이 순서를 다루지 않는다.
 - 조각 경계, 파일 지문, 정산 증명의 형식은 Rust 시험이 확인한다.
 
 [모델](WriterSpoolGc.tla)
