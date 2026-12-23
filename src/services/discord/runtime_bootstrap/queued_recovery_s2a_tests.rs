@@ -441,3 +441,64 @@ async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_o
             .knows(native.get())
     );
 }
+
+#[cfg(unix)]
+fn legacy_fifo_item(id: u64) -> Intervention {
+    Intervention {
+        author_id: UserId::new(7),
+        author_is_bot: false,
+        message_id: MessageId::new(id),
+        queued_generation: 1,
+        source_message_ids: vec![MessageId::new(id)],
+        source_message_queued_generations: Vec::new(),
+        source_text_segments: Vec::new(),
+        text: format!("input {id}"),
+        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
+        created_at: std::time::Instant::now(),
+        reply_context: None,
+        has_reply_boundary: false,
+        merge_consecutive: false,
+        pending_uploads: Vec::new(),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn queued_recovery_legacy_preserves_fifo() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 891_601;
+    let _boot = crate::config::session_hosts::force_for_test(Some("node"), &[]);
+    let root = crate::config::runtime_root().unwrap();
+    let config = crate::runtime_layout::config_file_path(&root);
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(config, format!("server:\n  port: 8791\nagents:\n  - id: queue-legacy\n    name: queue-legacy\n    provider: claude\n    channels:\n      claude:\n        id: \"{channel}\"\n        name: queue-legacy\n")).unwrap();
+    let provider = ProviderKind::Claude;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let items = [legacy_fifo_item(channel + 1), legacy_fifo_item(channel + 2)];
+    crate::services::turn_orchestrator::save_channel_queue(
+        &provider,
+        &shared.token_hash,
+        ChannelId::new(channel),
+        &items,
+        None,
+    )
+    .unwrap();
+    let http = Arc::new(serenity::Http::new("Bot test-token"));
+    let result = restore_queued_work(&http, &shared, &provider).await;
+    assert!(
+        result.is_empty(),
+        "legacy_startup_junction_keeps_stale_card_result_contract"
+    );
+    let live = shared
+        .mailbox(ChannelId::new(channel))
+        .try_snapshot()
+        .await
+        .unwrap();
+    assert!(
+        live.intervention_queue
+            .iter()
+            .map(|item| item.message_id.get())
+            .eq([channel + 1, channel + 2]),
+        "legacy_startup_junction_original_fifo_contract"
+    );
+}

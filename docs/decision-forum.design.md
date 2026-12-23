@@ -345,3 +345,5 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 - 실제 gateway intent 승인, provider/announce 역할, forum/category 권한은 조회하지 않았다. 권한이 없으면 입력을 꾸며 만들지 않고 capture/projection/moderation 오류를 보인다.
 - #8125의 최종 thread/Herdr 정상화 helper 계약은 설계 기준 코드에 아직 없다. §13 P2-3의 최소 계약으로 확인한다.
 - 영구 PG/queue/Discord 장애·삭제된 글·moderation 권한 부재에서는 표시 수렴을 무조건 보장하지 않는다. commit 안 된 실행·종결을 성공으로 쓰지 않는다.
+
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/transport.rs -->

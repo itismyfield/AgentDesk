@@ -2,6 +2,8 @@
 
 기준 커밋: `b3006723b4f0cd9d850b9a479f2f1f3a8b582166`.
 
+현재 실행 설정과 사용자 기본 서버의 실제 운영 절차는 [herdr-user-default.md](herdr-user-default.md)를 우선한다. 아래 전용 모드·관리 설정 자동 보장 설명은 과거 기록이며 실행 절차로 사용하지 않는다.
+
 이 문서의 모든 `경로:줄` 좌표는 위 커밋을 가리킨다. `경로` (`심볼`) 형식 참조와 (삭제됨) 표기는 현재 main 기준이다. 코드 동작과 운영 정책을 구분한다. `[O-U-n]`은 추가 확인이 필요한 항목이며, §8.2의 방법과 완료 증거를 충족하기 전에는 완료로 기록하지 않는다.
 
 문서 작성은 지정 커밋의 정적 검토로만 수행했다. 파일·브랜치를 변경하지 않았고 cargo·시험·네트워크를 사용하지 않았다. `agentdesk.yaml`, `launchd.env`, 런타임 디렉터리의 값도 읽거나 기록하지 않았다. 아래 운영 명령과 검증 절차는 실행하지 않았다.
@@ -71,26 +73,26 @@ admission은 해당 프로세스의 공통 스위치다. 특정 채널만 멈추
 
 - 검증한 서버 바이너리를 버전별 경로에 고정하고 배포물 식별값을 운영 기록에 남긴다.
 - 클라이언트 업데이트와 실행 서버 바이너리 교체를 별도 작업으로 관리한다.
-- 무인 서버 교체·자동 재시작을 허용하지 않는다. 아래 config 자동 보장도 서버를 재시작·정지·reload하지 않는다.
+- 무인 서버 교체·자동 재시작을 허용하지 않는다.
 - 관리 대상 서버를 사용자 개인 Herdr 환경과 분리한다. named session 이름만으로 설정까지 분리된다고 가정하지 않는다.
-- 관리 config를 손으로 고치거나 `reload-config`를 복구 수단으로 쓰지 않는다. 관리 config는 아래 자동 보장만 고치며, 고친 내용은 실행 중 서버에 적용되지 않는다.
+- 아래 전용 서버 설정과 E7 검증은 과거 운영 기록이다. 사용자 기본 서버는 §2.1.2를 따른다.
 
-현재 adapter의 protocol은 22다. restore 설정 검증인 E7과 사용자 기본 서버 판정은 같은 판정 함수(`supported_herdr_server`)로 서버를 받는다. 조건은 pong의 `protocol=22`와 `MAJOR.MINOR.PATCH` 안정판 버전 **0.9.3 이상**이다. protocol 22만으로는 restore 동작을 측정하기 전인 0.9.0~0.9.2를 가를 수 없어 최소 버전을 둔다. 사전 배포판(`0.9.5-preview.…`)·빈 값·해석할 수 없는 버전은 거부한다. 일반 ping handshake는 protocol만 확인하며, 읽힌 pong의 protocol이 다르면 서버 부재가 아니라 지원하지 않는 서버(E7 `VersionNotVerified`, 사용자 기본 서버 `Unsupported`)로 거부한다. 새 herdr를 따라갈 때는 0.9.4·0.9.5 때처럼 변경 기록에서 pane 환경·ansi 렌더·`pane.close`·restore 설정이 바뀌었는지 보고, 실제 바이너리 시험(`ADK_TEST_HERDR_BIN`)을 그 버전으로 돌린다. protocol이 바뀌면 adapter 변경이 먼저다.
+현재 adapter의 protocol은 22다. `supported_herdr_server`가 사용자 기본 서버의 호환성을 판정한다. 조건은 pong의 `protocol=22`와 `MAJOR.MINOR.PATCH` 안정판 버전 **0.9.3 이상**이다. protocol 22만으로는 restore 동작을 측정하기 전인 0.9.0~0.9.2를 가를 수 없어 최소 버전을 둔다. 사전 배포판(`0.9.5-preview.…`)·빈 값·해석할 수 없는 버전은 거부한다. 일반 ping handshake는 protocol만 확인하며, 읽힌 pong의 protocol이 다르면 서버 부재가 아니라 지원하지 않는 서버(사용자 기본 서버 `Unsupported`)로 거부한다. 새 herdr를 따라갈 때는 0.9.4·0.9.5 때처럼 변경 기록에서 pane 환경·ansi 렌더·`pane.close`·restore 설정이 바뀌었는지 보고, 실제 바이너리 시험(`ADK_TEST_HERDR_BIN`)을 그 버전으로 돌린다. protocol이 바뀌면 adapter 변경이 먼저다.
 
-근거: `src/services/session_host/herdr/model.rs:13`, `:17`; `src/services/session_host/herdr/observe.rs:120`, `:163`.
+근거: `src/services/session_host/herdr/model.rs:12`, `:17`, `:21`, `src/services/session_host/herdr/transport.rs:319`, `src/services/session_host/herdr/policy/peer.rs:112`.
 
-관리 서버의 canonical config는 다음 바이트열이다. 마지막 줄의 줄바꿈도 포함한다.
+과거 전용 서버에서 E7이 요구한 canonical config는 다음 바이트열이었다. 마지막 줄의 줄바꿈도 포함한다.
 
 ```toml
 [session]
 resume_agents_on_restore = false
 ```
 
-E7은 `<herdr_home>/config.toml`의 내용, 서버 프로세스의 `HERDR_CONFIG_PATH`, `XDG_CONFIG_HOME=<herdr_home>/xdg`, 파일 수정 시각과 서버 시작 시각, socket peer의 PID·시작 식별을 함께 확인한다. config는 서버 시작보다 1초 넘게 앞서 작성되어 있어야 한다. AgentDesk가 config를 고친 경우에는 그 publication 기록 시각도 서버 시작보다 1초 넘게 앞서야 한다. 파일을 시작 후 다시 쓰거나 내용을 추가하면 검증을 통과한다고 가정하지 않는다.
+E7은 설정 내용과 수정 시각, 서버의 `HERDR_CONFIG_PATH`와 `XDG_CONFIG_HOME`, socket peer의 PID와 시작 식별을 확인했다. 설정 파일은 서버 시작보다 1초 넘게 앞서 작성되어야 했다.
 
-근거: `src/services/session_host/herdr/observe.rs:20`, `:125`, `:130`, `:138`.
+과거 근거는 [전용 서버의 설정과 프로세스 검증](https://github.com/itismyfield/AgentDesk/blob/a48223b7a73afc2e9e7902e260f3c0edf0a831b2/src/services/session_host/herdr/observe.rs#L109-L156)에 남아 있다.
 
-#### 2.1.1 전용(legacy_dedicated) endpoint의 config 자동 보장
+#### 2.1.1 전용(legacy_dedicated) endpoint의 config 자동 보장 (운영 종료)
 
 AgentDesk가 이 노드의 `legacy_dedicated` endpoint가 선언한 `<herdr_home>/config.toml`을 위 canonical 바이트로 맞춘다. 사람이 파일을 준비할 필요가 없다.
 
@@ -130,7 +132,7 @@ AgentDesk가 이 노드의 `legacy_dedicated` endpoint가 선언한 `<herdr_home
 
 #### 2.1.2 사용자 기본(user_default) endpoint
 
-사용자 개인 Herdr 서버의 config는 위 자동 보장의 대상이 아니다. 자동 writer는 개인 Herdr 설정을 바꾸지 않는다. 개인 설정 변경은 owner 동의 흐름으로만 하고, 적용 시점은 다음 서버 시작이다. 절차는 [herdr-user-default.md](herdr-user-default.md)를 따른다. doctor의 launchd job 점검도 전용 endpoint만 본다.
+사용자 개인 Herdr 서버의 config는 위 자동 보장의 대상이 아니다. 자동 writer는 개인 Herdr 설정을 바꾸지 않는다. 개인 설정은 실행 사용자가 직접 변경한다. 실제 권한과 적용 시점은 사용자 기본 서버의 proof 확인을 따른다. 절차는 [herdr-user-default.md](herdr-user-default.md)를 따른다.
 
 ### 2.2 AgentDesk·O·프로젝트·provider 환경
 
@@ -357,9 +359,9 @@ T3에서 관리형 tmux host와 복귀 경로를 퇴역했다. Herdr에서 처�
 
 [O-U-7] 이 저장소는 외부 Herdr 클라이언트 업데이트·attach의 호환성을 구현하지 않는다. 실제 사용할 클라이언트 버전 쌍을 격리 서버에서 측정한다. 클라이언트 분리·재연결 중 provider 프로세스와 AgentDesk 응답 회수가 유지되는지 확인한다.
 
-Adapter의 서버 식별은 socket peer PID와 OS 시작 식별을 사용한다. metadata, pane ID 또는 버전 문자열만으로 같은 서버 프로세스라고 판단하지 않는다. 일반 handshake는 protocol만 보고, E7·사용자 기본 서버 판정은 protocol과 최소 버전(0.9.3)을 함께 본다.
+Adapter의 서버 식별은 socket peer PID와 OS 시작 식별을 사용한다. metadata, pane ID 또는 버전 문자열만으로 같은 서버 프로세스라고 판단하지 않는다. 일반 handshake는 protocol만 보고, 사용자 기본 서버 판정은 protocol과 최소 버전(0.9.3)을 함께 본다.
 
-근거: `src/services/session_host/herdr/transport.rs:41`, `:80`, `:156`; `src/services/session_host/herdr/observe.rs:117`, `:153`.
+근거: `src/services/session_host/herdr/transport.rs:106`, `:313`, `:319`, `src/services/session_host/herdr/policy/peer.rs:112`, `:117`.
 
 ### 4.2 실행 서버 교체 — 별도 승인·정리
 
@@ -369,14 +371,14 @@ Adapter의 서버 식별은 socket peer PID와 OS 시작 식별을 사용한다.
 2. 영향을 받는 모든 실행을 정상 종료·retire하거나 별도 승인한 종료 절차를 수행한다. 살아 있는 실행을 보존해야 하면 교체를 연기한다.
 3. 서비스 관리자의 재기동 정책을 확인한다([O-U-1]). 정지 직후 자동으로 다시 뜨는 상태에서 바이너리 교체를 진행하지 않는다.
 4. 지정한 관리 서버만 정지한다. 저장소의 격리 서버 코드에는 `<HERDR_BIN> server stop`과 `<HERDR_BIN> server`가 사용된다. 이를 운영 서비스의 완성된 lifecycle 절차로 간주하지 않는다.
-5. 기존 바이너리와 설정·대화·배달 기록을 보존하고 새 서버를 명시적으로 기동한다. 현재 입력 재개에는 E7 조건(protocol 22, 0.9.3 이상 안정판)이 필요하다. protocol이 바뀐 서버는 adapter 검증·변경을 별도 작업으로 다룬다.
-6. **일반 제출 중단을 유지한 채 읽기 전용 검사를 마친다.** ping, socket 접근, 새 서버 식별, endpoint, E7 provenance 조건, row·hold를 확인한다. health 조회가 E7을 실행하는 것으로 가정하지 않는다.
+5. 기존 바이너리와 설정·대화·배달 기록을 보존하고 새 서버를 명시적으로 기동한다. 사용자 기본 서버에는 호환 조건(protocol 22, 0.9.3 이상 안정판)이 필요하다. protocol이 바뀐 서버는 adapter 검증·변경을 별도 작업으로 다룬다.
+6. **일반 제출 중단을 유지한 채 읽기 전용 검사를 마친다.** ping, socket 접근, 새 서버 식별, endpoint, 사용자 기본 서버의 프로세스 식별 정보, row·hold를 확인한다.
 7. **admission stop-file과 시작 환경의 정지 조건을 해제하고 dcserver를 재시작한다.** 설정된 시험 채널의 runtime에서 `admission="open"`과 준비 상태를 확인한 뒤 승인된 시험 입력만 보낸다. 첫 입력·후속 입력·원래 요청의 응답 회수를 검증한다. 시험 통과 후 일반 제출을 재개한다.
 8. 실패하면 일반 제출 중단을 유지하고 필요한 admission 정지를 다시 적용한다. 새 시험 실행의 종료·기록을 확인한 뒤 이전 바이너리로 되돌리는 절차를 적용한다. 이전 바이너리를 다시 띄웠다는 사실을 이전 provider 프로세스 복원으로 기록하지 않는다([O-U-5]).
 
 admission을 닫은 채 시험 입력을 요구하지 않는다. latch된 프로세스에서 stop-file만 제거해도 시험은 계속 거절될 수 있다. 재시작 후 `open`을 확인한 경우와 대조하는 검증을 [O-U-1]에 포함한다.
 
-근거: `src/services/turn_host.rs` (`configured_turn`); `src/services/session_host/herdr_gate.rs:635`; `src/services/herdr_admission.rs:48`, `:53`, `:78`; `scripts/e2e/tui_relay/herdr.py:92`; `src/server/routes/health_api/runtime_profile.rs:15`; `src/services/session_host/herdr/launch_host_real_tests.rs:48`, `:68`, `:92`; `src/services/session_host/herdr/model.rs:15`; `src/services/session_host/herdr/observe.rs:103`.
+근거: `src/services/turn_host.rs` (`configured_turn`); `src/services/session_host/herdr_gate.rs:635`; `src/services/herdr_admission.rs:48`, `:53`, `:78`; `scripts/e2e/tui_relay/herdr.py:92`; `src/server/routes/health_api/runtime_profile.rs:15`; `src/services/session_host/herdr/launch_host_real_tests.rs:48`, `:68`, `:92`; `src/services/session_host/herdr/model.rs:21`; `src/services/session_host/herdr/policy/peer.rs:112`.
 
 [O-U-5] provider 정상 종료, Herdr 서버 완전 종료·재기동 시 provider 프로세스 소멸, 새 Herdr 프로세스에서의 대화 resume은 격리 환경에서 측정한다. experimental live handoff나 실행 중 프로세스 이동을 기본 안전성의 전제로 사용하지 않는다. 이 측정으로 같은 Claude 채널의 legacy 전환 차단을 해소했다고 판정하지 않는다.
 
@@ -403,7 +405,7 @@ dcserver 재접속은 provider 응답을 자동으로 재실행하는 경로가 
 
 | 시점·목적 | 명령 또는 API | 기대 결과와 한계 | 근거 |
 |---|---|---|---|
-| 서버 확인 | Socket API `ping`: `{"id":"ops-ping","method":"ping","params":{}}` | 같은 id의 `result.type="pong"`, `protocol=22`. E7은 0.9.3 이상 안정판만 받는다. ping만으로 E7·프로세스 연속성 증명 불가 | `src/services/session_host/herdr/model.rs:164`, `:221`, `:270`; `src/services/session_host/herdr/observe.rs:153` |
+| 서버 확인 | Socket API `ping`: `{"id":"ops-ping","method":"ping","params":{}}` | 같은 id의 `result.type="pong"`, `protocol=22`. 사용자 기본 서버는 0.9.3 이상 안정판만 받는다. ping만으로 프로세스 연속성을 증명할 수 없다. | `src/services/session_host/herdr/model.rs:208`, `:434`, `src/services/session_host/herdr/observe.rs:33`, `src/services/session_host/herdr/policy/peer.rs:112` |
 | 서버 pane 목록 | Socket API `session.snapshot` | `result.type="session_snapshot"`와 snapshot. pane ID만으로 AgentDesk 실행 소유권 판단 불가 | `src/services/session_host/herdr/model.rs:169`, `:238`, `:277` |
 | 대상 pane 프로세스 | Socket API `pane.process_info`, params `{"pane_id":"<verified-pane-id>"}` | shell/foreground 정보. 실행 확인에는 nonce와 OS 시작 증거가 추가로 필요 | `src/services/session_host/herdr/model.rs:173`, `:245`; `src/services/discord/recovery_engine/herdr_reader.rs:51` |
 | 설정 반영·admission | `GET /api/health/detail` | `herdr.configured_channels`, endpoint `local`, `restart_required`, `admission`. `last_e7="never"`는 E7 성공이 아님 | `src/server/routes/health_api/runtime_profile.rs:15` |
@@ -772,6 +774,8 @@ transport의 재접속과 prompt 재전송을 구분한다. 읽기만 retry하�
 | R-U-21 | #5340 전체 완료 | 코디네이터·독립 수용 검수 담당 | #5340 수용 기준·DAG 요구사항별 증거 대조. [R-U-20] 선행조건, 실제 책임 범위, 실기기, 호출부 감사, 운영 문서와 [R-U-16] 복귀 계약을 확인. 초안 승인을 기능·운영 완료와 구분 | 수용 기준별 pass/block/해당 범위 밖 판정과 근거, 필수 미확인 항목 해소, 독립 검수 기록. 같은 채널 복귀 기능 미확보 상태에서는 해당 수용 기준 완료 금지 |
 
 ### 9.8 문서 검수와 완료 판정
+
+저장소 루트에서 `python3 scripts/check_doc_path_refs.py`를 실행한다. 이 runbook과 호스트 이전 보고서가 인용한 파일과 줄 번호가 모두 유효해야 한다.
 
 문서 검수는 다음 조건을 확인한다.
 

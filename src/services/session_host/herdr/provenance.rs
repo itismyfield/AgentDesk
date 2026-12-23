@@ -2,15 +2,9 @@
 //! and exec path, and one consistent config read. Unsupported platforms read as Unverified.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::fs::{File, Metadata};
-use std::io::Read;
-use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::observe::{ConfigRead, RestoreUnverified, ServerProvenance};
-
-/// Larger than any canonical config; a bigger file is not read past this.
-const CONFIG_READ_LIMIT: u64 = 4096;
+use super::observe::RestoreUnverified;
 
 /// A process start in the units its platform reports. Equality is the identity check, so
 /// it never compares a converted clock; a zero reading is never an identity.
@@ -27,80 +21,6 @@ pub enum StartIdentity {
 pub struct ProcessStart {
     pub identity: StartIdentity,
     pub wall_clock: SystemTime,
-}
-
-pub(crate) struct OsProvenance;
-
-impl ServerProvenance for OsProvenance {
-    fn process_start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
-        process_start(pid)
-    }
-
-    fn process_env(&self, pid: u32, key: &str) -> Result<Vec<String>, RestoreUnverified> {
-        let entries = process_environ(pid)?;
-        let prefix = format!("{key}=");
-        Ok(entries
-            .iter()
-            .filter_map(|entry| entry.strip_prefix(prefix.as_str()))
-            .map(str::to_string)
-            .collect())
-    }
-
-    fn read_config(&self, path: &Path) -> Result<ConfigRead, RestoreUnverified> {
-        read_config(path)
-    }
-}
-
-fn read_config(path: &Path) -> Result<ConfigRead, RestoreUnverified> {
-    read_config_between(path, || {})
-}
-
-/// Bytes and mtime come from one open file whose metadata is the same before and after
-/// the read and still matches the path; `between` runs right after the bytes are read.
-fn read_config_between(
-    path: &Path,
-    between: impl FnOnce(),
-) -> Result<ConfigRead, RestoreUnverified> {
-    let unreadable = |_| RestoreUnverified::ConfigUnreadable;
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(RestoreUnverified::ConfigMissing);
-        }
-        Err(_) => return Err(RestoreUnverified::ConfigUnreadable),
-    };
-    let before = file.metadata().map_err(unreadable)?;
-    if !before.is_file() {
-        return Err(RestoreUnverified::ConfigUnreadable);
-    }
-    if before.len() > CONFIG_READ_LIMIT {
-        return Err(RestoreUnverified::ConfigNotCanonical);
-    }
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(CONFIG_READ_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    between();
-    let after = file.metadata().map_err(unreadable)?;
-    let at_path = std::fs::metadata(path).map_err(unreadable)?;
-    if !same_file_state(&before, &after) || !same_file_state(&before, &at_path) {
-        return Err(RestoreUnverified::ConfigChanged);
-    }
-    let modified = before.modified().map_err(unreadable)?;
-    Ok(ConfigRead { bytes, modified })
-}
-
-fn same_file_state(a: &Metadata, b: &Metadata) -> bool {
-    #[cfg(unix)]
-    let same_inode = {
-        use std::os::unix::fs::MetadataExt;
-        (a.dev(), a.ino(), a.ctime(), a.ctime_nsec())
-            == (b.dev(), b.ino(), b.ctime(), b.ctime_nsec())
-    };
-    #[cfg(not(unix))]
-    let same_inode = true;
-    same_inode && a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
 /// macOS reports a process start as epoch seconds and microseconds.

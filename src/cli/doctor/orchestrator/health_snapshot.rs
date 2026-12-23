@@ -62,13 +62,7 @@ fn attach_checker_evidence(
     body: &mut Value,
     fetch: impl FnOnce() -> Result<Value, String>,
 ) {
-    if !cfg
-        .session_hosts
-        .herdr
-        .endpoints
-        .values()
-        .any(|endpoint| endpoint.mode == crate::config::session_hosts::EndpointMode::UserDefault)
-    {
+    if cfg.session_hosts.herdr.endpoints.is_empty() {
         return;
     }
     if let Ok(doctor) = fetch()

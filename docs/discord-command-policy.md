@@ -21,5 +21,4 @@ A message is a text command only when its first word, after an optional leading
 bot mention, is exactly one of these names. The other `!` commands were removed;
 a message whose first word is a removed name gets a one-line answer naming the
 slash command to use instead, and runs nothing. Any other `!` text is ordinary
-chat. The owner-only `!herdr consent retry` is the Herdr consent flow's own
-command and keeps its exact form.
+chat.
