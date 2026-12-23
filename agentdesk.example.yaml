@@ -131,10 +131,6 @@ shared_prompt: "~/.adk/release/config/agents/_shared.prompt.md"
 #       token_env_var: "EXAMPLE_MCP_TOKEN"
 mcp_servers: {}
 
-# 리뷰 계열 dispatch에서 MCP 서버를 슬림 모드로 남길 추가 allowlist입니다.
-# 기본 allowlist에는 memento/github/filesystem/rg/apply_patch 계열이 포함되고, 여기는 빈 목록이 기본값입니다.
-# review_mcp_allowlist:
-#   - "example-server"
 review_mcp_allowlist: []
 
 agents:
@@ -434,5 +430,5 @@ projects:
   max_agent_runs: 8
   paused_providers: []
   resources: {}
-  judge_eval: {min_samples: 15, min_agreement: 0.8}
+  judge_eval: {min_samples: 15, min_agreement: 0.8, max_false_pass: 0.2}
 workspaces: {}

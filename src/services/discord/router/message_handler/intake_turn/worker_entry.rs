@@ -61,7 +61,6 @@ pub(crate) async fn execute_intake_turn_core(
             shared,
             token,
         },
-        request.preserve_on_cancel,
         request,
         (None, None, None),
         uploads,

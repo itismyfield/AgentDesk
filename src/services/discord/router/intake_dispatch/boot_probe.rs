@@ -77,12 +77,10 @@ fn live_submission(
     request: IntakeRequest,
     uploads: PendingUploads,
 ) -> IntakeSubmission {
-    let preserve_on_cancel = request.preserve_on_cancel;
     IntakeSubmission {
         provider,
         request,
         origin: IntakeOrigin::LiveMessage,
-        preserve_on_cancel,
         has_nonportable_uploads: uploads.iter().any(|upload| upload.is_local()),
         attachments: Vec::new(),
         preloaded_uploads: uploads,

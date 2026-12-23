@@ -78,7 +78,6 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
     };
     let mut submission = submission_for_admission(channel, MESSAGE);
     submission.request.source_message_ids = vec![MessageId::new(MESSAGE)];
-    submission.preserve_on_cancel = true;
     submission.request.preserve_on_cancel = true;
     assert!(matches!(
         super::super::admit_text_intake(&deps, &submission).await,

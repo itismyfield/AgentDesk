@@ -1,7 +1,7 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink } from "lucide-react";
 import { useId, useRef, useState } from "react";
-import { answeredFirst, getUserSession, refusalReason, selectOption, sendOpinion, type Answered, type Decision } from "../../api/decisions";
+import { answeredFirst, getUserSession, refusalReason, selectOptions, sendOpinion, type Answered, type Decision } from "../../api/decisions";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
@@ -17,7 +17,7 @@ import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
 import { DECISIONS_KEY, decisionKey, decisionStatus, refusalText, useDecision } from "./decisionModel";
 
 type Tr = (ko: string, en: string) => string;
-type Answer = { ordinal: number } | { text: string; key: string };
+type Answer = { ordinals: number[] } | { text: string; key: string };
 
 const OPINION_LIMIT = 1_800;
 const SESSION_KEY = ["user-session"];
@@ -25,17 +25,17 @@ const HEADING = "m-0 text-[13.5px] leading-5 font-semibold";
 
 function Options({ decision, picked, onPick, busy, tr }: {
   decision: Decision;
-  picked: number | null;
+  picked: number[];
   onPick: (ordinal: number) => void;
   busy: boolean;
   tr: Tr;
 }) {
   const id = useId();
-  const chosen = decision.selection?.ordinal;
+  const shown = decision.selectable ? picked : decision.selection?.ordinals ?? [];
   return (
-    <div role={decision.selectable ? "radiogroup" : "list"} aria-label={tr("선택지", "Options")} className="min-w-0 overflow-hidden rounded-[var(--r-lg)] border border-[var(--line-soft)]">
-      {decision.options.map(({ ordinal, label, detail, recommendation_percent: percent }) => {
-        const on = decision.selectable ? picked === ordinal : chosen === ordinal;
+    <div role={!decision.selectable ? "list" : decision.multiple ? "group" : "radiogroup"} aria-label={tr("선택지", "Options")} className="min-w-0 overflow-hidden rounded-[var(--r-lg)] border border-[var(--line-soft)]">
+      {decision.options.map(({ ordinal, label, detail, recommended, recommendation_percent: percent }) => {
+        const on = shown.includes(ordinal);
         const Row = decision.selectable ? "label" : "div";
         return (
           <Row
@@ -45,7 +45,7 @@ function Options({ decision, picked, onPick, busy, tr }: {
           >
             {decision.selectable ? (
               <input
-                type="radio"
+                type={decision.multiple ? "checkbox" : "radio"}
                 name={id}
                 checked={on}
                 disabled={busy}
@@ -63,6 +63,7 @@ function Options({ decision, picked, onPick, busy, tr }: {
               <span className="flex min-w-0 items-baseline justify-between gap-3">
                 <strong id={`${id}-${ordinal}`} className="min-w-0 text-[13.5px] leading-5 font-semibold [overflow-wrap:anywhere]">{label}</strong>
                 {percent === null ? null : <Cap className="shrink-0 tabular-nums">{tr(`추천 ${percent}%`, `${percent}% recommended`)}</Cap>}
+                {recommended ? <Cap className="shrink-0">{tr("추천", "Recommended")}</Cap> : null}
               </span>
               <span id={`${id}-${ordinal}-detail`} className="mt-1 block text-[13px] leading-5 text-[var(--fg-dim)]">
                 <DiscordText className="[&_ul]:m-0! [&_ul]:list-none! [&_ul]:p-0!">{detail}</DiscordText>
@@ -100,7 +101,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
     refetchOnWindowFocus: true,
     retry: false,
   });
-  const [picked, setPicked] = useState<number | null>(null);
+  const [picked, setPicked] = useState<number[]>([]);
   const [opinion, setOpinion] = useState("");
   const [connecting, setConnecting] = useState<Answer | null>(null);
   const opinionKey = useRef({ text: "", key: "" });
@@ -112,8 +113,8 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
     mutationKey,
     networkMode: "always",
     mutationFn: async (answer: Answer) => {
-      if ("ordinal" in answer) {
-        settle(await selectOption(decision.request_id, answer.ordinal));
+      if ("ordinals" in answer) {
+        settle(await selectOptions(decision.request_id, answer.ordinals, decision.multiple));
         return;
       }
       await sendOpinion(decision.request_id, answer.text, answer.key);
@@ -139,7 +140,9 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
     answer(opinionKey.current);
   };
 
-  const choosing = send.isPending && "ordinal" in send.variables;
+  const pick = (ordinal: number) => setPicked(!decision.multiple ? [ordinal] : picked.includes(ordinal) ? picked.filter((other) => other !== ordinal) : [...picked, ordinal]);
+  const recommended = decision.options.filter((option) => option.recommended).map((option) => option.ordinal);
+  const choosing = send.isPending && "ordinals" in send.variables;
   const saying = send.isPending && "text" in send.variables;
   const status = decisionStatus(decision, tr);
   const reason = refusalReason(send.error);
@@ -169,17 +172,24 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
 
       <section className="grid min-w-0 gap-3">
         <h3 className={HEADING}>{decision.selectable ? tr("무엇으로 할까요?", "Which one?") : tr("선택지", "Options")}</h3>
-        <Options decision={decision} picked={picked} onPick={setPicked} busy={busy} tr={tr} />
+        <Options decision={decision} picked={picked} onPick={pick} busy={busy} tr={tr} />
+        {decision.selection?.ordinals.length === 0 ? <Cap>{tr("모두 제외했어요", "None was chosen")}</Cap> : null}
         {decision.selectable ? (
           <Button
             size="lg"
             className="justify-self-start"
-            disabled={picked === null || (busy && !choosing)}
+            disabled={!picked.length || (busy && !choosing)}
             loading={choosing}
-            onClick={() => { if (picked !== null) answer({ ordinal: picked }); }}
+            onClick={() => { if (picked.length) answer({ ordinals: picked }); }}
           >
-            {tr("이걸로 정하기", "Choose this")}
+            {decision.multiple ? tr("이대로 결정", "Confirm these") : tr("이걸로 정하기", "Choose this")}
           </Button>
+        ) : null}
+        {decision.selectable && decision.multiple ? (
+          <div className="flex flex-wrap gap-2">
+            {recommended.length ? <Button variant="secondary" size="lg" disabled={busy} onClick={() => answer({ ordinals: recommended })}>{tr("추천대로", "As recommended")}</Button> : null}
+            <Button variant="secondary" size="lg" disabled={busy} onClick={() => answer({ ordinals: [] })}>{tr("모두 제외", "None of them")}</Button>
+          </div>
         ) : null}
         {problem ? <p role="alert" className="m-0 text-[13px] leading-5 text-[var(--err-fg)]">{problem}</p> : null}
       </section>

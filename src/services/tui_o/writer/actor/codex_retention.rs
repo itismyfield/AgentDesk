@@ -3,13 +3,23 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::spool::{
     ExecutionEnd, RetentionBasisV1, RetentionClaimV1, source_key,
 };
-use crate::services::tui_o::writer::codex_snapshot::{Observation, Snapshot};
-use crate::services::tui_o::writer::transition_cleanup::scope::codex::identity;
+use crate::services::tui_o::writer::codex_snapshot::Snapshot;
 use crate::services::tui_prompt_dedupe::binding_context;
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingEvent, BindingTarget,
     codex::{SettledCompanions, observe_channel},
 };
+
+fn observation_identity(snapshot: &Snapshot) -> Result<String, serde_json::Error> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"agentdesk/hrot/codex-observation\0v1\0");
+    hash.update(serde_json::to_vec(snapshot)?);
+    Ok(format!(
+        "hrot-codex-observation-v1:{}",
+        hex::encode(hash.finalize())
+    ))
+}
 
 pub fn for_hop(
     observed: &Snapshot,
@@ -161,7 +171,7 @@ fn claim(
         binder_seq: binding.binder_seq,
         binder_nonce,
         successor: successor.clone(),
-        observation: identity(&Observation::Complete(Box::new(observed.clone())))
+        observation: observation_identity(observed)
             .map_err(|_| "codex_retention_observation_unknown")?,
         end: ExecutionEnd {
             host: target.host.clone(),

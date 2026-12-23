@@ -188,6 +188,7 @@ jobs:
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
+              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'dashboard/src/api/generated/**'
               - 'src/**'
               - 'crates/**'
@@ -246,6 +247,7 @@ jobs:
             # new `include_str!`/`include_bytes!`/`sqlx::migrate!`/`build.rs`
             # tracked paths.
             rust_compile:
+              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'src/**'
               - 'crates/**'
               - 'tests/**'

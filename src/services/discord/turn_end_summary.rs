@@ -16,7 +16,7 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::BodyClaim;
-use crate::services::turn_summary_line::{Footer, Model, Outcome, quota, render};
+use crate::services::turn_summary_line::{Footer, Model, Outcome, claude_failure, quota, render};
 
 const TTL: Duration = Duration::from_secs(60 * 60);
 const CAP: usize = 1024;
@@ -218,15 +218,17 @@ fn elapsed_since(started: DateTime<Utc>, ended: DateTime<Utc>) -> Option<u64> {
 /// Facts observed only as the watcher consumes this turn, before a boundary is reinserted.
 #[derive(Clone, Copy, Default)]
 pub struct WatcherOutcome {
-    failed: bool,
+    failure: Option<Outcome>,
     aborted: bool,
 }
 
 impl WatcherOutcome {
     pub(in crate::services::discord) fn observe(&mut self, value: &serde_json::Value) {
         match value["type"].as_str() {
-            Some("assistant") => self.failed = value["isApiErrorMessage"] == true,
-            Some("result") => self.failed |= value["is_error"] == true,
+            Some("assistant") => self.failure = claude_failure(value),
+            Some("result") if self.failure != Some(Outcome::AccountLimited) => {
+                self.failure = claude_failure(value).or(self.failure);
+            }
             Some("user") => {
                 let content = &value["message"]["content"];
                 let interrupted = |text: &str| text.starts_with("[Request interrupted by user");
@@ -247,7 +249,9 @@ impl WatcherOutcome {
     ) {
         use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
         match message {
-            StreamMessage::Error { .. } => self.failed = true,
+            StreamMessage::Error { .. } => {
+                self.failure.get_or_insert(Outcome::Failed);
+            }
             StreamMessage::CodexTuiTerminalDone {
                 kind: NativeTerminalKind::Aborted,
                 ..
@@ -257,7 +261,11 @@ impl WatcherOutcome {
     }
 
     pub(in crate::services::discord) fn outcome(self) -> Outcome {
-        outcome(self.aborted, self.failed)
+        if self.aborted {
+            Outcome::Cancelled
+        } else {
+            self.failure.unwrap_or(Outcome::Completed)
+        }
     }
 }
 
