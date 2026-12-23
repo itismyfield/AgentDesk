@@ -94,9 +94,12 @@ fn inputs(
 ) -> Option<(Inputs, bool)> {
     let tmux = authority.session();
     let mut paths = vec![
-        PathBuf::from(session_host::session_temp_path(tmux, "spawn_nonce")),
+        PathBuf::from(session_host::session_temp_path_read_only(
+            tmux,
+            "spawn_nonce",
+        )),
         PathBuf::from(session_host::legacy_tmp_session_path(tmux, "spawn_nonce")),
-        PathBuf::from(session_host::session_temp_path(
+        PathBuf::from(session_host::session_temp_path_read_only(
             tmux,
             session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         )),

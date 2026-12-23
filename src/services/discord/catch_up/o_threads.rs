@@ -1,5 +1,7 @@
 //! Recover O threads through the same Discord parent proof used by live intake.
-use poise::serenity_prelude::{Channel, GuildChannel, GuildId, Message};
+use std::collections::BTreeSet;
+
+use poise::serenity_prelude::{GuildChannel, GuildId, GuildPagination, Message};
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -17,6 +19,38 @@ async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<Guild
     }
 }
 
+async fn discovery_guilds(
+    http: &Arc<serenity::Http>,
+    cached_guilds: Vec<GuildId>,
+) -> BTreeSet<GuildId> {
+    if !cached_guilds.is_empty() {
+        return cached_guilds.into_iter().collect();
+    }
+    let mut guilds = BTreeSet::new();
+    let mut after = None;
+    loop {
+        let limit = after.map(|_| 200);
+        let page = match http
+            .get_guilds(after.map(GuildPagination::After), limit)
+            .await
+        {
+            Ok(page) => page,
+            Err(error) => {
+                tracing::debug!(%error, "catch-up could not list guilds for O threads");
+                break;
+            }
+        };
+        let page_len = page.len();
+        let next = page.iter().map(|guild| guild.id).max();
+        guilds.extend(page.into_iter().map(|guild| guild.id));
+        if page_len < 200 || next <= after {
+            break;
+        }
+        after = next;
+    }
+    guilds
+}
+
 pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
     api: &A,
     shared: &SharedData,
@@ -32,38 +66,42 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
         ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
         _ => return,
     };
-    if let Some(http) = api.discord_http() {
-        let settings = shared.settings.read().await.clone();
-        let mut parents = BTreeMap::<GuildId, HashSet<u64>>::new();
-        for candidate in candidates.values() {
-            let parent = candidate.channel_id;
-            if !boot.channels().contains(&parent.get()) || boot.kind(parent.get()) != Some(kind) {
-                continue;
-            }
-            if !candidate_allowed(&settings, provider, candidate, foreign_channels) {
-                continue;
-            }
-            if let Ok(Channel::Guild(channel)) = parent.to_channel(http).await {
-                parents
-                    .entry(channel.guild_id)
-                    .or_default()
-                    .insert(parent.get());
-            }
-        }
-        for (guild, parents) in parents {
-            for thread in active_threads(http, guild).await {
-                if VerifiedSurface::checked_parent(&thread).is_some_and(|id| parents.contains(&id))
-                    && cutover::record_thread_child(&thread, false)
-                    && !has_foreign_owner(foreign_channels, thread.id)
-                {
-                    insert_configured_catch_up_candidate(
-                        candidates,
-                        provider,
-                        provider,
-                        thread.id.get(),
-                        None,
-                    );
-                }
+    let Some(http) = api.discord_http() else {
+        return;
+    };
+    let settings = shared.settings.read().await.clone();
+    let parents = candidates
+        .values()
+        .filter(|candidate| {
+            boot.channels().contains(&candidate.channel_id.get())
+                && boot.kind(candidate.channel_id.get()) == Some(kind)
+                && candidate_allowed(&settings, provider, candidate, foreign_channels)
+        })
+        .map(|candidate| candidate.channel_id.get())
+        .collect::<HashSet<_>>();
+    if parents.is_empty() {
+        return;
+    }
+    let cached_guilds = shared
+        .http
+        .cached_serenity_ctx
+        .get()
+        .map(|ctx| ctx.cache.guilds())
+        .unwrap_or_default();
+    for guild in discovery_guilds(http, cached_guilds).await {
+        for thread in active_threads(http, guild).await {
+            if thread.guild_id == guild
+                && VerifiedSurface::checked_parent(&thread).is_some_and(|id| parents.contains(&id))
+                && !has_foreign_owner(foreign_channels, thread.id)
+                && cutover::record_thread_child(&thread, false)
+            {
+                insert_configured_catch_up_candidate(
+                    candidates,
+                    provider,
+                    provider,
+                    thread.id.get(),
+                    None,
+                );
             }
         }
     }

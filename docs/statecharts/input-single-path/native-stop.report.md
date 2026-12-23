@@ -159,7 +159,7 @@ for cfg in InputNativeStop.cfg InputNativeStopBefore.cfg InputNativeStopRunningB
 done
 ```
 
-레인 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7755/` 아래 `sc-out/s1-6-{fixed,before,running-before,absorption-before,summary-before}/`에 tool chart/report/tlc 원문이 있다. 로그는 `logs/s1-6-statechart-<이름>.log`, 5cfg 수·rc·경로는 `s1-6-statechart-evidence.json`이다. 이 실행은 구현 시험의 GREEN을 대신하지 않는다.
+레인 `/Users/example/.adk/release/lane-runs/hl-20260925/i7755/` 아래 `sc-out/s1-6-{fixed,before,running-before,absorption-before,summary-before}/`에 tool chart/report/tlc 원문이 있다. 로그는 `logs/s1-6-statechart-<이름>.log`, 5cfg 수·rc·경로는 `s1-6-statechart-evidence.json`이다. 이 실행은 구현 시험의 GREEN을 대신하지 않는다.
 
 전체 checker는 새 cfg 2개를 포함해 **rc0 / 불일치0 / 85cfg / 201.5초**로 완료했다. 원시 로그는 `logs/s1-6-statecharts-all.log`다. 실행 명령은 `python3 scripts/ci/statecharts_tlc.py --java "$JAVA" --jar "$TLA2TOOLS"`이며 모든 cfg가 등록된 기대 위반 집합과 일치했다. 이후 main 병합이 모델/cfg/expected를 바꾸면 이 증거를 새 입력의 결과로 재사용하지 않는다.
 

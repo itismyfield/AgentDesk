@@ -109,4 +109,4 @@ are delegated to the required regression tests. None has been run in this lane y
 Reproduce: `TLA2TOOLS=~/.cache/tla2tools/tla2tools.jar python3 scripts/ci/statecharts_tlc.py`.
 TLC 1.7.4 SHA256: `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
 Raw per-run logs and the lane's incomplete implementation status are recorded in
-`/home/adk/adk/lane-runs/i7811/report-1.md`.
+`/home/example/adk/lane-runs/i7811/report-1.md`.

@@ -124,6 +124,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/agents/{id}/turn/stop", post(agents::stop_agent_turn))
             .route("/agents/{id}/transcripts", get(agents::agent_transcripts))
             .route(
+                "/agents/{id}/transcripts/{turn_id}",
+                get(agents::agent_transcript_detail),
+            )
+            .route(
                 "/agents/{id}/input-result",
                 get(agents_input_result::input_result),
             )
