@@ -1623,6 +1623,40 @@ async fn force_kill_entry(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn force_kill_audits_the_resolved_target_and_verified_actor_once_pg() {
+    use axum::body::Body;
+    use tower::ServiceExt;
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
+    let (_tmux, _path) = install_missing_tmux_probe();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let mut state = pg_route_state(pool.clone(), None);
+    for (index, authenticated) in [false, true].into_iter().enumerate() {
+        let name = format!("AgentDesk-claude-audit-{index}");
+        let channel = (864_600_000_000_000_100u64 + index as u64).to_string();
+        seed_dispatch(&pool, &name, None).await;
+        let key = seed_host_row(&pool, "legacy-null", &name, &channel, &name).await;
+        Arc::make_mut(&mut state.config).server.auth_token = authenticated.then(|| "fixture-bearer".into());
+        let app = crate::server::routes::compose_api_router(state.clone()).with_state(state.clone());
+        for (target, expected) in [("missing:absent", StatusCode::NOT_FOUND), (key.as_str(), StatusCode::OK)] {
+            let mut request = axum::http::Request::post(format!("/sessions/{target}/force-kill")).header("content-type","application/json").header("X-Agent-Id","unverified-claim");
+            if authenticated { request = request.header("authorization","Bearer fixture-bearer"); }
+            let response = app.clone().oneshot(request.body(Body::from(r#"{"reason":"private operator note"}"#)).unwrap()).await.unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        let mut detail = serde_json::json!({"session_key":key,"channel_id":channel});
+        let actor = if authenticated {"api:server-admin"} else {detail["auth_strength"] = serde_json::json!("none"); "api:unauthenticated"};
+        let rows: Vec<(String,String,String,serde_json::Value)> = sqlx::query_as("SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action='force_kill' ORDER BY id").fetch_all(&pool).await.unwrap();
+        assert_eq!(rows.len(), index+1);
+        assert_eq!(rows[index], ("session".into(), key, actor.into(), detail));
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn force_kill_without_runtime_keys_refuses_unconfirmed_hosts_pg() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let runtime_root = tempfile::TempDir::new().expect("runtime root");
