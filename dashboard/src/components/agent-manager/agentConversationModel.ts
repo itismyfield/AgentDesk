@@ -48,8 +48,8 @@ function sessionInChannel(session: DispatchedSession, channel: ConversationChann
 }
 
 function isBusy(session: DispatchedSession, now: number): boolean {
-  if (BUSY.has(session.status)) return true;
-  return BUSY.has(recordedStatus(session)) && (session.last_seen_at === null || now - session.last_seen_at < STALE_ACTIVE_TURN_MS);
+  if (!BUSY.has(recordedStatus(session))) return BUSY.has(session.status);
+  return session.last_seen_at === null || now - session.last_seen_at < STALE_ACTIVE_TURN_MS;
 }
 
 export function workingSessions(sessions: DispatchedSession[], channel: ConversationChannel | null, now = Date.now()): DispatchedSession[] {
