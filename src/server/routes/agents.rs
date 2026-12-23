@@ -1,4 +1,3 @@
-use adk_runtime::services::transcript_view::list_transcripts_pg;
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -18,7 +17,6 @@ use crate::services::agents::query::{
 };
 use crate::services::agents::serialization::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
-    AgentTranscriptsResponse,
 };
 use crate::services::agents::turn::{
     AgentTurnStatus, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
@@ -40,11 +38,6 @@ use crate::utils::api::bad_request;
 #[derive(Debug, Deserialize)]
 pub struct TimelineQuery {
     pub limit: Option<i64>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct TranscriptQuery {
-    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -681,32 +674,8 @@ pub async fn agent_timeline(
     }
 }
 
-/// GET /api/agents/:id/transcripts?limit=10
-pub async fn agent_transcripts(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<TranscriptQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = require_db_pool(state.pg_pool_ref())?;
-    match agent_exists_pg(pool, &id).await {
-        Ok(true) => {}
-        Ok(false) => return Err(AppError::not_found("agent not found")),
-        Err(e) => {
-            return Err(AppError::database(format!("query: {e}")));
-        }
-    }
-
-    match list_transcripts_pg(pool, &id, params.limit.unwrap_or(8)).await {
-        Ok(transcripts) => Ok((
-            StatusCode::OK,
-            Json(json!(AgentTranscriptsResponse {
-                agent_id: id,
-                transcripts,
-            })),
-        )),
-        Err(e) => Err(AppError::database(format!("transcripts: {e}"))),
-    }
-}
+mod transcripts;
+pub use transcripts::{agent_transcript_detail, agent_transcripts};
 
 #[derive(Debug, Deserialize)]
 pub struct AgentMessageBody {
