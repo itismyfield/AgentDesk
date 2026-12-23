@@ -16,10 +16,7 @@ pub(super) async fn run_publishing<P, L, A, B>(
         bool,
         Option<native_input::NativePort>,
     ),
-    (mut commands, transitions): (
-        Option<codex_submission::Receiver>,
-        Option<transition_port::Receiver>,
-    ),
+    mut commands: Option<codex_submission::Receiver>,
 ) -> Option<StopCause>
 where
     P: DiscordPort,
@@ -56,7 +53,6 @@ where
         verified,
         sources,
         bindings,
-        transitions: transition::Transitions::new(transitions, stop.clone()),
         notice: None,
         waiting: Waiting::default(),
         scope_hold: None,
@@ -159,6 +155,7 @@ where
         if actor.writer.is_stopped() {
             break;
         }
+        let retention_now = utc.map_or_else(std::time::SystemTime::now, |_| actor.utc_now().into());
         let can_skip = quiescent
             && actor
                 .card_deadline()
@@ -166,7 +163,7 @@ where
             && actor.debt_waits()
             && !restart_notices.pending()
             && !owing.demand.wanted()
-            && !actor.transitions.pending()
+            && !actor.sources.take_spool_retention_due(retention_now)
             && !actor.sources.reader_maintenance_due(actor.writer.store());
         #[cfg(unix)]
         let before_sources = actor.sources.native_state();
@@ -321,7 +318,9 @@ where
             );
         }
         actor.repost_if_ready(sources_resumed).await;
-        actor.collect_settled();
+        if sources_resumed && restart_ready {
+            actor.collect_settled(retention_now, native.is_none());
+        }
         let fresh = if restart_ready {
             actor.read_sources()
         } else {
@@ -332,7 +331,7 @@ where
             next = Some(Duration::ZERO);
         }
         #[cfg(unix)]
-        {
+        let native_checked = {
             let (source_revision, _) = actor.sources.native_state();
             if _offer.permits(source_revision != before_sources.0)
                 && !actor.writer.is_stopped()
@@ -341,13 +340,20 @@ where
                 let retry = tick.retry_input(_offer, source_revision, actor.writer.store());
                 actor.sources.offer_native_since(port, retry).await;
                 tick.native_observed(source_revision);
+                true
+            } else {
+                _offer == idle::Offer::Unchanged
             }
-        }
+        };
+        #[cfg(not(unix))]
+        let native_checked = false;
         actor.prepare_notices(&fresh, native.as_ref()).await;
+        if sources_resumed && restart_ready && native.is_some() {
+            actor.collect_settled(retention_now, native_checked);
+        }
         if !card_staged {
             actor.edit_tool_cards().await;
         }
-        actor.poll_transition(sources_resumed, &unsettled).await;
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();
         // A held input notice can survive without replay once its evidence is durable.
@@ -402,8 +408,7 @@ where
             && !(notice_pending && actor.writer.stale_backlog.is_some())
             && !actor.replay_deferred
             && actor.scope_hold.is_none()
-            && actor.sources.quiescent_for_stamp()
-            && !actor.transitions.pending();
+            && actor.sources.quiescent_for_stamp();
     }
     actor.writer.stop_cause().cloned()
 }

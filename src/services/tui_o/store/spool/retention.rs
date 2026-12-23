@@ -3,7 +3,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::Cursor;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 
@@ -71,46 +70,4 @@ pub struct RetentionEvidenceV1 {
     pub last_dialogue: DateTime<Utc>,
     pub observed_at: DateTime<Utc>,
     pub scope: String,
-}
-
-impl RetentionEvidenceV1 {
-    pub(super) fn valid(&self, cursor: &Cursor, audit: &TransitionCleanup, channel: u64) -> bool {
-        let claim = &self.claim;
-        let digest = |value: &str, prefix: &str| {
-            value.strip_prefix(prefix).is_some_and(|hex| {
-                hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-        };
-        claim.version == 1
-            && claim.provider == ShadowProvider::Codex
-            && claim.channel == channel
-            && channel != 0
-            && claim.old == cursor.source
-            && claim.old != claim.successor
-            && claim.hop_seq == audit.hop_seq
-            && claim.hop_seq > 0
-            && claim.hop_seq <= audit.cutoff
-            && claim.binding_seq > 0
-            && claim.binder_seq >= claim.binding_seq
-            && claim.binder_seq < claim.hop_seq
-            && !claim.binder_nonce.trim().is_empty()
-            && claim.end == audit.ended
-            && claim.end.first_seq == claim.hop_seq
-            && claim.end.last_seq == claim.hop_seq
-            && [&claim.end.host, &claim.end.pane, &claim.end.basis]
-                .iter()
-                .all(|field| !field.trim().is_empty())
-            && match &claim.basis {
-                RetentionBasisV1::SamePane => true,
-                RetentionBasisV1::LocalHistorical { context_digest } => !context_digest.is_empty(),
-            }
-            && digest(&claim.observation, "hrot-codex-observation-v1:")
-            && digest(&self.scope, "hrot-scope-v2:")
-            && self.min_age_secs == 7 * 24 * 60 * 60
-            && self.observed_at.signed_duration_since(self.last_dialogue)
-                >= chrono::Duration::seconds(self.min_age_secs as i64)
-            && audit.verified.fingerprint.len == cursor.captured_through
-            && audit.verified.fingerprint.dev == cursor.source.dev
-            && audit.verified.fingerprint.ino == cursor.source.ino
-    }
 }

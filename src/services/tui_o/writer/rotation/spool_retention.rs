@@ -1,0 +1,111 @@
+use super::*;
+use crate::services::tui_o::store::ledger::settlement::ReplayScope;
+
+impl<B: BindingEvents> Sources<B> {
+    pub(in crate::services::tui_o::writer) fn take_spool_retention_due(
+        &mut self,
+        now: SystemTime,
+    ) -> bool {
+        self.spool_expiry.take_if(|at| now >= *at).is_some()
+    }
+
+    pub(in crate::services::tui_o::writer) fn retry_spool_retention(&mut self, at: SystemTime) {
+        self.spool_expiry = Some(self.spool_expiry.map_or(at, |previous| previous.min(at)));
+    }
+
+    pub(in crate::services::tui_o::writer) fn retention_caught_up(&self) -> bool {
+        !self.log_alarmed
+            && self.native.as_ref().is_none_or(|n| !n.in_progress)
+            && self
+                .checkpoint
+                .is_some_and(|seq| seq >= self.view_tail && seq >= *self.notice.borrow())
+    }
+
+    pub(in crate::services::tui_o::writer) fn collectable(
+        &mut self,
+        deriver: &UnitDeriver,
+        store: &ChannelStore,
+        now: SystemTime,
+        archive_ready: bool,
+    ) -> Vec<(SourceId, usize, Option<ReplayScope>)> {
+        let caught_up = archive_ready && self.retention_caught_up();
+        let parents: HashSet<_> = self
+            .rotation
+            .links
+            .values()
+            .flat_map(|link| {
+                link.parent
+                    .iter()
+                    .chain(link.hot_candidate.iter().map(|hot| &hot.parent))
+            })
+            .collect();
+        let readers: HashMap<_, _> = self.readers.iter().map(|r| (&r.source, r)).collect();
+        let mut next = None;
+        let mut candidates = Vec::new();
+        for (cursor, count, expiry) in store.retained_spools() {
+            let source = &cursor.source;
+            if parents.contains(source)
+                || self.refined.contains(source)
+                || deriver.needs_rows_of(source)
+            {
+                continue;
+            }
+            let link = self.rotation.link(source);
+            if link.is_some_and(|l| {
+                !matches!(l.boundary, Boundary::Owed { .. }) || l.hot_candidate.is_some()
+            }) {
+                continue;
+            }
+            let reader = readers.get(source).copied();
+            let partial = reader.is_some_and(|r| {
+                !r.parked && (r.retired_watch.is_some() || !deriver.has_unsealed())
+            });
+            let historical = self.current.historical(source);
+            if historical && let Some(at) = expiry.filter(|at| *at > now) {
+                next = Some(next.map_or(at, |earlier: SystemTime| earlier.min(at)));
+            }
+            let archive = caught_up
+                && historical
+                && (cursor.retired || expiry.is_some_and(|at| at <= now))
+                && (cursor.retired || !deriver.has_unsealed())
+                && reader.is_none_or(|r| {
+                    r.pending.is_none()
+                        && r.drain_to.is_none()
+                        && r.capture
+                            .as_ref()
+                            .is_none_or(|c| c.read_through() == c.captured_through())
+                })
+                && self
+                    .rotation
+                    .successors
+                    .get(&source_key(source))
+                    .and_then(|s| s.drain_to)
+                    .is_none_or(|end| end <= cursor.captured_through);
+            let scope = archive
+                .then(|| {
+                    let seq_from = link.map_or(Some((0, 0)), |link| match link.boundary {
+                        Boundary::Owed { from } => Some((link.seq, from)),
+                        _ => None,
+                    })?;
+                    let scope = (seq_from.0, seq_from.1, deriver.replay_projection());
+                    if reader.is_none() || !self.resume_selected(source) {
+                        return (link.is_none_or(|link| link.parent.is_none())
+                            && store.full_spool_proof(source, scope))
+                        .then_some(scope);
+                    }
+                    self.replay_scope(source, deriver.replay_projection(), Some(store))
+                })
+                .flatten();
+            let keep = if partial {
+                usize::from(reader.is_none_or(|r| r.pending.is_none()))
+            } else {
+                count
+            };
+            if scope.is_some() || count > keep {
+                candidates.push((source.clone(), keep, scope));
+            }
+        }
+        self.spool_expiry = next;
+        candidates
+    }
+}

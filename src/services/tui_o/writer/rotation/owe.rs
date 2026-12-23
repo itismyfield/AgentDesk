@@ -391,8 +391,7 @@ pub(super) struct NativeSources {
     deferred: std::collections::HashMap<SourceId, super::Cursor>,
     #[cfg(unix)]
     revision: u64,
-    #[cfg(unix)]
-    in_progress: bool,
+    pub(super) in_progress: bool,
     #[cfg(unix)]
     retry: RetrySources,
     #[cfg(unix)]
