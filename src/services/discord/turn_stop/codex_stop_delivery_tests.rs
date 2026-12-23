@@ -329,9 +329,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
                 }
             }
             let progress = std::fs::metadata(&case.path).unwrap().len();
-            let install = case
-                .rig
-                .thread_installer(NODE, KEY, case.rig.socket(), SESSION);
+            let install = case.rig.thread_installer(NODE, KEY, SESSION);
             let root = case.path.parent().unwrap().to_owned();
             let token = case.token.clone();
             runtime.block_on(async move {
