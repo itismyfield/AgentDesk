@@ -410,6 +410,14 @@ async fn watcher_state_snapshot_for_shared(
             .turn_started_at
             .map(|started_at| started_at.timestamp_millis()),
         queue_depth: mailbox_snapshot.queue_depth(),
+        queue_parked: provider_kind.as_ref().is_some_and(|provider| {
+            discord::queue_dispatch::only_parked_inputs(
+                &shared,
+                provider,
+                channel,
+                &mailbox_snapshot,
+            )
+        }),
         watcher_attached: session.attached,
         watcher_attached_stale: session.watcher_attached_stale,
         watcher_owner_channel_id: session.watcher_owner_channel_id,

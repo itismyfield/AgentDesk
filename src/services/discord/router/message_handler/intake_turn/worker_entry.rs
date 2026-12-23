@@ -63,7 +63,7 @@ pub(crate) async fn execute_intake_turn_core(
         },
         request.preserve_on_cancel,
         request,
-        (false, None, None),
+        (None, None, None),
         uploads,
         (true, None),
     )
