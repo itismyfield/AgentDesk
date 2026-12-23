@@ -133,6 +133,12 @@ mod tests {
                 "",
                 Some(("Codex", None)),
             ),
+            (
+                ProviderKind::Claude,
+                "You've hit your 5-hour usage limit · resets 7pm (Asia/Seoul)",
+                "",
+                Some(("Claude", Some("2026-12-04 19:00:00 KST"))),
+            ),
             (ProviderKind::Claude, "request failed", "", None),
             (
                 ProviderKind::Claude,
@@ -208,6 +214,12 @@ mod tests {
                 "API Error: quota_exceeded: account token limit reached",
                 true,
             ),
+            ("quota_exceeded", true),
+            ("API Error: weekly limit reached", true),
+            ("You have reached your specified API usage limits. You will regain access on 2026-12-31 at 00:00 UTC.", true),
+            ("You've hit your Opus usage limit", true),
+            ("RESOURCE_EXHAUSTED", true),
+            ("The proxy exceeded the rate limit", false),
             (
                 "Usage limit lookup timed out: retry deadline exceeded",
                 false,
@@ -227,6 +239,15 @@ mod tests {
             else {
                 panic!("expected error")
             };
+            if limited {
+                assert!(
+                    super::super::super::provider_recovery::profile_retry_eligible(
+                        1, false, "", &message, &stderr
+                    ),
+                    "{raw}"
+                );
+                assert!(super::explicit_account_limit("Claude", raw), "{raw}");
+            }
             let ProviderErrorPresentation::Failure(notice) =
                 provider_error_presentation("Claude", &message, &stderr, Utc::now())
             else {
