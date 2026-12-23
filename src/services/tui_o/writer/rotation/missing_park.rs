@@ -76,6 +76,31 @@ impl<B: BindingEvents> Sources<B> {
             self.finish_source(store, deriver, owed, source.0, bindings)?;
             return Ok(captured);
         }
+        let collected =
+            store.ledger().gc_through(source.0).is_some() && store.retained_segments(source.0) != 0;
+        if collected
+            && !self.collected_turns.contains_key(source.0)
+            && let Some(cursor) = store.cursor(source.0)
+            && cursor.retired
+        {
+            match self.open_turn_prefix(store, cursor, false) {
+                Ok(_) => {}
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        && renumbered::source_missing(source.0) => {}
+                Err(e) => return Err(Reopen::from(e).halt_at(source.0)),
+            }
+        }
+        if !self.prepare_pending_turn(store, deriver, source.0, false)? {
+            return Ok(false);
+        }
+        let recovered = self.collected_turns.contains_key(source.0);
+        let mut missing = collected && !recovered && renumbered::source_missing(source.0);
+        if missing {
+            deriver.close_turn(source.0);
+        }
+        let carries = self.apply_turn_prefix(deriver, source.0);
+        let sparse = scope.filter(|_| !carries && !missing);
         replay.costs.sources += 1;
         let mut holes = scope.map(|_| Vec::new());
         let (mut captured_any, mut settled) = (false, false);
@@ -87,6 +112,22 @@ impl<B: BindingEvents> Sources<B> {
             let SpoolFrame::Record(record) = frame else {
                 return;
             };
+            if missing
+                && deriver.lacks_turn_for_error(source.0, &record)
+                && self.rotation.link(source.0).is_none_or(|link| {
+                    matches!(link.boundary, Boundary::Owed {from} if from <= record.start)
+                        && Self::masked(
+                            self.provider,
+                            &self.rotation,
+                            &self.lineage,
+                            link,
+                            &record.line,
+                        ) == Ok(false)
+                })
+            {
+                tracing::warn!(channel = self.channel, path = %source.0.path.display(), offset = record.start, "[tui_o] collected turn prefix missing; late row skipped");
+                missing = false;
+            }
             let original = record.start..record.end;
             *records += 1;
             captured_any = true;
@@ -134,7 +175,7 @@ impl<B: BindingEvents> Sources<B> {
                 }
             });
         };
-        let skipped = add_elapsed(&mut replay.costs.spool, || match scope {
+        let skipped = add_elapsed(&mut replay.costs.spool, || match sparse {
             Some(scope) => store.for_each_replay_frame(
                 source.0,
                 scope,

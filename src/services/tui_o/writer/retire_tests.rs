@@ -570,9 +570,7 @@ async fn replay_late_codex_error_after_collection(raw_missing: bool) {
     let logged = std::fs::read_to_string(log.path()).unwrap();
     let skipped = logged
         .lines()
-        .filter(|line| {
-            line.contains("[tui_o] collected turn prefix missing; late row skipped")
-        })
+        .filter(|line| line.contains("[tui_o] collected turn prefix missing; late row skipped"))
         .count();
     assert_eq!(
         skipped,

@@ -71,6 +71,7 @@ impl<B: BindingEvents> Sources<B> {
         check_clock: &dyn Fn() -> SystemTime,
         replay: &mut ResumeReplay,
     ) -> Result<(), WriterAlarm> {
+        self.collected_turns.clear();
         self.replay_projection = deriver.replay_projection();
         if self.reader_config.is_some() {
             self.observe_clock(wall_now)?;
@@ -172,7 +173,9 @@ impl<B: BindingEvents> Sources<B> {
             let reopened = (!cursor.retired).then(|| {
                 replay.costs.source_opens += 1;
                 let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
-                    self.reopen_native(&cursor)
+                    self.open_turn_prefix(writer.store(), &cursor, false)
+                        .map(|(fd, _)| fd)
+                        .map_err(Reopen::from)
                 });
                 if reopened.is_ok() {
                     replay.costs.source_prefix_bytes += cursor.captured_through;
@@ -180,7 +183,7 @@ impl<B: BindingEvents> Sources<B> {
                 reopened
             });
             let capture = match reopened.transpose() {
-                Ok(capture) => capture,
+                Ok(capture) => capture.flatten(),
                 Err(Reopen::Unread(error))
                     if (self.reader_config.is_some()
                         || self.producer_absent

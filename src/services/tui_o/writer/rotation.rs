@@ -62,6 +62,7 @@ mod fork_lineage;
 mod idle_reader;
 mod owe;
 mod source_refresh;
+mod turn_prefix;
 use current::Current;
 use idle_reader::RetiredWatch;
 pub(crate) mod provenance;
@@ -99,6 +100,7 @@ pub struct Sources<B> {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) replayed: super::ReplaySummary,
     native: Option<owe::NativeSources>,
+    collected_turns: HashMap<SourceId, Option<UnitDeriver>>,
     replay_projection: u8,
     channel: u64,
     provider: ShadowProvider,
@@ -230,6 +232,7 @@ impl<B: BindingEvents> Sources<B> {
         let notice = bindings.subscribe(channel);
         Self {
             native: None,
+            collected_turns: HashMap::new(),
             replay_projection: 0,
             channel,
             provider,
@@ -627,7 +630,7 @@ impl<B: BindingEvents> Sources<B> {
                 (Some(cursor), Some(capture))
             }
             Some(cursor) if cursor.retired => {
-                let (capture, _) = self.retired_capture(&cursor)?;
+                let (capture, _) = self.retired_capture(writer.store(), &cursor)?;
                 (
                     Some(Cursor {
                         retired: false,

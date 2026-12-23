@@ -70,7 +70,7 @@ impl<B: BindingEvents> Sources<B> {
             .cursor(source)
             .cloned()
             .ok_or_else(|| halt("retired source lost its cursor"))?;
-        let (capture, len) = self.retired_capture(&cursor)?;
+        let (capture, len) = self.retired_capture(writer.store(), &cursor)?;
         if len == cursor.captured_through {
             return Ok(false);
         }
@@ -84,26 +84,14 @@ impl<B: BindingEvents> Sources<B> {
 
     pub(super) fn retired_capture(
         &mut self,
+        store: &ChannelStore,
         cursor: &Cursor,
     ) -> Result<(Option<SourceCapture>, u64), WriterAlarm> {
-        let source = &cursor.source;
-        let Some(reader) = self.readers.iter().find(|r| r.source == *source) else {
+        if !self.readers.iter().any(|r| r.source == cursor.source) {
             return Err(halt("an attached source has no reader"));
-        };
-        let invalid = |error| halt(format!("retired source changed: {error}"));
-        Ok(if let Some(capture) = reader.capture.as_ref() {
-            let len = capture
-                .validate_retained_prefix(cursor.captured_through, &cursor.prefix_hash)
-                .map_err(invalid)?;
-            (None, len)
-        } else {
-            let capture = owe::reopen_native(&mut self.native, self.channel, self.provider, cursor)
-                .map_err(|failed| failed.halt_at(source))?;
-            let len = capture
-                .reopened_len(cursor.captured_through)
-                .map_err(invalid)?;
-            (Some(capture), len)
-        })
+        }
+        self.open_turn_prefix(store, cursor, true)
+            .map_err(|e| Reopen::from(e).halt_at(&cursor.source))
     }
 
     pub(crate) fn reader_maintenance_due(&self, store: &ChannelStore) -> bool {

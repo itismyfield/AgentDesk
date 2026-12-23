@@ -202,6 +202,17 @@ pub(crate) fn read_at(mut file: &File, offset: u64, len: u64) -> io::Result<Vec<
 pub(crate) trait PrefixConsumer {
     fn prefix_bytes(&mut self, bytes: &[u8]);
 }
+impl PrefixConsumer for &mut dyn PrefixConsumer {
+    fn prefix_bytes(&mut self, bytes: &[u8]) {
+        (**self).prefix_bytes(bytes);
+    }
+}
+impl<T: PrefixConsumer, U: PrefixConsumer> PrefixConsumer for (T, U) {
+    fn prefix_bytes(&mut self, bytes: &[u8]) {
+        self.0.prefix_bytes(bytes);
+        self.1.prefix_bytes(bytes);
+    }
+}
 impl PrefixConsumer for () {
     fn prefix_bytes(&mut self, _bytes: &[u8]) {}
 }
@@ -441,13 +452,18 @@ impl SourceCapture {
         Fingerprint::of(&self.file.metadata()?)
     }
 
-    pub(crate) fn validate_retained_prefix(&self, through: u64, hash: &str) -> io::Result<u64> {
+    pub(crate) fn validate_retained_prefix(
+        &self,
+        through: u64,
+        hash: &str,
+        extra: &mut dyn PrefixConsumer,
+    ) -> io::Result<u64> {
         let before = self.fingerprint()?;
         if before.len < through
             || (before.dev, before.ino) != self.opened
             || self.captured_through != through
             || self.prefix_hash() != hash
-            || !self.verify_prefix()?
+            || hex::encode(hash_prefix_into(&self.file, through, extra)?.0.finalize()) != hash
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

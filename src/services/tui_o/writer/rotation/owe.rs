@@ -3,7 +3,8 @@
 
 #[cfg(unix)]
 use super::super::binding::{NativeBindings, OfferLog};
-use std::collections::VecDeque;
+use crate::services::tui_o::shadow::capture::PrefixConsumer;
+use std::collections::{HashMap, VecDeque};
 
 use super::{
     BindingEvent, BindingEvents, BindingRecord, BindingTarget, Boundary, CaptureBatch,
@@ -148,7 +149,13 @@ impl<B: BindingEvents> Sources<B> {
             Boundary::Pending { .. } => {}
             Boundary::Owed { from } => {
                 if record.start >= from {
-                    let derived = match self.masked(link, record) {
+                    let derived = match Self::masked(
+                        self.provider,
+                        &self.rotation,
+                        &self.lineage,
+                        link,
+                        &record.line,
+                    ) {
                         Ok(false) => derive(),
                         Ok(true) => return,
                         Err(reason) => vec![Derived::Blocked {
@@ -237,17 +244,23 @@ impl<B: BindingEvents> Sources<B> {
 
     /// Masks only identities consumed within the parent's publishing responsibility.
     /// Root/adopted parents retain their existing from-zero policy.
-    fn masked(&self, link: &SourceLink, record: &CapturedRecord) -> Result<bool, &'static str> {
+    pub(super) fn masked(
+        provider: super::ShadowProvider,
+        rotation: &super::Rotation,
+        lineages: &HashMap<String, super::Lineage>,
+        link: &SourceLink,
+        line: &[u8],
+    ) -> Result<bool, &'static str> {
         if link.hot_candidate.is_some() {
             let compare = || {
                 let parent = link.parent.as_ref()?;
-                let from = claude_boundary::parent_from(&self.rotation, parent)?;
-                let lineage = self.lineage.get(&source_key(parent))?;
-                let row = RowIds::of(self.provider, &record.line)?;
+                let from = claude_boundary::parent_from(rotation, parent)?;
+                let lineage = lineages.get(&source_key(parent))?;
+                let row = RowIds::of(provider, line)?;
                 if row.is_empty() {
                     return Some(false);
                 }
-                match lineage.native_class(self.provider, &record.line, from) {
+                match lineage.native_class(provider, line, from) {
                     Class::Inherited => Some(true),
                     Class::New => Some(false),
                     Class::Unidentified => None,
@@ -258,16 +271,16 @@ impl<B: BindingEvents> Sources<B> {
         let Some(parent) = link.parent.as_ref() else {
             return Ok(false);
         };
-        let parent_link = self.rotation.link(parent).map(|l| &l.boundary);
+        let parent_link = rotation.link(parent).map(|l| &l.boundary);
         let from = match parent_link {
             None => 0,
             Some(Boundary::Owed { from }) => *from,
             _ => return Ok(false),
         };
-        let Some(lineage) = self.lineage.get(&source_key(parent)) else {
+        let Some(lineage) = lineages.get(&source_key(parent)) else {
             return Ok(false);
         };
-        Ok(RowIds::of(self.provider, &record.line).is_some_and(|row| {
+        Ok(RowIds::of(provider, line).is_some_and(|row| {
             !row.is_empty() && lineage.class_from(&row, from) == Class::Inherited
         }))
     }
@@ -409,6 +422,16 @@ pub(super) fn open_native(
     provider: crate::services::tui_o::shadow::ShadowProvider,
     cursor: &crate::services::tui_o::store::spool::Cursor,
 ) -> std::io::Result<SourceCapture> {
+    open_native_with(native, channel, provider, cursor, &mut ())
+}
+
+pub(super) fn open_native_with(
+    native: &mut Option<NativeSources>,
+    channel: u64,
+    provider: super::ShadowProvider,
+    cursor: &super::Cursor,
+    extra: &mut dyn PrefixConsumer,
+) -> std::io::Result<SourceCapture> {
     #[cfg(unix)]
     if let Some(native) = native {
         let binding = crate::services::tui_o::shadow::SourceBinding {
@@ -416,10 +439,11 @@ pub(super) fn open_native(
             provider,
             source: cursor.source.clone(),
         };
-        let (capture, seed) = super::super::input_facts::native::Projection::reopen(
+        let (capture, seed) = super::super::input_facts::native::Projection::reopen_with(
             binding,
             cursor.captured_through,
             &cursor.prefix_hash,
+            extra,
         )?;
         native.deferred.remove(&cursor.source);
         native.anchors.track(&cursor.source);
@@ -431,11 +455,13 @@ pub(super) fn open_native(
         return Ok(capture);
     }
     let _ = (native, channel, provider);
-    SourceCapture::reopen(
+    SourceCapture::reopen_with_prefix(
         cursor.source.clone(),
         cursor.captured_through,
         &cursor.prefix_hash,
+        extra,
     )
+    .map(|(capture, _)| capture)
 }
 
 pub(super) fn reopen_native(
@@ -444,10 +470,7 @@ pub(super) fn reopen_native(
     provider: crate::services::tui_o::shadow::ShadowProvider,
     cursor: &crate::services::tui_o::store::spool::Cursor,
 ) -> Result<SourceCapture, super::Reopen> {
-    open_native(native, channel, provider, cursor).map_err(|error| match error.kind() {
-        std::io::ErrorKind::InvalidData => super::Reopen::Changed,
-        _ => super::Reopen::Unread(error),
-    })
+    open_native(native, channel, provider, cursor).map_err(super::Reopen::from)
 }
 
 impl NativeSources {

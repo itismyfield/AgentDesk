@@ -271,6 +271,14 @@ mod projection {
             through: u64,
             hash: &str,
         ) -> io::Result<(SourceCapture, Result<Self, String>)> {
+            Self::reopen_with(binding, through, hash, &mut ())
+        }
+        pub(in crate::services::tui_o::writer) fn reopen_with(
+            binding: SourceBinding,
+            through: u64,
+            hash: &str,
+            extra: &mut dyn PrefixConsumer,
+        ) -> io::Result<(SourceCapture, Result<Self, String>)> {
             let decoder = Decoder {
                 projection: Self {
                     binding: binding.clone(),
@@ -286,8 +294,12 @@ mod projection {
                 partial: Vec::new(),
                 error: None,
             };
-            let (capture, decoder) =
-                SourceCapture::reopen_with_prefix(binding.source.clone(), through, hash, decoder)?;
+            let (capture, (decoder, _)) = SourceCapture::reopen_with_prefix(
+                binding.source.clone(),
+                through,
+                hash,
+                (decoder, extra),
+            )?;
             let result = if let Some(error) = decoder.error {
                 Err(error)
             } else if !decoder.partial.is_empty() || decoder.projection.through != through {

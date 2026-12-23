@@ -437,6 +437,28 @@ impl SourceSpool {
 }
 
 impl ChannelStore {
+    pub(in crate::services::tui_o) fn turn_versions(
+        &self,
+        source: &SourceId,
+    ) -> impl Fn(u64) -> u32 + '_ {
+        let spool = self.sources.get(&source_key(source));
+        let manifests = spool
+            .and_then(|s| s.replay_proof(&self.ledger))
+            .map_or(&[][..], |p| p.segment_manifests.as_slice());
+        move |at| {
+            let segs = spool.map_or(&[][..], |s| s.segments.as_slice());
+            let kept = segs
+                .get(segs.partition_point(|s| s.end <= at))
+                .filter(|s| s.start <= at);
+            let saved = manifests
+                .get(manifests.partition_point(|s| s.end <= at))
+                .filter(|s| s.start <= at);
+            kept.map(|s| s.identity_version)
+                .or_else(|| saved.map(|s| s.identity_version))
+                .unwrap_or(MIN_READABLE_IDENTITY_VERSION)
+        }
+    }
+
     pub(in crate::services::tui_o) fn has_partial_spool(&self, source: &SourceId) -> bool {
         self.ledger.gc_through(source).is_some_and(|from| from != 0)
             || self

@@ -22,6 +22,7 @@ use crate::services::turn_summary_line::{
 
 pub const TURN_SUMMARY_OPEN: &str = "turn_summary_open";
 
+#[derive(Default)]
 pub struct SummaryInputs {
     pub turn_marks: BTreeSet<String>,
     pub disposed: BTreeSet<u64>,
@@ -34,16 +35,18 @@ pub(super) struct TurnSummaryRun {
     pub(super) codex_subscription_check: fn(&str) -> bool,
     channel: u64,
     provider: ShadowProvider,
+    current: TurnState,
+    parked: HashMap<SourceId, TurnState>,
+    current_source: Option<SourceId>,
+}
+
+#[derive(Default)]
+struct TurnState {
     open: Option<Turn>,
-    /// Claude turns are per transcript, so another transcript's unclosed turn cannot absorb this one.
-    source: Option<PathBuf>,
-    parked: HashMap<PathBuf, Turn>,
-    current_source: Option<PathBuf>,
-    pending_codex_model: Option<(String, summary_context::CodexModel)>,
+    pending_model: Option<(String, summary_context::CodexModel)>,
 }
 
 struct Turn {
-    source: Option<PathBuf>,
     codex_source: Option<SourceId>,
     id: Option<String>,
     session_id: Option<String>,
@@ -109,66 +112,84 @@ impl TurnSummaryRun {
             codex_subscription_check: |_| false,
             channel,
             provider,
-            open: None,
-            source: None,
+            current: TurnState::default(),
             parked: HashMap::new(),
             current_source: None,
-            pending_codex_model: None,
         }
     }
 
-    /// Records that follow come from the transcript at `path` until the next call.
-    pub(super) fn enter(&mut self, path: &Path) {
-        if self.current_source.as_deref() != Some(path) {
-            self.pending_codex_model = None;
-        }
-        self.current_source = Some(path.to_owned());
-        if self.provider != ShadowProvider::Claude || self.source.as_deref() == Some(path) {
+    pub(super) fn enter(&mut self, source: &SourceId) {
+        if self.current_source.as_ref() == Some(source) {
             return;
         }
-        // The first named transcript keeps what was derived before any transcript was named.
-        if let Some(previous) = self.source.replace(path.to_owned()) {
-            let resumed = self.parked.remove(path);
-            if let Some(turn) = std::mem::replace(&mut self.open, resumed) {
-                self.parked.insert(previous, turn);
-            }
+        let next = self.parked.remove(source).unwrap_or_default();
+        let previous = std::mem::replace(&mut self.current, next);
+        if let Some(id) = self.current_source.replace(source.clone())
+            && (previous.open.is_some() || previous.pending_model.is_some())
+        {
+            self.parked.insert(id, previous);
+        }
+    }
+
+    fn state(&self, source: &SourceId) -> Option<&TurnState> {
+        if self.current_source.as_ref() == Some(source) {
+            Some(&self.current)
+        } else {
+            self.parked.get(source)
+        }
+    }
+
+    pub(super) fn restore(&mut self, source: &SourceId, mut seed: Self) {
+        if let Some(turn) = seed.current.open.as_mut()
+            && let Some(first) = turn.first.as_ref()
+        {
+            turn.eligible = Self::eligible(&self.inputs, first);
+        }
+        if self.current_source.as_ref() == Some(source) {
+            self.current = seed.current;
+        } else if seed.current.open.is_some() || seed.current.pending_model.is_some() {
+            self.parked.insert(source.clone(), seed.current);
+        } else {
+            self.parked.remove(source);
         }
     }
 
     pub(super) fn has_pending_projection_probe(&self) -> bool {
-        self.open
+        self.current
+            .open
             .as_ref()
             .is_some_and(|turn| turn.first.is_some() && turn.eligible)
     }
 
-    fn open_for(&self, path: &Path) -> Option<&Turn> {
-        self.open
-            .as_ref()
-            .filter(|turn| turn.source.as_deref() == Some(path))
-    }
-
-    pub(super) fn needs_source_history(&self, path: &Path) -> bool {
+    pub(super) fn needs_source_history(&self, source: &SourceId) -> bool {
         let required = |turn: &Turn| {
             self.provider == ShadowProvider::Codex || turn.first.is_none() || turn.eligible
         };
-        self.open_for(path).is_some_and(required)
-            || self.parked.get(path).is_some_and(required)
-            || (self.current_source.as_deref() == Some(path) && self.pending_codex_model.is_some())
+        self.state(source).is_some_and(|state| {
+            state.open.as_ref().is_some_and(required) || state.pending_model.is_some()
+        })
     }
 
     pub(super) fn has_pending_source(&self, path: &Path) -> bool {
         let pending = |turn: &Turn| turn.first.is_some() && turn.eligible;
-        self.open_for(path).is_some_and(pending) || self.parked.get(path).is_some_and(pending)
+        (self
+            .current_source
+            .as_ref()
+            .is_some_and(|source| source.path == path)
+            && self.current.open.as_ref().is_some_and(pending))
+            || self.parked.iter().any(|(source, state)| {
+                source.path == path && state.open.as_ref().is_some_and(pending)
+            })
     }
 
     fn open(&mut self, value: &Value, id: Option<String>, codex_source: Option<&SourceId>) {
         let codex_model = self
-            .pending_codex_model
+            .current
+            .pending_model
             .take()
             .filter(|(candidate, _)| id.as_ref() == Some(candidate))
             .map(|(_, model)| model);
-        self.open = Some(Turn {
-            source: self.current_source.clone(),
+        self.current.open = Some(Turn {
             codex_source: codex_source.cloned(),
             id,
             session_id: value
@@ -187,19 +208,21 @@ impl TurnSummaryRun {
         });
     }
 
-    pub(super) fn physical_end(&mut self, path: &Path) {
-        if self.open_for(path).is_some() {
-            self.open = None;
+    pub(super) fn physical_end(&mut self, source: &SourceId) {
+        if self.current_source.as_ref() == Some(source) {
+            self.current.open = None;
+            self.current.pending_model = None;
         }
-        self.parked.remove(path);
-        if self.current_source.as_deref() == Some(path) {
-            self.pending_codex_model = None;
-        }
+        self.parked.remove(source);
     }
 
     pub(super) fn prompt(&mut self, value: &Value) {
         if self.provider == ShadowProvider::Claude
-            && self.open.as_ref().is_none_or(|turn| turn.first.is_none())
+            && self
+                .current
+                .open
+                .as_ref()
+                .is_none_or(|turn| turn.first.is_none())
         {
             self.open(value, None, None);
         }
@@ -207,7 +230,8 @@ impl TurnSummaryRun {
 
     pub(super) fn start(&mut self, value: &Value, id: Option<String>, source: Option<&SourceId>) {
         if self.provider == ShadowProvider::Codex
-            && (self.open.is_none() || self.open.as_ref().is_some_and(|turn| turn.id != id))
+            && (self.current.open.is_none()
+                || self.current.open.as_ref().is_some_and(|turn| turn.id != id))
         {
             self.open(value, id, source);
         }
@@ -217,13 +241,13 @@ impl TurnSummaryRun {
         if self.provider != ShadowProvider::Claude {
             return;
         }
-        if self.open.is_none() {
+        if self.current.open.is_none() {
             if claude_resume_chrome_row(value) {
                 return;
             }
             self.open(value, None, None);
         }
-        let Some(turn) = self.open.as_mut() else {
+        let Some(turn) = self.current.open.as_mut() else {
             return;
         };
         if let Some(session) = value.get("sessionId").and_then(Value::as_str) {
@@ -258,9 +282,8 @@ impl TurnSummaryRun {
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
             };
-            if let Some(turn) = &mut self.open
+            if let Some(turn) = &mut self.current.open
                 && turn.id.as_deref() == Some(id)
-                && turn.source == self.current_source
             {
                 if let Some(existing) = &mut turn.codex_model {
                     existing.model = model.model.or(existing.model.take());
@@ -269,15 +292,15 @@ impl TurnSummaryRun {
                     turn.codex_model = Some(model);
                 }
             } else {
-                self.pending_codex_model = Some((id.to_owned(), model));
+                self.current.pending_model = Some((id.to_owned(), model));
             }
         }
-        let Some(turn) = &mut self.open else {
+        let Some(turn) = &mut self.current.open else {
             return;
         };
         match value.pointer("/payload/type").and_then(Value::as_str) {
             Some("error") => turn.failed = true,
-            Some("token_count") if turn.source == self.current_source => {
+            Some("token_count") => {
                 let payload = &value["payload"];
                 if payload["turn_id"]
                     .as_str()
@@ -300,33 +323,100 @@ impl TurnSummaryRun {
         }
     }
 
-    /// Called only after First sealing, before the native unit's durable disposition.
-    pub(super) fn first(&mut self, key: &UnitKey) -> Vec<Derived> {
+    fn eligible(inputs: &SummaryInputs, key: &UnitKey) -> bool {
+        !inputs.disposed.contains(&UnitKeyRef::from(key).unit_hash())
+            || inputs
+                .turn_marks
+                .contains(&format!("{}#turn", key.native_key))
+    }
+
+    pub(super) fn seed_first(&mut self, key: &UnitKey) -> bool {
         if !matches!(key.kind, UnitKind::Body | UnitKind::Tool) {
-            return Vec::new();
+            return false;
         }
-        let Some(turn) = &mut self.open else {
-            return Vec::new();
+        let Some(turn) = &mut self.current.open else {
+            return false;
         };
         if turn.first.is_some() {
+            return false;
+        }
+        turn.eligible = Self::eligible(&self.inputs, key);
+        turn.first = Some(key.clone());
+        turn.eligible
+    }
+
+    pub(super) fn first(&mut self, key: &UnitKey) -> Vec<Derived> {
+        if !self.seed_first(key) {
             return Vec::new();
         }
         let mut mark = key.clone();
         mark.kind = UnitKind::Tool;
         mark.native_key.push_str("#turn");
-        turn.eligible = !self
-            .inputs
-            .disposed
-            .contains(&UnitKeyRef::from(key).unit_hash())
-            || self.inputs.turn_marks.contains(&mark.native_key);
-        turn.first = Some(key.clone());
-        if !turn.eligible {
-            return Vec::new();
-        }
         vec![Derived::Excluded {
             unit_key: mark,
             reason: TURN_SUMMARY_OPEN.into(),
         }]
+    }
+
+    pub(super) fn lacks_turn_for_error(&self, source: &SourceId, value: &Value) -> bool {
+        if value["type"] != "event_msg" || value["payload"]["type"] != "task_complete" {
+            return false;
+        }
+        let Some(id) = crate::services::agent_protocol::codex_payload_turn_id(&value["payload"])
+        else {
+            return false;
+        };
+        if summary_context::terminal_error(value, None, Some(id)).is_none() {
+            return false;
+        }
+        let open = self.state(source).and_then(|state| state.open.as_ref());
+        !open.is_some_and(|turn| {
+            turn.id.as_deref() == Some(id) && turn.codex_source.as_ref() == Some(source)
+        })
+    }
+
+    fn take_closed(
+        &mut self,
+        value: &Value,
+        id: Option<&str>,
+        source: Option<&SourceId>,
+    ) -> Option<(
+        Turn,
+        Option<(crate::services::agent_protocol::CodexTurnError, bool)>,
+    )> {
+        let error = (self.provider == ShadowProvider::Codex)
+            .then(|| {
+                let started = self
+                    .current
+                    .open
+                    .as_ref()
+                    .and_then(|turn| turn.id.as_deref());
+                summary_context::terminal_error(value, started, id)
+            })
+            .flatten();
+        if self.provider == ShadowProvider::Codex
+            && self.current.open.as_ref().is_some_and(|turn| {
+                turn.id
+                    .as_deref()
+                    .zip(id)
+                    .is_some_and(|(ours, closing)| ours != closing)
+                    || error.as_ref().is_some_and(|(_, own)| {
+                        !own || source.is_none() || turn.codex_source.as_ref() != source
+                    })
+            })
+        {
+            return None;
+        }
+        self.current.open.take().map(|turn| (turn, error))
+    }
+
+    pub(super) fn seed_close(
+        &mut self,
+        value: &Value,
+        id: Option<&str>,
+        source: Option<&SourceId>,
+    ) {
+        let _ = self.take_closed(value, id, source);
     }
 
     pub(super) fn close(
@@ -339,26 +429,7 @@ impl TurnSummaryRun {
             impl Fn() -> Option<NoticeOrigin>,
         ),
     ) -> Vec<Derived> {
-        let error = (self.provider == ShadowProvider::Codex)
-            .then(|| {
-                let started = self.open.as_ref().and_then(|turn| turn.id.as_deref());
-                summary_context::terminal_error(value, started, id)
-            })
-            .flatten();
-        if self.provider == ShadowProvider::Codex
-            && self.open.as_ref().is_some_and(|turn| {
-                turn.id
-                    .as_deref()
-                    .zip(id)
-                    .is_some_and(|(ours, closing)| ours != closing)
-                    || error.as_ref().is_some_and(|(_, own)| {
-                        !own || source.is_none() || turn.codex_source.as_ref() != source
-                    })
-            })
-        {
-            return Vec::new();
-        }
-        let Some(turn) = self.open.take() else {
+        let Some((turn, error)) = self.take_closed(value, id, source) else {
             return Vec::new();
         };
         if version >= crate::services::tui_o::shadow::CODEX_TERMINAL_ERROR_VERSION

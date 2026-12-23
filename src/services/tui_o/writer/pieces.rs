@@ -152,6 +152,82 @@ impl UnitDeriver {
         }
     }
 
+    pub(super) fn turn_seed(channel: u64, provider: ShadowProvider, source: &SourceId) -> Self {
+        let mut seed = Self::new(channel, provider).with_turn_summary(SummaryInputs::default());
+        seed.enter_source(source);
+        seed
+    }
+
+    pub(super) fn observe_collected_turn(
+        &mut self,
+        record: &CapturedRecord,
+        version: u32,
+        seen: &mut HashSet<UnitKey>,
+    ) {
+        let Ok((value, facts)) = self.classify_record(record, version) else {
+            return;
+        };
+        if let Some(summary) = &mut self.summary {
+            summary.observe(&value);
+        }
+        if let Some(key) = self.classifier_notice_key(&value, version)
+            && seen.insert(key.clone())
+            && let Some(summary) = &mut self.summary
+        {
+            summary.seed_first(&key);
+        }
+        let Some(summary) = &mut self.summary else {
+            return;
+        };
+        for fact in facts {
+            match fact {
+                RecordFact::Prompt(true, _) => summary.prompt(&value),
+                RecordFact::TurnStart(id) => summary.start(&value, id, self.source.as_ref()),
+                RecordFact::Idle(id) => {
+                    summary.seed_close(&value, id.as_deref(), self.source.as_ref())
+                }
+                RecordFact::Assistant => summary.assistant(&value),
+                RecordFact::Unit(native_key, kind @ (UnitKind::Body | UnitKind::Tool), content)
+                    if plan_with_version(&content, version.min(THINKING_LABEL_VERSION)).is_ok() =>
+                {
+                    let key = UnitKey {
+                        channel_id: self.channel,
+                        provider: self.provider,
+                        native_key,
+                        kind,
+                    };
+                    if seen.insert(key.clone()) {
+                        summary.seed_first(&key);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn restore_collected_turn(&mut self, source: &SourceId, mut scratch: Self) {
+        let key = Some(source.clone());
+        self.classifier_prompts.remove(&key);
+        if let Some(prompts) = scratch.classifier_prompts.remove(&key) {
+            self.classifier_prompts.insert(key, prompts);
+        }
+        if let (Some(summary), Some(seed)) = (&mut self.summary, scratch.summary) {
+            summary.restore(source, seed);
+        }
+    }
+
+    pub(super) fn lacks_turn_for_error(&self, source: &SourceId, record: &CapturedRecord) -> bool {
+        if self.provider != ShadowProvider::Codex {
+            return false;
+        }
+        let Ok(value) = serde_json::from_slice(&record.line) else {
+            return false;
+        };
+        self.summary
+            .as_ref()
+            .is_some_and(|summary| summary.lacks_turn_for_error(source, &value))
+    }
+
     /// Delivery actors opt in; identity and fork-boundary scratch derivation stays unchanged.
     pub fn with_tool_cards(mut self, inputs: ToolCardInputs) -> Self {
         self.cards = Some(ToolCardRun::new(inputs));
@@ -263,7 +339,7 @@ impl UnitDeriver {
             self.user_uploads = UserUploads::default();
         }
         if let Some(summary) = &mut self.summary {
-            summary.enter(&source.path);
+            summary.enter(source);
         }
     }
 
@@ -373,7 +449,7 @@ impl UnitDeriver {
     pub(super) fn close_turn(&mut self, source: &SourceId) {
         self.classifier_prompts.remove(&Some(source.clone()));
         if let Some(summary) = &mut self.summary {
-            summary.physical_end(&source.path);
+            summary.physical_end(source);
         }
     }
 
@@ -662,30 +738,35 @@ impl UnitDeriver {
         target
     }
 
-    fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
-        let Some(target) = self.classifier_target(row, version) else {
-            return Vec::new();
-        };
+    fn classifier_notice_key(&mut self, row: &serde_json::Value, version: u32) -> Option<UnitKey> {
+        let target = self.classifier_target(row, version)?;
         if version < crate::services::tui_o::shadow::SAFETY_CLASSIFIER_VERSION {
-            return Vec::new();
+            return None;
         }
         if !self.classifier_prompts.contains_key(&self.source)
             && let (Some(summary), Some(source)) = (&mut self.summary, &self.source)
         {
-            summary.physical_end(&source.path);
+            summary.physical_end(source);
         }
+        Some(UnitKey {
+            channel_id: self.channel,
+            provider: self.provider,
+            native_key: format!("{target}#safety_classifier"),
+            kind: UnitKind::Body,
+        })
+    }
+
+    fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
+        let Some(key) = self.classifier_notice_key(row, version) else {
+            return Vec::new();
+        };
         let notice = if version < SAFETY_REFUSAL_VERSION {
             "Claude의 응답이 안전 분류기에 의해 중단되었습니다."
         } else {
             "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요."
         };
         self.unit(
-            UnitKey {
-                channel_id: self.channel,
-                provider: self.provider,
-                native_key: format!("{target}#safety_classifier"),
-                kind: UnitKind::Body,
-            },
+            key,
             UnitContent::Payload(notice.into()),
             None,
             None,
@@ -765,16 +846,18 @@ impl UnitDeriver {
             && self.tool_card_debt() == 0
             && self.upload_input_source().is_none()
             && !self.needs_rows_of(source)
+            && !self.carries_turn(source)
+    }
+
+    pub(super) fn carries_turn(&self, source: &SourceId) -> bool {
+        self.summary
+            .as_ref()
+            .is_some_and(|run| run.needs_source_history(source))
+            || self.classifier_prompts.contains_key(&Some(source.clone()))
     }
 
     pub(super) fn needs_rows_of(&self, source: &SourceId) -> bool {
-        self.seals.unsealed_from(source)
-            || self
-                .summary
-                .as_ref()
-                .is_some_and(|run| run.needs_source_history(&source.path))
-            || self.classifier_prompts.contains_key(&Some(source.clone()))
-            || self.restart.needs_source_history(source)
+        self.seals.unsealed_from(source) || self.restart.needs_source_history(source)
     }
 
     pub(super) fn replay_closed_at(&self, key: &str, through: u64) -> bool {

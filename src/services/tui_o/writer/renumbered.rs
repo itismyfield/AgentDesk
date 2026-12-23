@@ -125,6 +125,15 @@ pub(super) enum Reopen {
     Unread(std::io::Error),
 }
 
+impl From<std::io::Error> for Reopen {
+    fn from(error: std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::InvalidData => Self::Changed,
+            _ => Self::Unread(error),
+        }
+    }
+}
+
 impl Reopen {
     pub(super) fn halt_at(self, source: &SourceId) -> WriterAlarm {
         match self {
@@ -145,12 +154,7 @@ impl Reopen {
 
 pub(super) fn reopen(cursor: &Cursor) -> Result<SourceCapture, Reopen> {
     let (source, through) = (cursor.source.clone(), cursor.captured_through);
-    SourceCapture::reopen(source, through, &cursor.prefix_hash).map_err(|error| {
-        match error.kind() {
-            std::io::ErrorKind::InvalidData => Reopen::Changed,
-            _ => Reopen::Unread(error),
-        }
-    })
+    SourceCapture::reopen(source, through, &cursor.prefix_hash).map_err(Reopen::from)
 }
 
 /// Binding events as logged and as named by the stored sources, for the baseline and history.

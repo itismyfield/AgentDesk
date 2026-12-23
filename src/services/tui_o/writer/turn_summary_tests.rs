@@ -171,3 +171,43 @@ fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
     assert!(old.derive_with_version(&start, 11).is_empty());
     assert!(old.derive_with_version(&own, 11).is_empty());
 }
+
+#[test]
+fn collected_turn_cannot_close_a_replacement_inode_or_another_turn() {
+    let lines =
+        include_str!("../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
+    let mut rows = lines
+        .lines()
+        .map(|line| record(serde_json::from_str(line).unwrap()));
+    let (start, foreign, own) = (
+        rows.next().unwrap(),
+        rows.next().unwrap(),
+        rows.next().unwrap(),
+    );
+    let source = crate::services::tui_o::shadow::SourceId {
+        session_id: "ours".into(),
+        path: "/fixture/rollout.jsonl".into(),
+        dev: 1,
+        ino: 2,
+    };
+    let other = crate::services::tui_o::shadow::SourceId {
+        ino: 3,
+        ..source.clone()
+    };
+    let mut seed = UnitDeriver::turn_seed(7, ShadowProvider::Codex, &source);
+    seed.observe_collected_turn(
+        &start,
+        crate::services::tui_o::shadow::IDENTITY_VERSION,
+        &mut Default::default(),
+    );
+    let mut derive = enabled(ShadowProvider::Codex, inputs(None));
+    derive.enter_source(&other);
+    derive.restore_collected_turn(&source, seed);
+    assert!(derive.lacks_turn_for_error(&other, &own));
+    assert!(derive.derive(&own).is_empty());
+    derive.enter_source(&source);
+    assert!(derive.lacks_turn_for_error(&source, &foreign));
+    assert!(derive.derive(&foreign).is_empty());
+    assert!(!derive.lacks_turn_for_error(&source, &own));
+    assert_eq!(pieces(&derive.derive(&own)).len(), 1);
+}

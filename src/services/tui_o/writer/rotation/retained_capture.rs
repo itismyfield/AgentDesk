@@ -71,6 +71,12 @@ impl<B: BindingEvents> Sources<B> {
                 ));
             }
         }
+        if self.pending_turn(&self.readers[index].source) {
+            let source = self.readers[index].source.clone();
+            if !self.prepare_pending_turn(writer.store(), deriver, &source, true)? {
+                return Ok(());
+            }
+        }
         let verified = self.source_proven(index);
         let retained = verified && self.readers[index].rotated_at.is_some();
         let reader = &mut self.readers[index];
@@ -209,6 +215,7 @@ impl<B: BindingEvents> Sources<B> {
         record: &CapturedRecord,
         context: (u32, Option<&[BindingEvent]>),
     ) {
+        self.apply_turn_prefix(deriver, source.0);
         let start = self.owe_tails(deriver, owed, source, record.start, context, Some(record));
         if start == record.start {
             return self.owe_with_binding_log(deriver, owed, source, record, context, None);
@@ -286,7 +293,7 @@ impl<B: BindingEvents> Sources<B> {
         start
     }
 
-    fn lineage_parent(&self, key: &str) -> Option<&SourceId> {
+    pub(super) fn lineage_parent(&self, key: &str) -> Option<&SourceId> {
         let link = self.rotation.links.get(key)?;
         let parent = link.parent.as_ref()?;
         let wanted = match &link.boundary {
@@ -327,8 +334,10 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(());
         };
         let link = &self.rotation.links[key];
+        let recovering = self.pending_turn(&link.source);
         let projection = deriver.restart_projection();
-        if !projection.needs_source_history(&link.source)
+        if !recovering
+            && !projection.needs_source_history(&link.source)
             && self.retired_fork_certified(store, link)
         {
             return Ok(());
@@ -342,8 +351,9 @@ impl<B: BindingEvents> Sources<B> {
             None => cursor.map(|c| (c.captured_through, c.prefix_hash.clone())),
         };
         let retired = cursor.is_some_and(|c| c.retired);
-        let live_parent =
-            retired && boot.is_none() && self.native.is_some() && store.has_partial_spool(&parent);
+        let live_parent = retired
+            && (recovering || (boot.is_none() && self.native.is_some()))
+            && store.has_partial_spool(&parent);
         let synced = through.and_then(|(t, hash)| {
             let (t, hash) = projection.parent_prefix(&parent, t, hash)?;
             let cuts = projection.cuts(&parent, t);
@@ -414,6 +424,9 @@ impl<B: BindingEvents> Sources<B> {
             return self.replay_retired_fork(store, deriver, owed, (source, &key));
         }
         if self.defer_replay(store, deriver, source) {
+            return Ok(());
+        }
+        if !self.prepare_pending_turn(store, deriver, source, false)? {
             return Ok(());
         }
         if let Some(index) = self
