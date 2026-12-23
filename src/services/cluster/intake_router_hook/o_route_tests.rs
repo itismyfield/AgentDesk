@@ -121,6 +121,12 @@ async fn agy_home_keeps_intake_despite_live_foreign_session_pg() {
         "{decision:?}"
     );
     assert_eq!(outbox_rows(&pool, O).await, 0);
+    assert_eq!(
+        routine_placement::resolve_channel(&pool, ctx.provider, O, RUNNER, false)
+            .await
+            .unwrap(),
+        None
+    );
     pool.close().await;
     fixture.drop().await;
 }

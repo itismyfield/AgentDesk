@@ -399,11 +399,16 @@ impl CatchUpDiscordApi for TestCatchUpApi {
 
     fn resolve_runtime_channel_binding_status<'a>(
         &'a self,
-        _provider: &'a ProviderKind,
+        provider: &'a ProviderKind,
         channel_id: ChannelId,
     ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
         Box::pin(async move {
-            let _ = (channel_id,);
+            if let Some(http) = &self.http {
+                return super::super::resolve_runtime_channel_binding_status(
+                    http, provider, channel_id,
+                )
+                .await;
+            }
             RuntimeChannelBindingStatus::Owned
         })
     }
@@ -426,6 +431,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
                                 None => true,
                             }
                     })
+                    .take(request.limit.into())
                     .cloned()
                     .collect());
             }
@@ -1330,11 +1336,19 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
     let pool = db.connect_and_migrate().await;
     let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Antigravity;
+    let archived = ChannelId::new(10_203_003);
+    let pending = message_id_with_age(4, Duration::from_secs(3700));
+    write_checkpoint(root.path(), &provider, archived, pending.get() - 1);
     let guild = serde_json::json!({"id":"42","name":"fixture","owner":true,"permissions":"0","features":[]});
     let threads = serde_json::json!({"threads":[{"id":thread.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11}],"members":[],"has_more":false});
     let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
         if uri.path().ends_with("/threads/active") {
             axum::Json(threads)
+        } else if uri.path().ends_with(&format!("/channels/{parent}")) {
+            axum::Json(serde_json::json!({"id":parent.to_string(),"guild_id":"42","name":"home","type":0}))
+        } else if uri.path().contains("/channels/") {
+            let id = uri.path().rsplit('/').next().unwrap();
+            axum::Json(serde_json::json!({"id":id,"parent_id":parent.to_string(),"guild_id":"42","name":"thread","type":11}))
         } else {
             axum::Json(serde_json::json!([guild]))
         }
@@ -1350,7 +1364,7 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
     );
     let mut msg = discord_message(
         thread,
-        message_id_with_age(2, Duration::from_secs(60)),
+        message_id_with_age(2, Duration::from_secs(3600)),
         HUMAN_ID,
         false,
         "",
@@ -1365,11 +1379,24 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             .insert(msg.attachments[0].url.clone(), b"attachment".to_vec());
     });
     let mid = msg.id;
-    let old = message_id_with_age(3, Duration::from_secs(3600));
-    let mut fake = TestCatchUpApi::new(vec![
+    let old = message_id_with_age(3, Duration::from_secs(4000));
+    let mut messages = (1..=50)
+        .map(|n| {
+            discord_message(
+                thread,
+                message_id_with_age(n, Duration::from_secs(600 + n)),
+                CURRENT_BOT_ID,
+                true,
+                "noise",
+            )
+        })
+        .collect::<Vec<_>>();
+    messages.extend([
         msg,
         discord_message(thread, old, HUMAN_ID, false, "before first scan"),
+        discord_message(archived, pending, HUMAN_ID, false, "archived"),
     ]);
+    let mut fake = TestCatchUpApi::new(messages);
     fake.http = Some(http);
     run_catch_up_sweep(CatchUpDeps::new(&fake, &shared, &provider)).await;
     server.abort();
@@ -1378,13 +1405,19 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             .await
             .is_empty()
     );
-    assert_eq!(queued_sources(&shared, thread).await, [mid]);
+    assert_eq!(queued_sources(&shared, thread).await, [old, mid]);
     let mailbox = super::super::mailbox_snapshot(&shared, thread).await;
-    assert_eq!(mailbox.intervention_queue[0].pending_uploads.len(), 1);
+    assert_eq!(
+        mailbox
+            .intervention_queue
+            .iter()
+            .map(|item| item.pending_uploads.len())
+            .sum::<usize>(),
+        1
+    );
+    assert_eq!(queued_sources(&shared, archived).await, [pending]);
     pool.close().await;
     db.drop().await;
-    let dropped = fake.dead_letters.lock().unwrap();
-    assert_eq!(dropped.len(), 1);
-    assert_eq!(dropped[0].message_id, Some(old.to_string()));
+    assert!(fake.dead_letters.lock().unwrap().is_empty());
     assert!(fake.expired.lock().unwrap().is_empty());
 }
