@@ -1,8 +1,7 @@
 use adk_discord::services::discord::a2ui::Surface;
 use axum::http::StatusCode as Code;
 use poise::serenity_prelude::{
-    ChannelId, ComponentInteraction, ComponentInteractionDataKind as Kind, Context,
-    EditInteractionResponse, Http, MessageId,
+    ChannelId, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http, MessageId,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -13,6 +12,7 @@ use super::{
     http::{dispatch_channel_card, dispatch_channel_edit},
     session_runtime,
     shared_state::health_ports::RuntimeHealth,
+    text_reply,
 };
 use crate::services::{
     channel_roles::config_projection::{
@@ -327,7 +327,7 @@ pub(super) async fn component(
             "전달 여부를 확인할 수 없습니다."
         }
     };
-    i.edit_response(ctx, EditInteractionResponse::new().content(answer))
+    i.edit_response(ctx, text_reply::edit().content(answer))
         .await?;
     Ok(true)
 }
