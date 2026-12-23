@@ -1,27 +1,9 @@
 use super::*;
 use crate::services::discord::make_shared_data_for_tests;
-use crate::services::turn_orchestrator::{self as queues, InterventionMode};
+use crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention as item;
+use crate::services::turn_orchestrator as queues;
 use std::fs;
 use std::path::Path;
-
-fn item(id: u64) -> Intervention {
-    Intervention {
-        author_id: serenity::UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: 1,
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "restored request".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
-}
 
 fn fingerprint(path: &Path) -> Option<(Vec<u8>, std::time::SystemTime)> {
     fs::read(path)
@@ -36,9 +18,22 @@ async fn s3act_b1_scoped_readers_preserve_foreign_files_and_mailboxes() {
     let shared = make_shared_data_for_tests();
     let (target, other) = (ChannelId::new(5340101), ChannelId::new(5340102));
     let (provider, token) = (&shared.provider, &shared.token_hash);
-    queues::save_channel_queue(provider, token, target, &[item(11)], Some(99)).unwrap();
-    queues::save_channel_pending_dispatch_marker(provider, token, target, &item(12), Some(99))
-        .unwrap();
+    queues::save_channel_queue(
+        provider,
+        token,
+        target,
+        &[item(11, "restored request")],
+        Some(99),
+    )
+    .unwrap();
+    queues::save_channel_pending_dispatch_marker(
+        provider,
+        token,
+        target,
+        &item(12, "restored request"),
+        Some(99),
+    )
+    .unwrap();
     let tmp = runtime_store::discord_pending_queue_root()
         .unwrap()
         .join(provider.as_str())

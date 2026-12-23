@@ -21,8 +21,6 @@ fn shared() -> Arc<SharedData> {
         RestoredSessionState {
             model_overrides: &[],
             fast_mode_channels: &[],
-            fast_mode_reset_entries: &[],
-            fast_mode_reset_channels: &[],
         },
     )
 }

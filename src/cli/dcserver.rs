@@ -760,10 +760,7 @@ pub fn handle_dcserver(
             eprintln!("  ✖ Runner profile requires a configured provider bot for intake execution");
             std::process::exit(1);
         }
-        let startup_reconcile_remaining =
-            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(startup_provider_count));
-        let startup_doctor_started =
-            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
         if onboarding_mode
             && ad_config
                 .server
@@ -868,6 +865,9 @@ pub fn handle_dcserver(
                 );
         // HTTP API port for self-referencing requests (dcserver → own HTTP server)
         let api_port = ad_config.server.port;
+        let reconcile = services::discord::ReconcileBarrier::new(
+            startup_provider_count, health_registry.clone(), api_port,
+        );
 
         // The watchdog probes /api/health and arms the runtime liveness beacon.
         // Start it inside Tokio so the beacon can distinguish a runtime stall from a blocked handler.
@@ -895,10 +895,7 @@ pub fn handle_dcserver(
                         global_active,
                         global_finalizing,
                         shutdown_remaining,
-                        startup_reconcile_remaining,
-                        startup_doctor_started,
-                        health_registry,
-                        api_port,
+                        reconcile,
                         pg_pool: Some(discord_pg_pool),
                         replay_restart: replay_restart.clone(),
                     },
@@ -943,10 +940,7 @@ pub fn handle_dcserver(
                     let ga = global_active.clone();
                     let gf = global_finalizing.clone();
                     let sr = shutdown_remaining.clone();
-                    let startup_remaining = startup_reconcile_remaining.clone();
-                    let startup_started = startup_doctor_started.clone();
-                    let hr = health_registry.clone();
-                    let port = api_port;
+                    let reconcile = reconcile.clone();
                     let pg_pool_clone = Some(discord_pg_pool.clone());
                     let replay_restart = replay_restart.clone();
                     tasks.push(tokio::spawn(async move {
@@ -959,10 +953,7 @@ pub fn handle_dcserver(
                                 global_active: ga,
                                 global_finalizing: gf,
                                 shutdown_remaining: sr,
-                                startup_reconcile_remaining: startup_remaining,
-                                startup_doctor_started: startup_started,
-                                health_registry: hr,
-                                api_port: port,
+                                reconcile,
                                 pg_pool: pg_pool_clone,
                                 replay_restart,
                             },

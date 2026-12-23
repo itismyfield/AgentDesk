@@ -32,8 +32,6 @@ pub(super) struct ProcessLifecycleCounters {
 pub(super) struct RestoredSessionState<'a> {
     pub(super) model_overrides: &'a [(ChannelId, String)],
     pub(super) fast_mode_channels: &'a [ChannelId],
-    pub(super) fast_mode_reset_entries: &'a [String],
-    pub(super) fast_mode_reset_channels: &'a [ChannelId],
 }
 
 pub(super) fn run_bot_build_shared_data(
@@ -60,9 +58,9 @@ pub(super) fn run_bot_build_shared_data(
     let RestoredSessionState {
         model_overrides: restored_model_overrides,
         fast_mode_channels: restored_fast_mode_channels,
-        fast_mode_reset_entries: restored_fast_mode_reset_entries,
-        fast_mode_reset_channels: restored_fast_mode_reset_channels,
     } = restored;
+    let (fast_mode_session_reset_pending, session_reset_pending) =
+        restored_fast_mode_resets(&bot_settings);
     let process_generation = runtime_store::allocate_process_generation();
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
@@ -95,17 +93,7 @@ pub(super) fn run_bot_build_shared_data(
         // #3038 S1: wrapped verbatim at the first-member position (evaluation-order preserved).
         queued: QueuedPlaceholderState {
             queued_placeholders: dashmap::DashMap::new(),
-            queue_exit_placeholder_clears: {
-                let map = dashmap::DashMap::new();
-                for (key, placeholder_msg_id) in
-                    crate::services::discord::queued_placeholders_store::load_queue_exit_placeholder_clears(
-                        provider, &token_hash,
-                    )
-                {
-                    map.insert(key, placeholder_msg_id);
-                }
-                map
-            },
+            queue_exit_placeholder_clears: crate::services::discord::queued_placeholders_store::load_queue_exit_placeholder_clears(provider, &token_hash).into_iter().collect(),
             queued_placeholders_persist_locks: dashmap::DashMap::new(),
         },
         // #3038 S3: wrapped at the first-member position with member
@@ -164,25 +152,10 @@ pub(super) fn run_bot_build_shared_data(
                 restore_model_overrides(&map, restored_model_overrides);
                 map
             },
-            fast_mode_channels: {
-                let set = dashmap::DashSet::new();
-                for channel_id in restored_fast_mode_channels {
-                    set.insert(*channel_id);
-                }
-                set
-            },
-            fast_mode_session_reset_pending: {
-                let set = dashmap::DashSet::new();
-                for entry in restored_fast_mode_reset_entries {
-                    set.insert(entry.clone());
-                }
-                set
-            },
+            fast_mode_channels: restored_fast_mode_channels.iter().copied().collect(),
+            fast_mode_session_reset_pending,
             model_session_reset_pending: dashmap::DashSet::new(),
-            session_reset_pending: bootstrap_session_reset_pending_channels(
-                restored_model_overrides,
-                restored_fast_mode_reset_channels,
-            ),
+            session_reset_pending,
             model_picker_pending: dashmap::DashMap::new(),
         },
         last_message_ids: dashmap::DashMap::new(),
@@ -236,8 +209,6 @@ pub(crate) fn shared_data_without_policy_for_tests(
         RestoredSessionState {
             model_overrides: &[],
             fast_mode_channels: &[],
-            fast_mode_reset_entries: &[],
-            fast_mode_reset_channels: &[],
         },
     );
     #[cfg(unix)]
@@ -256,6 +227,30 @@ pub(in crate::services::discord) mod test_fixture {
     use crate::services::discord::router::ROUTER_PORTS;
     use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
     use std::sync::{Arc, atomic::AtomicUsize};
+
+    pub(in crate::services::discord) fn queued_intervention(
+        id: u64,
+        text: impl Into<String>,
+    ) -> crate::services::turn_orchestrator::Intervention {
+        use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+        use serenity::all::{MessageId, UserId};
+        Intervention {
+            author_id: UserId::new(7),
+            author_is_bot: false,
+            message_id: MessageId::new(id),
+            queued_generation: 1,
+            source_message_ids: vec![MessageId::new(id)],
+            source_message_queued_generations: Vec::new(),
+            source_text_segments: Vec::new(),
+            text: text.into(),
+            mode: InterventionMode::Soft,
+            created_at: std::time::Instant::now(),
+            reply_context: None,
+            has_reply_boundary: false,
+            merge_consecutive: false,
+            pending_uploads: Vec::new(),
+        }
+    }
 
     pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
         make_shared_data_for_tests_with_storage(None)
@@ -452,8 +447,6 @@ mod tests {
                 RestoredSessionState {
                     model_overrides: &[],
                     fast_mode_channels: &[],
-                    fast_mode_reset_entries: &[],
-                    fast_mode_reset_channels: &[],
                 },
             );
             assert_original_engine_allocation(allocations, &shared);

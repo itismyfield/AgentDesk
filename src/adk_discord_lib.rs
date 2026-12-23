@@ -397,7 +397,6 @@ pub mod services {
         pub(in crate::services::discord) use shared_state::{
             PlaceholderState, QueuedPlaceholderState, RuntimeHttpCache,
         };
-        pub(super) use skills_scan::scan_skills;
         use std::collections::HashMap;
         #[cfg(any(test, feature = "test-support"))]
         use std::fs;

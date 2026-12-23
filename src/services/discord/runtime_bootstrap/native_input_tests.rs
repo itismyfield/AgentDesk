@@ -95,6 +95,52 @@ async fn held_restore_is_retried_until_ready_and_health_shows_the_wait() {
 }
 
 #[tokio::test]
+async fn refused_native_boot_releases_doctor_but_shutdown_does_not() {
+    use crate::services::discord::runtime_bootstrap::{ReconcileBarrier, StartupDoctorEffects};
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    #[async_trait::async_trait]
+    impl StartupDoctorEffects for Count {
+        async fn record_skip(&self) {
+            panic!("a provider has registered");
+        }
+        async fn run_now(&self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+        async fn upgrade_skip(&self) {
+            panic!("unexpected rearm");
+        }
+    }
+
+    for shutdown in [false, true] {
+        let claude = barrier(3);
+        let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+        registry.register_standby("codex".into(), barrier(3)).await;
+        let effects = Arc::new(Count::default());
+        let reconcile = ReconcileBarrier::with_effects(2, registry, effects.clone());
+        reconcile.arrive(Some(&ProviderKind::Codex)).await;
+        assert_eq!(effects.0.load(Ordering::Acquire), 0);
+        let (_mark, sigterm) = watch::channel(shutdown);
+        assert!(
+            !reconcile
+                .native_boot(
+                    &claude,
+                    await_native_boot(&ProviderKind::Claude, &claude, sigterm, TICK, || async {
+                        NativeBoot::Refused("reaper preparation incomplete".into())
+                    },)
+                )
+                .await
+        );
+        assert_eq!(
+            effects.0.load(Ordering::Acquire),
+            if shutdown { 0 } else { 1 }
+        );
+    }
+    boot_hold::release("claude");
+}
+
+#[tokio::test]
 async fn refused_preparation_stops_is_visible_and_gives_up_its_slot() {
     let claude = barrier(3);
     let (_mark, sigterm) = watch::channel(false);
@@ -702,9 +748,11 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
         .unwrap();
         println!("PREFERRED_LEASE_HELD");
     };
-    let reconcile_remaining = Arc::new(AtomicUsize::new(0));
-    let doctor_started = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+    let reconcile = crate::services::discord::ReconcileBarrier::new(
+        0,
+        Arc::new(crate::services::discord::health::HealthRegistry::new()),
+        0,
+    );
     let mut breaker =
         GatewayHandbackBreaker::with_sources("claude", TOKEN, None, || 0, Default::default);
     let (outcome, ()) = tokio::join!(
@@ -712,10 +760,7 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
             &claude,
             TOKEN,
             &ProviderKind::Claude,
-            &reconcile_remaining,
-            &doctor_started,
-            &registry,
-            0,
+            &reconcile,
             &mut breaker,
         ),
         announce_held,

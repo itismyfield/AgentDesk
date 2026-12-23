@@ -11,7 +11,7 @@ async fn before_effects_authority_is_exact_consumed_and_scoped_pg() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    let request = intake_request_from_row(&row, |_| false).unwrap();
+    let request = intake_request_from_row(&row).unwrap();
     let http = Arc::new(serenity::Http::new("fixture"));
     let expected = Arc::new(row.id);
     let execute: ExecuteIntakeTurn<i64, WorkerTurn> = |_, expected, _, turn, _| {
@@ -22,16 +22,15 @@ async fn before_effects_authority_is_exact_consumed_and_scoped_pg() {
             Ok(IntakeExecution::Executed)
         })
     };
-    let port: (_, CheckpointWaits) = (execute, |_| false);
     let mut changed = request.clone();
     changed.user_text.push('!');
     assert!(
-        execute_before_effects(&row, port, &http, &expected, "", changed, vec![])
+        execute_before_effects(&row, execute, &http, &expected, "", changed, vec![])
             .await
             .is_err()
     );
     assert!(matches!(
-        execute_before_effects(&row, port, &http, &expected, "", request, vec![]).await,
+        execute_before_effects(&row, execute, &http, &expected, "", request, vec![]).await,
         Ok(IntakeExecution::Executed)
     ));
     pool.close().await;

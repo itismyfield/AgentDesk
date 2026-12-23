@@ -146,9 +146,7 @@ async fn wait_for_spawned_settlement_waiters(pool: &PgPool, expected: i64) {
         loop {
             let blocked: i64 = sqlx::query_scalar(
                 "SELECT count(*)::bigint FROM pg_stat_activity
-                  WHERE wait_event_type = 'Lock'
-                    AND query LIKE 'SELECT id FROM public.intake_outbox%'
-                    AND query LIKE '%status = ''spawned'' FOR UPDATE%'",
+                  WHERE datname = current_database() AND wait_event_type = 'Lock'",
             )
             .fetch_one(pool)
             .await
@@ -479,11 +477,13 @@ async fn sweep_liveness_scope_and_boundaries_match_cas_pg() {
             );
             let mut tx = pool.begin().await.unwrap();
             let settled = if row_status == S {
-                settle_spawned_unknown(&mut tx, id, cutoff.spawned, cutoff.heartbeat_fresh)
+                SettlementPhase::Spawned
+                    .settle(&mut tx, id, cutoff.spawned, cutoff.heartbeat_fresh)
                     .await
                     .unwrap()
             } else {
-                settle_dispatched_unknown(&mut tx, id, cutoff.dispatched, cutoff.heartbeat_fresh)
+                SettlementPhase::Dispatched
+                    .settle(&mut tx, id, cutoff.dispatched, cutoff.heartbeat_fresh)
                     .await
                     .unwrap()
             };
