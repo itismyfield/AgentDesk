@@ -7307,7 +7307,7 @@
   },
   {
     "category": "queue",
-    "description": "Ask the operator before a stage starts; the stage waits for the answer. 422 `stage_not_waiting` once the stage has begun. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Ask the operator before a stage starts; the stage waits for the answer. 409 `stage_not_ready` unless the project runs and the item can start; 422 `stage_not_waiting` once the stage has begun. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "id": {
@@ -7367,7 +7367,7 @@
   },
   {
     "category": "queue",
-    "description": "Run one agent judge, or the triage role, over samples with known answers. 422 `sample_invalid` names the sample that cannot be used. The answer carries the batch id; the result appears under GET. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Run one agent judge, or the triage role, over samples with known answers. The candidate judges every sample, whatever level its item has. A sample expected to pass needs `proof` of an issue closed 7 days ago, or `judged_by` when it has no issue, and never one reopened or followed up. 422 `sample_invalid` names the sample that cannot be used. The answer carries the batch id; the result appears under GET. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "candidate": {

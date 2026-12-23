@@ -76,7 +76,7 @@ pub async fn repin(
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
     let workspaces = &scope.config.workspaces;
-    let plan = control::repin(&scope.pool, workspaces, (&id, &item), &actor, reason).await;
+    let plan = control::repin(&scope.pool, workspaces, (&id, &item), None, &actor, reason).await;
     let plan = plan.map_err(error)?;
     let view = view(&scope, &id, &item).await?;
     Ok(ok(json!({"item": view, "cancel": plan.cancel})))

@@ -45,31 +45,20 @@ struct Child {
     title: String,
     body: String,
     state: String,
-    repository: Repository,
+    repository: Value,
     labels: Nodes<Value>,
-    comments: Nodes<Comment>,
-    timeline_items: Nodes<Change>,
+    comments: Nodes<Event>,
+    timeline_items: Nodes<Event>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Repository {
-    name_with_owner: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Comment {
-    created_at: DateTime<Utc>,
-    body: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Change {
-    #[serde(rename = "__typename")]
+struct Event {
+    #[serde(rename = "__typename", default)]
     kind: String,
     created_at: DateTime<Utc>,
+    #[serde(default)]
+    body: String,
     closer: Option<Value>,
 }
 
@@ -98,7 +87,7 @@ impl Child {
         rules.collect()
     }
 
-    fn changed(&self, kind: &str) -> Option<&Change> {
+    fn changed(&self, kind: &str) -> Option<&Event> {
         self.timeline_items.nodes.iter().find(|by| by.kind == kind)
     }
 }
@@ -175,7 +164,7 @@ async fn follow(
     project: &Project,
     child: &Child,
 ) -> Result<()> {
-    let repo = &child.repository.name_with_owner;
+    let repo = child.repository["nameWithOwner"].as_str();
     let items: Vec<Json<Item>> = sqlx::query_scalar(
         "SELECT to_jsonb(i) FROM project_items i
          WHERE LOWER(repo) = LOWER($1) AND issue_number = $2 AND eval IS NULL ORDER BY uid",
@@ -191,7 +180,7 @@ async fn follow(
             title: child.title.clone(),
             body: child.body.clone(),
             acceptance: child.acceptance(),
-            repo: Some(repo.clone()),
+            repo: repo.map(str::to_owned),
             issue_number: Some(child.number),
             closes_issue: true,
             priority: child.priority(),
@@ -263,8 +252,12 @@ async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> Result<bool> {
         return Ok(false);
     };
     let calling = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM stage_runs WHERE item_uid = $1 AND reserved_at <= $2
-             AND state <> 'settled' AND executor->>'type' = 'tool')",
+        "SELECT EXISTS (SELECT 1 FROM stage_runs r
+             JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
+             JOIN LATERAL jsonb_array_elements(v.definition->'stages') s ON s->>'id' = r.stage_id
+             WHERE r.item_uid = $1 AND r.reserved_at <= $2 AND r.executor->>'type' = 'tool'
+               AND s->>'judges' IS NULL AND r.state <> 'settled' AND r.check_after IS NULL
+               AND (r.node_id IS NOT NULL OR r.owner = 'coord'))",
     );
     let calling: bool = calling
         .bind(item.uid)
@@ -313,7 +306,7 @@ async fn restart(
     if own {
         adopt(pool, workspaces, item, child).await?;
     }
-    control::restart(pool, workspaces, at, &redo, ACTOR).await?;
+    control::repin(pool, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
     Ok(())
 }
 

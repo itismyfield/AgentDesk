@@ -95,10 +95,6 @@ fn project_router() -> Router<Site> {
             post(projects::items::start),
         )
         .route(
-            "/projects/{id}/items/{item}/ask",
-            post(projects::items::ask),
-        )
-        .route(
             "/projects/{id}/evals",
             get(projects::runs::evaluated).post(projects::runs::evaluate),
         )
@@ -107,25 +103,13 @@ fn project_router() -> Router<Site> {
         .route("/projects/{id}/stages/{stage}/owner", put(projects::own))
         .route("/projects/{id}/shadow", get(projects::shadow))
         .route("/projects/{id}/next", get(projects::runs::next))
-        .route("/project-runs", get(projects::runs::list))
-        .route("/project-runs/{run}", get(projects::runs::get))
-        .route("/project-runs/{run}/result", post(projects::runs::submit))
-        .route("/project-artifacts", put(projects::artifacts::put))
-        .route("/project-artifacts/{hash}", get(projects::artifacts::get))
 }
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
-    let pool = state.pg_pool.clone();
-    let site = Site::new(
-        pool,
-        state.config.clone(),
-        state.cluster_instance_id.clone(),
-        state.health_registry.clone().map(|bots| bots as _),
-    );
     protected_api_domain(
         Router::new()
             .merge(campaign_router())
-            .merge(project_router().with_state(site))
+            .merge(project_router().with_state(Site::from(&state)))
             .route(
                 "/campaigns/{id}/deploy-check/events",
                 post(campaigns::deploy_checks::event).layer(DefaultBodyLimit::max(

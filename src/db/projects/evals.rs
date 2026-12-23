@@ -50,10 +50,12 @@ pub struct Proof {
 }
 
 impl Proof {
-    fn holds(&self) -> bool {
+    fn holds(&self, issue: Option<i64>) -> bool {
         let settled = Utc::now() - Duration::days(SETTLED_DAYS);
         let quiet = !self.reopened && self.follow_ups.is_empty();
-        self.judged_by.is_some() || quiet && self.closed_at.is_some_and(|at| at <= settled)
+        let old = self.closed_at.is_some_and(|at| at <= settled);
+        let mut judge = self.judged_by.iter().filter(|_| issue.is_none());
+        quiet && (old || judge.any(|by| !by.trim().is_empty()))
     }
 }
 
@@ -93,15 +95,15 @@ pub async fn create(
     for (index, sample) in input.samples.into_iter().enumerate() {
         let at = |error: ProjectError| error.with_context("sample", index);
         let known = answers.contains(&&*sample.expected);
-        let proven = sample.expected != "pass" || sample.proof.holds();
+        let proven = sample.expected != "pass" || sample.proof.holds(sample.item.issue_number);
         if !known || !proven || sample.stuck.is_some() != (role == "triage") {
-            let rule = "통과 표본은 닫은 지 7일이 지나고 다시 열리거나 이어진 이슈가 없거나 사람이 판정한 것이어야 합니다.";
+            let rule = "통과 표본은 다시 열리거나 이어진 이슈가 없고, 닫은 지 7일이 지났거나 이슈 없이 사람이 판정한 것이어야 합니다.";
             return Err(at(invalid("sample_invalid", rule)));
         }
         let item = ItemInput {
             id: format!("eval-{}-{index}", &batch.simple().to_string()[..8]),
             closes_issue: false,
-            level: sample.item.level.or(input.candidate.level.clone()),
+            level: input.candidate.level.clone(),
             ..sample.item
         };
         let item = items::add(&mut tx, &project, item, actor)

@@ -155,6 +155,10 @@ impl Project {
         Ok(())
     }
 
+    fn live(&self) -> bool {
+        self.status == ProjectStatus::Active && self.control == Control::Running
+    }
+
     fn at(&self) -> Place<'_> {
         Place {
             project: &self.id,

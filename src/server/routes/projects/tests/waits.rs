@@ -892,8 +892,8 @@ async fn an_issue_is_a_good_sample_only_after_a_quiet_week_pg() {
 #[tokio::test]
 async fn a_project_asks_only_in_a_channel_that_sits_in_a_category_pg() {
     let mut world = World::open().await;
-    let (pool, config) = (world.site.pool.clone(), world.site.config.clone());
-    let site = super::super::Site::new(Some(pool), config, None, Some(world.bots()));
+    let mut site = super::super::Site::from(&world.site.state);
+    site.bots = Some(world.bots());
     let create = axum::routing::post(super::super::create);
     world.site.app = Router::new().route("/projects", create).with_state(site);
     let asks = |agent: &str| {

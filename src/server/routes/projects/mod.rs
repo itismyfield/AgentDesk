@@ -22,6 +22,7 @@ use adk_discord::services::discord::session_runtime::timed_channel_read;
 
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
 use super::respond::{Reply, ok, strict_body};
+use crate::app_state::AppState;
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::{
     self, Cause, Project, ProjectError, ProjectInput, StopMode, conflict, control, evals, events,
@@ -46,21 +47,15 @@ pub struct Site {
     bots: Bots,
 }
 
-impl Site {
-    pub fn new(
-        pool: Option<PgPool>,
-        config: Arc<Config>,
-        node: Option<String>,
-        bots: Bots,
-    ) -> Self {
-        let dashboard = DashboardState::new(pool.clone(), config.discord.owner_id);
-        let node = node.unwrap_or_default();
+impl<R: RoutineBotHttpPort + 'static> From<&AppState<R>> for Site {
+    fn from(state: &AppState<R>) -> Self {
+        let (pool, config) = (state.pg_pool.clone(), state.config.clone());
         Self {
+            dashboard: DashboardState::new(pool.clone(), config.discord.owner_id),
+            node: state.cluster_instance_id.clone().unwrap_or_default(),
+            bots: state.health_registry.clone().map(|bots| bots as _),
             pool,
             config,
-            dashboard,
-            node,
-            bots,
         }
     }
 }

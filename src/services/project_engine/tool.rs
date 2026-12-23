@@ -3,20 +3,20 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::{WHY_LIMIT, end, excused, lane, submit, work};
-use crate::config::{Config, WorkspaceConfig};
-use crate::db::projects::runs::{self, Open, TOOL_HASH};
+use crate::config::Config;
+use crate::db::projects::runs::{self, Open};
 use crate::domain::pipeline::{Executor, Outcome, Run, State};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
 use crate::utils::format::safe_suffix;
@@ -29,7 +29,7 @@ pub struct Runner {
     pub node: String,
     pub dir: PathBuf,
     pub api: String,
-    pub cancelled: Mutex<BTreeSet<Uuid>>,
+    pub cancelled: watch::Sender<BTreeSet<Uuid>>,
     pub called: Notify,
 }
 
@@ -97,10 +97,7 @@ impl Runner {
                 }
             }));
         }
-        *self
-            .cancelled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = cancelled;
+        self.cancelled.send_replace(cancelled);
         let next = sqlx::query_scalar(
             "SELECT MIN(check_after) FROM stage_runs WHERE node_id = $1 AND state <> 'settled'",
         );
@@ -153,8 +150,8 @@ impl Runner {
         } else {
             let input = self.input(&opened, resumed).await?;
             let command = command(config, workspace, &opened[0].1, log.try_clone()?)?;
-            let runner = self.clone();
-            let stopped = move || !whole && runner.stopped(&ids);
+            let cancelled = self.cancelled.subscribe();
+            let stopped = move || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
             tokio::task::spawn_blocking(move || run_tool(command, &input, stopped)).await?
         };
         let said = std::fs::read(&path).unwrap_or_default();
@@ -203,14 +200,6 @@ impl Runner {
         Ok(input)
     }
 
-    fn stopped(&self, ids: &[Uuid]) -> bool {
-        let cancelled = self
-            .cancelled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        ids.iter().all(|id| cancelled.contains(id))
-    }
-
     async fn settle(
         &self,
         config: &Config,
@@ -234,20 +223,12 @@ impl Runner {
 }
 
 fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Command> {
-    let name = match &run.executor {
-        Executor::Tool(call) => Some(&call.tool),
-        _ => run.agent().and_then(|by| by.lane.as_ref()),
-    };
-    let registered = config.workspaces.get(workspace).zip(name);
-    let same = |(by, name): &(&WorkspaceConfig, &String)| {
-        let hash = by.tool_hash(name);
-        hash.is_some_and(|hash| run.evidence[TOOL_HASH] == json!(hash))
-    };
-    let program = registered.filter(same).and_then(|(by, name)| {
-        let tool = by.tools.get(name)?;
+    let program = config.workspaces.get(workspace).and_then(|by| {
+        let tool = runs::registered(by, run)?;
         Some((by.executable(tool)?, &tool.argv[1..]))
     });
     let Some((program, args)) = program else {
+        let name = run.executor.tool();
         bail!("{name:?} is not registered as reserved");
     };
     let mut command = Command::new(program);

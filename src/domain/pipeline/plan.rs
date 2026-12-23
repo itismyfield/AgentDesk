@@ -375,11 +375,7 @@ impl Case {
         input: Input,
         executor: Executor,
     ) -> Run {
-        let tool = match &executor {
-            Executor::Tool(call) => Some(&call.tool),
-            Executor::Agent(by) => by.lane.as_ref(),
-            Executor::Decision => None,
-        };
+        let tool = executor.tool().and_then(|name| self.tools.get(name));
         let work = self.definition.stage(stage);
         let work = work.filter(|_| step.kind == Kind::Work);
         Run {
@@ -397,7 +393,7 @@ impl Case {
                 ask: step.ask,
                 ..input
             },
-            resource: tool.and_then(|tool| self.tools.get(tool)?.resource.clone()),
+            resource: tool.and_then(|tool| tool.resource.clone()),
             executor,
             control_epoch: self.control_epoch,
             evidence: json!({}),

@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{Engine, end, mark, threaded};
 use crate::config::Config;
-use crate::db::projects::runs::{Open, TOOL_HASH};
+use crate::db::projects::runs::{self, Open, TOOL_HASH};
 use crate::domain::pipeline::{Executor, Kind, Outcome, Plan, Run, State};
 
 const IDLE_MINUTES: i64 = 10;
@@ -22,17 +22,13 @@ impl Engine {
         full: bool,
     ) -> Result<bool> {
         let now = open.case.now;
-        if !threaded(run) && self.retag(config, open, run).await? {
+        if !threaded(run) && self.retag(config, run).await? {
             return Ok(true);
         }
         let waited = now > run.reserved_at + Duration::minutes(IDLE_MINUTES);
-        let limit = run
-            .resource
-            .as_ref()
-            .and_then(|name| config.projects.resources.get(name));
         if run.state == State::Reserved {
-            let queued = full && threaded(run) || !self.free(run, limit).await?;
-            let idle = waited && !queued;
+            let free = runs::free(&self.pool, &config.projects.resources, run).await?;
+            let idle = waited && free && !(full && threaded(run));
             if idle != (run.evidence["idle"] == true) {
                 mark(&self.pool, config, run, |run, _| {
                     run.evidence["idle"] = json!(idle)
@@ -67,15 +63,10 @@ impl Engine {
         Ok(true)
     }
 
-    async fn retag(&self, config: &Config, open: &Open, run: &Run) -> Result<bool> {
-        let name = match &run.executor {
-            Executor::Tool(call) => Some(&call.tool),
-            _ => run.agent().and_then(|by| by.lane.as_ref()),
-        };
-        let workspace = config.workspaces.get(&open.project.workspace_id);
-        let tag = workspace
-            .zip(name)
-            .and_then(|(by, name)| by.tool_hash(name));
+    async fn retag(&self, config: &Config, run: &Run) -> Result<bool> {
+        let (_, workspace) = runs::home(&self.pool, run).await?;
+        let by = config.workspaces.get(&workspace);
+        let tag = by.and_then(|by| runs::tag(by, run));
         let Some(tag) = tag.filter(|tag| run.evidence[TOOL_HASH] != json!(tag)) else {
             return Ok(false);
         };
@@ -89,20 +80,6 @@ impl Engine {
             .await?;
         }
         Ok(true)
-    }
-
-    async fn free(&self, run: &Run, limit: Option<&u32>) -> Result<bool> {
-        let Some(limit) = limit else {
-            return Ok(true);
-        };
-        let held: i64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
-             WHERE resource = $1 AND resource_held",
-        )
-        .bind(&run.resource)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(held < i64::from(*limit))
     }
 
     pub(super) async fn doubt(&self, config: &Config, open: &Open, plan: &Plan) {

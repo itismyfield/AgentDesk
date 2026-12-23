@@ -89,7 +89,9 @@ impl Site {
             health_registry: None,
             cluster_instance_id: Some("here".into()),
         };
-        let app = domains::admin::router(state.clone()).with_state(state.clone());
+        let app = domains::admin::router(state.clone())
+            .merge(domains::runtime::project_runs(state.clone()))
+            .with_state(state.clone());
         Self {
             db,
             pool,

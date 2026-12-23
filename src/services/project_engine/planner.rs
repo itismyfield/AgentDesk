@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use anyhow::{Error, Result};
 use chrono::{DateTime, Utc};
-use futures::future::BoxFuture;
 use futures::{Stream, StreamExt, stream};
 use serde_json::json;
 
@@ -28,12 +27,9 @@ struct Room {
     limited: BTreeSet<String>,
 }
 
-type Round<'a> = BoxFuture<'a, Result<Option<DateTime<Utc>>>>;
-
 pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send, most: Duration) {
     let engine = &engine;
-    let tick =
-        |config: Arc<Config>| -> Round<'_> { Box::pin(async move { engine.tick(&config).await }) };
+    let tick = |config: Arc<Config>| async move { engine.tick(&config).await };
     each_wakeup(wakeups, most, tick).await;
 }
 
@@ -43,18 +39,16 @@ pub async fn runner_loop(
     most: Duration,
 ) {
     let runner = &runner;
-    let round = |config: Arc<Config>| -> Round<'_> {
-        Box::pin(async move { runner.round(&config).await.map(|(next, _)| next) })
-    };
+    let round = |config| async move { runner.round(&config).await.map(|(next, _)| next) };
     let called = async |()| Some((runner.called.notified().await, ()));
     let called = stream::unfold((), called);
     each_wakeup(stream::select(wakeups, called), most, round).await;
 }
 
-async fn each_wakeup<'a>(
+async fn each_wakeup<F: Future<Output = Result<Option<DateTime<Utc>>>>>(
     wakeups: impl Stream<Item = ()> + Send,
     most: Duration,
-    act: impl Fn(Arc<Config>) -> Round<'a>,
+    act: impl Fn(Arc<Config>) -> F,
 ) {
     let wakeups = wakeups.fuse();
     tokio::pin!(wakeups);
@@ -136,13 +130,11 @@ impl Engine {
         let busy = |run: &&Run| run.state != State::Reserved && working(run) && threaded(run);
         let busy = room.open.iter().filter(busy).count();
         let mut slots = (config.projects.max_agent_runs as usize).saturating_sub(busy);
+        let ours = |run: &&Run| {
+            run.open() && (run.owner == Owner::Server || run.executor == Executor::Decision)
+        };
         for open in &opened {
-            for run in open
-                .case
-                .runs
-                .iter()
-                .filter(|run| run.open() && run.owner == Owner::Server)
-            {
+            for run in open.case.runs.iter().filter(ours) {
                 let tended = self.tend(config, open, run, &offline, &mut slots);
                 let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
                 if let Err(error) = tended.map_err(Error::from).flatten() {
