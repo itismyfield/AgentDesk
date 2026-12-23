@@ -133,14 +133,18 @@ def observe_messages(client, manifest, provider, target, message):
 
 
 def poll_message_evidence(client, manifest, provider, target, message, deadline, diagnostics, read_evidence):
+    observed = False
     while time.monotonic() < deadline:
         try:
             rows, refusal = observe_messages(client, manifest, provider, target, message)
             evidence = None if refusal else read_evidence(rows)
         except (OSError, ValueError, TypeError, AttributeError, RecursionError, http.client.HTTPException) as error:
+            if observed and 'observation_error' not in diagnostics and time.monotonic() >= deadline:
+                break
             diagnostics['read_errors'] = diagnostics.get('read_errors', 0) + 1
             diagnostics['observation_error'] = repr(error)
         else:
+            observed = True
             diagnostics.pop('observation_error', None)
             yield evidence, refusal
         time.sleep(min(1.0, max(0, deadline - time.monotonic())))
