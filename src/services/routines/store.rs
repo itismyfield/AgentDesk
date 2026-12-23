@@ -367,7 +367,7 @@ impl RoutineStore {
         };
 
         if let (Some(run), Some(caller)) = (&claimed, caller) {
-            let snowflake = super::provider_choice::channel_snowflake;
+            let snowflake = crate::config::channel_snowflake;
             let mut channel = run.discord_thread_id.as_deref().and_then(snowflake);
             if let Some(agent) = run.agent_id.as_deref()
                 && (placement.execution_mode.as_deref() == Some("channel") || channel.is_none())

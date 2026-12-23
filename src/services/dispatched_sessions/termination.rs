@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::discord_audit::{Event, record_intent, stage};
 use crate::db::dispatched_sessions::termination as termination_db;
 use crate::services::cluster::node_registry::force_kill::{LegacyPermit, changed};
 use crate::services::queue::CancelRegistry;
@@ -27,12 +28,14 @@ pub(super) struct ForceKillTermination {
     pub(super) detail: String,
 }
 
+type AuditOutcome = Option<&'static str>;
+
 #[cfg(unix)]
 async fn herdr_reply<R: CancelRegistry + 'static>(
     state: &AppState<R>,
     prepared: &Prepared<'_>,
     reason: &str,
-) -> Option<(Reply, bool)> {
+) -> Option<(Reply, AuditOutcome)> {
     use super::herdr_kill::{HERDR_TERMINATE, HerdrKill, herdr_force_kill};
     let request = HerdrKill {
         hosted: prepared.hosted.as_ref(),
@@ -43,6 +46,10 @@ async fn herdr_reply<R: CancelRegistry + 'static>(
         pool: prepared.pool,
     };
     let outcome = herdr_force_kill(state, request, reason).await?;
+    let audited = match outcome.result {
+        "disabled" | "refused" | "gate_refused" | "not_sent" | "confirmation_required" => None,
+        result => Some(result),
+    };
     let termination = ForceKillTermination {
         result: outcome.result,
         detail: outcome.detail,
@@ -70,7 +77,7 @@ async fn herdr_reply<R: CancelRegistry + 'static>(
             }),
         ),
     };
-    Some(((status, Json(body)), outcome.applied))
+    Some(((status, Json(body)), audited))
 }
 
 /// What the session read and the forward fence settled for a force-kill run on this node.
@@ -122,25 +129,37 @@ pub(super) async fn run<R: CancelRegistry + 'static>(
         detail["channel_id"] = json!(channel);
     }
     let pool = prepared.pool;
-    let (reply, applied) = execute_local(state, prepared, reason).await;
-    if applied {
-        use crate::db::discord_audit::{Event, stage};
-        let actor = caller.actor(&mut detail);
-        let event = Event {
-            key: &format!("force_kill:{}", uuid::Uuid::new_v4()),
-            entity_type: "session",
-            entity_id: &target,
-            action: "force_kill",
-            actor,
-            detail,
-        };
-        if let Err(error) = stage(pool, event).await {
-            tracing::error!(%error, "force-kill audit could not be saved");
+    let actor = caller.actor(&mut detail);
+    detail["outcome"] = json!("attempted");
+    let key = format!("force_kill:{}", uuid::Uuid::new_v4());
+    let event = |detail| Event {
+        key: &key,
+        entity_type: "session",
+        entity_id: &target,
+        action: "force_kill",
+        actor,
+        detail,
+    };
+    let intent = match record_intent(pool, event(detail.clone())).await {
+        Ok(intent) => intent,
+        Err(error) => {
+            tracing::error!(%error, "could not persist force-kill audit intent");
             return error_reply(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "force-kill completed but its audit could not be saved",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "could not persist force-kill audit intent; nothing was terminated",
             );
         }
+    };
+    let (reply, outcome) = execute_local(state, prepared, reason).await;
+    if let Some(outcome) = outcome {
+        detail["outcome"] = json!(outcome);
+        if let Err(error) = stage(pool, event(detail)).await {
+            tracing::error!(%error, "force-kill audit left to its recorded intent");
+            return reply;
+        }
+    }
+    if let Err(error) = intent.retire().await {
+        tracing::warn!(%error, "could not retire force-kill audit intent");
     }
     reply
 }
@@ -149,7 +168,7 @@ async fn execute_local<R: CancelRegistry + 'static>(
     state: &AppState<R>,
     prepared: Prepared<'_>,
     reason: &str,
-) -> (Reply, bool) {
+) -> (Reply, AuditOutcome) {
     #[cfg(unix)]
     if let Some(reply) = herdr_reply(state, &prepared, reason).await {
         return reply;
@@ -228,7 +247,7 @@ async fn legacy_force_kill<R: CancelRegistry>(
     state: &AppState<R>,
     prepared: Prepared<'_>,
     reason: &str,
-) -> (Reply, bool) {
+) -> (Reply, AuditOutcome) {
     let Prepared {
         session_key,
         tmux_name,
@@ -263,12 +282,12 @@ async fn legacy_force_kill<R: CancelRegistry>(
     .await;
     let lock = if let Some((execution, hosted)) = &execution {
         if !verdict.bind_execution(execution) {
-            return (changed(), false);
+            return (changed(), None);
         }
         #[cfg(all(any(test, feature = "test-support"), unix))]
         super::herdr_probe_tests::run_before_selection_probe().await;
         let Some(lock) = execution.lock(pool, hosted.as_ref()).await else {
-            return (changed(), false);
+            return (changed(), None);
         };
         Some(lock)
     } else {
@@ -285,7 +304,7 @@ async fn legacy_force_kill<R: CancelRegistry>(
     if lifecycle.host_guard_kept() {
         let (error, unsupported) = ("session host is not legacy tmux", "session_host_not_tmux");
         let body = json!({"error": error, "unsupported": unsupported, "session_key": session_key});
-        return ((StatusCode::CONFLICT, Json(body)), false);
+        return ((StatusCode::CONFLICT, Json(body)), None);
     }
 
     // 1. Kill tmux session (or confirm the runtime path already stopped it).
@@ -293,7 +312,7 @@ async fn legacy_force_kill<R: CancelRegistry>(
 
     // 2. Clear persistent inflight state by matching tmux_session_name/channel_id.
     let inflight_cleared = lifecycle.inflight_cleared;
-    let applied = tmux_killed || inflight_cleared;
+    let applied = (tmux_killed || inflight_cleared).then_some("incomplete");
 
     if let (Some(lock), Some((execution, _))) = (lock, execution) {
         if lock.disconnect(&execution).await.is_err() {
@@ -341,6 +360,6 @@ async fn legacy_force_kill<R: CancelRegistry>(
                 termination: None,
             })),
         ),
-        true,
+        Some("completed"),
     )
 }
