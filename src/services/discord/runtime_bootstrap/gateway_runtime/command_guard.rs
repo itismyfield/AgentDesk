@@ -2,6 +2,7 @@ use super::*;
 use crate::services::discord::commands::autocomplete::{
     already_routed, mark_routed, query_deadline,
 };
+use crate::services::discord::text_reply;
 
 struct ChannelPolicy {
     binding: ChannelId,
@@ -64,7 +65,8 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
                 Route::Rejected(channel) => guidance(ctx, target_provider(ctx, &channel)),
                 _ => "이 채널 담당 여부를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".into(),
             };
-            ctx.send(
+            text_reply::send(
+                ctx,
                 poise::CreateReply::default()
                     .content(content)
                     .ephemeral(true),
@@ -235,5 +237,56 @@ fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
         None => format!(
             "이 봇은 이 채널의 명령을 처리할 수 없어요. 이 채널 담당 봇의 `/{command}` 명령을 선택해 주세요."
         ),
+    }
+}
+
+pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
+    let (ctx, content) = match error {
+        poise::FrameworkError::Command { ctx, error, .. } => {
+            let mut content = error.to_string();
+            let mut source = error.source();
+            while let Some(cause) = source {
+                content.push_str(": ");
+                content.push_str(&cause.to_string());
+                source = cause.source();
+            }
+            tracing::error!(%content, "Discord command failed");
+            (ctx, content)
+        }
+        poise::FrameworkError::ArgumentParse {
+            ctx, input, error, ..
+        } => {
+            let usage = ctx
+                .command()
+                .help_text
+                .as_deref()
+                .unwrap_or("Please check the help menu for usage information");
+            let message = match input {
+                Some(input) => format!("**Cannot parse `{input}` as argument: {error}**\n{usage}"),
+                None => format!("**{error}**\n{usage}"),
+            };
+            (ctx, message)
+        }
+        other => {
+            if let Err(error) = poise::builtins::on_error(other).await {
+                tracing::error!(%error, "Discord framework error response failed");
+            }
+            return;
+        }
+    };
+    let mentions = serenity::CreateAllowedMentions::new()
+        .everyone(false)
+        .all_roles(false)
+        .all_users(false);
+    if let Err(error) = text_reply::send(
+        ctx,
+        poise::CreateReply::default()
+            .content(content)
+            .allowed_mentions(mentions)
+            .ephemeral(true),
+    )
+    .await
+    {
+        tracing::error!(%error, "Discord command error response failed");
     }
 }

@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -590,7 +591,7 @@ pub(in crate::services::discord) async fn cmd_allowall(
         return Ok(());
     }
     if !check_owner(author_id, &ctx.data().shared).await {
-        ctx.say("Only the owner can change public access.").await?;
+        text_reply::say(ctx, "Only the owner can change public access.").await?;
         return Ok(());
     }
 
@@ -623,8 +624,11 @@ pub(in crate::services::discord) async fn cmd_allowall(
         }
     };
 
-    ctx.say(format!("{response}\n\n{}", build_allowall_policy_note()))
-        .await?;
+    text_reply::say(
+        ctx,
+        format!("{response}\n\n{}", build_allowall_policy_note()),
+    )
+    .await?;
     if action != AllowAllAction::Status {
         log_info_event!(
             "discord_public_access_changed",

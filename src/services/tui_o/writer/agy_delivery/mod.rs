@@ -141,6 +141,10 @@ pub enum Effect {
 }
 
 pub trait Projection {
+    fn usage_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+
     fn recorded_prompt_ended(&self, _: TurnLease) {}
 
     fn steering_members(

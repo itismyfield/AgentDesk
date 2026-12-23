@@ -304,7 +304,7 @@ async fn uncertain_or_cancelled_sends_are_consumed_without_a_second_producer_ret
 
 #[cfg(unix)]
 #[tokio::test]
-async fn secretary_channel_posts_body_footer_and_tool_card_without_flags() {
+async fn secretary_channel_posts_body_footer_and_tool_card_without_link_previews() {
     use crate::services::discord::krx_tui_o_test_host::repost_io_support::{Mock, reply};
     use crate::services::discord::outbound::o_writer_io::GatewayPort;
     use crate::services::tui_o::shadow::UnitKind;
@@ -394,7 +394,7 @@ async fn secretary_channel_posts_body_footer_and_tool_card_without_flags() {
         .collect();
     assert_eq!(
         flags,
-        [0, 0, 0],
+        [4, 4, 4],
         "flags for the tool card, body, and footer"
     );
 }

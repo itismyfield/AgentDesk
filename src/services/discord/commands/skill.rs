@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use poise::serenity_prelude as serenity;
 
 use super::super::formatting::send_long_message_ctx;
@@ -112,7 +113,7 @@ async fn run_skill_slash_command(
     // Handle built-in commands directly instead of sending to AI
     match skill.as_str() {
         "clear" => {
-            ctx.say("`/clear` 슬래시 명령을 사용해 주세요.").await?;
+            text_reply::say(ctx, "`/clear` 슬래시 명령을 사용해 주세요.").await?;
             return Ok(());
         }
         "stop" => {
@@ -125,9 +126,9 @@ async fn run_skill_slash_command(
                 session.and_then(|s| s.current_path.clone())
             };
             match current_path {
-                Some(path) => ctx.say(format!("`{}`", path)).await?,
+                Some(path) => text_reply::say(ctx, format!("`{}`", path)).await?,
                 None => {
-                    ctx.say("No active session. Set a workspace in agentdesk.yaml.")
+                    text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.")
                         .await?
                 }
             };
@@ -146,7 +147,7 @@ async fn run_skill_slash_command(
         "status" => return super::diagnostics::run_status(ctx).await,
         "help" => {
             // Redirect to help — just tell user to use /help
-            ctx.say("Use `/help` to see all commands.").await?;
+            text_reply::say(ctx, "Use `/help` to see all commands.").await?;
             return Ok(());
         }
         _ => {}
@@ -191,15 +192,13 @@ async fn run_skill_slash_command(
     };
 
     if !has_session {
-        ctx.say("No active session. Set a workspace in agentdesk.yaml.")
-            .await?;
+        text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.").await?;
         return Ok(());
     }
 
     // Block if AI is in progress
     if mailbox_has_active_turn(&ctx.data().shared, ctx.channel_id()).await {
-        ctx.say("AI request in progress. Use `/stop` to cancel.")
-            .await?;
+        text_reply::say(ctx, "AI request in progress. Use `/stop` to cancel.").await?;
         return Ok(());
     }
 
@@ -207,7 +206,7 @@ async fn run_skill_slash_command(
     let skill_prompt = match build_provider_skill_prompt(&ctx.data().provider, &skill, args_str) {
         Ok(prompt) => prompt,
         Err(message) => {
-            ctx.say(message).await?;
+            text_reply::say(ctx, message).await?;
             return Ok(());
         }
     };
@@ -250,7 +249,8 @@ async fn dispatch_confirmed_skill(
     )
     .await?;
     if disposition == SourceDisposition::LeaveUnread {
-        ctx.send(
+        text_reply::send(
+            ctx,
             poise::CreateReply::default()
                 .ephemeral(true)
                 .content("스킬 요청이 실행되지 않았어요. 잠시 후 `/skill`을 다시 실행해 주세요."),

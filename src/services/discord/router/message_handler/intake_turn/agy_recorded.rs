@@ -337,6 +337,7 @@ impl Candidate {
         {
             return Err("agy recorded resume state changed during prompt preparation".into());
         }
+        let default_usage_profile = request.auth_overlay.is_default();
         Ok((
             Handoff {
                 candidate: self,
@@ -358,6 +359,7 @@ impl Candidate {
                     dispatch_id: state.dispatch_id.clone(),
                     user_text: state.user_text.clone(),
                     started_at: state.started_at.clone(),
+                    default_usage_profile,
                     channel_context: !state.routine_presentation.out_of_conversation(),
                 },
             },
@@ -1066,6 +1068,7 @@ mod tests {
             dispatch_id: None,
             user_text: "original".into(),
             started_at: chrono::Utc::now().to_rfc3339(),
+            default_usage_profile: false,
             channel_context: true,
         });
         let reserve = |key, execution, transcript| {

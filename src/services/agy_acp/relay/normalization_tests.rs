@@ -87,7 +87,12 @@ impl Recording {
                     })
                     .unwrap();
             } else {
-                state.append(Record::Inbound { raw }).unwrap();
+                state
+                    .append(Record::Inbound {
+                        raw,
+                        terminal_at: None,
+                    })
+                    .unwrap();
             }
         }
         drop(state);
@@ -1021,7 +1026,7 @@ time.sleep(5)'"#,
     }
     assert!(matches!(
         records.as_slice(),
-        [Record::Inbound { raw }, Record::Exit { code: None, signal: Some(libc::SIGKILL) }, Record::Seal]
+        [Record::Inbound { raw, .. }, Record::Exit { code: None, signal: Some(libc::SIGKILL) }, Record::Seal]
             if raw.as_slice() == b"moved\n"
     ));
 }
@@ -1048,7 +1053,7 @@ async fn leader_exit_and_stdout_eof_each_close_the_owned_relay() {
         let mut seals = 0;
         while let Some(entry) = prefix.next_until(end).unwrap() {
             match entry.record {
-                Record::Inbound { raw } => output.extend(raw),
+                Record::Inbound { raw, .. } => output.extend(raw),
                 Record::Exit { .. } => exits += 1,
                 Record::Seal => seals += 1,
                 _ => {}
@@ -1084,7 +1089,7 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
         loop {
             let end = watch.durable_end().unwrap();
             if let Some(entry) = watch.next_until(end).unwrap() {
-                if matches!(entry.record, Record::Inbound { raw } if raw == b"prompt-read\n") {
+                if matches!(entry.record, Record::Inbound { raw, .. } if raw == b"prompt-read\n") {
                     break;
                 }
             } else {
@@ -1187,7 +1192,7 @@ async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
         loop {
             let end = prefix.durable_end().unwrap();
             if let Some(entry) = prefix.next_until(end).unwrap() {
-                if matches!(entry.record, Record::Inbound { raw } if raw == b"stdin closed\n") {
+                if matches!(entry.record, Record::Inbound { raw, .. } if raw == b"stdin closed\n") {
                     break;
                 }
             } else {

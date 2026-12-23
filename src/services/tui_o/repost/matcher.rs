@@ -2,13 +2,12 @@
 //! nonce, then an exact payload match nobody else may claim. Anything unclear is never absence.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
 
 use super::evidence::{EvidenceScope, MATCHER_VERSION};
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
 use crate::services::tui_o::repost::identity::marker;
 use crate::services::tui_o::repost::o_piece_delivery::{PieceKey, Receipt, ReceiptMethod};
-use crate::services::tui_o::repost::send::{RepostEnvelope, RepostIds};
+use crate::services::tui_o::repost::send::{REPOST_NOTE, RepostIds, names_a_piece};
 
 /// A message as Discord returned it. `nonce` is only what came back, never what was sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,36 +140,21 @@ impl Attribution {
     }
 }
 
-/// The re-post footer ends with a space and the marker, so a longer marker never matches.
-fn carries(footer: &str, marker: &str) -> bool {
-    footer
-        .strip_suffix(marker)
-        .is_some_and(|rest| rest.ends_with(' '))
+fn carried(message: &ObservedMessage, ids: Option<&RepostIds>) -> bool {
+    ids.is_some_and(|ids| message.footers.iter().any(|footer| ids.names(footer)))
 }
 
-/// The note a re-post footer starts with, read from the envelope that writes it.
-fn repost_note() -> Option<&'static str> {
-    static NOTE: LazyLock<Option<String>> = LazyLock::new(|| {
-        let ids = RepostIds::for_piece("m")?;
-        let message = RepostEnvelope::additional(1, String::new(), ids).message();
-        let body = serde_json::to_value(message).ok()?;
-        let footer = body["embeds"][0]["footer"]["text"].as_str()?;
-        footer.strip_suffix(" m").map(str::to_owned)
-    });
-    NOTE.as_deref()
-}
-
-/// Whether a footer is the re-post note or a cut-off start of it; unknown note: any footer.
 fn noted(footer: &str) -> bool {
     let footer = footer.trim();
-    repost_note().is_none_or(|note| {
-        footer.starts_with(note) || (!footer.is_empty() && note.starts_with(footer))
-    })
+    footer.starts_with(REPOST_NOTE) || (!footer.is_empty() && REPOST_NOTE.starts_with(footer))
 }
 
 /// `Some(true)` when the footer carries a well-formed marker of `channel`, `Some(false)` when it
 /// carries something marker-like that is not, `None` when it claims no marker.
 fn marker_claim(footer: &str, channel: u64) -> Option<bool> {
+    if names_a_piece(footer) {
+        return Some(true);
+    }
     let at = match footer.find(" o:") {
         Some(space) => space + 1,
         None if footer.starts_with("o:") => 0,
@@ -209,7 +193,8 @@ pub fn match_observations_with_fallback<'m>(
     is_attributed_fallback: impl Fn(&ObservedMessage) -> bool,
 ) {
     let own = marker(&scope.key);
-    let nonce = RepostIds::for_piece(&own).map(|ids| ids.nonce().to_owned());
+    let ids = RepostIds::for_piece(&own);
+    let nonce = ids.as_ref().map(RepostIds::nonce);
     let (receipts, rivals) = match snapshot {
         AttributionSnapshot::Known {
             receipts,
@@ -235,7 +220,7 @@ pub fn match_observations_with_fallback<'m>(
         }
         let content = echo_text(&message.content);
         let exact = !content.is_empty() && payload_sha256(content) == scope.echo_sha256;
-        let own_nonce = message.nonce.is_some() && message.nonce == nonce;
+        let own_nonce = message.nonce.is_some() && message.nonce.as_deref() == nonce;
         let found = |method, recovery, slot| ValidatedReceipt {
             receipt: Receipt {
                 key: scope.key.clone(),
@@ -252,18 +237,14 @@ pub fn match_observations_with_fallback<'m>(
             matcher_version: MATCHER_VERSION,
         };
         // Both re-post slots share the marker and nonce, so neither names the slot that posted.
-        let attributed = if message.footers.iter().any(|footer| carries(footer, &own)) {
+        let attributed = if carried(message, ids.as_ref()) {
             Some(found(ReceiptMethod::Marker, RecoveryKind::Reposted, None))
         } else if message.rich_embeds > 0 || !message.footers.is_empty() {
             // A re-post embed without this piece's intact marker is never a success, and when the
             // payload or this piece's nonce came with it, it is no absence either.
-            let elsewhere = rivals.iter().any(|rival| {
-                let theirs = marker(rival);
-                message
-                    .footers
-                    .iter()
-                    .any(|footer| carries(footer, &theirs))
-            });
+            let elsewhere = rivals
+                .iter()
+                .any(|rival| carried(message, RepostIds::for_piece(&marker(rival)).as_ref()));
             let unreadable = message
                 .footers
                 .iter()

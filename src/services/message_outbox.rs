@@ -35,6 +35,7 @@ pub mod mentions {
     pub fn relay_message_payload(content: &str) -> serde_json::Value {
         serde_json::json!({
             "content": content,
+            "flags": crate::services::discord_http::NO_LINK_PREVIEWS.bits(),
             "allowed_mentions": relay_allowed_mentions(),
         })
     }

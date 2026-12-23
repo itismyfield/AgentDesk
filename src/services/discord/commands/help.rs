@@ -1,5 +1,6 @@
 use super::super::{Context, Data, Error};
 use super::command_policy::TEXT_COMMANDS;
+use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
 /// Discord rejects single messages over 2000 characters; keep headroom.
@@ -84,10 +85,10 @@ pub(in crate::services::discord) async fn cmd_help(ctx: Context<'_>) -> Result<(
     let messages =
         build_slash_help_messages(&ctx.data().provider, &ctx.framework().options().commands);
     for message in messages {
-        ctx.say(message).await?;
+        text_reply::say(ctx, message).await?;
     }
     // Sent separately so each message stays under Discord's 2000-char limit.
     let risk_block = super::risk_tier_summary_for_help(super::high_risk_enabled_via_env());
-    ctx.say(risk_block).await?;
+    text_reply::say(ctx, risk_block).await?;
     Ok(())
 }

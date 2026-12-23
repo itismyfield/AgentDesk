@@ -131,7 +131,7 @@ pub(super) fn pending_replies(
             continue;
         }
         match &entry.record {
-            Record::Inbound { raw } => match rpc::parse(raw) {
+            Record::Inbound { raw, .. } => match rpc::parse(raw) {
                 Some(Inbound::Request { id, method, params }) => {
                     pending.insert(entry.span.start, (id, method, params));
                 }

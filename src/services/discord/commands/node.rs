@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -275,8 +276,7 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
 
     let intake_routing = effective_intake_routing_config();
     if !intake_routing_enforced(&intake_routing) {
-        ctx.say(intake_routing_unavailable_message(&intake_routing))
-            .await?;
+        text_reply::say(ctx, intake_routing_unavailable_message(&intake_routing)).await?;
         return Ok(());
     }
 
@@ -284,14 +284,20 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     let nodes = match list_online_node_choices(&ctx.data().shared, &ctx.data().provider).await {
         Ok(nodes) => nodes,
         Err(error) => {
-            ctx.say(format!("클러스터 노드 목록을 읽을 수 없습니다: {error}"))
-                .await?;
+            text_reply::say(
+                ctx,
+                format!("클러스터 노드 목록을 읽을 수 없습니다: {error}"),
+            )
+            .await?;
             return Ok(());
         }
     };
     if nodes.is_empty() {
-        ctx.say("현재 provider의 intake worker를 광고하는 등록된 cluster node가 없습니다.")
-            .await?;
+        text_reply::say(
+            ctx,
+            "현재 provider의 intake worker를 광고하는 등록된 cluster node가 없습니다.",
+        )
+        .await?;
         return Ok(());
     }
 
@@ -306,18 +312,18 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     let revision = preference.as_ref().map_or(0, |row| row.revision);
     let selected = preference.and_then(|row| row.home_instance_id);
     let components = build_node_picker_components(&nodes, selected.as_deref());
-    let posted = ctx
-        .send(
-            CreateReply::default()
-                .content(node_summary(&nodes, selected.as_deref()))
-                .components(components),
-        )
-        .await?
-        .into_message()
-        .await?;
+    let posted = text_reply::send(
+        ctx,
+        CreateReply::default()
+            .content(node_summary(&nodes, selected.as_deref()))
+            .components(components),
+    )
+    .await?
+    .id()
+    .await?;
     prune_node_picker_pending();
     NODE_PICKER_PENDING.insert(
-        posted.id,
+        posted,
         NodePickerPending {
             owner: user_id,
             target_channel_id: channel_id,
@@ -373,7 +379,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
             .create_response(
                 ctx,
                 serenity::CreateInteractionResponse::UpdateMessage(
-                    serenity::CreateInteractionResponseMessage::new()
+                    text_reply::response()
                         .content(intake_routing_unavailable_message(&intake_routing))
                         .components(Vec::new()),
                 ),
@@ -464,7 +470,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         .create_response(
             ctx,
             serenity::CreateInteractionResponse::UpdateMessage(
-                serenity::CreateInteractionResponseMessage::new()
+                text_reply::response()
                     .content(content)
                     .components(Vec::new()),
             ),

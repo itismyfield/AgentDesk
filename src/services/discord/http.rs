@@ -1,4 +1,5 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
+pub use adk_runtime::services::discord_http::{NO_LINK_PREVIEWS, text_message};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageId};
 
@@ -105,7 +106,7 @@ fn channel_message_builder(
     reference: Option<(ChannelId, MessageId)>,
     nonce: Option<&str>,
 ) -> Result<CreateMessage, &'static str> {
-    let mut message = CreateMessage::new()
+    let mut message = text_message()
         .content(discord_content_or_zwsp(content)?)
         .allowed_mentions(relay_allowed_mentions());
     if let Some((reference_channel_id, reference_message_id)) = reference {
@@ -158,7 +159,7 @@ pub async fn send_channel_message_reply(
         .channel_id
         .send_message(
             http,
-            CreateMessage::new()
+            text_message()
                 .content(content)
                 .reference_message(original)
                 .allowed_mentions(relay_allowed_mentions().replied_user(false)),
@@ -208,11 +209,13 @@ pub(super) async fn dispatch_channel_message_with_policy(
     untrusted_text: bool,
 ) -> serenity::Result<Message> {
     let message = if untrusted_text {
-        message
-            .allowed_mentions(serenity::CreateAllowedMentions::new().replied_user(false))
-            .flags(serenity::MessageFlags::SUPPRESS_EMBEDS)
+        message.allowed_mentions(serenity::CreateAllowedMentions::new().replied_user(false))
     } else {
         message.allowed_mentions(relay_allowed_mentions())
+    };
+    let message = match text_flags(&serde_json::to_value(&message)?) {
+        Some(flags) => message.flags(flags),
+        None => message,
     };
     super::outbound::raw_output::request(channel_id, channel_id.send_message(http, message)).await
 }
@@ -377,13 +380,26 @@ pub async fn dispatch_channel_card(
     .await
 }
 
+fn text_flags(payload: &serde_json::Value) -> Option<serenity::MessageFlags> {
+    let embeds = payload["embeds"].as_array();
+    embeds.is_none_or(|items| items.is_empty()).then(|| {
+        serenity::MessageFlags::from_bits_retain(payload["flags"].as_u64().unwrap_or(0))
+            | NO_LINK_PREVIEWS
+    })
+}
+
 pub async fn dispatch_channel_edit(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
     edit: impl serde::Serialize,
 ) -> serenity::Result<Message> {
-    let payload = serde_json::to_value(edit)?;
+    let mut payload = serde_json::to_value(edit)?;
+    if (payload["content"].is_string() || payload["flags"].is_number())
+        && let Some(flags) = text_flags(&payload)
+    {
+        payload["flags"] = flags.bits().into();
+    }
     if let Some(content) = payload["content"].as_str() {
         let len = content.chars().count();
         if len > DISCORD_CONTENT_HARD_CAP_UNITS {
@@ -548,6 +564,10 @@ mod tests {
                 if response.status_code.as_u16() == 400 && response.error.code == 50035
         ));
         assert_eq!(body["content"], content);
+        assert_eq!(
+            body["flags"],
+            poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS.bits()
+        );
         assert_eq!(original.content, "!restart original command");
         assert_eq!(body["message_reference"]["message_id"], "90062");
         assert_eq!(body["message_reference"]["channel_id"], "4055");
@@ -697,6 +717,19 @@ mod tests {
     }
 
     #[test]
+    fn preview_policy_preserves_native_embeds_and_ors_other_message_flags() {
+        use serde_json::json;
+        assert!(
+            super::text_flags(&json!({"embeds": [{"title": "설정"}], "content": "모델"})).is_none()
+        );
+        for bits in [0, 64, 4096, 32768] {
+            let input =
+                json!({"flags": bits, "embeds": [], "attachments": [{"filename":"이미지.png"}]});
+            assert_eq!(super::text_flags(&input).unwrap().bits(), bits | 4);
+        }
+    }
+
+    #[test]
     fn ordinary_edit_keeps_its_body_and_leaves_components_unspecified() {
         let actual = serde_json::to_value(
             channel_edit_builder(Some("ordinary body"), None).expect("ordinary edit"),
@@ -837,12 +870,14 @@ mod tests {
                 assert!(line.contains("/channels/4055/messages/90062"));
             }
             if operation == "disable" {
+                assert!(body.get("flags").is_none());
                 assert!(
                     body.get("content").is_none(),
                     "body-preserving PATCH omits content"
                 );
                 assert_eq!(body["components"], serde_json::json!([]));
             } else {
+                assert_eq!(body["flags"], super::NO_LINK_PREVIEWS.bits());
                 assert_eq!(
                     body["content"],
                     if operation == "send" {

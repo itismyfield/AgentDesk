@@ -1,3 +1,5 @@
+use crate::services::discord::text_reply;
+
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 
@@ -31,7 +33,7 @@ pub(in crate::services::discord) async fn component(
         }
     };
     ack?;
-    let edit = discord::EditInteractionResponse::new().content(answer);
+    let edit = text_reply::edit().content(answer);
     click.edit_response(ctx, edit).await?;
     Ok(true)
 }

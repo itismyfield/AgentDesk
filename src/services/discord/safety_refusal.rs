@@ -1,3 +1,5 @@
+use crate::services::discord::text_reply;
+
 use poise::serenity_prelude as serenity;
 
 use super::{Data, Error, check_owner, safety_refusal_card};
@@ -21,7 +23,7 @@ pub(super) async fn component(
         "소유자만 선택할 수 있어요.".to_owned()
     };
     component
-        .edit_response(ctx, serenity::EditInteractionResponse::new().content(reply))
+        .edit_response(ctx, text_reply::edit().content(reply))
         .await?;
     Ok(true)
 }

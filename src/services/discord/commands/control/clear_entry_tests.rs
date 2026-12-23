@@ -1809,7 +1809,7 @@ mod safety_refusal_choice {
         });
         if user == OWNER && !response.contains("만료") {
             let message = body(edit.expect("retired card"));
-            assert_eq!(message["flags"], 32768);
+            assert_eq!(message["flags"], 32768 | 4);
             let container = &message["components"][0];
             assert_eq!(container["type"], 17);
             let parts = container["components"].as_array().unwrap();

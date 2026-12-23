@@ -73,6 +73,7 @@ use adk_discord::services::discord::queue_dispatch;
 pub(crate) use adk_discord::services::discord::queue_io;
 use adk_discord::services::discord::queue_marker;
 use adk_discord::services::discord::queue_reactions;
+use formatting::text_reply;
 // #5191: catch-up recovery dedup identity set (queue + active + reservation).
 use adk_discord::services::discord::queued_placeholders_store;
 mod reaction_cleanup;

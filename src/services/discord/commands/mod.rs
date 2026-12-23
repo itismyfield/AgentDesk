@@ -16,6 +16,8 @@ macro_rules! log_info_event {
     };
 }
 
+use crate::services::discord::text_reply;
+
 pub(in crate::services::discord) mod autocomplete;
 #[cfg(all(test, unix))]
 mod cancel_backstop_tests;
@@ -157,7 +159,7 @@ pub(in crate::services::discord) async fn enforce_slash_command_policy(
             risk = ?risk,
             "discord_command_denied"
         );
-        ctx.say(reply).await?;
+        text_reply::say(*ctx, reply).await?;
         return Ok(false);
     }
     Ok(true)

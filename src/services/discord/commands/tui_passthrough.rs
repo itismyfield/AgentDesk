@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
@@ -337,13 +338,16 @@ async fn run_passthrough(ctx: Context<'_>, command: ClaudeSlashPassthrough) -> R
 
     let (effective_provider, logical_name) = resolve_effective_provider_and_tmux_name(ctx).await;
     if let Some(notice) = provider_preflight_notice(&effective_provider, command) {
-        ctx.say(notice).await?;
+        text_reply::say(ctx, notice).await?;
         return Ok(());
     }
 
     let Some(logical_name) = logical_name else {
-        ctx.say(live_session_required_notice(&effective_provider, command))
-            .await?;
+        text_reply::say(
+            ctx,
+            live_session_required_notice(&effective_provider, command),
+        )
+        .await?;
         return Ok(());
     };
     ctx.defer().await?;
@@ -361,7 +365,7 @@ async fn run_passthrough(ctx: Context<'_>, command: ClaudeSlashPassthrough) -> R
         let _ = logical_name;
         live_session_required_notice(&effective_provider, command)
     };
-    ctx.say(notice).await?;
+    text_reply::say(ctx, notice).await?;
 
     Ok(())
 }
@@ -412,7 +416,7 @@ pub(in crate::services::discord) async fn cmd_effort(
     let (shared, token) = (&ctx.data().shared, &ctx.data().token);
     ctx.defer().await?;
     let notice = effort_save_notice(shared, token, ctx.channel_id(), &provider, &level).await;
-    ctx.say(notice).await?;
+    text_reply::say(ctx, notice).await?;
     Ok(())
 }
 
