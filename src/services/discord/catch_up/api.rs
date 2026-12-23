@@ -109,14 +109,14 @@ pub(super) trait CatchUpDiscordApi: Sync {
         })
     }
 
-    fn agy_expired(&self, channel: ChannelId, count: usize) -> BoxFuture<'_, ()> {
+    fn reply_to_expired<'a>(&'a self, original: &'a serenity::Message) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            let text = super::restart_notice::agy_expired(count);
             if let Some(http) = self.discord_http()
-                && let Err(error) =
-                    super::super::http::send_channel_message(http, channel, &text).await
+                && let Err(error) = super::super::http::send_channel_message_reply(
+                    http, original, super::restart_notice::expired(),
+                ).await
             {
-                tracing::warn!(%error, %channel, count, "agy expiry notice failed");
+                tracing::warn!(%error, channel = %original.channel_id, message = %original.id, "catch-up expiry reply failed");
             }
         })
     }

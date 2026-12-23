@@ -465,8 +465,8 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         })
     }
 
-    fn agy_expired(&self, channel: ChannelId, count: usize) -> BoxFuture<'_, ()> {
-        Box::pin(async move { self.expired.lock().unwrap().push((channel, count as u64)) })
+    fn reply_to_expired<'a>(&'a self, original: &'a serenity::Message) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.expired.lock().unwrap().push((original.channel_id, original.id.get())) })
     }
 
     fn record_too_old_dead_letter<'a>(

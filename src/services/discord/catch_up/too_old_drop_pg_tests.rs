@@ -45,8 +45,8 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
     let now = message_id_with_age(0, Duration::ZERO);
     let clock = DropClock(*now.created_at(), Instant::now());
     let at = |secs: u64| MessageId::new(now.get() - ((secs * 1000) << 22));
-    let [first, recorded, alias, second, boundary, after_five, five] =
-        [86_405, 86_404, 86_403, 86_401, 86_400, 301, 300].map(at);
+    let [archived, first, recorded, alias, second, boundary, after_five, five] =
+        [86_408, 86_405, 86_404, 86_403, 86_401, 86_400, 301, 300].map(at);
     let logs = Arc::new(Mutex::new(Vec::new()));
     let writer = TooOldLogWriter(Arc::clone(&logs));
     let subscriber = tracing_subscriber::fmt()
@@ -76,15 +76,17 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
             outcome: TerminalOutcome::Completed,
             consumed_origin_ids: &[discord_delivery_origin(channel.get(), alias.get())],
         }).await.unwrap();
+        sqlx::query("INSERT INTO turns_archive(turn_id, channel_id, started_at, finished_at) VALUES ($1, $2, now(), now())")
+            .bind(discord_turn_id(channel.get(), archived.get())).bind(channel.to_string()).execute(&pool).await.unwrap();
         let mut messages = vec![
             discord_message(channel, at(86_402), INFO_BOT_ID, false, "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000 task"),
             discord_message(channel, at(86_406), UNAUTHORIZED_HUMAN_ID, false, "not authorized"),
         ];
-        for id in [first, recorded, alias, boundary, after_five, five] {
+        for id in [archived, first, recorded, alias, boundary, after_five, five] {
             messages.push(discord_message(channel, id, HUMAN_ID, false, &format!("request {id}")));
         }
         for expected in [first, second] {
-            write_checkpoint(root.path(), &provider, channel, at(86_407).get());
+            write_checkpoint(root.path(), &provider, channel, at(86_409).get());
             let api = TestCatchUpApi::new(messages.clone()).with_phase2_messages(Vec::new());
             run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock)).await;
             assert_eq!(*api.expired.lock().unwrap(), [(channel, expected.get())]);
@@ -96,11 +98,11 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
         let dlq = stored_dead_letters(&pool).await;
         for (id, age) in [(first, 86_405), (second, 86_401)] {
             assert!(dlq.iter().any(|row| row.0 == crate::db::relay_dead_letter::KIND_CATCH_UP_TOO_OLD
-                && row.1 == channel.to_string() && row.2.as_deref() == Some(&HUMAN_ID.to_string())
-                && row.3.as_deref() == Some(&id.to_string())
+                && row.1 == channel.to_string() && row.2 == Some(HUMAN_ID.to_string())
+                && row.3 == Some(id.to_string())
                 && !row.4.is_empty() && row.5 == format!("age_secs={age} > max_age_secs=86400")));
         }
-        assert!(!dlq.iter().any(|row| row.1 == channel.to_string() && row.3.as_deref() == Some(&alias.to_string())));
+        assert!(!dlq.iter().any(|row| row.1 == channel.to_string() && row.3 == Some(alias.to_string())));
     }
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox").fetch_one(&pool).await.unwrap();
     assert_eq!(count, 0, "no unanchored aggregate outbox notice");
