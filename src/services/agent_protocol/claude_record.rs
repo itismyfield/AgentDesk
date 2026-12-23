@@ -91,6 +91,10 @@ impl<'a> ClaudeRecord<'a> {
         crate::services::tui_o::shadow::identity::claude_response::api_refusal(self.raw)
     }
 
+    pub(crate) fn assistant_reply(self) -> bool {
+        self.kind == ClaudeKind::Assistant && !self.meta && !self.sidechain && !self.api_refusal()
+    }
+
     pub(crate) fn refusal(self) -> bool {
         self.api_refusal() || (self.kind == ClaudeKind::Refusal && !self.sidechain)
     }
@@ -136,6 +140,10 @@ impl OpenPrompts {
 
     pub(crate) fn first(&self) -> Option<&str> {
         self.open.first().map(|(id, _)| id.as_str())
+    }
+
+    pub(crate) fn has_other(&self, submitted: &str) -> bool {
+        self.open.iter().any(|(id, _)| id != submitted)
     }
 
     pub(crate) fn refusal_ends(&mut self, row: ClaudeRecord<'_>, submitted: Option<&str>) -> bool {

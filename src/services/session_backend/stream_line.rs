@@ -41,7 +41,7 @@ pub struct StreamLineState {
     /// whether it was the interrupt marker; only the Herdr terminal reader ends on them.
     pub turn_ended: bool,
     pub interrupted: bool,
-    claude_prompts: OpenPrompts,
+    pub(crate) claude_prompts: OpenPrompts,
     pub(crate) submitted_prompt: Option<String>,
     output_by_id: HashMap<(&'static str, String), u64>,
 }

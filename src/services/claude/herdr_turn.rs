@@ -864,7 +864,7 @@ pub struct HerdrTurnLines {
     stream: StreamLineState,
     /// Output before the prompt or a second prompt before the terminal: another turn's records.
     mixed: bool,
-    notification_open: bool,
+    untracked_notification: bool,
     answered: bool,
 }
 
@@ -889,23 +889,25 @@ impl HerdrTurnLines {
                 self.stream.turn_ended = false;
                 self.stream.interrupted = false;
                 self.stream.final_result = None;
-                self.notification_open = false;
+                self.untracked_notification = false;
             }
-        } else if self.stream.submitted_prompt.is_none() {
-            self.notification_open |= row.is_some_and(ClaudeRecord::native_notification);
-            if self.notification_open {
+        } else if let Some(id) = self.stream.submitted_prompt.as_deref() {
+            if let Some(row) = row.filter(|_| !self.answered) {
+                self.untracked_notification |= row.root_prompt() && row.prompt_id().is_none();
+                if row.assistant_reply() || row.kind == ClaudeKind::Result || row.kind.reply_close()
+                {
+                    let other =
+                        self.untracked_notification || self.stream.claude_prompts.has_other(id);
+                    self.mixed |= other && self.terminal().is_none();
+                    self.answered = true;
+                }
+            }
+        } else {
+            self.untracked_notification |= row.is_some_and(ClaudeRecord::native_notification);
+            if self.untracked_notification {
                 return true;
             }
             self.mixed |= row.is_some_and(ClaudeRecord::root_output);
-        } else if let Some(row) = row.filter(|_| !self.answered) {
-            if row.root_prompt() {
-                self.notification_open = true;
-            } else if row.kind == ClaudeKind::Refusal {
-                self.notification_open = false;
-            } else if (row.root_output() && !row.api_refusal()) || row.kind.reply_close() {
-                self.mixed |= self.notification_open && self.terminal().is_none();
-                self.answered = true;
-            }
         }
         process_claude_transcript_line(line, sender, &mut self.stream)
     }
