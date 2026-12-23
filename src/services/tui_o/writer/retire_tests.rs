@@ -1346,6 +1346,12 @@ fn recorded(source: &SourceId, id: &str, text: &str, unit_key: Option<UnitKey>) 
     }
 }
 
+fn answers(harness: &Harness) -> Vec<String> {
+    let mut posts = harness.port.posts();
+    posts.retain(|post| !post.starts_with("응답 복구 중 이미 끝난 턴의 진행 표시"));
+    posts
+}
+
 fn closed_as(harness: &Harness, key: &UnitKey) -> Option<String> {
     let store = harness.channel();
     store.ledger().excluded(key).map(str::to_owned)
@@ -1447,7 +1453,7 @@ async fn an_answer_an_ended_session_left_unposted_is_not_posted_after_seven_days
         let sources = [&a, &b];
         let [retained, _] =
             reopened_with(&harness, ShadowProvider::Claude, &bindings, sources).await;
-        let mut posts = harness.port.posts();
+        let mut posts = answers(&harness);
         posts.retain(|post| post != "tail answer");
         let closed = closed_as(&harness, &unit("old:0"));
         if days == 6 {
@@ -1487,6 +1493,7 @@ async fn stale_binding_must_not_expire_a_resumed_source() {
 #[tokio::test(start_paused = true)]
 async fn an_old_answer_waits_for_an_unapplied_binding_then_posts_or_expires() {
     use crate::services::tui_o::store::ledger::LocalRetryMark;
+    use crate::services::tui_o::writer::actor::WAIT_LIMIT_FOR_TEST;
     use crate::services::tui_o::writer::progress::Publisher;
 
     let later = Utc::now() + chrono::TimeDelta::minutes(5);
@@ -1530,6 +1537,10 @@ async fn an_old_answer_waits_for_an_unapplied_binding_then_posts_or_expires() {
         actor.deliver_owed_for_test(&progress).await;
         assert_eq!(harness.port.posts(), ["latest answer"], "{case}");
         assert_eq!(closed_as(&harness, &unit("old:0")), None, "{case}");
+        actor.observe_waiting_for_test(true);
+        tokio::time::advance(WAIT_LIMIT_FOR_TEST * 2).await;
+        actor.observe_waiting_for_test(true);
+        assert_eq!(harness.alarms.taken(), [], "{case}");
 
         let provider = ShadowProvider::Claude;
         actor.refresh_for_test(provider).await.unwrap();
@@ -1567,7 +1578,7 @@ async fn an_old_answer_waits_until_a_pending_binding_names_its_source() {
         let (stop, task) = spawn_with(harness.writer(), provider, bindings.clone());
         polls(14).await;
         let closed = closed_as(&harness, &unit("old:0"));
-        assert_eq!(harness.port.posts(), ["latest answer"], "{returned}");
+        assert_eq!(answers(&harness), ["latest answer"], "{returned}");
         assert_eq!(closed, None, "returned={returned}");
 
         let resolved = BindingRecord::Resolved {
@@ -1579,11 +1590,10 @@ async fn an_old_answer_waits_until_a_pending_binding_names_its_source() {
         halt(stop, task).await;
         let closed = closed_as(&harness, &unit("old:0"));
         if returned {
-            let both = ["latest answer", "old answer"];
-            assert_eq!(harness.port.posts(), both);
+            assert_eq!(answers(&harness), ["latest answer", "old answer"]);
             assert_eq!(closed, None);
         } else {
-            assert_eq!(harness.port.posts(), ["latest answer"]);
+            assert_eq!(answers(&harness), ["latest answer"]);
             assert_eq!(closed.as_deref(), Some(EXPIRED));
         }
     }
@@ -1619,7 +1629,7 @@ async fn an_old_answer_whose_post_result_is_unknown_is_settled_and_never_sent_ag
         let sources = [&a, &b];
         let [retained, _] =
             reopened_with(&harness, ShadowProvider::Claude, &bindings, sources).await;
-        assert_eq!(harness.port.posts(), ["latest answer"], "reached={reached}");
+        assert_eq!(answers(&harness), ["latest answer"], "reached={reached}");
         let closed = closed_as(&harness, &unit("old:0"));
         assert_eq!(closed.as_deref(), Some(EXPIRED), "reached={reached}");
         let store = harness.channel();
