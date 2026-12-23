@@ -142,6 +142,7 @@ async fn a_judge_of_drafts_reads_and_answers_by_draft_even_when_one_is_left_pg()
         let stages = body["pipeline"]["stages"].as_array_mut().unwrap();
         stages.truncate(2);
         stages[0]["candidates"] = json!(3);
+        stages[0]["outputs"] = json!({"doc": "file"});
         stages.push(json!({
             "id": "pick", "name": "고르기", "judges": "make", "needs": ["check"],
             "run": {"decision": {
@@ -151,7 +152,7 @@ async fn a_judge_of_drafts_reads_and_answers_by_draft_even_when_one_is_left_pg()
     world.shaped("code", thread(), drafts).await;
     world.add("code", "fix", "초안").await;
     let turn = world.turn().await;
-    let doc = json!({"text": "초안"});
+    let doc = format!("sha256:{}", "ab".repeat(32));
     let made = json!({"status": "ok", "candidates": [{"outputs": {"doc": doc}}]});
     world.report(&turn, made).await;
 
@@ -162,7 +163,7 @@ async fn a_judge_of_drafts_reads_and_answers_by_draft_even_when_one_is_left_pg()
         .iter()
         .next()
         .unwrap();
-    assert_eq!(draft["doc"]["value"], doc);
+    assert_eq!(draft["doc"]["hash"], doc);
     let path = format!("/project-runs/{}", given["run_id"].as_str().unwrap());
     let form = world.site.get(&path).await["work"]["submit"].take();
     let asked: Vec<_> = form["candidates"].as_object().unwrap().keys().collect();
