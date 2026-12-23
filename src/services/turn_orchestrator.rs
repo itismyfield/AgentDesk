@@ -110,7 +110,7 @@ pub use pending_queue_persistence::save_channel_queue;
 #[cfg(unix)]
 pub use pending_queue_persistence::v2_channels;
 pub use pending_queue_persistence::{
-    PendingQueueItem, boot_queue_channels, channel_queue_files_present,
+    PendingDispatchMarker, PendingQueueItem, boot_queue_channels, channel_queue_files_present,
     cleanup_stale_pending_queue_tmp_files_all_tokens, joined_intervention,
     load_channel_pending_dispatch_marker, load_channel_pending_dispatch_marker_checked,
     load_channel_pending_queue_checked, load_pending_dispatch_markers, load_pending_queues,

@@ -731,13 +731,10 @@ pub(in crate::services::discord) async fn handle_event(
                 }
 
                 if is_shutting_down && commit.checkpoint_advanced() {
-                    let ids: std::collections::HashMap<u64, u64> = data
-                        .shared
-                        .last_message_ids
-                        .iter()
-                        .map(|entry| (entry.key().get(), *entry.value()))
-                        .collect();
-                    runtime_store::save_all_last_message_ids(data.provider.as_str(), &ids);
+                    crate::services::discord::runtime_bootstrap::save_last_message_id_snapshot(
+                        &data.shared,
+                        &data.provider,
+                    );
                 }
                 let has_blocking = crate::services::discord::mailbox_has_blocking_active_turn(
                     &data.shared,
@@ -840,13 +837,10 @@ pub(in crate::services::discord) async fn handle_event(
 
                 if is_shutting_down && commit.checkpoint_advanced() {
                     // Persist checkpoint to disk immediately during shutdown
-                    let ids: std::collections::HashMap<u64, u64> = data
-                        .shared
-                        .last_message_ids
-                        .iter()
-                        .map(|entry| (entry.key().get(), *entry.value()))
-                        .collect();
-                    runtime_store::save_all_last_message_ids(data.provider.as_str(), &ids);
+                    crate::services::discord::runtime_bootstrap::save_last_message_id_snapshot(
+                        &data.shared,
+                        &data.provider,
+                    );
                 }
                 return Ok(());
             }

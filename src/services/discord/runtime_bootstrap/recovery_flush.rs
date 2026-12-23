@@ -10,22 +10,12 @@ pub(super) async fn restore_watchers_and_pending_starts(
     restore_pending_starts(shared);
 }
 
-/// Restore inflight turns FIRST, then flush restart reports (leader-only).
-/// Recovery skips channels that have a pending restart report, so the report
-/// must still be on disk when recovery runs. After recovery completes, the
-/// flush loop starts and delivers/clears reports. Behavior-preserving
-/// extraction; JoinHandle discarded as inline. `api_port` is captured by the
-/// spawn (used by run_startup_diagnostic_after_reconcile_barrier).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
     ctx: &serenity::Context,
     shared_for_tmux: &Arc<SharedData>,
     token_owned: &str,
     provider_for_setup: &ProviderKind,
-    startup_reconcile_remaining: &Arc<std::sync::atomic::AtomicUsize>,
-    startup_doctor_started: &Arc<std::sync::atomic::AtomicBool>,
-    health_registry_for_setup: &Arc<health::HealthRegistry>,
-    api_port: u16,
+    reconcile: &Arc<ReconcileBarrier>,
 ) {
     let http_for_tmux = ctx.http.clone();
     let shared_for_tmux2 = shared_for_tmux.clone();
@@ -34,9 +24,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
     let token_for_kickoff = token_owned.to_string();
     let shared_for_restart_reports = shared_for_tmux.clone();
     let provider_for_restore = provider_for_setup.clone();
-    let startup_reconcile_remaining_for_restore = startup_reconcile_remaining.clone();
-    let startup_doctor_started_for_restore = startup_doctor_started.clone();
-    let health_registry_for_startup_doctor = health_registry_for_setup.clone();
+    let reconcile = reconcile.clone();
     tokio::spawn(async move {
         let is_utility_bot = shared_for_tmux2.settings.read().await.agent.is_some();
         if is_utility_bot {
@@ -151,31 +139,17 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
         .await;
 
         // §7.2-4: the one arrival that IS a provider reconcile completing.
-        run_startup_diagnostic_after_reconcile_barrier_for_provider(
-            &provider_for_restore,
-            startup_reconcile_remaining_for_restore,
-            startup_doctor_started_for_restore,
-            health_registry_for_startup_doctor,
-            api_port,
-        )
-        .await;
+        reconcile.arrive(Some(&provider_for_restore)).await;
 
         // NOW flush restart reports (recovery is done, safe to delete them)
-        flush_restart_reports(
-            &http_for_restart_reports,
-            &shared_for_restart_reports,
-            &provider_for_restore,
-        )
-        .await;
-        // Continue flushing in a loop for any reports created later
         loop {
-            tokio::time::sleep(RESTART_REPORT_FLUSH_INTERVAL).await;
             flush_restart_reports(
                 &http_for_restart_reports,
                 &shared_for_restart_reports,
                 &provider_for_restore,
             )
             .await;
+            tokio::time::sleep(RESTART_REPORT_FLUSH_INTERVAL).await;
         }
     });
 }

@@ -377,8 +377,7 @@ pub async fn auto_restore_session_force(
 
         // Rescan skills with project path
         let skills = Span::current("restore_skills");
-        let new_skills = scan_skills(&provider, Some(&last_path));
-        *shared.skills_cache.write().await = new_skills;
+        super::skills_scan::merge_restored_project_skills(shared, &provider, &last_path).await;
         skills.finish("completed");
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!("  [{ts}] ↻ Auto-restored session: {last_path}");

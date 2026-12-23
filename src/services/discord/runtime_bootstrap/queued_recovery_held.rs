@@ -111,9 +111,10 @@ pub(super) fn spawn_retries(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     held: Vec<HeldRestore>,
+    standby: Option<String>,
 ) {
     for mut restore in held {
-        let (shared, provider) = (Arc::clone(shared), provider.clone());
+        let (shared, provider, standby) = (Arc::clone(shared), provider.clone(), standby.clone());
         let deleter = super::super::queued_placeholders::SerenityStalePlaceholderDeleter {
             http: Arc::clone(http),
         };
@@ -122,10 +123,29 @@ pub(super) fn spawn_retries(
         tokio::spawn(async move {
             for attempt in 0.. {
                 tokio::time::sleep(backoff(attempt)).await;
+                if let Some(local) = standby.as_deref() {
+                    let items = restore
+                        .queue
+                        .iter()
+                        .flatten()
+                        .chain(restore.marker.iter().map(|(item, _)| item));
+                    let sources = items.flat_map(super::intervention_sources).collect();
+                    if !super::standby_channel_owned(
+                        &shared,
+                        &provider,
+                        restore.channel,
+                        local,
+                        sources,
+                    )
+                    .await
+                    {
+                        continue;
+                    }
+                }
                 let report = settle_once(&shared, &provider, &deleter, &mut restore).await;
                 // Boot skipped this channel's consents; replay them once its merges have landed.
                 #[cfg(unix)]
-                if restore.queue.is_none() && restore.marker.is_none() {
+                if standby.is_none() && restore.queue.is_none() && restore.marker.is_none() {
                     let replay =
                         crate::services::discord::router::herdr_consent::startup::restore_only;
                     if let Err(error) =

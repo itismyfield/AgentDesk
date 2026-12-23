@@ -236,6 +236,30 @@ pub(super) async fn acquire_as_preferred_gateway(
     shared: &Arc<SharedData>,
     handback_breaker: &mut GatewayHandbackBreaker,
 ) -> Result<GatewayLeaseAttempt, String> {
+    let diagnostics = &shared.restart.gateway_lease_diagnostics;
+    acquire_as_preferred_gateway_with(
+        pool,
+        token_hash,
+        provider,
+        shared,
+        handback_breaker,
+        async |breaker: &mut GatewayHandbackBreaker| {
+            try_acquire_observing_handback(pool, token_hash, provider, breaker, diagnostics).await
+        },
+    )
+    .await
+}
+
+async fn acquire_as_preferred_gateway_with(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &ProviderKind,
+    shared: &Arc<SharedData>,
+    handback_breaker: &mut GatewayHandbackBreaker,
+    mut acquire: impl AsyncFnMut(
+        &mut GatewayHandbackBreaker,
+    ) -> Result<Option<crate::db::postgres::AdvisoryLockLease>, String>,
+) -> Result<GatewayLeaseAttempt, String> {
     #[cfg(unix)]
     let mut sigterm = boot_sigterm::watch();
     #[cfg(unix)]
@@ -290,14 +314,7 @@ pub(super) async fn acquire_as_preferred_gateway(
                 return Ok(GatewayLeaseAttempt::Held);
             }
         }
-        let acquired = try_acquire_observing_handback(
-            pool,
-            token_hash,
-            provider,
-            handback_breaker,
-            diagnostics,
-        )
-        .await;
+        let acquired = acquire(handback_breaker).await;
         // Let the PG attempt finish. If shutdown arrived during it, drop any grant
         // and the waiter before run_bot gives up this provider's slot.
         #[cfg(unix)]
@@ -331,20 +348,28 @@ pub(super) async fn acquire_as_preferred_gateway(
                     );
                     return Ok(GatewayLeaseAttempt::Held);
                 }
-                long_wait.observe(diagnostics, provider);
-                attempts += 1;
-                #[cfg(unix)]
-                tokio::select! {
-                    () = boot_sigterm::signalled(&mut sigterm) => {
-                        return Ok(GatewayLeaseAttempt::Stopped);
-                    }
-                    () = tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL) => {}
-                }
-                #[cfg(not(unix))]
-                tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL).await;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if attempts == 0
+                    || shared.restart.shutting_down.load(Ordering::SeqCst)
+                    || restart_request_is_pending()
+                {
+                    return Err(error);
+                }
+                tracing::warn!(%error, provider = provider.as_str(), "GATEWAY-LEASE: preferred wait acquisition failed; retrying");
+            }
         }
+        long_wait.observe(diagnostics, provider);
+        attempts += 1;
+        #[cfg(unix)]
+        tokio::select! {
+            () = boot_sigterm::signalled(&mut sigterm) => {
+                return Ok(GatewayLeaseAttempt::Stopped);
+            }
+            () = tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL) => {}
+        }
+        #[cfg(not(unix))]
+        tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL).await;
     }
 }
 
@@ -462,15 +487,11 @@ impl GatewayLeaseOutcome {
 }
 
 /// Resolve the gateway role and run the startup diagnostic on standby or failure.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_bot_acquire_gateway_lease(
     shared: &Arc<SharedData>,
     token_hash: &str,
     provider: &ProviderKind,
-    startup_reconcile_remaining: &Arc<std::sync::atomic::AtomicUsize>,
-    startup_doctor_started: &Arc<std::sync::atomic::AtomicBool>,
-    health_registry: &Arc<health::HealthRegistry>,
-    api_port: u16,
+    reconcile: &ReconcileBarrier,
     handback_breaker: &mut GatewayHandbackBreaker,
 ) -> GatewayLeaseOutcome {
     handback_breaker.health = Some(shared.restart.gateway_handback_health.clone());
@@ -567,13 +588,7 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                         provider.as_str(),
                         discord_gateway_lock_id(token_hash),
                     );
-                    run_startup_diagnostic_after_reconcile_barrier(
-                        startup_reconcile_remaining.clone(),
-                        startup_doctor_started.clone(),
-                        health_registry.clone(),
-                        api_port,
-                    )
-                    .await;
+                    reconcile.arrive(None).await;
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
                         "  [{ts}] ⏭ GATEWAY-LEASE: {} standing by without a singleton lease",
@@ -590,13 +605,7 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                     GatewayLeaseOutcome::Stopped
                 }
                 Err(error) => {
-                    run_startup_diagnostic_after_reconcile_barrier(
-                        startup_reconcile_remaining.clone(),
-                        startup_doctor_started.clone(),
-                        health_registry.clone(),
-                        api_port,
-                    )
-                    .await;
+                    reconcile.arrive(None).await;
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::warn!(
                         "  [{ts}] ⏭ GATEWAY-LEASE: {} launch skipped — failed to acquire singleton lease: {}",
@@ -659,29 +668,7 @@ pub(super) async fn self_fence_gateway(
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    let drain = mailbox_restart_drain_all(shared, provider).await;
-    let queue_count = drain.queued_count;
-    if !drain.persistence_errors.is_empty() {
-        tracing::error!(
-            failures = drain.persistence_errors.len(),
-            "gateway lease self-fence observed pending-queue persistence failure(s)"
-        );
-    }
-    if queue_count > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 📋 GATEWAY-LEASE: persisted {queue_count} pending queue item(s) before self-fence"
-        );
-    }
-
-    let ids: std::collections::HashMap<u64, u64> = shared
-        .last_message_ids
-        .iter()
-        .map(|entry| (entry.key().get(), *entry.value()))
-        .collect();
-    if !ids.is_empty() {
-        runtime_store::save_all_last_message_ids(provider.as_str(), &ids);
-    }
+    super::shutdown::drain_and_save(shared, provider, "gateway lease self-fence").await;
 
     shard_manager.shutdown_all().await;
 

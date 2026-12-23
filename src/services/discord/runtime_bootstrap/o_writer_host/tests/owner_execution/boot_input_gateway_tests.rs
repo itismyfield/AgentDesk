@@ -286,7 +286,6 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                         "boot-placement-worker",
                         &|| false,
                         IntakeTurnPort {
-                            checkpoint_waits: |_| false,
                             execute: |_, _, _, _, _| panic!("an empty intake poll cannot execute"),
                             resolve_runtime: |_, _| panic!("an empty intake poll has no runtime"),
                         },

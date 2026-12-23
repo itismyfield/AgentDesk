@@ -374,16 +374,13 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
             if let Some(root) = crate::config::runtime_root() {
                 let marker = root.join("restart_pending");
                 if marker.exists() {
-                    let request = std::fs::read_to_string(&marker).unwrap_or_default();
-                    let nonce = request
-                        .lines()
-                        .find_map(|line| line.strip_prefix("nonce="))
-                        .unwrap_or_default()
-                        .to_owned();
-                    if nonce.is_empty() {
+                    let Some(nonce) =
+                        super::gateway_lease_recovery::restart_file_nonce(&root, "restart_pending")
+                            .filter(|nonce| !nonce.is_empty())
+                    else {
                         tracing::error!("restart request lacks nonce; retaining runtime");
                         continue;
-                    }
+                    };
                     if restart_request_matches(&root, "restart_cancelled", &nonce) {
                         // #5254 §E8.1/§E8.5: the second rollback site owes the
                         // same check — an absent latch proves nothing.
@@ -420,17 +417,10 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                         );
                         continue;
                     }
-                    let ids: std::collections::HashMap<u64, u64> = shared_for_deferred
-                        .last_message_ids
-                        .iter()
-                        .map(|entry| (entry.key().get(), *entry.value()))
-                        .collect();
-                    if !ids.is_empty() {
-                        runtime_store::save_all_last_message_ids(
-                            provider_for_deferred.as_str(),
-                            &ids,
-                        );
-                    }
+                    super::save_last_message_id_snapshot(
+                        &shared_for_deferred,
+                        &provider_for_deferred,
+                    );
                     if cancellation_guard.cancelled() {
                         continue;
                     }
@@ -519,44 +509,21 @@ pub(super) fn run_bot_spawn_skills_hot_reload(
     let provider_for_skills = provider_for_setup.clone();
     let name = format!("{}:skills_hot_reload", provider_for_skills.as_str());
     crate::services::resident_loops::spawn_resident(name, async move {
-        let mut last_fingerprint: (usize, u64) = (0, 0); // (file_count, max_mtime_epoch)
+        let mut last_fingerprint = None;
         loop {
             tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
-            // Collect unique project paths from active sessions
-            let project_paths: Vec<String> = {
-                let data = shared_for_skills.core.lock().await;
-                let mut paths: Vec<String> = data
-                    .sessions
-                    .values()
-                    .filter_map(|s| s.current_path.clone())
-                    .collect();
-                paths.sort();
-                paths.dedup();
-                paths
-            };
-            let fp = skill_dir_fingerprint_with_projects(&provider_for_skills, &project_paths);
-            if fp != last_fingerprint && last_fingerprint != (0, 0) {
-                // Merge home + all project skills (scan_skills deduplicates by name)
-                let mut merged = scan_skills(&provider_for_skills, None);
-                let mut seen: std::collections::HashSet<String> =
-                    merged.iter().map(|(n, _)| n.clone()).collect();
-                for path in &project_paths {
-                    for skill in scan_skills(&provider_for_skills, Some(path)) {
-                        if seen.insert(skill.0.clone()) {
-                            merged.push(skill);
-                        }
-                    }
-                }
-                merged.sort_by(|a, b| a.0.cmp(&b.0));
-                let count = merged.len();
-                *shared_for_skills.skills_cache.write().await = merged;
+            if let Some((count, file_count)) = super::super::skills_scan::refresh_active_skills(
+                &shared_for_skills,
+                &provider_for_skills,
+                &mut last_fingerprint,
+            )
+            .await
+            {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
-                    "  [{ts}] 🔄 Skills hot-reloaded: {count} skill(s) ({} files, mtime Δ)",
-                    fp.0
+                    "  [{ts}] 🔄 Skills hot-reloaded: {count} skill(s) ({file_count} files, mtime Δ)"
                 );
             }
-            last_fingerprint = fp;
         }
     });
 }

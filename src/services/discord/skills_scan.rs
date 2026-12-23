@@ -1,10 +1,18 @@
 use super::formatting::{BUILTIN_SKILLS, extract_skill_description};
+use super::{SharedData, health::state::session::CoreState};
 use crate::services::provider::ProviderKind;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Scan for provider-specific skills available to this bot.
 pub fn scan_skills(provider: &ProviderKind, project_path: Option<&str>) -> Vec<(String, String)> {
+    scan_project_skills(provider, project_path)
+}
+
+fn scan_project_skills<'a>(
+    provider: &ProviderKind,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Vec<(String, String)> {
     if let Some(root) = crate::config::runtime_root() {
         let _ = crate::runtime_layout::sync_managed_skills(&root);
     }
@@ -12,6 +20,7 @@ pub fn scan_skills(provider: &ProviderKind, project_path: Option<&str>) -> Vec<(
     let mut skills: Vec<(String, String)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
+    let roots = collect_provider_skill_roots(provider, paths);
     match provider {
         ProviderKind::Claude => {
             for (name, desc) in BUILTIN_SKILLS {
@@ -19,9 +28,7 @@ pub fn scan_skills(provider: &ProviderKind, project_path: Option<&str>) -> Vec<(
                 skills.push((name.to_string(), desc.to_string()));
             }
 
-            let dirs_to_scan = collect_provider_skill_roots(provider, project_path);
-
-            for dir in dirs_to_scan {
+            for dir in roots {
                 if !dir.is_dir() {
                     continue;
                 }
@@ -46,17 +53,94 @@ pub fn scan_skills(provider: &ProviderKind, project_path: Option<&str>) -> Vec<(
             }
         }
         ProviderKind::Codex | ProviderKind::Antigravity => {
-            scan_directory_skills(
-                collect_provider_skill_roots(provider, project_path),
-                &mut seen,
-                &mut skills,
-            );
+            scan_directory_skills(roots, &mut seen, &mut skills);
         }
         ProviderKind::Unsupported(_) => {}
     }
 
     skills.sort_by(|a, b| a.0.cmp(&b.0));
     skills
+}
+
+pub struct SkillSnapshot {
+    paths: Vec<String>,
+    fingerprint: (usize, u64),
+    skills: Vec<(String, String)>,
+}
+
+fn active_project_paths(core: &CoreState) -> Vec<String> {
+    let mut paths: Vec<_> = core
+        .sessions
+        .values()
+        .filter_map(|s| s.current_path.clone())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+pub(super) async fn merge_restored_project_skills(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    path: &str,
+) {
+    let restored = scan_skills(provider, Some(path));
+    let mut cache = shared.skills_cache.write().await;
+    let core = shared.core.lock().await;
+    if core
+        .sessions
+        .values()
+        .any(|s| s.current_path.as_deref() == Some(path))
+    {
+        cache.extend(restored);
+        cache.sort_by(|a, b| a.0.cmp(&b.0));
+        cache.dedup_by(|next, previous| next.0 == previous.0);
+    }
+}
+
+async fn publish_active_skills(
+    shared: &SharedData,
+    paths: &[String],
+    skills: &[(String, String)],
+) -> bool {
+    let mut cache = shared.skills_cache.write().await;
+    let core = shared.core.lock().await;
+    if active_project_paths(&core).as_slice() != paths {
+        return false;
+    }
+    cache.clear();
+    cache.extend_from_slice(skills);
+    true
+}
+
+pub async fn refresh_active_skills(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    last: &mut Option<SkillSnapshot>,
+) -> Option<(usize, usize)> {
+    let paths = {
+        let core = shared.core.lock().await;
+        active_project_paths(&core)
+    };
+    let fp = skill_dir_fingerprint_with_projects(provider, &paths);
+    if let Some(previous) = last.as_ref()
+        && previous.paths == paths
+        && previous.fingerprint == fp
+        && *shared.skills_cache.read().await == previous.skills
+    {
+        return None;
+    }
+    let merged = scan_project_skills(provider, paths.iter().map(String::as_str));
+    let count = merged.len();
+    if !publish_active_skills(shared, &paths, &merged).await {
+        return None;
+    }
+    *last = Some(SkillSnapshot {
+        paths,
+        fingerprint: fp,
+        skills: merged,
+    });
+    Some((count, fp.0))
 }
 
 fn walk_mtime(dir: &Path, count: &mut usize, max_mtime: &mut u64) {
@@ -84,21 +168,14 @@ pub fn skill_dir_fingerprint_with_projects(
 ) -> (usize, u64) {
     let mut count = 0;
     let mut max_mtime = 0;
-    let mut dirs = collect_provider_skill_roots(provider, None);
+    let mut dirs = collect_provider_skill_roots(provider, project_paths.iter().map(String::as_str));
     if provider.is_supported()
         && let Some(root) = crate::config::runtime_root()
     {
         dirs.push(crate::runtime_layout::managed_skills_root(&root));
     }
-    for dir in &dirs {
-        walk_mtime(dir, &mut count, &mut max_mtime);
-    }
-    for path in project_paths {
-        if let Some(dir) = provider_skill_dir(provider, Path::new(path))
-            && dir.is_dir()
-        {
-            walk_mtime(&dir, &mut count, &mut max_mtime);
-        }
+    for dir in dirs {
+        walk_mtime(&dir, &mut count, &mut max_mtime);
     }
     (count, max_mtime)
 }
@@ -109,14 +186,14 @@ fn provider_skill_dir(provider: &ProviderKind, root: &Path) -> Option<PathBuf> {
         .then(|| crate::runtime_layout::skill_sync::provider_target_dir(provider.as_str(), root))
 }
 
-fn collect_provider_skill_roots(
+fn collect_provider_skill_roots<'a>(
     provider: &ProviderKind,
-    project_path: Option<&str>,
+    paths: impl IntoIterator<Item = &'a str>,
 ) -> Vec<PathBuf> {
     dirs::home_dir()
         .as_deref()
         .into_iter()
-        .chain(project_path.map(Path::new))
+        .chain(paths.into_iter().map(Path::new))
         .filter_map(|root| provider_skill_dir(provider, root))
         .collect()
 }
@@ -184,4 +261,153 @@ fn directory_skill_file(path: &Path) -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod active_skill_cache_tests {
+    use super::*;
+    use poise::serenity_prelude::ChannelId;
+    use std::io::Write;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn add_skill(root: &Path, name: &str, desc: &str) -> PathBuf {
+        let dir = root.join(".agents/skills").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("SKILL.md");
+        let mut file = fs::File::create(&path).unwrap();
+        write!(file, "---\ndescription: {desc}\n---").unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(100))
+            .unwrap();
+        path
+    }
+
+    async fn bind(shared: &SharedData, channel: u64, path: Option<&Path>) {
+        shared
+            .core
+            .lock()
+            .await
+            .session_entry(ChannelId::new(channel))
+            .current_path = path.map(|path| path.to_str().unwrap().to_string());
+    }
+
+    async fn names(shared: &SharedData) -> Vec<String> {
+        shared
+            .skills_cache
+            .read()
+            .await
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn restored_project_skills_merge_and_hot_reload_never_publishes_stale_paths() {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let runtime = temp.path().join("runtime");
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+        let _home = set("HOME", &home);
+        let _runtime = set("AGENTDESK_ROOT_DIR", &runtime);
+        let _config = set("AGENTDESK_CONFIG", &temp.path().join("config.yaml"));
+        let shared = super::super::make_shared_data_for_tests();
+        let provider = ProviderKind::Antigravity;
+        let mut last = None;
+        assert_eq!(
+            refresh_active_skills(&shared, &provider, &mut last).await,
+            Some((0, 0))
+        );
+        assert!(names(&shared).await.is_empty());
+
+        add_skill(&home, "shared", "home");
+        assert!(
+            refresh_active_skills(&shared, &provider, &mut last)
+                .await
+                .is_some()
+        );
+        assert_eq!(names(&shared).await, ["shared"]);
+        let a_file = add_skill(&a, "a-only", "a");
+        add_skill(&a, "shared", "a");
+        add_skill(&a, "project-shared", "a");
+        add_skill(&b, "b-only", "b");
+        add_skill(&b, "shared", "b");
+        add_skill(&b, "project-shared", "b");
+
+        bind(&shared, 1, Some(&a)).await;
+        assert!(
+            refresh_active_skills(&shared, &provider, &mut last)
+                .await
+                .is_some()
+        );
+        assert_eq!(names(&shared).await, ["a-only", "project-shared", "shared"]);
+        let same_count = last.as_ref().unwrap().fingerprint;
+        bind(&shared, 1, Some(&b)).await;
+        assert_eq!(
+            skill_dir_fingerprint_with_projects(&provider, &[b.display().to_string()]),
+            same_count
+        );
+        assert!(
+            refresh_active_skills(&shared, &provider, &mut last)
+                .await
+                .is_some()
+        );
+        assert_eq!(names(&shared).await, ["b-only", "project-shared", "shared"]);
+
+        bind(&shared, 1, Some(&a)).await;
+        assert!(
+            refresh_active_skills(&shared, &provider, &mut last)
+                .await
+                .is_some()
+        );
+        merge_restored_project_skills(&shared, &provider, a.to_str().unwrap()).await;
+        assert_eq!(names(&shared).await, ["a-only", "project-shared", "shared"]);
+        let stale_paths = vec![a.display().to_string()];
+        let stale = scan_project_skills(&provider, stale_paths.iter().map(String::as_str));
+        bind(&shared, 2, Some(&b)).await;
+        merge_restored_project_skills(&shared, &provider, b.to_str().unwrap()).await;
+        assert_eq!(
+            names(&shared).await,
+            ["a-only", "b-only", "project-shared", "shared"]
+        );
+        {
+            let cache = shared.skills_cache.read().await;
+            assert_eq!(cache[2].1, "a");
+            assert_eq!(cache[3].1, "home");
+        }
+        assert!(!publish_active_skills(&shared, &stale_paths, &stale).await);
+        assert_eq!(
+            names(&shared).await,
+            ["a-only", "b-only", "project-shared", "shared"]
+        );
+        bind(&shared, 2, None).await;
+        assert!(
+            refresh_active_skills(&shared, &provider, &mut last)
+                .await
+                .is_some()
+        );
+        assert_eq!(names(&shared).await, ["a-only", "project-shared", "shared"]);
+        bind(&shared, 2, Some(&b)).await;
+
+        assert!(
+            refresh_active_skills(&shared, &provider, &mut last)
+                .await
+                .is_some()
+        );
+        fs::remove_file(a_file).unwrap();
+        assert!(
+            refresh_active_skills(&shared, &provider, &mut last)
+                .await
+                .is_some()
+        );
+        assert_eq!(names(&shared).await, ["b-only", "project-shared", "shared"]);
+        assert!(
+            refresh_active_skills(&shared, &provider, &mut last)
+                .await
+                .is_none()
+        );
+        assert_eq!(names(&shared).await, ["b-only", "project-shared", "shared"]);
+    }
 }

@@ -9,8 +9,6 @@ async fn worker_turn(writer: &mut FooterWriter, id: &str) -> String {
 
 #[tokio::test]
 async fn usage_footer_pg_requires_fixture_base() {
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-
     let (_, test_name) = concat!(
         module_path!(),
         "::usage_footer_slash_reaches_remote_o_writer_after_restart_pg"
@@ -103,35 +101,6 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
                 .contains("\n-# 5h 24% (")
         );
     });
-}
-
-#[tokio::test]
-async fn usage_footer_requires_postgres_fixture() {
-    let pg_test = concat!(
-        module_path!(),
-        "::usage_footer_slash_reaches_remote_o_writer_after_restart_pg"
-    )
-    .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-    .unwrap();
-    let output = await_within(
-        tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", pg_test, "--nocapture"])
-            .env_remove("POSTGRES_TEST_DATABASE_URL_BASE")
-            .env_remove("AGENTDESK_REQUIRE_PG")
-            .kill_on_drop(true)
-            .output(),
-        WAIT_CAP,
-    )
-    .await
-    .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success()
-            && stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required for shared PG tests"),
-        "expected a missing PostgreSQL fixture failure, got {}\n{}\n{stderr}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout)
-    );
 }
 
 #[test]

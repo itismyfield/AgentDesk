@@ -112,7 +112,7 @@ pub(super) mod scope_key {
 
 pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
     row: &IntakeOutboxRow,
-    (execute, waits): (ExecuteIntakeTurn<S, T>, CheckpointWaits),
+    execute: ExecuteIntakeTurn<S, T>,
     http: &Arc<serenity::http::Http>,
     shared: &Arc<S>,
     token: &str,
@@ -120,7 +120,7 @@ pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 ) -> Result<IntakeExecution, Box<dyn std::error::Error + Send + Sync>> {
     #[cfg(not(unix))]
-    let _ = (row, waits);
+    let _ = row;
     execute(
         http,
         shared,
@@ -129,8 +129,6 @@ pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
             request,
             #[cfg(unix)]
             proof: BeforeEffects::issue(scope_key::WorkerScopeKey(()), row),
-            #[cfg(unix)]
-            waits,
         }
         .into(),
         uploads,
@@ -151,7 +149,7 @@ async fn scoped_reclaim_preserves_once_marker_across_process_tokens_pg() {
     for (channel, fresh_incarnation) in [("891290", false), ("891291", true)] {
         let fixture = consent_handoff::tests::setup(&pool, channel).await;
         let original = &fixture.0;
-        let request = intake_request_from_row(original, |_| false).unwrap();
+        let request = intake_request_from_row(original).unwrap();
         let original_token = original.claim_owner.as_deref().unwrap();
         let next_incarnation = format!("{original_token}-fresh-incarnation");
         let token = if fresh_incarnation {
@@ -163,7 +161,6 @@ async fn scoped_reclaim_preserves_once_marker_across_process_tokens_pg() {
         let proof = super::consent_scope::verified(
             BeforeEffects::issue(scope_key::WorkerScopeKey(()), original),
             &request,
-            |_| false,
         )
         .unwrap();
         assert!(
@@ -185,11 +182,10 @@ async fn scoped_reclaim_preserves_once_marker_across_process_tokens_pg() {
         let before = snapshot(&pool, original.id).await;
         assert_eq!(before["status"], "spawned");
         assert_eq!(before["last_error"], rearmed["last_error"]);
-        let reclaimed_request = intake_request_from_row(&claimed, |_| false).unwrap();
+        let reclaimed_request = intake_request_from_row(&claimed).unwrap();
         let proof = super::consent_scope::verified(
             BeforeEffects::issue(scope_key::WorkerScopeKey(()), &claimed),
             &reclaimed_request,
-            |_| false,
         )
         .unwrap();
         assert!(

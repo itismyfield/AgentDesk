@@ -338,7 +338,6 @@ use session_status_hook::{
 };
 use settings::{channel_upload_dir, cleanup_old_uploads, load_bot_settings, resolve_role_binding};
 pub(super) use skills_scan::scan_skills;
-use skills_scan::skill_dir_fingerprint_with_projects;
 #[cfg(unix)]
 use tmux::restore_tmux_watchers;
 use turn_bridge::spawn_turn_bridge;
@@ -347,8 +346,8 @@ use turn_stop::tmux_runtime_paths;
 
 pub(crate) use crate::services::turn_orchestrator::has_soft_intervention_at;
 pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};
-pub(crate) use runtime_bootstrap::RunBotContext;
 pub(crate) use runtime_bootstrap::run_bot;
+pub(crate) use runtime_bootstrap::{ReconcileBarrier, RunBotContext};
 
 #[cfg(test)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;

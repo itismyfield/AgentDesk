@@ -3,31 +3,12 @@
 
 use super::*;
 use crate::services::discord::make_shared_data_for_tests;
+use crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention as item;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, Intervention, InterventionMode, save_channel_pending_dispatch_marker,
-    save_channel_queue,
+    ChannelMailboxRegistry, Intervention, save_channel_pending_dispatch_marker, save_channel_queue,
 };
 
 const TORN: &[u8] = br#"[{"message_id": 1, "te"#;
-
-fn item(id: u64) -> Intervention {
-    Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: 1,
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: format!("input {id}"),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
-}
 
 /// A test root whose config binds `channels` to this runtime, and the runtime's shared data.
 struct Root {
@@ -110,7 +91,7 @@ async fn boot<F: std::future::Future<Output = ()>>(
     let settings = shared.settings.write().await;
     let (http, task_shared) = (Arc::new(serenity::Http::new("Bot test")), shared.clone());
     let restore = tokio::spawn(async move {
-        super::super::restore_and_hold(&http, &task_shared, &ProviderKind::Claude).await
+        super::super::restore_and_hold(&http, &task_shared, &ProviderKind::Claude, None).await
     });
     for _ in 0..16 {
         tokio::task::yield_now().await;
@@ -147,7 +128,11 @@ fn a_failed_merge_installs_its_rows_before_a_live_handoff_can_save() {
     let root = root(&[c]);
     let (shared, channel) = (root.shared.clone(), ChannelId::new(c));
     let (q, p) = (MessageId::new(q), MessageId::new(p));
-    save_queue(&shared, channel, &[item(q.get())]);
+    save_queue(
+        &shared,
+        channel,
+        &[item(q.get(), format!("input {}", q.get()))],
+    );
     let valid = std::fs::read(queue_path(&shared, channel, "json")).unwrap();
     save_rows(&shared, channel, &[(q, p)]);
     let (reached_tx, reached) = tokio::sync::oneshot::channel();
@@ -169,7 +154,7 @@ fn a_failed_merge_installs_its_rows_before_a_live_handoff_can_save() {
         let mailbox = shared.mailbox(channel);
         assert!(
             mailbox
-                .enqueue(item(r), context(&shared, channel))
+                .enqueue(item(r, format!("input {}", r)), context(&shared, channel))
                 .await
                 .enqueued
         );
@@ -192,7 +177,11 @@ fn held_rows_survive_another_save_and_a_restart_judges_them_again() {
     let root = root(&[c]);
     let (shared, channel) = (root.shared.clone(), ChannelId::new(c));
     let (q, p) = (MessageId::new(q), MessageId::new(p));
-    save_queue(&shared, channel, &[item(q.get())]);
+    save_queue(
+        &shared,
+        channel,
+        &[item(q.get(), format!("input {}", q.get()))],
+    );
     let valid = std::fs::read(queue_path(&shared, channel, "json")).unwrap();
     save_rows(&shared, channel, &[(q, p)]);
     runtime().block_on(async {
@@ -229,7 +218,7 @@ fn held(shared: &SharedData, channel: ChannelId, q: MessageId, p: MessageId) -> 
     HeldRestore {
         channel,
         reason: HoldReason::QueueRead,
-        queue: Some(vec![item(q.get())]),
+        queue: Some(vec![item(q.get(), format!("input {}", q.get()))]),
         marker: None,
         rows: vec![(q, p)],
     }
@@ -270,7 +259,7 @@ fn a_healed_held_queue_settles_and_keeps_its_card() {
     let root = root(&[]);
     let shared = root.shared.clone();
     let (c, q, p) = ids(2);
-    save_queue(&shared, c, &[item(q.get())]);
+    save_queue(&shared, c, &[item(q.get(), format!("input {}", q.get()))]);
     let mut restore = held(&shared, c, q, p);
     let recorder = Recorder::default();
     runtime().block_on(async {
@@ -288,7 +277,7 @@ fn a_still_unreadable_or_refused_purge_queue_stays_held() {
     let root = root(&[]);
     let shared = root.shared.clone();
     let (c, q, p) = ids(3);
-    save_queue(&shared, c, &[item(q.get())]);
+    save_queue(&shared, c, &[item(q.get(), format!("input {}", q.get()))]);
     std::fs::write(queue_path(&shared, c, "json"), TORN).unwrap();
     let mut restore = held(&shared, c, q, p);
     let recorder = Recorder::default();
@@ -323,7 +312,7 @@ fn an_orphaned_reservation_with_its_marker_settles_with_the_card_kept() {
     let root = root(&[]);
     let shared = root.shared.clone();
     let (c, q, p) = ids(4);
-    save_queue(&shared, c, &[item(q.get())]);
+    save_queue(&shared, c, &[item(q.get(), format!("input {}", q.get()))]);
     let mut restore = held(&shared, c, q, p);
     let recorder = Recorder::default();
     runtime().block_on(async {
@@ -346,7 +335,7 @@ fn an_orphaned_reservation_without_a_marker_settles_with_the_card_cleaned() {
     let root = root(&[]);
     let shared = root.shared.clone();
     let (c, q, p) = ids(5);
-    save_queue(&shared, c, &[item(q.get())]);
+    save_queue(&shared, c, &[item(q.get(), format!("input {}", q.get()))]);
     let mut restore = held(&shared, c, q, p);
     let recorder = Recorder::default();
     runtime().block_on(async {
@@ -365,7 +354,7 @@ fn a_settle_kicks_and_arms_the_backstop_when_nothing_starts() {
     let root = root(&[]);
     let shared = root.shared.clone();
     let (c, q, p) = ids(6);
-    save_queue(&shared, c, &[item(q.get())]);
+    save_queue(&shared, c, &[item(q.get(), format!("input {}", q.get()))]);
     let mut restore = held(&shared, c, q, p);
     let recorder = Recorder::default();
     let kicked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -435,8 +424,8 @@ fn a_settle_rewatches_the_whole_restored_queue() {
     let (c, q, p) = ids(9);
     let m = MessageId::new(q.get() + 5);
     // The boot saw only the marker; the queue holding Q healed later.
-    save_queue(&shared, c, &[item(q.get())]);
-    let marker = item(m.get());
+    save_queue(&shared, c, &[item(q.get(), format!("input {}", q.get()))]);
+    let marker = item(m.get(), format!("input {}", m.get()));
     save_channel_pending_dispatch_marker(
         &ProviderKind::Claude,
         &shared.token_hash,
@@ -469,12 +458,23 @@ fn uninstalled_restored_cards_reach_cleanup_and_a_live_owner_keeps_its_card() {
     let m = |id: u64| MessageId::new(6_709_900 + id);
     // Each queued head already owns a newer card in memory, while its file still names an old one.
     let (q, p, p2) = (m(1), m(2), m(3));
-    save_queue(&shared, lone, &[item(q.get())]);
+    save_queue(
+        &shared,
+        lone,
+        &[item(q.get(), format!("input {}", q.get()))],
+    );
     shared.insert_queued_placeholder_locked(lone, q, p2);
     save_rows(&shared, lone, &[(q, p)]);
     // Here a cardless queued input V can still take the old card over.
     let (r, pr, pr2, v) = (m(11), m(12), m(13), m(14));
-    save_queue(&shared, spare, &[item(r.get()), item(v.get())]);
+    save_queue(
+        &shared,
+        spare,
+        &[
+            item(r.get(), format!("input {}", r.get())),
+            item(v.get(), format!("input {}", v.get())),
+        ],
+    );
     shared.insert_queued_placeholder_locked(spare, r, pr2);
     save_rows(&shared, spare, &[(r, pr)]);
     runtime().block_on(async {
@@ -496,5 +496,84 @@ fn uninstalled_restored_cards_reach_cleanup_and_a_live_owner_keeps_its_card() {
             Some(pr),
             "the live input took the old card"
         );
+    });
+}
+
+#[test]
+fn standby_boot_restores_local_fifo_without_replaying_foreign_completed_sources_pg() {
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::{
+        make_shared_data_for_tests_with_storage, shared_state::test_rest,
+    };
+    use crate::services::tui_o::{
+        channel_policy::BootChannels, cutover::test_override::force_boot,
+    };
+
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let ids = [8_701_001_u64, 8_701_002, 8_701_003, 8_701_004];
+    let _root = root(&ids);
+    runtime().block_on(async {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let local = crate::services::cluster::node_registry::SELF_INSTANCE_ID
+            .get().cloned().unwrap_or_else(|| "standby-local".into());
+        let remote = format!("{local}-remote");
+        let mut config = crate::config::Config::default();
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some(local.clone());
+        let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let _rest = test_rest::recording_mock(8_702_000, ids[0]).await;
+        let _kick = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
+            |_, _, _, _| Box::pin(async { Some(IdleQueueKickoffChannelOutcome::default()) }),
+        ));
+        sqlx::query("INSERT INTO agents (id,name,provider) VALUES ('standby-test','Standby','claude')")
+            .execute(&pool).await.unwrap();
+        for (index, &id) in ids.iter().enumerate() {
+            let channel = ChannelId::new(id);
+            let source = id + 100;
+            save_queue(&shared, channel, &[item(source, format!("input {source}"))]);
+            if index != 3 {
+                sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
+                             VALUES('claude',$1,$2,1,'active')")
+                    .bind(id.to_string()).bind(if index == 1 { &remote } else { &local })
+                    .execute(&pool).await.unwrap();
+            }
+            if index == 0 || index == 2 {
+                sqlx::query("INSERT INTO intake_outbox
+                    (target_instance_id,forwarded_by_instance_id,channel_id,user_msg_id,replay_source_message_ids,
+                     request_owner_id,user_text,turn_kind,agent_id,provider,status,claim_owner,claimed_at,
+                     accepted_at,spawned_at,completed_at,admission_kind)
+                    VALUES ($1,'leader',$2,$3,$4,'7','old input','standard','standby-test','claude',
+                            'done','fixture',NOW(),NOW(),NOW(),NOW(),'forwarded')")
+                    .bind(if index == 2 { &remote } else { &local }).bind(id.to_string())
+                    .bind((source + 1_000).to_string()).bind(vec![source.to_string()])
+                    .execute(&pool).await.unwrap();
+            }
+        }
+        let protected: Vec<_> = ids[1..].iter().map(|&id| {
+            let path = queue_path(&shared, ChannelId::new(id), "json");
+            (path.clone(), std::fs::read(path).unwrap())
+        }).collect();
+        let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+        super::super::super::register_standby_and_settle_reconcile(
+            &registry, &ProviderKind::Claude, &shared,
+            || assert!(!shared.restart.reconcile_done.load(std::sync::atomic::Ordering::Acquire)),
+        ).await;
+        let channel = ChannelId::new(ids[0]);
+        let mailbox = shared.mailbox_peek(channel).expect("owned old queue restored before intake");
+        let snapshot = mailbox.snapshot().await;
+        assert_eq!(snapshot.intervention_queue[0].message_id.get(), ids[0] + 100);
+        assert!(!shared.channel_restart_recovery_pending(channel));
+        assert!(mailbox.enqueue(item(ids[0] + 200, "newer input"), context(&shared, channel)).await.enqueued);
+        let next = mailbox.take_next_soft(context(&shared, channel)).await;
+        assert_eq!(next.intervention.unwrap().message_id.get(), ids[0] + 100);
+        for (&id, (path, before)) in ids[1..].iter().zip(protected) {
+            assert!(shared.mailbox_peek(ChannelId::new(id)).is_none());
+            assert!(shared.channel_restart_recovery_pending(ChannelId::new(id)));
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+        pool.close().await;
+        db.drop().await;
     });
 }

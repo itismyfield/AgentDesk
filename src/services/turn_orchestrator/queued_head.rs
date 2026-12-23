@@ -159,7 +159,7 @@ pub use v2_types::cold_source::PreKeyPin;
 pub use v2_types::retry_wait::RetryCause as RetryWaitCause;
 pub mod v2_types;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use super::pending_queue_persistence::queued_recovery::read_catalog;
+pub use super::pending_queue_persistence::queued_recovery::{read_catalog, read_channel_queue};
 pub(super) fn legacy(path: &Path) -> Result<(Vec<PendingQueueItem>, Option<SnapshotMeta>), String> {
     Ok(
         super::pending_queue_persistence::queue_store::read(path, parse_snapshot)?
