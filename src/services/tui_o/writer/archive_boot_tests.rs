@@ -628,6 +628,7 @@ mod retired_native {
     struct Unsaved {
         registrations: Vec<crate::services::tui_o::writer::input_facts::native::Registration>,
         offered: std::sync::Mutex<Vec<(u64, u64)>>,
+        cut: u64,
         saved: std::sync::atomic::AtomicBool,
     }
 
@@ -652,12 +653,20 @@ mod retired_native {
 
         fn save_ticketless(
             &self,
-            _: &NoticeOrigin,
-            _: Option<u64>,
+            origin: &NoticeOrigin,
+            first: Option<u64>,
             runs: Vec<(u64, u64)>,
             _: &Arc<tokio::sync::Mutex<u64>>,
         ) -> bool {
-            self.offered.lock().unwrap().extend(runs);
+            if origin.record.source.session_id == "s1" {
+                self.offered
+                    .lock()
+                    .unwrap()
+                    .extend(runs.into_iter().filter(|run| {
+                        let opened = if run.0 < self.cut { 1000 } else { 3000 };
+                        first.is_none_or(|id| (id >> 22) <= opened)
+                    }));
+            }
             self.saved.load(std::sync::atomic::Ordering::SeqCst)
         }
 
@@ -668,32 +677,68 @@ mod retired_native {
 
     #[tokio::test(start_paused = true)]
     async fn a_replaced_source_stays_open_until_its_ticketless_run_is_saved() {
+        replaced_source(None).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_files_synthetic_input_does_not_replay_old_runs() {
+        replaced_source(Some(8_000_000_000_000_814_811)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_later_discord_input_does_not_discard_an_unsaved_run() {
+        replaced_source(Some(4000 << 22)).await;
+    }
+
+    async fn replaced_source(other: Option<u64>) {
         use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
+        let run = |id: &str| {
+            let notice = json!({"type":"user", "uuid":id, "turnOrigin":"task_notification",
+                "promptSource":"system", "origin":{"kind":"task-notification"}, "message":{
+                "content":"<task-notification><task-id>bg</task-id></task-notification>"}});
+            let mut bytes = format!("{notice}\n").into_bytes();
+            bytes.extend(row(&format!("{id}-answer"), "notice reply"));
+            bytes.extend(format!("{}\n", close()).into_bytes());
+            bytes
+        };
+        let mut body = other.map(|_| run("old")).unwrap_or_default();
+        let cut = body.len() as u64;
+        body.extend(run("new"));
+        let whole = [(cut, body.len() as u64)];
+        let (h, path, parent, bindings) = started(&body);
+        let (_, child) = transcript(&path, "next.jsonl", "s2", &row("next", "next reply"));
+        bindings.commit(rotate(2, &parent, &child, BindingCause::Clear));
 
         let f = Fixture::new();
         f.register("own", "own prompt");
-        let mut registrations = f.history.native_evidence_registrations().unwrap();
-        let own = Arc::make_mut(&mut registrations[0]);
-        own.receipts = vec!["own".into()];
-        own.candidate = false;
+        let registration = f.history.native_evidence_registrations().unwrap().remove(0);
+        let received = |primary: u64, source: &SourceId, offset: u64| {
+            let mut registration = registration.clone();
+            let own = Arc::make_mut(&mut registration);
+            let mut key = own.ticket.key.to_value();
+            key["identity"]["primary"] = json!(primary);
+            own.ticket.key = key.into();
+            let bound = own.ticket.source.as_mut().unwrap();
+            bound.session_id = source.session_id.clone();
+            bound.transcript = source.path.clone();
+            bound.file = [source.dev, source.ino];
+            bound.offset = offset;
+            own.receipts = vec![format!("row-{primary}")];
+            own.candidate = false;
+            registration
+        };
+        let mut registrations = vec![received(2000 << 22, &parent, cut)];
+        if let Some(primary) = other {
+            registrations.push(received(primary, &child, 0));
+        }
         let port = Arc::new(Unsaved {
             registrations,
+            cut,
             ..Unsaved::default()
         });
         let native = NativePort {
             inner: port.clone(),
         };
-
-        let notice = json!({"type":"user", "uuid":"notice", "turnOrigin":"task_notification",
-            "promptSource":"system", "origin":{"kind":"task-notification"}, "message":{
-            "content":"<task-notification><task-id>bg</task-id></task-notification>"}});
-        let mut run = format!("{notice}\n").into_bytes();
-        run.extend(row("answer", "notice reply"));
-        run.extend(format!("{}\n", close()).into_bytes());
-        let whole = [(0_u64, run.len() as u64)];
-        let (h, path, parent, bindings) = started(&run);
-        let (_, child) = transcript(&path, "next.jsonl", "s2", &row("next", "next reply"));
-        bindings.commit(rotate(2, &parent, &child, BindingCause::Clear));
         for (restarted, saved) in [(false, false), (true, false), (true, true)] {
             port.offered.lock().unwrap().clear();
             port.saved.store(saved, std::sync::atomic::Ordering::SeqCst);
