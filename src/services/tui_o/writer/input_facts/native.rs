@@ -201,6 +201,46 @@ mod test_support;
 pub(crate) mod tests;
 
 #[cfg(unix)]
+#[derive(Clone)]
+struct PendingMembership {
+    range: (u64, u64),
+    row: Option<String>,
+}
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct Member {
+    absorbed_range: Option<(u64, u64)>,
+    run: Run,
+    range: (u64, u64),
+    row: Option<String>,
+}
+
+#[cfg(unix)]
+impl Member {
+    fn close(
+        &self,
+        registration: &Registration,
+        range: (u64, u64),
+        disposition: Disposition,
+    ) -> Evidence {
+        Evidence {
+            namespace: registration.namespace.clone(),
+            ticket: registration.ticket.clone(),
+            run: Some(self.run.clone()),
+            range: (self.range.1, range.1),
+            absorbed_range: self.absorbed_range,
+            membership_range: Some(self.range),
+            membership_row: self.row.clone(),
+            closer_range: Some(range),
+            disposition,
+            supersedes: None,
+            raw: None,
+        }
+    }
+}
+
+#[cfg(unix)]
 pub type Projection = projection::Projection;
 
 #[cfg(unix)]
@@ -208,7 +248,7 @@ mod projection {
     mod fold;
     mod membership;
     use super::*;
-    use crate::services::agent_protocol::claude_record::OpenPrompts;
+    use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
     use crate::services::tui_o::shadow::capture::{
         MAX_CAPTURED_ROW_BYTES, PrefixConsumer, SourceCapture,
     };
@@ -250,6 +290,7 @@ mod projection {
         row: Option<String>,
         meta: bool,
         typed: bool,
+        notification: bool,
         event: Option<Event>,
         boundaries: Vec<Edge>,
         receipt: Option<receipt::Fact>,
@@ -384,6 +425,7 @@ mod projection {
                 row: None,
                 meta: false,
                 typed: false,
+                notification: false,
                 event: None,
                 boundaries: vec![Edge::Closed {
                     range: raw.range(),
@@ -615,7 +657,8 @@ mod projection {
                 }
             }
             let queued = (!strict).then(|| super::classify(value)).flatten();
-            let meta = value["isMeta"] == true
+            let claude = ClaudeRecord::new(value);
+            let meta = claude.meta
                 || crate::services::tui_o::shadow::identity::record_is_compact_summary(value);
             let typed = row.is_some()
                 && !meta
@@ -638,7 +681,7 @@ mod projection {
                     followed_by_reply: false,
                 },
             });
-            if ((value["type"] == "assistant" && value["isMeta"] != true)
+            if (claude.assistant_reply()
                 || (strict && value["type"] == "system" && value["subtype"] == "turn_duration"))
                 && let Some(start) = self.awaiting_first_reply.take()
             {
@@ -677,6 +720,7 @@ mod projection {
                     boundaries,
                     meta,
                     typed,
+                    notification: claude.native_notification(),
                 });
             }
             Ok(())

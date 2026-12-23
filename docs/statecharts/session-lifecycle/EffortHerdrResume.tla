@@ -1,6 +1,6 @@
 ---- MODULE EffortHerdrResume ----
 \* #8109 S5 (reduced): `/effort` on a Herdr channel, on top of the S4 effort-restart model
-\* (TmuxSession.tla EffortRestart*). A Codex pane ends its exact execution and the next launch from
+\* A Codex pane ends its exact execution and the next launch from
 \* that retired row resumes the same thread with the saved level; a Claude pane takes the level in
 \* place and never restarts. One request, one possibly running turn A, users U arriving later.
 \* Code coordinates (head of feat/i8109-s5n):
@@ -92,7 +92,7 @@ TerminateFails ==
     /\ intent' = "cancelled" /\ c' = IF c = "pending" THEN "none" ELSE c
     /\ UNCHANGED <<row, saved, paneLevel, turn, launched, newLevel, rejected, stuck, cleared, users>>
 
-\* H:243 -> tmux.rs advance: the cut turn's one continuation is admitted at the front.
+\* H:243 -> recovery.rs advance: the cut turn's one continuation is admitted at the front.
 Admit ==
     /\ cmd = "done" /\ c = "pending" /\ intent = "withC" /\ row = "retired_old"
     /\ c' = "admitted"

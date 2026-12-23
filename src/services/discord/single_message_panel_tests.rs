@@ -816,36 +816,6 @@ fn footer_only_body_strips_to_empty_for_cleanup_callers() {
 }
 
 #[test]
-fn subtext_footer_only_completion_surface_is_exposed_4080() {
-    let footer = super::completion_footer_subtext(
-        "📦 10 / 100 (10%) · auto-compact 50%\n\nTasks\n└ Bash Done ✓\n⏱ 2m 34s",
-    );
-
-    assert!(super::streaming_footer_only_surface_was_exposed(
-        &footer,
-        &ProviderKind::Claude
-    ));
-    assert_eq!(
-        super::strip_streaming_footer(&footer, &ProviderKind::Claude),
-        Some(String::new())
-    );
-}
-
-#[test]
-fn footer_only_surface_recognizes_split_fixed_kst_time_lines() {
-    for panel in [
-        "🟢 진행 중\n턴 트리거: https://discord.com/channels/1/2/3\n턴 시작 : 11-15 07:13:20 (<t:1700000000:R>)\n마지막 업데이트 : 11-15 07:18:20 (<t:1700000300:R>)",
-        "🟢 진행 중\n\n마지막 업데이트 : 11-15 07:18:20 (<t:1700000300:R>) / 턴 시작 : 11-15 07:13:20 (<t:1700000000:R>)",
-    ] {
-        let rendered = super::compose_footer_status_block("⠸", panel);
-        assert!(super::streaming_footer_only_surface_was_exposed(
-            &rendered,
-            &ProviderKind::Claude
-        ));
-    }
-}
-
-#[test]
 fn terminal_footer_replacement_keeps_completion_context_block() {
     let panel = "🟢 진행 중 — Claude (<t:1700000000:R>)\n\nSubagents\n└ review inspect";
     let rendered = format!(
@@ -1093,9 +1063,7 @@ fn carried_entry_notification_updates_latest_target_not_superseded_text() {
         &latest,
         true,
     );
-    assert!(!footer_registry::completion_footer_has_registered_target(
-        channel_id
-    ));
+    assert!(footer_registry::completion_footer_registered_failure_count(channel_id).is_none());
 }
 
 #[test]
@@ -1163,10 +1131,6 @@ fn completion_footer_failed_final_edit_keeps_target_then_retry_commits_4025() {
             false,
         )
     );
-    assert!(
-        footer_registry::completion_footer_has_registered_target(channel_id),
-        "failed final edit must retain its retry target"
-    );
     assert_eq!(
         footer_registry::completion_footer_registered_failure_count(channel_id),
         Some(1),
@@ -1204,9 +1168,7 @@ fn completion_footer_failed_final_edit_keeps_target_then_retry_commits_4025() {
             true,
         )
     );
-    assert!(!footer_registry::completion_footer_has_registered_target(
-        channel_id
-    ));
+    assert!(footer_registry::completion_footer_registered_failure_count(channel_id).is_none());
     assert_eq!(
         shared
             .ui
@@ -1396,9 +1358,7 @@ fn ttl_freezes_carried_entries_on_latest_target() {
         &edit,
         true,
     );
-    assert!(!footer_registry::completion_footer_has_registered_target(
-        channel_id
-    ));
+    assert!(footer_registry::completion_footer_registered_failure_count(channel_id).is_none());
 }
 
 #[test]
@@ -1440,9 +1400,7 @@ fn completion_footer_ttl_freezes_unfinished_entries_then_forgets_target() {
             edit.remove_after_edit,
             true,
         );
-        assert!(!footer_registry::completion_footer_has_registered_target(
-            channel_id
-        ));
+        assert!(footer_registry::completion_footer_registered_failure_count(channel_id).is_none());
     }
 }
 
@@ -1470,9 +1428,7 @@ fn completion_footer_below_ttl_keeps_animating_registered_target() {
     assert!(edit.text.contains('⠸'));
 
     footer_registry::completion_footer_record_edit_result(channel_id, edit.remove_after_edit, true);
-    assert!(footer_registry::completion_footer_has_registered_target(
-        channel_id
-    ));
+    assert!(footer_registry::completion_footer_registered_failure_count(channel_id).is_some());
     footer_registry::completion_footer_forget_registered_target(channel_id);
 }
 
@@ -1963,15 +1919,10 @@ fn completion_footer_consecutive_edit_failures_evict_registered_target() {
             footer_registry::completion_footer_registered_failure_count(channel_id),
             Some(expected_failures)
         );
-        assert!(footer_registry::completion_footer_has_registered_target(
-            channel_id
-        ));
     }
 
     footer_registry::completion_footer_record_edit_result(channel_id, false, false);
-    assert!(!footer_registry::completion_footer_has_registered_target(
-        channel_id
-    ));
+    assert!(footer_registry::completion_footer_registered_failure_count(channel_id).is_none());
     assert_eq!(
         footer_registry::completion_footer_edit_for_registered_target_at(
             shared.as_ref(),

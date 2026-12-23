@@ -59,7 +59,6 @@ pub struct WatcherToolState {
     codex_rollout: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
     native_codex_enabled: bool,
     native_run: Option<NativeRun>,
-    pub summary_outcome: crate::services::discord::turn_end_summary::WatcherOutcome,
 }
 
 impl WatcherToolState {
@@ -77,7 +76,6 @@ impl WatcherToolState {
             codex_rollout: Default::default(),
             native_codex_enabled: false,
             native_run: None,
-            summary_outcome: Default::default(),
         }
     }
 
@@ -88,16 +86,6 @@ impl WatcherToolState {
     fn record_placeholder_events_from_json(&mut self, value: &serde_json::Value) {
         self.placeholder_events.extend(events_from_json(value));
         self.status_events.extend(status_events_from_json(value));
-    }
-
-    pub(in crate::services::discord) fn take_placeholder_events(
-        &mut self,
-    ) -> Vec<RecentPlaceholderEvent> {
-        std::mem::take(&mut self.placeholder_events)
-    }
-
-    pub(in crate::services::discord) fn take_status_events(&mut self) -> Vec<StatusEvent> {
-        std::mem::take(&mut self.status_events)
     }
 
     fn set_current_tool_line(&mut self, next_tool_line: Option<String>) {
@@ -244,7 +232,6 @@ fn scan_watcher_lines_for_turn(
             if tool_state.observe_native_claude_record(&val) {
                 continue;
             }
-            tool_state.summary_outcome.observe(&val);
             if event_type == "user" && watcher_user_event_is_prompt_boundary(&val) {
                 if outcome.soft_terminal_candidate || !full_response.trim().is_empty() {
                     if !outcome.soft_terminal_candidate {

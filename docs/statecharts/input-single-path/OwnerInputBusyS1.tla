@@ -2,7 +2,7 @@
 \* #8328 stage S1 (design w4-w5): Claude only. One person input B on a channel whose earlier turn
 \* A may leave its mailbox token behind, and whose transcript source may not be bound yet.
 \* Policy Current: the owner drive splits on the mailbox active turn (hand_busy / hand_idle), and
-\*   every pre-key path wants a bound source: the tmux self-turn observer (warm_followup
+\*   every pre-key path wants a bound source: the native self-turn observer (warm_followup
 \*   owner_observer -> idle_unobserved), Herdr Context::read (Held without a source -> admits
 \*   false), BusyObservation::admits path match, Producer::wrap pin_source, adapter metadata.
 \* Policy Target (S1): only a hold condition keeps B. The anchor, nonce, frame hash and target

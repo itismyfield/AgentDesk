@@ -1,2 +1,1 @@
-resolver | src/services/stale_turn_reconciler/test_barriers.rs
 resolver | src/services/turn_orchestrator/queued_head/root_test_support.rs

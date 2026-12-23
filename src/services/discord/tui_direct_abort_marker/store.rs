@@ -123,15 +123,6 @@ pub fn load_all() -> Vec<AbortedAnchorMarker> {
     out
 }
 
-/// Re-read ONE marker fresh from disk (the under-claim read: a reconciler must
-/// decide on the post-claim state, never its pre-claim snapshot).
-pub(super) fn reload(marker: &AbortedAnchorMarker) -> Option<AbortedAnchorMarker> {
-    let root = root()?;
-    let path = root.join(format!("{}.json", marker.file_stem()));
-    let text = std::fs::read_to_string(&path).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
 pub fn holds_for_retention(provider: &ProviderKind, channel: u64, anchor: u64) -> io::Result<bool> {
     let root = root().ok_or_else(|| io::Error::other("abort marker root unavailable"))?;
     let provider = provider.as_str();
@@ -210,49 +201,6 @@ pub struct CommitTombstone {
     pub committed_at_ms: u64,
 }
 
-pub fn record_commit_tombstone_with_offset(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    committed_user_msg_id: u64,
-    committed_started_at: &str,
-    committed_turn_start_offset: Option<u64>,
-) {
-    record_commit_tombstone_at_with_offsets(
-        super::now_ms(),
-        provider,
-        tmux_session_name,
-        channel_id,
-        committed_user_msg_id,
-        committed_started_at,
-        committed_turn_start_offset,
-        false,
-        None,
-    );
-}
-
-pub fn record_commit_tombstone_with_offsets(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    committed_user_msg_id: u64,
-    committed_started_at: &str,
-    committed_turn_start_offset: Option<u64>,
-    committed_terminal_evidence_offset: Option<u64>,
-) {
-    record_commit_tombstone_at_with_offsets(
-        super::now_ms(),
-        provider,
-        tmux_session_name,
-        channel_id,
-        committed_user_msg_id,
-        committed_started_at,
-        committed_turn_start_offset,
-        true,
-        committed_terminal_evidence_offset,
-    );
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub fn record_commit_tombstone_at(
     now_ms: u64,
@@ -275,6 +223,7 @@ pub fn record_commit_tombstone_at(
     );
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub fn record_commit_tombstone_at_with_offsets(
     now_ms: u64,

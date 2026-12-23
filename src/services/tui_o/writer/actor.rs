@@ -168,8 +168,6 @@ mod state {
         pub(super) notice: Option<watch::Receiver<u64>>,
         pub(super) waiting: Waiting,
         pub(super) clock: (tokio::time::Instant, chrono::DateTime<chrono::Utc>),
-        pub(super) scope_hold: Option<&'static str>,
-        pub(super) boot_previous_nonce: Option<String>,
     }
 }
 #[cfg(not(any(test, feature = "test-support")))]
@@ -267,8 +265,7 @@ mod notice_settlement;
 mod notice_work;
 #[cfg(any(test, feature = "test-support"))]
 pub mod notice_work;
-#[cfg(any(test, feature = "test-support"))]
-pub use fresh_resume::{BEFORE_SCOPE_ATTEMPT, work_for_tests};
+
 pub(in crate::services::tui_o::writer) mod automatic_age;
 #[cfg(test)]
 #[path = "actor/codex_history.rs"]
@@ -348,8 +345,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     fn observe_waiting(&mut self, restored: bool) {
-        let scope_waiting = self.scope_hold == Some("new_root_waiting");
-        if self.writer.is_stopped() || scope_waiting {
+        if self.writer.is_stopped() {
             return;
         }
         let now = tokio::time::Instant::now();

@@ -1,281 +1,131 @@
-//! TUI-direct admission over a persisted row is fenced on the row's episode (I21);
-//! dormant resumption is not. Same-process scope only.
 use super::*;
-use crate::services::discord::gateway::DiscordGateway;
-use crate::services::discord::inflight::{self, InflightTurnState};
-use crate::services::discord::{mailbox_snapshot, make_shared_data_for_tests};
-use crate::services::session_host;
-use crate::services::tui_prompt_dedupe::{ExternalInputRelayLease, TuiRuntimeBinding};
-use axum::{Json, body::Bytes, http::Uri};
-use poise::serenity_prelude::UserId;
-use serde_json::Value;
-use std::time::Instant;
-use tokio::net::TcpListener;
-
-const TMUX: &str = "c3r-fenced-admission";
-const OTHER_TMUX: &str = "c3r-fenced-admission-other";
-/// The mailbox slot, the active counter and the turn start clock.
-type Slot = (Option<MessageId>, Option<String>, usize, Option<Instant>);
-
-fn run<Fut: std::future::Future<Output = ()>>(body: impl FnOnce(PathBuf) -> Fut) {
-    let _telemetry = crate::services::observability::lock_env_then_runtime();
-    let temp = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        temp.path(),
-    );
-    let _dedupe = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let output = temp.path().join("transcript.jsonl");
-    std::fs::write(&output, "{}\n".repeat(64)).unwrap();
-    for tmux in [TMUX, OTHER_TMUX] {
-        let generation = session_host::session_temp_path(tmux, "generation");
-        std::fs::write(generation, b"1").unwrap();
-    }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build();
-    runtime.unwrap().block_on(body(output));
-}
-
-fn lease(tmux: &str, channel: ChannelId, anchor: u64, output: &Path) -> ExternalInputRelayLease {
-    let binding = TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-        output_path: output.to_str().unwrap().into(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: None,
-        last_offset: 0,
-        relay_last_offset: None,
-    };
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(tmux, binding);
-    let mut lease = ExternalInputRelayLease::unassigned(Some(channel.get()));
-    lease.turn_id = Some(format!("external-{anchor}"));
-    lease.relay_owner = ExternalInputRelayOwner::BridgeAdapter;
-    lease.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-    crate::services::tui_prompt_dedupe::record_external_input_turn_lease("claude", tmux, lease)
-}
-
-/// The production TUI-direct synthetic claim (R9 entry).
-async fn claim(
-    case: (Arc<SharedData>, ChannelId, PathBuf),
-    anchor: u64,
-    tmux: &'static str,
-) -> bool {
-    let (shared, channel, output) = case;
-    synthetic_start::tests::install_covering_watcher(
-        &shared,
-        channel,
-        tmux,
-        output.to_str().unwrap(),
-    );
-    let lease = lease(tmux, channel, anchor, &output);
-    let (provider, anchor) = (ProviderKind::Claude, MessageId::new(anchor));
-    let claim = synthetic_start::claim_tui_direct_synthetic_turn;
-    let claimed = claim(&shared, &provider, channel, tmux, "prompt", anchor, &lease);
-    claimed.await.claimed
-}
-
-/// One channel of one isolated process.
-struct Case {
-    shared: Arc<SharedData>,
-    channel: ChannelId,
-    output: PathBuf,
-}
-
-impl Case {
-    fn new(shared: &Arc<SharedData>, channel: u64, output: &Path) -> Self {
-        let (shared, output) = (shared.clone(), output.to_path_buf());
-        let channel = ChannelId::new(channel);
-        Self {
-            shared,
-            channel,
-            output,
-        }
-    }
-
-    async fn start(&self, msg: u64, nonce: &str) -> bool {
-        let token = Arc::new(CancelToken::from_persisted_turn_nonce(Some(nonce.into())));
-        let owner = UserId::new(TUI_DIRECT_SYNTHETIC_OWNER_USER_ID);
-        let start = crate::services::discord::mailbox_try_start_turn;
-        start(
-            &self.shared,
-            self.channel,
-            token,
-            owner,
-            MessageId::new(msg),
-        )
-        .await
-    }
-
-    /// Exact-nonce release: raises the fence.
-    async fn exact(&self, msg: u64, nonce: &str) -> bool {
-        let (msg, nonce) = (MessageId::new(msg), Some(nonce.into()));
-        let finish =
-            crate::services::discord::mailbox_finish_turn_if_matches_episode_started_before;
-        let finish = finish(
-            &self.shared,
-            &ProviderKind::Claude,
-            self.channel,
-            msg,
-            nonce,
-            Instant::now(),
-        );
-        finish.await.removed_token.is_some()
-    }
-
-    /// Message-id release: leaves the fence and its latest started episode alone.
-    async fn by_id(&self, msg: u64) -> bool {
-        let finish = crate::services::discord::mailbox_finish_turn_if_matches;
-        let finish = finish(
-            &self.shared,
-            &ProviderKind::Claude,
-            self.channel,
-            MessageId::new(msg),
-        );
-        finish.await.removed_token.is_some()
-    }
-
-    /// Start `msg` and end it with an exact (fence-raising) or a message-id release.
-    async fn turn(&self, msg: u64, nonce: &str, raise: bool) {
-        assert!(self.start(msg, nonce).await);
-        let released = match raise {
-            true => self.exact(msg, nonce).await,
-            false => self.by_id(msg).await,
-        };
-        assert!(released);
-    }
-
-    fn row(&self) -> Option<InflightTurnState> {
-        inflight::load_inflight_state_read_only(&ProviderKind::Claude, self.channel.get())
-    }
-
-    fn nonce(&self) -> Option<String> {
-        self.row().and_then(|row| row.turn_nonce)
-    }
-
-    fn save(&self, row: &InflightTurnState) {
-        inflight::save_inflight_state(row).expect("save row");
-    }
-
-    /// Row bytes and the slot.
-    async fn observe(&self) -> (Option<String>, Slot) {
-        let snapshot = mailbox_snapshot(&self.shared, self.channel).await;
-        let row = self.row().map(|row| serde_json::to_string(&row).unwrap());
-        let active = self.shared.restart.global_active.load(Ordering::Relaxed);
-        let started = self
-            .shared
-            .turn_start_times
-            .get(&self.channel)
-            .map(|at| *at);
-        let slot = (snapshot.active_user_message_id, snapshot.active_turn_nonce);
-        (row, (slot.0, slot.1, active, started))
-    }
-
-    /// A TUI-direct row for `anchor` every refresh predicate accepts.
-    fn synthetic_row(&self, anchor: u64, owner: RelayOwnerKind) -> InflightTurnState {
-        let lease = lease(TMUX, self.channel, anchor, &self.output);
-        let (anchor, output) = (MessageId::new(anchor), Some(self.output.as_path()));
-        let build = synthetic_start::build_tui_direct_synthetic_inflight_state;
-        let provider = ProviderKind::Claude;
-        build(
-            provider,
-            self.channel,
-            anchor,
-            None,
-            "prompt",
-            TMUX,
-            output,
-            0,
-            &lease,
-            owner,
-        )
-    }
-
-    /// A never-committed row with an undelivered tail, as the idle recovery finds it.
-    fn dormant_row(&self, msg: u64, nonce: &str) -> InflightTurnState {
-        let mut row = self.synthetic_row(msg, RelayOwnerKind::None);
-        row.turn_start_offset = Some(0);
-        row.turn_nonce = Some(nonce.to_string());
-        row.full_response = "partial body".to_string();
-        self.save(&row);
-        self.row().expect("dormant row saved")
-    }
-
-    async fn claim(&self, anchor: u64, tmux: &'static str) -> bool {
-        let case = (self.shared.clone(), self.channel, self.output.clone());
-        claim(case, anchor, tmux).await
-    }
-
-    /// Construct episode E1 through the claim; no handle to its actor survives.
-    async fn construct(&self, anchor: u64) -> String {
-        assert!(self.row().is_none(), "construction precondition: no row");
-        assert!(self.claim(anchor, TMUX).await);
-        let nonce = self.nonce().expect("E1 nonce");
-        let snapshot = mailbox_snapshot(&self.shared, self.channel).await;
-        assert_eq!(snapshot.active_turn_nonce, Some(nonce.clone()));
-        nonce
-    }
-}
-
-// ---- R8: dormant resumption (`capture_dormant`) stays unfenced ----
-
-type Written = Arc<std::sync::Mutex<Vec<(String, String)>>>;
-const ANSWER: &str =
-    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"TEXT"}]}}"#;
-
-/// A local Discord that answers every request and keeps each message body written.
-async fn discord() -> (Arc<serenity::Http>, Written) {
-    let (bodies, listener) = (Written::default(), TcpListener::bind("127.0.0.1:0"));
-    let (seen, listener) = (bodies.clone(), listener.await.unwrap());
-    let proxy = format!("http://{}", listener.local_addr().unwrap());
-    let app = axum::Router::new().fallback(axum::routing::any(move |uri: Uri, body: Bytes| {
-        answer(seen.clone(), uri, body)
-    }));
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let http = serenity::HttpBuilder::new("test-token").proxy(proxy);
-    (Arc::new(http.ratelimiter_disabled(true).build()), bodies)
-}
-
-async fn answer(seen: Written, uri: Uri, body: Bytes) -> Json<Value> {
-    let payload: Value = serde_json::from_slice(&body).unwrap_or_default();
-    if let Some(content) = payload["content"].as_str() {
-        seen.lock()
-            .unwrap()
-            .push((uri.path().into(), content.into()));
-    }
-    let mut path = uri.path().split('/').skip_while(|part| *part != "channels");
-    let channel = path.nth(1).unwrap_or("1").to_owned();
-    let author = serde_json::json!({"id": "1", "username": "t", "discriminator": "0001"});
-    Json(serde_json::json!({
-        "id": "5951999", "channel_id": channel, "content": payload["content"],
-        "author": author, "timestamp": "2026-09-25T00:00:00+00:00",
-        "edited_timestamp": null, "tts": false, "mention_everyone": false,
-        "mentions": [], "mention_roles": [], "attachments": [], "embeds": [],
-        "pinned": false, "type": 0
-    }))
-}
+use crate::services::discord::{inflight, mailbox_snapshot, make_shared_data_for_tests};
+use crate::services::tui_prompt_dedupe as dedupe;
 
 #[test]
-fn claim_over_an_exactly_released_row_is_refused() {
-    run(|output| async move {
+fn only_the_exact_dormant_episode_can_reacquire_its_existing_actor_slot() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("owned-transcript.jsonl");
+    let replacement = root.path().join("other-transcript.jsonl");
+    for path in [&output, &replacement] {
+        std::fs::write(path, "{}\n").unwrap();
+    }
+    let channel = ChannelId::new(5_951_807);
+    let logical = format!("fenced-admission-{}", uuid::Uuid::new_v4());
+    dedupe::run_serial_test(async {
         let shared = make_shared_data_for_tests();
-        for (channel, retain) in [(5_951_807, false), (5_951_808, true)] {
-            let (case, anchor) = (Case::new(&shared, channel, &output), channel + 10);
-            let n1 = case.construct(anchor).await;
-            let retained = mailbox_snapshot(&shared, case.channel).await.cancel_token;
-            let retained = retained.filter(|_| retain);
-            assert!(case.exact(anchor, &n1).await);
-            let before = case.observe().await;
-            let claimed = case.claim(anchor, TMUX).await;
-            assert!(!claimed, "retained={retain}: re-opened a released episode");
-            assert_eq!(
-                case.observe().await,
-                before,
-                "row, slot and counters untouched"
-            );
-            drop(retained);
-        }
+        let mut row = InflightTurnState::new(
+            ProviderKind::Claude,
+            channel.get(),
+            None,
+            TUI_DIRECT_SYNTHETIC_OWNER_USER_ID,
+            channel.get() + 10,
+            channel.get() + 10,
+            "original input".into(),
+            Some("native-source".into()),
+            Some(logical),
+            Some(output.display().to_string()),
+            None,
+            0,
+        );
+        row.turn_source = TurnSource::ExternalInput;
+        row.injected_prompt_message_id = Some(row.user_msg_id);
+        row.external_turn_id = Some("exact-dormant-input".into());
+        row.turn_nonce = Some("exact-dormant-episode".into());
+        row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+        row.turn_start_offset = Some(0);
+        row.full_response = "undelivered body".into();
+        let before = |label| {
+            let durable =
+                inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
+                    .unwrap_or_else(|| panic!("{label} must preserve the persisted row"));
+            serde_json::to_value(durable).unwrap()
+        };
+        inflight::save_inflight_state(&row).unwrap();
+        let original = before("save");
+        let saved =
+            inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).unwrap();
+        let mut foreign = saved.clone();
+        foreign.turn_nonce = Some("other-episode".into());
+        assert!(
+            capture_dormant_partial(&shared, &foreign, &output)
+                .await
+                .is_none()
+        );
+        assert!(
+            capture_dormant_partial(&shared, &saved, &replacement)
+                .await
+                .is_none()
+        );
+        let gate = shared
+            .session_transition_locks
+            .lock(channel)
+            .try_lock_owned()
+            .unwrap();
+        assert!(
+            capture_dormant_partial(&shared, &saved, &output)
+                .await
+                .is_none()
+        );
+        drop(gate);
+        assert_eq!(before("refused claim"), original);
+        assert!(
+            mailbox_snapshot(&shared, channel)
+                .await
+                .cancel_token
+                .is_none()
+        );
+        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+
+        let resumed = capture_dormant_partial(&shared, &saved, &output)
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(&resumed.row).unwrap(), original);
+        assert_eq!(resumed.actor.turn_nonce(), saved.turn_nonce.as_deref());
+        let occupied = mailbox_snapshot(&shared, channel).await;
+        assert_eq!(
+            occupied.active_user_message_id.map(MessageId::get),
+            Some(saved.user_msg_id)
+        );
+        assert!(
+            occupied
+                .cancel_token
+                .as_ref()
+                .is_some_and(|actor| Arc::ptr_eq(actor, &resumed.actor))
+        );
+        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
+        assert!(
+            capture_dormant_partial(&shared, &saved, &output)
+                .await
+                .is_none()
+        );
+        assert_eq!(before("accepted claim"), original);
+
+        crate::services::discord::mailbox_finish_turn(&shared, &ProviderKind::Claude, channel)
+            .await;
+        let mut released = resumed.row;
+        released.terminal_delivery_committed = true;
+        inflight::save_inflight_state(&released).unwrap();
+        let released_bytes = before("completed release");
+        let active = shared.restart.global_active.load(Ordering::Relaxed);
+        assert!(
+            capture_dormant_partial(&shared, &saved, &output)
+                .await
+                .is_none()
+        );
+        assert!(
+            capture_dormant_partial(&shared, &released, &output)
+                .await
+                .is_none()
+        );
+        assert_eq!(before("rejected released claim"), released_bytes);
+        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), active);
+        assert!(
+            mailbox_snapshot(&shared, channel)
+                .await
+                .cancel_token
+                .is_none()
+        );
     });
 }

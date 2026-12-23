@@ -35,12 +35,16 @@ pub(crate) struct Host {
     vars: Vec<crate::config::TestEnvVarGuard>,
     db: TestPostgresDb,
     _legacy: crate::services::tui_o::cutover::test_override::ChannelsGuard,
+    hosting: Option<crate::services::provider_hosting::ForcedHosting>,
     root: crate::config::TestRuntimeRootGuard,
 }
 
 impl Host {
     async fn new(channels: &[ChannelId]) -> Self {
-        Self::with_storage(channels, true).await
+        let mut host = Self::with_storage(channels, true).await;
+        host.hosting =
+            Some(crate::services::provider_hosting::ForcedHosting::non_terminal("claude"));
+        host
     }
 
     async fn with_storage(channels: &[ChannelId], storage: bool) -> Self {
@@ -88,7 +92,6 @@ impl Host {
             set("AGENTDESK_TMUX_PATH", &tmux),
             set("CLAUDE_CONFIG_DIR", workspace.path()),
         ];
-        crate::services::platform::tmux::invalidate_availability_cache();
         let config = crate::config::Config::default();
         crate::services::tui_o::channel_policy::install(&config).unwrap();
         let db = TestPostgresDb::create().await;
@@ -214,6 +217,7 @@ impl Host {
             vars,
             db,
             _legacy: legacy,
+            hosting: None,
             root,
         }
     }
@@ -290,14 +294,6 @@ impl Host {
         );
     }
 
-    pub(crate) fn fail_termination(&self) {
-        std::fs::write(
-            self._workspace.path().join("tmux"),
-            "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n",
-        )
-        .unwrap();
-    }
-
     pub(crate) fn count_dispatches(channel: ChannelId) {
         *super::super::provider_dispatch::COUNTED_DISPATCHES
             .lock()
@@ -341,6 +337,7 @@ impl Host {
         use super::super::provider_dispatch::{INPUT_PROMPT_PROBE, input_result};
         use crate::services::discord::replay_policy::live::{Seen, TerminalKind};
         use crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE;
+        use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
         let response = format!("fixture answer {channel} {phase}");
         let answer = input_result::set_result(channel.get(), response.clone());
         let (capture, submitted) = tokio::sync::oneshot::channel();
@@ -356,6 +353,8 @@ impl Host {
                 .expect("provider dispatch")
                 .unwrap();
             let input = submitted.await.unwrap();
+            let writer_reports_end = self.shared.provider == ProviderKind::Claude
+                && matches!(parent_policy(channel.get()), PolicyHost::Herdr { .. });
             if let Some(reader) = reader {
                 let token = self
                     .shared
@@ -395,7 +394,7 @@ impl Host {
             assert_eq!(self.mock.visible_delivery_count(wire), 1, "{response}");
             assert_eq!(
                 self.terminal_ack.lock().unwrap().take(),
-                (!matches!(reader, Some(Reader::Broken)))
+                (!matches!(reader, Some(Reader::Broken)) && !writer_reports_end)
                     .then(|| (Some(channel.to_string()), true)),
                 "unconfirmed terminal session update for {response}"
             );
@@ -702,7 +701,7 @@ fn protected_reentry(reader: Reader) {
             &mut row,
             &Vec::new(),
             host._workspace.path().to_str().unwrap(),
-            &crate::services::turn_host::TurnHost::Tmux,
+            &crate::services::turn_host::TurnHost::NonTerminal,
         );
         let foreign = MessageId::new(9_747_993);
         let other = Arc::new(CancelToken::new());

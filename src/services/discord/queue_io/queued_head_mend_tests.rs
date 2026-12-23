@@ -73,7 +73,7 @@ impl Fixture {
         let head = self.queue().await[0].message_id;
         self.pane.set("fail_paste", "");
         self.kick().await;
-        std::fs::remove_file(self.pane.path("fail_paste")).unwrap();
+        self.pane.clear_paste_failure();
         assert_eq!(self.disk()["head_injection"]["phase"], "unknown");
         assert!(
             self.pane.keys().is_empty(),
@@ -146,7 +146,6 @@ async fn recorded_paste_left_unknown(channel: u64, moved: bool) {
     let (h, b) = (queue[0].message_id, queue[1].message_id);
     let budget = Duration::from_secs(20);
     let old = backstop::KickoffCompletion::install(fixture.channel);
-    fixture.auto_clear_composer();
     let block = paste_block("b0ac", "@BODY@", "b0ac");
     fixture.pane.set("receipt", &absorbed(&block, OLD_STAMP));
     let (after_effect, resume) = inject_hook::park_queued(fixture.channel.get(), "after_effect");
