@@ -56,7 +56,7 @@ impl Member {
 }
 
 fn exact(record: &Fact) -> Option<&str> {
-    record.receipt.as_ref()?.hashes.first().map(String::as_str)
+    record.receipt.as_ref()?.hashes.last().map(String::as_str)
 }
 
 fn replacement(record: &Fact) -> Option<&[String]> {
@@ -320,6 +320,7 @@ pub(super) fn reduce(
                         &mut inputs[fifo_head..],
                         (body, next.range.1),
                         accepts,
+                        &member,
                         &registered,
                         &mut results,
                     );

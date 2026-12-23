@@ -261,6 +261,7 @@ pub(crate) fn analyze_batch(
                             &mut inputs[head..],
                             (&body, next.range.1),
                             accepts,
+                            &member,
                             &registered,
                             &mut results,
                         );

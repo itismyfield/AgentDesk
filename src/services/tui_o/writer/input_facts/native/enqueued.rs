@@ -40,14 +40,22 @@ pub(super) fn match_dequeue<B>(
     inputs: &mut [Input<'_, B>],
     (body, end): (&str, u64),
     accepts: impl Fn(usize) -> bool,
+    member: &[Option<Member>],
     registered: &[&Registration],
     results: &mut [Option<Evidence>],
 ) -> usize {
-    let at = dequeue_target(inputs, body, |i| i.fifo, |i| i.exact.as_deref());
-    if at > 0 && inputs[at].owner.is_some_and(|owner| !accepts(owner)) {
+    let Some(at) = dequeue_target(inputs, body, |i| i.fifo, |i| i.exact.as_deref()) else {
+        return 0;
+    };
+    if inputs[at].owner.is_some_and(|owner| !accepts(owner)) {
         return 0;
     }
     for stale in inputs[..at].iter_mut().filter(|i| i.fifo) {
+        stale.owner = stale.owner.filter(|&owner| {
+            member[owner].is_none()
+                && results[owner].is_none()
+                && registered[owner].receipts.is_empty()
+        });
         settle_removed(stale, end, registered, results, WithdrawnNotExecuted);
         stale.fifo = false;
     }

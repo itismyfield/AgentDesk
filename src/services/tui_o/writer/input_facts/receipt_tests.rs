@@ -237,6 +237,12 @@ fn a_dequeue_pairs_only_with_one_adjacent_exact_prompt_across_polls() {
     for (pending, busy, prompt, owed) in [
         (vec!["lost", "answer", "later"], false, "answer", 1),
         (vec!["lost", "answer", "later"], true, "answer", 1),
+        (
+            vec!["lost", "answer", "later"],
+            true,
+            "<pasted_content id=\"abcd\">\nanswer\n</pasted_content id=\"abcd\">",
+            1,
+        ),
         (vec!["lost", "answer", "answer"], false, "answer", 2),
         (vec!["answer", "answer", "later"], false, "answer", 2),
         (vec!["lost", " answer ", "later"], false, "answer", 2),

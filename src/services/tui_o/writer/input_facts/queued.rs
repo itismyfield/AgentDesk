@@ -112,23 +112,22 @@ impl QueuedInputs {
                 if let Some((_, head)) = prior
                     && let Some(exact) = dequeue_text(value)
                 {
-                    self.inputs[head].stage = Stage::Waiting;
-                    let at = head
-                        + dequeue_target(
-                            &self.inputs[head..],
-                            &exact,
-                            |i| i.stage == Stage::Waiting,
-                            |i| i.body.as_deref().filter(|_| i.exact),
-                        );
-                    let taken = &mut self.inputs[at];
-                    taken.stage = if taken.holds(&body) {
-                        Stage::Running
-                    } else {
-                        Stage::Dequeued
-                    };
-                    self.inputs
-                        .extract_if(head..at, |i| i.stage == Stage::Waiting)
-                        .for_each(drop);
+                    if let Some(offset) = dequeue_target(
+                        &self.inputs[head..],
+                        &exact,
+                        |i| i.stage == Stage::Waiting,
+                        |i| i.body.as_deref().filter(|_| i.exact),
+                    ) {
+                        self.inputs[head].stage = Stage::Waiting;
+                        self.inputs[head + offset].stage = Stage::Running;
+                        self.inputs
+                            .extract_if(head..head + offset, |i| i.stage == Stage::Waiting)
+                            .for_each(drop);
+                    } else if self.inputs[head].holds(&body) {
+                        self.inputs[head].stage = Stage::Running;
+                    } else if !opened {
+                        self.run(&body);
+                    }
                 } else {
                     self.run(&body);
                 }

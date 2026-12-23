@@ -116,23 +116,27 @@ pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)
     Some((kind, row, body))
 }
 
+fn dequeue_key(body: &str) -> &str {
+    crate::services::claude_tui::busy_inject::pasted_inner(body).unwrap_or(body)
+}
+
 pub(super) fn dequeue_target<I>(
     inputs: &[I],
     body: &str,
     queued: impl Fn(&I) -> bool,
     exact: impl Fn(&I) -> Option<&str>,
-) -> usize {
-    let head = inputs.first().and_then(&exact);
-    if head.is_none_or(|key| key == body) {
-        return 0;
+) -> Option<usize> {
+    let body = dequeue_key(body);
+    if dequeue_key(exact(inputs.first()?)?) == body {
+        return Some(0);
     }
     let mut possible = inputs
         .iter()
         .enumerate()
-        .filter(|(_, i)| queued(i) && exact(i).is_none_or(|key| key == body));
+        .filter(|(_, i)| queued(i) && exact(i).is_none_or(|key| dequeue_key(key) == body));
     match (possible.next(), possible.next()) {
-        (Some((at, i)), None) if exact(i).is_some() => at,
-        _ => 0,
+        (Some((at, i)), None) if exact(i).is_some() => Some(at),
+        _ => None,
     }
 }
 
