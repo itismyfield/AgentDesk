@@ -41,8 +41,10 @@ fn retired_or_missing_mode_is_rejected_at_decode() {
     let mut value = serde_json::to_value(config).unwrap();
     let roundtrip: crate::config::Config = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(
-        roundtrip.agents[0].channels["qwen"]
-            .channel_name()
+        roundtrip.agents[0]
+            .channels
+            .get("qwen")
+            .and_then(|channel| channel.channel_name())
             .as_deref(),
         Some("fixture-qwen")
     );
