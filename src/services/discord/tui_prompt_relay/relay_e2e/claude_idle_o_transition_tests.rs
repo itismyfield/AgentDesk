@@ -378,7 +378,13 @@ fn multipart_anchor_needs_every_piece_posted() {
             })
             .collect();
         assert!(pieces.len() > 1);
-        for (i, p) in pieces.iter().enumerate().take(pieces.len() - 1) {
+        let body = record(&f.pane.b, "a1", "2026-10-01T02:00:00Z", &text, false);
+        for (i, p) in pieces.iter().enumerate() {
+            if i + 1 == pieces.len() {
+                f.discover(&format!("{body}{}", novel(&f, "N_BODY"))).await;
+                e.capture().unwrap();
+                pending(&f);
+            }
             e.writer
                 .store()
                 .append_ledger(LedgerEntry::Prepared {
@@ -406,40 +412,8 @@ fn multipart_anchor_needs_every_piece_posted() {
                 })
                 .unwrap();
         }
-        let p = record(&f.pane.b, "a1", "2026-10-01T02:00:00Z", &text, false);
-        f.discover(&format!("{p}{}", novel(&f, "N_BODY"))).await;
         e.capture().unwrap();
-        pending(&f);
-        let last = pieces.last().unwrap();
-        let serial = (pieces.len() - 1) as u64;
-        e.writer
-            .store()
-            .append_ledger(LedgerEntry::Prepared {
-                tool_card_members: Vec::new(),
-                reply_to: None,
-                notice_origin: None,
-                serial,
-                unit_key: last.unit_key.clone(),
-                piece_index: last.index,
-                payload: last.payload.clone(),
-                anchor_id: 100 + serial,
-                epoch: 1,
-                nonce: None,
-                local_retry: None,
-            })
-            .unwrap();
-        e.writer
-            .store()
-            .append_ledger(LedgerEntry::Posted {
-                serial,
-                msg_id: 101 + serial,
-                tool_card_members: Vec::new(),
-                confirmation: None,
-                settled_coord: None,
-            })
-            .unwrap();
-        e.capture().unwrap();
-        opened(&f, p.len() as u64);
+        opened(&f, body.len() as u64);
         f.gate.acquired();
         e.deliver(100).await;
         assert_eq!(f.posts(), ["N_BODY"]);
