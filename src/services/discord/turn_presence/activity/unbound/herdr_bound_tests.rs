@@ -70,6 +70,24 @@ async fn seed_row_with(
     if case == Case::Missing {
         return;
     }
+    let mut execution = hosted_record(rig, name, case, nonce);
+    change(&mut execution);
+    let key = adk_session::build_namespaced_session_key(
+        &rig.shared.token_hash,
+        &ProviderKind::Claude,
+        name,
+    );
+    crate::services::discord::inflight::seed_session_row_hashed(
+        rig.shared.pg_pool.as_ref().unwrap(),
+        &key,
+        rig.channel.get(),
+        &rig.shared.token_hash,
+        Some(serde_json::to_value(execution).unwrap()),
+    )
+    .await;
+}
+
+fn hosted_record(rig: &Rig, name: &str, case: Case, nonce: &str) -> HostedExecution {
     let endpoint = crate::config::session_hosts::herdr_endpoint(rig.channel.get()).unwrap();
     let owner = HostedOwner {
         provider: "claude".into(),
@@ -102,20 +120,7 @@ async fn seed_row_with(
         named_session: endpoint.herdr_session.clone(),
         pane_id: "p-1".into(),
     });
-    change(&mut execution);
-    let key = adk_session::build_namespaced_session_key(
-        &rig.shared.token_hash,
-        &ProviderKind::Claude,
-        name,
-    );
-    crate::services::discord::inflight::seed_session_row_hashed(
-        rig.shared.pg_pool.as_ref().unwrap(),
-        &key,
-        rig.channel.get(),
-        &rig.shared.token_hash,
-        Some(serde_json::to_value(execution).unwrap()),
-    )
-    .await;
+    execution
 }
 
 /// Registers the channel by id alone, live and on disk, as a config without name or aliases does.
@@ -851,17 +856,21 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         ended_markers(&mirror);
         let (dispatch, counts) = acquire_census();
         let _capture = tracing::dispatcher::set_default(&dispatch);
-        let pass = |scheduled: bool| {
+        let pass = |scheduled: bool, deferred: bool| {
             let mirror = mirror.clone();
             let shared = shared.clone();
             let dispatch = dispatch.clone();
             tokio::task::spawn_blocking(move || {
                 let _capture = tracing::dispatcher::set_default(&dispatch);
                 let provider = ProviderKind::Claude;
-                let check = || assert!(matches!(
-                    mirror_evict_admitted(&shared, &provider, &mirror, Some(id+1)),
-                    MirrorHost::Tmux(_)
-                ));
+                let check = || {
+                    let host = mirror_evict_admitted(&shared, &provider, &mirror, Some(id + 1));
+                    if deferred {
+                        assert!(matches!(host, MirrorHost::Deferred));
+                    } else {
+                        assert!(matches!(host, MirrorHost::Tmux(_)));
+                    }
+                };
                 if scheduled {
                     with_mirror_timeout_summary(&provider, || {
                         reconnect_restarted_herdr_with_shared(&shared, &provider);
@@ -873,7 +882,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
             })
         };
         assert_eq!(settled_reason(&shared,&provider,id).await,"closed");
-        pass(true).await.unwrap();
+        pass(true, false).await.unwrap();
         let worker = LiveSupervisor::new(shared.clone(), provider.clone(), id);
         let at = Instant::now();
         let tick = LiveSupervisor::SUPERVISOR_TICK;
@@ -887,7 +896,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
             worker.tick_at(at + tick * i).await;
             assert_eq!(worker.state()["reason"], "closed");
             if i % 2 == 0 {
-                pass(true).await.unwrap();
+                pass(true, false).await.unwrap();
             }
         }
         let delta_acquires = total.load(Ordering::SeqCst) - before;
@@ -897,19 +906,35 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         assert_eq!(activity_now(&shared, &provider, rig.channel).await.reason, "closed");
         assert!(counts("turn_presence.read") > reads);
         let mirror_reads=counts(labels[2]);
-        pass(false).await.unwrap();
+        pass(false, false).await.unwrap();
         assert!(counts("host_defer.mirror") > 0);
         std::fs::write(marker_path(&mirror, "spawn_nonce"), "next").unwrap();
-        pass(true).await.unwrap();
+        pass(true, false).await.unwrap();
         assert!(counts(labels[2]) > mirror_reads);
         let mirror_after_epoch=counts(labels[2]);
+        let inflight = crate::services::discord::inflight::inflight_state_path(
+            &crate::services::discord::inflight::inflight_runtime_root().unwrap(), &provider, id+1,
+        );
+        std::fs::create_dir_all(inflight.parent().unwrap()).unwrap();
+        std::fs::write(&inflight, b"{").unwrap();
+        pass(true, true).await.unwrap();
+        std::fs::remove_file(inflight).unwrap();
+        pass(true, false).await.unwrap();
         let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file, r#"{{"type":"user","uuid":"b","message":{{"content":"next"}}}}"#).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("ALTER TABLE sessions DISABLE TRIGGER adk_presence_sessions_wakeup").execute(&mut *tx).await.unwrap();
+        let replaced = sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE channel_id = $1")
+            .bind(id.to_string()).bind(serde_json::to_value(hosted_record(&rig,&name,Case::Admitted,"replacement")).unwrap()).execute(&mut *tx).await.unwrap();
+        assert_eq!(replaced.rows_affected(), 1);
+        sqlx::query("ALTER TABLE sessions ENABLE TRIGGER adk_presence_sessions_wakeup").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "replacement");
+        admit_herdr_execution(&name, "replacement");
+        log_turn_source(&provider, id, &name, "replacement", &path);
+        crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(id);
+        assert_eq!(settled_reason(&shared,&provider,id).await,"open");
         worker.tick_at(at + tick * 6).await;
-        if worker.state()["reason"]=="catching_up" {
-            assert_eq!(settled_reason(&shared,&provider,id).await,"open");
-            worker.tick_at(at + tick * 6).await;
-        }
         assert_eq!(worker.state()["reason"], "open");
         for (i, state, expected) in [(7, "retired", false), (8, "bound", true), (9, "retired", true)] {
             let mut tx = pool.begin().await.unwrap();
@@ -931,7 +956,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         }
         worker.tick_at(at + tick * 8 + FALLBACK).await;
         assert_ne!(worker.state()["reason"], "open");
-        pass(true).await.unwrap();
+        pass(true, false).await.unwrap();
         assert!(counts(labels[1]) > warm[1]);
         assert!(counts(labels[2]) > mirror_after_epoch);
     });
