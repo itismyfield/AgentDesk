@@ -336,6 +336,15 @@ mod active_skill_cache_tests {
         add_skill(&b, "shared", "b");
         add_skill(&b, "project-shared", "b");
 
+        assert_eq!(
+            scan_skills(&provider, a.to_str()),
+            [
+                ("a-only".to_owned(), "a".to_owned()),
+                ("project-shared".to_owned(), "a".to_owned()),
+                ("shared".to_owned(), "home".to_owned()),
+            ]
+        );
+
         bind(&shared, 1, Some(&a)).await;
         assert!(
             refresh_active_skills(&shared, &provider, &mut last)
