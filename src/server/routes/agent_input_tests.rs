@@ -1493,6 +1493,17 @@ mod dashboard_response_types {
         bindings.response::<campaigns::CampaignWriteResponse>();
         bindings.response::<campaigns::CampaignDeleteResponse>();
         bindings.response::<super::super::dispatched_sessions::SessionReconcileResponse>();
+        bindings.response::<super::super::projects::WorkspaceToolsResponse<'static>>();
+        bindings.response::<super::super::projects::PipelineResponse>();
+        bindings.response::<super::super::projects::PipelineRevisionsResponse>();
+        bindings.response::<crate::db::projects::pipelines::Saved>();
+        bindings.response::<super::super::decision_inbox::DecisionPageResponse>();
+        bindings.response::<super::super::decision_inbox::DecisionDetailResponse>();
+        bindings.response::<super::super::decision_inbox::DecisionSelectionResponse>();
+        bindings.response::<super::super::decision_inbox::DecisionOpinionResponse>();
+        bindings.response::<super::super::user_session::UserSessionResponse<'static>>();
+        bindings.response::<super::super::user_session::PairingResponse>();
+        bindings.response::<super::super::user_session::SessionRevokedResponse>();
         bindings.optional_flatten::<SessionListItem, SessionRestartGate>();
         bindings.optional_flatten::<handlers::RoutineListItem, ExecutionProjection>();
         let docs = regex::Regex::new(r"(?s)\n/\*\*.*?\*/\s*").unwrap();

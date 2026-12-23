@@ -9,6 +9,8 @@ use crate::db::campaigns::NodePhase;
 use crate::domain::decision_options::OptionRow;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionImage"))]
 pub struct Image {
     pub filename: String,
     pub caption: Option<String>,
@@ -269,6 +271,8 @@ pub async fn settle_publication(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionLifecycle"))]
 pub enum Lifecycle {
     Open,
     Selecting,

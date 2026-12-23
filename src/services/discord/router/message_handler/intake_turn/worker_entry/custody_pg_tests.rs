@@ -207,7 +207,7 @@ async fn custody_pg_preexisting_unreceipted_open_delivery_is_preserved_not_repla
         let identity = OwnerIdentity::new("claude", &channel);
         let mut tx = pool.begin().await.unwrap();
         custody::lock(&mut tx, &identity).await.unwrap();
-        acquire_owner_in_tx(&mut tx, &identity, "old", |_| true)
+        acquire_owner_in_tx(&mut tx, &identity, "old")
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -285,9 +285,7 @@ async fn owner_cleanup_unclaimed_legacy_pending_keeps_fifo_and_executes_once_pg(
         let channel = (73369410 + index).to_string();
         let identity = OwnerIdentity::new("claude", &channel);
         let mut tx = pool.begin().await.unwrap();
-        acquire_owner_in_tx(&mut tx, &identity, old, |_| true)
-            .await
-            .unwrap();
+        acquire_owner_in_tx(&mut tx, &identity, old).await.unwrap();
         tx.commit().await.unwrap();
         let original = payload(&channel, "701", old);
         let old_id = outbox::insert_pending(&pool, &original, 1, None)

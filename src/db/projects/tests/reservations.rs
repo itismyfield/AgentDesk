@@ -260,6 +260,28 @@ async fn a_tool_whose_folder_moved_is_not_started_from_an_old_reservation_pg() {
 }
 
 #[tokio::test]
+async fn a_reservation_survives_an_added_parameter_choice_pg() {
+    let mut lab = Lab::new().await;
+    lab.project("docs", "hurried").await;
+    let uid = lab.add("docs", "guide", &[]).await.unwrap().uid;
+    let reserved = lab.plan(uid).await.1.remove(0);
+    let tool = lab
+        .workspaces
+        .get_mut("lab")
+        .unwrap()
+        .tools
+        .get_mut("batch")
+        .unwrap();
+    let mut updated = json!(&tool);
+    updated["params"]["urgent"] = json!([true, false]);
+    *tool = serde_json::from_value(updated).unwrap();
+    let taken = lab.take(reserved.id).await.unwrap();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].id, reserved.id);
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn a_run_taken_just_before_its_withdrawal_goes_on_pg() {
     let lab = Lab::new().await;
     lab.project("film", "video").await;
