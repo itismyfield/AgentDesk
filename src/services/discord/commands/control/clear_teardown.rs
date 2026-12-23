@@ -43,7 +43,7 @@ pub(super) async fn finish(
     if *provider == ProviderKind::Claude
         && (report.conversation_reset || !(undone || report.end_unconfirmed))
     {
-        let archive = super::super::super::subagent_card::archive_threads(http.clone(), channel);
+        let archive = super::super::super::thread_api::archive_threads(http.clone(), channel);
         drop(tokio::spawn(archive));
     }
     if report.confirmed() {

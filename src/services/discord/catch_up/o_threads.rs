@@ -1,21 +1,11 @@
 //! Recover O threads through the same Discord parent proof used by live intake.
-use poise::serenity_prelude::{Channel, GuildChannel, GuildId, Message};
+use poise::serenity_prelude::{Channel, GuildId, Message};
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
-
-pub async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<GuildChannel> {
-    match guild.get_active_threads(http).await {
-        Ok(result) => result.threads,
-        Err(error) => {
-            tracing::debug!(%guild, %error, "catch-up could not list active O threads");
-            Vec::new()
-        }
-    }
-}
 
 pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
     api: &A,
@@ -51,7 +41,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
             }
         }
         for (guild, parents) in parents {
-            for thread in active_threads(http, guild).await {
+            for thread in super::super::thread_api::active_threads(http, guild).await {
                 if VerifiedSurface::checked_parent(&thread).is_some_and(|id| parents.contains(&id))
                     && cutover::record_thread_child(&thread, false)
                     && !has_foreign_owner(foreign_channels, thread.id)

@@ -22,7 +22,7 @@ use crate::services::claude_tui::activity::{ChildCompletion, child_description};
 use adk_discord::services::discord::a2ui::DiscordMessage;
 use adk_discord::services::discord::subagent_events::{Batch, Event, read_events};
 
-pub(super) const CONNECT: &str = "adk:bg:connect";
+pub(super) use super::thread_api::CONNECT;
 const LABEL: &str = "백그라운드 서브에이전트";
 
 type ThreadBinding = Arc<Mutex<Relay>>;
@@ -162,35 +162,7 @@ pub(super) async fn has_output_starter(
     if read.ok().and_then(|read| read.guild()?.owner_id) != Some(bot) {
         return false;
     }
-    let starter = thread.get().into();
-    super::http::channel_message_value(http, parent, starter)
-        .await
-        .is_ok_and(|card| {
-            card["author"]["id"] == bot.to_string() && has_connect(&card["components"])
-        })
-}
-
-fn has_connect(components: &Value) -> bool {
-    let mut parts = components.as_array().into_iter().flatten();
-    parts.any(|part| part["custom_id"] == CONNECT || has_connect(&part["components"]))
-}
-
-pub(super) async fn archive_threads(http: Arc<serenity::Http>, parent: ChannelId) {
-    let lookup = tokio::try_join!(parent.to_channel(&http), http.get_current_user());
-    let Ok((serenity::Channel::Guild(channel), bot)) = lookup else {
-        tracing::warn!(%parent, "subagent thread archive skipped");
-        return;
-    };
-    for thread in super::catch_up::active_threads(&http, channel.guild_id).await {
-        if thread.parent_id == Some(parent)
-            && has_output_starter(&http, bot.id, parent, thread.id).await
-        {
-            let end = serenity::EditThread::new().archived(true);
-            if let Err(error) = thread.id.edit_thread(&http, end).await {
-                tracing::warn!(thread = %thread.id, %error, "subagent thread archive failed");
-            }
-        }
-    }
+    super::thread_api::has_output_starter(http, bot, parent, thread).await
 }
 
 pub(super) fn start_observing() {
