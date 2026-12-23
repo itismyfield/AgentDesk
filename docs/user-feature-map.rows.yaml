@@ -792,7 +792,7 @@ host_parity:
   - feature_id: reset-clear
     scope: '`/resume`·API resume-previous'
     tmux: 선택한 이전 대화의 native selector를 다시 연결
-    herdr: 기존 legacy 가드에서 hosted 경로의 explicit 복원 거절
+    herdr: Claude·Codex는 현재 실행을 끝내고 검증한 이전 대화로 연결한다. agy는 실행을 끝내지 않고 기록된 대화와 작업 폴더로 다시 연결한다
     verdict: 다름
     owner: '#8128 R2b. #7583 actual locator와 S07b reset·relaunch, S07c 모델 선택 접점'
     evidence: '`src/services/discord/commands/session.rs:14,80`, `src/services/session_resume.rs:402`, `src/server/routes/domains/runtime.rs:91`.
