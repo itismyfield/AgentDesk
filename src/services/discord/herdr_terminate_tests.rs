@@ -389,7 +389,7 @@ async fn retire_lands_over_a_bind_of_the_same_execution_pg() {
         state: HostedState::Retired,
         ..launched
     };
-    assert_eq!(stored, HostedRecord::Known(retired));
+    assert_eq!(stored, HostedRecord::Known(Box::new(retired)));
 }
 
 #[tokio::test]
@@ -408,7 +408,7 @@ async fn retire_leaves_the_row_to_the_execution_that_took_it_pg() {
     let stale = TerminationResult::Indeterminate("retire CAS stale".into());
     assert_eq!(result, Err(stale));
     let next = fixture::pending(&launched.owner, "n2");
-    assert_eq!(stored, HostedRecord::Known(next));
+    assert_eq!(stored, HostedRecord::Known(Box::new(next)));
 }
 
 mod external_adoption {

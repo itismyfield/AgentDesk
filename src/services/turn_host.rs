@@ -142,7 +142,7 @@ fn return_plan(provider: &ProviderKind, row: &RowRead) -> Option<ReturnPlan> {
         HostedState::Retired => !returned(&record.owner.logical_key, &record.execution_nonce),
         HostedState::Pending => false,
     };
-    let (row, record) = (observed.clone(), record.clone());
+    let (row, record) = (observed.clone(), (**record).clone());
     (ours && due).then_some(ReturnPlan { row, record })
 }
 

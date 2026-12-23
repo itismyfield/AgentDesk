@@ -251,7 +251,7 @@ fn mm_retire_wakes_held_writer_and_normal_input_delivers_without_deadlock_pg() {
     };
     assert_eq!(
         plan.row.as_ref().map(|row| &row.record),
-        Some(&HostedRecord::Known(record.clone()))
+        Some(&HostedRecord::Known(Box::new(record.clone())))
     );
 
     let home = root.join("claude-home");

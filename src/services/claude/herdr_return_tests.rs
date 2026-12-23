@@ -247,7 +247,10 @@ impl Fixture {
         let HostedRecord::Known(record) = row.record.clone() else {
             panic!("no record");
         };
-        ReturnPlan { row, record }
+        ReturnPlan {
+            row,
+            record: *record,
+        }
     }
 
     fn state(&self) -> HostedState {

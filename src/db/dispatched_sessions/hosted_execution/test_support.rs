@@ -123,7 +123,7 @@ impl HostedObservation {
             session_id: 0,
             session_key: None,
             raw,
-            record: HostedRecord::Known(record),
+            record: HostedRecord::Known(Box::new(record)),
             status: None,
         }
     }
@@ -143,7 +143,7 @@ pub fn externally_owned(
         .collect();
     let mut adopted_record = record.clone();
     adopted_record.source_ref.initial_source = Some(transcript_path.clone());
-    adopted_record.ownership = HostedOwnership::ExternalOwned(ExternalAdoption {
+    adopted_record.ownership = HostedOwnership::ExternalOwned(Box::new(ExternalAdoption {
         provider_session_id: sid.into(),
         transcript_path,
         parent: adopted::pin_transcript(sid, transcript).unwrap(),
@@ -153,6 +153,6 @@ pub fn externally_owned(
         parent_channel_id: "826500".into(),
         channel_name: format!("ops-t{}", record.owner.channel_id),
         cwd: record.owner.runtime_root.clone(),
-    });
+    }));
     adopted_record
 }

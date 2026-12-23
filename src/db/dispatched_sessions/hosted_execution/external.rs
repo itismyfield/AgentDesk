@@ -115,7 +115,7 @@ pub async fn hold_bound_pg(
     .await?;
     let bound = matches!(
         HostedRecord::decode(stored.as_ref()),
-        HostedRecord::Known(now) if now == *record && now.state == HostedState::Bound
+        HostedRecord::Known(now) if *now == *record && now.state == HostedState::Bound
     );
     Ok(bound.then_some(tx))
 }
@@ -313,7 +313,7 @@ pub async fn retire_external_on_tx(
     }
     let next = HostedExecution {
         state: HostedState::Retired,
-        ..record.clone()
+        ..(**record).clone()
     };
     let database = |error: sqlx::Error| HostedTransitionError::Database(error.to_string());
     let payload = serde_json::to_value(&next)

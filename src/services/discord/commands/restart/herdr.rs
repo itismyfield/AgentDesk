@@ -255,7 +255,7 @@ pub(in crate::services::discord::commands) async fn select(
     Selected::Target(Box::new(Target {
         pool,
         row,
-        record,
+        record: *record,
         key,
         dispatch,
     }))

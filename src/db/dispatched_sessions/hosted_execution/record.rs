@@ -131,7 +131,7 @@ impl HostedExecution {
 pub enum HostedOwnership {
     #[default]
     Managed,
-    ExternalOwned(ExternalAdoption),
+    ExternalOwned(Box<ExternalAdoption>),
 }
 
 impl HostedOwnership {
@@ -240,7 +240,7 @@ impl HostedExecution {
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostedRecord {
     Legacy,
-    Known(HostedExecution),
+    Known(Box<HostedExecution>),
     Unknown(Value),
 }
 
@@ -251,9 +251,9 @@ impl HostedRecord {
         };
         let known = raw
             .is_object()
-            .then(|| serde_json::from_value::<HostedExecution>(raw.clone()).ok())
+            .then(|| serde_json::from_value::<Box<HostedExecution>>(raw.clone()).ok())
             .flatten()
-            .filter(HostedExecution::is_consistent);
+            .filter(|record| record.is_consistent());
         known.map_or_else(|| Self::Unknown(raw.clone()), Self::Known)
     }
 

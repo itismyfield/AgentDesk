@@ -258,7 +258,7 @@ pub async fn read_observation_on(
             identity,
             executor,
             generation,
-            session_ref: SessionRef::ExternalAdopted(Box::new(record)),
+            session_ref: SessionRef::ExternalAdopted(record),
             gate: Arc::new(OwnershipGate::for_execution(generation)),
         })));
     }

@@ -332,7 +332,7 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
     let mut adopted = stored(&rig.server, HostedState::Bound);
     adopted.expected.as_mut().unwrap().provenance = "external_adoption:ppid+env;exec=?".into();
     adopted.source_ref.initial_source = Some(transcript.clone());
-    adopted.ownership = HostedOwnership::ExternalOwned(ExternalAdoption {
+    adopted.ownership = HostedOwnership::ExternalOwned(Box::new(ExternalAdoption {
         provider_session_id: SID.into(),
         transcript_path: transcript.clone(),
         parent: AdoptedSource {
@@ -348,7 +348,7 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
         parent_channel_id: "2".into(),
         channel_name: "ops-t1".into(),
         cwd: "/work".into(),
-    });
+    }));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

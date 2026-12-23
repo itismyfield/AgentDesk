@@ -168,7 +168,7 @@ async fn seed_external(
     let bound: Vec<_> = rows
         .into_iter()
         .filter_map(|row| match row.record {
-            HostedRecord::Known(record) => Some(record),
+            HostedRecord::Known(record) => Some(*record),
             _ => None,
         })
         .filter(|record| {

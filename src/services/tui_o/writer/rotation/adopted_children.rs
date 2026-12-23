@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::session_host::adopted;
 use crate::services::tui_o::shadow::capture::file_identity;
+use std::collections::btree_map::Entry;
 
 const CHILD_SCAN: Duration = Duration::from_secs(2);
 
@@ -76,17 +77,15 @@ impl<B: BindingEvents> Sources<B> {
                 ino,
             };
             let source = renumbered::canonical(writer.store().cursors(), &seen).map_err(halt)?;
-            let key = source_key(&source);
-            if !self.rotation.links.contains_key(&key) {
-                let link = SourceLink {
+            if let Entry::Vacant(slot) = self.rotation.links.entry(source_key(&source)) {
+                slot.insert(SourceLink {
                     source: source.clone(),
                     seq,
                     parent: Some(parent.clone()),
                     committed_at: Utc::now(),
                     boundary: Boundary::Owed { from: 0 },
                     hot_candidate: None,
-                };
-                self.rotation.links.insert(key, link);
+                });
                 self.dirty = true;
             }
             if writer.store().cursor(&source).is_some() {

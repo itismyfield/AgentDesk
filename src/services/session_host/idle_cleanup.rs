@@ -270,7 +270,7 @@ pub async fn confirm_idle_cleanup_key_pg(
             Ok(Some(HostedIdleGuard {
                 row: row.id,
                 minutes,
-                record: Box::new(record),
+                record,
             }))
         }
         HostedRecord::Unknown(_) => Err(CleanupHostRefusal::NotLegacyTmux),

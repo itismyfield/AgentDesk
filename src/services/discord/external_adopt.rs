@@ -341,7 +341,7 @@ fn adoption_record(
     let parent = pin(sid, &session.transcript)?;
     let transcript_path = session.transcript.to_string_lossy().into_owned();
     let record = HostedExecution {
-        ownership: HostedOwnership::ExternalOwned(ExternalAdoption {
+        ownership: HostedOwnership::ExternalOwned(Box::new(ExternalAdoption {
             provider_session_id: session.provider_session_id.clone(),
             transcript_path: transcript_path.clone(),
             parent,
@@ -351,7 +351,7 @@ fn adoption_record(
             parent_channel_id: place.parent.id.to_string(),
             channel_name: basis,
             cwd: session.cwd.to_string_lossy().into_owned(),
-        }),
+        })),
         schema: HOSTED_EXECUTION_SCHEMA,
         state: HostedState::Bound,
         execution_nonce: nonce.to_owned(),
@@ -450,7 +450,9 @@ pub(super) async fn commit(
         Ok(Err(refusal)) => Err(refusal.into()),
         Err(error) => {
             match external::load_external_by_thread_pg(pool, &record.owner.channel_id).await {
-                Ok(Some(row)) if row.record == HostedRecord::Known(record.clone()) => Ok(record),
+                Ok(Some(row)) if row.record == HostedRecord::Known(Box::new(record.clone())) => {
+                    Ok(record)
+                }
                 Ok(_) => Err(unavailable(error)),
                 Err(_) => Err(Refusal::new(503, "commit_unknown", error)),
             }
