@@ -23,11 +23,19 @@ pub fn local(
     token_hash: &str,
     record: &HostedExecution,
 ) -> Result<(ProviderKind, ChannelId), String> {
-    let owner = &record.owner;
-    let provider = ProviderKind::from_str(&owner.provider).ok_or("provider unavailable")?;
-    if !supports_recovery(&provider) {
+    let owner = local_owner(token_hash, record)?;
+    if !supports_recovery(&owner.0) {
         return Err("provider has no supported Herdr recovery".into());
     }
+    Ok(owner)
+}
+
+fn local_owner(
+    token_hash: &str,
+    record: &HostedExecution,
+) -> Result<(ProviderKind, ChannelId), String> {
+    let owner = &record.owner;
+    let provider = ProviderKind::from_str(&owner.provider).ok_or("provider unavailable")?;
     let channel = owner
         .channel_id
         .parse::<u64>()
@@ -80,7 +88,7 @@ pub async fn check_child_clear(
     let HostedRecord::Known(record) = &row.record else {
         return Err("child execution unknown".into());
     };
-    local(token_hash, record)?;
+    local_owner(token_hash, record)?;
     let identity = row
         .session_key()
         .and_then(crate::domain::session_identity::SessionIdentity::parse)

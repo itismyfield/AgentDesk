@@ -179,6 +179,7 @@ fn queued(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputRes
                     channel_id: id.to_string(),
                     terminal_outcome: owed.outcome.as_str().to_string(),
                     terminal_confirmed_at: at,
+                    retained_reason: owed.retained_reason,
                 })));
             }
             None => {}
@@ -225,6 +226,7 @@ fn running_execution(
             channel_id: channel.channel_id.to_string(),
             terminal_outcome,
             terminal_confirmed_at,
+            retained_reason: None,
         }),
         None => InputResult::Running {
             channel_id: channel.channel_id,

@@ -111,6 +111,8 @@ pub struct OwedDrop {
     pub message_id: u64,
     pub origins: Vec<String>,
     pub outcome: crate::db::turns::TerminalOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_reason: Option<String>,
     pub at_ms: u64,
 }
 

@@ -1086,6 +1086,7 @@ type DueCard = (
     Option<String>,
     String,
     chrono::DateTime<chrono::Utc>,
+    Option<String>,
     String,
     Option<String>,
     Option<sqlx::types::Json<DelegationTerms>>,
@@ -1098,7 +1099,7 @@ async fn publish_result_card_batch(
 ) -> Result<(usize, usize), String> {
     // Compare padded channel strings in byte order so even malformed values need no numeric cast.
     let due: Vec<DueCard> = sqlx::query_as(
-        "SELECT t.turn_id, t.channel_id, t.agent_id, t.provider, t.terminal_outcome, t.terminal_confirmed_at,
+        "SELECT t.turn_id, t.channel_id, t.agent_id, t.provider, t.terminal_outcome, t.terminal_confirmed_at, t.retained_reason,
                 COALESCE(route.value::JSONB->>'origin_id', o.origin),
                 target.action, target.detail, route.value::JSONB
                FROM turns t CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)
@@ -1142,6 +1143,7 @@ async fn publish_result_card_batch(
         provider,
         terminal_outcome,
         terminal_confirmed_at,
+        retained_reason,
         origin_id,
         target,
         terms,
@@ -1167,6 +1169,7 @@ async fn publish_result_card_batch(
             provider,
             terminal_outcome,
             terminal_confirmed_at,
+            retained_reason,
         };
         let details = terminal_details(pool, &receipt, &origin.worker_agent).await?;
         let report_by = terms.map(|terms| terms.0.report_by).unwrap_or_default();
