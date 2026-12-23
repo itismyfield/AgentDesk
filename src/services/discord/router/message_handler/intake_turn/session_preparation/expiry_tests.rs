@@ -300,7 +300,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
     let active = expire(other, &key, Some(fresh.clone())).await;
     let memory_only = expire(other, &key, Some(other_old)).await;
     let expired = expire(owner, &key, Some(old.clone())).await;
-    rebind_session_provider_by_id_pg(&pool, row, cwd, &fresh, true)
+    rebind_session_provider_by_id_pg(&pool, row, cwd, &fresh, Some(&ProviderKind::Claude))
         .await
         .map_err(anyhow::Error::msg)?;
     let replaced = expire(owner, &key, Some(old.clone())).await;

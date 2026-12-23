@@ -40,7 +40,7 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
     let HostedLookup::Found(row) = &found else {
         panic!("the unsent create left {found:?}");
     };
-    assert_eq!(row.record, HostedRecord::Known(retired(&owner)));
+    assert_eq!(row.record, HostedRecord::Known(Box::new(retired(&owner))));
     let result = read(&owner, &key, &found);
     assert_eq!(result, Scope::HerdrRetired);
     let host = || HostScope {

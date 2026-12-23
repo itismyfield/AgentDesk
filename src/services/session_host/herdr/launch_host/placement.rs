@@ -12,6 +12,7 @@ impl SocketHerdrLaunchHost {
     ) -> Result<String, String> {
         let parent_pane_id = identity.pane.as_str();
         let request = ProbeRequest {
+            external: false,
             provider: &identity.provider,
             nonce: &identity.nonce,
             launched_at: SystemTime::UNIX_EPOCH,

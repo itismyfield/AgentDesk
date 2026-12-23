@@ -44,6 +44,7 @@ impl<'a> From<&'a IntakeBlockedReason> for IntakeRoutingTelemetry<'a> {
                 "not_evaluated",
                 Some(target_instance_id),
             ),
+            ExternalSessionUnbound => ("external_session_unbound", "not_evaluated", None),
             AttachmentUnavailable { .. } => ("attachment_unavailable", "not_evaluated", None),
             RoutingDependencyFailed { .. } | Transient(_) => {
                 ("routing_dependency_failed", "not_evaluated", None)

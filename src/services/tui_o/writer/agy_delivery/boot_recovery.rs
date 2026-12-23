@@ -655,7 +655,7 @@ where
                 };
                 if !super::producer::retire_unadmitted_pending(
                     scope.pool,
-                    record,
+                    *record,
                     (gate, epoch),
                     host,
                 )

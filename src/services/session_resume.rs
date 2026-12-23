@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
 
+use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::db::dispatched_sessions::{
     self as dispatched_sessions_db, SessionRebindContext, load_session_rebind_context_pg,
     rebind_session_provider_by_id_pg, termination::load_force_kill_session_pg,
@@ -16,6 +17,7 @@ use crate::db::dispatched_sessions::{
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::discord::health::health_port::{ResumePorts, ResumeRuntimePort, TurnStopPort};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::EXTERNAL_OWNED;
 use crate::services::turn_lifecycle::{
     ForceKillRow, TurnLifecycleTarget, force_kill_turn_with_verdict_using, force_kill_verdict,
     kill_tmux_preserving_claude_end,
@@ -399,6 +401,14 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
         return Err(ResumeRebindError::SessionNotFound);
     };
 
+    if let Some(channel) = channel_id
+        && external::thread_is_external_pg(pool, &channel.to_string())
+            .await
+            .map_err(|error| ResumeRebindError::Database(error.to_string()))?
+    {
+        return Err(ResumeRebindError::HostUnsupported(EXTERNAL_OWNED.into()));
+    }
+
     // Guard 1: an attached dispatch owns this session's lifecycle.
     if active_dispatch_id.is_some() {
         return Err(ResumeRebindError::ActiveTurn);
@@ -519,16 +529,19 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
             {
                 return Err(ResumeRebindError::TargetCwdMissing(cwd.to_string()));
             }
+            if dispatched_sessions_db::exclusive_provider_session(provider.as_ref())
+                && dispatched_sessions_db::provider_session_bound_elsewhere_pg(
+                    pool,
+                    Some(row_id),
+                    provider.as_ref(),
+                    session_id,
+                )
+                .await
+                .map_err(|error| ResumeRebindError::Database(error.to_string()))?
+            {
+                return Err(ResumeRebindError::TargetBoundElsewhere);
+            }
             let cwd = if matches!(provider, Some(ProviderKind::Claude)) {
-                if let Ok(target) = uuid::Uuid::parse_str(session_id.trim())
-                    && dispatched_sessions_db::claude_resume_bound_elsewhere_pg(
-                        pool, row_id, target,
-                    )
-                    .await
-                    .map_err(ResumeRebindError::Database)?
-                {
-                    return Err(ResumeRebindError::TargetBoundElsewhere);
-                }
                 catalog::resolve_cwd_off_runtime(
                     current_cwd.clone(),
                     opts.cwd.clone(),
@@ -625,7 +638,7 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
         row_id,
         &target_cwd,
         &target_session_id,
-        matches!(provider, Some(ProviderKind::Claude)),
+        provider.as_ref(),
     )
     .await
     .map_err(ResumeRebindError::Database)?
