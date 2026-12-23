@@ -592,6 +592,17 @@ async fn pristine_codex_child_and_bindingless_ended_canonical_thread_read_idle_a
     .execute(pool)
     .await
     .unwrap();
+    assert!(matches!(
+        thread_host::parent_policy(child),
+        PolicyHost::Unknown(_)
+    ));
+    let (held, _) = read(&rig.shared, &provider, channel, rig.watch()).await;
+    assert_eq!(
+        held,
+        observed(Activity::Unknown, "session_identity_unresolved")
+    );
+    let _local = surface_policy::force_relation_for_test(child, Relation::NotChild);
+    assert_eq!(thread_host::parent_policy(child), PolicyHost::Tmux);
     let watch = rig.watch();
     let (ended, ended_stamp) = read(&rig.shared, &provider, channel, watch.clone()).await;
     let ended_publication = ended_stamp.publish(&watch, || ()).await;

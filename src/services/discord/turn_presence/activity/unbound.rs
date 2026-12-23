@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use crate::config::{Config, session_hosts::ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState,
+    HostedExecution, HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState,
 };
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::discord::adk_session;
@@ -11,10 +11,13 @@ use crate::services::discord::inflight::marker_witness;
 use crate::services::platform::tmux::session_inventory::Inventory;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
-use crate::services::session_host::HostKindMarker;
 use crate::services::session_host::{
     HostKind, HostWitness, SessionTargetEvidence, SessionTargetEvidenceSource, SessionTargetInput,
     TargetHost, resolve_session_target, session_record_witness,
+};
+use crate::services::session_host::{
+    HostKindMarker,
+    thread_host::{self, PolicyHost},
 };
 use crate::services::tui_o::{
     shadow::ShadowProvider,
@@ -135,6 +138,7 @@ pub struct HostScope {
 struct HostReads<'a> {
     channel: u64,
     registration: u64,
+    policy_host: &'a PolicyHost,
     provider: &'a ProviderKind,
     token_hash: &'a str,
     name: &'a str,
@@ -160,6 +164,20 @@ fn host_scope(reads: HostReads<'_>) -> HostScope {
         provider,
         name,
         result: host_scope_result(reads),
+    }
+}
+fn registered_endpoint(
+    policy: &PolicyHost,
+    registration: u64,
+) -> Result<Option<&ChannelEndpoint>, &'static str> {
+    match policy {
+        PolicyHost::Herdr {
+            via_parent: Some(parent),
+            ..
+        } if *parent != registration => Err("herdr_owner_mismatch"),
+        PolicyHost::Herdr { endpoint, .. } => Ok(Some(endpoint)),
+        PolicyHost::Unknown(_) => Err("host_unresolved"),
+        PolicyHost::Tmux => Ok(None),
     }
 }
 fn host_scope_result(reads: HostReads<'_>) -> Scope {
@@ -244,8 +262,11 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
                 target: None
             }
     );
-    // Hosting is the boot section until restart, like every routing consumer.
-    if let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(reads.channel) {
+    let endpoint = match registered_endpoint(reads.policy_host, reads.registration) {
+        Ok(endpoint) => endpoint,
+        Err(reason) => return hold(reason),
+    };
+    if let Some(endpoint) = endpoint {
         let owner = reads.expected_owner;
         let (provider, token_hash) = (reads.provider, reads.token_hash);
         let node = crate::config::session_hosts::local_node();
@@ -268,7 +289,8 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
             HostedLookup::Found(found)
                 if quiet
                     && retired_marker
-                    && herdr_record_at(found, HostedState::Retired, owner, &endpoint) =>
+                    && owner.owner_node == endpoint.execution_node
+                    && herdr_record_at(found, HostedState::Retired, owner, endpoint) =>
             {
                 Scope::HerdrRetired
             }
@@ -332,6 +354,32 @@ fn herdr_record_at(
             (None, None) => state == HostedState::Retired,
             (None, Some(_)) => false,
         }
+}
+
+fn local_record_at<'a>(
+    found: &'a HostedObservation,
+    state: HostedState,
+    endpoint: &ChannelEndpoint,
+    provider: &ProviderKind,
+    channel: u64,
+    token_hash: &str,
+    runtime_root: Option<&std::path::Path>,
+) -> Option<&'a HostedExecution> {
+    let HostedRecord::Known(record) = &found.record else {
+        return None;
+    };
+    let owner = &record.owner;
+    (local_owner(
+        owner,
+        provider,
+        channel,
+        token_hash,
+        &owner.logical_key,
+        crate::config::session_hosts::local_node().as_deref(),
+    ) && owner.owner_node == endpoint.execution_node
+        && runtime_root.is_some_and(|root| root.to_string_lossy() == owner.runtime_root)
+        && herdr_record_at(found, state, owner, endpoint))
+    .then_some(record)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -413,7 +461,7 @@ pub fn decide_unbound(
         Inventory::Empty(_) => &[],
         Inventory::ProbeFailed(_) => {
             let trace = candidates.names.iter().any(|c| {
-                matches!(c.origin, Origin::Binding(_))
+                matches!(c.origin, Origin::Binding(_) | Origin::Canonical)
                     || owners.get(&c.name).is_some_and(Option::is_some)
             });
             // A Legacy history may still run its own candidate in tmux; only a listing shows it gone.

@@ -43,27 +43,15 @@ pub(super) fn admitted_at(
     found: &HostedObservation,
     endpoint: &ChannelEndpoint,
 ) -> Option<String> {
-    let HostedRecord::Known(record) = &found.record else {
-        return None;
-    };
-    let owner = &record.owner;
-    let local = local_owner(
-        owner,
+    let record = local_record_at(
+        found,
+        HostedState::Bound,
+        endpoint,
         provider,
         channel.get(),
         &shared.token_hash,
-        &owner.logical_key,
-        crate::config::session_hosts::local_node().as_deref(),
-    );
-    let ok = local
-        && owner.owner_node == endpoint.execution_node
-        && crate::config::runtime_root()
-            .is_some_and(|root| root.to_string_lossy() == owner.runtime_root)
-        && herdr_record_at(found, HostedState::Bound, owner, endpoint)
-        && crate::services::discord::recovery_engine::herdr_reader::admission(
-            channel.get(),
-            record,
-        )
-        .is_some();
-    ok.then(|| owner.logical_key.clone())
+        crate::config::runtime_root().as_deref(),
+    )?;
+    crate::services::discord::recovery_engine::herdr_reader::admission(channel.get(), record)
+        .map(|_| record.owner.logical_key.clone())
 }

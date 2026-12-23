@@ -70,7 +70,9 @@ async fn seed_row_with(
     if case == Case::Missing {
         return;
     }
-    let endpoint = crate::config::session_hosts::herdr_endpoint(rig.channel.get()).unwrap();
+    let endpoint = crate::services::session_host::thread_host::reattach_route(rig.channel.get())
+        .unwrap()
+        .endpoint;
     let owner = HostedOwner {
         provider: "claude".into(),
         discord_token_hash: rig.shared.token_hash.clone(),

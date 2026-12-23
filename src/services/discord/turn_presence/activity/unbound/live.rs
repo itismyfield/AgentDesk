@@ -242,7 +242,6 @@ impl Files {
             };
         self.only_bindings(registered_thread)
             && registered_tui(config, registration, &candidates.provider)
-            && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
     }
 
     fn recover(&mut self, name: &str, config: &Config, registration: u64) -> Result<(), String> {
@@ -309,6 +308,7 @@ pub struct Snapshot {
     runtime_root: Option<std::path::PathBuf>,
     config: Arc<Config>,
     registration: Option<u64>,
+    policy_host: PolicyHost,
     child_session_free: bool,
     pub files: Files,
     pub exact: HostedLookup,
@@ -329,6 +329,7 @@ impl Snapshot {
     ) -> Result<Self, String> {
         let config = crate::config_live_reload::current().ok_or("host config unavailable")?;
         let registration = super::registration_channel(shared, &config, channel).await;
+        let policy_host = thread_host::parent_policy(channel.get());
         let child_parent = scope::checked_child_parent(provider, channel, registration);
         let runtime_root = crate::config::runtime_root();
         let core_basis = {
@@ -377,8 +378,10 @@ impl Snapshot {
             )
             .await
             .is_ok_and(|saved| !saved);
-        let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
-            && files.nameless_canonical_recoverable(&config, effective)
+        let recoverable = files.nameless_canonical_recoverable(&config, effective);
+        let mut canonical_target = if recoverable
+            && policy_host == PolicyHost::Tmux
+            && matches!(&canonical, HostedLookup::Found(found) if found.record == HostedRecord::Legacy)
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
         } else {
@@ -386,6 +389,21 @@ impl Snapshot {
         };
         if let Some(Ok(target)) = &canonical_target {
             files.recover(&target.name, &config, effective)?;
+        } else if recoverable
+            && let HostedLookup::Found(found) = &canonical
+            && let Ok(Some(endpoint)) = registered_endpoint(&policy_host, effective)
+            && let Some(record) = local_record_at(
+                found,
+                HostedState::Retired,
+                endpoint,
+                provider,
+                channel.get(),
+                &shared.token_hash,
+                runtime_root.as_deref(),
+            )
+            && scope::logical_name(provider, &record.owner.logical_key)
+        {
+            files.recover(&record.owner.logical_key, &config, effective)?;
         }
         let name = files
             .candidates
@@ -443,6 +461,7 @@ impl Snapshot {
             runtime_root,
             config,
             registration,
+            policy_host,
             child_session_free,
             files,
             exact,
@@ -517,6 +536,7 @@ impl Snapshot {
             && self.basis == other.basis
             && Arc::ptr_eq(&self.config, &other.config)
             && self.registration == other.registration
+            && self.policy_host == other.policy_host
             && self.child_session_free == other.child_session_free
             && (!self.child_session_free || self.core_basis == other.core_basis)
             && self.files.same(&other.files)
@@ -569,7 +589,13 @@ impl Snapshot {
     pub fn effective_owners(&self) -> &BTreeMap<String, Option<u64>> {
         &self.owners
     }
+    fn policy_current(&self) -> bool {
+        self.policy_host == thread_host::parent_policy(self.channel.get())
+    }
     fn memory_current(&self, check: MemoryCheck) -> Result<(), &'static str> {
+        if !self.policy_current() {
+            return Err("host_policy");
+        }
         let shared = self.shared.upgrade().ok_or("runtime")?;
         if shared
             .tmux_watchers
