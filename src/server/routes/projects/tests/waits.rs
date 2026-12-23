@@ -331,6 +331,45 @@ async fn a_tool_that_breaks_leaves_its_last_words_and_is_tried_again_pg() {
 }
 
 #[tokio::test]
+async fn a_tool_in_doubt_is_left_alone_and_a_stop_ends_it_even_unregistered_pg() {
+    let world = World::open().await;
+    let server = world.serve(SOON);
+    let unsure = json!({"status": "exception", "reason": "주문이 들어갔는지 모릅니다"});
+    world.answers("land-fix", &unsure);
+    world.project("code", headless()).await;
+    world.add("code", "fix", "초안").await;
+    let question = world.question("code", "fix").await;
+    let asked = world.request(&question).await.context;
+    assert!(asked.contains("주문이 들어갔는지 모릅니다"), "{asked}");
+    world.add("code", "probe", "초안").await;
+    assert_eq!(world.steps("code", "probe").await, PASSED);
+    world.called("land-fix", 1).await;
+
+    let mut config = (*world.site.config).clone();
+    let lab = config.workspaces.get_mut("lab").unwrap();
+    lab.tools.remove("land").unwrap();
+    install(config);
+    let stop = json!({"mode": "immediate", "reason": "점검"});
+    world.site.done("POST", "/projects/code/stop", stop).await;
+    let stopped = |project: &Value| project["control"] == "stopped";
+    world.until("/projects/code", "project", stopped).await;
+    world.called("land-fix", 1).await;
+
+    install((*world.site.config).clone());
+    world.lift("land-fix.answer");
+    let resume = json!({"reason": "끝"});
+    world
+        .site
+        .done("POST", "/projects/code/resume", resume)
+        .await;
+    let ended = ["land cancelled"; 2];
+    let whole = [&PASSED[..2], &ended, &PASSED[2..]].concat();
+    assert_eq!(world.steps("code", "fix").await, whole);
+    world.called("land-fix", 2).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_resting_tool_is_followed_to_its_new_folder_while_the_project_stops_pg() {
     let one = |source: &mut Value| {
         source["projects"]["resources"]["land"] = json!(1);

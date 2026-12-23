@@ -144,16 +144,19 @@ impl Runner {
             return Ok(());
         }
         log.set_len(0)?;
-        let input = self.input(&opened, resumed).await?;
-        let command = command(config, workspace, &opened[0].1, log.try_clone()?)?;
-        let runner = self.clone();
         let whole = opened.iter().any(|(_, run)| {
             run.agent().is_some() || run.state == State::Started && run.resource_held
         });
-        let answer = tokio::task::spawn_blocking(move || {
-            run_tool(command, &input, || !whole && runner.stopped(&ids))
-        });
-        let answer = answer.await?;
+        let mut runs = opened.iter().map(|(_, run)| run);
+        let answer = if !whole && runs.all(|run| run.evidence["cancel"] == true) {
+            Err((Outcome::Cancelled, "중단했습니다.".to_owned()))
+        } else {
+            let input = self.input(&opened, resumed).await?;
+            let command = command(config, workspace, &opened[0].1, log.try_clone()?)?;
+            let runner = self.clone();
+            let stopped = move || !whole && runner.stopped(&ids);
+            tokio::task::spawn_blocking(move || run_tool(command, &input, stopped)).await?
+        };
         let said = std::fs::read(&path).unwrap_or_default();
         let said = String::from_utf8_lossy(&said);
         let said = safe_suffix(said.trim(), WHY_LIMIT);

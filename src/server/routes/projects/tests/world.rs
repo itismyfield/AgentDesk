@@ -23,7 +23,7 @@ use crate::config::test_env_lock::acquire_shared_test_env_lock;
 use crate::config_live_reload::{TestLiveGuard, install, test_live_guard};
 use crate::db::decisions::discussion::{Admission, Source, admit};
 use crate::db::decisions::requests::{
-    PublicationOutcome, begin_publication, load, settle_publication,
+    PublicationOutcome, RequestRow, begin_publication, load, settle_publication,
 };
 use crate::db::postgres::connect_test_pool_with_max_connections;
 use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
@@ -203,6 +203,7 @@ pub(super) struct World {
     pub busy: Arc<AtomicBool>,
     pub deleted: Arc<AtomicU64>,
     pub parent: Option<u64>,
+    pub closer: Value,
     discord: MockDiscord,
     started: UnboundedSender<Turn>,
     turns: UnboundedReceiver<Turn>,
@@ -305,6 +306,7 @@ impl World {
             busy: Arc::default(),
             deleted,
             parent: Some(4),
+            closer: Value::Null,
             discord: discord.await,
             started,
             turns,
@@ -372,8 +374,12 @@ impl World {
     }
 
     pub async fn add(&self, project: &str, id: &str, title: &str) {
+        self.rank(project, id, title, "1").await;
+    }
+
+    pub async fn rank(&self, project: &str, id: &str, title: &str, priority: &str) {
         let item = json!({
-            "id": id, "title": title, "priority": "1",
+            "id": id, "title": title, "priority": priority,
             "acceptance": [{"id": "done", "text": "된다"}]});
         let path = format!("/projects/{project}/items");
         self.site.done("POST", &path, item).await;
@@ -448,12 +454,16 @@ impl World {
         id
     }
 
+    pub async fn request(&self, run: &Value) -> RequestRow {
+        let request = load(&self.site.pool, self.asked(run).await).await;
+        request.unwrap().unwrap()
+    }
+
     pub async fn choose(&self, run: &Value, choice: &str) -> Admission {
         let mut options = run["input"]["ask"]["options"].as_array().unwrap().iter();
         let named = |by: &Value| by["key"].as_str().unwrap().starts_with(choice);
         let ordinal = options.position(named).unwrap() as i16 + 1;
-        let (pool, id) = (&self.site.pool, self.asked(run).await);
-        let request = load(pool, id).await.unwrap().unwrap();
+        let (pool, request) = (&self.site.pool, self.request(run).await);
         let input = Source::Dashboard {
             idempotency_key: None,
         };
@@ -610,7 +620,7 @@ impl World {
             "labels": {"nodes": [{"name": "priority:P1"}]},
             "comments": {"nodes": [{"createdAt": now, "body": said}]},
             "timelineItems": {"nodes": [
-                {"__typename": event, "createdAt": now, "closer": null}]}});
+                {"__typename": event, "createdAt": now, "closer": self.closer}]}});
         let github = GitHub {
             child,
             parent: self.parent,
