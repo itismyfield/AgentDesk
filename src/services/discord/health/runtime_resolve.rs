@@ -110,8 +110,14 @@ pub(super) async fn collect_provider_runtimes(
         .collect::<Vec<_>>()
 }
 
-pub(super) fn named_entries<'a>(entries: &'a [super::ProviderEntry], provider: &'a str) -> impl Iterator<Item=(usize, &'a super::ProviderEntry)> {
-    entries.iter().enumerate().filter(move |(_, entry)| entry.name.eq_ignore_ascii_case(provider))
+pub(super) fn named_entries<'a>(
+    entries: &'a [super::ProviderEntry],
+    provider: &'a str,
+) -> impl Iterator<Item = (usize, &'a super::ProviderEntry)> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(move |(_, entry)| entry.name.eq_ignore_ascii_case(provider))
 }
 
 async fn find_direct_channel_shared(

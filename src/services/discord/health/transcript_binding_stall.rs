@@ -156,7 +156,12 @@ pub(in crate::services::discord) fn classify_transcript_binding_stall(
         return TranscriptBindingStall::None;
     }
     if let Some(o) = view.o {
-        return classify_o_turn(o, view.turn_open, view.turn_age_secs, view.bound_transcript_idle_secs);
+        return classify_o_turn(
+            o,
+            view.turn_open,
+            view.turn_age_secs,
+            view.bound_transcript_idle_secs,
+        );
     }
     if !view.relay_attached {
         return TranscriptBindingStall::None;

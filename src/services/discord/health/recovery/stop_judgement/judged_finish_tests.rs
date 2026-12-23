@@ -185,7 +185,13 @@ impl Channel {
 
     async fn force_kill(&self) -> TurnLifecycleStopResult {
         let kill = crate::services::turn_lifecycle::force_kill_turn;
-        kill(Some(self.registry.as_ref()), &self.target(), "rs13", "rs13_force").await
+        kill(
+            Some(self.registry.as_ref()),
+            &self.target(),
+            "rs13",
+            "rs13_force",
+        )
+        .await
     }
 }
 

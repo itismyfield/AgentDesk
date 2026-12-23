@@ -19,8 +19,7 @@ use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
 use super::reachability::composite::{
-    observe_relay_verdict, reachability_ledger_operand_exists,
-    relay_verdict_source,
+    observe_relay_verdict, reachability_ledger_operand_exists, relay_verdict_source,
 };
 #[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
@@ -377,7 +376,12 @@ async fn watcher_state_snapshot_for_shared(
         &mailbox_snapshot,
         &session,
         provider_kind.as_ref().is_some_and(|provider| {
-            discord::queue_dispatch::only_parked_inputs(&shared, provider, channel, &mailbox_snapshot)
+            discord::queue_dispatch::only_parked_inputs(
+                &shared,
+                provider,
+                channel,
+                &mailbox_snapshot,
+            )
         }),
         (authoritative_tmux_session.clone(), tmux_session_alive),
         relay_thread_proof,
@@ -571,8 +575,14 @@ async fn build_health_snapshot_inner(
     );
     let (global_active, global_finalizing) = providers.first().map_or((0, 0), |p| {
         (
-            p.shared.restart.global_active.load(std::sync::atomic::Ordering::Relaxed),
-            p.shared.restart.global_finalizing.load(std::sync::atomic::Ordering::Relaxed),
+            p.shared
+                .restart
+                .global_active
+                .load(std::sync::atomic::Ordering::Relaxed),
+            p.shared
+                .restart
+                .global_finalizing
+                .load(std::sync::atomic::Ordering::Relaxed),
         )
     });
     let (global_active, global_counter_degraded_reason) =

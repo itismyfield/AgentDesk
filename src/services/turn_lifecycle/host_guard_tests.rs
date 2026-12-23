@@ -34,7 +34,8 @@ async fn force_kill_stops_a_turn_only_after_the_host_guard_admits_it_pg() {
             channel_id: Some(channel),
             tmux_name: name.clone(),
         };
-        let result = force_kill_turn(Some(registry.as_ref()), &target, "p4a host guard", "p4a").await;
+        let result =
+            force_kill_turn(Some(registry.as_ref()), &target, "p4a host guard", "p4a").await;
         let admitted = matches!(stored, Stored::Legacy | Stored::Missing);
         assert_eq!(
             result.lifecycle_path != HOST_GUARD_KEPT_PATH,
@@ -117,7 +118,8 @@ fn force_kill_follows_its_verdict_when_the_marker_changes_after_it_pg() {
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "herdr").unwrap();
             let kills = tmux_kill_dispatches_for_test();
-            let kill = force_kill_turn_with_verdict(Some(registry.as_ref()), verdict, "marker", "p4r");
+            let kill =
+                force_kill_turn_with_verdict(Some(registry.as_ref()), verdict, "marker", "p4r");
             assert!(!kill.await.host_guard_kept());
             let dispatched = tmux_kill_dispatches_for_test() - kills;
             assert_eq!(

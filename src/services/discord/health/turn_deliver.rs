@@ -83,7 +83,10 @@ enum StartAttempt {
 }
 
 impl StartAttempt {
-    fn delivery(self, inject_veto: &mut Option<String>) -> Option<Result<HumanInputDelivery, HumanInputError>> {
+    fn delivery(
+        self,
+        inject_veto: &mut Option<String>,
+    ) -> Option<Result<HumanInputDelivery, HumanInputError>> {
         Some(match self {
             Self::Accepted(turn_id) => Ok(HumanInputDelivery::Queued {
                 turn_id,
@@ -232,7 +235,9 @@ async fn deliver_with_ports<P: DeliveryPorts>(
             return delivery;
         }
         if owner_takes {
-            return Err(HumanInputError::QueueRefused("owner_admission_pending".into()));
+            return Err(HumanInputError::QueueRefused(
+                "owner_admission_pending".into(),
+            ));
         }
     }
     let holder = ports.mailbox_holder().await;
@@ -566,15 +571,26 @@ impl DeliveryLog {
             channel_id: request.channel_id.get(),
             provider: request.provider.clone(),
             source: request.source.clone(),
-            origin_id: request.metadata.as_ref()
+            origin_id: request
+                .metadata
+                .as_ref()
                 .and_then(|metadata| metadata.pointer("/human_input/origin_id"))
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
         }
     }
 
-    fn record(self, result: &Result<HumanInputDelivery, HumanInputError>, inject: InjectObservation) {
-        let Self { channel_id, provider, source, origin_id } = self;
+    fn record(
+        self,
+        result: &Result<HumanInputDelivery, HumanInputError>,
+        inject: InjectObservation,
+    ) {
+        let Self {
+            channel_id,
+            provider,
+            source,
+            origin_id,
+        } = self;
         let (outcome, turn_id, reason) = match result {
             Ok(HumanInputDelivery::Started { turn_id }) => ("started", Some(turn_id.clone()), None),
             Ok(HumanInputDelivery::Queued {

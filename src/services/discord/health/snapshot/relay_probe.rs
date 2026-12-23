@@ -144,10 +144,7 @@ impl ChannelRelayVerdict {
         let operational_relay = operational && legacy;
         let idle = operational_relay
             && locally_idle
-            && outbound_quiet_long_enough(
-                now_epoch_ms,
-                relay_health.last_outbound_activity_ms,
-            )
+            && outbound_quiet_long_enough(now_epoch_ms, relay_health.last_outbound_activity_ms)
             && idle_relay_evidence(
                 output_evidence,
                 owner_unrecorded,

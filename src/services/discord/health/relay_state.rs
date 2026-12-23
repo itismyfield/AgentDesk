@@ -780,7 +780,11 @@ impl FrontierResetState {
         let committed_offset = confirmed_end_offset.load(Ordering::Acquire);
         #[cfg(all(any(test, feature = "test-support"), unix))]
         if self.certificate.as_ref().is_some_and(|certificate| {
-            !certificate.matches(committed_offset, confirmed_end_generation_mtime_ns.load(Ordering::Acquire), self.incarnation)
+            !certificate.matches(
+                committed_offset,
+                confirmed_end_generation_mtime_ns.load(Ordering::Acquire),
+                self.incarnation,
+            )
         }) {
             self.certificate.take();
         }

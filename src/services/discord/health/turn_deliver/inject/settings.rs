@@ -1,11 +1,11 @@
 use std::path::PathBuf;
-use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::Arc;
+use std::sync::OnceLock;
 
-use super::InjectMode;
 #[cfg(not(test))]
 use super::INJECT_ENV;
+use super::InjectMode;
 #[cfg(not(test))]
 use crate::services::discord::queue_io::queued_head_inject::queued_head_env_enabled;
 

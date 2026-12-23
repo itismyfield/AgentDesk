@@ -1,8 +1,8 @@
 //! Effect-free human delivery preparation with execution deferred until admission.
 
 use super::{
-    DeliveryLog, DeliveryPorts, HealthRegistry, HumanInputRequest, InjectMode, LivePorts, agy_input,
-    authorize_on_shared, deliver_with_ports, inject, resolve_direct_channel_shared,
+    DeliveryLog, DeliveryPorts, HealthRegistry, HumanInputRequest, InjectMode, LivePorts,
+    agy_input, authorize_on_shared, deliver_with_ports, inject, resolve_direct_channel_shared,
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 

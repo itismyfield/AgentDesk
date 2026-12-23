@@ -320,18 +320,10 @@ fn a_recorded_head_is_proven_only_for_its_own_text_author_and_session() {
     let other_text = transcript.want("status!", at_start()).unwrap();
     assert!(other_text.search().is_none(), "another body");
     let bound = transcript.bound(SESSION);
-    let other_author = Want::of(
-        &original("status?", 201),
-        at_start(),
-        &bound,
-    );
+    let other_author = Want::of(&original("status?", 201), at_start(), &bound);
     assert!(other_author.unwrap().search().is_none(), "another author");
     let named = transcript.bound(OTHER);
-    let wrong = Want::of(
-        &original("status?", 200),
-        at_start(),
-        &named,
-    );
+    let wrong = Want::of(&original("status?", 200), at_start(), &named);
     assert!(
         wrong.is_none(),
         "the transcript is bound for another native session"
@@ -349,11 +341,7 @@ fn a_recorded_paste_is_proven_by_its_own_nonce_after_its_offset_in_its_own_file(
     for record in chain(NONCE, BEFORE) {
         transcript.write(&format!("{record}\n"));
     }
-    let proven = |recorded| {
-        transcript
-            .want("status?", Some(recorded))?
-            .search()
-    };
+    let proven = |recorded| transcript.want("status?", Some(recorded))?.search();
     let found = proven(recorded(&transcript, NONCE, offset)).map(|proof| proof.nonce);
     assert_eq!(found.as_deref(), Some(NONCE));
     assert!(
@@ -366,31 +354,21 @@ fn a_recorded_paste_is_proven_by_its_own_nonce_after_its_offset_in_its_own_file(
         "records before the paste"
     );
     assert_eq!(
-        proven(recorded(&transcript, NONCE, offset)).map(|proof| proof.nonce).as_deref(),
+        proven(recorded(&transcript, NONCE, offset))
+            .map(|proof| proof.nonce)
+            .as_deref(),
         Some(NONCE),
         "a new read starts at its own recorded offset even after a later empty read"
     );
     let mut elsewhere = recorded(&transcript, NONCE, offset);
     elsewhere.transcript = "/elsewhere.jsonl".into();
-    assert!(
-        transcript
-            .want("status?", Some(elsewhere))
-            .is_none()
-    );
+    assert!(transcript.want("status?", Some(elsewhere)).is_none());
     let mut replaced = recorded(&transcript, NONCE, offset);
     replaced.file = (0, 0);
-    assert!(
-        transcript
-            .want("status?", Some(replaced))
-            .is_none()
-    );
+    assert!(transcript.want("status?", Some(replaced)).is_none());
     let mut other_session = recorded(&transcript, NONCE, offset);
     other_session.session_id = OTHER.into();
-    assert!(
-        transcript
-            .want("status?", Some(other_session))
-            .is_none()
-    );
+    assert!(transcript.want("status?", Some(other_session)).is_none());
 }
 
 #[test]
@@ -518,10 +496,7 @@ fn a_recorded_plain_frame_is_proven_only_with_its_durable_identity() {
             transcript.write(&format!("{record}\n"));
         }
         let proof = transcript
-            .want(
-                "status?",
-                Some(recorded(&transcript, NONCE, offset)),
-            )
+            .want("status?", Some(recorded(&transcript, NONCE, offset)))
             .unwrap()
             .search();
         // An attempt pastes its tagged frame; an untagged one is no attempt's paste.
@@ -531,10 +506,7 @@ fn a_recorded_plain_frame_is_proven_only_with_its_durable_identity() {
         );
         assert!(
             transcript
-                .want(
-                    "status?",
-                    Some(recorded(&transcript, "0f0f0f0f", offset)),
-                )
+                .want("status?", Some(recorded(&transcript, "0f0f0f0f", offset)),)
                 .unwrap()
                 .search()
                 .is_none(),

@@ -57,9 +57,7 @@ use super::queued_support::{HEAD_UNKNOWN, RECONCILED};
 use super::{HumanInputRequest, InjectAttempt, SharedData, channel_name, live_tui_session};
 use crate::services::claude_tui::busy_inject;
 use crate::services::tui_input::human_frame;
-use crate::services::turn_orchestrator::{
-    PendingQueueItem, SourceMessageQueuedGeneration,
-};
+use crate::services::turn_orchestrator::{PendingQueueItem, SourceMessageQueuedGeneration};
 use poise::serenity_prelude::ChannelId;
 
 type FileId = (u64, u64);
@@ -107,11 +105,10 @@ pub(super) async fn mend(
     });
     let provider = QueuedProvider::select(&request.provider, channel.get())?;
     let (original, transcript) = (head.original.clone(), bound.clone());
-    let proof = tokio::task::spawn_blocking(move || {
-        provider.proof(&original, recorded, &transcript)
-    })
-    .await
-    .ok()??;
+    let proof =
+        tokio::task::spawn_blocking(move || provider.proof(&original, recorded, &transcript))
+            .await
+            .ok()??;
     #[cfg(test)]
     super::test_hook::before_queued(channel.get(), "mend_commit").await;
     if bound_transcript(shared, request).await.as_ref() != Some(&bound) {
@@ -239,11 +236,7 @@ pub(super) struct Proof {
 }
 
 impl Want {
-    fn of(
-        original: &PendingQueueItem,
-        recorded: Option<Recorded>,
-        bound: &Bound,
-    ) -> Option<Self> {
+    fn of(original: &PendingQueueItem, recorded: Option<Recorded>, bound: &Bound) -> Option<Self> {
         // Only the paste's own transcript file and session can hold its record.
         let recorded = recorded.filter(|recorded| recorded.matches(bound))?;
         Some(Self {

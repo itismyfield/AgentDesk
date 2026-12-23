@@ -36,7 +36,10 @@ pub(super) async fn automatic_stale_sweep_warrants(
     let Some((identity_provider, _)) = identity.provider_and_channel() else {
         return true;
     };
-    let Some(channel_id) = channel_id.and_then(|id| id.parse::<u64>().ok()).filter(|id| *id != 0) else {
+    let Some(channel_id) = channel_id
+        .and_then(|id| id.parse::<u64>().ok())
+        .filter(|id| *id != 0)
+    else {
         return false;
     };
     if crate::services::tui_o::cutover::owns_output(channel_id) {

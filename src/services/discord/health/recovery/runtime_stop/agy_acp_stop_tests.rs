@@ -93,7 +93,8 @@ fn a_force_kill_ends_the_acp_child_at_once_and_a_preserving_stop_keeps_it() {
                 };
                 await_within(asked, WAIT_CAP).await;
                 if force {
-                    let kill = force_kill_turn(Some(fx.registry.as_ref()), &target, "acp force", "acp");
+                    let kill =
+                        force_kill_turn(Some(fx.registry.as_ref()), &target, "acp force", "acp");
                     assert!(!kill.await.host_guard_kept(), "{mode}: the force-kill ran");
                 }
             };

@@ -246,7 +246,10 @@ struct UtilityBotClient {
 
 impl UtilityBotRuntime {
     async fn install(&self, http: Arc<serenity::Http>) {
-        *self.client.lock().await = Arc::new(UtilityBotClient { http: Some(http), ..Default::default() });
+        *self.client.lock().await = Arc::new(UtilityBotClient {
+            http: Some(http),
+            ..Default::default()
+        });
     }
 
     fn new(role: UtilityBotRole) -> Self {
@@ -332,7 +335,13 @@ impl HealthRegistry {
     /// Test-only: resolves a utility bot to `id` for its current token without a Discord lookup.
     #[cfg(test)]
     pub(crate) async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
-        self.utility_bot(role).client.lock().await.user_id.set(id).unwrap();
+        self.utility_bot(role)
+            .client
+            .lock()
+            .await
+            .user_id
+            .set(id)
+            .unwrap();
     }
 
     /// Snapshot the announce-role HTTP client. This role is where `Manage
@@ -573,11 +582,20 @@ impl HealthRegistry {
         role: UtilityBotRole,
     ) -> UtilityBotUserIdResolution {
         let client = self.utility_bot(role).client.lock().await.clone();
-        match client.user_id.get_or_try_init(|| async {
-            let http = client.http.as_ref().ok_or(UtilityBotUserIdResolution::Unconfigured)?;
-            http.get_current_user().await.map(|user| user.id.get())
-                .map_err(|_| UtilityBotUserIdResolution::Unavailable)
-        }).await {
+        match client
+            .user_id
+            .get_or_try_init(|| async {
+                let http = client
+                    .http
+                    .as_ref()
+                    .ok_or(UtilityBotUserIdResolution::Unconfigured)?;
+                http.get_current_user()
+                    .await
+                    .map(|user| user.id.get())
+                    .map_err(|_| UtilityBotUserIdResolution::Unavailable)
+            })
+            .await
+        {
             Ok(id) => UtilityBotUserIdResolution::Resolved(*id),
             Err(reason) => reason,
         }

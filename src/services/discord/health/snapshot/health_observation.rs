@@ -239,9 +239,15 @@ pub(super) async fn channel_entries<'s>(
             channel,
             snapshot,
             &session,
-            include_mailbox_details && provider_kind.as_ref().is_some_and(|provider| {
-                discord::queue_dispatch::only_parked_inputs(&entry.shared, provider, channel, snapshot)
-            }),
+            include_mailbox_details
+                && provider_kind.as_ref().is_some_and(|provider| {
+                    discord::queue_dispatch::only_parked_inputs(
+                        &entry.shared,
+                        provider,
+                        channel,
+                        snapshot,
+                    )
+                }),
             (session.tmux_session.clone(), None),
             relay_thread_proof,
         );
