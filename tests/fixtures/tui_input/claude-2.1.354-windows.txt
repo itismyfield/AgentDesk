@@ -1,0 +1,538 @@
+=== status
+ ▝▝   ▝▝   /fixture
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage   Stats
+
+  Version:                    2.1.354
+  Session name:               /rename to add a name
+  Session ID:                 316da9ee-8231-443b-ad1a-cf986ace4e72
+  Session kind:               interactive
+  Peer address:               uds:/tmp/cc-socks/3064097.sock
+  cwd:                        /fixture
+  Auth token:                 none
+  API key:                    ANTHROPIC_API_KEY
+  Anthropic base URL:         http://127.0.0.1:9
+
+  Model:                      Default (claude-opus-5-6)
+  Setting sources:            User settings
+  Managed settings (remote):  not fetched — not available with a custom ANTHROPIC_BASE_URL
+  Organization policy:        not fetched with a custom ANTHROPIC_BASE_URL
+  Auto mode server:           Disabled
+
+  System diagnostics
+  ⚠ Native installation exists but ~/.local/bin is not in your PATH. Run:
+    echo 'export PATH="$HOME/.local/bin:$PATH"' >> your shell config file && source your shell config file
+  ⚠ Running native installation but config install method is 'not set'
+    Run `claude install` to update configuration
+  ⚠ claude command at /fixture/.local/bin/claude missing or broken (/fixture/.local/bin does
+    not exist)
+    Run claude install to repair the installation.
+
+  ←/→ to switch · esc to close
+=== help
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /fixture
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Help  General   Commands   Custom commands
+
+  Claude understands your codebase, makes edits with your permission, and runs commands — right from your terminal.
+
+  New here? Run /powerup to learn the features most people miss.
+
+  Shortcuts
+  ! for shell mode        esc twice to clear input           ctrl+shift+_ to undo
+  / for commands          shift+tab to cycle modes           ctrl+z to suspend
+  @ for file paths        shift+↑/↓ to change effort         ctrl+v to paste images
+  /btw for side question  ctrl+o to see full transcript      alt+p to switch model
+  shift+← to select text  ctrl+t to toggle tasks             ctrl+s to stash prompt
+  ctrl+] to open the      backslash (\) then enter to add a  ctrl+g to edit in $EDITOR
+  link at the cursor      line                               /keybindings to customize
+
+  For more help: https://code.claude.com/docs/en/overview
+
+  Something else? Use /feedback to report bugs or request features.
+
+  ←/→ to switch · esc to close
+=== resume
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /fixture
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Resume session
+
+  ⌕ type to search
+    proj
+
+  No sessions in this project yet
+
+  ctrl+a to show all projects · ctrl+b to only show current branch · esc to close
+=== permissions
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /fixture
+
+
+❯ /resume
+  ⎿  Resume cancelled
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Permissions  Recently blocked   Allow   Ask   Deny   Auto mode   Workspace
+
+  Claude Code won't ask before using allowed tools.
+
+  ⌕ type to search
+
+  ❯ Add a new rule…
+
+  ↓ to navigate · ←/→ to switch · / to search · esc to close
+=== mcp
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /fixture
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  MCP servers
+  1 server
+
+    User MCPs (/fixture/.claude.json)
+  ❯ ✘ fixture
+
+  Learn more: https://code.claude.com/docs/en/mcp
+
+  enter to view · esc to close
+=== hooks
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /fixture
+
+
+❯ /skills
+  ⎿  Updated 1 skill in this project
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Hooks
+  no hooks yet
+
+  This menu is read-only. To add or change a hook, edit settings.json or ask Claude. Learn more
+
+  ❯ All events
+
+  enter to view · esc to close
+=== tasks
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /fixture
+
+
+❯ /resume
+  ⎿  Resume cancelled
+
+❯ /mcp
+  ⎿  No MCP servers loaded. If you just added one, restart Claude Code. If you declined a project's server, run claude
+     mcp reset-project-choices, then restart. For config problems, run claude doctor. To add one, run claude mcp --help
+     or see https://code.claude.com/docs/en/mcp
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Background
+
+  No tasks currently running
+
+  ❯ Earlier in this session (0)
+
+  esc to close
+=== skills
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /fixture
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Skills
+  1 skill
+
+  ⌕ Search skills…
+
+  ❯ ✔ fixture-skill   user · < 20 tokens
+
+  space to change · / to search · t to sort · esc to close
+=== mcp-detail
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /fixture
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  fixture
+  MCP server
+
+  Status:           ✘ failed
+  Issue:            CONNECTION_CLOSED: Connection closed
+  Log:              ~/.cache/claude-cli-nodejs/-fixture-proj2/mcp-logs-fixture/2026-12-22T13-59-47-003Z.jsonl
+  Command:          false
+  Config location:  /fixture/.claude.json
+
+  ❯ Reconnect
+    Disable in this project
+    Back
+
+  ↑/↓ to navigate · enter to select · esc to go back
+=== hooks-detail
+
+  ⎿  Updated 1 skill in this project
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Hook events
+  35 events · 0 with hooks
+
+  ❯ PreToolUse
+    Before tool execution
+    PostToolUse
+    After tool execution
+    PostToolUseFailure
+    After tool execution fails
+    PostToolBatch
+    After a batch of tool calls resolves
+    PermissionDenied
+    After auto mode denies a tool call
+    Notification
+    When notifications are sent
+    UserPromptSubmit
+    When the user submits a prompt
+    UserPromptExpansion
+    When a user-typed slash command expands into a prompt
+    SessionStart
+    When a new session is started
+    Stop
+    Right before Claude concludes its response
+    StopFailure
+    When the turn ends due to an API error
+    Interrupt
+    When the main conversation's turn is interrupted
+    SubagentStart
+    When a subagent (Agent tool call) is started
+    SubagentStop
+    Right before a subagent (Agent tool call) concludes its response
+    PreCompact
+    Before conversation compaction
+    PostCompact
+    After conversation compaction
+    PreModelSwitch
+    Before a requested model switch (/model, model picker, set_model)
+    PostModelSwitch
+    After the session model changes (any cause)
+    ↓ 17 more
+
+  ↑/↓ to navigate · enter to view · esc to go back
+=== idle
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /fixture
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Try "create a util logging.py that…"
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)
+=== busy
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /fixture
+
+
+❯ /skills
+  ⎿  Updated 1 skill in this project
+
+❯ hello
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+✻ Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED) · retrying in 1s · attempt 2/10
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt
