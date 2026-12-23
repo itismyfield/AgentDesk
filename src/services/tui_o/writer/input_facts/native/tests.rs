@@ -783,3 +783,46 @@ fn native_8487_an_unfinished_slot_does_not_hide_an_executed_input() {
         }
     }
 }
+
+#[test]
+fn native_8487_dequeue_preserves_execution_before_late_enqueue() {
+    let f = Fixture::new();
+    let first = f.register_as("first", "first", true);
+    f.register("second", "second");
+    f.append(&[
+        user("u1", "first"),
+        close(),
+        queue("enqueue", "first"),
+        queue("enqueue", "second"),
+        queue("dequeue", ""),
+        user("u2", "second"),
+        close(),
+    ]);
+    let results = f.read();
+    let evidence = results.iter().find(|e| e.ticket == first).unwrap();
+    assert_eq!(evidence.disposition, Disposition::Executed);
+    assert_eq!(evidence.membership_row.as_deref(), Some("u1"));
+}
+
+#[test]
+fn native_8487_rejected_prompt_keeps_the_next_ticket_queued() {
+    let f = Fixture::new();
+    let first = f.register_as("first", "first", true);
+    let second = f.register("second", "second");
+    f.receipt(&first, "u1", "first");
+    f.append(&[
+        queue("enqueue", "first"),
+        queue("enqueue", "second"),
+        user("foreign", "first"),
+        close(),
+        queue("dequeue", ""),
+        user("other", "external"),
+        close(),
+        user("u2", "second"),
+        close(),
+    ]);
+    let results = f.read();
+    let evidence = results.iter().find(|e| e.ticket == second).unwrap();
+    assert_eq!(evidence.disposition, Disposition::Executed);
+    assert_eq!(evidence.membership_row.as_deref(), Some("u2"));
+}
