@@ -500,7 +500,10 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
     });
     assert_eq!(requeued.await, Ok(0));
     let drain = crate::services::discord::queue_io::input_owner::notice::drain;
-    assert_eq!(drain(&rig.pool, &restarted, "claude", CHANNEL).await, Ok(0));
+    assert_eq!(
+        drain(&rig.pool, &restarted, "claude", CHANNEL, None).await,
+        Ok(0)
+    );
     assert_eq!(rig.notices().await, 0);
     let queue = restarted.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
     let queue = queue.await.unwrap();
@@ -537,7 +540,7 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
     note_open();
     rig.attempt_front("other", true).await;
     assert_eq!(
-        drain(&rig.pool, &rig.mailbox, "claude", CHANNEL).await,
+        drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await,
         Ok(1)
     );
     assert_eq!(rig.notices().await, 1);
@@ -545,7 +548,7 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
     let unknown = rig.event("may_have_sent", true).await;
     rig.attempt_front("decision", true).await;
     assert_eq!(
-        drain(&rig.pool, &rig.mailbox, "claude", CHANNEL).await,
+        drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await,
         Ok(0)
     );
     assert_eq!(rig.state(&unknown).await.0, "unknown_closed");
@@ -558,7 +561,10 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
     // Its kept original left the owner, body included, and stays gone after a restart; the other
     // user's unconfirmed original is still kept.
     for owner in [rig.mailbox.clone(), Rig::adopt(&rig.file).await] {
-        assert_eq!(drain(&rig.pool, &owner, "claude", CHANNEL).await, Ok(0));
+        assert_eq!(
+            drain(&rig.pool, &owner, "claude", CHANNEL, None).await,
+            Ok(0)
+        );
         let queue = owner.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
         let queue = queue.await.unwrap();
         let kept: Vec<u64> = (queue["retained_inputs"].as_array().unwrap().iter())
@@ -665,7 +671,7 @@ async fn decision_original_closed_before_its_owner_adopted_leaves_at_adoption_pg
     let adopted = Rig::adopt(&rig.file).await;
     for owed in [1, 0] {
         assert_eq!(
-            drain(&rig.pool, &adopted, "claude", CHANNEL).await,
+            drain(&rig.pool, &adopted, "claude", CHANNEL, None).await,
             Ok(owed)
         );
         assert_eq!(rig.notices().await, 1, "only the other user's notice");
@@ -695,19 +701,19 @@ async fn decision_cleanup_that_failed_after_its_close_is_found_again_pg() {
     let other = rig.other_input(1).await;
     note_open();
     fail_commits(&rig.mailbox).await.unwrap();
-    let first = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL).await;
+    let first = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await;
     assert_eq!(rig.state(&unknown).await.0, "unknown_closed");
     assert_eq!(rig.notices().await, 0, "its notice did not wait: {first:?}");
     // Another user's write goes unconfirmed while the removal still fails.
     rig.mailbox = Rig::adopt(&rig.file).await;
     rig.attempt_front("other", true).await;
     fail_commits(&rig.mailbox).await.unwrap();
-    let _ = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL).await;
+    let _ = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await;
     assert_eq!(rig.notices().await, 1, "the other user's notice is posted");
     // The storage works again.
     rig.mailbox = Rig::adopt(&rig.file).await;
     for owed in [1, 0] {
-        let drained = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL).await;
+        let drained = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await;
         assert_eq!(drained, Ok(owed));
         assert_eq!(rig.notices().await, 1, "no notice for the closed decision");
         assert_eq!(Rig::kept(&rig.mailbox).await, (vec![other], false));

@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 use super::retry_state::rebase_retry_to_scan_progress;
 use super::*;
 
-const AGY_WINDOW: Duration = Duration::from_secs(24 * 3600);
+const RECOVERY_WINDOW: Duration = Duration::from_secs(24 * 3600);
 
 #[derive(Default)]
 pub(super) struct Phase1ChannelOutcome {
@@ -92,19 +92,24 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         }
     }
 
-    let agy_after = if provider == &ProviderKind::Antigravity
-        && o_threads::agy_parent(channel_id.get()).is_some()
+    let recovery_after = if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+        || (provider == &ProviderKind::Antigravity
+            && o_threads::agy_parent(channel_id.get()).is_some())
     {
         use scan_progress::Origin::{ExplicitDiscard, ObservedFrontier};
         match stored {
             Some((after, ObservedFrontier | ExplicitDiscard)) => Some(after),
             _ => {
-                let created = crate::services::tui_o::cutover::with_boot_channels(|boot| {
-                    boot.and_then(|boot| boot.agy_thread_created_at(channel_id.get()))
-                })
-                .unwrap_or_else(|| channel_id.created_at());
+                let created = candidate
+                    .thread_created_at
+                    .or_else(|| {
+                        crate::services::tui_o::cutover::with_boot_channels(|boot| {
+                            boot.and_then(|boot| boot.agy_thread_created_at(channel_id.get()))
+                        })
+                    })
+                    .unwrap_or_else(|| channel_id.created_at());
                 (context.scan_wall_time.signed_duration_since(*created)
-                    <= chrono::Duration::seconds(AGY_WINDOW.as_secs() as i64))
+                    <= chrono::Duration::seconds(RECOVERY_WINDOW.as_secs() as i64))
                 .then_some(progress.unwrap_or(0))
             }
         }
@@ -115,8 +120,8 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         context,
         candidate,
         fetch_mode,
-        if agy_after == Some(0) {
-            AGY_WINDOW
+        if recovery_after == Some(0) {
+            RECOVERY_WINDOW
         } else {
             context.max_age
         },
@@ -192,7 +197,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         scan_checkpoint,
         &messages,
         MessageEvidence {
-            agy_after,
+            recovery_after,
             known_snapshot: &known_snapshot,
             known_arms: &known_arms,
             existing_ids: &existing_ids,
@@ -491,7 +496,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
 }
 
 struct MessageEvidence<'a> {
-    agy_after: Option<u64>,
+    recovery_after: Option<u64>,
     known_snapshot: &'a ChannelMailboxSnapshot,
     known_arms: &'a HashMap<u64, RecoveryKnownIdArm>,
     existing_ids: &'a HashSet<u64>,
@@ -529,7 +534,6 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     stats.returned = messages.len();
     // Keep the human-drop warning count separate from all TooOld DLQ records.
     let mut actionable_too_old_count = 0usize;
-    let mut expired = 0;
 
     // Codex P2 on #1301: the 50-message fetch can exceed
     // `MAX_INTERVENTIONS_PER_CHANNEL` (30) on a long restart gap. Without
@@ -604,9 +608,17 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             *msg_ts,
         );
         let age_secs = age_reference.signed_duration_since(*msg_ts).num_seconds();
-        let held = evidence.agy_after.is_some_and(|after| msg.id.get() > after);
+        let human = !msg.author.bot
+            && msg.webhook_id.is_none()
+            && !evidence.allowed_bot_ids.contains(&msg.author.id.get())
+            && evidence.command_bot_id != Some(msg.author.id.get())
+            && evidence.notify_bot_id != Some(msg.author.id.get());
+        let held = (human || context.deps.provider == &ProviderKind::Antigravity)
+            && evidence
+                .recovery_after
+                .is_some_and(|after| msg.id.get() > after);
         let max_age = if held {
-            AGY_WINDOW
+            RECOVERY_WINDOW
         } else if phase2_range.is_some_and(|(first, last)| (first..=last).contains(&msg.id.get())) {
             context
                 .max_age
@@ -712,6 +724,32 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         }
         if outcome != CatchUpClassification::Recover {
             if outcome == CatchUpClassification::TooOld {
+                let notify = match shared
+                    .pg_pool
+                    .as_ref()
+                    .filter(|_| held && human && command != TextCommandEvidence::ReplierUnknown)
+                {
+                    Some(pool) => {
+                        match crate::db::turns::discord_input_recorded(pool, channel_id.get(), mid)
+                            .await
+                        {
+                            Ok(recorded) => !recorded,
+                            Err(error) => {
+                                tracing::warn!(%channel_id, mid, %error, "catch-up: expiry notice evidence unread; preserving checkpoint");
+                                frontier.seal(mid);
+                                arm_catch_up_retry_preserving_prior(
+                                    shared,
+                                    channel_id,
+                                    frontier.retry_after(scan_checkpoint, mid),
+                                    retry_state,
+                                    clock,
+                                );
+                                break;
+                            }
+                        }
+                    }
+                    None => false,
+                };
                 let newly_recorded;
                 let hold_expired =
                     retry_state.is_some_and(|state| state.hold_expired_at(scan_instant));
@@ -763,8 +801,8 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                 }
                 if newly_recorded {
                     actionable_too_old_count += 1;
-                    if held {
-                        expired += 1;
+                    if notify {
+                        api.reply_to_expired(msg).await;
                     }
                 }
             }
@@ -838,9 +876,6 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
         }
-    }
-    if expired > 0 {
-        api.agy_expired(channel_id, expired).await;
     }
     (frontier, retry_exhausted, stats, actionable_too_old_count)
 }
