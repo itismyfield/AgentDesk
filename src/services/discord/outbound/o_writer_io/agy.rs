@@ -249,8 +249,10 @@ pub mod projection {
     use super::serenity::ChannelId;
     use crate::services::discord::{self, SharedData};
     use crate::services::provider::ProviderKind;
+    #[cfg(unix)]
+    use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
     use crate::services::tui_o::writer::agy_delivery::{
-        Effect, Plan, Projection, QueueEvidence, TurnLease,
+        Effect, Projection, QueueEvidence, TurnLease,
     };
     use crate::services::turn_orchestrator::QueuePersistenceContext;
 
@@ -315,12 +317,11 @@ pub mod projection {
         async fn confirm_delivery(
             &self,
             lease: TurnLease,
-            (execution, inputs, source): (
-                uuid::Uuid,
-                &[String],
-                Option<&crate::services::tui_o::writer::agy_delivery::TranscriptSource>,
-            ),
-            plan: &Plan,
+            (execution, inputs, source): (uuid::Uuid, &[String], Option<&TranscriptSource>),
+            outcome: crate::db::turns::TerminalOutcome,
+            body: Option<&str>,
+            (steered, fingerprint): (&[u64], [u8; 32]),
+            usage: Option<crate::db::turns::TurnTokenUsage>,
         ) -> Result<(), String> {
             use super::serenity::MessageId;
             use crate::db::session_transcripts::{
@@ -329,8 +330,6 @@ pub mod projection {
                 discord_message_started_at_millis, persist_native_completion_cas_db,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
-            let recorded = plan.stamp().recorded;
-            let outcome = plan.outcome();
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -381,9 +380,7 @@ pub mod projection {
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
-            if let Some((row, body)) =
-                source.zip(plan.done_body().filter(|body| !body.trim().is_empty()))
-            {
+            if let Some((row, body)) = source.zip(body.filter(|body| !body.trim().is_empty())) {
                 let binding = crate::services::channel_roles::resolve_role_binding(
                     ChannelId::new(channel),
                     row.channel_name.as_deref(),
@@ -423,7 +420,7 @@ pub mod projection {
                 }
             }
             let messages = std::iter::once(id)
-                .chain(recorded.steered.iter().copied())
+                .chain(steered.iter().copied())
                 .filter(|id| {
                     outcome == crate::db::turns::TerminalOutcome::Completed
                         && discord::reaction_lifecycle::is_real_discord_message_id_value(*id)
@@ -433,7 +430,7 @@ pub mod projection {
                 channel,
                 primary: id,
                 execution: execution.to_string(),
-                evidence: format!("{}:{:?}", lease.key.nonce, plan.fingerprint),
+                evidence: format!("{}:{fingerprint:?}", lease.key.nonce),
                 messages,
             };
             let owners = (self.0.restart.native_channel_owners.get())
@@ -448,11 +445,7 @@ pub mod projection {
                 }
             }
             crate::services::agy_acp::steering::delivered(
-                pool,
-                lease.key,
-                execution,
-                &receipt,
-                recorded.usage,
+                pool, lease.key, execution, &receipt, usage,
             )
             .await
             .map_err(|error| error.to_string())?;
