@@ -15,7 +15,8 @@ store-failure-output = true
 flaky-fail-status = "failure"
 
 [test-groups]
-serial-pg = { max-threads = 1 }
+serial-pg-a = { max-threads = 1 }
+serial-pg-b = { max-threads = 1 }
 serial-other = { max-threads = 1 }
 
 [profile.ci]
@@ -30,6 +31,13 @@ test-threads = 4
 slow-timeout = { period = "180s", terminate-after = 2 }
 # A child that keeps the output handles open after the parent exits is a failure, not a pass.
 leak-timeout = { period = "2s", result = "fail" }
+
+[[profile.ci.overrides]]
+filter = '''
+binary_id(=agentdesk) & test(/_pg$/) &
+    test(/^services::discord::(router|commands|dl_turn_presence_test_host|dl_herdr_terminate_test_host|tui_prompt_relay)::/)
+'''
+test-group = "serial-pg-a"
 
 [[profile.ci.overrides]]
 # Keep PG and unclassified tests serial. Exempt audited pure modules and read-only source checks.
@@ -47,7 +55,7 @@ test(/_pg$/) & not (
         not test(/discord|tui_o|herdr|tmux/))
 )
 '''
-test-group = "serial-pg"
+test-group = "serial-pg-b"
 
 [[profile.ci.overrides]]
 filter = '''
