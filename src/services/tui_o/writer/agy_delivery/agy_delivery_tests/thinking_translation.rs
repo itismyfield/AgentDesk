@@ -5,7 +5,7 @@ use axum::Json;
 use axum::routing::{MethodRouter, post};
 use serde_json::{Value, json};
 
-use super::super::recovery::{close_for_clear, translations_of};
+use super::super::recovery::close_for_clear;
 use super::super::translate::{Translations, tests::serve};
 use super::*;
 use crate::services::agy_acp::relay::launch::{RecordedObserver, recover_prompt};
@@ -15,23 +15,31 @@ use crate::services::agy_acp::relay::output::{
 use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::shadow::THINKING_LABEL;
-use crate::services::tui_o::store::agy_delivery::{Journal, survey};
+use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
 use crate::services::tui_o::writer::confirm::READ_TIMEOUT;
 use crate::test_support::wait::poll_within;
+
+impl super::super::live::LatePort for Wire {
+    fn late_port(&self) -> Self {
+        Wire {
+            messages: self.messages.clone(),
+            ..Wire::default()
+        }
+    }
+}
 
 const ENGLISH: &str = "Checking the status of the current request.";
 const KOREAN: &str = "현재 요청의 상태를 확인합니다.";
 
 struct Recorded {
     root: tempfile::TempDir,
-    key: TurnKey,
     lease: TurnLease,
     gate: OwnershipGate,
 }
 
 impl Recorded {
-    fn new() -> Self {
+    fn new(root: tempfile::TempDir) -> Self {
         let key = TurnKey {
             destination: id(7),
             id: id(100),
@@ -40,8 +48,7 @@ impl Recorded {
         let gate = OwnershipGate::default();
         gate.acquired();
         Self {
-            root: tempfile::tempdir().unwrap(),
-            key,
+            root,
             lease: TurnLease {
                 key,
                 revision: id(1),
@@ -66,6 +73,10 @@ fn output() -> TurnOutput {
     output
 }
 
+fn thought(body: &str) -> String {
+    format!("{THINKING_LABEL}{body}")
+}
+
 fn messages(wire: &Wire) -> Vec<(NonZeroU64, String)> {
     wire.messages
         .lock()
@@ -77,7 +88,7 @@ fn messages(wire: &Wire) -> Vec<(NonZeroU64, String)> {
 
 #[tokio::test]
 async fn translated_thought_card_survives_subsequent_capture_and_restart() {
-    let f = Recorded::new();
+    let f = Recorded::new(tempfile::tempdir().unwrap());
     let root = f.root.path();
     let epoch = f.epoch();
     let execution = Uuid::new_v4();
@@ -86,8 +97,8 @@ async fn translated_thought_card_survives_subsequent_capture_and_restart() {
         LiveReplay::reserve_recorded(root, &f.gate, epoch, f.lease, (execution, &[], None), None)
             .unwrap();
     let mut output = output();
-    let en = format!("{THINKING_LABEL}{ENGLISH}");
-    let ko = format!("{THINKING_LABEL}{KOREAN}");
+    let en = thought(ENGLISH);
+    let ko = thought(KOREAN);
     assert_eq!(
         live.capture(root, &output, None).unwrap(),
         [(0, 0, en.clone())]
@@ -130,13 +141,13 @@ async fn translated_thought_card_survives_subsequent_capture_and_restart() {
 
 #[tokio::test]
 async fn unconfirmed_english_post_keeps_its_witness_when_translation_arrives() {
-    let f = Recorded::new();
+    let f = Recorded::new(tempfile::tempdir().unwrap());
     let root = f.root.path();
     let epoch = f.epoch();
     let execution = Uuid::new_v4();
     let port = Wire::default();
     let output = output();
-    let ko = format!("{THINKING_LABEL}{KOREAN}");
+    let ko = thought(KOREAN);
     let mut live =
         LiveReplay::reserve_recorded(root, &f.gate, epoch, f.lease, (execution, &[], None), None)
             .unwrap();
@@ -148,7 +159,7 @@ async fn unconfirmed_english_post_keeps_its_witness_when_translation_arrives() {
     ));
     let english = messages(&port);
     assert_eq!(english.len(), 1);
-    assert_eq!(english[0].1, format!("{THINKING_LABEL}{ENGLISH}"));
+    assert_eq!(english[0].1, thought(ENGLISH));
     assert!(live.apply_translation(0, 0, ko.clone()).unwrap());
     drop(live);
     let mut live =
@@ -161,77 +172,6 @@ async fn unconfirmed_english_post_keeps_its_witness_when_translation_arrives() {
     assert_eq!(messages(&port), [(english[0].0, ko)]);
     assert_eq!(port.calls.load(Ordering::Relaxed), 1);
     assert_eq!(port.edits.load(Ordering::Relaxed), 1);
-}
-
-#[tokio::test]
-async fn late_translation_after_seal_is_discarded_without_damage() {
-    let f = Recorded::new();
-    let root = f.root.path();
-    let epoch = f.epoch();
-    let execution = Uuid::new_v4();
-    let port = Wire::default();
-    let mut live =
-        LiveReplay::reserve_recorded(root, &f.gate, epoch, f.lease, (execution, &[], None), None)
-            .unwrap();
-    let output = output();
-    live.capture(root, &output, None).unwrap();
-    live.drain_all(&port, &Delivery).await.unwrap();
-    drop(live);
-    let plan = Plan::record(
-        Seal {
-            steered: Vec::new(),
-            key: f.key,
-            last_seq: 41,
-            terminal: Terminal::Done {
-                conversation: f.key.nonce,
-                sha256: hash(&output.body),
-                body: output.body.clone(),
-                split_version: 1,
-            },
-        },
-        None,
-        Some("-# 완료".into()),
-    )
-    .unwrap();
-    Journal::live_recorded(root, f.lease, (execution, &[], None), None, false)
-        .unwrap()
-        .seal(plan.stamp())
-        .unwrap();
-    let path = f.dir().join("100.json");
-    let sealed = std::fs::read(&path).unwrap();
-    let mut live =
-        LiveReplay::open_recorded(root, &f.gate, epoch, f.lease, execution, None).unwrap();
-    assert!(
-        !live
-            .apply_translation(0, 0, format!("{THINKING_LABEL}{KOREAN}"))
-            .unwrap()
-    );
-    drop(live);
-    assert_eq!(std::fs::read(path).unwrap(), sealed);
-    assert_eq!(survey(root, 7).unwrap().len(), 1);
-    assert!(
-        finish_recorded(
-            root,
-            &f.gate,
-            epoch,
-            &plan,
-            &port,
-            &Delivery,
-            &Effects::default()
-        )
-        .await
-        .unwrap()
-    );
-    let contents: Vec<_> = messages(&port).into_iter().map(|(_, text)| text).collect();
-    assert_eq!(
-        contents,
-        [
-            format!("{THINKING_LABEL}{ENGLISH}"),
-            output.body,
-            "-# 완료".into()
-        ]
-    );
-    assert_eq!(port.edits.load(Ordering::Relaxed), 0);
 }
 
 const SECOND: &str = "Verifying the pending card before the final reply.";
@@ -250,10 +190,7 @@ struct Resumed {
 
 impl Resumed {
     async fn new() -> Self {
-        let turn = Recorded {
-            root: tempfile::tempdir_in("/tmp").unwrap(),
-            ..Recorded::new()
-        };
+        let turn = Recorded::new(tempfile::tempdir_in("/tmp").unwrap());
         let (root, lease) = (turn.root.path().to_owned(), turn.lease);
         let (relay_dir, fifo) = (root.join("relay"), root.join("held"));
         let mkfifo = std::process::Command::new("mkfifo").arg(&fifo).status();
@@ -339,7 +276,7 @@ printf '%s\n' '{}'"#,
 
     async fn recorded(&self, body: &str) -> RecordedPrompt {
         let read = async || {
-            output::recorded_prompt(&self.relay_dir, &self.header, self.turn.key)
+            output::recorded_prompt(&self.relay_dir, &self.header, self.turn.lease.key)
                 .map_err(|error| error.to_string())?
                 .filter(|prompt| prompt.output.body == body)
                 .ok_or_else(|| "prompt is still behind".to_owned())
@@ -354,6 +291,12 @@ printf '%s\n' '{}'"#,
     async fn write_second(&self) {
         self.proceed();
         self.recorded("Part one. Part two.").await;
+    }
+
+    async fn translate_first(&self) {
+        let mut live = self.live();
+        assert!(live.apply_translation(0, 0, thought(KOREAN)).unwrap());
+        live.drain_all(&self.port, &Delivery).await.unwrap();
     }
 
     fn edits(&self) -> usize {
@@ -452,22 +395,18 @@ async fn optional_translation_read_failure_is_consumed_before_terminal_delivery(
     for read_failure in [true, false] {
         let turn = Resumed::new().await;
         let message = messages(&turn.port)[0].0;
-        let mut live = turn.live();
-        live.apply_translation(0, 0, format!("{THINKING_LABEL}{KOREAN}"))
-            .unwrap();
         if read_failure {
             *turn.port.unavailable.lock().unwrap() = Some((message, false));
         } else {
             *turn.port.next.lock().unwrap() = Some(Post::NotSent("refused".into()));
         }
-        live.drain_all(&turn.port, &Delivery).await.unwrap();
-        drop(live);
+        turn.translate_first().await;
         *turn.port.unavailable.lock().unwrap() = Some((message, true));
         turn.write_second().await;
         turn.proceed();
         await_within(turn.settle(), READ_TIMEOUT).await;
         let delivered = messages(&turn.port);
-        assert_eq!(delivered[0].1, format!("{THINKING_LABEL}{ENGLISH}"));
+        assert_eq!(delivered[0].1, thought(ENGLISH));
         assert_eq!(delivered[2].1, "Part one. Part two.");
         assert_eq!(turn.effects.releases.get(), 1);
         turn.running.await.unwrap().unwrap();
@@ -497,34 +436,83 @@ async fn resumed_turn_translates_restart_backlog_and_resumed_thought_once() {
     }
 }
 
+async fn delayed_translation(
+    slow: &'static str,
+    translated: &'static str,
+) -> (
+    impl Drop,
+    tokio::sync::mpsc::UnboundedReceiver<bool>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (requested, requests) = tokio::sync::mpsc::unbounded_channel();
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let answered = Arc::new(Mutex::new(Some(answered)));
+    let live = translate_with(post(async move |Json(body): Json<Value>| {
+        let matches = body["prompt"].as_str().unwrap().contains(slow);
+        let first = matches.then(|| answered.lock().unwrap().take()).flatten();
+        let _ = requested.send(matches);
+        let Some(first) = first else {
+            return std::future::pending().await;
+        };
+        first.await.unwrap();
+        Json(json!({"content": translated}))
+    }))
+    .await;
+    (live, requests, answer)
+}
+
 #[tokio::test]
-async fn resumed_turn_settles_without_waiting_for_translation_or_reediting() {
-    let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel::<Value>();
-    let silent = post(async move |Json(body): Json<Value>| {
-        requested.send(body["prompt"].clone()).unwrap();
-        std::future::pending::<()>().await
-    });
-    let _live = translate_with(silent).await;
-    let resume = async {
-        let turn = Resumed::new().await;
-        let mut live = turn.live();
-        let translated = format!("{THINKING_LABEL}{KOREAN}");
-        assert!(live.apply_translation(0, 0, translated).unwrap());
-        live.drain_all(&turn.port, &Delivery).await.unwrap();
-        drop(live);
+async fn completed_turn_releases_next_input_before_last_thought_translation_edits_its_receipt() {
+    let (_live, mut requests, answer) = delayed_translation(SECOND, SECOND_KO).await;
+    let turn = Resumed::new().await;
+    turn.translate_first().await;
+    turn.effects.queued.set(true);
+    let finish = async {
         turn.write_second().await;
-        let mut asked = String::new();
-        tokio::join!(turn.settle(), async {
-            while !asked.contains(SECOND) {
-                let request = await_within(requests.recv(), WAIT_CAP).await.unwrap();
-                asked.push_str(request.as_str().unwrap());
-            }
-            turn.proceed();
-        });
-        assert!(!asked.contains(ENGLISH));
-        turn.assert_delivered([KOREAN, SECOND], 1).await;
+        assert!(
+            await_within(requests.recv(), WAIT_CAP).await.unwrap(),
+            "re-requested first thought"
+        );
+        turn.shows(SECOND).await;
+        let original = messages(&turn.port)[1].0;
+        turn.proceed();
+        original
     };
-    await_within(resume, WAIT_CAP).await;
+    let (_, original) = await_within(async { tokio::join!(turn.settle(), finish) }, WAIT_CAP).await;
+    assert_eq!(turn.effects.releases.get(), 1);
+    assert_eq!(turn.effects.claims.get(), 1);
+    assert_eq!(turn.edits(), 1);
+    assert_eq!(turn.thoughts(), [KOREAN, SECOND]);
+    let mut expected = messages(&turn.port);
+    assert_eq!(expected[1], (original, thought(SECOND)));
+    assert_eq!(expected[2].1, "Part one. Part two.");
+    let state = survey(turn.turn.root.path(), 7).unwrap().remove(0);
+    assert_eq!(state.ended, Some(Stage::Complete));
+    assert_eq!(
+        expected.last().unwrap().1,
+        state.restore_plan().unwrap().footer.payload
+    );
+    let ledger = turn.turn.dir().join("100.json");
+    let sealed = std::fs::read(&ledger).unwrap();
+    let translated = thought(SECOND_KO);
+    let applied = turn.live().apply_translation(1, 0, translated.clone());
+    assert!(!applied.unwrap());
+    expected[1].1 = translated;
+    let decoy = Evidence {
+        id: id(2000),
+        channel: 7,
+        bot: 9,
+        content: thought(SECOND),
+    };
+    expected.push((decoy.id, decoy.content.clone()));
+    turn.port.messages.lock().unwrap().push(decoy);
+    answer
+        .send(())
+        .expect("normal completion cancelled the last translation");
+    turn.shows(SECOND_KO).await;
+    assert_eq!(messages(&turn.port), expected);
+    assert_eq!(std::fs::read(ledger).unwrap(), sealed);
+    turn.running.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -567,20 +555,7 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
         (ENGLISH, KOREAN, true),
         (SECOND, SECOND_KO, true),
     ] {
-        let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel();
-        let (answer, answered) = tokio::sync::oneshot::channel::<()>();
-        let answered = Arc::new(Mutex::new(Some(answered)));
-        let _live = translate_with(post(async move |Json(body): Json<Value>| {
-            let first = body["prompt"].as_str().unwrap().contains(slow);
-            let first = first.then(|| answered.lock().unwrap().take()).flatten();
-            let Some(answered) = first else {
-                return std::future::pending().await;
-            };
-            requested.send(()).unwrap();
-            answered.await.unwrap();
-            Json(json!({"content": translated}))
-        }))
-        .await;
+        let (_live, mut requests, answer) = delayed_translation(slow, translated).await;
         let resume = async {
             let turn = Resumed::new().await;
             let unconfirmed = slow == SECOND;
@@ -592,11 +567,11 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
                     id: id(999),
                     channel: 7,
                     bot: 9,
-                    content: format!("{THINKING_LABEL}{SECOND}"),
+                    content: thought(SECOND),
                 });
             }
             let (settled, ()) = tokio::join!(turn.recover(), async {
-                await_within(requests.recv(), WAIT_CAP).await.unwrap();
+                while !await_within(requests.recv(), WAIT_CAP).await.unwrap() {}
                 tokio::time::pause();
                 tokio::time::advance(std::time::Duration::from_secs(11)).await;
                 tokio::time::resume();
@@ -604,9 +579,9 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
             assert!(!settled);
             assert!(!turn.thoughts().iter().any(|text| text == translated));
             answer.send(()).unwrap();
-            let mut others = Translations::new();
+            let mut others = Translations::default();
             if ended_between_windows {
-                let owner = translations_of((turn.turn.key, turn.header.execution_nonce));
+                let owner = Translations::of((turn.turn.lease.key, turn.header.execution_nonce));
                 await_within(async { owner.lock().await.ready().await }, WAIT_CAP).await;
                 let other = |i| {
                     (
@@ -626,6 +601,7 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
                     .unwrap()
                     .retain(|message| message.id != id(999));
                 turn.settle().await;
+                turn.shows(translated).await;
                 assert!(Arc::try_unwrap(owner).is_ok());
             } else {
                 tokio::join!(turn.settle(), async {
@@ -636,7 +612,8 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
             }
             let thoughts =
                 [ENGLISH, SECOND].map(|text| if text == slow { translated } else { text });
-            turn.assert_delivered(thoughts, 1).await;
+            turn.assert_delivered(thoughts, usize::from(!ended_between_windows))
+                .await;
         };
         await_within(resume, WAIT_CAP * 2).await;
     }
@@ -659,19 +636,19 @@ async fn aborted_translation_never_answers_another_turn_with_the_same_thought() 
         }))
         .await;
         let Resumed { turn, header, .. } = Resumed::new().await;
-        let open = (turn.key, header.execution_nonce);
+        let open = (turn.lease.key, header.execution_nonce);
         let thought = vec![(0, 0, ENGLISH.to_owned())];
-        translations_of(open).lock().await.start(thought.clone());
+        Translations::of(open).lock().await.start(thought.clone());
         await_within(requests.recv(), WAIT_CAP).await.unwrap();
         if cleared {
             close_for_clear(turn.root.path(), &turn.gate, turn.epoch(), 7, open.1)
                 .await
                 .unwrap();
         } else {
-            translations_of(open).lock().await.abort();
+            *Translations::of(open).lock().await = Translations::default();
         }
         await_within(answer.closed(), READ_TIMEOUT).await;
-        let mut next = Translations::new();
+        let mut next = Translations::default();
         next.start(thought);
         await_within(next.ready(), WAIT_CAP).await;
         assert_eq!(next.next_ready(), Some((0, 0, SECOND_KO.into())));
@@ -716,7 +693,7 @@ async fn resumed_turn_observes_output_between_snapshot_and_attach() {
     let turn = Resumed::new().await;
     let open = turn.recorded("Part one. ").await;
     turn.write_second().await;
-    let relay = (turn.relay_dir.as_path(), &turn.header, turn.turn.key);
+    let relay = (turn.relay_dir.as_path(), &turn.header, turn.turn.lease.key);
     let authority = (&turn.turn.gate, turn.turn.epoch());
     let mut first = FirstObserved(None);
     let recovered = recover_prompt(relay, &open, None, authority, &mut first);

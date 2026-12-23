@@ -9,7 +9,6 @@ use super::events::record;
 use super::items::{self, Item};
 use super::runs::open;
 use super::{Control, Workspaces, conflict, fresh, invalid, lock, write};
-use crate::domain::pipeline::Executor;
 use crate::utils::dag;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -151,16 +150,16 @@ pub async fn transfer(
         };
         items::write(&mut tx, &next).await?;
         let mut open = open(&mut tx, next.uid, true, workspaces).await?;
-        open.case.release(|run| run.executor == Executor::Decision);
-        let epoch = open.case.control_epoch;
-        let runs = open.case.runs.iter_mut().filter(|run| run.open());
-        let kept = runs.map(|run| run.control_epoch = epoch).count();
-        if kept > 0 && sides[1].control != Control::Running {
-            let refused = conflict(
-                "target_stopped",
-                "멈춘 프로젝트로는 도는 일감을 옮기지 않습니다.",
-            );
-            return Err(refused.with_context("item", next.id));
+        open.case.release(|_| false);
+        for run in open.case.runs.iter_mut().filter(|run| run.open()) {
+            if sides[1].control != Control::Running {
+                let rule = "멈춘 프로젝트로는 도는 일감을 옮기지 않습니다.";
+                return Err(conflict("target_stopped", rule).with_context("item", next.id));
+            }
+            run.control_epoch = open.case.control_epoch;
+            if let Some(ask) = &mut run.input.ask {
+                ask.caps.remove("project");
+            }
         }
         open.save(&mut tx, actor).await?;
         lead = lead.or((next.id == id).then_some(next));
