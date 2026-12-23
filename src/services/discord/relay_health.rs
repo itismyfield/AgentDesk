@@ -34,6 +34,7 @@ enum_labels!(
         StaleThreadProof => "stale_thread_proof",
         OrphanPendingToken => "orphan_pending_token",
         QueueBlocked => "queue_blocked",
+        QueueParked => "queue_parked",
     }
     pub fn as_str(self) -> &'static str
 );
@@ -111,6 +112,7 @@ pub struct RelayHealthSnapshot {
     pub mailbox_turn_started_at_ms: Option<i64>,
     pub mailbox_turn_age_secs: Option<u64>,
     pub queue_depth: usize,
+    pub queue_parked: bool,
     pub pending_discord_callback_msg_id: Option<u64>,
     pub pending_thread_proof: bool,
     pub parent_channel_id: Option<u64>,
@@ -145,6 +147,7 @@ impl RelayHealthSnapshot {
             mailbox_turn_started_at_ms: None,
             mailbox_turn_age_secs: None,
             queue_depth: 0,
+            queue_parked: false,
             pending_discord_callback_msg_id: None,
             pending_thread_proof: false,
             parent_channel_id: None,
@@ -157,6 +160,14 @@ impl RelayHealthSnapshot {
             unread_bytes: None,
             desynced: false,
             stale_thread_proof: false,
+        }
+    }
+
+    fn waiting_queue_state(&self) -> RelayStallState {
+        if self.queue_parked {
+            RelayStallState::QueueParked
+        } else {
+            RelayStallState::QueueBlocked
         }
     }
 
@@ -279,13 +290,13 @@ impl RelayStallClassifier {
         }
 
         if snapshot.queue_depth > 0 && !snapshot.has_live_relay_evidence() {
-            return RelayStallState::QueueBlocked;
+            return snapshot.waiting_queue_state();
         }
 
         match snapshot.active_turn {
             RelayActiveTurn::ExplicitBackground => RelayStallState::ExplicitBackgroundWork,
             RelayActiveTurn::Foreground => RelayStallState::ActiveForegroundStream,
-            RelayActiveTurn::None if snapshot.queue_depth > 0 => RelayStallState::QueueBlocked,
+            RelayActiveTurn::None if snapshot.queue_depth > 0 => snapshot.waiting_queue_state(),
             RelayActiveTurn::None => RelayStallState::Healthy,
         }
     }
@@ -663,6 +674,25 @@ mod tests {
                     ..RelayHealthSnapshot::test_snapshot()
                 },
                 RelayStallState::QueueBlocked,
+            ),
+            (
+                "inputs past their retry cap are parked, not blocked",
+                RelayHealthSnapshot {
+                    queue_depth: 2,
+                    queue_parked: true,
+                    ..RelayHealthSnapshot::test_snapshot()
+                },
+                RelayStallState::QueueParked,
+            ),
+            (
+                "parked inputs beside a live idle pane are parked, not blocked",
+                RelayHealthSnapshot {
+                    queue_depth: 1,
+                    queue_parked: true,
+                    tmux_alive: Some(true),
+                    ..RelayHealthSnapshot::test_snapshot()
+                },
+                RelayStallState::QueueParked,
             ),
         ];
 
