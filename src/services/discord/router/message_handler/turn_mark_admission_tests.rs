@@ -151,7 +151,8 @@ async fn intake_at_provider(resumed: bool, user_text: &str) -> String {
             &shared,
             &ProviderKind::Codex,
             channel,
-        ).await;
+        )
+        .await;
         assert!(
             matches!(
                 await_within(body, WAIT_CAP).await.unwrap(),

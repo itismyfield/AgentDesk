@@ -714,7 +714,14 @@ mod pre_key_row {
             let turn = StreamingTurn {
                 shared: Some(&shared),
                 cancel: token.clone(),
-                ..StreamingTurn::test_fixture(None, &ProviderKind::Claude, &host, channel.get(), None, "our input")
+                ..StreamingTurn::test_fixture(
+                    None,
+                    &ProviderKind::Claude,
+                    &host,
+                    channel.get(),
+                    None,
+                    "our input",
+                )
             };
             let failure = failure
                 .finish_attempt(&turn, watch, Err(Failure::before_key(HELD)), None)

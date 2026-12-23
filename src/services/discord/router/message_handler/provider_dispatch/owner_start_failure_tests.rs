@@ -324,7 +324,9 @@ async fn fixture(failure: &'static str, confirmed: u8) {
                 Signal::Wake => {
                     crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
                 }
-                Signal::ThirdStart => panic!("third A start: failure budget did not retain the original"),
+                Signal::ThirdStart => {
+                    panic!("third A start: failure budget did not retain the original")
+                }
                 Signal::Payload(id, frame) => {
                     payloads.push((id, frame));
                     if id == B {
@@ -450,8 +452,7 @@ async fn fixture(failure: &'static str, confirmed: u8) {
         if confirmed > 0 { 1 } else { 2 }
     );
     assert_eq!(
-        notices,
-        1,
+        notices, 1,
         "A retention is separate from placeholders and B output"
     );
     assert_eq!(error_cards, 0, "start failures use the NotSent arm");

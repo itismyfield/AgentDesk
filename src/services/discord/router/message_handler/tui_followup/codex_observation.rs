@@ -12,11 +12,7 @@ pub(in crate::services::discord::router::message_handler) fn observe_codex_tui_r
     let runtime_binding = tmux_session_name.and_then(codex_binding);
     use crate::services::codex_tui::rollout_tail::observe_rollout_turn_state;
     use crate::services::tui_turn_state::TuiTurnState;
-    match select_rollout(
-        current_path,
-        provider_session_id,
-        runtime_binding.as_ref(),
-    ) {
+    match select_rollout(current_path, provider_session_id, runtime_binding.as_ref()) {
         Rollout::Named(path) => observe_rollout_turn_state(&path),
         Rollout::Newest(path) => match observe_rollout_turn_state(&path) {
             state if state.is_busy() => state,
@@ -83,7 +79,8 @@ fn select_rollout(
         }
         return Rollout::Named(rollout_path.to_path_buf());
     }
-    let Some(sessions_dir) = crate::services::codex_tui::rollout_tail::default_codex_sessions_dir() else {
+    let Some(sessions_dir) = crate::services::codex_tui::rollout_tail::default_codex_sessions_dir()
+    else {
         return Rollout::Unresolved;
     };
     if let Some(provider_session_id) = provider_session_id

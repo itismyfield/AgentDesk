@@ -107,13 +107,8 @@ fn idle_case(stop: bool) {
             plan.row.as_ref().map(|row| &row.record)
         );
         assert_eq!(
-            claude_handoff::observe_busy(
-                CHANNEL,
-                fx.logical(),
-                &host,
-                &intake.shared.token_hash
-            )
-            .state(),
+            claude_handoff::observe_busy(CHANNEL, fx.logical(), &host, &intake.shared.token_hash)
+                .state(),
             crate::services::claude_tui::host_input::busy::BusyState::Held
         );
         assert_eq!(intake.mailbox.has_active_turn().await, Ok(false));
@@ -151,11 +146,7 @@ fn idle_case(stop: bool) {
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
-        assert_eq!(
-            row["state"],
-            "retired",
-            "{result:?}"
-        );
+        assert_eq!(row["state"], "retired", "{result:?}");
         let state = intake
             .mailbox
             .v2_request(|slot| slot.as_ref().unwrap().json())

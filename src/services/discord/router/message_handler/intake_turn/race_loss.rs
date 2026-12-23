@@ -388,7 +388,13 @@ pub(super) async fn handle_race_loss_enqueue(
             "race_loss_message_queued",
         )
         .await;
-        if !crate::services::discord::router::intake_gate::original_still_queued(shared, channel_id, user_msg_id).await {
+        if !crate::services::discord::router::intake_gate::original_still_queued(
+            shared,
+            channel_id,
+            user_msg_id,
+        )
+        .await
+        {
             crate::services::discord::queue_marker::note_removed_current(
                 shared,
                 http,

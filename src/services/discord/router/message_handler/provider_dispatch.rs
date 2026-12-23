@@ -97,43 +97,43 @@ pub(super) struct StreamingTurn<'a> {
 #[cfg(all(test, unix))]
 impl<'a> StreamingTurn<'a> {
     fn test_fixture(
-    pool: Option<&'a sqlx::PgPool>,
-    provider: &'a ProviderKind,
-    host: &'a TurnHost,
-    channel: u64,
-    pane: Option<&'a str>,
-    prompt: &'a str,
-) -> Self {
-    Self {
-        #[cfg(unix)]
-        native_context: None,
-        pool,
-        registration_origin: None,
-        agy_foreground: None,
-        shared: None,
-        provider,
-        prompt,
-        session_id: None,
-        working_dir: "/tmp",
-        system_prompt: None,
-        allowed_tools: &[],
-        cancel: Arc::new(CancelToken::new()),
-        codex_observation: None,
+        pool: Option<&'a sqlx::PgPool>,
+        provider: &'a ProviderKind,
+        host: &'a TurnHost,
+        channel: u64,
+        pane: Option<&'a str>,
+        prompt: &'a str,
+    ) -> Self {
+        Self {
+            #[cfg(unix)]
+            native_context: None,
+            pool,
+            registration_origin: None,
+            agy_foreground: None,
+            shared: None,
+            provider,
+            prompt,
+            session_id: None,
+            working_dir: "/tmp",
+            system_prompt: None,
+            allowed_tools: &[],
+            cancel: Arc::new(CancelToken::new()),
+            codex_observation: None,
 
-        tmux_session_name: pane,
-        teardown: None,
-        host,
-        channel_id: channel,
-        model: None,
-        native_fast_mode: None,
-        effort: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
-        compact_token_limit: None,
-        force_fresh: false,
-        submission: None,
+            tmux_session_name: pane,
+            teardown: None,
+            host,
+            channel_id: channel,
+            model: None,
+            native_fast_mode: None,
+            effort: None,
+            compact_percent: None,
+            compact_lower_bound_tokens: 0,
+            compact_token_limit: None,
+            force_fresh: false,
+            submission: None,
+        }
     }
-}
 }
 
 pub(super) async fn observe_codex_turn(

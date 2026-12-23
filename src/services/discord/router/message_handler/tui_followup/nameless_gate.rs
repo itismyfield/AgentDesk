@@ -20,13 +20,19 @@ pub(super) async fn nameless_promote_blocked(
         }
     }
     let nameless = crate::services::discord::host_defer_gate::nameless_channel_deferred;
-    nameless(shared, provider, channel_id.get()).await && kept_host_blocks(shared, provider, channel_id, None).await
+    nameless(shared, provider, channel_id.get()).await
+        && kept_host_blocks(shared, provider, channel_id, None).await
 }
 
 async fn kept_host_blocks(
-    shared: &Arc<SharedData>, provider: &ProviderKind, channel_id: serenity::ChannelId, name: Option<&str>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: serenity::ChannelId,
+    name: Option<&str>,
 ) -> bool {
-    if Box::pin(returns_to_tmux(shared, provider, channel_id)).await { return false; }
+    if Box::pin(returns_to_tmux(shared, provider, channel_id)).await {
+        return false;
+    }
     #[cfg(unix)]
     if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
         return !Box::pin(local_legacy_start_ready(shared, provider, channel_id, name)).await;

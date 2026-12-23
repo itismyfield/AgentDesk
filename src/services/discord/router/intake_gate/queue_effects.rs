@@ -48,9 +48,10 @@ pub(in crate::services::discord::router) async fn original_still_queued(
     channel: serenity::ChannelId,
     message: serenity::MessageId,
 ) -> bool {
-    queued_interventions(shared, channel).await.iter().any(|item| {
-        item.message_id == message || item.source_message_ids.contains(&message)
-    })
+    queued_interventions(shared, channel)
+        .await
+        .iter()
+        .any(|item| item.message_id == message || item.source_message_ids.contains(&message))
 }
 
 /// #3182: add the queue-pending reaction (📬 standalone / ➕ merged) and

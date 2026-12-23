@@ -63,9 +63,7 @@ pub(crate) fn claude_mcp_config_arg() -> Option<String> {
 }
 
 #[cfg(test)]
-pub(crate) fn claude_mcp_config_arg_from_config(
-    config: &Config,
-) -> Option<String> {
+pub(crate) fn claude_mcp_config_arg_from_config(config: &Config) -> Option<String> {
     let servers = resolved_mcp_servers(config);
     claude_mcp_config_arg_from_servers(&servers)
 }
@@ -172,10 +170,9 @@ fn claude_mcp_config_arg_from_servers(
     .ok()
 }
 
-fn resolved_mcp_servers(
-    config: &Config,
-) -> BTreeMap<String, ResolvedMcpServer> {
-    config.mcp_servers
+fn resolved_mcp_servers(config: &Config) -> BTreeMap<String, ResolvedMcpServer> {
+    config
+        .mcp_servers
         .iter()
         .filter_map(|(name, server)| resolve_mcp_server(name, server))
         .map(|server| (server.name.clone(), server))

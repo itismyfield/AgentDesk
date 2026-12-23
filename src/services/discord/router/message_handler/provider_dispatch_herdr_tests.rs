@@ -884,7 +884,14 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
     };
     let mut turn = StreamingTurn {
         working_dir: "/fixture",
-        ..StreamingTurn::test_fixture(Some(&pool), &ProviderKind::Claude, &host, CHANNEL, None, "question")
+        ..StreamingTurn::test_fixture(
+            Some(&pool),
+            &ProviderKind::Claude,
+            &host,
+            CHANNEL,
+            None,
+            "question",
+        )
     };
     for effort in [
         None,

@@ -70,9 +70,15 @@ fn strip_subtext(content: &str) -> String {
 fn truncate_reply_content(content: &str, max_len: usize) -> String {
     let trim = |s: &str, budget: usize| {
         let mut end = budget.min(s.len());
-        while !s.is_char_boundary(end) { end -= 1; }
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
         let prefix = &s[..end];
-        let end = (end < s.len()).then(|| prefix.rfind('\n')).flatten().filter(|cut| *cut >= budget / 2).unwrap_or(end);
+        let end = (end < s.len())
+            .then(|| prefix.rfind('\n'))
+            .flatten()
+            .filter(|cut| *cut >= budget / 2)
+            .unwrap_or(end);
         s[..end].to_owned()
     };
     let mut text = trim(content, max_len);
@@ -201,7 +207,12 @@ mod tests {
     #[test]
     fn newest_context_wins_the_budget_and_a_short_heading_keeps_its_body() {
         let body = format!("h\n{}", "한".repeat(200));
-        let preceding = [("newest", body.as_str()), ("second", &body), ("third", &body), ("oldest", &body)];
+        let preceding = [
+            ("newest", body.as_str()),
+            ("second", &body),
+            ("third", &body),
+            ("oldest", &body),
+        ];
         let reply = format_reply_context("target", 1, &body, &[], &preceding).unwrap();
         assert!(!reply.contains("oldest:"));
         assert!(reply.find("third:").unwrap() < reply.find("second:").unwrap());

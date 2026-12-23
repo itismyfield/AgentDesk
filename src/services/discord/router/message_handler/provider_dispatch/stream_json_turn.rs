@@ -249,11 +249,7 @@ fn acp_eligible(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool 
     matches!(dialect, StreamJsonDialectId::Agy)
         && turn.registration_origin == Some(false)
         && registered
-        && crate::services::agy_acp::plan::allows_input(
-            true,
-            turn.provider,
-            false,
-        )
+        && crate::services::agy_acp::plan::allows_input(true, turn.provider, false)
 }
 
 pub(super) fn request(turn: &StreamingTurn<'_>) -> Result<ProviderTurnRequest, String> {

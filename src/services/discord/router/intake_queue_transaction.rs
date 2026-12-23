@@ -78,8 +78,14 @@ pub(super) struct SoftInterventionSpec {
 impl SoftInterventionSpec {
     pub(super) fn into_intervention(self) -> Intervention {
         let mut intervention = super::response_format::build_race_requeued_intervention(
-            self.author_id, self.message_id, self.text, false, self.reply_context,
-            self.has_reply_boundary, self.merge_consecutive, self.pending_uploads,
+            self.author_id,
+            self.message_id,
+            self.text,
+            false,
+            self.reply_context,
+            self.has_reply_boundary,
+            self.merge_consecutive,
+            self.pending_uploads,
         );
         intervention.author_is_bot = self.author_is_bot;
         intervention
@@ -211,7 +217,9 @@ where
         };
         Some(PendingReactionRepair {
             emoji,
-            delivered: effects.apply_pending_reaction(channel_id, message_id, emoji).await,
+            delivered: effects
+                .apply_pending_reaction(channel_id, message_id, emoji)
+                .await,
         })
     } else if !failed && duplicate {
         effects
@@ -221,12 +229,19 @@ where
         None
     };
     let pending_reaction = match repair {
-        Some(PendingReactionRepair { emoji, delivered: true }) => {
+        Some(PendingReactionRepair {
+            emoji,
+            delivered: true,
+        }) => {
             steps.push("pending_reaction_applied");
             format!("apply:{emoji}")
         }
-        Some(PendingReactionRepair { delivered: false, .. }) => {
-            effects.notify_pending_reaction_failure(channel_id, message_id).await;
+        Some(PendingReactionRepair {
+            delivered: false, ..
+        }) => {
+            effects
+                .notify_pending_reaction_failure(channel_id, message_id)
+                .await;
             "skip:failed".to_string()
         }
         None if failed => "skip:failed".to_string(),
@@ -242,13 +257,23 @@ where
         steps.push("idle_kickoff_scheduled");
     }
 
-    let committed_steps = if steps.is_empty() { "none".to_string() } else { steps.join(",") };
+    let committed_steps = if steps.is_empty() {
+        "none".to_string()
+    } else {
+        steps.join(",")
+    };
     let refusal_reason = if !failed && !accepted {
-        refusal_reason.map(EnqueueRefusalReason::as_str).unwrap_or("none")
+        refusal_reason
+            .map(EnqueueRefusalReason::as_str)
+            .unwrap_or("none")
     } else {
         "none"
     };
-    let persistence_error = outcome.mailbox_outcome.persistence_error.as_deref().unwrap_or("none");
+    let persistence_error = outcome
+        .mailbox_outcome
+        .persistence_error
+        .as_deref()
+        .unwrap_or("none");
     macro_rules! log_commit {
         ($level:ident, $message:literal) => {
             tracing::$level!(
@@ -265,7 +290,10 @@ where
         };
     }
     if failed {
-        log_commit!(warn, "discord intake queue transaction finished with failed commit");
+        log_commit!(
+            warn,
+            "discord intake queue transaction finished with failed commit"
+        );
     } else {
         log_commit!(info, "discord intake queue transaction committed");
     }
@@ -430,7 +458,10 @@ pub(super) mod tests {
             let (notices, operations) = if reaction_succeeds {
                 (vec![], vec!["enqueue", "reaction", "checkpoint"])
             } else {
-                (vec![(channel, message)], vec!["enqueue", "reaction", "notice", "checkpoint"])
+                (
+                    vec![(channel, message)],
+                    vec!["enqueue", "reaction", "notice", "checkpoint"],
+                )
             };
             assert!(outcome.accepted());
             assert_eq!(outcome.mailbox_outcome.merged, merged);
@@ -483,20 +514,32 @@ pub(super) mod tests {
                 ..Default::default()
             };
             let outcome = commit_soft_intervention_transaction(
-                &mut effects, request(IntakeQueueCommitOptions::idle_backlog())
-            ).await;
+                &mut effects,
+                request(IntakeQueueCommitOptions::idle_backlog()),
+            )
+            .await;
             assert!(!outcome.accepted());
             assert!(!outcome.failed());
             assert!(!outcome.checkpoint_advanced());
-            assert_eq!(effects.reactions, [(serenity::ChannelId::new(42), serenity::MessageId::new(100), '📬')]);
+            assert_eq!(
+                effects.reactions,
+                [(
+                    serenity::ChannelId::new(42),
+                    serenity::MessageId::new(100),
+                    '📬'
+                )]
+            );
             assert!(effects.checkpoints.is_empty());
             assert_eq!(effects.idle_kickoffs, 1);
             assert_eq!(effects.fallback_notices.len(), usize::from(!delivered));
-            assert_eq!(effects.operations, if delivered {
-                vec!["enqueue", "repair", "kickoff"]
-            } else {
-                vec!["enqueue", "repair", "notice", "kickoff"]
-            });
+            assert_eq!(
+                effects.operations,
+                if delivered {
+                    vec!["enqueue", "repair", "kickoff"]
+                } else {
+                    vec!["enqueue", "repair", "notice", "kickoff"]
+                }
+            );
         }
         let mut effects = FakeEffects {
             enqueue_outcome: MailboxEnqueueOutcome {
@@ -506,11 +549,12 @@ pub(super) mod tests {
             ..Default::default()
         };
         let outcome = commit_soft_intervention_transaction(
-            &mut effects, request(IntakeQueueCommitOptions::idle_backlog())
-        ).await;
+            &mut effects,
+            request(IntakeQueueCommitOptions::idle_backlog()),
+        )
+        .await;
         assert!(outcome.failed());
         assert_eq!(effects.operations, ["enqueue", "kickoff"]);
         assert_eq!(effects.idle_kickoffs, 1);
     }
-
 }

@@ -632,7 +632,14 @@ fn start_tmux_turn(
         session_id: Some(session),
         working_dir: dir.to_str().unwrap(),
         cancel,
-        ..StreamingTurn::test_fixture(None, &provider, &host, rig.channel, Some(&rig.name), &front.1.text)
+        ..StreamingTurn::test_fixture(
+            None,
+            &provider,
+            &host,
+            rig.channel,
+            Some(&rig.name),
+            &front.1.text,
+        )
     };
     let (sender, receiver) = std::sync::mpsc::channel();
     if let Some(driver) = driver(&sender) {

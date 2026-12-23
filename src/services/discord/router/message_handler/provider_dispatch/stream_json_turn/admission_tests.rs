@@ -57,7 +57,14 @@ fn human_turn(workdir: &std::path::Path) -> StreamingTurn<'_> {
         agy_foreground: Some(input),
         working_dir: workdir.to_str().unwrap(),
         cancel,
-        ..StreamingTurn::test_fixture(None, &ProviderKind::Antigravity, &TurnHost::Tmux, DESTINATION, None, "hello")
+        ..StreamingTurn::test_fixture(
+            None,
+            &ProviderKind::Antigravity,
+            &TurnHost::Tmux,
+            DESTINATION,
+            None,
+            "hello",
+        )
     }
 }
 

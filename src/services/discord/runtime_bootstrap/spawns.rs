@@ -420,7 +420,10 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                         );
                         continue;
                     }
-                    bot_runtime::persist_last_message_checkpoints(&shared_for_deferred, &provider_for_deferred);
+                    bot_runtime::persist_last_message_checkpoints(
+                        &shared_for_deferred,
+                        &provider_for_deferred,
+                    );
                     if cancellation_guard.cancelled() {
                         continue;
                     }

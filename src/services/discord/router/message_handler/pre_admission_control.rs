@@ -164,8 +164,7 @@ pub(super) async fn resolve(
     match route(provider, has_preloaded_uploads, user_text) {
         PreAdmissionRoute::Continue => PreAdmission::Continue,
         control => {
-            if !super::super::super::is_internal_message_id(user_msg_id)
-            {
+            if !super::super::super::is_internal_message_id(user_msg_id) {
                 tv_clear_current(
                     shared,
                     http,

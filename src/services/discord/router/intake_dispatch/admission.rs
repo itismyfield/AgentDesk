@@ -349,7 +349,10 @@ pub(super) async fn admit_after_remote_check(
         _ => None,
     };
     let mut admission = if let Some(target_instance_id) = retained_fence {
-        IntakeAdmission::DeferredOpenRoute { target_instance_id, prepared_uploads: Vec::new() }
+        IntakeAdmission::DeferredOpenRoute {
+            target_instance_id,
+            prepared_uploads: Vec::new(),
+        }
     } else {
         admission_for_decision(
             authority_channel_opt_in,

@@ -12,8 +12,7 @@ pub(crate) use super::turn_start::{
 };
 use super::turn_start::{
     emit_planned_session_strategy, log_session_strategy_diagnostic, put_back_session_retry_context,
-    refresh_session_strategy_after_pending_reset,
-    release_mailbox_after_hosted_tui_busy_pre_submit,
+    refresh_session_strategy_after_pending_reset, release_mailbox_after_hosted_tui_busy_pre_submit,
     release_mailbox_after_placeholder_post_failure, take_and_merge_wip_warning,
     take_session_retry_context, try_intake_runtime_transition_after_redirect,
 };
@@ -104,10 +103,8 @@ pub(in crate::services::discord) fn thread_inheritance_for_tests(
     )
 }
 use self::tui_followup::*;
+use self::turn_lifecycle::cleanup_terminal_delivery_marker_after_turn_start;
 pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
-use self::turn_lifecycle::{
-    cleanup_terminal_delivery_marker_after_turn_start,
-};
 use self::watchdog::*;
 
 type IntakeClaimContext<'a> = (Option<&'a str>, &'a ProviderKind, LaunchState<'a>);

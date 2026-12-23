@@ -39,7 +39,6 @@ pub(super) async fn defer_owned_front(
         user_msg_id,
         placeholder_msg_id,
         turn_start_attempt,
-
     } = context;
     let started = shared.turn_start_times.get(&channel_id).map(|at| *at);
     let finish = crate::services::discord::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
@@ -92,7 +91,6 @@ pub(super) async fn finalize_enqueue(
         user_msg_id,
         placeholder_msg_id,
         turn_start_attempt,
-
     } = context;
     let accepted = present_or_accepted(outcome);
     if outcome.enqueued {
@@ -126,7 +124,6 @@ pub(super) async fn finalize_enqueue(
             shared,
             http,
             (channel_id, user_msg_id, placeholder_msg_id),
-
             outcome.refusal_reason,
         )
         .await;

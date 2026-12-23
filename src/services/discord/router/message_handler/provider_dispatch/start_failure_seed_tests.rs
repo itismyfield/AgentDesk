@@ -125,7 +125,14 @@ mod unwind {
         let turn = StreamingTurn {
             shared: Some(&shared),
             cancel: token.clone(),
-            ..StreamingTurn::test_fixture(None, &ProviderKind::Claude, &host, channel.get(), None, "exact original")
+            ..StreamingTurn::test_fixture(
+                None,
+                &ProviderKind::Claude,
+                &host,
+                channel.get(),
+                None,
+                "exact original",
+            )
         };
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let reply: super::super::owner_input::Reply = Arc::new({

@@ -21,10 +21,13 @@ pub(crate) async fn admit_text_intake(
                 detail: crate::config::remote_agents::LOCAL_BLOCKED.into(),
             },
         },
-        Err(_) => IntakeAdmission::Transient(super::TransientIntake::Postgres("remote mailbox history"), Vec::new()),
+        Err(_) => IntakeAdmission::Transient(
+            super::TransientIntake::Postgres("remote mailbox history"),
+            Vec::new(),
+        ),
         Ok(false) => match intake_route::unread_writer(submission.provider.as_str(), channel) {
-           Some(remote) => leave_unread(remote),
-           None => super::admission::admit_after_remote_check(deps, submission).await,
+            Some(remote) => leave_unread(remote),
+            None => super::admission::admit_after_remote_check(deps, submission).await,
         },
     };
     let reason =

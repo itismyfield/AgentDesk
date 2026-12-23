@@ -124,7 +124,13 @@ pub async fn historical_message(pool: Option<&PgPool>, message_id: u64) -> Resul
         .contains(&message_id))
 }
 
-pub async fn local_input_excluded(pool: Option<&PgPool>, channel: u64, message_id: u64) -> Result<bool, Error> {
-    if remote_agents::binding(channel).is_some() { return Ok(true); }
+pub async fn local_input_excluded(
+    pool: Option<&PgPool>,
+    channel: u64,
+    message_id: u64,
+) -> Result<bool, Error> {
+    if remote_agents::binding(channel).is_some() {
+        return Ok(true);
+    }
     historical_message(pool, message_id).await
 }

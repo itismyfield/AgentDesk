@@ -644,8 +644,7 @@ async fn submit_busy_front(
     let claim =
         claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
     // The running turn's token learns the attempt before its paste can land a row.
-    if let (None, Some(token), Some(attempt)) = (&row, &active, owner.attempt["nonce"].as_str())
-    {
+    if let (None, Some(token), Some(attempt)) = (&row, &active, owner.attempt["nonce"].as_str()) {
         token.native_stop.register_busy_child(attempt);
     }
     if let (Some(row), Some(active), Some(attempt)) = (row, active, owner.attempt["nonce"].as_str())
@@ -1177,7 +1176,16 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             Err(error)
         }
         (_, Err(error)) if error.proof() == Refusal::BeforeKey(Cause::WriterBoot) => {
-            hold_writer_boot(&holder, channel, &held, Some(&shared), &shared.provider, kept.as_ref(), || {}).await;
+            hold_writer_boot(
+                &holder,
+                channel,
+                &held,
+                Some(&shared),
+                &shared.provider,
+                kept.as_ref(),
+                || {},
+            )
+            .await;
             Err(error)
         }
         (_, Err(_)) if writer.is_some() => {
@@ -1212,7 +1220,8 @@ async fn hold_writer_boot(
     hold_start(mailbox, channel, front).await;
     after_hold();
     if crate::services::tui_o::writer::host::channel_accepts(channel.get())
-        && intake_route::for_input_placement(provider.as_str(), channel.get()).await == IntakeRoute::Gateway
+        && intake_route::for_input_placement(provider.as_str(), channel.get()).await
+            == IntakeRoute::Gateway
         && let Some(shared) = runtime
     {
         wake(shared, channel);

@@ -555,11 +555,7 @@ async fn isolated(kind: &str) {
         ino,
     };
     let pane = server
-        .terminal(
-            &path,
-            if absorption { "absorb" } else { "yes" },
-            "N1",
-        )
+        .terminal(&path, if absorption { "absorb" } else { "yes" }, "N1")
         .await;
     let log = Arc::new(Log {
         events: Mutex::default(),
@@ -760,7 +756,10 @@ async fn isolated(kind: &str) {
             key: format!("attempt-{first}"),
         };
         let attempt = state.settlement().attempt(&id).unwrap();
-        assert_eq!(attempt.phase.outcome().unwrap().disposition, Disposition::Executed);
+        assert_eq!(
+            attempt.phase.outcome().unwrap().disposition,
+            Disposition::Executed
+        );
         let registrations = state.native_evidence_registrations();
         let original = registrations
             .iter()
@@ -774,7 +773,6 @@ async fn isolated(kind: &str) {
                 "N1-1".to_owned()
             }]
         );
-
     }
     if absorption {
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE target=$1 AND source='retained_input_notice'")

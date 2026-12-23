@@ -191,7 +191,8 @@ impl HttpStart {
             channel.get(),
             reservation.inner.user_msg_id().get(),
         )
-        .await.map_err(|error| Internal(error.to_string()))?
+        .await
+        .map_err(|error| Internal(error.to_string()))?
         {
             return Err(InvalidTarget(
                 crate::config::remote_agents::LOCAL_BLOCKED.into(),

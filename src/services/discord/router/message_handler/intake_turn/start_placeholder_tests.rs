@@ -201,7 +201,11 @@ async fn blocked_host(channel: u64) -> Host {
 
 impl Host {
     /// The user's message through the real intake entry, as the local router hands it over.
-    async fn intake_result(&self, message: MessageId, uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads) -> Result<IntakeExecution, Error> {
+    async fn intake_result(
+        &self,
+        message: MessageId,
+        uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    ) -> Result<IntakeExecution, Error> {
         let request = IntakeRequest {
             intake_outbox_id: None,
             channel_id: self.channel,
@@ -221,13 +225,8 @@ impl Host {
             turn_kind: TurnKind::Foreground,
             preserve_on_cancel: false,
         };
-        let entry = execute_intake_turn_core(
-            &self.discord.mock.http,
-            &self.shared,
-            "",
-            request,
-            uploads,
-        );
+        let entry =
+            execute_intake_turn_core(&self.discord.mock.http, &self.shared, "", request, uploads);
         tokio::time::timeout(Duration::from_secs(30), entry)
             .await
             .expect("intake returns")
@@ -389,18 +388,37 @@ async fn attachment_failure_releases_the_claim_clock_reaction_and_fresh_anchor()
     if !child(concat!(
         "services::discord::router::message_handler::intake_turn::start_placeholder::tests::",
         "attachment_failure_releases_the_claim_clock_reaction_and_fresh_anchor"
-    )) { return; }
+    )) {
+        return;
+    }
     let host = blocked_host(7_290_400).await;
     let message = MessageId::new(7_290_401);
-    host.shared.turn_view_reconciler.record_test_reactions(host.discord.mock.http.clone());
+    host.shared
+        .turn_view_reconciler
+        .record_test_reactions(host.discord.mock.http.clone());
     let count = host.shared.restart.global_active.load(Ordering::Relaxed);
-    let uploads = vec!["test attachment".into(); crate::services::cluster::attachment_transfer::store::MAX_FILES + 1];
-    assert!(matches!(host.intake_result(message, uploads).await, Err(error) if error.to_string().contains("too many upload references")));
+    let uploads = vec![
+        "test attachment".into();
+        crate::services::cluster::attachment_transfer::store::MAX_FILES + 1
+    ];
+    assert!(
+        matches!(host.intake_result(message, uploads).await, Err(error) if error.to_string().contains("too many upload references"))
+    );
     let slot = crate::services::discord::mailbox_snapshot(&host.shared, host.channel).await;
     assert!(slot.active_user_message_id.is_none());
-    assert_eq!(host.shared.restart.global_active.load(Ordering::Relaxed), count);
+    assert_eq!(
+        host.shared.restart.global_active.load(Ordering::Relaxed),
+        count
+    );
     assert!(!host.shared.turn_start_times.contains_key(&host.channel));
-    let pending: Vec<_> = host.shared.turn_view_reconciler.ops().into_iter().filter(|op| op.target.message_id == message && op.emoji == '⏳').map(|op| op.add).collect();
+    let pending: Vec<_> = host
+        .shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.target.message_id == message && op.emoji == '⏳')
+        .map(|op| op.add)
+        .collect();
     assert_eq!(pending, [true, false]);
     assert_eq!(host.discord.messages(), host.discord.seeded);
     assert_eq!(host.dispatches(), 0);
@@ -412,21 +430,66 @@ async fn race_lost_input_keeps_its_queue_marker_without_a_queue_card() {
     if !child(concat!(
         "services::discord::router::message_handler::intake_turn::start_placeholder::tests::",
         "race_lost_input_keeps_its_queue_marker_without_a_queue_card"
-    )) { return; }
-    use super::super::race_loss::{handle_race_loss_enqueue, QueuedIntakeCause};
+    )) {
+        return;
+    }
+    use super::super::race_loss::{QueuedIntakeCause, handle_race_loss_enqueue};
     let host = blocked_host(7_290_500).await;
     let channel = host.channel;
     let message = MessageId::new(7_290_501);
     let http = &host.discord.mock.http;
-    host.shared.turn_view_reconciler.record_test_reactions(http.clone());
+    host.shared
+        .turn_view_reconciler
+        .record_test_reactions(http.clone());
     let handle = host.shared.mailbox(channel);
-    assert!(handle.try_start_turn(Arc::new(CancelToken::new()), UserId::new(7), MessageId::new(7_290_499)).await);
+    assert!(
+        handle
+            .try_start_turn(
+                Arc::new(CancelToken::new()),
+                UserId::new(7),
+                MessageId::new(7_290_499)
+            )
+            .await
+    );
     let route = super::super::adk_thread::resolve(&host.shared, channel, None);
-    handle_race_loss_enqueue(http, &host.shared, "", &host.provider, channel, channel, TurnKind::Foreground, UserId::new(7),
-        message, "waiting", &None, false, false, &[], false, false, QueuedIntakeCause::RaceLoss, route).await.unwrap();
+    handle_race_loss_enqueue(
+        http,
+        &host.shared,
+        "",
+        &host.provider,
+        channel,
+        channel,
+        TurnKind::Foreground,
+        UserId::new(7),
+        message,
+        "waiting",
+        &None,
+        false,
+        false,
+        &[],
+        false,
+        false,
+        QueuedIntakeCause::RaceLoss,
+        route,
+    )
+    .await
+    .unwrap();
     assert_eq!(host.queued().await, [message.get()]);
-    assert!(host.shared.queued.queued_placeholders.get(&(channel,message)).is_none());
-    let marker: Vec<_> = host.shared.turn_view_reconciler.ops().into_iter().filter(|op| op.target.message_id == message && op.emoji == '📬').map(|op| op.add).collect();
+    assert!(
+        host.shared
+            .queued
+            .queued_placeholders
+            .get(&(channel, message))
+            .is_none()
+    );
+    let marker: Vec<_> = host
+        .shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.target.message_id == message && op.emoji == '📬')
+        .map(|op| op.add)
+        .collect();
     assert_eq!(marker, [true]);
     host.shared.mailboxes.remove_fixture_for_test(channel);
 }

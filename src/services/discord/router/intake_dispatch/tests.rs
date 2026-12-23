@@ -181,8 +181,10 @@ async fn mailbox_history_storage_failure_defers_instead_of_rejecting_local_input
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
     let http = Arc::new(serenity::Http::new("test"));
     let submission = submission_for_admission(ChannelId::new(4_350_961), 4_350_962);
-    assert!(matches!(super::admit_text_intake(&deps(&http, &shared), &submission).await,
-        IntakeAdmission::Transient(super::TransientIntake::Postgres(_), uploads) if uploads.is_empty()));
+    assert!(
+        matches!(super::admit_text_intake(&deps(&http, &shared), &submission).await,
+        IntakeAdmission::Transient(super::TransientIntake::Postgres(_), uploads) if uploads.is_empty())
+    );
 }
 
 fn deps<'a>(

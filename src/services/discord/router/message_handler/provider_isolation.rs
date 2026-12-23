@@ -155,7 +155,8 @@ fn prelaunch_inflight_runtime_seed_from_paths(
     codex_raw_seed: Option<(String, u64)>,
 ) -> (Option<String>, Option<String>, Option<String>, u64) {
     if prelaunch_runtime_kind == Some(RuntimeHandoffKind::CodexTui)
-        && let Some((path,end)) = codex_raw_seed {
+        && let Some((path, end)) = codex_raw_seed
+    {
         return (
             Some(tmux_name.to_string()),
             session_exists.then_some(path),

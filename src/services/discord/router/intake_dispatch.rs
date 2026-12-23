@@ -53,9 +53,11 @@ mod tests;
 #[cfg(any(test, feature = "test-support"))]
 mod upload_take;
 
-pub(in crate::services::discord::router) use attachment::{prepare_admitted_live_attachments, restore_thread_session};
 pub(in crate::services::discord) use attachment::prepare_catch_up_uploads;
 pub(crate) use attachment::resolve_attachment_admission;
+pub(in crate::services::discord::router) use attachment::{
+    prepare_admitted_live_attachments, restore_thread_session,
+};
 pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer_boot_held};
 use notice::notify_blocked_intake;
 #[cfg(unix)]

@@ -361,7 +361,14 @@ impl Rig {
         ) -> T,
     ) -> T {
         let host = TurnHost::Tmux;
-        let turn = StreamingTurn::test_fixture(self.pool.get(), provider, &host, self.channel, pane, PROMPT);
+        let turn = StreamingTurn::test_fixture(
+            self.pool.get(),
+            provider,
+            &host,
+            self.channel,
+            pane,
+            PROMPT,
+        );
         let (sender, _receiver) = std::sync::mpsc::channel();
         let _entered = self.runtime.enter();
         run(turn, sender)
@@ -834,7 +841,8 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
             None,
         )
         .unwrap();
-        let turn = StreamingTurn::test_fixture(None, &provider, &host, channel, Some(&name), PROMPT);
+        let turn =
+            StreamingTurn::test_fixture(None, &provider, &host, channel, Some(&name), PROMPT);
         let state = turn.cancel.prepare_herdr_interrupt(
             provider.clone(),
             &HostedOwner {
