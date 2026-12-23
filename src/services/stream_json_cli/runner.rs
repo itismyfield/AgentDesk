@@ -53,7 +53,7 @@ pub fn run_prepared(
 }
 
 #[cfg(all(test, unix))]
-mod agy_print_tests;
+mod agy_recording_tests;
 
 fn run_prepared_with_clock(
     prepared: PreparedCommand,

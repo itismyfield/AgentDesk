@@ -26,8 +26,6 @@ const BUSY_TURN: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"con
 
 const RETIRED_EXECUTOR: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '@D@/log'\nexit 1\n";
 
-/// A scripted pane with a busy transcript, the Claude binding naming it, and the switch forced for
-/// its channel until dropped.
 pub(crate) struct HostedPaneRig {
     _registry: crate::services::session_host::herdr_registry::ForcedRegistry,
     _admission: crate::services::herdr_admission::ForcedAdmission,

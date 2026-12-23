@@ -375,8 +375,6 @@ async fn front_context(
     }
 }
 
-/// A front into the running turn; the grant is spent only for a live busy pane, and the drive
-/// waits for the input's settlement, not the AI turn.
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn hand_busy(
     (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),

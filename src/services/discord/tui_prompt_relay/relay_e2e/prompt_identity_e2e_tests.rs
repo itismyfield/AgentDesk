@@ -1,5 +1,3 @@
-//! Hook-announced Claude prompts through the real relay and a mock Discord.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -290,8 +288,6 @@ async fn an_aliased_hook_broadcast_twice_is_announced_once() {
     drop(hooks);
 }
 
-/// A relay that returned before its POST leaves no id behind, so the same hook sent
-/// again once the owner is back is announced.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hook_resent_after_a_relay_without_a_post_is_announced_once() {
     let tmux = "AgentDesk-claude-5845-resent-hook";

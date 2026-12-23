@@ -5,16 +5,16 @@ use std::sync::{LazyLock, Mutex};
 static REVISIONS: LazyLock<Mutex<HashMap<String, Option<u64>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     // REVISIONS critical sections open on this thread; other test threads may hold it meanwhile.
     static REVISIONS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct RevisionsHeld;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl RevisionsHeld {
     fn enter() -> Self {
         REVISIONS_HELD.with(|depth| depth.set(depth.get() + 1));
@@ -22,7 +22,7 @@ impl RevisionsHeld {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for RevisionsHeld {
     fn drop(&mut self) {
         REVISIONS_HELD.with(|depth| depth.set(depth.get() - 1));
@@ -30,7 +30,7 @@ impl Drop for RevisionsHeld {
 }
 
 pub(crate) fn invalidate_source(key: &str) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let _held = RevisionsHeld::enter();
     let mut revisions = REVISIONS.lock().unwrap_or_else(|error| error.into_inner());
     let revision = revisions.entry(key.to_owned()).or_insert(Some(0));
@@ -39,7 +39,7 @@ pub(crate) fn invalidate_source(key: &str) {
 
 /// The revision [`invalidate_source`] last left for `key`; `None` once it overflowed.
 pub(crate) fn revision(key: &str) -> Option<u64> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let _held = RevisionsHeld::enter();
     REVISIONS
         .lock()

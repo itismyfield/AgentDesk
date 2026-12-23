@@ -42,7 +42,6 @@ pub struct RuntimePorts {
     pub consent_endpoint: fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
 }
 
-/// #3038 cluster F — serialized placeholder edits.
 pub struct PlaceholderState {
     /// Lifecycle FSM + edit coalescer for live-turn placeholder cards (#1255).
     /// Serializes concurrent edits to the same placeholder message_id across

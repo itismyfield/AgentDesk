@@ -326,14 +326,20 @@ pub fn append_completed_episode(
     channel_id: u64,
     user_msg_id: u64,
     turn_nonce: Option<&str>,
-) {
-    let path = ledger_path(provider, channel_id).expect("test ledger path");
-    append_at(&path, user_msg_id, turn_nonce, now_epoch_ms()).expect("test ledger entry");
+) -> Result<(), String> {
+    let path = ledger_path(provider, channel_id).ok_or("test ledger path missing")?;
+    append_at(&path, user_msg_id, turn_nonce, now_epoch_ms())
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn append_completed_turn(provider: &ProviderKind, channel_id: u64, user_msg_id: u64) {
-    append_completed_episode(provider, channel_id, user_msg_id, None);
+pub fn append_completed_turn(
+    provider: &ProviderKind,
+    channel_id: u64,
+    user_msg_id: u64,
+) -> Result<(), String> {
+    append_completed_episode(provider, channel_id, user_msg_id, None)
 }
 
 #[cfg(test)]

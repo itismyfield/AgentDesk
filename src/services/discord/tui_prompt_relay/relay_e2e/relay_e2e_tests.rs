@@ -359,7 +359,6 @@ impl RelayE2eHarness {
             "ADK_INTAKE_ROUTING_MODE",
             std::path::Path::new("disabled"),
         );
-        // Dispatched turns must not reach a host `claude` or host config.
         let variable = match provider {
             ProviderKind::Antigravity => "AGENTDESK_AGY_PATH",
             _ => "AGENTDESK_CLAUDE_PATH",
@@ -559,7 +558,6 @@ impl RelayE2eHarness {
         subscribe_turn_completion_events(&self.shared)
     }
 
-    /// Placeholder POSTs seen by the mock.
     pub(super) fn placeholder_posts(&self) -> usize {
         self.mock.placeholder_posts.load(Ordering::SeqCst)
     }

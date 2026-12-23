@@ -123,7 +123,7 @@ pub(super) fn clear_channel_state(
         return refused("queue_read_only");
     }
     if active == ActivePolicy::Release
-        && let Err(error) = super::episode_identity::permit_ordinary_release(state)
+        && let Err(error) = state.permit_ordinary_release()
     {
         tracing::debug!(channel_id = channel_id.get(), %error, "clear native input control was refused");
         return refused("native_input");

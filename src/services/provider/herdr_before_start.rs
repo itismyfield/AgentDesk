@@ -99,7 +99,6 @@ impl HerdrInterruptState {
     }
 }
 
-/// Runs only on the blocking executor thread, after all Result exits converge.
 pub fn finish_execution(token: Option<&CancelToken>) {
     if !herdr_stop_settlement_available() {
         return;

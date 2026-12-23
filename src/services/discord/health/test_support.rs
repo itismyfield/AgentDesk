@@ -1,5 +1,3 @@
-//! Durable-record fingerprints and shared fixtures for health tests.
-
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};

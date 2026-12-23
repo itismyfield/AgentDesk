@@ -49,8 +49,6 @@ pub(super) struct SlashExchange {
     pub(super) original: Option<Value>,
 }
 
-/// Counters and gates over the mock endpoint.
-///
 /// `unhandled` records every request that reached the 404 fallback, so a
 /// production call the mock cannot answer fails an assertion instead of
 /// silently degrading a scenario into a weaker one.
@@ -59,8 +57,6 @@ pub(crate) struct DiscordMockState {
     nonces: Arc<Mutex<NonceMessages>>,
     pub(super) placeholder_posts: Arc<AtomicUsize>,
     pub(crate) local_note_posts: Arc<AtomicUsize>,
-    /// When set, the next non-placeholder POST waits for `release_held_note`
-    /// after signalling `note_held`.
     pub(super) hold_next_note: Arc<AtomicBool>,
     pub(super) note_held: Arc<Notify>,
     pub(super) release_held_note: Arc<Notify>,

@@ -60,8 +60,6 @@ struct Text {
 }
 
 impl Overlap {
-    /// With a running turn unless `idle`; an idle row's pane reads as a restored shell,
-    /// so the clear's recovery retires it under the transition.
     async fn bind(rig: &herdr::P11TerminationRig, idle: bool) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;

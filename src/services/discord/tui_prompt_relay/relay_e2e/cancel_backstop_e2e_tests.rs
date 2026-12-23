@@ -1,5 +1,3 @@
-//! A queued input restored after a restart reaches the production kickoff.
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;

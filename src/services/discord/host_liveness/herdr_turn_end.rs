@@ -92,7 +92,6 @@ pub(in crate::services::discord) async fn confirmed(
     }
 }
 
-/// Reads a token's own terminal for mailbox recovery.
 fn observed_own_terminal(
     channel: u64,
     logical: &str,
@@ -127,8 +126,6 @@ fn observed_own_terminal(
     })
 }
 
-/// The pane's latest logged Source when this token's execution logged it; a later Pending, refusal
-/// or another execution's record leaves none.
 fn canonical_source(
     channel: u64,
     logical: &str,
@@ -158,7 +155,6 @@ fn opened_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     Some((meta.dev(), meta.ino()))
 }
 
-/// Where this token's turn starts when the provider's reader policy replays it to a terminal.
 fn replayed_start(
     provider: &ProviderKind,
     file: &mut std::fs::File,

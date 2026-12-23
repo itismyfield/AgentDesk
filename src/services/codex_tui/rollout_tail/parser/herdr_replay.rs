@@ -1,5 +1,3 @@
-//! A Herdr Codex turn re-read under the tail's acceptance.
-
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 

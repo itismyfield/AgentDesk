@@ -413,7 +413,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
                 let observed = tmux_session_observed;
                 return stop_result::native_preserved(path, runtime.queue_depth, free, observed);
             }
-            // A stop that was not a legacy one leaves the turn's session to its owner.
             if runtime.inflight == InflightDisposition::PreservedByHostGuard {
                 return kept_by_host_guard(tmux_session_observed);
             }

@@ -1,4 +1,3 @@
-/// A Herdr start held before its first key.
 mod unwind {
     use super::super::*;
     use crate::db::dispatched_sessions::hosted_execution::HostedOwner;

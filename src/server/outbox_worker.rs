@@ -1,5 +1,3 @@
-//! Background drain for durable message outbox.
-
 pub(super) mod claim;
 pub(super) mod settle;
 

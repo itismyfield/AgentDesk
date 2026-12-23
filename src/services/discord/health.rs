@@ -273,10 +273,6 @@ fn agy_gateway_restarting(shared: &SharedData) -> bool {
 }
 
 impl HealthRegistry {
-    #[cfg(test)]
-    pub(in crate::services::discord) fn age_for_tests(&mut self, seconds: i64) {
-        self.started_at_unix = chrono::Utc::now().timestamp() - seconds;
-    }
     pub fn new() -> Self {
         runtime_registry::install_owner_actor();
         // A live registry implies the observer hook, so every registry install path publishes.
@@ -422,19 +418,6 @@ impl HealthRegistry {
     /// to register (#5449).
     pub(super) fn registration_generation(&self) -> u64 {
         self.registrations.load(Ordering::Acquire)
-    }
-
-    #[cfg(all(test, unix))]
-    pub(in crate::services::discord) async fn shared_for_provider(
-        &self,
-        provider: &ProviderKind,
-    ) -> Option<Arc<SharedData>> {
-        self.providers
-            .lock()
-            .await
-            .iter()
-            .find(|entry| entry.name.eq_ignore_ascii_case(provider.as_str()))
-            .map(|entry| entry.shared.clone())
     }
 
     pub(crate) async fn shared_for_provider_on_channel(

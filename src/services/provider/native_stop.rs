@@ -9,7 +9,6 @@ pub struct State {
     first_key: Arc<FirstKeyGate>,
 }
 
-/// The fresh writer's first-key gate: ungated, no key yet, stopped before a key, or keyed.
 #[derive(Default)]
 pub struct FirstKeyGate(AtomicU8);
 
@@ -42,7 +41,6 @@ impl FirstKeyGate {
     pub fn stopped_before_key(&self) -> bool {
         self.0.load(Ordering::Acquire) == STOPPED_BEFORE_KEY
     }
-    /// The writer's first key went: the pane may hold this token's input.
     pub fn may_have_written(&self) -> bool {
         self.0.load(Ordering::Acquire) == MAY_HAVE_WRITTEN
     }

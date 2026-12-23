@@ -117,10 +117,6 @@ pub fn mark_process_sessions_stopped_by_pid(_pid: u32) -> Vec<String> {
     Vec::new()
 }
 
-/// #3405: stream-line state machine cluster — `StreamLineState`/`TaskStartInfo`,
-/// `process_claude_transcript_line`, and the synchronous envelope parsers — split verbatim
-/// into the `stream_line` child. Re-exported below so every existing
-/// `crate::services::session_backend::X` path keeps resolving unchanged.
 #[path = "session_backend/stream_line.rs"]
 mod stream_line;
 pub use stream_line::{StreamLineState, process_claude_transcript_line};

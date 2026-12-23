@@ -96,8 +96,6 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
         .await
         .expect("local /model must wake the occupied two-second deferred worker");
     resume.notify_one();
-    // Outlasts the two-second deferred kickoff delay, so an erroneously re-armed
-    // queue kickoff is observable.
     assert!(
         !relay_e2e::wait_until(Duration::from_secs(3), move || {
             Box::pin(async move { owner_race_kick_attempts(channel_id) > 1 })

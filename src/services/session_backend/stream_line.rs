@@ -1,11 +1,3 @@
-//! #3405: stream-line state machine cluster, split verbatim out of
-//! `session_backend.rs`. Owns the per-line JSONL parse state
-//! (`StreamLineState`/`TaskStartInfo`), the single-line processor
-//! (`process_claude_transcript_line`), and the synchronous envelope parsers that turn one
-//! normalized wrapper frame into a `StreamMessage`. The terminal-usage adoption
-//! gate it calls (`adopt_terminal_result_usage`) lives in the sibling
-//! `terminal_usage` child and resolves through the parent glob below.
-
 use super::*;
 use crate::services::agent_protocol::claude_record::{
     ClaudeKind as Kind, ClaudeRecord, OpenPrompts,

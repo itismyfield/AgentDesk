@@ -1,4 +1,3 @@
-//! A headless start's request, its admission checks and its busy-channel handoff.
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
 use crate::domain::agent_handoff::InterruptPolicy;
@@ -360,7 +359,6 @@ impl Request<'_> {
         }
     }
 
-    /// False when an earlier start already consumed this request.
     pub(super) async fn checked_start(
         &self,
         token: &Arc<CancelToken>,

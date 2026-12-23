@@ -12,7 +12,6 @@ fn non_empty_str(value: Option<&Value>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Ages the content and uuid records while preserving other keys' ages.
 #[cfg(any(test, feature = "test-support"))]
 pub fn age_observed_prompt_records_for_tests(
     provider: &str,

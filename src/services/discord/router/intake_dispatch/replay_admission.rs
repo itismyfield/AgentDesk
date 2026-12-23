@@ -1,5 +1,3 @@
-//! Shared replay preflight for every provider input effect.
-
 use crate::db::replay_disposition::receipt::{self, Disposition};
 use crate::db::replay_disposition::write::CanonicalInput;
 use sqlx::PgPool;

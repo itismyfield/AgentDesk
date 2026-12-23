@@ -11,8 +11,6 @@ use super::{RelaySuppressionSender, RolloutFinalizePath};
 use std::path::Path;
 pub(super) mod managed_empty;
 
-/// Shares the native tail's parser and explicit completion policy without its
-/// polling, prompt observation, or heuristic EOF completion.
 #[derive(Debug, Default, Clone)]
 pub struct RolloutRecordDecoder(RolloutParseState);
 

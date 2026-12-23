@@ -24,8 +24,6 @@ fn fresh_id() -> u64 {
         | NEXT.fetch_add(1, Ordering::SeqCst)
 }
 
-/// A runtime on PostgreSQL with its channel bound and startup recovery done; the pane and the
-/// gate are each scenario's own.
 struct Runtime {
     h: RelayE2eHarness,
     _db: TestPostgresDb,

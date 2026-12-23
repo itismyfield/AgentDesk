@@ -32,8 +32,6 @@ impl Adoption {
     }
 }
 
-/// Legacy body sends a candidate let through: `started` moves under the candidate lock as a body
-/// claim passes, `finished` as that send's guard drops.
 #[derive(Debug, Default)]
 struct LegacySends {
     started: AtomicU64,
@@ -41,7 +39,6 @@ struct LegacySends {
     thread_body_fence: Mutex<()>,
 }
 
-/// A Legacy body send under way on its channel, held until its transport is done.
 #[derive(Debug)]
 pub struct LegacySend {
     sends: Arc<LegacySends>,

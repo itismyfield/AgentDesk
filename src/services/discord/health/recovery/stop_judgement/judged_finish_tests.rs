@@ -46,8 +46,6 @@ pub(super) async fn after_judge(channel: ChannelId) {
     }
 }
 
-/// A Claude runtime whose channel runs the process turn `judged`, with the provider session,
-/// start time and soft queue item the stop must leave to a successor.
 pub(crate) struct Channel {
     pub(crate) shared: Arc<SharedData>,
     pub(crate) registry: Arc<HealthRegistry>,
@@ -100,7 +98,6 @@ impl Channel {
         }
     }
 
-    /// The successor `next` holds the channel with its session and start time, untouched.
     pub(crate) async fn assert_successor_kept(&self, next: &Successor, case: &str) {
         let snapshot = discord::mailbox_snapshot(&self.shared, self.channel).await;
         let held = snapshot.cancel_token.as_ref();
@@ -176,8 +173,6 @@ pub(crate) async fn force_kill(
     stop_channel_runtime(shared, &claude(), channel, "rs13", policy, nameless).await
 }
 
-/// Ends the channel's turn, if any, and admits `Y` in one step, as a turn ending while a queued
-/// message starts.
 pub(crate) async fn admit_successor(shared: &SharedData, channel: ChannelId) -> Successor {
     let handle = shared.mailbox(channel);
     let next = Arc::new(CancelToken::new());
@@ -209,8 +204,6 @@ pub(crate) fn run<F: Future>(future: F) -> F::Output {
     runtime.block_on(future)
 }
 
-// A stop whose judged turn ends and whose channel admits a successor during its wait leaves the
-// successor, its queue, session and start time, and sets no latch or completion for it.
 #[test]
 fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
     let _root = crate::config::TestRuntimeRootGuard::new();

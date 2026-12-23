@@ -372,13 +372,6 @@ pub fn emit_intake_placeholder_post_failed(
     );
 }
 
-/// #3813 Phase 1a: record the intake-side latency spans (observation-only) so
-/// the `claim → prep → input` durations are PG-queryable and the
-/// downstream fast-lane tuning (Phase 2) can be made data-backed. `outcome`
-/// is `submitted` (input handed off) or `deferred_busy` (a
-/// pre-submission defer), and each `*_ms` is `None` when its milestone was not
-/// reached — a partial span, never a bogus zero. Emitted at most once per turn
-/// on the intake path (same non-blocking family as `emit_intake_placeholder_post_failed`).
 pub fn emit_intake_latency_spans(
     provider: &str,
     channel_id: u64,

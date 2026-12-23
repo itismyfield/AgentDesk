@@ -1,9 +1,5 @@
 //! #3813 Phase 1a — intake-side latency spans (observation-only).
 //!
-//! Measures the coarse segments of the Discord intake path — turn claimed →
-//! prompt prep done → provider input written — using monotonic
-//! [`std::time::Instant`] deltas.
-//!
 //! This module is PURELY OBSERVATIONAL (design §Phase 1a invariants):
 //!   * durations use monotonic `Instant` only — never wall-clock `SystemTime`,
 //!     so measurements are immune to NTP steps / clock skew;
@@ -14,15 +10,6 @@
 //!     plus one observability event;
 //!   * missing marks (early return / cancel / error before a milestone) render
 //!     as `-`, so a partial span stays legible.
-//!
-//! These spans intentionally measure FINER sub-intervals of the intake work the
-//! existing `[prompt-prep]` `duration_ms` log already times as one number: that
-//! log covers the whole prep window (`intake_turn.rs:1152 → :1865`), whereas the
-//! `claim` / `prep` marks captured here land INSIDE that window,
-//! so the two instruments OVERLAP on the time axis BY DESIGN. Read them
-//! independently — do NOT add `[prompt-prep] duration_ms` and these segments
-//! together (double counting). Only the trailing `prep → input` segment reaches
-//! past the prep window, out to the provider-input handoff.
 
 use std::time::Instant;
 
@@ -38,7 +25,6 @@ pub(super) struct IntakeLatencySpans {
     accepted_at: Instant,
     /// Prompt prep complete (paired with the existing `[prompt-prep]` point).
     prep_done_at: Option<Instant>,
-    /// Provider input handed off.
     input_written_at: Option<Instant>,
 }
 
@@ -61,7 +47,6 @@ impl IntakeLatencySpans {
         self.prep_done_at = Some(Instant::now());
     }
 
-    /// Mark the provider-input handoff.
     pub(super) fn mark_input_written(&mut self) {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Handoff);
         self.input_written_at = Some(Instant::now());
@@ -119,8 +104,6 @@ fn saturating_u64(value: u128) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
-/// Render the `accept→prep=… →input=… total=…` body. Pure and side-effect-free;
-/// missing segments render as `-`.
 fn format_spans(
     accept_to_prep_ms: Option<u128>,
     prep_to_input_ms: Option<u128>,

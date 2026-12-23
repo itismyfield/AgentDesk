@@ -520,7 +520,6 @@ fn force_terminal_failure_matrix_pg() {
         refused_case(&node, conflict("refused", "captured turn runs another dispatch"), 0).await;
         node.finish().await;
 
-        // An execution another node owns is never closed from here.
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,owner_node}', '\"other-node\"'), '{location,execution_node}', '\"other-node\"') WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         node.start_with_waiting_input().await;

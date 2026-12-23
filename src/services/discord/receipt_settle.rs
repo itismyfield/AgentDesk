@@ -1,5 +1,3 @@
-//! Receipts of the executions the native owner settles.
-
 #[cfg(unix)]
 use super::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::provider::ProviderKind;

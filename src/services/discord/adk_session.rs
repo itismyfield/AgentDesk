@@ -694,7 +694,6 @@ pub async fn codex_compact_token_limit(
         .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
 }
 
-/// The percent plus a `(failing, message)` notice when the kv read state just changed.
 fn resolve_codex_compact_percent(
     read: &Result<ContextRows, String>,
     yaml: Option<&crate::config::Config>,

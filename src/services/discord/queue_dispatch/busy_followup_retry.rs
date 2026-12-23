@@ -3,11 +3,11 @@ use serenity::model::id::{ChannelId, MessageId, UserId};
 use super::super::shared_data::SharedData;
 use super::super::turn_finalizer::execution_context::ExecutionContext;
 use super::{MailboxEnqueueOutcome, mailbox_requeue_intervention_front};
-use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{Intervention, SourceMessageQueuedGeneration};
+use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::turn_orchestrator::{
+    EnqueueRefusalReason, Intervention, SourceMessageQueuedGeneration,
+};
 
-/// Front-restores a claimed turn that never started; it predates queued interventions, and the
-/// deferred kickoff prevents hot loops.
 pub async fn requeue_inflight(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
@@ -67,4 +67,94 @@ pub async fn requeue_inflight(
         pending_uploads: turn.followup_pending_uploads.clone(),
     };
     mailbox_requeue_intervention_front(shared, provider, channel_id, intervention).await
+}
+
+pub async fn defer_unstarted_turn(
+    shared: &std::sync::Arc<SharedData>,
+    provider: &ProviderKind,
+    turn: &ExecutionContext,
+    cancel: &std::sync::Arc<CancelToken>,
+    requeue: bool,
+    reason: &'static str,
+) -> bool {
+    let channel = ChannelId::new(turn.channel_id);
+    let requeue = requeue && !turn.silent_turn && turn.delivery_bot.is_none();
+    let transition = if requeue {
+        fence_handback(shared, channel).await
+    } else {
+        None
+    };
+    let finish =
+        super::super::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
+            shared,
+            provider,
+            channel,
+            MessageId::new(turn.user_msg_id),
+            turn.turn_nonce.clone(),
+            std::time::Instant::now(),
+            Some(cancel.clone()),
+        )
+        .await;
+    if let Some(removed) = finish.removed_token {
+        removed.mark_completion_cleanup();
+        removed
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        super::super::saturating_decrement_global_active(shared);
+    }
+    if !requeue {
+        tracing::warn!(
+            channel_id = turn.channel_id,
+            provider = provider.as_str(),
+            accepted = false,
+            "{reason}"
+        );
+        return false;
+    }
+    let queued = Box::pin(requeue_inflight(
+        shared,
+        provider,
+        channel,
+        turn,
+        cancel.input_created_at,
+    ))
+    .await;
+    drop(transition);
+    tracing::warn!(
+        channel_id = turn.channel_id,
+        provider = provider.as_str(),
+        accepted = queued.enqueued,
+        "{reason}"
+    );
+    let accepted = queued.persistence_error.is_none()
+        && (queued.enqueued
+            || queued.merged
+            || matches!(
+                queued.refusal_reason,
+                Some(
+                    EnqueueRefusalReason::SourceIdAlreadyQueued
+                        | EnqueueRefusalReason::LastItemDedup
+                )
+            ));
+    if accepted {
+        super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
+            shared, provider, channel, reason,
+        )
+        .await;
+    }
+    accepted
+}
+
+async fn fence_handback(
+    shared: &SharedData,
+    channel: ChannelId,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let guard = shared.session_transition_locks.acquire(channel).await.ok();
+    if guard.is_none() {
+        tracing::warn!(
+            channel_id = channel.get(),
+            "session transition stayed busy; claim handback runs unfenced"
+        );
+    }
+    guard
 }

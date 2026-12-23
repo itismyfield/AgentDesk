@@ -7,9 +7,6 @@ use super::*;
 /// rejects honest per-call usage.
 const MAX_PLAUSIBLE_PER_CALL_CONTEXT_TOKENS: u64 = 2_000_000;
 
-/// #3344: adopt a terminal `result` frame's nested `usage` into `state`'s
-/// per-call accumulators with provenance + magnitude gating.
-///
 /// Provenance gate (primary): the codex legacy wrapper's `emit_success_result`
 /// ALWAYS stamps top-level `input_tokens`/`output_tokens` (some clients emit a nested
 /// `usage` only), so that marker identifies codex-legacy, whose terminal

@@ -111,8 +111,6 @@ pub(super) async fn stop_judged_channel_runtime(
         "runtime_stop_fallback",
     )
     .await;
-    // Its cleanup done, the stop resumes what its token held back, once; a turn the zombie
-    // release finished was announced by that release.
     if finish.removed_token.is_some() && !release.released {
         let notice = discord::queue_io::input_owner::closed::closed;
         notice(&shared, &provider, channel_id, "runtime_stop_fallback");

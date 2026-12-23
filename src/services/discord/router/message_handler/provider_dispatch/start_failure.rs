@@ -266,7 +266,6 @@ impl Failure {
         let decision = mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("missing owner")?;
-                // A reserve owns every result.
                 if !owner.owns_claim(&self.front, self.number) {
                     return Ok(None);
                 }

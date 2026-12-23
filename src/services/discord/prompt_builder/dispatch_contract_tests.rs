@@ -1,10 +1,20 @@
-use super::manifest::prompt_manifest_content_sha256;
 use super::runtime_guide::template_fixtures::{
     install_prompt_templates, runtime_with_prompt_templates, runtime_with_tool_output_template,
 };
 use super::*;
 use crate::domain::memory::MemoryBackendKind;
 use crate::services::discord::settings::RoleBinding;
+
+pub(super) fn prompt_manifest_content_sha256(content: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(content.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
 
 fn build_prompt_with_optional_manifest_for() -> BuiltSystemPrompt {
     build_system_prompt_with_manifest(

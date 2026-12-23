@@ -205,7 +205,6 @@ pub struct TestHost {
     pub sessions: Mutex<BTreeMap<u64, String>>,
     /// Legacy's custody of a channel as the gateway reads it, as an inflight row; none when unset.
     pub custody: Mutex<CustodyProbe>,
-    /// Legacy's mailbox work for every channel; idle by default.
     pub(crate) busy: std::sync::atomic::AtomicBool,
     pub permit: Mutex<Option<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>>>,
 }

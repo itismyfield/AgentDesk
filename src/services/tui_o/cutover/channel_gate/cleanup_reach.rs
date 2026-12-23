@@ -10,7 +10,6 @@ pub enum CleanupReach {
     Unknown,
 }
 
-/// Peeks ownership without claiming a body or raising an alarm.
 pub fn cleanup_reach(channel: u64) -> CleanupReach {
     if crate::services::tui_o::turn_mode::transcript_turns(channel) {
         return CleanupReach::O;

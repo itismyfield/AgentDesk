@@ -1,4 +1,3 @@
-//! Whether a source is already in an owner's custody.
 use super::custody;
 use crate::db::replay_disposition::write;
 use sqlx::PgPool;

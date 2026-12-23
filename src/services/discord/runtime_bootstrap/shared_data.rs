@@ -36,14 +36,6 @@ pub(super) struct RestoredSessionState<'a> {
     pub(super) fast_mode_reset_channels: &'a [ChannelId],
 }
 
-/// Build all owned `SharedData` fields and wrap in an `Arc`. Side-effecting
-/// initializers (`TurnFinalizer::spawn`,
-/// `runtime_store::allocate_process_generation`, `load_queue_exit_placeholder_clears`,
-/// the `recorded_prompt_ends` and `turn_completion_events` broadcast channels) run here in the exact same order
-/// as the original inline struct literal. `bot_settings`, `services.initial_skills`,
-/// `counters.global_active`, `counters.global_finalizing`, `services.pg_pool`, and
-/// `services.engine` are consumed by move; the `restored.*` slices are borrowed
-/// (they are reused later in run_bot for logging and session-reset bootstrap).
 pub(super) fn run_bot_build_shared_data(
     bot_settings: DiscordBotSettings,
     provider: &ProviderKind,

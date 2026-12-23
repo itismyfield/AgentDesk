@@ -36,7 +36,9 @@ async fn i7441b_unresolved_context_stays_pending_without_completion() {
         f.turn.channel_id,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    store_for_tests(&ProviderKind::Claude, &f.turn).await;
+    store_for_tests(&ProviderKind::Claude, &f.turn)
+        .await
+        .unwrap();
     let pending_path = path(&ProviderKind::Claude, f.turn.channel_id).unwrap();
     let before = std::fs::read(&pending_path).unwrap();
     f.port.messages.lock().unwrap().clear();
@@ -61,7 +63,9 @@ async fn i7441b_pending_recheck_and_failed_ledger_publication_preserve_context()
         f.turn.channel_id,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    store_for_tests(&ProviderKind::Claude, &f.turn).await;
+    store_for_tests(&ProviderKind::Claude, &f.turn)
+        .await
+        .unwrap();
     let pending_path = path(&ProviderKind::Claude, f.turn.channel_id).unwrap();
     let mut replacement = read(&pending_path).unwrap();
     replacement[0].nonce = "new captured context".into();
@@ -136,7 +140,9 @@ async fn renumbered_source_projects_but_a_replaced_one_stays_pending() {
         f.turn.channel_id,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    store_for_tests(&ProviderKind::Claude, &f.turn).await;
+    store_for_tests(&ProviderKind::Claude, &f.turn)
+        .await
+        .unwrap();
     let pending_path = path(&ProviderKind::Claude, f.turn.channel_id).unwrap();
     let mut captured = read(&pending_path).unwrap();
     assert!(captured[0].manifest.take().is_some());
@@ -182,7 +188,9 @@ async fn capture_after_a_reboot_projects_against_the_older_stored_source() {
     let live = file_identity(&std::fs::metadata(&f.source.path).unwrap());
     assert_ne!(live.0, f.source.dev);
     f.turn.file = live;
-    store_for_tests(&ProviderKind::Claude, &f.turn).await;
+    store_for_tests(&ProviderKind::Claude, &f.turn)
+        .await
+        .unwrap();
     let pending_path = path(&ProviderKind::Claude, f.turn.channel_id).unwrap();
     let mut captured = read(&pending_path).unwrap();
     assert_eq!(captured[0].file, Some(live));
@@ -592,7 +600,8 @@ async fn v10_at_key_cap_settles_with_local_and_runner_receipts_pg() {
             "capture pending input",
             store_for_tests(&provider, &fixture.turn),
         )
-        .await;
+        .await
+        .unwrap();
         let pending_path = path(&provider, channel).unwrap();
         let local = crate::services::discord::make_shared_data_for_tests();
         bounded(
@@ -705,7 +714,8 @@ async fn persisted_v8_pending_manifest_settles_after_v9_upgrade() {
         "capture pending manifest",
         store_for_tests(&provider, &fixture.turn),
     )
-    .await;
+    .await
+    .unwrap();
     let pending_path = path(&provider, channel).unwrap();
     let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();
@@ -775,7 +785,8 @@ async fn persist_boundary_manifest(fixture: &Fixture, version: u32) -> PathBuf {
         "capture pending manifest",
         store_for_tests(&provider, &fixture.turn),
     )
-    .await;
+    .await
+    .unwrap();
     let pending_path = path(&provider, channel).unwrap();
     let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();

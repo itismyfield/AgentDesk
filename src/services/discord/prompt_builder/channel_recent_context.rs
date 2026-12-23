@@ -327,9 +327,8 @@ fn render_block(pairs: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::prompt_builder::manifest::{
-        channel_recent_context_manifest_layer, prompt_manifest_content_sha256,
-    };
+    use crate::services::discord::prompt_builder::dispatch_contract_tests::prompt_manifest_content_sha256;
+    use crate::services::discord::prompt_builder::manifest::channel_recent_context_manifest_layer;
 
     const END: &str =
         "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";

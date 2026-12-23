@@ -15,9 +15,6 @@ pub struct PlaceholderKey {
     pub message_id: MessageId,
 }
 
-/// Cap on retained `PlaceholderController` entries. Each Discord message id is
-/// unique, so an unbounded map would leak entries across the lifetime of a
-/// long-running dcserver — codex round-3 #1308 P2.
 const PLACEHOLDER_ENTRIES_MAX: usize = 4096;
 
 /// PR #5 — bounded retry budget for placeholder edits. Discord routinely

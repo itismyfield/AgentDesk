@@ -272,7 +272,7 @@ fn is_queued_in_root(
         .any(|entry| entry.id == panel_msg_id)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn load_pending_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> Vec<(u64, u64)> {
     load_pending_entries_in_root(root, provider, token_hash)
         .into_iter()
@@ -423,11 +423,8 @@ pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
 }
 
 /// All pending `(channel_id, panel_msg_id)` records for this bot.
-#[cfg(test)]
-pub(in crate::services::discord) fn load_pending(
-    provider: &ProviderKind,
-    token_hash: &str,
-) -> Vec<(u64, u64)> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn load_pending(provider: &ProviderKind, token_hash: &str) -> Vec<(u64, u64)> {
     let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
         return Vec::new();
     };

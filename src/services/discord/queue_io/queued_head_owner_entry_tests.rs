@@ -6,8 +6,6 @@ use crate::services::discord::queue_io::input_owner::admission::{AdmissionState,
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::routine::synthetic_original;
 
-/// An HTTP start on the owner's channel behind a running turn is admitted by the owner under its
-/// turn's ticket instead of refused as busy, and the legacy start types nothing.
 #[tokio::test(flavor = "current_thread")]
 async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();

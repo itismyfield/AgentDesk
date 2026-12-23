@@ -338,18 +338,17 @@ pub mod services {
         #[cfg(any(unix, test, feature = "test-support"))]
         pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
         #[cfg(any(test, feature = "test-support"))]
-        pub use mailbox_finish::{mailbox_clear_channel, mailbox_finish_judged_turn};
-        #[cfg(test)]
-        pub(in crate::services::discord) use mailbox_finish::{
-            mailbox_finish_turn, mailbox_finish_turn_if_matches,
+        pub use mailbox_finish::{
+            mailbox_clear_channel, mailbox_finish_judged_turn, mailbox_finish_turn,
+            mailbox_finish_turn_if_matches,
         };
         use mailbox_ops::idle_queue_channel_has_kickable_backlog;
         use mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
         use mailbox_ops::idle_queue_snapshot_has_pending_or_marker_backlog;
         use mailbox_ops::idle_queue_take_next_soft_if_ready;
         pub(in crate::services::discord) use mailbox_ops::mailbox_abandon_pending_dispatch;
-        #[cfg(test)]
-        use mailbox_ops::mailbox_enqueue_intervention;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use mailbox_ops::mailbox_enqueue_intervention;
         use mailbox_ops::mailbox_snapshot;
         #[cfg(any(test, feature = "test-support"))]
         use mailbox_ops::mailbox_try_start_turn;
@@ -413,8 +412,8 @@ pub mod services {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
-        #[cfg(test)]
-        pub(in crate::services::discord) use synthetic_headless_message_id::INTERNAL_MESSAGE_ID_START;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use synthetic_headless_message_id::INTERNAL_MESSAGE_ID_START;
         #[cfg(any(test, feature = "test-support"))]
         pub use synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;
         pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;

@@ -38,7 +38,6 @@ pub async fn consume(
     warning: &str,
 ) -> Result<(), String> {
     let pool = pool.ok_or("WIP warning settlement requires PostgreSQL")?;
-    // Delete only the borrowed value: a newer channel stash belongs to the next input.
     sqlx::query("DELETE FROM kv_meta WHERE key = $1 AND value = $2")
         .bind(stash_key(provider, channel))
         .bind(warning)

@@ -44,20 +44,20 @@ pub enum ReleaseCommit {
     ),
 }
 
-pub(super) fn permit_ordinary_release(state: &ChannelMailboxState) -> Result<(), String> {
-    #[cfg(unix)]
-    if state
-        .active_user_message_id
-        .zip(state.active_turn_nonce.as_deref())
-        .is_some_and(|(message, nonce)| {
-            state.queued_head.holds_native_primary(message, nonce, None)
-        })
-    {
-        return Err("native lease requires its committed release effect".into());
+impl ChannelMailboxState {
+    pub(super) fn permit_ordinary_release(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        if self
+            .active_user_message_id
+            .zip(self.active_turn_nonce.as_deref())
+            .is_some_and(|(message, nonce)| {
+                self.queued_head.holds_native_primary(message, nonce, None)
+            })
+        {
+            return Err("native lease requires its committed release effect".into());
+        }
+        Ok(())
     }
-    #[cfg(not(unix))]
-    let _ = state;
-    Ok(())
 }
 
 impl ChannelMailboxHandle {
@@ -292,7 +292,7 @@ pub(super) fn finish_turn_if_matches(
                 Err("native lease release claim changed".into())
             }
         }
-        None => permit_ordinary_release(state),
+        None => state.permit_ordinary_release(),
     };
     if let Err(error) = allowed {
         let _ = reply.send(FinishTurnResult {
@@ -426,7 +426,7 @@ pub(super) fn finish_turn_if_token(
         let _ = reply.send(TokenFinish::TokenMismatch { has_pending });
         return;
     }
-    if let Err(error) = permit_ordinary_release(state) {
+    if let Err(error) = state.permit_ordinary_release() {
         tracing::warn!(%channel_id, %error, "native control retained its turn");
         let _ = reply.send(TokenFinish::Unavailable);
         return;
@@ -692,7 +692,7 @@ pub(super) fn finish_turn(
         let _ = reply.send(state.finish_status());
         return;
     }
-    if let Err(error) = permit_ordinary_release(state) {
+    if let Err(error) = state.permit_ordinary_release() {
         let _ = reply.send(FinishTurnResult {
             mailbox_online: true,
             persistence_error: Some(error),

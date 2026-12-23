@@ -44,8 +44,6 @@ fn steerable() -> String {
     started() + &context() + &user()
 }
 
-/// A scripted Codex pane over `rollout`, its binding and a per-channel mode/program override.
-/// This does not force the Codex capability.
 pub(super) struct CodexPane {
     pub(super) dir: tempfile::TempDir,
     pub(super) channel: u64,

@@ -329,8 +329,6 @@ fn evaluate_reachability(inputs: ReachabilityInputs<'_>) -> (ReachabilityVerdict
     (verdict, coverage)
 }
 
-/// Tier A verdict: store readability, never-observed, truncation, expiry, transcript,
-/// then the obligation ladder; a rowless active turn is graded last and yields to a stronger one.
 fn classify_with_coverage(
     inputs: ReachabilityInputs<'_>,
     coverage: &mut CoverageReport,

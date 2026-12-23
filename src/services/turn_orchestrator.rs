@@ -1452,7 +1452,7 @@ fn purge_queue(
     let cleared_active_anchor = clear_cancelled_active_anchor && state.active_cancelled();
     let allowed = queued_head::refuse_destructive(state, channel_id, &persistence).and_then(|()| {
         if cleared_active_anchor {
-            episode_identity::permit_ordinary_release(state)
+            state.permit_ordinary_release()
         } else {
             Ok(())
         }

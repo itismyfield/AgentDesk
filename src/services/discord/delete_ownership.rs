@@ -72,7 +72,6 @@ pub fn delete_permitted(
     false
 }
 
-/// Queue cards are compared by card id, never by the queued input id.
 pub(in crate::services::discord) fn recheck(
     shared: &SharedData,
     target: DeleteTarget<'_>,

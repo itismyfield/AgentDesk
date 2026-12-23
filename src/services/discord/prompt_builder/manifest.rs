@@ -1,7 +1,3 @@
-//! Prompt manifest construction — assembles `PromptManifest` layers and the
-//! channel-context carrier, plus content hashing/preview helpers that feed the
-//! persistence hand-off.
-
 use poise::serenity_prelude::ChannelId;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -68,18 +64,6 @@ pub(super) fn channel_recent_context_manifest_layer(
             (!pairs.is_empty()).then(|| redacted_prompt_manifest_preview(pairs));
     }
     layer
-}
-
-#[cfg(test)]
-pub(super) fn prompt_manifest_content_sha256(content: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(content.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
 }
 
 pub(super) fn redacted_prompt_manifest_preview(input: &str) -> String {

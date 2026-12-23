@@ -329,13 +329,13 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
 pub async fn store_for_tests(
     provider: &ProviderKind,
     turn: &o_delivery_evidence::tests::RecordedTurn,
-) {
+) -> Option<()> {
     let mut captured = Pending {
         version: 1,
         id: turn.user_msg_id,
         source_ids: turn.source_message_ids.clone(),
         origins: Vec::new(),
-        nonce: turn.turn_nonce.clone().unwrap(),
+        nonce: turn.turn_nonce.clone()?,
         session: Some("native-session".into()),
         path: Some(turn.output_path.clone()),
         file: Some(turn.file),
@@ -347,9 +347,9 @@ pub async fn store_for_tests(
     };
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     captured.manifest = build_from_source(provider, turn.channel_id, &captured, deadline).await;
-    let path = path(provider, turn.channel_id).unwrap();
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    save(&path, &[captured]).unwrap();
+    let path = path(provider, turn.channel_id)?;
+    fs::create_dir_all(path.parent()?).ok()?;
+    save(&path, &[captured])
 }
 
 #[cfg(test)]

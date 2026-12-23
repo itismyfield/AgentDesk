@@ -1,11 +1,25 @@
-use std::sync::Arc;
-
-use super::TurnKey;
-use crate::services::discord::{SharedData, mailbox_finish};
-use crate::services::provider::{CancelToken, ProviderKind};
+use super::*;
 
 mod claim_rejection;
 use claim_rejection::ClaimRejection;
+
+pub(super) fn publish_released(shared: &SharedData, key: TurnKey) {
+    super::super::turn_completion_events::publish_turn_completion_event(
+        shared,
+        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
+            key.channel_id,
+            Some(key.user_msg_id),
+        ),
+    );
+}
+
+pub(super) fn publish_queue_eligible(shared: &SharedData, key: TurnKey) {
+    super::super::turn_completion_events::publish_queue_eligible_completion_event(
+        shared,
+        key.channel_id,
+        Some(key.user_msg_id),
+    );
+}
 
 pub(super) fn episode_fingerprint(nonce: Option<&str>) -> [u8; 32] {
     nonce
@@ -43,7 +57,7 @@ pub(super) async fn claim(
         return reject(ClaimRejection::ActorMiss);
     };
     let finish =
-        mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
+        crate::services::discord::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
             shared,
             provider,
             key.channel_id,
@@ -83,7 +97,6 @@ mod tests {
         }
     }
 
-    /// Runs `work` on this thread with INFO logs captured.
     async fn logged<T>(work: impl std::future::Future<Output = T>) -> (T, String) {
         let sink = LogSink::default();
         let writer = sink.clone();

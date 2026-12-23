@@ -112,7 +112,6 @@ enum MailboxHolder {
     BackgroundTurn,
 }
 
-/// A turn typed into the pane claims no mailbox, so a confirmed channel reads its transcript fresh.
 pub(in crate::services::discord) async fn external_turn_hold(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

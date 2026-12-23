@@ -138,7 +138,6 @@ fn observe_prompt_candidates_by_tmux_inner(
     )
 }
 
-/// `(entry_id, hook_prompt_id, native_turn)` of one observation.
 pub(super) type ObservationIds<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
 
 pub(super) fn observe_inner(
@@ -400,13 +399,6 @@ pub(super) fn observe_inner(
     PromptObservation::PublishedSshDirect
 }
 
-/// Record an external-input relay lease for `(provider, tmux_session)` and return
-/// the EXACT lease that was stored, including the unique `generation` stamped at
-/// record time. Callers that need to later release THIS lease (e.g. an RAII
-/// guard) MUST capture the returned value, not the pre-record argument: only the
-/// returned value carries the recorded generation that
-/// [`clear_external_input_relay_lease_if_generation_matches`] compares against, so
-/// a guard never clobbers a newer (even value-identical `Unassigned`) lease.
 #[cfg(any(test, feature = "test-support"))]
 pub fn record_external_input_turn_lease(
     provider: &str,

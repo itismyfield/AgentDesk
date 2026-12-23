@@ -1,13 +1,11 @@
 use super::*;
-use crate::services::discord::mailbox_finish::defer_unstarted_turn;
+use crate::services::discord::queue_dispatch::busy_followup_retry::defer_unstarted_turn;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, StartStop,
 };
 #[cfg(unix)]
 use crate::services::tui_o::writer::agy_delivery::SettledInput;
 
-/// Boxed inside this plain function so the check's store futures never sit in the intake turn's
-/// poll frame.
 pub(super) fn check<'a>(
     shared: &'a Arc<SharedData>,
     provider: &'a ProviderKind,

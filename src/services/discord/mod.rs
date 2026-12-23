@@ -317,7 +317,6 @@ use session_runtime::{
     detect_worktree_conflict, provider_handles_channel, rebind_channel_session,
     resolve_channel_category, resolve_is_dm_channel, resolve_reusable_worktree,
     resolve_runtime_channel_binding_status, resolve_thread_parent, synthetic_thread_channel_name,
-    validate_live_channel_routing,
 };
 
 use adk_discord::services::discord::bot_settings_state;

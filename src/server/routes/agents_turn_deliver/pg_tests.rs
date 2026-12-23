@@ -510,8 +510,6 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
     db.drop().await;
 }
 
-/// A reply queued behind a running turn is, as the live enqueue normalized it, a singleton the
-/// queued-head claim reserves durably.
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {

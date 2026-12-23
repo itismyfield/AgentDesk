@@ -390,7 +390,9 @@ async fn quiet_sweep_retries_shared_o_delivery_for_the_whole_episode_pg() {
     // The transcript is temporarily unavailable when the turn context is captured.
     let rotated = o.source.path.with_extension("rotated");
     std::fs::rename(&o.source.path, &rotated).unwrap();
-    completed_turn_ledger::o_pending::store_for_tests(&fx.provider, &turn).await;
+    completed_turn_ledger::o_pending::store_for_tests(&fx.provider, &turn)
+        .await
+        .unwrap();
     discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel).await;
     std::fs::rename(rotated, &o.source.path).unwrap();
 

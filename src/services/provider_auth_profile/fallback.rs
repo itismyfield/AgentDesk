@@ -1,5 +1,3 @@
-//! Same-provider account routing. Prefer healthy accounts, but keep session launch
-//! possible when none are eligible.
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
 

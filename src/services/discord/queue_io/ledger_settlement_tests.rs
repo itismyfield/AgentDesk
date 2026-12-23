@@ -105,7 +105,8 @@ fn deliver_after_enqueue(channel_id: ChannelId, message_id: u64) {
         &ProviderKind::Claude,
         channel_id.get(),
         message_id,
-    );
+    )
+    .unwrap();
 }
 
 fn exits(result: &TakeNextSoftResult) -> Vec<(u64, QueueExitKind)> {
@@ -294,7 +295,8 @@ async fn absent_or_unreadable_ledger_settles_nothing() {
         &provider,
         earlier_channel.get(),
         earlier_id.get(),
-    );
+    )
+    .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(3));
 
     for (channel, id) in [
@@ -305,7 +307,8 @@ async fn absent_or_unreadable_ledger_settles_nothing() {
     ] {
         enqueue(&shared, channel, queued(id.get(), HANDOFF_BODY)).await;
         if channel == different_channel {
-            completed_turn_ledger::append_completed_turn(&provider, channel.get(), 6_288_502);
+            completed_turn_ledger::append_completed_turn(&provider, channel.get(), 6_288_502)
+                .unwrap();
         }
         let result = actor_take(&shared, channel).await;
         assert!(exits(&result).is_empty(), "channel {channel}");
@@ -348,7 +351,8 @@ fn deliver_episode(channel_id: ChannelId, primary: u64, turn_nonce: Option<&str>
         channel_id.get(),
         primary,
         turn_nonce,
-    );
+    )
+    .unwrap();
 }
 
 async fn enqueue_merged_pair(shared: &Arc<SharedData>, channel_id: ChannelId, h: u64, p: u64) {
@@ -751,7 +755,8 @@ async fn restart_first_enqueue_settles_unfinished_disk_copy() {
             if marker {
                 assert!(actor_take(&shared, channel).await.intervention.is_some());
             }
-            completed_turn_ledger::append_completed_turn(&ProviderKind::Claude, channel.get(), h);
+            completed_turn_ledger::append_completed_turn(&ProviderKind::Claude, channel.get(), h)
+                .unwrap();
             drop(shared);
             let shared = make_shared_data_for_tests();
             let observation = observed.then(|| {
@@ -867,7 +872,9 @@ async fn i7441b_real_late_settle_open_preserves_requeued_input_and_us_boundary()
         f.turn.channel_id,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    completed_turn_ledger::o_pending::store_for_tests(&ProviderKind::Claude, &f.turn).await;
+    completed_turn_ledger::o_pending::store_for_tests(&ProviderKind::Claude, &f.turn)
+        .await
+        .unwrap();
     let posted_ms = MessageId::new(f.port.messages.lock().unwrap()[0].id)
         .created_at()
         .timestamp_millis() as u64;

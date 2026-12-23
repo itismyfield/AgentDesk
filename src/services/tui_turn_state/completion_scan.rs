@@ -45,8 +45,6 @@ pub fn jsonl_relay_inactive(
     })
 }
 
-/// Shared windowed reverse-scan driver for the lenient and turn-END-only
-/// probes.
 fn scan_strict_terminator_idle_with_strictness(
     provider: &ProviderKind,
     path: &Path,

@@ -1,5 +1,3 @@
-//! The clear route forgets only the channel selector that still names the cleared session.
-
 use super::RelayE2eHarness;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

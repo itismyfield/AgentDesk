@@ -124,7 +124,6 @@ pub struct ObservedTuiPrompt {
     /// publish no lease/SSH state at all.
     pub external_input_lease_generation: u64,
     pub ssh_direct_observation_generation: u64,
-    /// Hook-submitted Claude `prompt_id`.
     pub hook_prompt_id: Option<String>,
     /// Codex native turn this input opened, when its hook or record named one.
     pub native_turn_id: Option<String>,

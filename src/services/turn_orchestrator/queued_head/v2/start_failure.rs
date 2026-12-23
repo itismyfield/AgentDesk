@@ -61,7 +61,6 @@ impl Owner {
         }
         front.entry.start_failures == 0 || member.entry.start_failures > 0
     }
-    // The snapshot publish and runtime rights change in one actor turn.
     #[cfg(unix)]
     pub fn start_failed(
         &mut self,

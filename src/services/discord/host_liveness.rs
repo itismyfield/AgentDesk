@@ -10,8 +10,6 @@ pub fn historical_execution_ended(name: &str) -> bool {
 }
 
 /// Shared #5176 terminal-evidence conjunction.
-///
-/// Cancel surfaces pass `release_authorized = token.cancelled`.
 pub const fn terminal_evidence_allows_mailbox_release(
     mailbox_holds_active_turn: bool,
     release_authorized: bool,

@@ -90,12 +90,6 @@ pub(super) const DEFAULT_OBSERVABILITY_EVENT_RETENTION_DAYS: i64 = 30;
 pub(super) const DEFAULT_QUALITY_EVENT_RETENTION_DAYS: i64 = 90;
 pub(super) const DEFAULT_COUNTER_SNAPSHOT_RETENTION_DAYS: i64 = 7;
 
-// #3561 — relay-loss operator monitor. The hourly job reports each signal at
-// most once per run; `RELAY_SIGNAL_REPEAT_WARN_SECS` bounds how often the
-// idle-cleanup preservation WARN line repeats, process-wide (#5993). The per-signal
-// `default_threshold` values are conservative.
-// All are overridable per-deploy via `kanban.relay_alert_threshold`
-// (mirrored to kv_meta `kanban_relay_alert_threshold` by `services::settings`).
 pub(super) const RELAY_SIGNAL_REPEAT_WARN_SECS: u64 = 60 * 60;
 
 /// One relay-loss signal as projected onto the `observability_events` table.
@@ -109,8 +103,6 @@ pub(super) struct RelaySignal {
     pub(super) key: &'static str,
     /// `observability_events.event_type` filter.
     pub(super) event_type: &'static str,
-    /// `observability_events.status` values that map to this signal: the
-    /// invariant name (`record_invariant_check`).
     pub(super) statuses: &'static [&'static str],
     /// Conservative built-in hourly trip threshold.
     pub(super) default_threshold: u32,
@@ -118,9 +110,6 @@ pub(super) struct RelaySignal {
     pub(super) label: &'static str,
 }
 
-/// Canonical relay-loss signal table monitored by the #3561 operator alert
-/// job. Each entry maps 1:1 onto rows the emit path already persists to
-/// `observability_events` (see `emit::record_invariant_check_with_severity`).
 pub(super) const RELAY_SIGNAL_DEFINITIONS: &[RelaySignal] = &[RelaySignal {
     key: "task_card_post_ambiguous",
     event_type: "invariant_violation",

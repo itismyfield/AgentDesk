@@ -276,7 +276,8 @@ impl CatchUpDiscordApi for StrictApi {
                         channel_id.get(),
                         primary.get(),
                         Some(&nonce),
-                    );
+                    )
+                    .unwrap();
                     discord::mailbox_finish_turn(shared, provider, channel_id).await;
                     enqueue(intervention).await
                 }

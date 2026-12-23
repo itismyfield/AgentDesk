@@ -137,7 +137,6 @@ pub async fn seed(pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64, st
     }
 }
 
-/// A busy mailbox turn on `channel_id` whose token names `tmux_name`.
 pub async fn busy_turn(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -159,15 +158,12 @@ pub async fn busy_turn(
     token
 }
 
-/// Whether the seeded turn still owns its mailbox, uncancelled.
 pub async fn turn_kept(shared: &SharedData, channel_id: ChannelId, token: &CancelToken) -> bool {
     let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;
     !token.cancelled.load(std::sync::atomic::Ordering::Relaxed)
         && snapshot.active_user_message_id == Some(MessageId::new(channel_id.get() + 1))
 }
 
-/// A busy mailbox turn on `channel_id` whose token holds no tmux binding: the shape of a
-/// process-backend turn.
 pub async fn nameless_turn(shared: &SharedData, channel_id: ChannelId) -> Arc<CancelToken> {
     let token = Arc::new(CancelToken::new());
     let user_msg = MessageId::new(channel_id.get() + 1);
@@ -240,8 +236,6 @@ pub async fn running_session(
     .await;
 }
 
-/// Everything a stop on `channel_id` changes in `shared`: the mailbox turn and its token, the
-/// active-turn counter and the session's provider id.
 pub async fn runtime_state(shared: &SharedData, channel_id: ChannelId) -> String {
     use std::sync::atomic::Ordering::SeqCst;
     let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;

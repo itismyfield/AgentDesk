@@ -77,7 +77,6 @@ impl InjectMode {
 /// becomes, and the claim the owner holds on it until the injection ends.
 pub(crate) enum Origin {
     External,
-    /// An admitted iMessage: a busy pane names no episode its GUID could join, so it is queued.
     Obligated,
     QueuedHead {
         expected: QueueIdentity,
@@ -117,8 +116,6 @@ fn codex_enabled(channel_id: u64) -> bool {
         || queued_head_inject_covers(ChannelId::new(channel_id), None)
 }
 
-/// Any holder takes input, except a claimed input: it may not have reached the pane yet, so later
-/// input waits behind it.
 pub(super) fn holder(snapshot: &ChannelMailboxSnapshot) -> Result<ExpectedClaim, &'static str> {
     let claim = snapshot.cancel_token.clone().map(|token| {
         let message = snapshot.active_user_message_id;

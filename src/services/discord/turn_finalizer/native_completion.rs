@@ -196,8 +196,6 @@ fn read_opener(
     serde_json::from_slice(&line).ok()
 }
 
-/// The run's own session becomes the channel's stored and cached provider selector; a channel
-/// cleared since the turn began stays empty.
 async fn record_selector(
     shared: &Arc<SharedData>,
     turn: &ExecutionContext,

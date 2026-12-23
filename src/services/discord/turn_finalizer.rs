@@ -16,15 +16,13 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::utils::observed_task::panic_payload_summary;
 
 use super::SharedData;
-use super::turn_completion_events::{
-    TurnCompletionEvent, publish_queue_eligible_completion_event, publish_turn_completion_event,
-};
 
 #[cfg(unix)]
 pub mod active_supply;
 pub mod cleanup;
 mod episode;
 pub mod execution_context;
+mod finalize;
 #[cfg(unix)]
 pub mod native_control;
 #[cfg(unix)]
@@ -42,10 +40,6 @@ pub mod transcript_lines;
 /// stale entries permanent. Pending pre-ledger edges use the same lifetime.
 const COMPLETION_ADMISSION_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// Identity carried by a submission. The ledger key is the FULL identity
-/// (`channel_id`, `generation`, `user_msg_id`) so two SEQUENTIAL turns in the
-/// same channel are distinct entries — a finalized turn-1 must NOT swallow
-/// turn-2's terminal as `AlreadyFinalized` (stuck-channel bug).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TurnKey {
     pub(in crate::services::discord) episode: Option<[u8; 32]>,
@@ -137,7 +131,6 @@ impl TurnFinalizer {
         let _ = self.tx.send(FinalizeMsg::MailboxReleased { key, shared });
     }
 
-    /// Physical hosted execution ended; settle its captured mailbox without provider output.
     pub async fn submit_host_terminated(
         &self,
         key: TurnKey,
@@ -174,7 +167,7 @@ struct SettledTurn {
 impl SettledTurn {
     fn publish_queue_eligible(&mut self, shared: &SharedData, key: TurnKey) {
         if !std::mem::replace(&mut self.queue_eligible_published, true) {
-            publish_queue_eligible_completion_event(shared, key.channel_id, Some(key.user_msg_id));
+            episode::publish_queue_eligible(shared, key);
         }
     }
 }
@@ -200,18 +193,8 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                 shared,
                 ack,
             } => {
-                // #3866: the actor is a single, never-respawned task that
-                // owns finalize for the whole process. The crate unwinds
-                // (not `panic = "abort"`), so without this guard ONE panic
-                // in a finalize side-effect would silently kill the loop
-                // and every subsequent turn would fall through to
-                // `AlreadyFinalized` (placeholder stuck / final answer
-                // never delivered) for the rest of the process lifetime.
-                // Contain the per-message handler: a caught panic logs and
-                // resolves the ack as `AlreadyFinalized` so the submitter
-                // does not hang, and the loop survives to finalize the next
-                // turn.
-                let work = settle(&mut settled, &mut released, key, &provider, actor, &shared);
+                let work =
+                    finalize::settle(&mut settled, &mut released, key, &provider, actor, &shared);
                 let outcome =
                     AssertUnwindSafe(work)
                         .catch_unwind()
@@ -233,56 +216,6 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
             }
         }
     }
-}
-
-async fn settle(
-    settled: &mut HashMap<TurnKey, SettledTurn>,
-    released: &mut HashMap<TurnKey, Instant>,
-    key: TurnKey,
-    provider: &ProviderKind,
-    actor: Weak<CancelToken>,
-    shared: &Arc<SharedData>,
-) -> FinalizeOutcome {
-    #[cfg(unix)]
-    if shared.holds_native_finalizer(provider, key) {
-        return FinalizeOutcome::Deferred;
-    }
-    released.remove(&key);
-    if settled.contains_key(&key) {
-        return FinalizeOutcome::AlreadyFinalized;
-    }
-    let turn = settled.entry(key).or_insert(SettledTurn {
-        queue_eligible_published: false,
-        at: Instant::now(),
-    });
-    #[cfg(any(test, feature = "test-support"))]
-    test_panic_hook::maybe_panic_in_finalize();
-    let Some(actor) = actor.upgrade() else {
-        return FinalizeOutcome::AlreadyFinalized;
-    };
-    let Ok(removed_token) = episode::claim(shared, provider, key, actor).await else {
-        return FinalizeOutcome::AlreadyFinalized;
-    };
-    cleanup::schedule_input_reaction(shared, key, "turn_finalizer_cleanup");
-    publish_turn_completion_event(
-        shared,
-        TurnCompletionEvent::mailbox_released(key.channel_id, Some(key.user_msg_id)),
-    );
-    let decremented = super::saturating_decrement_global_active(shared);
-    let global_active = shared
-        .restart
-        .global_active
-        .load(std::sync::atomic::Ordering::Relaxed);
-    tracing::debug!(
-        target: "agentdesk::global_active",
-        channel_id = key.channel_id.get(),
-        user_msg_id = key.user_msg_id,
-        global_active,
-        decremented,
-        "global_active decrement"
-    );
-    turn.publish_queue_eligible(shared, key);
-    FinalizeOutcome::Finalized { removed_token }
 }
 
 #[cfg(any(test, feature = "test-support"))]
