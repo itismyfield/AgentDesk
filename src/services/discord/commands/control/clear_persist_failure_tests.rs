@@ -462,3 +462,117 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
     });
     crate::services::session_backend::remove_process_session(&session_name);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn an_earlier_builds_unsent_row_becomes_its_removal_receipt_pg() {
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem, v2_queue};
+    use chrono::{DateTime, Utc};
+
+    type TurnRow = (
+        String,
+        Option<String>,
+        DateTime<Utc>,
+        DateTime<Utc>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    );
+    async fn turn_rows(pool: &sqlx::PgPool, channel: ChannelId) -> Vec<TurnRow> {
+        let sql = "SELECT turn_id, session_id, started_at, finished_at, terminal_outcome,
+                       terminal_confirmed_at FROM turns WHERE channel_id = $1 ORDER BY turn_id";
+        let rows = sqlx::query_as(sql)
+            .bind(channel.to_string())
+            .fetch_all(pool);
+        rows.await.unwrap()
+    }
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(7_340_702);
+    let at = |minute: u32| format!("2026-01-01T01:{minute:02}:00Z");
+    let (unsent, ran_failed, receipted) = (7_340_712_u64, 7_340_713_u64, 7_340_714_u64);
+    let turn = |message: u64| format!("discord:{channel}:{message}");
+    let row = "INSERT INTO turns (turn_id, channel_id, provider, session_id, started_at,
+                   finished_at, terminal_outcome, terminal_confirmed_at)
+               VALUES ($1, $2, 'claude', $3, $4::TEXT::TIMESTAMPTZ, $5::TEXT::TIMESTAMPTZ, $6,
+                   CASE WHEN $6::TEXT IS NULL THEN NULL ELSE $5::TEXT::TIMESTAMPTZ END)";
+    for (id, session, (start, end), outcome) in [
+        ("ran".to_string(), Some("native"), (5, 6), Some("completed")),
+        (turn(ran_failed), Some("native"), (1, 2), Some("failed")),
+        (turn(receipted), None, (3, 3), Some("cancelled")),
+    ] {
+        let query = sqlx::query(row).bind(id).bind(channel.to_string());
+        let query = query
+            .bind(session)
+            .bind(at(start))
+            .bind(at(end))
+            .bind(outcome);
+        query.execute(&pool).await.unwrap();
+    }
+    let analytics = crate::db::turns::PersistTurnOwned {
+        turn_id: turn(unsent),
+        session_key: None,
+        thread_id: None,
+        thread_title: None,
+        channel_id: channel.to_string(),
+        agent_id: None,
+        provider: Some("claude".into()),
+        session_id: Some("native".into()),
+        dispatch_id: None,
+        started_at: Some(at(7)),
+        finished_at: Some(at(8)),
+        duration_ms: Some(60_000),
+        token_usage: Default::default(),
+    };
+    crate::db::turns::upsert_turn_owned_db(Some(&pool), &analytics)
+        .await
+        .unwrap();
+    let before = turn_rows(&pool, channel).await;
+
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "upgrade", None);
+    let (path, namespace) = v2_queue(&persistence, channel).unwrap();
+    let registry = ChannelMailboxRegistry::default();
+    let handle = registry.handle(channel);
+    handle.v2_adopt(path, namespace).await.unwrap();
+    for id in [unsent, ran_failed, receipted] {
+        let original: PendingQueueItem = serde_json::from_value(serde_json::json!({
+            "author_id": 1, "message_id": id, "source_message_ids": [id],
+            "channel_id": channel.get(), "queued_generation": 5, "text": "input"}))
+        .unwrap();
+        let context = serde_json::json!({"origin": "headless",
+            "metadata": {"human_input": {"origin_id": format!("G-{id}")}}});
+        let admitted = handle.v2_admit_ticket_with_context(original, format!("t-{id}"), context);
+        admitted.await.unwrap();
+    }
+    assert_eq!(
+        handle.clear(persistence).await.discarded_message_ids.len(),
+        3
+    );
+    let owed = handle.v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops()));
+    let owed = owed.await.unwrap();
+    crate::services::discord::settle_v2_drops(Some(&pool), &handle, "claude", channel).await;
+    let left = handle.v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops()));
+    assert!(left.await.unwrap().is_empty());
+
+    let removed = owed.iter().find(|o| o.message_id == unsent).unwrap();
+    let at_ms = DateTime::<Utc>::from_timestamp_millis(removed.at_ms as i64).unwrap();
+    let mut expected = before.clone();
+    for row in expected.iter_mut().filter(|row| row.0 == turn(unsent)) {
+        *row = (
+            row.0.clone(),
+            None,
+            at_ms,
+            at_ms,
+            Some("cancelled".into()),
+            Some(at_ms),
+        );
+    }
+    assert_eq!(
+        turn_rows(&pool, channel).await,
+        expected,
+        "before {before:?}"
+    );
+    pool.close().await;
+    db.drop().await;
+}
