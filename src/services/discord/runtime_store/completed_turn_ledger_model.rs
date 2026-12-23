@@ -37,6 +37,8 @@ pub struct MergedAlias {
 pub struct CompletedTurnLedger {
     #[serde(default)]
     pub entries: Vec<CompletedTurnEntry>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub cancelled_at_ms: HashMap<u64, u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged_aliases: Vec<MergedAlias>,
 }
@@ -52,10 +54,11 @@ impl CompletedTurnLedger {
         self.entries.iter().any(|entry| entry_backs(entry, alias))
     }
 
-    /// `entries.ids ∪ { a ∈ alias.absorbed | entry(alias.primary, Some(alias.turn_nonce)) }`,
-    /// from this one read.
     pub fn settled_ids(&self) -> HashSet<u64> {
-        self.settled_commit_ms().into_keys().collect()
+        self.settled_commit_ms()
+            .into_keys()
+            .chain(self.cancelled_at_ms.keys().copied())
+            .collect()
     }
 
     /// Commit time of each [`Self::settled_ids`] id: a direct id keeps its last-appended entry's
