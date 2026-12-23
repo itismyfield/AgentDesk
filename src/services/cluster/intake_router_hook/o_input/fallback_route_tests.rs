@@ -203,7 +203,7 @@ async fn expire_cleanup(f: &Fixture, generation: i64) {
 async fn acquire(f: &Fixture, id: &OwnerIdentity, instance: &str) {
     let mut tx = f.pool.begin().await.unwrap();
     owner_record::custody::lock(&mut tx, id).await.unwrap();
-    owner_record::acquire_owner_in_tx(&mut tx, id, instance, |_| true)
+    owner_record::acquire_owner_in_tx(&mut tx, id, instance)
         .await
         .unwrap();
     tx.commit().await.unwrap();

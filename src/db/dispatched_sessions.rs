@@ -147,52 +147,6 @@ async fn load_bound_session_ids_pg(
     Ok(rows.into_iter().flatten().collect())
 }
 
-/// Rebind a session row to a previous provider session: point `cwd` at the
-/// target worktree and `claude_session_id`/`raw_provider_session_id` at the
-/// target provider session id so the next turn resumes that conversation
-/// (`--resume <id>` in the target cwd). `claude_session_id_recorded_at` is
-/// refreshed when the id actually changes. Returns the number of rows updated
-/// (0 when the `session_key` no longer exists).
-///
-/// N2 caveat: both `claude_session_id` and `raw_provider_session_id` are set to
-/// the same `$3`. The auto-select path is Claude-only, where these coincide. For
-/// an *explicit* non-Claude rebind (e.g. Codex, where the raw provider session
-/// id can differ from the resume selector) this collapses the two ids; callers
-/// needing a distinct raw id must widen this signature. Acceptable today because
-/// the only non-Claude entry is an explicit `session_id` the caller already
-/// treats as the provider resume token.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn rebind_session_provider_pg(
-    pool: &PgPool,
-    session_key: &str,
-    target_cwd: &str,
-    target_session_id: &str,
-) -> Result<u64, String> {
-    let resolved_session_key =
-        resolve_session_locator_pg(pool, session_key, "provider rebind").await?;
-    let Some(resolved_session_key) = resolved_session_key else {
-        return Ok(0);
-    };
-    sqlx::query(
-        "UPDATE sessions
-         SET cwd = $2,
-             claude_session_id = $3,
-             raw_provider_session_id = $3,
-             claude_session_id_recorded_at = CASE
-               WHEN claude_session_id IS DISTINCT FROM $3 THEN NOW()
-               ELSE COALESCE(claude_session_id_recorded_at, NOW())
-             END
-         WHERE session_key = $1",
-    )
-    .bind(&resolved_session_key)
-    .bind(target_cwd)
-    .bind(target_session_id)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected())
-    .map_err(|error| format!("rebind session {session_key} provider binding: {error}"))
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub mod selector_cleanup_tests {
     pub struct TestPostgresDb {

@@ -27,7 +27,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use chrono::{DateTime, Utc};
 use tokio::sync::broadcast;
 
 use super::session_matcher::MatchedChannel;
@@ -39,11 +38,6 @@ use super::session_matcher::MatchedChannel;
 /// consumer treats as "do a full reconcile via `list_matched`".
 const CHANGE_CHANNEL_CAPACITY: usize = 256;
 
-/// A single registry entry. Wraps the pure [`MatchedChannel`] with bookkeeping
-/// metadata (when it first appeared, when it was last reconfirmed, which
-/// cluster node owns the tmux server) so the supervisor / API can reason about
-/// freshness and ownership without re-probing tmux.
-///
 /// `instance_id` is the cluster instance whose dcserver process observed this
 /// session via its local `tmux list-sessions`. Discovery runs on every node
 /// (worker-local) so the supervisor can match watcher placement to host —
@@ -54,11 +48,6 @@ const CHANGE_CHANNEL_CAPACITY: usize = 256;
 pub struct RegisteredSession {
     pub matched: MatchedChannel,
     pub instance_id: Option<String>,
-    /// First time this `(session_name, instance_id)` entered the registry.
-    /// Stable across re-matches as long as the session keeps being matched.
-    pub first_seen_at: DateTime<Utc>,
-    /// Most recent time discovery confirmed this binding was still live.
-    pub last_seen_at: DateTime<Utc>,
 }
 
 /// Mutation events published on the registry's broadcast channel. The E3
@@ -113,16 +102,6 @@ impl SessionRegistry {
         matched: MatchedChannel,
         instance_id: Option<&str>,
     ) -> Option<RegistryChange> {
-        self.upsert_at(matched, instance_id, Utc::now())
-    }
-
-    /// Test-friendly variant that lets the caller pin the timestamp.
-    pub fn upsert_at(
-        &self,
-        matched: MatchedChannel,
-        instance_id: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> Option<RegistryChange> {
         let session_name = matched.expected_session_name.clone();
         let owned_instance = instance_id.map(|s| s.to_string());
         let mut guard = self.inner.write().expect("session registry write lock");
@@ -130,19 +109,12 @@ impl SessionRegistry {
             Some(existing)
                 if existing.matched == matched && existing.instance_id == owned_instance =>
             {
-                // Idempotent re-confirmation — only refresh `last_seen_at` so
-                // staleness pruning has up-to-date data; no broadcast.
-                let mut refreshed = existing.clone();
-                refreshed.last_seen_at = now;
-                guard.insert(session_name, refreshed);
                 return None;
             }
-            Some(existing) => {
+            Some(_) => {
                 let updated = RegisteredSession {
                     matched: matched.clone(),
                     instance_id: owned_instance,
-                    first_seen_at: existing.first_seen_at,
-                    last_seen_at: now,
                 };
                 guard.insert(session_name.clone(), updated.clone());
                 RegistryChange::Updated(updated)
@@ -151,8 +123,6 @@ impl SessionRegistry {
                 let added = RegisteredSession {
                     matched: matched.clone(),
                     instance_id: owned_instance,
-                    first_seen_at: now,
-                    last_seen_at: now,
                 };
                 guard.insert(session_name.clone(), added.clone());
                 RegistryChange::Added(added)
@@ -192,24 +162,8 @@ impl SessionRegistry {
             .collect()
     }
 
-    /// Single-entry lookup by tmux session name. Lock-cheap read.
-    pub fn lookup(&self, session_name: &str) -> Option<RegisteredSession> {
-        self.inner
-            .read()
-            .expect("session registry read lock")
-            .get(session_name)
-            .cloned()
-    }
-
-    pub fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.inner.read().expect("session registry read lock").len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.inner
-            .read()
-            .expect("session registry read lock")
-            .is_empty()
     }
 
     /// Replace the *node-scoped* slice of the registry with `current_matches`.
@@ -232,16 +186,6 @@ impl SessionRegistry {
         instance_id: Option<&str>,
         current_matches: Vec<MatchedChannel>,
         preserve_present: &[String],
-    ) -> Vec<RegistryChange> {
-        self.reconcile_for_node_at(instance_id, current_matches, preserve_present, Utc::now())
-    }
-
-    pub fn reconcile_for_node_at(
-        &self,
-        instance_id: Option<&str>,
-        current_matches: Vec<MatchedChannel>,
-        preserve_present: &[String],
-        now: DateTime<Utc>,
     ) -> Vec<RegistryChange> {
         let owned_instance = instance_id.map(|s| s.to_string());
         // Collect names we expect to be present after reconcile.
@@ -275,7 +219,7 @@ impl SessionRegistry {
             }
         }
         for (_name, matched) in keep {
-            if let Some(change) = self.upsert_at(matched, instance_id, now) {
+            if let Some(change) = self.upsert(matched, instance_id) {
                 emitted.push(change);
             }
         }
