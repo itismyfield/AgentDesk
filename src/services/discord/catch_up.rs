@@ -40,6 +40,7 @@ mod o_threads;
 mod phase1_sweep;
 mod phase2;
 mod phase2_sweep;
+mod restart_notice;
 pub(in crate::services::discord) mod retry_state;
 mod scan_progress;
 use crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files;
@@ -52,12 +53,12 @@ pub(in crate::services::discord) mod tenure_gate;
 pub(in crate::services::discord) mod classification_order_tests;
 
 use api::{CatchUpDiscordApi, CatchUpFetchRequest, SerenityCatchUpDiscordApi};
+#[cfg(test)]
+use classification::classify_catch_up_message;
 use classification::{
     CatchUpClassification, CatchUpClassificationDecision, CatchUpMessageView, CatchUpScanStats,
     classify_catch_up_message_with_utility_resolution,
 };
-#[cfg(test)]
-use classification::{classify_catch_up_message, is_restart_gap_notice};
 #[cfg(test)]
 use clock::SystemClock;
 use deps::{CatchUpDeps, RegisterCandidates};
@@ -70,6 +71,8 @@ use phase2::{
     catch_up_remaining_queue_capacity, classify_phase2_enqueue_commit,
     log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out, phase2_pre_gate,
 };
+#[cfg(test)]
+use restart_notice::is_restart_gap_notice;
 use retry_state::{
     CatchUpRetryScanDecision, arm_catch_up_retry_preserving_prior,
     catch_up_message_age_reference_time, catch_up_retry_prior,
@@ -339,9 +342,6 @@ async fn catch_up_scan_pace_gap() {
         tokio::time::sleep(pace).await;
     }
 }
-
-// Historical restart-gap notices must never be recollected as user input.
-const CATCH_UP_TOO_OLD_NOTICE_PREFIX: &str = "⚠️ 재시작 공백으로";
 
 fn catch_up_intervention_created_at(
     scan_wall_time: chrono::DateTime<chrono::Utc>,

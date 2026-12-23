@@ -568,6 +568,15 @@ fn collect_rs_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+fn raw_bytes_handlers(source: &str) -> usize {
+    source
+        .split("async fn ")
+        .skip(1)
+        .filter_map(|function| function.split('{').next())
+        .filter(|signature| signature.contains(": Bytes"))
+        .count()
+}
+
 #[test]
 fn raw_json_route_table_covers_every_bytes_body_handler() {
     let expected: std::collections::HashSet<_> = EXPECTED_RAW_JSON_ROUTES.iter().collect();
@@ -584,13 +593,7 @@ fn raw_json_route_table_covers_every_bytes_body_handler() {
     let handlers: usize = files
         .iter()
         .filter(|path| !path.to_string_lossy().contains("test"))
-        .map(|path| {
-            std::fs::read_to_string(path)
-                .unwrap()
-                .lines()
-                .filter(|line| line.trim() == "body: Bytes,")
-                .count()
-        })
+        .map(|path| raw_bytes_handlers(&std::fs::read_to_string(path).unwrap()))
         .sum();
     assert_eq!(handlers, RAW_JSON_ROUTES.len());
     assert!(is_raw_json_route("/api/channels/r-1/queued-inputs/cancel"));

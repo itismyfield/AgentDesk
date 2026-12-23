@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use poise::serenity_prelude::GuildChannel;
+use poise::serenity_prelude::{GuildChannel, Timestamp};
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::VerifiedSurface;
@@ -17,7 +17,13 @@ use super::{Adoption, BootChannels, SelectedChannelKind, Site};
 pub(super) struct AgySelection {
     pub(super) selected: BTreeSet<u64>,
     channels: BTreeSet<u64>,
-    children: Arc<Mutex<BTreeMap<u64, Option<u64>>>>,
+    children: Arc<Mutex<BTreeMap<u64, Option<AgyThread>>>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AgyThread {
+    parent: u64,
+    created: Option<Timestamp>,
 }
 
 impl AgySelection {
@@ -60,6 +66,11 @@ impl BootChannels {
         }
     }
 
+    pub fn agy_acp_enabled(&self) -> bool {
+        !self.agy.channels.is_empty()
+            && crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn agy_home(&self) -> bool {
         self.fallback_site == Site::Home && !self.agy.channels.is_empty()
     }
@@ -79,14 +90,7 @@ impl BootChannels {
         let logical_channel = if self.agy_selected(destination) {
             destination
         } else {
-            self.agy
-                .children
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&destination)
-                .copied()
-                .flatten()
-                .filter(|parent| self.agy_selected(*parent))?
+            self.agy_thread(destination)?.parent
         };
         Some(AgyTarget {
             destination,
@@ -94,33 +98,50 @@ impl BootChannels {
         })
     }
 
+    fn agy_thread(&self, destination: u64) -> Option<AgyThread> {
+        self.agy
+            .children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&destination)
+            .copied()
+            .flatten()
+            .filter(|thread| self.agy_selected(thread.parent))
+    }
+
+    pub fn agy_thread_created_at(&self, destination: u64) -> Option<Timestamp> {
+        self.agy_thread(destination)?.created
+    }
+
     /// Only a checked Discord thread can inherit selection. A conflicting read closes the child.
     pub fn record_agy_thread(&self, channel: &GuildChannel) -> bool {
         let destination = channel.id.get();
-        if self.configured_binding(destination) || self.child(destination).is_some() {
+        if !self.agy_home()
+            || self.configured_binding(destination)
+            || self.child(destination).is_some()
+        {
             return false;
         }
         let parent =
             VerifiedSurface::checked_parent(channel).filter(|parent| self.agy_selected(*parent));
-        self.record_agy_parent(destination, parent)
-    }
-
-    fn record_agy_parent(&self, destination: u64, parent: Option<u64>) -> bool {
-        if !self.agy_home() {
-            return false;
-        }
+        let created = channel
+            .thread_metadata
+            .as_ref()
+            .and_then(|meta| meta.create_timestamp);
         let mut children = self
             .agy
             .children
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(existing) = children.get_mut(&destination) {
-            if *existing != parent {
+            if existing.map(|thread| thread.parent) != parent {
                 *existing = None;
+            } else if let Some(thread) = existing {
+                thread.created = created.or(thread.created);
             }
             existing.is_some()
-        } else if parent.is_some() {
-            children.insert(destination, parent);
+        } else if let Some(parent) = parent {
+            children.insert(destination, Some(AgyThread { parent, created }));
             true
         } else {
             false
