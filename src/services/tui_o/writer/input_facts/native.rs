@@ -72,6 +72,18 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
     }
 }
 
+pub fn typed<'a>(record: &'a QueueRecord, value: &Value) -> Option<&'a str> {
+    use crate::services::tui_prompt_control as control;
+    let text = match record {
+        QueueRecord::Human(text) => text,
+        QueueRecord::Prompt(text) if value["promptSource"] != "system" => text,
+        _ => return None,
+    };
+    let machine = control::is_start_anchored_task_notification_prompt(text)
+        || control::classify_local_only_slash_control(text).is_some();
+    (!machine).then_some(text)
+}
+
 /// A body as Claude records it: a string, or its text blocks joined.
 fn body(value: &Value) -> Option<String> {
     match value {
@@ -231,6 +243,7 @@ mod projection {
         range: (u64, u64),
         row: Option<String>,
         meta: bool,
+        typed: bool,
         event: Option<Event>,
         boundaries: Vec<Edge>,
         receipt: Option<receipt::Fact>,
@@ -248,6 +261,7 @@ mod projection {
         awaiting_first_reply: Option<usize>,
         state: super::super::TurnState,
         through: u64,
+        closed_through: u64,
     }
     struct Decoder {
         projection: Projection,
@@ -282,6 +296,7 @@ mod projection {
                     awaiting_first_reply: None,
                     state: super::super::TurnState::Unknown,
                     through: 0,
+                    closed_through: 0,
                 },
                 partial: Vec::new(),
                 error: None,
@@ -362,6 +377,7 @@ mod projection {
                 range: raw.range(),
                 row: None,
                 meta: false,
+                typed: false,
                 event: None,
                 boundaries: vec![Edge::Closed {
                     range: raw.range(),
@@ -486,6 +502,9 @@ mod projection {
             }
             self.read(&record.line)
         }
+        pub(crate) fn closed_through(&self) -> u64 {
+            self.closed_through
+        }
         pub(crate) fn provider(&self) -> ShadowProvider {
             self.binding.provider
         }
@@ -577,6 +596,7 @@ mod projection {
                             })
                         }
                         _ if self.state != super::super::TurnState::Idle => {
+                            self.closed_through = range.1;
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, value),
@@ -589,6 +609,13 @@ mod projection {
                 }
             }
             let queued = (!strict).then(|| super::classify(value)).flatten();
+            let meta = value["isMeta"] == true
+                || crate::services::tui_o::shadow::identity::record_is_compact_summary(value);
+            let typed = row.is_some()
+                && !meta
+                && queued
+                    .as_ref()
+                    .is_some_and(|queued| super::typed(queued, value).is_some());
             let event = queued.map(|event| match event {
                 QueueRecord::Enqueue(b) => {
                     Event::Enqueue(b.as_deref().map(frame_hashes).unwrap_or_default())
@@ -642,10 +669,8 @@ mod projection {
                     interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
                     boundaries,
-                    meta: value["isMeta"] == true
-                        || crate::services::tui_o::shadow::identity::record_is_compact_summary(
-                            value,
-                        ),
+                    meta,
+                    typed,
                 });
             }
             Ok(())

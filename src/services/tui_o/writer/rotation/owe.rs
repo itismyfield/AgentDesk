@@ -25,6 +25,8 @@ mod terminal_capture;
 use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
 use super::super::input_notices::NoticeOrigin;
 #[cfg(unix)]
+use super::super::reply_anchor::anchor_of;
+#[cfg(unix)]
 struct OriginMemo {
     tail: u64,
     index: std::sync::Arc<NativeBindings>,
@@ -520,6 +522,29 @@ impl NativeSources {
             .settle(source, key, || projection.memberships(&stamp.registrations))
     }
 
+    fn save_ticketless(
+        &self,
+        port: &super::super::actor::native_input::NativePort,
+        origin: &NoticeOrigin,
+        registrations: &[super::super::input_facts::native::Registration],
+    ) -> bool {
+        let source = &origin.record.source;
+        let waiting = (registrations.iter()).any(|r| r.candidate && r.ticket.source.is_none());
+        let Some(seed) = self.seeds.get(source).filter(|_| !waiting) else {
+            return true;
+        };
+        let received = registrations.iter().filter(|r| !r.receipts.is_empty());
+        let first_input = received.filter_map(|r| anchor_of(&r.ticket)).min();
+        let done = first_input.is_none_or(|first_input| {
+            let runs = self.anchors.ticketless(source);
+            (port.inner).save_ticketless(origin, first_input, runs, &seed.saved)
+        });
+        if done && let Ok(mut saved) = seed.saved.try_lock() {
+            *saved = seed.closed_through();
+        }
+        done
+    }
+
     fn append(&mut self, source: &SourceId, record: &CapturedRecord) {
         if let Some(seed) = self.seeds.get_mut(source) {
             seed.append(record);
@@ -636,6 +661,13 @@ impl<B: BindingEvents> Sources<B> {
     #[cfg(unix)]
     fn native_seed(&self, source: &SourceId) -> Option<&observe_memo::Seed> {
         self.native.as_ref()?.seeds.get(source)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn owes_ticketless(&self, source: &SourceId) -> bool {
+        self.native_seed(source).is_some_and(|seed| {
+            !(seed.saved.try_lock()).is_ok_and(|saved| seed.closed_through() <= *saved)
+        })
     }
 
     #[cfg(unix)]
@@ -886,7 +918,8 @@ impl<B: BindingEvents> Sources<B> {
                     &source,
                     (&kept.registrations, &kept.registry_revisions),
                 );
-                let quiet = settled;
+                let quiet = settled && native.save_ticketless(port, &origin, &kept.registrations);
+                in_progress |= settled && !quiet;
                 if quiet && Fingerprint::path(&source).ok().as_ref() == Some(&capture) {
                     next.quiet(&kept.registry_revisions);
                 }
@@ -983,11 +1016,11 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 (observed, barriers) = fresh;
             }
-            native.settle_anchors(
+            in_progress |= native.settle_anchors(
                 scope,
                 &source,
                 (&kept.registrations, &kept.registry_revisions),
-            );
+            ) && !native.save_ticketless(port, &origin, &kept.registrations);
             in_progress |= !observed.evidence.is_empty()
                 || !barriers.is_empty()
                 || (has_open_barrier && self.native_idle(&source))

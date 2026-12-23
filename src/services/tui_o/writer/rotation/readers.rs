@@ -491,7 +491,7 @@ impl<B: BindingEvents> Sources<B> {
             let retire = (proven || aged)
                 && successor_captured
                 && now - quiet_since >= RETIRE_QUIET
-                && !self.lineage_needs_file(writer.store(), &cursor.source);
+                && !self.needs_file(writer.store(), &cursor.source);
             let reader = &mut self.readers[index];
             let (offset, mut watch) = (cursor.captured_through, None);
             if observed {

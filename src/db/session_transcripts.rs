@@ -4,6 +4,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
+use crate::utils::format::safe_truncate;
 
 #[path = "session_transcripts/event.rs"]
 mod event;
@@ -245,6 +246,33 @@ pub async fn persist_native_completion_cas_db(
     } else {
         NativeTranscriptWrite::Changed
     })
+}
+
+const SEARCH_TEXT_BYTES: usize = 256 * 1024;
+
+pub async fn persist_ticketless_run_pg(
+    pool: &PgPool,
+    entry: PersistSessionTranscript<'_>,
+    closed_at: chrono::DateTime<chrono::Utc>,
+) -> Result<()> {
+    let Some(mut prepared) = prepare_persist_entry_pg(pool, &entry).await? else {
+        return Ok(());
+    };
+    prepared.channel_context = false;
+    prepared.duration_ms = prepared.duration_ms.map(|ms| ms.min(i32::MAX.into()));
+    safe_truncate(&mut prepared.user_message, SEARCH_TEXT_BYTES / 2);
+    let left = SEARCH_TEXT_BYTES - prepared.user_message.len();
+    safe_truncate(&mut prepared.assistant_message, left);
+    let mut tx = pool.begin().await?;
+    if write_turn_pg_on(&mut *tx, &prepared, false).await? {
+        sqlx::query("UPDATE session_transcripts SET created_at = $2 WHERE turn_id = $1")
+            .bind(&prepared.turn_id)
+            .bind(closed_at)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// `channel_context` false stores the turn as completion evidence that its channel's
@@ -685,8 +713,8 @@ fn prepare_persist_entry_base(
         return Err(anyhow!("turn_id is required"));
     }
 
-    let user_message = entry.user_message.trim();
-    let assistant_message = entry.assistant_message.trim();
+    let user_message = storable(entry.user_message);
+    let assistant_message = storable(entry.assistant_message);
     let events = normalize_events(entry.events);
     if user_message.is_empty() && assistant_message.is_empty() && events.is_empty() {
         return Ok(None);
@@ -701,8 +729,8 @@ fn prepare_persist_entry_base(
         agent_id: None,
         provider: normalized_opt(entry.provider),
         dispatch_id: normalized_opt(entry.dispatch_id),
-        user_message: user_message.to_string(),
-        assistant_message: assistant_message.to_string(),
+        user_message,
+        assistant_message,
         events_json,
         duration_ms: entry.duration_ms,
         channel_context: true,
@@ -731,30 +759,23 @@ async fn prepare_persist_entry_pg(
     Ok(Some(prepared))
 }
 
+fn storable(text: &str) -> String {
+    text.replace('\0', "").trim().to_string()
+}
+
 fn normalize_events(events: &[SessionTranscriptEvent]) -> Vec<SessionTranscriptEvent> {
     events
         .iter()
         .filter_map(|event| {
             let mut normalized = event.clone();
-            normalized.content = normalized.content.trim().to_string();
-            normalized.summary = normalized
-                .summary
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string);
-            normalized.tool_name = normalized
-                .tool_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string);
-            normalized.status = normalized
-                .status
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string);
+            normalized.content = storable(&normalized.content);
+            for field in [
+                &mut normalized.summary,
+                &mut normalized.tool_name,
+                &mut normalized.status,
+            ] {
+                *field = field.as_deref().map(storable).filter(|v| !v.is_empty());
+            }
 
             if normalized.content.is_empty()
                 && normalized.summary.is_none()

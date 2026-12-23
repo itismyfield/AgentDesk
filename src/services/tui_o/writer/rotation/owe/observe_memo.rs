@@ -55,6 +55,7 @@ pub(super) struct Seed {
     memo: Mutex<Memo>,
     pub(super) origins: Mutex<Option<super::OriginMemo>>,
     pub(super) quiet: Option<super::QuietOffer>,
+    pub(super) saved: Arc<tokio::sync::Mutex<u64>>,
 }
 
 impl Seed {
@@ -64,6 +65,7 @@ impl Seed {
             memo: Mutex::default(),
             origins: Mutex::default(),
             quiet: None,
+            saved: Arc::default(),
         }
     }
 
@@ -74,6 +76,10 @@ impl Seed {
 
     pub(super) fn projection(&self) -> Result<&Projection, String> {
         self.projection.as_ref().map_err(Clone::clone)
+    }
+
+    pub(super) fn closed_through(&self) -> u64 {
+        self.projection().map_or(0, Projection::closed_through)
     }
 
     /// A record the prefix cannot take ends the seed until its source is reopened.

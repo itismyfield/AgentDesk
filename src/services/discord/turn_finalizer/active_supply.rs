@@ -3,6 +3,7 @@ use super::terminal_handler::{
     native_row_matches,
     native_supply::{
         check_origin, check_target,
+        native_completion::persist_ticketless,
         native_terminal::exact_tail,
         source_binding::{bind_channel_pending, channel_attempt as attempt},
         source_evidence,
@@ -38,6 +39,8 @@ use std::{future::Future, pin::Pin};
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type Owner = Arc<ChannelOwner>;
+
+const TICKETLESS_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
     NativePort {
@@ -1109,6 +1112,39 @@ impl EvidencePort for Port {
             )
             .await
         })
+    }
+
+    fn save_ticketless(
+        &self,
+        origin: &NoticeOrigin,
+        first_input: u64,
+        mut runs: Vec<(u64, u64)>,
+        saved: &Arc<tokio::sync::Mutex<u64>>,
+    ) -> bool {
+        let Some(pool) = self.shared.pg_pool.clone() else {
+            return true;
+        };
+        let Ok(mut through) = saved.clone().try_lock_owned() else {
+            return false;
+        };
+        runs.retain(|run| run.1 > *through);
+        if runs.is_empty() {
+            return true;
+        }
+        let (shared, channel, origin) = (self.shared.clone(), self.channel, origin.clone());
+        tokio::spawn(async move {
+            for run in runs {
+                let saved =
+                    persist_ticketless(&shared, &pool, channel, first_input, &origin, run).await;
+                if let Err(error) = saved {
+                    tracing::warn!(channel_id = channel, %error, "ticketless run transcript pending");
+                    tokio::time::sleep(TICKETLESS_RETRY).await;
+                    return;
+                }
+                *through = run.1;
+            }
+        });
+        false
     }
 
     fn retry(&self) -> Reply<'_, ()> {
