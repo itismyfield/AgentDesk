@@ -109,6 +109,18 @@ pub(super) trait CatchUpDiscordApi: Sync {
         })
     }
 
+    fn agy_expired(&self, channel: ChannelId, count: usize) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let text = super::restart_notice::agy_expired(count);
+            if let Some(http) = self.discord_http()
+                && let Err(error) =
+                    super::super::http::send_channel_message(http, channel, &text).await
+            {
+                tracing::warn!(%error, %channel, count, "agy expiry notice failed");
+            }
+        })
+    }
+
     fn record_too_old_dead_letter<'a>(
         &'a self,
         pool: Option<&'a sqlx::PgPool>,

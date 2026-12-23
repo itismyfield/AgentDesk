@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 37
-- Commands including nested subcommands: 66
+- Top-level commands: 32
+- Commands including nested subcommands: 59
 
 ## Global options
 
@@ -38,14 +38,12 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
 | [`agentdesk discord-sendfile`](#agentdesk-discord-sendfile) | Deprecated: send a file to a Discord channel | deprecated |
 | [`agentdesk discord-sendmessage`](#agentdesk-discord-sendmessage) | Deprecated: send a message to a Discord channel | deprecated |
+| [`agentdesk discord-sendcard`](#agentdesk-discord-sendcard) | Post a card in an opted-in channel |  |
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
 | [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
 | [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
 | [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session through the loopback Full server |  |
-| [`agentdesk monitoring`](#agentdesk-monitoring) | Monitor status commands for Discord channels |  |
-| [`agentdesk monitoring start`](#agentdesk-monitoring-start) | Register or refresh a monitor status entry |  |
-| [`agentdesk monitoring stop`](#agentdesk-monitoring-stop) | Remove a monitor status entry |  |
 | [`agentdesk intake-outbox`](#agentdesk-intake-outbox) | intake_outbox operator tools (Phase 5 of intake-node-routing) |  |
 | [`agentdesk intake-outbox dispatched-audit`](#agentdesk-intake-outbox-dispatched-audit) | List dispatched rows and their recorded audit facts without changing them. |  |
 | [`agentdesk intake-outbox dispatched-settle`](#agentdesk-intake-outbox-dispatched-settle) | Settle a dispatched handoff as unknown without creating a retry child that could redeliver an already delivered turn. |  |
@@ -58,11 +56,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock. |  |
 | [`agentdesk discord thread-create`](#agentdesk-discord-thread-create) | Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads. |  |
 | [`agentdesk discord thread-archive`](#agentdesk-discord-thread-archive) | Archive a thread after verifying its parent channel. |  |
-| [`agentdesk cherry-merge`](#agentdesk-cherry-merge) | Cherry-pick a worktree branch into main and optionally close its issue |  |
 | [`agentdesk claude-hook-relay`](#agentdesk-claude-hook-relay) | Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver |  |
 | [`agentdesk codex-hook-relay`](#agentdesk-codex-hook-relay) | Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver |  |
-| [`agentdesk ismcptool`](#agentdesk-ismcptool) | Check if MCP tool(s) are registered in .claude/settings.json |  |
-| [`agentdesk addmcptool`](#agentdesk-addmcptool) | Add MCP tool permission(s) to .claude/settings.json |  |
 | [`agentdesk status`](#agentdesk-status) |  |  |
 | [`agentdesk deploy`](#agentdesk-deploy) | Build + deploy dev + promote to release |  |
 | [`agentdesk build-info`](#agentdesk-build-info) | Print this binary's build switches as JSON (read by deploy scripts) |  |
@@ -78,8 +73,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk doctor`](#agentdesk-doctor) | Environment diagnostics |  |
 | [`agentdesk release-migrate-postgres`](#agentdesk-release-migrate-postgres) | Apply pending PostgreSQL migrations before release activation | hidden from `--help` |
 | [`agentdesk health`](#agentdesk-health) | Show consolidated health snapshot of the current node (server status, dcserver pid, last deploy time, queue lag, Discord/disk/outbox). |  |
-| [`agentdesk machine-compare`](#agentdesk-machine-compare) | Compare release/main/dev state across every registered worker node |  |
-| [`agentdesk activity`](#agentdesk-activity) | Time-windowed activity report: commits / closed issues / merged PRs / deploys / incidents in a single table. Uses gh + git + AgentDesk API. |  |
 | [`agentdesk herdr`](#agentdesk-herdr) | Herdr-hosted executions on this node: read-only status, and retire of an ended one |  |
 | [`agentdesk herdr status`](#agentdesk-herdr-status) | Each local Herdr row, its pane as read now and the held inputs; changes nothing |  |
 | [`agentdesk herdr retire`](#agentdesk-herdr-retire) | Retire a channel's execution once its pane is gone or only its shell is left |  |
@@ -228,6 +221,19 @@ Usage: `agentdesk discord-sendmessage [OPTIONS]`
 
 > Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: command), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery.
 
+## `agentdesk discord-sendcard`
+
+Post a card in an opted-in channel
+
+Usage: `agentdesk discord-sendcard [OPTIONS] [CARD]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--channel <CHANNEL>` (required) | `u64` |  |  |
+| `--file <FILE>` | `std::path::PathBuf` |  |  |
+| `--stdin` | flag |  |  |
+| `[CARD]` | `String` |  | Inline card supplied with --json <CARD> |
+
 ## `agentdesk send`
 
 Send a routed Discord message through the loopback Full server
@@ -291,40 +297,6 @@ Usage: `agentdesk force-kill [OPTIONS]`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--session-key <SESSION_KEY>` (required) | `String` |  | Session key |
-
-## `agentdesk monitoring`
-
-Monitor status commands for Discord channels
-
-Usage: `agentdesk monitoring <COMMAND>`
-
-Subcommands:
-
-- `start` — Register or refresh a monitor status entry
-- `stop` — Remove a monitor status entry
-
-### `agentdesk monitoring start`
-
-Register or refresh a monitor status entry
-
-Usage: `agentdesk monitoring start [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--channel <CHANNEL>` (required) | `u64` |  | Discord channel ID |
-| `--key <KEY>` (required) | `String` |  | Monitor key, stable across refreshes |
-| `--description <DESCRIPTION>` (required) | `String` |  | Human-readable monitor description |
-
-### `agentdesk monitoring stop`
-
-Remove a monitor status entry
-
-Usage: `agentdesk monitoring stop [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--channel <CHANNEL>` (required) | `u64` |  | Discord channel ID |
-| `--key <KEY>` (required) | `String` |  | Monitor key to remove |
 
 ## `agentdesk intake-outbox`
 
@@ -467,17 +439,6 @@ Usage: `agentdesk discord thread-archive [OPTIONS] <THREAD>`
 | `<THREAD>` | `String` |  | Thread channel id |
 | `--expect-parent <EXPECT_PARENT>` (required) | `String` |  | Expected parent channel id |
 
-## `agentdesk cherry-merge`
-
-Cherry-pick a worktree branch into main and optionally close its issue
-
-Usage: `agentdesk cherry-merge [OPTIONS] <BRANCH>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<BRANCH>` | `String` |  | Source branch to merge into main |
-| `--close-issue` | flag |  | Close the linked GitHub issue when it can be inferred uniquely |
-
 ## `agentdesk claude-hook-relay`
 
 Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver
@@ -503,26 +464,6 @@ Usage: `agentdesk codex-hook-relay [OPTIONS]`
 | `--provider <PROVIDER>` (required) | `String` |  | Provider id, e.g. codex |
 | `--event <EVENT>` (required) | `String` |  | Codex hook event name, e.g. Stop or PreToolUse |
 | `--session-id <SESSION_ID>` (required) | `String` |  | TUI session id assigned by AgentDesk |
-
-## `agentdesk ismcptool`
-
-Check if MCP tool(s) are registered in .claude/settings.json
-
-Usage: `agentdesk ismcptool <TOOLS>...`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<TOOLS>...` | `String` (repeatable) |  | Tool names to check |
-
-## `agentdesk addmcptool`
-
-Add MCP tool permission(s) to .claude/settings.json
-
-Usage: `agentdesk addmcptool <TOOLS>...`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<TOOLS>...` | `String` (repeatable) |  | Tool names to add |
 
 ## `agentdesk status`
 
@@ -651,25 +592,6 @@ Usage: `agentdesk release-migrate-postgres`
 Show consolidated health snapshot of the current node (server status, dcserver pid, last deploy time, queue lag, Discord/disk/outbox).
 
 Usage: `agentdesk health`
-
-## `agentdesk machine-compare`
-
-Compare release/main/dev state across every registered worker node
-
-Usage: `agentdesk machine-compare`
-
-## `agentdesk activity`
-
-Time-windowed activity report: commits / closed issues / merged PRs / deploys / incidents in a single table. Uses gh + git + AgentDesk API.
-
-Usage: `agentdesk activity [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--since <SINCE>` (required) | `String` |  | Window start. Accepts RFC3339 (`2026-05-19T23:10:00+09:00`), duration suffix (`24h`, `90m`, `7d`), or `since:<sha>` to anchor on a commit (commit time becomes the start). |
-| `--until <UNTIL>` | `String` |  | Optional window end (RFC3339). Defaults to `now` when omitted. |
-| `--repo <REPO>` | `String` |  | Repository in owner/repo form. Defaults to the current repo's `origin` remote when omitted. |
-| `--no-agentdesk` | flag |  | Skip the AgentDesk-side deploy / incident lookup (useful when the local API is offline). Pure git + gh report. |
 
 ## `agentdesk herdr`
 

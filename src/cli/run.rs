@@ -1,12 +1,6 @@
 use anyhow::Result;
 
-use super::args::{
-    ActivityArgs, AddmcptoolArgs, ApiArgs, CherryMergeArgs, ClaudeHookRelayArgs,
-    CodexHookRelayArgs, Commands, ConfigAction, DcserverArgs, DiagArgs, DiscordSendfileArgs,
-    DiscordSendmessageArgs, DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs,
-    IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, ReportProvider, RestartDcserverArgs,
-    SendArgs,
-};
+use super::args::*;
 
 fn semantic_event_id(delivery_id: Option<String>) -> Result<String, String> {
     let event = delivery_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -69,14 +63,13 @@ fn command_supports_json(command: &Commands) -> bool {
         // JSON emitters (always print structured JSON) + dual-mode commands
         // that honour a `--json` toggle.
         Commands::Send(_)
+        | Commands::DiscordSendcard(_)
         | Commands::SendToAgent(_)
         | Commands::Docs(_)
         | Commands::Guide(_)
         | Commands::Decision(_)
         | Commands::ForceKill(_)
-        | Commands::Monitoring { .. }
         | Commands::Discord { .. }
-        | Commands::CherryMerge(_)
         | Commands::Status
         | Commands::Agents
         | Commands::Diag(_)
@@ -84,8 +77,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Api(_)
         | Commands::Doctor(_)
         | Commands::Health
-        | Commands::MachineCompare
-        | Commands::Activity(_)
         | Commands::BuildInfo => true,
 
         // Text-only / operational commands — no JSON output path.
@@ -101,8 +92,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::IntakeOutbox { .. }
         | Commands::ClaudeHookRelay(_)
         | Commands::CodexHookRelay(_)
-        | Commands::Ismcptool(_)
-        | Commands::Addmcptool(_)
         | Commands::Deploy
         | Commands::ReleaseMigratePostgres
         | Commands::Herdr(..)
@@ -196,6 +185,7 @@ pub(crate) fn execute(
             super::handle_discord_sendmessage(&message, channel, key.as_deref());
             Ok(())
         }
+        Commands::DiscordSendcard(args) => exit_for_cli(send_card(args)),
         Commands::Send(args) => exit_for_cli(send(args)),
         Commands::SendToAgent(args) => {
             let id = super::utils::encode_url_component(&args.to_agent_id);
@@ -247,14 +237,6 @@ pub(crate) fn execute(
         Commands::Diag(DiagArgs { identifier }) => {
             exit_for_cli(super::client::cmd_diag(&identifier, json))
         }
-        Commands::Monitoring { action } => exit_for_cli(match action {
-            MonitoringAction::Start {
-                channel,
-                key,
-                description,
-            } => super::monitoring::start(channel, &key, &description),
-            MonitoringAction::Stop { channel, key } => super::monitoring::stop(channel, &key),
-        }),
         Commands::IntakeOutbox { action } => exit_for_cli(match action {
             IntakeOutboxAction::DispatchedAudit => {
                 super::direct::run_async(super::intake_outbox::cmd_dispatched_audit())
@@ -332,10 +314,6 @@ pub(crate) fn execute(
                 &expect_parent,
             )),
         }),
-        Commands::CherryMerge(CherryMergeArgs {
-            branch,
-            close_issue,
-        }) => exit_for_cli(super::direct::cmd_cherry_merge(&branch, close_issue)),
         Commands::ClaudeHookRelay(ClaudeHookRelayArgs {
             endpoint,
             provider,
@@ -358,14 +336,6 @@ pub(crate) fn execute(
             &event,
             &session_id,
         )),
-        Commands::Ismcptool(IsmcptoolArgs { tools }) => {
-            super::utils::handle_ismcptool(&tools);
-            Ok(())
-        }
-        Commands::Addmcptool(AddmcptoolArgs { tools }) => {
-            super::utils::handle_addmcptool(&tools);
-            Ok(())
-        }
         Commands::Status => {
             let invoke = super::client::cmd_status(json);
             if json {
@@ -432,19 +402,6 @@ pub(crate) fn execute(
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
         Commands::O(command) => exit_for_cli(super::o::run(command)),
         Commands::Health => exit_for_cli(super::client::cmd_health(json)),
-        Commands::MachineCompare => exit_for_cli(super::client::cmd_machine_compare(json)),
-        Commands::Activity(ActivityArgs {
-            since,
-            until,
-            repo,
-            no_agentdesk,
-        }) => exit_for_cli(super::client::cmd_activity(
-            &since,
-            until.as_deref(),
-            repo.as_deref(),
-            json,
-            no_agentdesk,
-        )),
     }
 }
 
@@ -523,4 +480,21 @@ mod exit_json_tests {
         assert!(!command_supports_json(&Commands::Deploy));
         assert!(!command_supports_json(&Commands::Init));
     }
+}
+
+fn send_card(args: super::args::DiscordSendcardArgs) -> Result<(), String> {
+    let source = args.source;
+    let input = if let Some(path) = source.file {
+        std::fs::read_to_string(path).map_err(|e| e.to_string())?
+    } else if source.stdin {
+        std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?
+    } else {
+        source.inline.ok_or("card required")?
+    };
+    let card: serde_json::Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
+    super::client::post_full(
+        "/api/discord/card",
+        serde_json::json!({"channel_id":args.channel.to_string(),"card":card}),
+        "discord-sendcard",
+    )
 }

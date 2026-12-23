@@ -181,17 +181,6 @@ pub fn match_observations<'m>(
     seen: impl IntoIterator<Item = &'m ObservedMessage>,
     into: &mut Attribution,
 ) {
-    match_observations_with_fallback(scope, snapshot, seen, into, |_| false);
-}
-
-/// Skips content comparisons for messages attributed to a fallback delivery.
-pub fn match_observations_with_fallback<'m>(
-    scope: &EvidenceScope,
-    snapshot: &AttributionSnapshot,
-    seen: impl IntoIterator<Item = &'m ObservedMessage>,
-    into: &mut Attribution,
-    is_attributed_fallback: impl Fn(&ObservedMessage) -> bool,
-) {
     let own = marker(&scope.key);
     let ids = RepostIds::for_piece(&own);
     let nonce = ids.as_ref().map(RepostIds::nonce);
@@ -214,9 +203,6 @@ pub fn match_observations_with_fallback<'m>(
             }
             Some(_) => continue,
             None => {}
-        }
-        if is_attributed_fallback(message) {
-            continue;
         }
         let content = echo_text(&message.content);
         let exact = !content.is_empty() && payload_sha256(content) == scope.echo_sha256;
