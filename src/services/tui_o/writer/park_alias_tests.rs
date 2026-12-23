@@ -293,9 +293,13 @@ async fn missing_active_source_without_successor_alarms_then_keeps_claim_quarant
         Some(WriterAlarm::HaltedMissingSource { .. })
     ));
     tokio::time::sleep(std::time::Duration::from_secs(920)).await;
-    assert!(
-        matches!(h.alarms.raised.lock().unwrap().last(), Some(WriterAlarm::Halted { detail }) if detail.contains("missing-source evidence wait cap reached"))
-    );
+    let alarms = h.alarms.taken();
+    assert!(matches!(
+        alarms.as_slice(),
+        [.., WriterAlarm::Halted { detail: wait }, WriterAlarm::Halted { detail: exhausted }]
+            if wait.contains("missing-source evidence wait cap reached")
+                && exhausted == "writer host: writer recovery exhausted"
+    ));
     assert_eq!(*h.lease.unavailable.lock().unwrap(), [CHANNEL]);
     std::fs::rename(&saved, &path).unwrap();
     append(&path, &row("later", "still no proof after quarantine"));
