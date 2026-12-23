@@ -1611,6 +1611,39 @@ async fn an_old_answer_waits_until_a_pending_binding_names_its_source() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_damaged_binding_log_never_expires_an_old_answer_by_guess() {
+    for cut in [true, false] {
+        let (harness, _, [a, b], bindings) = left_unposted().await;
+        age_segments(&harness, &a, 8);
+        if cut {
+            bindings.events.lock().unwrap().pop();
+        } else {
+            bindings.fail(Some("unreadable"));
+        }
+        let provider = ShadowProvider::Claude;
+        let (stop, task) = spawn_with(harness.writer(), provider, bindings.clone());
+        polls(14).await;
+        let posts: &[&str] = if cut {
+            &["old answer", "latest answer"]
+        } else {
+            &["latest answer"]
+        };
+        assert_eq!(answers(&harness), posts, "cut={cut}");
+        let unreadable = |alarm| matches!(alarm, WriterAlarm::BindingLogUnavailable { .. });
+        let alarmed = harness.alarms.taken().into_iter().any(unreadable);
+        assert_eq!(alarmed, !cut);
+        if !cut {
+            bindings.fail(None);
+            bindings.commit(rotate(3, &b, &a, BindingCause::Resume));
+            polls(14).await;
+            assert_eq!(answers(&harness), ["latest answer", "old answer"]);
+        }
+        halt(stop, task).await;
+        assert_eq!(closed_as(&harness, &unit("old:0")), None, "cut={cut}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_old_answer_whose_post_result_is_unknown_is_settled_and_never_sent_again() {
     for reached in [false, true] {
         let (harness, _, [a, b], bindings) = left_unposted().await;
