@@ -1,5 +1,5 @@
 if run_check guards "Comment-only change checker self-tests"; then
-# self-test-inputs: @script-tests src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs
+# self-test-inputs: @script-tests src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs .github/PULL_REQUEST_TEMPLATE.md
 # scripts/check_comment_only_change.py decides whether a diff may skip human
 # review, so a false "comment-only" verdict ships unread code. These tests are
 # what stops that. ci-pr.yml's changes job also runs it, through
