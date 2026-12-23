@@ -18,7 +18,9 @@ def answer(job: dict, run: dict) -> dict | None:
         pass
     if job["tool"] == "skip":
         return {"status": "ok", "measures": {"skip": run["item"]["id"] == job["with"]["item"]}}
-    made = run["inputs"].get("make", {}).get("doc", {}).get("value")
+    inputs = run["inputs"]
+    made = inputs.get("land", {}).get("main") or inputs.get("make", {}).get("doc", {})
+    made = made.get("value")
     if job["tool"] in ("land", "ship"):
         return {"status": "ok", "outputs": {"main": made}}
     word = job["with"].get("word", run["item"]["title"])
