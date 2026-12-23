@@ -147,6 +147,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.deliver_owed(progress, false).await;
     }
 
+    pub async fn expire_sources_for_test(&mut self, now: std::time::SystemTime) {
+        self.expire_sources(now).await;
+    }
+
     pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {
         self.progress()
     }
