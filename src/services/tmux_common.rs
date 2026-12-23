@@ -155,23 +155,6 @@ pub fn tmux_capture_indicates_claude_tui_structured_spinner(capture: &str) -> bo
     })
 }
 
-/// #3521: `true` when the Claude TUI pane shows a BACKGROUND AGENT still pending — the
-/// `✻ Waiting for N background agent(s) to finish` footer, or a fresh `Backgrounded agent`
-/// spawn line. Distinct from `tmux_capture_indicates_claude_tui_busy`: a detached background
-/// agent leaves the FOREGROUND turn JSONL-idle (no `esc to interrupt`, no spinner) while it
-/// keeps running, so the completion gate must treat this as not-yet-idle to keep the live
-/// footer/turn alive — otherwise the turn finalizes and the panel vanishes mid-run (#3521).
-/// Markers are TUI chrome (`waiting for` + `background agent`, or `backgrounded agent`),
-/// anchored tightly so assistant body text that merely mentions a "background agent" (e.g.
-/// the voice handoff line) does NOT trip a false keep-alive.
-pub(crate) fn tmux_capture_indicates_claude_tui_background_agent_pending(capture: &str) -> bool {
-    let recent = claude_screen::recent(capture).join("\n");
-    !crate::services::claude_tui::prompt_readiness::claude_tui_background_agent_status_line_indexes(
-        &recent,
-    )
-    .is_empty()
-}
-
 fn is_claude_tui_spinner_glyph(glyph: char) -> bool {
     const SPINNER_GLYPHS: [char; 8] = ['·', '✢', '✳', '✶', '✻', '✽', '✦', '∗'];
     SPINNER_GLYPHS.contains(&glyph)
@@ -1025,31 +1008,6 @@ another line of prior output";
         assert!(!tmux_capture_indicates_claude_tui_busy(capture));
         assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
             capture
-        ));
-    }
-
-    #[test]
-    fn background_agent_pending_detects_chrome_not_body_text() {
-        // #3521: the `✻ Waiting for N background agent to finish` footer and the
-        // `Backgrounded agent` spawn line ARE detected (keep the turn/footer alive);
-        // foreground-idle panes and assistant prose merely mentioning a background
-        // agent are NOT (no false keep-alive → no stuck turn).
-        assert!(tmux_capture_indicates_claude_tui_background_agent_pending(
-            "⏺ reading docs\n✻ Waiting for 1 background agent to finish\n────────────────────────────────────────────────────\n❯ "
-        ));
-        assert!(tmux_capture_indicates_claude_tui_background_agent_pending(
-            "⏺ Agent(read story)\n  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)\n❯ "
-        ));
-        assert!(!tmux_capture_indicates_claude_tui_background_agent_pending(
-            "⏺ done.\n❯ \n  🤖 Opus"
-        ));
-        assert!(!tmux_capture_indicates_claude_tui_background_agent_pending(
-            "I will hand that to the background agent.\n❯ "
-        ));
-        assert!(!tmux_capture_indicates_claude_tui_background_agent_pending(
-            "◯ reviewer       Watching CI                         6m 13s\n\
-             ◯ quoted agent status                         3m 52s\n\
-             I am waiting for 3 background agents to finish."
         ));
     }
 

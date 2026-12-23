@@ -44,38 +44,18 @@ pub enum Busy {
 pub enum Why {
     ProbeError,
     NoRollout,
-    /// The rollout was archived to `.zst`.
     SourceArchived,
-    /// A torn line, an unnamed end or an unidentified start.
     Unreadable,
-    /// This execution has started no turn; its first input belongs to the launch path.
     NoTurn,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tier {
-    /// The turn's own end record.
-    Record,
-    /// The Stop hook of the same turn, with no activity recorded after it.
-    StopHook,
-}
-
 /// What an Idle judgment stood on: the execution, the rollout file and the turn.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proof {
     key: Key,
     file: (u64, u64),
     turn: Option<String>,
-    tier: Tier,
 }
-
-/// The same execution, file and turn; the end record replacing its Stop hook changes nothing.
-impl PartialEq for Proof {
-    fn eq(&self, other: &Self) -> bool {
-        (&self.key, self.file, &self.turn) == (&other.key, other.file, &other.turn)
-    }
-}
-impl Eq for Proof {}
 
 /// One execution's rollout: evidence of another execution or another file never applies.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -270,17 +250,9 @@ pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
             stopped == turn && activity.is_none_or(|activity| activity <= *seen)
         })
     });
-    let idle = |tier| {
-        Verdict::Idle(Proof {
-            key: key.clone(),
-            file,
-            turn: turn.clone(),
-            tier,
-        })
-    };
     match end {
-        NativeEnd::Ended => idle(Tier::Record),
-        NativeEnd::Open | NativeEnd::Unknown if stopped => idle(Tier::StopHook),
+        NativeEnd::Ended => Verdict::Idle(Proof { key, file, turn }),
+        NativeEnd::Open | NativeEnd::Unknown if stopped => Verdict::Idle(Proof { key, file, turn }),
         NativeEnd::Open => Verdict::Busy(Busy::OpenTurn(turn)),
         NativeEnd::NoStart => Verdict::Unknown(Why::NoTurn),
         NativeEnd::Unknown => Verdict::Unknown(Why::Unreadable),
