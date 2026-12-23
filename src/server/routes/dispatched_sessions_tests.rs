@@ -1266,12 +1266,7 @@ impl ExternalPane {
     fn start() -> Self {
         use crate::services::session_host::herdr_for_test::pane_probe::test_support::FakeOs;
         let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
-        let _registry = rig.registry_as_on_this_thread(
-            EXTERNAL_NODE,
-            "herdr.default",
-            std::path::Path::new("/adk/herdr.sock"),
-            "agentdesk",
-        );
+        let _registry = rig.registry_as_on_this_thread(EXTERNAL_NODE, "herdr.default", "agentdesk");
         rig.use_process_os_for_tests(Arc::new(FakeOs::launched(vec![
             "HOME=/home/operator".into(),
         ])));
@@ -1294,8 +1289,9 @@ impl ExternalPane {
             pid: 7,
             start,
         };
-        record.location.as_mut().unwrap().pane_id =
-            session_host::herdr_socket_rig_tests::PANE.into();
+        let location = record.location.as_mut().unwrap();
+        location.pane_id = session_host::herdr_socket_rig_tests::PANE.into();
+        location.socket_addr = self.rig.socket().display().to_string();
         record.expected = Some(self.rig.expected(&record.execution_nonce));
         if let HostedOwnership::ExternalOwned(adoption) = &mut record.ownership {
             adoption.server_identity = witness.identity_text();
