@@ -64,11 +64,11 @@ pub fn read_events(
                     boundary = None;
                 } else if matches!(row["type"].as_str(), Some("assistant" | "user")) {
                     let last = *boundary.get_or_insert(end);
-                    return (last - end >= BATCH_BYTES / 4).then_some(last);
+                    return first.filter(|_| last - end >= BATCH_BYTES / 4);
                 }
                 None
             })?
-            .or(boundary.or(first))
+            .or(first)
             .unwrap_or(0)
             .saturating_sub(BATCH_BYTES / 4)
         }

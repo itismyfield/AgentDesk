@@ -1052,6 +1052,12 @@ mod subagent_card_regressions {
         let mut parent = tempfile::NamedTempFile::new().unwrap();
         let old = "2026-12-05T12:08:00Z";
         append_history(&mut parent, old);
+        writeln!(
+            parent,
+            "{}",
+            json!({"type":"file-history-snapshot","timestamp":old,"payload":"x".repeat(350_000)})
+        )
+        .unwrap();
         let before = parent.as_file().metadata().unwrap().len();
         launch(&mut parent);
         let launched = parent.as_file().metadata().unwrap().len();
