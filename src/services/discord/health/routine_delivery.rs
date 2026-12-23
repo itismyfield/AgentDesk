@@ -261,7 +261,8 @@ mod tests {
                 "id": "6551009", "type": 11, "guild_id": "42",
                 "name": "routine", "parent_id": "6551003"
             });
-            path.ends_with("/channels/6551009").then_some((200, channel))
+            path.ends_with("/channels/6551009")
+                .then_some((200, channel))
         }))
         .await;
         let thread = ChannelId::new(6551009);
