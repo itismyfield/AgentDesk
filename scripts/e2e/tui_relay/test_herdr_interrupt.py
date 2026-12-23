@@ -259,6 +259,16 @@ class HerdrInterrupt(HerdrCase):
                     self.assertEqual(result["interrupted_tool_result"]["verdict"], verdict, result)
                     self.assertIn(message(106, final_body), messages)
 
+    def test_the_interrupt_reads_the_lease_the_driver_takes(self):
+        from tui_relay import herdr_interrupt
+        args = SimpleNamespace(cell="claude-herdr")
+        with tempfile.TemporaryDirectory() as leases, \
+                patch.object(driver.lease, "DEFAULT_LEASE_DIR", Path(leases)), \
+                driver.lease.acquire("claude-herdr-case", cell=args.cell):
+            self.assertEqual(herdr_interrupt._lease(args, "case"), herdr_interrupt._lease(args, "case"))
+            with self.assertRaisesRegex(herdr_interrupt.Refused, "does not hold the cell lease"):
+                herdr_interrupt._lease(args, "other")
+
     def test_kill_target_discovery_survives_macos_python_and_transient_rows(self):
         from tui_relay import herdr_interrupt
 

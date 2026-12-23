@@ -38,18 +38,13 @@
   },
   "scripts/e2e/tui_relay/test_assertions.py": {
     "<module>: from tui_relay.test_discord_client import DiscordClientFetchMessages": 1,
-    "<module>: from tui_relay.test_driver_health import E36DriverContract": 1,
     "<module>: from tui_relay.test_driver_health import HarnessOutcomeContract": 1,
-    "<module>: from tui_relay.test_driver_health import PhasePartialEvidenceContract": 1,
-    "<module>: from tui_relay.test_known_gap import E22KnownGapContract": 1
+    "<module>: from tui_relay.test_driver_health import PhasePartialEvidenceContract": 1
   },
   "scripts/e2e/tui_relay/test_driver_health.py": {
     "<module>: from tui_relay.tests.marker_identity_cases import MarkerIdentity": 1,
     "<module>: from tui_relay.tests.marker_identity_cases import MarkerMismatch": 1,
     "<module>: from tui_relay.tests.restart_guard_cases import RestartObservationGuard": 1
-  },
-  "scripts/e2e/tui_relay/test_known_gap.py": {
-    "HerdrExpectedFailure.execute: from tui_relay import assertions": 1
   },
   "scripts/exact_rust_test_proof.py": {
     "<module>: import os": 1

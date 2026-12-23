@@ -733,8 +733,8 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [pre-T3 first writer end L156](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/tui_session_launch/first_writer_end.rs#L156) | `session_missing` | 관찰 → `presence` | 예 · 직접 trait |
 | [pre-T3 first writer end L169](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/tui_session_launch/first_writer_end.rs#L169) | `capture` | 관찰 → `execution_pid` | 예 · 직접 trait |
 | [pre-T3 first writer end L177](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/tui_session_launch/first_writer_end.rs#L177) | `capture` | 관찰 → `liveness` | 예 · 직접 trait |
-| `src/services/claude_tui/activity/processes.rs:32` | `process_table` | 관찰 → `execution_pid` | 예 · 직접 trait |
-| `src/services/claude_tui/activity/processes.rs:51` | `process_table` | 관찰 → `execution_pid` | 예 · 직접 trait |
+| [pre-T3 processes L32](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/activity/processes.rs#L32) | `process_table` | 관찰 → `execution_pid` | 예 · 직접 trait |
+| [pre-T3 processes L51](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/activity/processes.rs#L51) | `process_table` | 관찰 → `execution_pid` | 예 · 직접 trait |
 | [pre-T3 busy inject L288](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/busy_inject.rs#L288) | `lost` | 관찰 → `busy_gone` | 아니오 · T |
 | [pre-T3 busy inject L339](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/busy_inject.rs#L339) | `capture_live` | 관찰 → `busy_property` | 아니오 · T |
 | [pre-T3 busy inject L344](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/busy_inject.rs#L344) | `capture_live` | 관찰 → `busy_capture` | 아니오 · T |

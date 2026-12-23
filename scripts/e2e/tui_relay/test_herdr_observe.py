@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from scripts.e2e.tests.herdr_support import HerdrCase, arguments, driver, health, herdr, row, status
-from tui_relay import herdr_restart, http_auth
+from tui_relay import health_readiness, herdr_restart, http_auth
 
 real_run_scenario = driver.run_scenario
 real_boot_clock = herdr_restart.boot_clock
@@ -426,6 +426,54 @@ REFUSED = "세션을 초기화하지 못했어요: rotation_unsettled(59)"
 
 def bot(message_id, content, **extra):
     return {"id": str(message_id), "content": content, "author": {"id": "7", "bot": True}, **extra}
+
+
+class HerdrSharedSteps(HerdrCase):
+    def run_scenario(self, steps, assertions, detail):
+        scenario = dict(id="E-X", agent_mode="real_live", coverage_class="live", steps=steps, assertions=assertions)
+        with patch.object(driver, "_read_api_json", return_value=(200, detail)), \
+                patch.object(driver, "_read_health_detail", return_value=detail), \
+                patch.object(herdr.time, "sleep"), redirect_stdout(io.StringIO()):
+            return driver.run_scenario(scenario, args=self.args, client=self.client, run_id="test")
+
+    def test_a_restart_accepts_only_the_queue_its_scenario_declared(self):
+        reason = "provider:claude:pending_queue_depth:2"
+        declared = health_readiness.target_queue_allowance({"allowed_target_queue_depth": 2}, "claude")
+        for channel, allowed, accepted in (("41", declared, True), ("41", (), False), ("42", declared, False)):
+            detail = degraded([reason], mailboxes=[{"provider": "claude", "channel_id": channel, "queue_depth": 2}])
+            with self.subTest(channel=channel, allowed=allowed), \
+                    patch.object(driver, "_read_api_json", return_value=(200, detail)):
+                if accepted:
+                    observed = herdr.observe(driver, self.args, waivable=False, target_queue=allowed)
+                    self.assertEqual(observed["readiness"]["ignored_degraded_reasons"], [reason])
+                else:
+                    with self.assertRaisesRegex(driver.assertions.AssertionError, "readiness failed|not waived"):
+                        herdr.observe(driver, self.args, waivable=False, target_queue=allowed)
+
+    def test_a_held_turn_must_still_answer_this_runs_send(self):
+        self.client.send.return_value = {"id": "101"}
+        steps = [{"send_discord_prompt": "hold"},
+                 {"assert_turn_active": {"prompt_sends": [1], "marker_absent": "[DONE]"}}]
+        for active, status_, reason in ((101, "active", None), (999, "active", "is not one of"),
+                                        (None, "idle", "the held turn already ended")):
+            box = {"provider": "claude", "channel_id": "41", "agent_turn_status": status_,
+                   "has_cancel_token": status_ == "active", "active_user_message_id": active}
+            with self.subTest(active=active):
+                result = self.run_scenario(steps, [], {**health(), "mailboxes": [box]})
+                self.assertEqual(result["status"], "fail" if reason else "pass", result)
+                self.assertIn(reason or "", result["reason"] or "")
+
+    def test_autonomous_turn_evidence_reads_the_herdr_channel(self):
+        spec = {"autonomous_background_turn": {"armed_marker": "[ARMED]", "auto_marker": "[AUTO]"}}
+        for provider, passed in (("claude", True), ("codex", False)):
+            binding = {"provider": provider, "transcript_path": "/fixture.jsonl"}
+            with self.subTest(provider=provider), \
+                    patch.object(driver.source_compare, "resolve_binding", return_value=binding) as resolve, \
+                    patch.object(driver.source_compare, "autonomous_background_turn", return_value={"task_id": "task-1"}):
+                result = self.run_scenario([], [spec], health())
+                resolve.assert_called_once_with(self.args.base_url, channel_id="41", transcript_root=None)
+                self.assertEqual(result["status"], "pass" if passed else "fail", result)
+                self.assertEqual("autonomous_background_turn" in result, passed)
 
 
 class HerdrProviderHold(unittest.TestCase):

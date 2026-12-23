@@ -20,7 +20,7 @@ d2는 d1 리뷰(P1 2건, P2 8건)를 반영했다. 바뀐 곳: 0절 전체, 1.1�
 - herdr는 #8128 착지 전까지 `Unknown`을 풀 교체 경로가 없다. 그동안은 600초 뒤 형식 있는 거절로 끝낸다(2절 단계 4).
 - 입력을 쓰기 전에 **프로세스 생존**(tmux `pane_liveness`, herdr `process_info`)을 확인한다. rollout만 보면 종료된 pane의 셸에 입력이 들어갈 수 있다.
 - 화면 판독은 사람 초안(5번 보류)·모달 veto·Enter 앞뒤의 자기 글 확인·pane 크기에만 남는다. 이 판독이 실패해도 거절·보류가 영구화되지 않는다.
-- #8081 B1 계약은 바꾸지 않는다. 훅 ingress 호출부 한 곳(`claude_tui/hook_server.rs:491`~`:511`) 옆에 Codex 관측 호출을 더하고, herdr 자식 관측을 위해 `claude_tui/activity/processes.rs:53` `ancestry`의 가시성 한 줄을 넓힌다(시그니처·동작 불변). `DESIGN_DELTA` 없음.
+- #8081 B1 계약은 바꾸지 않는다. 훅 ingress 호출부 한 곳(`claude_tui/hook_server.rs:491`~`:511`) 옆에 Codex 관측 호출을 더하고, herdr 자식 관측을 위해 `claude_tui/activity/processes.rs`(T3 이전 53행) `ancestry`의 가시성 한 줄을 넓힌다(시그니처·동작 불변). `DESIGN_DELTA` 없음.
 
 ## 두 안 비교
 
@@ -256,7 +256,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 ### 작업 중
 
 - `Busy{turn}` = 판정표의 (a) 또는 (b). `tui_busy_followup_diagnostic`(`tui_followup.rs`)의 Codex 분기도 이 판정으로 바꾼다. 지금 쓰는 느슨한 판독은 `turn_aborted`를 Streaming으로 분류한다([C] `tui_turn_state.rs:727`~`:736`의 기본 분기). 중단된 턴 뒤 다음 입력이 busy로 분류될 수 있는 후보다(시험·운영 재현 아님).
-- pending-tool 회복 보류(`following_source.rs` (T3 이전 506행)~T3 이전 530행)의 pane 경과 시간 표시는 "rollout stamp가 보류 시작 뒤 자랐는가 또는 provider 프로세스에 자식이 있는가"로 바꾼다. 자식 관측은 tmux에서는 B1의 `claude_tui/activity/processes.rs:19` `observe`를 그대로 쓰고, herdr에서는 아래 단계 4의 어댑터를 쓴다(`Descendants::Present` = Fresh, `NoneObserved` = Idle, `Unknown` = Unavailable). 보류 상한(`pane_busy_veto_cap`)은 그대로다.
+- pending-tool 회복 보류(`following_source.rs` (T3 이전 506행)~T3 이전 530행)의 pane 경과 시간 표시는 "rollout stamp가 보류 시작 뒤 자랐는가 또는 provider 프로세스에 자식이 있는가"로 바꾼다. 자식 관측은 tmux에서는 B1의 `claude_tui/activity/processes.rs`(T3 이전 19행) `observe`를 그대로 쓰고, herdr에서는 아래 단계 4의 어댑터를 쓴다(`Descendants::Present` = Fresh, `NoneObserved` = Idle, `Unknown` = Unavailable). 보류 상한(`pane_busy_veto_cap`)은 그대로다.
 
 ### 종료
 
@@ -299,7 +299,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 
 - #8128 착지 전: 단계 4 조건이 되면 `followup`(`codex/herdr_turn.rs:555`)이 형식 있는 거절로 끝낸다. `PromptRefused`(`:109`)에 새 사유 `SourceUnprovable`을 더한다. 키는 쓰지 않는다. 이 동안 그 채널 입력은 전달되지 않는다(`CodexReadyAfterCompressedHerdr`·`CodexReadyAfterUnnamedHerdr` RED, 8절 R2).
 - #8128 착지 뒤: B2a의 "기존 detached pane exact 종료"와 B2b의 "새 incarnation launch → successor Ready"를 단계 4의 교체로 부른다(`CodexReadyAfterCompressedHerdr8128`·`CodexReadyAfterUnnamedHerdr8128` GREEN). 설계 정본은 #8128의 `docs/herdr-parity-restart.design.md`이고 이 base에는 없다. 조각 B는 거절까지만 넣고, 교체 연결은 #8128 착지 뒤의 작은 후속 조각으로 둔다.
-- 자식 관측: B1의 `claude_tui/activity/processes.rs:19` `observe`는 `tmux::pane_pid`로 루트를 잡아(`:31`) herdr pane에서는 항상 `Unknown`이다. herdr는 `read_execution`(`session_host/herdr_gate.rs:758`)이 주는 실행 `ProcessStamp{pid, start}`(`db/dispatched_sessions/hosted_execution.rs:58`)의 pid를 루트로 삼아 같은 `ancestry(root, text)`(`processes.rs:53`)를 부르는 어댑터를 `codex_tui/readiness.rs` 쪽에 둔다. B1 파일에서 바뀌는 것은 `ancestry`의 가시성 한 줄이다.
+- 자식 관측: B1의 `claude_tui/activity/processes.rs`(T3 이전 19행) `observe`는 `tmux::pane_pid`로 루트를 잡아(T3 이전 31행) herdr pane에서는 항상 `Unknown`이다. herdr는 `read_execution`(`session_host/herdr_gate.rs:758`)이 주는 실행 `ProcessStamp{pid, start}`(`db/dispatched_sessions/hosted_execution.rs:58`)의 pid를 루트로 삼아 같은 `ancestry(root, text)`(`processes.rs` T3 이전 53행)를 부르는 어댑터를 `codex_tui/readiness.rs` 쪽에 둔다. B1 파일에서 바뀌는 것은 `ancestry`의 가시성 한 줄이다.
 
 `.zst`: 운영 Codex CLI(0.169.0)는 오래된 rollout을 `.jsonl.zst`로 바꾸고 원본을 지운다(#8051). 원본이 없고 같은 경로의 `.zst`가 있으면 `Unknown(SourceArchived)`로 구분해 로그에 남기고 단계 4로 간다. `.zst`를 풀어 읽지는 않는다. 살아 있는 TUI의 rollout이 압축되는지, 그 뒤 기록이 어디에 쓰이는지는 [U]다. **A1** 관찰(읽기 전용): 캡처 호스트의 plain 1,942개·`.zst` 5,882개에서 가장 새 `.zst`가 11-02, 가장 오래된 plain이 11-03이라 약 10~12일 지난 파일이 압축된다. 같은 세션의 plain과 `.zst`가 함께 있는 경우는 0이고, 가장 오래 산 TUI(4일 22시간)의 rollout은 plain이었다. 압축 나이보다 오래 산 세션이 없어 "살아 있는 rollout은 압축되지 않는다"를 확정하지 못했다. 바이너리에 `skipped_busy`·`skipped_not_cold` 계수가 있어 건너뛰는 조건이 있다는 것까지만 안다. R4는 문장 그대로 둔다.
 
@@ -372,7 +372,7 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 |---|---|---|
 | Codex CLI 버전 | `claude_tui/hook_bundle.rs:695` `probe_codex_cli_version_with_path`, `:452` `codex_hook_capability` | [F] 0.157.1에서 SessionStart·UserPromptSubmit·Stop payload와 `turn_id` 일치를 실측. SessionStart는 첫 프롬프트와 함께 온다. 운영은 0.169.0이다(맥북·맥미니·WSL, 코디네이터 확인). [U] 0.169.0의 같은 payload. 조각 A의 첫 작업이 `tests/fixtures/hook_payload/codex-0.169.0.json` 캡처다(5절) |
 | Stop 훅이 종료 증거라는 전제 | AgentDesk는 Codex Stop에 턴을 잇는 응답을 내지 않는다(`hook_server.rs:446`의 flush는 `provider == "claude"`만) | [C] AgentDesk 쪽. [U] 사용자층 `~/.codex/hooks.json`의 Stop 훅(moshi-hook, herdr)은 block하지 않는다. 판정은 "Stop 훅 뒤 같은 턴의 rollout이 더 자라면 증거 무효"로 이 전제에 기대지 않게 한다(2절). 확인: 조각 A |
-| 유휴 Codex pane은 자식 프로세스가 0개다 | `claude_tui/activity/processes.rs:19` `observe`, `:53` `ancestry` | [U] 리뷰가 이 호스트의 e2e pane 두 개에서 읽기만으로 확인했다(0.169.0 launcher가 `process.execve`로 native codex가 된다). `execve`가 없는 Node에서는 node가 부모로 남아 항상 `Present`가 되고 단계 4가 열리지 않는다(죽이지는 않는다). 확인: 조각 C의 probe 시험 |
+| 유휴 Codex pane은 자식 프로세스가 0개다 | `claude_tui/activity/processes.rs`(T3 이전 19행) `observe`, `ancestry`(T3 이전 53행) | [U] 리뷰가 이 호스트의 e2e pane 두 개에서 읽기만으로 확인했다(0.169.0 launcher가 `process.execve`로 native codex가 된다). `execve`가 없는 Node에서는 node가 부모로 남아 항상 `Present`가 되고 단계 4가 열리지 않는다(죽이지는 않는다). 확인: 조각 C의 probe 시험 |
 | rollout 기록 이름 | `rollout.rs:339`(`task_started`+`root_turn_id`), `:389`(`task_complete`·`turn_aborted`) | [C] 모르는 이름·이름 없는 종료는 `Unknown`으로 떨어져 대체 단계로 간다 |
 | rollout 경로 | `rollout_tail/discovery.rs:16`·`:22`(CODEX_HOME), `tui_prompt_dedupe/runtime_binding/binding_access.rs:150` | [C] 판정은 binding이 가리키는 파일만 읽는다. cwd 최신 파일을 고르지 않는다 |
 | 훅 설치 | `hook_bundle.rs:31`~`:40`(8종), `codex.rs:411` 스위치, `tui_session_launch.rs:289`(`--dangerously-bypass-hook-trust` 광고 필요), herdr는 override 없으면 launch 거절(`launch_policy.rs:202`~`:205`) | [C] tmux는 훅 없이도 뜰 수 있다. 그때 단계 2가 없고 3·4만 남는다 |
