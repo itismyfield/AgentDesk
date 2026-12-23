@@ -1010,6 +1010,8 @@ fn native_codex_completed_items_become_timed_spans() {
         command("before-the-turn", at(-1), at(100)),
         command("no-start", Value::Null, at(100)),
         command("no-end", at(100), Value::Null),
+        command("", at(100), at(350)),
+        command("   ", at(100), at(350)),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant",
             "content":[{"type":"output_text","text":"answer"}]}}),
         command("after-the-answer", at(500), at(900)),
