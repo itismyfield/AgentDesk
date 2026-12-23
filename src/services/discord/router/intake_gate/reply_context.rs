@@ -68,7 +68,20 @@ fn strip_subtext(content: &str) -> String {
 }
 
 fn truncate_reply_content(content: &str, max_len: usize) -> String {
-    let mut text = truncate_str(content, max_len);
+    let trim = |s: &str, budget: usize| {
+        let mut end = budget.min(s.len());
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        let prefix = &s[..end];
+        let end = (end < s.len())
+            .then(|| prefix.rfind('\n'))
+            .flatten()
+            .filter(|cut| *cut >= budget / 2)
+            .unwrap_or(end);
+        s[..end].to_owned()
+    };
+    let mut text = trim(content, max_len);
     loop {
         let mut code_fence = None;
         for line in text.lines() {
@@ -83,7 +96,7 @@ fn truncate_reply_content(content: &str, max_len: usize) -> String {
             return text;
         }
         // Reserve the closing line inside the content budget, then rescan the shorter text.
-        text = truncate_str(&text, max_len.saturating_sub(closing.len()));
+        text = trim(&text, max_len.saturating_sub(closing.len()));
     }
 }
 
@@ -96,18 +109,20 @@ fn format_reply_context(
 ) -> Option<String> {
     let mut entries = Vec::new();
     let mut budget: usize = 1000;
-    for (author, content) in preceding_newest_first.iter().take(4).rev() {
+    for (author, content) in preceding_newest_first.iter().take(4) {
         let content = strip_subtext(content);
         if content.is_empty() {
             continue;
         }
         let entry = format!("{}: {}", author, truncate_reply_content(&content, 300));
-        if entry.len() > budget {
+        let cost = entry.len() + usize::from(!entries.is_empty());
+        if cost > budget {
             break;
         }
-        budget -= entry.len();
+        budget -= cost;
         entries.push(entry);
     }
+    entries.reverse();
     let mut parts = Vec::new();
     if !entries.is_empty() {
         parts.push(format!(
@@ -183,4 +198,26 @@ fn format_attachment_reply_content(
         lines.push(format!("... {} more attachment(s)", attachments.len() - 10));
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newest_context_wins_the_budget_and_a_short_heading_keeps_its_body() {
+        let body = format!("h\n{}", "한".repeat(200));
+        let preceding = [
+            ("newest", body.as_str()),
+            ("second", &body),
+            ("third", &body),
+            ("oldest", &body),
+        ];
+        let reply = format_reply_context("target", 1, &body, &[], &preceding).unwrap();
+        assert!(!reply.contains("oldest:"));
+        assert!(reply.find("third:").unwrap() < reply.find("second:").unwrap());
+        assert!(reply.find("second:").unwrap() < reply.find("newest:").unwrap());
+        assert!(reply.contains(&format!("Content: h\n{}", "한".repeat(166))));
+        assert_eq!(truncate_reply_content(&body, 5), "h\n한");
+    }
 }
