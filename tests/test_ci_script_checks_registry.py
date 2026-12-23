@@ -299,6 +299,37 @@ class ScriptCheckRegistry(unittest.TestCase):
             self.assertNotEqual(invalid.returncode, 0)
             self.assertNotIn("ran one", invalid.stdout)
 
+    def test_killed_check_group_fails_without_hanging(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-killed-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            (checks / "0010-killed.sh").write_text(
+                'if run_check guards "killed"; then\nkill -KILL 0\nfi\n')
+            with subprocess.Popen(["bash", str(root / RUNNER), "--shard", "guards"], cwd=root,
+                                  env=clean_env(), start_new_session=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as run:
+                try:
+                    stdout, stderr = run.communicate(timeout=8)
+                except subprocess.TimeoutExpired:
+                    os.killpg(run.pid, 15)
+                    self.fail("runner hung after its worker group was killed")
+            self.assertEqual(run.returncode, 137, stdout + stderr)
+
+    def test_contracts_classification_leaves_no_temporary_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-classify-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            shutil.copy2(next((ROOT / CHECKS_DIR).glob("0650-*.sh")), checks)
+            (checks.parent / "rust_test_sources.py").write_text("")
+            (checks.parent / "pg_test_classifier.py").write_text(
+                'import pathlib, sys\npathlib.Path(sys.argv[sys.argv.index("--json-out") + 1]).write_text("{}")\n')
+            scratch = root / "scratch"
+            scratch.mkdir()
+            done = run_runner(root, "--shard", "contracts", TMPDIR=str(scratch))
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("Rust test source wiring and PG classification", done.stdout)
+            self.assertEqual(list(scratch.iterdir()), [])
+
     def test_failure_is_logged_while_an_earlier_check_still_hangs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="script-check-hang-") as tmp:
             root = Path(tmp)

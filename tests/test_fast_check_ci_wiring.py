@@ -92,7 +92,7 @@ PR_SCRIPT_TOOLS_SETUP = {
     "scripts_guards": _pr_script_tool_setup("shellcheck"),
     "scripts_contracts": _pr_script_tool_setup("zsh"),
 }
-FAST_CHECKS = ("fake_e2e", "lint", *sorted(SCRIPT_JOBS.keys() - {"scripts_windows"}), "dashboard", "test_non_lib")
+FAST_CHECKS = ("fake_e2e", "lint", *sorted(SCRIPT_JOBS), "dashboard", "test_non_lib")
 PR_NEXTEST_WIRING = "scripts/ci/pr_nextest_wiring.rb"
 PR_NEXTEST_WORKER = "scripts/ci/nextest-pr-worker.sh"
 RUNNER_MEMORY_OBSERVER_NAMES = {
