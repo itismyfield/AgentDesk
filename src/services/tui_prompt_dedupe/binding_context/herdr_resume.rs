@@ -135,6 +135,7 @@ fn adopted_start(context: &BindingContext, source: &SourceId) -> Option<Result<u
     )
 }
 
+#[cfg(unix)]
 pub(crate) fn start_offset(context: &BindingContext, source: &SourceId) -> Result<u64, String> {
     if context.launch_mode == "fresh" && context.resume_start.is_none() {
         return Ok(0);

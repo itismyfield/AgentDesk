@@ -6,6 +6,7 @@ pub mod herdr {
     #[cfg(unix)]
     pub mod autostart;
     pub mod contract;
+    #[cfg(unix)]
     pub mod external_probe;
     #[cfg(unix)]
     pub mod launch_host;
