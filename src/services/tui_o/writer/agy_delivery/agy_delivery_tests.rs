@@ -1664,131 +1664,163 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             assert!(footer.contains("\n-# 5h 31% · 7d 42% ("), "{footer}");
         }
     }
-    let archived: chrono::DateTime<Utc> = "2024-01-01T15:00:04Z".parse().unwrap();
-    let data = serde_json::json!({"buckets":[{"name":"5h Gemini","limit":100,"used":31,
-        "reset":(archived + Duration::hours(2)).timestamp()}]});
-    for (offset, valid) in [(-60, true), (0, false), (1, false)] {
-        sqlx::query(
-            "UPDATE rate_limit_cache SET fetched_at=$1, data=$2
-                     WHERE provider='antigravity' AND profile_id='default'",
-        )
-        .bind(archived.timestamp() + offset)
-        .bind(data.to_string())
-        .execute(pool)
-        .await
-        .unwrap();
-        let quota = crate::services::turn_summary_line::quota::antigravity::for_recorded_prompt(
-            pool,
-            Some("gemini-demo-high"),
-            archived,
-        )
-        .await;
-        assert_eq!(quota.is_some(), valid);
-    }
     db.drop().await;
 }
 
 #[tokio::test]
 async fn recovering_historical_terminal_uses_recorded_eight_seconds_not_restart_clock() {
-    use crate::services::agy_acp::relay::{Action, Direction, Header, Record, fixture_log, output};
+    let end: chrono::DateTime<chrono::Utc> = "2024-01-01T15:00:04Z".parse().unwrap();
+    for (terminal_at, expected) in [(Some(end), "-# ⏱️ 8초 (01/02 00:00)"), (None, "-# ✅ 완료")]
+    {
+        let started = end - chrono::Duration::seconds(8);
+        let footer = recover_recorded_turn(started, terminal_at, None, &Effects::default()).await;
+        assert_eq!(footer, expected);
+    }
+}
+
+#[tokio::test]
+async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
+    use crate::services::discord::runtime_store::usage_footer;
+    use chrono::{Duration, Utc};
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let effects = Effects {
+        usage_pool: Some(db.connect_and_migrate().await),
+        ..Default::default()
+    };
+    let pool = effects.usage_pool.as_ref().unwrap();
+    usage_footer::update(Some(pool), 7, Some(true))
+        .await
+        .unwrap();
+    let now = Utc::now();
+    let data = serde_json::json!({"buckets":[{"name":"5h Gemini","limit":100,"used":31,
+        "reset":(now + Duration::hours(2)).timestamp()}]});
+    sqlx::query(
+        "INSERT INTO rate_limit_cache(provider, profile_id, data, fetched_at)
+         VALUES ('antigravity', 'default', $1, $2)",
+    )
+    .bind(data.to_string())
+    .bind((now - Duration::seconds(5)).timestamp())
+    .execute(pool)
+    .await
+    .unwrap();
+    let end = now - Duration::seconds(30);
+    let footer = recover_recorded_turn(
+        end - Duration::seconds(8),
+        Some(end),
+        Some("gemini-demo-high"),
+        &effects,
+    )
+    .await;
+    assert!(footer.starts_with("-# ⏱️ 8초"), "{footer}");
+    assert!(footer.contains("\n-# 5h 31% ("), "{footer}");
+    db.drop().await;
+}
+
+async fn recover_recorded_turn(
+    started: chrono::DateTime<chrono::Utc>,
+    terminal_at: Option<chrono::DateTime<chrono::Utc>>,
+    usage_model: Option<&str>,
+    effects: &Effects,
+) -> String {
+    use crate::services::agy_acp::relay::{
+        Action, Direction, Header, Record, output, steering_tests::fixture_log,
+    };
     use serde_json::json;
 
-    for stamped in [true, false] {
-        let f = Fixture::new();
-        let root = f.root.path();
-        let dir = root.join("relay");
-        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
-        let conversation = Uuid::new_v4().to_string();
-        let raw = |value| format!("{value}\n").into_bytes();
-        let end = "2024-01-01T15:00:04Z"
-            .parse::<chrono::DateTime<chrono::Utc>>()
-            .unwrap();
-        fixture_log(&dir, &header, |append| {
-            let cause = append(Record::Intent {
-                epoch: 1,
-                body: output::prompt_intent(f.key),
-            });
-            let prompt = append(Record::Accepted {
-                epoch: 1,
-                action: Action {
-                    key: output::prompt_action(f.key),
-                    cause: cause.start,
-                    members: Vec::new(),
-                    direction: Direction::Request,
-                    rpc_id: Some(1.into()),
-                    raw: raw(
-                        json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
+    let f = Fixture::new();
+    let root = f.root.path();
+    let dir = root.join("relay");
+    let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+    let conversation = Uuid::new_v4().to_string();
+    let raw = |value| format!("{value}\n").into_bytes();
+    fixture_log(&dir, &header, |append| {
+        let cause = append(Record::Intent {
+            epoch: 1,
+            body: output::prompt_intent(f.key),
+        });
+        let prompt = append(Record::Accepted {
+            epoch: 1,
+            action: Action {
+                key: output::prompt_action(f.key),
+                cause: cause.start,
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(1.into()),
+                raw: raw(
+                    json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
                     "sessionId":conversation,"prompt":[{"type":"text","text":"original"}]}}),
-                    ),
-                },
-            });
-            append(Record::WriteResult {
-                accepted_start: prompt.start,
-                complete: true,
-            });
+                ),
+            },
+        });
+        append(Record::WriteResult {
+            accepted_start: prompt.start,
+            complete: true,
+        });
+        let mut update = |update| {
             append(Record::Inbound {
                 terminal_at: None,
-                raw: raw(json!({"jsonrpc":"2.0",
-                "method":"session/update","params":{"sessionId":conversation,"update":{
-                    "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}})),
+                raw: raw(json!({"jsonrpc":"2.0","method":"session/update",
+                    "params":{"sessionId":conversation,"update":update}})),
             });
-            append(Record::Inbound {
-                terminal_at: stamped.then_some(end),
-                raw: raw(json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}})),
-            });
-            append(Record::Seal);
-        });
-        let transcript = TranscriptSource {
-            session_key: "fixture".into(),
-            logical_channel: 7,
-            channel_name: None,
-            dispatch_id: None,
-            user_text: "original".into(),
-            channel_context: true,
-            started_at: (end - chrono::Duration::seconds(8)).to_rfc3339(),
-            default_usage_profile: false,
         };
-        drop(
-            LiveReplay::reserve_recorded(
-                root,
-                &f.gate,
-                f.epoch(),
-                f.lease,
-                (header.execution_nonce, &[], Some(&transcript)),
-                None,
-            )
-            .unwrap(),
-        );
-        record_custody_scan(root, [7]);
-        let port = Wire::default();
-        let effects = Effects::default();
-        for _ in 0..2 {
-            assert!(
-                recover_custody(
-                    root,
-                    7,
-                    (&dir, &header, None, None),
-                    &f.gate,
-                    &port,
-                    &Delivery,
-                    &effects
-                )
-                .await
-                .unwrap()
+        if let Some(model) = usage_model {
+            update(
+                json!({"sessionUpdate":"config_option_update","configOptions":[
+                {"id":"model","type":"select","currentValue":model,
+                 "options":[{"value":model,"name":"Gemini"}]}]}),
             );
         }
-        let messages = port.messages.lock().unwrap();
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].content, "answer");
-        assert_eq!(
-            messages[1].content,
-            if stamped {
-                "-# ⏱️ 8초 (01/02 00:00)"
-            } else {
-                "-# ✅ 완료"
-            }
+        update(json!({"sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":"answer"}}));
+        append(Record::Inbound {
+            terminal_at,
+            raw: raw(json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}})),
+        });
+        append(Record::Seal);
+    });
+    let transcript = TranscriptSource {
+        session_key: "fixture".into(),
+        logical_channel: 7,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        channel_context: true,
+        started_at: started.to_rfc3339(),
+        default_usage_profile: usage_model.is_some(),
+    };
+    drop(
+        LiveReplay::reserve_recorded(
+            root,
+            &f.gate,
+            f.epoch(),
+            f.lease,
+            (header.execution_nonce, &[], Some(&transcript)),
+            None,
+        )
+        .unwrap(),
+    );
+    record_custody_scan(root, [7]);
+    let port = Wire::default();
+    for _ in 0..2 {
+        assert!(
+            recover_custody(
+                root,
+                7,
+                (&dir, &header, None, None),
+                &f.gate,
+                &port,
+                &Delivery,
+                effects
+            )
+            .await
+            .unwrap()
         );
     }
+    let messages = port.messages.lock().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].content, "answer");
+    messages[1].content.clone()
 }
 
 async fn recover_permission_turn(source: Option<TranscriptSource>, effects: &Effects) -> String {
@@ -2169,6 +2201,10 @@ async fn no_reply_only_turn_posts_only_its_footer() {
             Some(
                 "`설계`, `코드:8` · `범위:9` · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`",
             ),
+        ),
+        (
+            "[a.rs:190](file:///tmp/a.rs#L190) · ![화면](file:///tmp/s.png) · [![x](file:///tmp/x) ![y](file:///tmp/y)](file:///tmp/z)",
+            Some("`a.rs:190` · `화면` · `x y`"),
         ),
     ] {
         let root = tempfile::tempdir_in("/tmp").unwrap();

@@ -40,16 +40,6 @@ pub use journal::{
     Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
 };
 pub(crate) use steering::{SteerRequest, observe_steering_at_barrier};
-#[cfg(test)]
-pub(crate) fn fixture_log(
-    dir: &Path,
-    header: &Header,
-    write: impl FnOnce(&mut dyn FnMut(Record) -> Span),
-) {
-    let mut log = journal::Journal::create(dir, header).unwrap();
-    write(&mut |record| log.append(&record).unwrap());
-}
-
 pub use transport::Controller;
 pub(crate) use transport::{
     cancel_execution, fence_steering, retire_idle, retire_quiet, submit_steering,
@@ -647,8 +637,17 @@ async fn pump(
 #[cfg(any(test, feature = "test-support"))]
 pub mod steering_tests {
     use super::super::recorded_steering::SteeringSeat;
-    use super::{Controller, Header, Path, output};
+    use super::{Controller, Header, Path, Record, Span, journal, output};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
+
+    pub fn fixture_log(
+        dir: &Path,
+        header: &Header,
+        write: impl FnOnce(&mut dyn FnMut(Record) -> Span),
+    ) {
+        let mut log = journal::Journal::create(dir, header).unwrap();
+        write(&mut |record| log.append(&record).unwrap());
+    }
 
     pub fn enable() -> impl Drop {
         use super::super::boot_switch::ENABLED;

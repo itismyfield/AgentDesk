@@ -304,7 +304,7 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
 }
 
 #[tokio::test]
-async fn repost_history_checks_every_row_of_the_full_unicode_marker() {
+async fn repost_history_trusts_only_an_intact_piece_button() {
     use crate::services::tui_o::repost::identity::{
         IDENTITY_VERSION, SPLIT_VERSION, marker, payload_sha256,
     };
@@ -338,41 +338,28 @@ async fn repost_history_checks_every_row_of_the_full_unicode_marker() {
     let message =
         RepostEnvelope::additional_for_test(CHANNEL, content.into(), ids.clone()).message();
     let wire = serde_json::to_value(message).unwrap();
-    let rows = wire["components"].as_array().unwrap();
-    assert_eq!(rows.len(), 5);
+    let rows = &wire["components"];
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["components"][0]["type"], 2);
+    let other = RepostIds::for_piece("another piece").unwrap();
+    let own_id = rows[0]["components"][0]["custom_id"].as_str().unwrap();
+    let other_id = own_id.replace(ids.nonce(), other.nonce());
     let mut page = Vec::new();
-    for change in 0..8 {
+    for (content, custom_id, nonce) in [
+        (content, own_id, Some(ids.nonce())),
+        (content, own_id, None),
+        (content, &own_id[..own_id.len() - 1], Some(ids.nonce())),
+        (content, "", Some(ids.nonce())),
+        (content, other_id.as_str(), Some(ids.nonce())),
+        (content, own_id, Some("wrong-returned-nonce")),
+        ("another answer", other_id.as_str(), None),
+    ] {
         let mut rows = rows.clone();
-        match change {
-            0 => {}
-            1 => {
-                rows.pop();
-            }
-            2 => {
-                rows.swap(0, 1);
-            }
-            3 => {
-                rows[0]["components"][0]["options"]
-                    .as_array_mut()
-                    .unwrap()
-                    .remove(0);
-            }
-            4 => {
-                rows[0]["components"][0]["options"]
-                    .as_array_mut()
-                    .unwrap()
-                    .swap(0, 1);
-            }
-            5 => {
-                rows[0]["components"][0]["options"][1]["value"] = json!("0");
-            }
-            6 => {
-                rows[0]["components"][0]["options"][0]["label"] = json!("A".repeat(100));
-            }
-            _ => {}
-        }
-        page.push(json!({"id":(9001+change).to_string(),"channel_id":CHANNEL.to_string(),"author":{"id":"42"},
-            "content":content, "nonce":if change == 7 { "wrong-returned-nonce" } else { ids.nonce() },"components":rows}));
+        rows[0]["components"][0]["custom_id"] = json!(custom_id);
+        page.push(
+            json!({"id":(9001 + page.len()).to_string(),"channel_id":CHANNEL.to_string(),
+            "author":{"id":"42"},"content":content,"nonce":nonce,"components":rows}),
+        );
     }
     let mock = Mock::start(vec![reply("200 OK", &[], &json!(page).to_string())]).await;
     let seen = ProbeRead::history(&mock.port(), CHANNEL, None, 10)
@@ -406,16 +393,19 @@ async fn repost_history_checks_every_row_of_the_full_unicode_marker() {
     };
     let mut result = Attribution::default();
     match_observations(&scope, &known, &seen, &mut result);
-    assert_eq!(result.found.len(), 1);
-    assert_eq!(result.found[&9001].recovery, RecoveryKind::Reposted);
     assert_eq!(
-        result.found[&9001].observed_marker.as_deref(),
-        Some(marker.as_str())
+        result.found.keys().copied().collect::<Vec<_>>(),
+        [9001, 9002]
     );
+    for receipt in result.found.values() {
+        assert_eq!(receipt.recovery, RecoveryKind::Reposted);
+        assert_eq!(receipt.observed_marker.as_deref(), Some(marker.as_str()));
+    }
     assert_eq!(
         result.damaged.into_iter().collect::<Vec<_>>(),
-        (9002..=9008).collect::<Vec<_>>()
+        (9003..=9006).collect::<Vec<_>>()
     );
+    assert!(result.unreadable.is_empty());
 }
 
 /// A success whose rate header is finite but far too large for the bucket's clock stays a

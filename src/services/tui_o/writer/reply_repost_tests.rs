@@ -59,7 +59,7 @@ async fn repost_replies_to_the_original_anchor_pg() {
                 &bodies[0]["components"],
                 bodies[0]["nonce"].as_str()
             )
-            .is_some_and(|proof| proof.contains("reply-repost"))
+            .is_some_and(|proof| proof.ends_with(bodies[0]["nonce"].as_str().unwrap()))
     );
     drop(writer);
     let mut restarted = harness.writer();
