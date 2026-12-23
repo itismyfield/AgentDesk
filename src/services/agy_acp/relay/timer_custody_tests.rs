@@ -1,5 +1,5 @@
-use super::*;
 use super::super::recorded_tests::TestRelay;
+use super::*;
 use crate::services::agy_acp::relay::{SteerRequest, submit_steering};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use std::num::NonZeroU64;
@@ -31,10 +31,18 @@ impl Peer {
         let listener = UnixListener::bind(root.join("fake-acp")).unwrap();
         let mut plan = TestRelay::plan();
         plan.owner.runtime_root = root.display().to_string();
-        let relay = TestRelay::start_approved(root, &crate::services::agy_acp::Launch {
-            program: "python3".into(), args: vec!["-u".into(), "-c".into(), PIPE.into()],
-            resolution: None, cwd: root.into(), env: Vec::new(), unset_env: Vec::new(),
-        }, plan);
+        let relay = TestRelay::start_approved(
+            root,
+            &crate::services::agy_acp::Launch {
+                program: "python3".into(),
+                args: vec!["-u".into(), "-c".into(), PIPE.into()],
+                resolution: None,
+                cwd: root.into(),
+                env: Vec::new(),
+                unset_env: Vec::new(),
+            },
+            plan,
+        );
         let (input, output) = listener.accept().await.unwrap().0.into_split();
         (relay, Self(BufReader::new(input).lines(), output))
     }
@@ -57,13 +65,15 @@ impl Peer {
             let id = self.request("initialize").await;
             self.send(json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":1,"agentCapabilities":{}}})).await;
             let id = self.request("session/new").await;
-            self.send(json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":SESSION}})).await;
+            self.send(json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":SESSION}}))
+                .await;
         }
         self.request("session/prompt").await
     }
 
     async fn end(&mut self, id: u64) {
-        self.send(json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}})).await;
+        self.send(json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}))
+            .await;
     }
 
     async fn update(&mut self, update: Value) {
@@ -76,17 +86,27 @@ impl Peer {
     }
 
     async fn answer(&mut self, body: &str) {
-        self.update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":body}})).await;
-        self.update(json!({"sessionUpdate":"usage_update","size":100,"used":1})).await;
+        self.update(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":body}}),
+        )
+        .await;
+        self.update(json!({"sessionUpdate":"usage_update","size":100,"used":1}))
+            .await;
     }
 }
 
 struct Seen<F>(F);
 
 impl<F: FnMut(&output::RecordedPrompt) + Send> RecordedObserver for Seen<F> {
-    fn steering_enabled(&self) -> bool { true }
-    async fn discard(&mut self, _: &str) -> Result<(), String> { unreachable!() }
-    async fn bind(&mut self, _: &str) -> Result<(), String> { Ok(()) }
+    fn steering_enabled(&self) -> bool {
+        true
+    }
+    async fn discard(&mut self, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+    async fn bind(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
     async fn observed(&mut self, prompt: &output::RecordedPrompt) -> Result<(), String> {
         (self.0)(prompt);
         Ok(())
@@ -94,7 +114,9 @@ impl<F: FnMut(&output::RecordedPrompt) + Send> RecordedObserver for Seen<F> {
 }
 
 fn snapshot(relay: &TestRelay, key: TurnKey) -> output::RecordedPrompt {
-    output::recorded_prompt(relay.launch.dir(), relay.launch.header(), key).unwrap().unwrap()
+    output::recorded_prompt(relay.launch.dir(), relay.launch.header(), key)
+        .unwrap()
+        .unwrap()
 }
 
 fn records(relay: &TestRelay) -> Vec<Entry> {
@@ -104,89 +126,144 @@ fn records(relay: &TestRelay) -> Vec<Entry> {
 }
 
 fn park_key(relay: &TestRelay) -> TurnKey {
-    let next: Vec<_> = records(relay).into_iter().filter_map(|e| match e.record {
-        Record::Intent { body, .. } if body["kind"] == "timer_parked" => body["next"].as_u64(),
-        _ => None,
-    }).collect();
+    let next: Vec<_> = records(relay)
+        .into_iter()
+        .filter_map(|e| match e.record {
+            Record::Intent { body, .. } if body["kind"] == "timer_parked" => body["next"].as_u64(),
+            _ => None,
+        })
+        .collect();
     assert_eq!(next.len(), 1);
-    TurnKey { id: NonZeroU64::new(next[0]).unwrap(), ..relay.key }
+    TurnKey {
+        id: NonZeroU64::new(next[0]).unwrap(),
+        ..relay.key
+    }
 }
 
 #[tokio::test]
 async fn parked_answer_is_once_and_a_carried_timer_survives_two_more_inputs_without_cancel() {
-    await_within(async {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        let (mut relay, mut peer) = Peer::start(root.path()).await;
-        let gate = OwnershipGate::default();
-        let epoch = gate.acquired();
-        let mut previous = None;
-        for n in 0..3 {
-            let first = n == 0;
-            let key = if first { relay.key } else { TurnKey {
-                id: NonZeroU64::new(relay.key.id.get()+n).unwrap(), nonce:Uuid::new_v4(), ..relay.key
-            }};
-            if !first {
-                relay.launch.command.clear();
-                relay.launch.inspect_resident_setup(Some(SESSION)).await.unwrap();
-            }
-            let body = format!("answer-{n}");
-            let mut outputs = Vec::new();
-            let mut seen = Seen(|p: &output::RecordedPrompt| {
-                if p.terminal.is_some() { outputs.push(p.output.body.clone()); }
-            });
-            let request = RecordedRequest { key, resume: (!first).then_some(SESSION), ..relay.request(None) };
-            let (done, id) = tokio::join!(
-                prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen),
-                async {
-                    let id = peer.prompt(first).await;
-                    if let Some(prev) = previous { peer.end(prev).await; } else { peer.schedule("timer", false).await; }
-                    if n == 2 { peer.schedule("timer", true).await; }
-                    peer.answer(&body).await;
-                    if n == 2 { peer.end(id).await; }
-                    id
+    await_within(
+        async {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let (mut relay, mut peer) = Peer::start(root.path()).await;
+            let gate = OwnershipGate::default();
+            let epoch = gate.acquired();
+            let mut previous = None;
+            for n in 0..3 {
+                let first = n == 0;
+                let key = if first {
+                    relay.key
+                } else {
+                    TurnKey {
+                        id: NonZeroU64::new(relay.key.id.get() + n).unwrap(),
+                        nonce: Uuid::new_v4(),
+                        ..relay.key
+                    }
+                };
+                if !first {
+                    relay.launch.command.clear();
+                    relay
+                        .launch
+                        .inspect_resident_setup(Some(SESSION))
+                        .await
+                        .unwrap();
                 }
-            );
-            done.unwrap();
-            assert_eq!(outputs, [body]);
-            assert!(matches!(snapshot(&relay,key).terminal, Some((_,output::RecordedTerminal::Stop(output::StopReason::EndTurn)))));
-            previous = Some(id);
-        }
-        assert_eq!(relay.accepted("session/cancel"), 0);
-        assert_eq!(relay.accepted("session/prompt"), 3);
-    }, WAIT_CAP).await;
+                let body = format!("answer-{n}");
+                let mut outputs = Vec::new();
+                let mut seen = Seen(|p: &output::RecordedPrompt| {
+                    if p.terminal.is_some() {
+                        outputs.push(p.output.body.clone());
+                    }
+                });
+                let request = RecordedRequest {
+                    key,
+                    resume: (!first).then_some(SESSION),
+                    ..relay.request(None)
+                };
+                let (done, id) = tokio::join!(
+                    prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen),
+                    async {
+                        let id = peer.prompt(first).await;
+                        if let Some(prev) = previous {
+                            peer.end(prev).await;
+                        } else {
+                            peer.schedule("timer", false).await;
+                        }
+                        if n == 2 {
+                            peer.schedule("timer", true).await;
+                        }
+                        peer.answer(&body).await;
+                        if n == 2 {
+                            peer.end(id).await;
+                        }
+                        id
+                    }
+                );
+                done.unwrap();
+                assert_eq!(outputs, [body]);
+                assert!(matches!(
+                    snapshot(&relay, key).terminal,
+                    Some((
+                        _,
+                        output::RecordedTerminal::Stop(output::StopReason::EndTurn)
+                    ))
+                ));
+                previous = Some(id);
+            }
+            assert_eq!(relay.accepted("session/cancel"), 0);
+            assert_eq!(relay.accepted("session/prompt"), 3);
+        },
+        WAIT_CAP,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn a_call_after_usage_needs_a_new_body_and_usage_before_it_can_park() {
-    await_within(async {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        let (relay, mut peer) = Peer::start(root.path()).await;
-        let gate = OwnershipGate::default();
-        let epoch = gate.acquired();
-        let call_durable = Notify::new();
-        let mut obs = Seen(|p:&output::RecordedPrompt| {
-            if p.output.tools.contains_key("late") { call_durable.notify_one(); }
-        });
-        let mut run = std::pin::pin!(prompt_recorded(&relay.launch, relay.request(None), (&gate,epoch), &mut obs));
-        tokio::select! {
-            result = run.as_mut() => panic!("closed before later call: {result:?}"),
-            () = async {
-                peer.prompt(true).await;
-                peer.schedule("early", false).await;
-                peer.answer("preamble").await;
-                peer.schedule("late", false).await;
-                call_durable.notified().await;
-            } => {}
-        }
-        assert!(tokio::time::timeout(Duration::from_millis(3300), run.as_mut()).await.is_err());
-        assert!(snapshot(&relay,relay.key).terminal.is_none());
-        peer.answer("final").await;
-        run.await.unwrap();
-        let prompt = snapshot(&relay,relay.key);
-        assert_eq!(prompt.output.body, "preamblefinal");
-        assert_eq!(park_key(&relay).nonce, relay.key.nonce);
-        assert_eq!(relay.accepted("session/cancel"), 0);
-    }, WAIT_CAP).await;
+    await_within(
+        async {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let (relay, mut peer) = Peer::start(root.path()).await;
+            let gate = OwnershipGate::default();
+            let epoch = gate.acquired();
+            let call_durable = Notify::new();
+            let mut obs = Seen(|p: &output::RecordedPrompt| {
+                if p.output.tools.contains_key("late") {
+                    call_durable.notify_one();
+                }
+            });
+            let mut run = std::pin::pin!(prompt_recorded(
+                &relay.launch,
+                relay.request(None),
+                (&gate, epoch),
+                &mut obs
+            ));
+            tokio::select! {
+                result = run.as_mut() => panic!("closed before later call: {result:?}"),
+                () = async {
+                    peer.prompt(true).await;
+                    peer.schedule("early", false).await;
+                    peer.answer("preamble").await;
+                    peer.schedule("late", false).await;
+                    call_durable.notified().await;
+                } => {}
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(3300), run.as_mut())
+                    .await
+                    .is_err()
+            );
+            assert!(snapshot(&relay, relay.key).terminal.is_none());
+            peer.answer("final").await;
+            run.await.unwrap();
+            let prompt = snapshot(&relay, relay.key);
+            assert_eq!(prompt.output.body, "preamblefinal");
+            assert_eq!(park_key(&relay).nonce, relay.key.nonce);
+            assert_eq!(relay.accepted("session/cancel"), 0);
+        },
+        WAIT_CAP,
+    )
+    .await;
 }
 
 #[tokio::test]
