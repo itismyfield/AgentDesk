@@ -187,7 +187,7 @@ async fn unresolved_retired_marker_preserves_general_clear_readers_and_turn_fenc
 
     for (generation, kind, expected_pairs) in [
         (2, RecentContextBoundaryKind::Cleared, 4),
-        (3, RecentContextBoundaryKind::ContextSevered, 5),
+        (3, RecentContextBoundaryKind::Cleared, 5),
     ] {
         let boundary = RecentContextBoundary {
             kind,
