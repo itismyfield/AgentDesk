@@ -239,7 +239,7 @@ impl Turn {
         }
         match fact {
             RecordFact::Unit(..) if value["type"] == "response_item" => {}
-            RecordFact::Announced(id, _)
+            RecordFact::Unit(id, ..) | RecordFact::Announced(id, _)
                 if !id.is_empty() && named.and_then(Value::as_str) == Some(turn) => {}
             RecordFact::Idle(Some(id)) if id == turn => self.closed = true,
             _ => {
