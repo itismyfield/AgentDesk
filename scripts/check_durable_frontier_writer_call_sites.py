@@ -1,16 +1,6 @@
 #!/usr/bin/env python3
 """Per-file exact-count allowlist for the durable frontier writer symbols (#5071 T1 S8).
 
-WHY THIS EXISTS, AND WHY IT LANDS BEFORE S7. #5071 T1 S7 changes the recovery
-path's durable behaviour: it stops that path from bypassing the
-`shadow_mirror_delivered_frontier` funnel. Before S7 was written, NOTHING in the
-repo pinned where these symbols are called from -- the only writer allowlist
-that existed was `scripts/check_delivery_journal_raw_writer.py`, which pins one
-different symbol (`append_delivery_journal_batch`). A behaviour change with no
-gate underneath it protects nothing, so this slice builds the gate first. IT
-CHANGES NO PRODUCTION BEHAVIOUR: it only records, per symbol and per file, the
-exact number of production call sites that exist today.
-
 WHAT IS PINNED. Three stores write the relay's delivery frontier:
 
   store 1  durable delivery record  src/services/discord/outbound/delivery_record.rs
@@ -23,18 +13,6 @@ share, and both public entry points of store 3's watermark CAS. For each symbol
 it fixes a `{file: count}` map over ALL of `src/`. Any deviation fails: a call
 added, a call deleted, a call moved to another file, or a call appearing in a
 file the map does not list.
-
-TWO HOLES IN THE MODEL GATE THAT THIS ONE DELIBERATELY DOES NOT INHERIT.
-  (1) ANCHOR BLINDNESS. `check_delivery_journal_raw_writer.py` reads ONE anchor
-      file per family, so an uninstrumented durable write added to any other
-      file of that family is caught by nothing (its own S5a comment block
-      measures this). This gate has no anchors: it walks every `.rs` file under
-      `src/`, so a new call site in a file nobody thought of still fails.
-  (2) ONE BOOLEAN PER FAMILY. That gate reduces each family to "does the anchor
-      contain the token", so N of N call sites can drop to 1 and stay green --
-      observed across three consecutive slices. This gate stores an exact
-      integer per (symbol, file), so losing one of two sites in the same file is
-      a failure.
 
 WHAT THIS GATE DOES NOT SEE. It is a LEXICAL SCAN over stripped source text; it
 does not parse Rust, does not resolve paths or types, and does not run rustc.

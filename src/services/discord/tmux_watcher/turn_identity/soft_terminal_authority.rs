@@ -223,18 +223,6 @@ impl WatcherSoftTerminalAuthority {
     /// STRUCTURAL conjunct relaxed by delivery authority that does not come from
     /// the durable row.
     ///
-    /// T5 AC1 is the contract this restores: *the absence of a durable inflight
-    /// row does not end Discord delivery authority; delivery authority is
-    /// derived from the DeliveryJournal's OutputObligation and the delivery
-    /// lease.* `NoInflightRow` says a row could not be READ — it does not say
-    /// this frame belongs to a different episode — so on its own it is not
-    /// evidence that nobody may deliver. Deciding delivery on it anyway is what
-    /// the 27-hour live sample caught: 150 of 753 `NO delivery owner` frames
-    /// denied under `soft_terminal_denial="no_inflight_row"` with
-    /// `inflight_present=false`, every one of them a terminal body that reached
-    /// no Discord channel while the session-bound sink stood down believing the
-    /// watcher owned the send.
-    ///
     /// When `rowless_delivery_authority` holds, the frame stays a delivery
     /// CANDIDATE rather than being authorized outright: the downstream
     /// single-holder acquire (`try_acquire_watcher_delivery_lease`, #3041 B2)

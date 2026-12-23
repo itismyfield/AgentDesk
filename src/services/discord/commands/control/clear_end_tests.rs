@@ -349,6 +349,90 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
 }
 
 #[tokio::test]
+async fn provider_reset_archives_subagent_threads_only_when_the_session_is_replaced_pg() {
+    use super::{ManagedReset, reset_channel_provider_state};
+    use crate::services::discord::test_fixtures::archive_tests::ArchiveMock;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(871_593);
+    let managed = Managed::start(
+        &shared,
+        &pool,
+        &provider,
+        (channel, "archive-on-reset-fixture"),
+    )
+    .await;
+    let archive = ArchiveMock::start(channel.get()).await;
+    let http = &archive.discord.http;
+    let preserved = reset_channel_provider_state(
+        http, &shared, &provider, channel, "relaunch", false, false, true, None,
+    )
+    .await;
+    assert!(matches!(preserved, ManagedReset::Applied(_)));
+    assert_eq!(
+        stored_selectors(&pool, &managed.key).await.0.as_deref(),
+        Some(OLD_SESSION)
+    );
+    archive.no_new_archive(0).await;
+    sqlx::query("ALTER TABLE sessions ADD CONSTRAINT fixture_no_reset CHECK (claude_session_id IS NOT NULL) NOT VALID").execute(&pool).await.unwrap();
+    let failed = reset_channel_provider_state(
+        http,
+        &shared,
+        &provider,
+        channel,
+        "model session reset pending",
+        true,
+        false,
+        false,
+        None,
+    )
+    .await;
+    assert!(matches!(failed, ManagedReset::Applied(_)));
+    assert_eq!(
+        stored_selectors(&pool, &managed.key).await.0.as_deref(),
+        Some(OLD_SESSION)
+    );
+    archive.no_new_archive(0).await;
+    sqlx::query("ALTER TABLE sessions DROP CONSTRAINT fixture_no_reset")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reset = reset_channel_provider_state(
+        http,
+        &shared,
+        &provider,
+        channel,
+        "model session reset pending",
+        true,
+        false,
+        false,
+        None,
+    )
+    .await;
+    assert!(matches!(reset, ManagedReset::Applied(_)));
+    assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
+    archive.archived_once().await;
+    let repeated = reset_channel_provider_state(
+        http,
+        &shared,
+        &provider,
+        channel,
+        "model session reset pending",
+        true,
+        false,
+        false,
+        None,
+    )
+    .await;
+    assert!(matches!(repeated, ManagedReset::Applied(_)));
+    archive.no_new_archive(1).await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn reset_closes_only_the_exact_ended_session_link_pg() {
     use super::{ManagedReset, reset_channel_provider_state};
     use crate::services::discord::inflight::{InflightTurnState, save_inflight_state};
@@ -357,7 +441,8 @@ async fn reset_closes_only_the_exact_ended_session_link_pg() {
     let (db, pool) = postgres().await;
     require_atomic_close(&pool).await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let http = Arc::new(serenity::Http::new(""));
+    let mock = crate::services::discord::test_fixtures::discord_http::MockDiscord::start().await;
+    let http = mock.http.clone();
     let provider = ProviderKind::Claude;
     for (i, case) in [
         "exact",
@@ -530,9 +615,13 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
     let dispatch = "k06-next-dispatch";
     occupy_session(&pool, key, "different-turn", dispatch).await;
 
-    finish_provider_reset(shared.pg_pool.as_ref(), shared.api_port, key, false)
-        .await
-        .unwrap();
+    assert_eq!(
+        finish_provider_reset(shared.pg_pool.as_ref(), shared.api_port, key, false)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(OLD_SESSION)
+    );
     assert_eq!(stored_selectors(&pool, key).await, (None, None));
     assert_eq!(
         occupancy(&pool, key, dispatch).await,
@@ -542,14 +631,17 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
             "dispatched".into()
         )
     );
-    finish_provider_reset(
-        shared.pg_pool.as_ref(),
-        shared.api_port,
-        "missing-row",
-        true,
-    )
-    .await
-    .unwrap();
+    assert!(
+        finish_provider_reset(
+            shared.pg_pool.as_ref(),
+            shared.api_port,
+            "missing-row",
+            true,
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
     pool.close().await;
     db.drop().await;
 }

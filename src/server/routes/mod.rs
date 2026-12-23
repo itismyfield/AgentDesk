@@ -36,6 +36,7 @@ mod imessage_input_notice_tests;
 pub mod memory_api;
 pub mod monitoring;
 pub mod onboarding;
+mod projects;
 mod prompt_audit;
 pub mod prompt_manifest_retention;
 pub mod provider_auth_profiles;

@@ -30,7 +30,6 @@
   "tests/test_build_token_serialization_5663.py:F401:a96809cd1e1961b7ec99e0638033a9a97bbca85077c38f9e09515963e1d8bcbc",
   "tests/test_build_token_win32_5663.py:F401:217c65b19949e6df14c89f9f36d099e51a011982968d7a6c4feed43cfb01841b",
   "tests/test_build_token_win32_5663.py:F401:e9e66b947d81b9f84c7d866f6fabdf25f18b967171020adc54a2e498051b3bb2",
-  "tests/test_delivery_journal_raw_writer.py:F401:2c9a5d4b7797962d41c85c80cf6c3190c8b0d48993f312b681232bda7b793cf7",
   "tests/test_dev_instance_completion.py:F401:26ec7e55a53d4625bc21867c8b2720af0538d0ced23e149c7b5674f167a3727f",
   "tests/test_dev_instance_lifecycle.py:F401:763aa22d125991c0a73e96396c2ba1824afde3d4c27291c84af682c2b9e844b7",
   "tests/test_report_giant_deadlines.py:F401:a5aa0641f58e73c04cb8f15348e8050fd798768a15d3001868250fac9466e45c"

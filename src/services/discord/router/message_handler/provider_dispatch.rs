@@ -420,11 +420,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         TurnHost::Tmux | TurnHost::StreamJson => {}
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
         // A Herdr turn never falls back to another driver.
-        TurnHost::Herdr(plan) => {
-            return crate::services::tui_o::exact_submission::dispatch(|| {
-                herdr_turn(&turn, plan, sender)
-            });
-        }
+        TurnHost::Herdr(plan) => return herdr_turn(&turn, plan, sender),
         // `execute` brings a returning session back before any driver runs.
         TurnHost::Return(_) => return Err("herdr return: not returned before the turn".into()),
     }

@@ -141,7 +141,7 @@ export function useAgentSessions(agentId: string, bindings?: Read<DiscordBinding
       const globalOpts = { suppressErrorToast: true, maxRetries: 0, shareInflight: false };
       const readGlobal = resolveGlobalSessionsReader();
       const globalRead = readGlobal
-        ? readGlobal(true, globalOpts)
+        ? readGlobal("live", globalOpts)
         : Promise.resolve([] as DispatchedSession[]);
 
       void Promise.allSettled([api.getAgentDispatchedSessions(agentId, agentOpts), globalRead]).then(([agentRes, globalRes]) => {

@@ -43,8 +43,7 @@ pub(super) async fn finish(
     if *provider == ProviderKind::Claude
         && (report.conversation_reset || !(undone || report.end_unconfirmed))
     {
-        let archive = super::super::super::thread_api::archive_threads(http.clone(), channel);
-        drop(tokio::spawn(archive));
+        super::super::super::thread_api::archive_threads(http.clone(), channel);
     }
     if report.confirmed() {
         let readiness = crate::services::tui_o::writer::host::process_readiness();
@@ -222,6 +221,7 @@ pub(super) async fn end_session(
             .attempt("session_selector", || async {
                 finish(shared.pg_pool.as_ref(), shared.api_port, key, close_row)
                     .await
+                    .map(drop)
                     .map_err(anyhow::Error::msg)
             })
             .await;

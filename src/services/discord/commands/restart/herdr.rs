@@ -600,6 +600,15 @@ async fn resume_inner(
                         if !epoch.unchanged() {
                             return Err(HostedResumeError::TransitionBusy);
                         }
+                        mirror.archive_replaced_session(
+                            &request.provider,
+                            request.channel,
+                            (
+                                request.current_session.as_deref(),
+                                Some(&pin.source.session_id),
+                            ),
+                            None,
+                        );
                         Ok(HostedResumeResult {
                             cwd: pin.cwd,
                             native: pin.source.session_id,
