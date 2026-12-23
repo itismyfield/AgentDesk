@@ -16,7 +16,6 @@ use crate::utils::home_path::env_first_home_dir as current_home_dir;
 
 const CODEX_SYNC_STATE_FILE: &str = "codex-mcp-sync-state.json";
 const MEMENTO_SERVER_NAME: &str = "memento";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedMcpServer {
     name: String,

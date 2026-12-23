@@ -4,33 +4,10 @@
 use std::time::Duration;
 
 use super::RelayE2eHarness;
+use super::stop_command_catch_up_e2e::{queued_ids, recent_snowflake_base};
 
 const QUEUED_TEXT: &str = "queued question [queued-input]";
 const FRESH_TEXT: &str = "fresh question [fresh-input]";
-
-/// A snowflake base minted 30s ago, inside both catch-up age windows.
-fn recent_snowflake_base() -> u64 {
-    const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
-    let discord_ms = chrono::Utc::now().timestamp_millis() - 30_000 - DISCORD_EPOCH_MS;
-    u64::try_from(discord_ms).expect("after Discord epoch") << 22
-}
-
-/// Every source message the queue still carries; consecutive inputs merge into one entry.
-async fn queued_ids(harness: &RelayE2eHarness) -> Vec<u64> {
-    let mailbox = harness.mailbox().await;
-    let mut ids: Vec<u64> = mailbox
-        .intervention_queue
-        .iter()
-        .flat_map(|intervention| {
-            std::iter::once(intervention.message_id)
-                .chain(intervention.source_message_ids.iter().copied())
-        })
-        .map(|id| id.get())
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    ids
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queued_message_holds_the_checkpoint_until_a_turn_dispatches_it() {

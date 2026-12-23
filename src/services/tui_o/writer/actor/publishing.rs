@@ -16,10 +16,7 @@ pub(super) async fn run_publishing<P, L, A, B>(
         bool,
         Option<native_input::NativePort>,
     ),
-    (mut commands, transitions): (
-        Option<codex_submission::Receiver>,
-        Option<transition_port::Receiver>,
-    ),
+    mut commands: Option<codex_submission::Receiver>,
 ) -> Option<StopCause>
 where
     P: DiscordPort,
@@ -56,7 +53,6 @@ where
         verified,
         sources,
         bindings,
-        transitions: transition::Transitions::new(transitions, stop.clone()),
         notice: None,
         waiting: Waiting::default(),
         clock: (
@@ -64,6 +60,9 @@ where
             utc.unwrap_or_else(chrono::Utc::now),
         ),
     };
+    if actor.verified.is_none() {
+        actor.deriver.track_owed_coords();
+    }
     let selection = actor.writer.suspension.clone();
     let mut boot_backlog = Some(writer::restart_end::BootBacklog::new(
         actor.writer.store(),
@@ -74,7 +73,7 @@ where
     let progress = writer::progress::Publisher::new(actor.writer.channel());
     let mut sources_resumed = false;
     let mut observed_first_drain = false;
-    let mut quiescent = false;
+    let mut hold = Some("boot");
     let mut unsettled_cache = UnsettledCache::default();
     let mut tick = idle::Tick::new(&actor);
     let mut restart_notices = writer::restart_notice::Delivery::default();
@@ -109,15 +108,27 @@ where
         if actor.writer.is_stopped() {
             break;
         }
-        let can_skip = quiescent
-            && actor
-                .card_deadline()
-                .is_none_or(|deadline| deadline > tokio::time::Instant::now())
-            && actor.debt_waits()
-            && !restart_notices.pending()
-            && !owing.demand.wanted()
-            && !actor.transitions.pending()
-            && !actor.sources.reader_maintenance_due(actor.writer.store());
+        let retention_now = utc.map_or_else(std::time::SystemTime::now, |_| actor.utc_now().into());
+        let blocked = if hold.is_some() {
+            hold
+        } else if actor
+            .card_deadline()
+            .is_some_and(|deadline| deadline <= tokio::time::Instant::now())
+        {
+            Some("card_deadline")
+        } else if !actor.debt_waits() {
+            Some("debt")
+        } else if restart_notices.pending() {
+            Some("restart_notices")
+        } else if owing.demand.wanted() {
+            Some("owing")
+        } else if actor.sources.take_spool_retention_due(retention_now) {
+            Some("spool_retention")
+        } else if actor.sources.reader_maintenance_due(actor.writer.store()) {
+            Some("reader_maint")
+        } else {
+            None
+        };
         #[cfg(unix)]
         let before_sources = actor.sources.native_state();
         #[cfg(unix)]
@@ -125,12 +136,12 @@ where
         #[cfg(not(unix))]
         let native_work = None;
         let (needs_work, _offer) =
-            tick.needs_work(actor.writer.store(), provider, can_skip, native_work);
+            tick.needs_work(actor.writer.store(), provider, blocked, native_work);
         if !needs_work {
             let serial = actor.writer.store().ledger().next_serial();
             actor.repost_if_ready(sources_resumed).await;
             if actor.writer.store().ledger().next_serial() != serial {
-                quiescent = false;
+                hold = Some("reposted");
                 progress.publish(actor.progress());
             }
             // Retention health advances on the observation even when output waits for input.
@@ -270,7 +281,9 @@ where
             );
         }
         actor.repost_if_ready(sources_resumed).await;
-        actor.collect_settled();
+        if sources_resumed && restart_ready {
+            actor.collect_settled(retention_now, native.is_none());
+        }
         let fresh = if restart_ready {
             actor.read_sources()
         } else {
@@ -281,7 +294,7 @@ where
             next = Some(Duration::ZERO);
         }
         #[cfg(unix)]
-        {
+        let native_checked = {
             let (source_revision, _) = actor.sources.native_state();
             if _offer.permits(source_revision != before_sources.0)
                 && !actor.writer.is_stopped()
@@ -290,13 +303,20 @@ where
                 let retry = tick.retry_input(_offer, source_revision, actor.writer.store());
                 actor.sources.offer_native_since(port, retry).await;
                 tick.native_observed(source_revision);
+                true
+            } else {
+                _offer == idle::Offer::Unchanged
             }
-        }
+        };
+        #[cfg(not(unix))]
+        let native_checked = false;
         actor.prepare_notices(&fresh, native.as_ref()).await;
+        if sources_resumed && restart_ready && native.is_some() {
+            actor.collect_settled(retention_now, native_checked);
+        }
         if !card_staged {
             actor.edit_tool_cards().await;
         }
-        actor.poll_transition(sources_resumed, &unsettled).await;
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();
         // A held input notice can survive without replay once its evidence is durable.
@@ -338,18 +358,27 @@ where
             }
         }
         // Explicit signals drain new work promptly. A timer keeps the stop boundary before delivery.
-        if matches!(wake, idle::Wake::Signal) && quiescent && position.debt != 0 {
+        if matches!(wake, idle::Wake::Signal) && hold.is_none() && position.debt != 0 {
             next = Some(Duration::ZERO);
         }
         // Buffered projections stay in the deriver until a new record or restart witness arrives.
-        quiescent = sources_resumed
-            && restart_ready
-            && actor.debt_waits()
-            && !position.unsealed
-            && !(notice_pending && actor.writer.stale_backlog.is_some())
-            && !actor.replay_deferred
-            && actor.sources.quiescent_for_stamp()
-            && !actor.transitions.pending();
+        hold = if !sources_resumed {
+            Some("resume")
+        } else if !restart_ready {
+            Some("restart_witness")
+        } else if !actor.debt_waits() {
+            Some("debt")
+        } else if position.unsealed {
+            Some("unsealed")
+        } else if notice_pending && actor.writer.stale_backlog.is_some() {
+            Some("stale_notice")
+        } else if actor.replay_deferred {
+            Some("replay_deferred")
+        } else if !actor.sources.quiescent_for_stamp() {
+            Some("sources")
+        } else {
+            None
+        };
     }
     actor.writer.stop_cause().cloned()
 }

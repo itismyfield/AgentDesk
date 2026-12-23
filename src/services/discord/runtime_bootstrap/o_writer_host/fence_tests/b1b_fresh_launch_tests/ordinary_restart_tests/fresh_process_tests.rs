@@ -149,10 +149,10 @@ async fn ordinary_fresh_process_idle_history_rehydrates_without_durable_work_pg(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn ordinary_fresh_process_missing_binding_stays_unpublished_and_alarms_once_pg() {
+async fn ordinary_fresh_process_missing_binding_stays_unpublished_pg() {
     if test_override::isolated_binding_case(concat!(
         module_path!(),
-        "::ordinary_fresh_process_missing_binding_stays_unpublished_and_alarms_once_pg"
+        "::ordinary_fresh_process_missing_binding_stays_unpublished_pg"
     )) {
         restart_with_binding(Pending::Idle, BindingBoot::Missing).await;
     }

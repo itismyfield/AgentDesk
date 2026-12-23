@@ -4,7 +4,6 @@ use super::*;
 pub(super) fn run<'a>(
     deps: &'a IntakeDeps<'_>,
     submission: IntakeSubmission,
-    preserve_on_cancel: bool,
 ) -> BoxedIntake<'a, super::super::IntakeExecution> {
     #[cfg(all(any(test, feature = "test-support"), unix))]
     if let Some(result) = super::boot_probe::final_local(&submission) {
@@ -24,7 +23,6 @@ pub(super) fn run<'a>(
     Box::pin(message_handler::finish_admitted_local(
         deps,
         submission.request,
-        preserve_on_cancel,
         (queued_at, queued, submission.owner),
         submission.preloaded_uploads,
     ))

@@ -341,14 +341,23 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b2b2_no_key_keeps_original_and_disarms_native_custody() {
-    let result = no_key_round(8148963).await;
+    let result = no_key_round(8148963, 0).await;
     assert_eq!(
         result,
-        Completion::NotSent(NoKey::new(Cause::Other, "fixture refusal"))
+        Ok(Completion::NotSent(NoKey::new(
+            Cause::Other,
+            "fixture refusal"
+        )))
     );
 }
 
-async fn no_key_round(channel: u64) -> Completion {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_native_intent_reserves_nothing_and_ends_its_turn() {
+    let result = no_key_round(8148964, 1).await;
+    assert!(matches!(&result, Err(error) if error.proof().no_key()));
+}
+
+async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Failure> {
     let guard = crate::config::TestRuntimeRootGuard::new();
     let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
     let root = guard.path().join("runtime");
@@ -392,7 +401,8 @@ async fn no_key_round(channel: u64) -> Completion {
         .v2_ensure_channel(&persistence, channel)
         .await
         .unwrap();
-    let item = serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
+    let front = id + front_offset;
+    let item = serde_json::from_value(json!({"author_id":7,"message_id":front,"channel_id":channel.get(),"source_message_ids":[front],"queued_generation":1,"text":"our input"})).unwrap();
     let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
     let (attempt, transcript, _) = cold_attempt(&root, channel.get());
     let row = row_for_test(
@@ -407,7 +417,7 @@ async fn no_key_round(channel: u64) -> Completion {
     let producer = Producer::at(shared.clone(), key, Some(token.clone()));
     let prepared = PreparedPayload {
         frame: "our input".into(),
-        sources: vec![id.to_string()],
+        sources: vec![front.to_string()],
         attempt,
     };
     let leaf: effect::Leaf = Box::new(move |_| {
@@ -422,8 +432,7 @@ async fn no_key_round(channel: u64) -> Completion {
         producer.submit_front(&mailbox, None, prepared, Arc::new(|| 10_000), leaf),
         WAIT_CAP,
     )
-    .await
-    .unwrap();
+    .await;
     assert!(mailbox.snapshot().await.cancel_token.is_none());
     assert_eq!(
         shared
@@ -435,6 +444,13 @@ async fn no_key_round(channel: u64) -> Completion {
     assert!(token.is_completion_cleanup());
     let owner = native_owner(&shared, channel).await;
     let state = owner.lock().await;
+    if front_offset != 0 {
+        assert_eq!(state.settlement().attempts().count(), 0);
+        let reserved =
+            mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().active_attempt().is_ok()));
+        assert!(!reserved.await.unwrap());
+        return result;
+    }
     let (_, attempt) = state.settlement().attempts().next().unwrap();
     assert!(matches!(attempt.phase, AttemptPhase::NotSent { .. }));
     assert!(attempt.phase.outcome().is_none());
@@ -557,31 +573,16 @@ mod pre_key_row {
             let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
             let host = TurnHost::NonTerminal;
             let turn = StreamingTurn {
-                #[cfg(unix)]
-                native_context: None,
-                pool: None,
-                registration_origin: None,
-                agy_foreground: None,
                 shared: Some(&shared),
-                provider: &ProviderKind::Claude,
-                prompt: "our input",
-                session_id: None,
-                working_dir: "/tmp",
-                system_prompt: None,
-                allowed_tools: &[],
                 cancel: token.clone(),
-                tmux_session_name: None,
-                session_key: None,
-                host: &host,
-                channel_id: channel.get(),
-                model: None,
-                native_fast_mode: None,
-                effort: None,
-                compact_percent: None,
-                compact_lower_bound_tokens: 0,
-                compact_token_limit: None,
-                dispatch_type: None,
-                force_fresh: false,
+                ..StreamingTurn::test_fixture(
+                    None,
+                    &ProviderKind::Claude,
+                    &host,
+                    channel.get(),
+                    None,
+                    "our input",
+                )
             };
             let failure = failure
                 .finish_attempt(&turn, watch, Err(Failure::before_key(HELD)), None)

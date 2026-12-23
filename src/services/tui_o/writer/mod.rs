@@ -373,6 +373,7 @@ pub trait AlarmSink: Send + Sync {
     fn resume_pending(&self, _channel: u64, _pending: bool) {}
     /// The halt ended: a recovered writer is about to start in its place.
     fn halt_cleared(&self, _channel: u64) {}
+    fn unresolved_cleared(&self, _channel: u64) {}
 }
 
 mod historical_hops;
@@ -380,13 +381,6 @@ mod past_bind;
 mod renumbered;
 #[cfg(unix)]
 pub(crate) use renumbered::claude_resume_offset;
-// Test builds open it to the transition tests mounted in the upper test hosts.
-#[cfg(not(any(test, feature = "test-support")))]
-mod transition_cleanup;
-#[cfg(any(test, feature = "test-support"))]
-pub mod transition_cleanup;
-/// Only the periodic retention sweep sends production cleanup requests.
-pub mod transition_port;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

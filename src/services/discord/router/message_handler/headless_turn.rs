@@ -71,6 +71,7 @@ async fn start_reserved_headless_turn_admitted(
         user_msg_id.get(),
     )
     .await
+    .map_err(|error| HeadlessTurnStartError::Internal(error.to_string()))?
     {
         return Err(HeadlessTurnStartError::InvalidTarget(
             crate::config::remote_agents::LOCAL_BLOCKED.into(),
@@ -518,10 +519,11 @@ async fn start_reserved_headless_turn_admitted(
 
     let memory_injection_plan =
         build_memory_injection_plan(&provider, session_id.is_some(), dispatch_profile);
-    let codex_restart = provider == ProviderKind::Codex
-        && owner
-            .as_ref()
-            .is_some_and(|owner| owner.restart_operation().is_some())
+    let codex_fallback = provider == ProviderKind::Codex
+        && (session_id.is_some()
+            || owner
+                .as_ref()
+                .is_some_and(|owner| owner.restart_operation().is_some()))
         && !expired_provider_session
         && !session_was_cleared;
     #[cfg(unix)]
@@ -546,7 +548,7 @@ async fn start_reserved_headless_turn_admitted(
         false,
         dispatch_profile,
         None,
-        codex_restart || agy_resume.is_some(),
+        codex_fallback || agy_resume.is_some(),
     )
     .await;
     let selected_strategy = super::turn_context::panel_strategy(

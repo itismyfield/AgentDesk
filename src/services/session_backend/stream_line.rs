@@ -42,11 +42,59 @@ pub struct StreamLineState {
     pub turn_ended: bool,
     pub interrupted: bool,
     claude_prompts: OpenPrompts,
+    output_by_id: HashMap<(&'static str, String), u64>,
 }
 
 impl StreamLineState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn observe_assistant_usage(&mut self, frame: &Value) {
+        let message = &frame["message"];
+        if let Some(model) = message["model"].as_str() {
+            self.last_model = Some(model.to_owned());
+        }
+        let Some(usage) = message.get("usage") else {
+            return;
+        };
+        self.saw_per_message_usage = true;
+        let input = usage["input_tokens"].as_u64();
+        let cache_read = usage["cache_read_input_tokens"].as_u64();
+        let cache_create = usage["cache_creation_input_tokens"].as_u64();
+        self.accum_input_tokens = input.unwrap_or(0);
+        self.accum_cache_read_tokens = cache_read.unwrap_or(0);
+        self.accum_cache_create_tokens = cache_create.unwrap_or(0);
+        if let Some(output) = usage["output_tokens"].as_u64() {
+            let old = [("requestId", frame), ("id", message)]
+                .into_iter()
+                .filter_map(|(key, row)| Some((key, row[key].as_str()?)))
+                .find(|(_, id)| !id.trim().is_empty())
+                .and_then(|(key, id)| self.output_by_id.insert((key, id.to_owned()), output))
+                .unwrap_or(0);
+            let total = self.accum_output_tokens.saturating_sub(old);
+            self.accum_output_tokens = total.saturating_add(output);
+        }
+    }
+
+    pub(crate) fn result_status(&self, json: &Value) -> Option<StreamMessage> {
+        let cost_usd = json["cost_usd"].as_f64();
+        let total_cost_usd = json["total_cost_usd"].as_f64();
+        (cost_usd.is_some() || total_cost_usd.is_some() || self.last_model.is_some()).then(|| {
+            StreamMessage::StatusUpdate {
+                model: self.last_model.clone(),
+                cost_usd,
+                total_cost_usd,
+                duration_ms: json["duration_ms"].as_u64(),
+                num_turns: json["num_turns"].as_u64().map(|n| n as u32),
+                input_tokens: (self.accum_input_tokens > 0).then_some(self.accum_input_tokens),
+                cache_create_tokens: (self.accum_cache_create_tokens > 0)
+                    .then_some(self.accum_cache_create_tokens),
+                cache_read_tokens: (self.accum_cache_read_tokens > 0)
+                    .then_some(self.accum_cache_read_tokens),
+                output_tokens: (self.accum_output_tokens > 0).then_some(self.accum_output_tokens),
+            }
+        })
     }
 }
 
@@ -86,36 +134,7 @@ pub fn process_claude_transcript_line(
     }
 
     if row.kind == Kind::Assistant {
-        if let Some(message) = row.message.as_object() {
-            if let Some(model) = message.get("model").and_then(|value| value.as_str()) {
-                state.last_model = Some(model.to_string());
-            }
-            if let Some(usage) = message.get("usage") {
-                // #1918: input/cache_read/cache_create replace so persisted
-                // analytics reflect the LAST API call's prompt; the previous
-                // sum across multi-call (tool-use loop) turns inflated the
-                // recorded context tokens past the window. output_tokens stays
-                // accumulated for the cumulative output metric analytics
-                // expect.
-                state.saw_per_message_usage = true;
-                let input_tokens = usage.get("input_tokens").and_then(|value| value.as_u64());
-                let cache_read = usage
-                    .get("cache_read_input_tokens")
-                    .and_then(|value| value.as_u64());
-                let cache_creation = usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(|value| value.as_u64());
-                state.accum_input_tokens = input_tokens.unwrap_or(0);
-                state.accum_cache_read_tokens = cache_read.unwrap_or(0);
-                state.accum_cache_create_tokens = cache_creation.unwrap_or(0);
-                if let Some(output_tokens) =
-                    usage.get("output_tokens").and_then(|value| value.as_u64())
-                {
-                    state.accum_output_tokens =
-                        state.accum_output_tokens.saturating_add(output_tokens);
-                }
-            }
-        }
+        state.observe_assistant_usage(&json);
     }
 
     if row.kind == Kind::Result {
@@ -124,27 +143,8 @@ pub fn process_claude_transcript_line(
         // poisoned context numbers. See [`adopt_terminal_result_usage`].
         adopt_terminal_result_usage(&json, state);
 
-        let cost_usd = json.get("cost_usd").and_then(|value| value.as_f64());
-        let total_cost_usd = json.get("total_cost_usd").and_then(|value| value.as_f64());
-        let duration_ms = json.get("duration_ms").and_then(|value| value.as_u64());
-        let num_turns = json
-            .get("num_turns")
-            .and_then(|value| value.as_u64())
-            .map(|value| value as u32);
-        if cost_usd.is_some() || total_cost_usd.is_some() || state.last_model.is_some() {
-            let _ = sender.send(StreamMessage::StatusUpdate {
-                model: state.last_model.clone(),
-                cost_usd,
-                total_cost_usd,
-                duration_ms,
-                num_turns,
-                input_tokens: (state.accum_input_tokens > 0).then_some(state.accum_input_tokens),
-                cache_create_tokens: (state.accum_cache_create_tokens > 0)
-                    .then_some(state.accum_cache_create_tokens),
-                cache_read_tokens: (state.accum_cache_read_tokens > 0)
-                    .then_some(state.accum_cache_read_tokens),
-                output_tokens: (state.accum_output_tokens > 0).then_some(state.accum_output_tokens),
-            });
+        if let Some(status) = state.result_status(&json) {
+            let _ = sender.send(status);
         }
     }
 
@@ -329,27 +329,7 @@ fn parse_stream_message_with_state(
             None
         }
         "result" => {
-            let is_error = json
-                .get("is_error")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
-            if is_error {
-                let error_message = json
-                    .get("errors")
-                    .and_then(|value| value.as_array())
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|value| value.as_str())
-                            .collect::<Vec<_>>()
-                            .join("; ")
-                    })
-                    .or_else(|| {
-                        json.get("result")
-                            .and_then(|value| value.as_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| "Unknown error".to_string());
+            if let Some(error_message) = crate::domain::provider_error::claude_result_error(json) {
                 return Some(StreamMessage::Error {
                     message: error_message,
                     stdout: String::new(),

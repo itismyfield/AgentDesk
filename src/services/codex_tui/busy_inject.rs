@@ -124,11 +124,6 @@ pub(crate) fn turn(request: &Request<'_>) -> Result<(), Veto> {
     }
     match read_turn(request.rollout) {
         Some(TurnVerdict::NotBusy) => Err(Veto::NotBusy),
-        Some(TurnVerdict::KnownModelTurn(turn))
-            if !request.target_turn.trim().is_empty() && turn != request.target_turn =>
-        {
-            Err(Veto::TurnChanged)
-        }
         Some(_) if owner_input::active() => Ok(()),
         Some(TurnVerdict::KnownModelTurn(turn)) if turn == request.target_turn => Ok(()),
         Some(TurnVerdict::KnownModelTurn(_)) => Err(Veto::TurnChanged),

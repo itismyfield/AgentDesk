@@ -44,6 +44,7 @@ seconds with content comparison, independently of native filesystem notification
 | `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
 | `remote_agents` | restart | `src/bootstrap.rs` prepare_and_install_boot_snapshots (loopback mailbox routing and home node) |
+| `review_mcp_allowlist` | live | `src/config.rs` review_mcp_allowlist (legacy compatibility key, no runtime effect) |
 | `agents.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
 | `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
 | `agents.*.memory_group` | live | `src/services/discord/settings/memory.rs` resolve_agent_memory_settings (AgentDef from the validated snapshot in agentdesk_config role binding) |

@@ -3,8 +3,12 @@ use super::*;
 use serde_json::json;
 
 fn rule(options: serde_json::Value) -> Result<usize, &'static str> {
+    rule_for(false, options)
+}
+
+fn rule_for(multiple: bool, options: serde_json::Value) -> Result<usize, &'static str> {
     let body = json!({"agent_id": "a", "target": {"channel_id": "7"}, "ref": "r", "title": "t",
-        "options": options});
+        "multiple": multiple, "options": options});
     let ask: Ask = serde_json::from_value(body).unwrap();
     ask.stored_options().map(|options| options.len())
 }
@@ -44,6 +48,31 @@ fn decision_ask_options_are_distinct_words_with_a_whole_recommendation() {
     ];
     for (options, expected) in refused {
         assert_eq!(rule(options.clone()), Err(expected), "{options}");
+    }
+}
+
+#[test]
+fn decision_multi_pick_takes_twenty_five_options_and_no_percentages() {
+    let options = |count: usize| {
+        let labels = (1..=count).map(|n| json!({"label": format!("후보 {n}")}));
+        labels.collect::<serde_json::Value>()
+    };
+    let scored = json!([{"label": "a", "recommendation_percent": 70},
+        {"label": "b", "recommendation_percent": 30}]);
+    let few = Err("options_must_be_two_to_five");
+    let many = Err("options_must_be_one_to_twenty_five");
+    let whole = Err("recommendation_must_cover_every_option_and_sum_to_100");
+    for (multiple, asked, expected) in [
+        (false, options(1), few),
+        (false, options(5), Ok(5)),
+        (false, options(6), few),
+        (true, options(0), many),
+        (true, options(1), Ok(1)),
+        (true, options(25), Ok(25)),
+        (true, options(26), many),
+        (true, scored, whole),
+    ] {
+        assert_eq!(rule_for(multiple, asked.clone()), expected, "{asked}");
     }
 }
 
@@ -136,7 +165,8 @@ async fn decision_ask_stored_before_record_only_is_still_the_same_request_pg() {
         "options": [{"label": "Proceed"}, {"label": "Pause"}]});
     let ask: Ask = serde_json::from_value(body.clone()).unwrap();
     let (id, ..) = store(&pool, &ask, scope, capability).await.unwrap();
-    let before = json!(["a", 7, "r", "t", "", ask.stored_options().unwrap()]);
+    let option = |label: &str| json!({"label": label, "key": null, "detail": "", "recommendation_percent": null});
+    let before = json!(["a", 7, "r", "t", "", [option("Proceed"), option("Pause")]]);
     sqlx::query("UPDATE decision_requests SET payload_sha256 = $1")
         .bind(hex::encode(Sha256::digest(before.to_string().as_bytes())))
         .execute(&pool)
@@ -145,13 +175,15 @@ async fn decision_ask_stored_before_record_only_is_still_the_same_request_pg() {
 
     let (same, created, _) = store(&pool, &ask, scope, capability).await.unwrap();
     assert_eq!((same, created), (id, false));
-    let mut record_only = body;
-    record_only["record_only"] = json!(true);
-    let record_only: Ask = serde_json::from_value(record_only).unwrap();
-    assert!(matches!(
-        store(&pool, &record_only, scope, capability).await,
-        Err(AskError::Conflict)
-    ));
+    for flag in ["record_only", "multiple"] {
+        let mut changed = body.clone();
+        changed[flag] = json!(true);
+        let changed: Ask = serde_json::from_value(changed).unwrap();
+        assert!(matches!(
+            store(&pool, &changed, scope, capability).await,
+            Err(AskError::Conflict)
+        ));
+    }
     pool.close().await;
     db.drop().await;
 }
@@ -598,6 +630,15 @@ mod forum {
             (texts.join("\n"), disabled)
         }
 
+        fn controls(&self) -> Vec<Value> {
+            let forum = self.mock.lock().unwrap();
+            let parts = &forum.starter["components"][0]["components"];
+            let rows = parts.as_array().unwrap().iter();
+            rows.filter(|part| part["type"] == 1)
+                .flat_map(|row| row["components"].as_array().unwrap().clone())
+                .collect()
+        }
+
         async fn close(self) {
             self.servers.each_ref().map(|server| server.abort());
             self.pool.close().await;
@@ -846,6 +887,11 @@ mod forum {
         assert_eq!(again["forum_message_id"], "800");
         assert_eq!(scorer.calls.load(Ordering::SeqCst), 2);
         assert_eq!(rig.read(id).await.options, expected);
+        let mut several = body.clone();
+        several["ref"] = json!("r2");
+        several["multiple"] = json!(true);
+        rig.ask_with(several).await;
+        assert_eq!(scorer.calls.load(Ordering::SeqCst), 2);
         upstream.abort();
         rig.close().await;
     }
@@ -1042,16 +1088,18 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(open.publication.publication, PublicationState::Disabled);
         assert_eq!(rig.mock.lock().unwrap().posts, 1);
         let (text, disabled) = rig.starter();
-        for part in [
-            "<@100>",
+        let lines = [
+            "<@100> **배포**",
             "배경",
             "**1. 진행** · 추천 70%",
             "**2. 축소** · 추천 30%",
-            "선택 대기 중",
-        ] {
-            assert!(text.contains(part), "{part}: {text}");
-        }
+            "-# asker · ref=r1",
+            "-# 선택 대기 중",
+            &format!("-# Decision {id}"),
+        ];
+        assert_eq!(text, lines.join("\n"));
         assert_eq!(disabled, [false, false]);
+        assert!(rig.controls().is_empty());
 
         let second = open.button_handles[1].clone();
         let refusals = [
@@ -1412,6 +1460,140 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         rig.close().await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_multi_pick_survives_a_restart_and_is_delivered_once_pg() {
+        use discussion::Selection::{Previous, Recorded, Undecided};
+        let rig = Rig::new().await;
+        let options: Vec<_> = (1..=25)
+            .map(|n| json!({"label": format!("후보 {n}"), "recommended": n == 2}))
+            .collect();
+        let id = rig
+            .ask_with(json!({"multiple": true, "options": options}))
+            .await;
+        rig.sweep().await;
+        let (text, _) = rig.starter();
+        assert!(
+            text.contains("\n**1. 후보 1**\n**2. 후보 2** · 추천\n"),
+            "{text}"
+        );
+        assert!(text.contains("\n**25. 후보 25**\n"), "{text}");
+        let controls = rig.controls();
+        let labels: Vec<_> = controls[1..].iter().map(|part| &part["label"]).collect();
+        assert_eq!(labels, ["이대로 결정", "추천대로", "모두 제외"]);
+        assert_eq!(controls[0]["max_values"], 25);
+        assert_eq!(controls[0]["options"].as_array().unwrap().len(), 25);
+        let parts = rig.mock.lock().unwrap().starter["components"][0]["components"].clone();
+        let galleries = 4;
+        assert!(1 + parts.as_array().unwrap().len() + controls.len() + galleries <= 40);
+
+        let open = rig.read(id).await;
+        let confirm = click(&open, OWNER, &open.button_handles[1], 800);
+        let mut picked = click(&open, OWNER, &open.button_handles[0], 800);
+        picked.data.kind = serenity::ComponentInteractionDataKind::StringSelect {
+            values: vec!["3".into(), "1".into()],
+        };
+        for early in [&confirm, &picked] {
+            let answer = discussion::select(early, &rig.shared).await.unwrap();
+            assert_eq!(answer, Undecided);
+        }
+        rig.sweep().await;
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+        let (text, _) = rig.starter();
+        assert!(
+            text.contains("확정 전 선택: 1. 후보 1, 3. 후보 3\n"),
+            "{text}"
+        );
+        let mut menu = rig.controls()[0]["options"].as_array().unwrap().clone();
+        menu.retain(|option| option["default"] == true);
+        let kept: Vec<_> = menu.iter().map(|option| &option["value"]).collect();
+        assert_eq!(kept, ["1", "3"]);
+
+        let restarted = discord::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+        restarted.settings.write().await.owner_user_id = Some(OWNER);
+        let (first, second) = tokio::join!(
+            discussion::select(&confirm, &restarted),
+            discussion::select(&confirm, &restarted)
+        );
+        let mut answers = [first.unwrap(), second.unwrap()];
+        answers.sort_by_key(|answer| *answer != Recorded);
+        let held = "1. 후보 1, 3. 후보 3";
+        assert_eq!(answers, [Recorded, Previous(held.into())]);
+        let pending = store::pending(&rig.pool, id).await.unwrap();
+        let texts: Vec<_> = pending.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [format!(
+                "[사용자 결정 ref=r1 · someone (ID: 100)] 배포 → 선택: {held}"
+            )]
+        );
+
+        rig.settle_as(id, "selection", "delivered").await;
+        rig.sweep().await;
+        rig.sweep().await;
+        let (text, _) = rig.starter();
+        assert!(text.contains(&format!("-# 선택: {held} · ")), "{text}");
+        assert!(rig.controls().is_empty());
+        assert!(rig.mock.lock().unwrap().archived);
+        let shown = requests::load_owned(&rig.pool, id, CAPABILITY).await;
+        let shown = json!(shown.unwrap().unwrap());
+        assert_eq!(shown["lifecycle"], "closed");
+        assert_eq!(shown["selected_options"], json!([1, 3]));
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_multi_pick_buttons_and_numbered_replies_store_one_choice_pg() {
+        let rig = Rig::new().await;
+        let options = json!([{"label": "가", "recommended": true}, {"label": "나"},
+            {"label": "다", "recommended": true}, {"label": "라"}, {"label": "마"}]);
+        let id = rig
+            .ask_with(json!({"multiple": true, "options": options}))
+            .await;
+        rig.sweep().await;
+        let mut open = rig.read(id).await;
+        for (answer, picks, names) in [
+            ("추천대로", json!([1, 3]), "1. 가, 3. 다"),
+            ("모두 제외", json!([]), "모두 제외"),
+            ("1,3,5", json!([1, 3, 5]), "1. 가, 3. 다, 5. 마"),
+            ("5번, 나, 5", json!([2, 5]), "2. 나, 5. 마"),
+        ] {
+            assert_eq!(json!(rig.read(id).await)["selected_options"], Value::Null);
+            let controls = rig.controls();
+            match controls.iter().find(|control| control["label"] == answer) {
+                Some(button) => {
+                    let handle = button["custom_id"].as_str().unwrap();
+                    let pressed = click(&open, OWNER, handle, 800);
+                    let recorded = discussion::select(&pressed, &rig.shared).await.unwrap();
+                    assert_eq!(recorded, discussion::Selection::Recorded);
+                }
+                None => {
+                    rig.says(OWNER, answer);
+                }
+            }
+            rig.sweep().await;
+            let pending = store::pending(&rig.pool, id).await.unwrap();
+            assert_eq!(pending.len(), 1, "{pending:?}");
+            let delivered = format!("배포 → 선택: {names}");
+            assert!(pending[0].1.ends_with(&delivered), "{pending:?}");
+            assert_eq!(json!(rig.read(id).await)["selected_options"], picks);
+            let (text, _) = rig.starter();
+            assert!(text.contains(&format!("-# 선택: {names} · ")), "{text}");
+            for reopen in [
+                "DELETE FROM decision_delivery_attempts",
+                "DELETE FROM decision_input_events",
+            ] {
+                sqlx::query(reopen).execute(&rig.pool).await.unwrap();
+            }
+            rig.sweep().await;
+        }
+        for opinion in ["1,9", "1,", "모두 제외"] {
+            assert_eq!(discussion::classify(&open, opinion), None, "{opinion}");
+        }
+        open.multiple = false;
+        assert_eq!(discussion::classify(&open, "1,3"), None);
+        rig.close().await;
+    }
+
     const RECIPIENT: u64 = 102;
     const LISTED: u64 = 103;
 
@@ -1495,7 +1677,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         );
         assert_eq!(
             discussion::select(&chosen, &rig.shared).await.unwrap(),
-            discussion::Selection::Previous(2, "축소".into())
+            discussion::Selection::Previous("2번 「축소」".into())
         );
         let pending = store::pending(&rig.pool, id).await.unwrap();
         let texts: Vec<_> = pending.iter().map(|(_, text)| text.as_str()).collect();
@@ -1547,7 +1729,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         );
         assert_eq!(
             discussion::select(&delisted, &rig.shared).await.unwrap(),
-            discussion::Selection::Previous(2, "축소".into())
+            discussion::Selection::Previous("2번 「축소」".into())
         );
         let pending = store::pending(&rig.pool, id).await.unwrap();
         assert_eq!(pending.len(), 2, "{pending:?}");
@@ -1564,12 +1746,17 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             assert_eq!(status, StatusCode::FORBIDDEN, "{unknown}: {refused}");
             assert_eq!(refused["error"], "recipient_not_allowed");
         }
-        let gated = json!({"recipient": RECIPIENT.to_string(), "campaign_wait": {
-            "campaign_id": "gate", "node_id": "n", "phase": "landing_prep",
-            "head_sha": "ab".repeat(20), "attempt": 0, "approve": "go"}});
-        let (status, refused) = rig.post_ask(gated).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-        assert_eq!(refused["error"], "campaign_wait_invalid");
+        for mut gated in [
+            json!({"recipient": RECIPIENT.to_string()}),
+            json!({"multiple": true}),
+        ] {
+            gated["campaign_wait"] = json!({
+                "campaign_id": "gate", "node_id": "n", "phase": "landing_prep",
+                "head_sha": "ab".repeat(20), "attempt": 0, "approve": "go"});
+            let (status, refused) = rig.post_ask(gated).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+            assert_eq!(refused["error"], "campaign_wait_invalid");
+        }
         let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
             .fetch_one(&rig.pool)
             .await

@@ -4,55 +4,35 @@
 //! terminal sink remains the promotion authority whenever a footer-only event
 //! later produces user-visible assistant text.
 
+use super::super::task_notification_delivery::TaskCardEvent;
 use super::*;
-
-pub(super) struct TaskPromptObservation {
-    start_anchored: bool,
-    event: Option<super::super::task_notification_delivery::TaskCardEvent>,
-}
-
-pub(super) struct TaskPromptGate {
-    pub(super) notify_http: Arc<serenity::Http>,
-    pub(super) card_anchor: Option<MessageId>,
-}
 
 /// Capture and bridge task semantics before any Discord bot lookup. A bot
 /// outage therefore cannot erase the durable event/context that the sink can
 /// promote on response delivery.
 pub(super) fn observe(
-    shared: &Arc<SharedData>,
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
     injected_class: InjectedPromptClass,
-) -> TaskPromptObservation {
-    let start_anchored = matches!(injected_class, InjectedPromptClass::TaskNotificationEvent)
-        && injected_prompt_policy::is_start_anchored_task_notification(&prompt.prompt);
-    let event = if matches!(injected_class, InjectedPromptClass::TaskNotificationEvent) {
-        Some(
-            super::super::task_notification_delivery::TaskCardEvent::from_task_prompt_with_source_event_id(
-                channel_id.get(),
-                &prompt.provider,
-                &prompt.tmux_session_name,
-                &prompt.prompt,
-                prompt.source_event_id.as_deref(),
-            ),
-        )
+) -> Option<TaskCardEvent> {
+    if matches!(injected_class, InjectedPromptClass::TaskNotificationEvent) {
+        Some(TaskCardEvent::from_task_prompt_with_source_event_id(
+            channel_id.get(),
+            &prompt.provider,
+            &prompt.tmux_session_name,
+            &prompt.prompt,
+            prompt.source_event_id.as_deref(),
+        ))
     } else if injected_class.is_subagent_notification_event() {
-        Some(
-            super::super::task_notification_delivery::TaskCardEvent::from_subagent_prompt_with_source_event_id(
-                channel_id.get(),
-                &prompt.provider,
-                &prompt.tmux_session_name,
-                &prompt.prompt,
-                prompt.source_event_id.as_deref(),
-            ),
-        )
+        Some(TaskCardEvent::from_subagent_prompt_with_source_event_id(
+            channel_id.get(),
+            &prompt.provider,
+            &prompt.tmux_session_name,
+            &prompt.prompt,
+            prompt.source_event_id.as_deref(),
+        ))
     } else {
         None
-    };
-    TaskPromptObservation {
-        start_anchored,
-        event,
     }
 }
 
@@ -62,13 +42,13 @@ pub(super) async fn resolve_gate(
     channel_id: ChannelId,
     injected_class: InjectedPromptClass,
     lease: &ExternalInputRelayLease,
-    observation: TaskPromptObservation,
-) -> Option<TaskPromptGate> {
-    let Some(event) = observation.event.as_ref() else {
+    event: Option<&TaskCardEvent>,
+) -> Option<Arc<serenity::Http>> {
+    let Some(event) = event else {
         return legacy_notify_gate(shared, prompt, channel_id, lease).await;
     };
 
-    let footer_only = observation.start_anchored
+    let footer_only = matches!(injected_class, InjectedPromptClass::TaskNotificationEvent)
         && event.supports_footer_deferral()
         && adk_runtime::services::discord::tui_task_card::parse_task_notification(&prompt.prompt)
             .is_background_status();
@@ -94,7 +74,6 @@ pub(super) async fn resolve_gate(
             tracing::warn!(channel_id = channel_id.get(), %error, "background completion outbox handoff failed");
             return None;
         }
-        clear_observed_external_turn_lease_if_current(prompt, channel_id, lease);
         return None;
     }
 
@@ -155,7 +134,6 @@ pub(super) async fn resolve_gate(
     if injected_class.is_subagent_notification_event()
         || outcome.disposition != super::super::task_notification_delivery::CardDisposition::Created
     {
-        clear_observed_external_turn_lease_if_current(prompt, channel_id, lease);
         return None;
     }
     let Some(http) = clients.by_key(&outcome.bot_key).map(|bot| bot.http.clone()) else {
@@ -167,10 +145,7 @@ pub(super) async fn resolve_gate(
         );
         return None;
     };
-    Some(TaskPromptGate {
-        notify_http: http,
-        card_anchor: Some(MessageId::new(outcome.message_id)),
-    })
+    Some(http)
 }
 
 async fn legacy_notify_gate(
@@ -178,8 +153,8 @@ async fn legacy_notify_gate(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
     lease: &ExternalInputRelayLease,
-) -> Option<TaskPromptGate> {
-    let Some(registry) = crate::services::discord::health::registry_for(shared) else {
+) -> Option<Arc<serenity::Http>> {
+    let Some(result) = channel_provider_http(shared, &prompt.provider, channel_id).await else {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
@@ -191,20 +166,24 @@ async fn legacy_notify_gate(
         );
         return None;
     };
-    let provider = ProviderKind::from_str_or_unsupported(&prompt.provider);
-    let notify_http =
-        match super::super::session_notice::provider_http(registry.as_ref(), &provider, channel_id)
-            .await
-        {
-            Ok(http) => http,
-            Err(error) => {
-                tracing::warn!(provider = %prompt.provider, channel_id = channel_id.get(), %error,
+    match result {
+        Ok(http) => Some(http),
+        Err(error) => {
+            tracing::warn!(provider = %prompt.provider, channel_id = channel_id.get(), %error,
                 "skipping input status notice; channel provider unavailable");
-                return None;
-            }
-        };
-    Some(TaskPromptGate {
-        notify_http,
-        card_anchor: None,
-    })
+            None
+        }
+    }
+}
+
+pub(super) async fn channel_provider_http(
+    shared: &SharedData,
+    provider: &str,
+    channel_id: ChannelId,
+) -> Option<Result<Arc<serenity::Http>, String>> {
+    let registry = crate::services::discord::health::registry_for(shared)?;
+    let provider = ProviderKind::from_str_or_unsupported(provider);
+    Some(
+        super::super::session_notice::provider_http(registry.as_ref(), &provider, channel_id).await,
+    )
 }

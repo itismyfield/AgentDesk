@@ -619,10 +619,28 @@ fn codex_restore_after_a_crash_between_source_and_marker_completes_the_hook_sour
     dedupe::reset_state_for_tests();
     binding_events::forget_channel_for_tests(8745);
     dedupe::register_provider_session("codex", &h.command, &h.context.tmux_session);
-    let (status, body) = h.send(&h.payload, Some(h.context.clone()), "crash");
-    assert_eq!(status, 202);
+    let stale = session::read_codex_tui_rollout_marker(&h.context.tmux_session).unwrap();
+    let restored = crate::services::discord::tui_prompt_relay::rehydration::codex_tui_rehydrated_binding_from_rollout_path(
+        &h.context.tmux_session,
+        &stale.rollout_path,
+        stale.session_id,
+    )
+    .unwrap();
+    assert!(
+        dedupe::register_rehydrated_tmux_runtime_binding(
+            "codex",
+            &h.context.tmux_session,
+            8745,
+            restored,
+        ),
+        "restore must register the live pane"
+    );
     let expected = current.path.display().to_string();
-    assert_eq!(h.binding().output_path, expected);
+    assert_eq!(
+        h.binding().output_path,
+        expected,
+        "restore must complete the hook source"
+    );
     assert_eq!(
         marker_path(),
         current.path,
@@ -633,7 +651,11 @@ fn codex_restore_after_a_crash_between_source_and_marker_completes_the_hook_sour
         events,
         "restore must not record the retired marker source as a new transition"
     );
-
+    let (status, body) = h.send(&h.payload, Some(h.context.clone()), "crash");
+    assert_eq!(
+        status, 202,
+        "the abandoned receipt must be acknowledged after restore"
+    );
     assert_ne!(
         body["binding_observation"], "NotApplicable(CodexSourceRejected)",
         "the restored source must keep accepting its hooks"

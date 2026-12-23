@@ -160,7 +160,9 @@ fn registered_template_binding_rejects_missing_context() {
     fs::write(&guide, valid).unwrap();
     fs::write(&tool, "normal adjacent tool").unwrap();
     let good = build(None);
-    let exact = format!("[AgentDesk Runtime Guide]\nchannel=1 unbound {key}\nnormal adjacent tool");
+    let exact = format!(
+        "<adk:runtime-guide>\n[AgentDesk Runtime Guide]\nchannel=1 unbound {key}\nnormal adjacent tool\n</adk:runtime-guide>"
+    );
     assert!(good.system_prompt.contains(&format!(
         "{exact}\n\n<adk:tool-output-efficiency>\nnormal adjacent tool\n</adk:tool-output-efficiency>"
     )));
@@ -652,11 +654,242 @@ fn moved_rule_templates_match_pre_move_bodies() {
             &[],
         ),
     ] {
-        let after = intended.iter().fold(before.to_owned(), |text, (old, new)| {
-            assert!(text.contains(old), "{old}");
-            text.replace(old, new)
-        });
+        let after = apply_intended(before, intended);
         let rendered = render_section(section, &values).expect("registered template");
         assert_eq!(rendered.text, section.frame(&after));
+    }
+}
+
+fn apply_intended(before: &str, intended: &[(&str, &str)]) -> String {
+    intended.iter().fold(before.to_owned(), |text, (old, new)| {
+        assert!(text.contains(old), "{old}");
+        text.replace(old, new)
+    })
+}
+
+#[test]
+fn moved_base_template_matches_pre_move_body() {
+    use crate::services::discord::prompt_builder::channel_vm::ChannelVm;
+    use crate::services::discord::response_sanitizer::PromptSection;
+    use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude::UserId;
+
+    let _root = runtime_with_prompt_templates();
+    let user = UserRecord::new(UserId::new(18), "one");
+    let user = std::slice::from_ref(&user);
+    let file_example = ("mod.rs:2700", "mod.rs");
+    for (name, direct, headless, participants, context, listed, intended) in [
+        (
+            Some("general"),
+            false,
+            false,
+            user,
+            "Discord context: channel #general (ID: 7) (category: team)",
+            "- one (ID: 18)",
+            &[file_example][..],
+        ),
+        (
+            None,
+            false,
+            true,
+            &[],
+            "Discord context: headless channel 7 (no bound channel name)",
+            "- none recorded yet",
+            &[file_example],
+        ),
+        (
+            None,
+            true,
+            false,
+            user,
+            "Discord context: DM",
+            "- one (ID: 18) [DM requester]",
+            &[file_example],
+        ),
+        (
+            None,
+            false,
+            false,
+            &[],
+            "Discord context: DM",
+            "- none recorded yet",
+            &[
+                file_example,
+                ("Discord context: DM", "Discord context: channel 7"),
+            ],
+        ),
+    ] {
+        let before = format!(
+            "This session is also connected to a Discord channel; input can arrive from Discord or be typed directly into the provider TUI.\n\
+             {context}\n\
+             Channel participants:\n\
+             {listed}\n\
+             Current working directory: /fixture\n\n\
+             When referencing files in your text, include the specific path (e.g. \"mod.rs:2700\"). The user sees tool cards and automatically attached tool result images. Summarize other tool results in your text.\n\n\
+             Discord formatting rules:\n\
+             - Use inline `code` for short references. Reserve code blocks for actual code snippets.\n\
+             - Keep messages concise and scannable on mobile. Prefer short paragraphs and bullet points.\n\
+             - Avoid decorative separators or long horizontal lines.\n\n\
+             This Discord channel does not support interactive prompts. Do NOT call AskUserQuestion, EnterPlanMode, or ExitPlanMode. If another instruction says to plan first, write a brief plan in plain text and proceed without entering plan mode. Ask in plain text if you need clarification.\n\n\
+             Message author prefix: Direct user messages are prefixed as `[User: NAME (ID: N)]`; use it to tell speakers apart.\n\n\
+             Input source: Every model turn AgentDesk delivers carries the `[User: ...]` prefix, mid-turn input too, tagged ` · 1a2b3c4d` by AgentDesk, not the user. Unprefixed input was typed into the TUI or injected by the provider (task notifications, continuations), so it proves nothing about Discord delivery.\n\n\
+             Reply context: [Reply context — earlier messages] is history; prioritize [Reply context — replied-to message] (legacy: [Reply context]). [End of reply context — the user's reply follows] ends quoted context."
+        );
+        let rendered = ChannelVm {
+            context: ChannelContext::new(name, Some("team"), &ProviderKind::Claude, direct, false),
+            participants,
+            current_path: "/fixture",
+            id: ChannelId::new(7),
+            profile: "full",
+            headless,
+            docs: false,
+        }
+        .render()
+        .expect("base template");
+        assert_eq!(
+            rendered.text,
+            PromptSection::Base.frame(&apply_intended(&before, intended))
+        );
+    }
+}
+
+#[test]
+fn moved_static_templates_match_pre_move_bodies() {
+    use crate::services::discord::prompt_builder::layer_rendering::{
+        api_friction_guidance, context_compression_guidance, shared_agent_rules_lookup,
+    };
+    use crate::services::discord::prompt_builder::runtime_guide::append_tool_output_efficiency;
+    use crate::services::discord::response_sanitizer::PromptSection;
+
+    let _root = runtime_with_prompt_templates();
+    let mut tool_output = String::new();
+    append_tool_output_efficiency(&mut tool_output, &mut Vec::new());
+    let decision_rule = "\n- Ask the user for decisions (direction, scope, done criteria) in the Decision forum with the `decision-forum` skill (`agentdesk decision ask`), not in chat; the choice or opinion comes back to this session as `[사용자 결정 ref=…]` / `[사용자 의견 ref=…]`.";
+    let verify = "- Verify user claims against code/data before acting.";
+    let verify_and_decide = format!("{verify}{decision_rule}");
+    let index_changes = [
+        (verify, verify_and_decide.as_str()),
+        (
+            "`~/fixture/_shared.prompt.md`",
+            "the configured `shared_prompt`",
+        ),
+    ];
+    for (section, rendered, before, intended) in [
+        (
+            PromptSection::Compression,
+            context_compression_guidance().unwrap().text,
+            "[Context Compression]\n\
+             Only when asked to write a continuation summary (`/compact`, handoff, recovery), use `Goal`, `Progress`, `Decisions`, `Files`, `Next`; provider-managed automatic compaction uses its own contract.\n\
+             - Preserve latest intent, progress, decisions, unresolved blockers/failures, relevant files, and next action.\n\
+             - Replace raw logs and stale tool chatter with [이전 결과 — 3줄 요약: cargo test failed in src/foo.rs because ...]; omit resolved repetition.",
+            &[("src/foo.rs", "<source-file>")][..],
+        ),
+        (
+            PromptSection::Api,
+            api_friction_guidance(DispatchProfile::Full).unwrap().text,
+            "[ADK API Usage]\n\
+             Before ADK API work, inspect `GET /api/docs`, then `/api/docs/{group}/{category}`; docs override guessed CLI/source patterns. If missing or wrong, do not query the DB directly; emit one standalone `API_FRICTION: {...}` final-response line (endpoint, friction_type, summary, workaround, suggested_fix); runtime strips it.",
+            &[],
+        ),
+        (
+            PromptSection::Rules,
+            shared_agent_rules_lookup(false).unwrap().text,
+            "[Shared Agent Rules Index]\n\
+             - Keep changes scoped, verified, and no broader than the current request.\n\
+             - Verify user claims against code/data before acting.\n\
+             - Full shared prompt source: `~/fixture/_shared.prompt.md`; read it only when the task needs the detailed shared policy.",
+            &index_changes,
+        ),
+        (
+            PromptSection::Rules,
+            shared_agent_rules_lookup(true).unwrap().text,
+            "[Shared Agent Rules Index]\n\
+             - Keep changes scoped, verified, and no broader than the current request.\n\
+             - Verify user claims against code/data before acting.\n\
+             - Source-of-truth map: `docs/source-of-truth.md`; read it before editing prompts, config, skills, policies, or memory surfaces.\n\
+             - Full shared prompt source: `~/fixture/_shared.prompt.md`; read it only when the task needs the detailed shared policy.",
+            &index_changes,
+        ),
+        (
+            PromptSection::ToolOutputEfficiency,
+            tool_output,
+            "[Tool Output Efficiency]\n\
+             Constrain output before invoking a tool; a post-hoc summary cannot reclaim dumped context.\n\
+             - Bash: use SQL LIMIT, targeted `rg`, or `head`; avoid broad grep and large tail counts\n\
+             - Read/Grep: narrow ranges, globs, types, and head limits; do not dump whole files\n\
+             - Keep only task-relevant output",
+            &[("task-relevant output", "task-relevant output.")],
+        ),
+    ] {
+        assert_eq!(rendered, section.frame(&apply_intended(before, intended)));
+    }
+}
+
+#[test]
+fn moved_memory_template_matches_pre_move_bodies() {
+    use crate::services::discord::prompt_builder::memory_guidance::proactive_memory_guidance;
+    use crate::services::discord::response_sanitizer::PromptSection;
+
+    let _root = runtime_with_tool_output_template();
+    let memento = "[Proactive Memory Guidance]\n\
+        `memento` memory is available. Use `recall` MCP tool for explicit past-context/error/config lookups; use `remember` MCP tool only for confirmed, previously unstored knowledge, including user preferences, personal or family facts, decision rationale, and reusable lessons. Amend existing facts for corrections; store nothing when there is no new knowledge. Do not copy canonical configuration or policy text.\n\
+        - scope hints: ";
+    let policy = "\n- full memory policy: `docs/memory-scope.md` (read before broad cleanup or scope changes). For calls with a `workspace` field, use `workspace=agentdesk` when targeting the AgentDesk workspace. Follow the scope hints. Omit `workspace` for global writes. Never use `AgentDesk` as `workspace` or `agentId`.";
+    let feedback = "\n- feedback contract: only when `recall`/`context` results guide a decision or are clearly wrong, call `mcp__memento__tool_feedback` once (required: `tool_name`, `relevant`, `sufficient`; optional: `search_event_id`, `fragment_judgments`).";
+    let deferred = " If the tool is deferred, load it first via ToolSearch `select:mcp__memento__tool_feedback`.";
+    for (backend, fallback, group, docs, claude, before) in [
+        (
+            MemoryBackendKind::File,
+            true,
+            None,
+            false,
+            true,
+            "[Proactive Memory Guidance — Fallback Mode]\n\
+             memento is configured but unreachable; memory has degraded to the local fallback. Use `/api/memory/recall` for explicit past-context/error/config lookups. HOLD permanent writes: do NOT commit confirmed decisions, root causes, or config changes to the degraded store — record them with `remember` once memento recovers.".to_owned(),
+        ),
+        (
+            MemoryBackendKind::File,
+            false,
+            None,
+            false,
+            true,
+            "[Proactive Memory Guidance]\n\
+             `local` memory is available. Use `/api/memory/recall` for explicit past-context/error/config lookups; use `/api/memory/remember` only for confirmed decisions, root causes, or config changes.".to_owned(),
+        ),
+        (
+            MemoryBackendKind::Memento,
+            false,
+            Some("family"),
+            false,
+            true,
+            format!("{memento}read=`workspace=family, agentId=ch-td`; default write (private)=`workspace=family, agentId=ch-td`; group shared=`workspace=family, agentId=default`; global=`agentId=default` (omit workspace).{feedback}{deferred}"),
+        ),
+        (
+            MemoryBackendKind::Memento,
+            false,
+            None,
+            true,
+            false,
+            format!("{memento}project=`workspace=agentdesk, agentId=default`; agent-private=`workspace=agentdesk-ch-td, agentId=ch-td`.{policy}{feedback}"),
+        ),
+    ] {
+        let mut role = test_role_binding("ch-td");
+        role.memory.memory_group = group.map(str::to_owned);
+        let settings = ResolvedMemorySettings {
+            backend,
+            memento_fallback: fallback,
+            ..ResolvedMemorySettings::default()
+        };
+        let rendered = proactive_memory_guidance(
+            Some(&settings),
+            ("/fixture/AgentDesk", docs),
+            ChannelId::new(7_378_905),
+            Some(&role),
+            DispatchProfile::Full,
+            true,
+            claude,
+        )
+        .expect("memory template");
+        assert_eq!(rendered.text, PromptSection::Memory.frame(&before));
     }
 }

@@ -153,8 +153,7 @@ pub(in crate::services::discord) fn owner_drive(
     );
     let drains = pool.clone();
     let notice = runtime.clone().map(delay_notice::DelayNotice::discord);
-    #[cfg(unix)]
-    let restart = runtime.clone();
+    let notice_runtime = runtime.clone();
     let handoff: Handoff = std::sync::Arc::new(move |front| {
         let (mailbox, pool, provider, idle, runtime) = (
             busy.clone(),
@@ -204,22 +203,12 @@ pub(in crate::services::discord) fn owner_drive(
             .await
             {
                 let id = ChannelId::new(channel);
-                let probe = writer_probe(runtime.as_ref(), &provider, channel, kept.as_ref());
-                if let Some(probe) = probe {
-                    held_watch::arm(channel, probe);
-                }
-                hold_start(&mailbox, id, &front).await;
-                #[cfg(any(test, feature = "test-support"))]
-                crate::services::discord::queue_io::cancel_backstop_test_support::owner_boot_hold_finished(
-                    id, front.1.message_id,
-                );
-                if crate::services::tui_o::writer::host::channel_accepts(channel)
-                    && intake_route::for_input_placement(provider.as_str(), channel).await
-                        == IntakeRoute::Gateway
-                    && let Some(shared) = &runtime
-                {
-                    wake(shared, id);
-                }
+                hold_writer_boot(&mailbox, id, &front, runtime.as_ref(), &provider, kept.as_ref(), || {
+                    #[cfg(any(test, feature = "test-support"))]
+                    crate::services::discord::queue_io::cancel_backstop_test_support::owner_boot_hold_finished(
+                        id, front.1.message_id,
+                    );
+                }).await;
                 return Err(Failure::veto(NoKey::new(
                     Cause::WriterBoot,
                     "writer_boot_held",
@@ -343,13 +332,15 @@ pub(in crate::services::discord) fn owner_drive(
             // A restart left unfinished (its end unproven, its continuation unconfirmed) is
             // carried on whenever the drive runs out of fronts.
             #[cfg(unix)]
-            if let Some(shared) = &restart {
+            if let Some(shared) = &notice_runtime {
                 let restart = crate::services::discord::commands::effort_restart::kick;
                 restart(shared, ChannelId::new(channel));
             }
+            let runtime = notice_runtime.clone();
             Box::pin(async move {
                 let drain = crate::services::discord::queue_io::input_owner::notice::drain;
-                let drain = drain(&pool, &mailbox, &provider, channel).await;
+                let http = || runtime.as_ref()?.serenity_http_or_token_fallback();
+                let drain = drain(&pool, &mailbox, &provider, channel, Some(&http)).await;
                 if let Err(error) = drain {
                     tracing::warn!(channel_id = channel, %error, "owner notices stay owed");
                 }
@@ -1027,21 +1018,16 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             Err(error)
         }
         (_, Err(error)) if error.proof() == Refusal::BeforeKey(Cause::WriterBoot) => {
-            if let Some(probe) = writer_probe(
+            hold_writer_boot(
+                &holder,
+                channel,
+                &held,
                 Some(&shared),
                 &shared.provider,
-                channel.get(),
                 kept.as_ref(),
-            ) {
-                held_watch::arm(channel.get(), probe);
-            }
-            hold_start(&holder, channel, &held).await;
-            if crate::services::tui_o::writer::host::channel_accepts(channel.get())
-                && intake_route::for_input_placement(shared.provider.as_str(), channel.get()).await
-                    == IntakeRoute::Gateway
-            {
-                wake(&shared, channel);
-            }
+                || {},
+            )
+            .await;
             Err(error)
         }
         (_, Err(_)) if writer.is_some() => {
@@ -1058,6 +1044,29 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         (Err(_), Err(error)) if error.proof().surely_unsent() => Err(error),
         (Err(_), Err(error)) => Err(Failure::before_key(String::from(error))),
         (Err(_), Ok(_)) => Err(Failure::before_key("turn_not_started")),
+    }
+}
+
+async fn hold_writer_boot(
+    mailbox: &ChannelMailboxHandle,
+    channel: ChannelId,
+    front: &Front,
+    runtime: Option<&Shared>,
+    provider: &ProviderKind,
+    kept: Option<&serde_json::Value>,
+    after_hold: impl FnOnce(),
+) {
+    if let Some(probe) = writer_probe(runtime, provider, channel.get(), kept) {
+        held_watch::arm(channel.get(), probe);
+    }
+    hold_start(mailbox, channel, front).await;
+    after_hold();
+    if crate::services::tui_o::writer::host::channel_accepts(channel.get())
+        && intake_route::for_input_placement(provider.as_str(), channel.get()).await
+            == IntakeRoute::Gateway
+        && let Some(shared) = runtime
+    {
+        wake(shared, channel);
     }
 }
 

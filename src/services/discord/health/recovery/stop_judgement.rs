@@ -37,6 +37,12 @@ impl ProviderChannelStop {
         }
     }
 
+    pub(crate) fn idle(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|judged| matches!(judged.stop, Ok(None)))
+    }
+
     pub(crate) fn unobserved_reason(&self) -> Option<&'static str> {
         self.0
             .as_ref()?

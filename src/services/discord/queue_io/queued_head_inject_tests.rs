@@ -13,6 +13,7 @@ use tower::ServiceExt;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::inject_hook;
 use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
+use crate::services::discord::host_defer_gate::tests::map_channel;
 use crate::services::discord::queue_io::queued_head_inject::hook_tests::Probe;
 use crate::services::discord::{SharedData, queue_dispatch, queue_io, router, runtime_store};
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -56,6 +57,7 @@ struct Fixture {
     reactions: Arc<std::sync::Mutex<Vec<(Method, u64, String)>>>,
     server: tokio::task::JoinHandle<()>,
     _rest: crate::services::discord::shared_state::test_rest::Guard,
+    _hosts: crate::config::session_hosts::ForcedSessionHosts,
 }
 
 impl Drop for Fixture {
@@ -144,6 +146,15 @@ impl Fixture {
             .cached_bot_token
             .set("s2b-test-token".into())
             .unwrap();
+        let node = crate::services::session_host::herdr_socket_rig_tests::NODE;
+        let hosts = crate::config::session_hosts::force_for_test(Some(node), &[(channel, node)]);
+        inject_hook::start_without_gateway(channel);
+        map_channel(
+            &shared,
+            ChannelId::new(channel),
+            &format!("inject-{channel}"),
+        )
+        .await;
         let mut pane = InjectPane::new(channel, mode);
         pane.bind_hosted(&pool, &shared.token_hash).await;
         inject_hook::set_queued_head(channel, true);
@@ -310,6 +321,7 @@ impl Fixture {
             reactions,
             server,
             _rest: rest,
+            _hosts: hosts,
         }
     }
 
@@ -323,6 +335,8 @@ impl Fixture {
         shared.http.cached_bot_token.set(token).unwrap();
         let context = self.context.clone();
         shared.http.cached_serenity_ctx.set(context).unwrap();
+        let name = format!("inject-{}", self.channel);
+        map_channel(&shared, self.channel, &name).await;
         // Startup restores only channels the configuration binds, where the route read the allowlist.
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             &crate::config::runtime_root().unwrap(),
@@ -1132,7 +1146,7 @@ async fn s2b_a_definite_not_sent_releases_the_head_after_the_effect_pg() {
     let caller = fixture.spawn_kick();
     reached(&after_effect).await;
     assert_eq!(fixture.disk()["head_injection"]["phase"], "may_have_sent");
-    assert!(fixture.pane.host_calls() > 0);
+    assert!(fixture.pane.host_reads() > 0);
     assert!(fixture.pane.keys().is_empty());
     resume.notify_one();
     caller.await.unwrap();
@@ -1380,9 +1394,8 @@ async fn queued_busy_injection_marks_committed_source(observed: bool) {
     )
     .await;
     assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
-    use crate::services::discord::turn_presence::activity::tests::{
-        BindingRoot, ReadyPane, log_turn_source,
-    };
+    use crate::services::discord::turn_presence::activity::tests::{BindingRoot, ReadyPane};
+    use crate::services::tui_prompt_dedupe as dedupe;
     let events = tempfile::tempdir().unwrap();
     let _events = BindingRoot::enter(events.path());
     let session = fixture.pane.session();
@@ -1396,14 +1409,23 @@ async fn queued_busy_injection_marks_committed_source(observed: bool) {
             ),
         );
     }
+    let _host = observed.then(|| fixture.pane.configure_host());
     let _turn = observed.then(|| {
-        log_turn_source(
-            &ProviderKind::Claude,
-            channel.get(),
+        let transcript = fixture.pane.path(InjectPane::TRANSCRIPT);
+        dedupe::register_tmux_channel(&session, channel.get());
+        dedupe::register_launched_tmux_runtime_binding(
             &session,
-            fixture.pane.hosted_execution_nonce(),
-            &fixture.pane.path(InjectPane::TRANSCRIPT),
+            dedupe::TuiRuntimeBinding {
+                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                output_path: transcript.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(InjectPane::SESSION.into()),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
         );
+        dedupe::admit_herdr_execution(&session, fixture.pane.hosted_execution_nonce());
         crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get())
     });
     let presence = observed

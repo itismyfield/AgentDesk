@@ -89,12 +89,15 @@ async fn i7441_scanner_progress_survives_restart_and_newer_intake_checkpoint() {
         old.get()
     );
     // Windows timestamp updates require a writable file handle.
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(checkpoint_path(fx.root.path(), &fx.provider, channel))
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() - Duration::from_secs(601))
-        .unwrap();
+    let checkpoint = checkpoint_path(fx.root.path(), &fx.provider, channel);
+    for path in [checkpoint.with_extension("sweep.json"), checkpoint] {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60))
+            .unwrap();
+    }
     let fresh = id(2, 30);
     let shared = discord::make_shared_data_for_tests();
     {
@@ -259,6 +262,7 @@ async fn transferred_checkpoint_files_do_not_bypass_candidate_routing() {
             );
         }
         let candidate = CatchUpChannelCandidate {
+            thread_created_at: None,
             channel_id,
             fallback_name: None,
             checkpoint_path: None,

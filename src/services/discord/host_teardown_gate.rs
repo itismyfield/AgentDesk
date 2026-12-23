@@ -33,6 +33,25 @@ pub async fn runtime_target_holds(
     })
 }
 
+pub async fn idle_runtime(
+    registry: &(impl ChannelRuntimeLookup + ?Sized),
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> Option<Arc<SharedData>> {
+    let shared = registry
+        .shared_for_provider_on_channel(provider, channel_id)
+        .await?;
+    let idle = match shared.mailbox_peek(channel_id) {
+        Some(actor) => matches!(actor.cancel_token().await, Ok(None)),
+        None => true,
+    };
+    let idle = idle
+        && expiry_inflight_empty(provider, channel_id)
+        && !super::host_defer_gate::nameless_channel_deferred(&shared, provider, channel_id.get())
+            .await;
+    idle.then_some(shared)
+}
+
 pub async fn nameless_runtime_teardown(
     registry: &(impl ChannelRuntimeLookup + ?Sized),
     provider: &ProviderKind,

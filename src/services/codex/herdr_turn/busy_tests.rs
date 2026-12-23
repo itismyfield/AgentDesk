@@ -151,7 +151,7 @@ fn completion_or_pane_replacement_during_preparation_cannot_open_a_new_turn() {
         let ledger = Change {
             change: &|| {
                 if replaced {
-                    rig.rig.show_panes(&["replacement"]);
+                    rig.rig.run_provider(&rig.idle.context, true);
                 } else {
                     let mut file = std::fs::OpenOptions::new()
                         .append(true)

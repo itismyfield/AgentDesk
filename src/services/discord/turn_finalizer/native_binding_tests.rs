@@ -782,6 +782,43 @@ async fn native_8148_coldsource_owner_only_and_unflushed_history_recover_after_r
 }
 
 #[tokio::test]
+async fn a_front_that_may_have_been_sent_is_never_listed_or_cancelled_as_waiting() {
+    use crate::services::discord::queue_io::{
+        mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message, waiting_inputs,
+    };
+    for bound in [false, true] {
+        let f = Fixture::new().await;
+        f.pin().await;
+        if bound {
+            f.transcript();
+            f.bind().await.unwrap();
+        }
+        let (mailbox, channel) = (f.mailbox(), ChannelId::new(f.ticket.channel_id));
+        let follower = serde_json::from_value(json!({
+            "author_id":7,"message_id":2,"channel_id":channel.get(),
+            "queued_generation":1,"text":"a waiting follower"
+        }))
+        .unwrap();
+        let queued =
+            mailbox.v2_request(move |slot| Ok(slot.as_mut().unwrap().enqueue(&follower)?));
+        assert!(queued.await.unwrap());
+        let listed = waiting_inputs::list_waiting_inputs(&mailbox).await.unwrap();
+        assert_eq!(listed.iter().map(|i| i.message_id).collect::<Vec<_>>(), [2]);
+
+        let front = poise::serenity_prelude::MessageId::new(f.key.identity.primary);
+        let provider = ProviderKind::Claude;
+        let single =
+            mailbox_cancel_queued_primary_message(&f.shared, &provider, channel, front).await;
+        assert!(single.removed.is_none() && single.persistence_error.is_none());
+        let all = mailbox_cancel_all_waiting(&f.shared, &provider, channel).await;
+        assert_eq!((all.queued.len(), all.kept, all.error), (1, 1, None));
+        assert!(!matches!(f.phase().await, AttemptPhase::Abandoned { .. }));
+        f.keyed().await;
+        assert!(f.phase().await.may_have_sent(), "bound={bound}");
+    }
+}
+
+#[tokio::test]
 async fn native_8148_coldsource_cap_preserves_debt_and_reclaims_only_after_ack() {
     use crate::services::tui_input::human_frame::history::CAPACITY;
     let f = Fixture::new().await;
@@ -828,13 +865,7 @@ async fn native_8148_coldsource_cap_preserves_debt_and_reclaims_only_after_ack()
     f.owner
         .lock()
         .await
-        .revoke_waiting_reservation(
-            &f.mailbox(),
-            f.ticket
-                .owning_episode
-                .as_ref()
-                .map(|episode| episode.user_message_id),
-        )
+        .release_unissued(&f.mailbox(), &f.key)
         .await
         .unwrap();
     assert!(matches!(f.phase().await, AttemptPhase::Abandoned { .. }));

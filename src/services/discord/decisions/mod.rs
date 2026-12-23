@@ -8,6 +8,8 @@ pub(crate) mod requester;
 pub(crate) mod runtime;
 pub(crate) mod worker;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -16,6 +18,7 @@ use uuid::Uuid;
 use crate::db::campaigns::validate_id;
 use crate::db::decisions::requests::{self, CampaignWait, NewRequest, Publication, Stored};
 use crate::domain::decision_options::{self, AskOption, OptionRow};
+use crate::services::project_engine::Question;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Target {
@@ -30,6 +33,8 @@ pub(crate) struct Ask {
     pub target: Option<Target>,
     #[serde(default)]
     pub record_only: bool,
+    #[serde(default)]
+    multiple: bool,
     #[serde(default)]
     pub provider_hint: Option<String>,
     #[serde(default)]
@@ -46,6 +51,8 @@ pub(crate) struct Ask {
     options: Vec<AskOption>,
     #[serde(default)]
     campaign_wait: Option<serde_json::Value>,
+    #[serde(skip)]
+    stage_run_id: Option<Uuid>,
 }
 
 impl Ask {
@@ -69,7 +76,7 @@ impl Ask {
         if self.request_ref.trim().is_empty() || self.title.trim().is_empty() {
             return Err("ref_and_title_required");
         }
-        decision_options::stored_options(&self.options)
+        decision_options::stored_options(&self.options, self.multiple)
     }
 
     fn bound_wait(&self, options: &[OptionRow]) -> Result<Option<CampaignWait>, &'static str> {
@@ -78,7 +85,7 @@ impl Ask {
         };
         CampaignWait::deserialize(asked)
             .ok()
-            .filter(|_| self.recipient().is_none())
+            .filter(|_| self.recipient().is_none() && !self.multiple)
             .filter(|wait| {
                 validate_id(&wait.campaign_id).is_ok()
                     && validate_id(&wait.node_id).is_ok()
@@ -142,6 +149,9 @@ pub(crate) async fn store(
     if let (Some(id), Some(items)) = (ask.recipient(), payload.as_array_mut()) {
         items.push(serde_json::json!({ "recipient": id }));
     }
+    if let (true, Some(items)) = (ask.multiple, payload.as_array_mut()) {
+        items.push(serde_json::json!({ "multiple": true }));
+    }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let new = NewRequest {
         agent_id: &ask.agent_id,
@@ -156,10 +166,12 @@ pub(crate) async fn store(
         images: &images,
         uploads: &uploads,
         options: &options,
+        multiple: ask.multiple,
         record_only: ask.record_only,
         expires_at: None,
         campaign_wait: campaign_wait.as_ref(),
         recipient: ask.recipient(),
+        stage_run_id: ask.stage_run_id,
     };
     match requests::create_once(pool, &new).await {
         Ok(Stored::Created(id)) => {
@@ -170,6 +182,40 @@ pub(crate) async fn store(
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),
     }
+}
+
+pub(crate) async fn ask_for_run(pool: &PgPool, question: Question) -> Result<(), String> {
+    let images = tokio::task::spawn_blocking(move || {
+        let read = |by: &&(String, Vec<u8>)| images::image_format(&by.1).is_some();
+        let placed = question.images.iter().filter(read).map(|(key, bytes)| {
+            serde_json::json!({"file": STANDARD.encode(bytes), "place": format!("option:{key}")})
+        });
+        placed.collect()
+    });
+    let ask = Ask {
+        agent_id: question.agent_id,
+        target: None,
+        record_only: true,
+        multiple: false,
+        provider_hint: None,
+        recipient: None,
+        request_ref: question.run_id.to_string(),
+        idempotency_key: None,
+        title: question.title,
+        context: question.context,
+        images: images.await.map_err(|error| error.to_string())?,
+        options: question.options,
+        campaign_wait: None,
+        stage_run_id: Some(question.run_id),
+    };
+    let channels = (question.channel_id, question.channel_id);
+    let capability = hex::encode(rand::random::<[u8; 32]>());
+    let stored = store(pool, &ask, channels, &capability).await;
+    let (_, created, _) = stored.map_err(|error| format!("{error:?}"))?;
+    if created {
+        runtime::wake();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

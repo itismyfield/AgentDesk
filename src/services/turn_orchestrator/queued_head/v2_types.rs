@@ -21,6 +21,7 @@ use crate::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
 
 mod closed;
+pub use closed::ReplayEvidence;
 pub(crate) use closed::{Closed, ClosedEntry};
 pub(crate) mod cold_source;
 pub(crate) mod effort_restart;
@@ -29,6 +30,23 @@ pub(crate) mod effort_restart;
 pub mod previous_v2;
 pub(crate) mod retry_wait;
 pub mod rotation;
+
+#[derive(Clone, Copy, Debug)]
+pub enum DriveBlock {
+    HeadInjection,
+    EffortRestart,
+    #[cfg(unix)]
+    OutstandingClaim,
+    #[cfg(unix)]
+    RetryWait,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+pub struct FrontState {
+    pub source: (u64, u64),
+    pub blocked: Option<DriveBlock>,
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(remote = "SnapshotV2")]

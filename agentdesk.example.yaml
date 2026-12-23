@@ -131,6 +131,8 @@ shared_prompt: "~/.adk/release/config/agents/_shared.prompt.md"
 #       token_env_var: "EXAMPLE_MCP_TOKEN"
 mcp_servers: {}
 
+review_mcp_allowlist: []
+
 agents:
   - id: ch-td
     # Optional shared Memento workspace; missing/blank preserves legacy cwd scope.
@@ -389,5 +391,5 @@ projects:
   max_agent_runs: 8
   paused_providers: []
   resources: {}
-  judge_eval: {min_samples: 15, min_agreement: 0.8}
+  judge_eval: {min_samples: 15, min_agreement: 0.8, max_false_pass: 0.2}
 workspaces: {}

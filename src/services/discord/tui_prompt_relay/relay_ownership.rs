@@ -1,33 +1,5 @@
 use super::*;
 
-/// Clear the external-input turn lease recorded by
-/// [`record_observed_external_turn_lease`] for THIS observation, if it is still
-/// the current lease (exact match).
-///
-/// Used by the `<task-notification>` edit-repeat path (#3075 codex P1 #2): a
-/// repeat records a fresh lease before card resolution but then early-returns,
-/// skipping the normal bridge-tail / lease-guard cleanup. Without this, that
-/// stale non-`Unassigned` lease would block session-bound / bridge-tail delivery
-/// (`session_relay_sink::session_bound_external_lease_blocks_delivery`). The
-/// exact-match guard means a newer turn that reused the same
-/// provider/session/channel after we recorded ours is left untouched.
-pub(super) fn clear_observed_external_turn_lease_if_current(
-    prompt: &ObservedTuiPrompt,
-    channel_id: ChannelId,
-    lease: &ExternalInputRelayLease,
-) -> bool {
-    crate::services::tui_prompt_dedupe::clear_external_input_relay_lease_if_matches(
-        &prompt.provider,
-        &prompt.tmux_session_name,
-        channel_id.get(),
-        lease,
-    )
-}
-
-// The body reads the Codex rollout marker and calls the `#[cfg(unix)]`-only
-// `codex_tui_rehydrated_binding_from_rollout_path`, so this seam carries the same
-// gate as the `resolved_codex_idle_relay_binding` it was extracted out of.
-
 #[cfg(test)]
 pub(super) fn record_external_turn_lease_for_output(
     shared: &Arc<SharedData>,

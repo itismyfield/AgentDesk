@@ -125,6 +125,7 @@ fn differing_section(expected: &Config, actual: &Config) -> &'static str {
         providers,
         shared_prompt,
         mcp_servers,
+        review_mcp_allowlist,
         agents,
         github,
         data,

@@ -24,12 +24,8 @@ module PrNextestWiring
   BUILD_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}")
   TEST_READY = "!github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
   BUILT_GATE = cache_gate("${{ #{TEST_READY} }}")
-  FAST_CHECKS = ["fake_e2e", "lint", *SCRIPT_JOBS.keys.sort, "dashboard", "test_non_lib"].freeze
-  WORKER_READY = ([TEST_READY] + FAST_CHECKS.map do |job|
-    "(needs.#{job}.result == 'success' || needs.#{job}.result == 'skipped')"
-  end).join(" && ")
-  SCOPE_GATE = cache_gate("${{ #{WORKER_READY} && needs.rust_build.outputs.scope_workers != '[]' }}", CACHE_MISS)
-  SWEEP_GATE = cache_gate("${{ #{WORKER_READY} && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}", CACHE_MISS)
+  SCOPE_GATE = cache_gate("${{ #{TEST_READY} && needs.rust_build.outputs.scope_workers != '[]' }}", CACHE_MISS)
+  SWEEP_GATE = cache_gate("${{ #{TEST_READY} }}", CACHE_MISS)
   EVIDENCE_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}", CACHE_MISS)
   NON_LIB_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}", CACHE_MISS)
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
@@ -146,7 +142,7 @@ module PrNextestWiring
     errors << "CI PR must run fake E2E on Rust changes" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "test" => "ade1a18a802f82d00d2b6880b83af5e1f3ca4dfa0c161b84db08dc5d2713b359",
+      "test" => "ce69aeff37cf57ec9384d06b9a6f4d50eb59654c1404c94debd01a3f71a87e52",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
@@ -271,8 +267,8 @@ module PrNextestWiring
       },
       "rust_scope" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
-        "needs" => %w[changes rust_build] + FAST_CHECKS, "if" => SCOPE_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "38457c17e62fb7cc0fbf7b41ef610c89871367a710b0bcc9fe5368aa48e0168a", "require_debug_env" => false,
+        "needs" => %w[changes rust_build], "if" => SCOPE_GATE, "runs_on" => WORKER_RUNNER,
+        "job_timeout_minutes" => 75, "job_sha256" => "7a581847166f1a621a604cea7153f63ac30151fe1cadf2a224dc1a6a1abd1c88", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -287,8 +283,8 @@ module PrNextestWiring
       },
       "rust_tests" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
-        "needs" => %w[changes rust_build rust_scope] + FAST_CHECKS, "if" => SWEEP_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "9e0c61439ec62b1196bc6fe799bea352ba03aa284010cbf631ebd83cc29bd988", "require_debug_env" => false,
+        "needs" => %w[changes rust_build], "if" => SWEEP_GATE, "runs_on" => WORKER_RUNNER,
+        "job_timeout_minutes" => 75, "job_sha256" => "04c8f54aa0e1701a3e851d99913b23dd4f5ce9d499a3ea45e6b0764e390378b8", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],

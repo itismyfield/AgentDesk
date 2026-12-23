@@ -88,7 +88,7 @@ pub struct ConfirmedDeliveryReceipt {
 }
 
 impl ConfirmedDeliveryReceipt {
-    pub(super) fn is_authoritative(&self) -> bool {
+    pub(in crate::services::discord::outbound) fn is_authoritative(&self) -> bool {
         self.source.is_authoritative()
             && self.delivery_channel_id == self.source.delivery_channel_id
             && self.message_id != 0

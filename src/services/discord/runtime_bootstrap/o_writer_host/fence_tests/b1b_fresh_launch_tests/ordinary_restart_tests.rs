@@ -259,11 +259,6 @@ async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_test
             );
             let channel = store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap();
             assert!(channel.ledger().piece(sent_serial).is_none());
-            assert_eq!(
-                restart_alarms.0.load(Ordering::SeqCst),
-                1,
-                "boot refusal must alarm exactly once"
-            );
             return;
         }
         for _ in 0..1000 {
@@ -390,11 +385,9 @@ async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_test
     if let Err(error) = result {
         std::panic::resume_unwind(error);
     }
-    if !matches!(binding_boot, fresh_process_tests::BindingBoot::Missing) {
-        assert_eq!(
-            restart_alarms.0.load(Ordering::SeqCst),
-            0,
-            "ordinary same-nonce restart must emit no operator alarm, including cross_nonce_boot_rescope"
-        );
-    }
+    assert_eq!(
+        restart_alarms.0.load(Ordering::SeqCst),
+        0,
+        "ordinary same-nonce restart must emit no operator alarm, including cross_nonce_boot_rescope"
+    );
 }

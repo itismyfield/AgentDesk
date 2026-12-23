@@ -25,6 +25,9 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) channel_id: u64,
     pub(super) has_cancel_token: bool,
     pub(super) queue_depth: usize,
+    #[cfg(unix)]
+    pub(super) front_wait:
+        Option<crate::services::discord::queue_io::input_owner::hold_once::FrontWait>,
     pub(super) queue_holds_input: Option<bool>,
     pub(super) recovery_started: bool,
     pub(super) active_request_owner: Option<u64>,

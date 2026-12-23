@@ -667,14 +667,7 @@ pub(super) async fn self_fence_gateway(
         );
     }
 
-    let ids: std::collections::HashMap<u64, u64> = shared
-        .last_message_ids
-        .iter()
-        .map(|entry| (entry.key().get(), *entry.value()))
-        .collect();
-    if !ids.is_empty() {
-        runtime_store::save_all_last_message_ids(provider.as_str(), &ids);
-    }
+    bot_runtime::persist_last_message_checkpoints(shared, provider);
 
     shard_manager.shutdown_all().await;
 

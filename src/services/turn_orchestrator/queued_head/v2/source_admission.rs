@@ -484,7 +484,10 @@ impl SnapshotV2 {
         let input = &row.input;
         (matches.next().is_none()
             && matches!(row.reason, RetainedReason::Rejected { .. })
-            && matches!(row.disposition, Some(RetainedDisposition::KnownNotSent))
+            && matches!(
+                row.disposition,
+                Some(RetainedDisposition::KnownNotSent | RetainedDisposition::OpaqueUnsent)
+            )
             && input.phase == HeadPhase::Reserved
             && input.attempt.is_none()
             && input.legacy_attempt.is_none()
@@ -531,12 +534,37 @@ impl SnapshotV2 {
     }
 
     pub(super) fn retain_unattempted(&mut self, count: usize) {
-        for entry in self.items.drain(..count) {
-            for mut bind in entry.entry.binds {
-                bind.at = BindAt::Opaque;
-                self.admission_binds.push(bind);
+        for _ in 0..count {
+            self.replace_queued(0, None);
+        }
+    }
+
+    pub(super) fn replace_queued(&mut self, index: usize, rest: Option<PendingQueueItem>) {
+        let gone = self.items.remove(index);
+        let Some(rest) = rest else {
+            self.admission_binds
+                .extend(gone.entry.binds.into_iter().map(|bind| AdmissionBind {
+                    at: BindAt::Opaque,
+                    ..bind
+                }));
+            return;
+        };
+        let (before, after) = (original_digest(&gone), original_digest(&rest));
+        for member in self.unbound_admission_members.values_mut() {
+            if *member == before {
+                member.clone_from(&after);
             }
         }
+        for bind in gone.entry.binds {
+            self.unbound_admission_members
+                .insert(bind.receipt, after.clone());
+        }
+        self.items.insert(index, rest);
+    }
+
+    pub(super) fn drop_attempt_binds(&mut self, gone: &AttemptIdentity) {
+        (self.admission_binds)
+            .retain(|b| !matches!(&b.at, BindAt::Attempt { attempt, .. } if attempt == gone));
     }
 
     /// Carries every reserved member's queued bind to the one attempt in this same transition;
@@ -648,6 +676,49 @@ impl SnapshotV2 {
     }
 }
 
+pub(super) fn without_sources(
+    original: &PendingQueueItem,
+    gone: &[u64],
+) -> Option<PendingQueueItem> {
+    use super::super::super::{SourceMessageTextSegment, join_source_text_segments};
+    let joined = |item: &PendingQueueItem| {
+        let segments: Vec<_> = item
+            .source_text_segments
+            .iter()
+            .map(|s| {
+                SourceMessageTextSegment::new(
+                    poise::serenity_prelude::MessageId::new(s.message_id),
+                    s.text.clone(),
+                )
+            })
+            .collect();
+        join_source_text_segments(&segments)
+    };
+    let ids = sources::identity(original).sources;
+    let exact = original.reply_context.is_none()
+        && original.pending_uploads.is_empty()
+        && (ids.iter().map(|id| id.message_id))
+            .eq(original.source_text_segments.iter().map(|s| s.message_id))
+        && original.text == joined(original);
+    let first = ids.iter().find(|s| !gone.contains(&s.message_id))?;
+    if !exact {
+        return None;
+    }
+    let mut part = original.clone();
+    part.entry = Default::default();
+    part.message_id = first.message_id;
+    part.queued_generation = first.queued_generation;
+    part.source_message_ids = (ids.iter().map(|s| s.message_id))
+        .filter(|id| !gone.contains(id))
+        .collect();
+    part.source_text_segments
+        .retain(|s| !gone.contains(&s.message_id));
+    part.source_message_queued_generations
+        .retain(|s| !gone.contains(&s.message_id));
+    part.text = joined(&part);
+    Some(part)
+}
+
 /// Whether two stored originals are the same admission, ignoring only recomputed fields.
 pub(super) fn same_original(a: &PendingQueueItem, b: &PendingQueueItem) -> bool {
     canonical(a) == canonical(b)
@@ -733,81 +804,12 @@ impl Owner {
         }
         let mut next = self.snapshot.clone();
         if !known.is_empty() {
-            // Only explicit per-source text can be partitioned; shared assets stay opaque.
-            let segments: Vec<_> = original
-                .source_text_segments
-                .iter()
-                .map(|s| {
-                    super::super::super::SourceMessageTextSegment::new(
-                        poise::serenity_prelude::MessageId::new(s.message_id),
-                        s.text.clone(),
-                    )
-                })
-                .collect();
-            let exact = original.reply_context.is_none()
-                && original.pending_uploads.is_empty()
-                && original.source_text_segments.len() == ids.len()
-                && ids
-                    .iter()
-                    .zip(&original.source_text_segments)
-                    .all(|(id, segment)| id.message_id == segment.message_id)
-                && original.text == super::super::super::join_source_text_segments(&segments);
-            if !exact {
-                next.retained_inputs.push(RetainedInput {
-                    input: InputAttempt {
-                        identity: sources::identity(original),
-                        original: original.clone(),
-                        phase: HeadPhase::Reserved,
-                        attempt: None,
-                        payload: None,
-                        confirmation_deadline_ms: None,
-                        resolved_source: None,
-                        payload_window: None,
-                        routine_delivery: None,
-                        resolved_target: None,
-                        preparation_hold: None,
-                        legacy_attempt: None,
-                    },
-                    reason: RetainedReason::Rejected {
-                        reason: "opaque_unsent".into(),
-                        start_failure: None,
-                    },
-                    disposition: Some(RetainedDisposition::OpaqueUnsent),
-                    notice: NoticeIntent {
-                        kind: "retained_retry_required".into(),
-                        enqueued: false,
-                    },
-                });
+            let Some(part) = without_sources(original, &known) else {
+                next.retained_inputs
+                    .push(RetainedInput::opaque_unsent(original));
                 return Ok((Some(next), Admitted::RetainedOpaque));
-            }
-            fresh
-                .source_text_segments
-                .retain(|s| !known.contains(&s.message_id));
-            fresh.source_message_ids = ids
-                .iter()
-                .filter(|s| !known.contains(&s.message_id))
-                .map(|s| s.message_id)
-                .collect();
-            fresh.message_id = fresh.source_message_ids[0];
-            fresh.queued_generation = ids
-                .iter()
-                .find(|s| s.message_id == fresh.message_id)
-                .unwrap()
-                .queued_generation;
-            fresh
-                .source_message_queued_generations
-                .retain(|s| !known.contains(&s.message_id));
-            let segments: Vec<_> = fresh
-                .source_text_segments
-                .iter()
-                .map(|s| {
-                    super::super::super::SourceMessageTextSegment::new(
-                        poise::serenity_prelude::MessageId::new(s.message_id),
-                        s.text.clone(),
-                    )
-                })
-                .collect();
-            fresh.text = super::super::super::join_source_text_segments(&segments);
+            };
+            fresh = part;
         }
         if super::effort_continue::queue_full(next.items.len(), continuation) {
             return Err(AdmitError::Full);
@@ -977,7 +979,7 @@ impl Owner {
         })
     }
 
-    pub(super) fn admit_with_context(
+    pub(crate) fn admit_with_context(
         &mut self,
         original: &PendingQueueItem,
         ticket: Ticket,

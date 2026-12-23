@@ -822,7 +822,9 @@ impl RelayE2eHarness {
 
 mod headless_turn_provider_tests {
     use super::*;
-    use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
+    use crate::services::discord::{
+        mailbox_try_start_turn, make_shared_data_for_tests, make_shared_data_for_tests_with_storage,
+    };
     use crate::services::provider::CancelToken;
     use poise::serenity_prelude::{MessageId, UserId};
 
@@ -843,7 +845,9 @@ mod headless_turn_provider_tests {
             .unwrap(),
         )
         .unwrap();
-        let shared = make_shared_data_for_tests();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let mut other = make_shared_data_for_tests();
         Arc::get_mut(&mut other).unwrap().provider = ProviderKind::Codex;
         other.settings.write().await.provider = ProviderKind::Codex;
@@ -927,6 +931,8 @@ mod headless_turn_provider_tests {
         assert!(other.mailbox_peek(harness.channel_id).is_none());
         assert!(shared.core.lock().await.sessions.is_empty());
         assert_eq!(harness.placeholder_posts(), 0);
+        pool.close().await;
+        db.drop().await;
     }
 }
 

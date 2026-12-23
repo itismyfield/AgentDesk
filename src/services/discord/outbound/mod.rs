@@ -1,15 +1,11 @@
 //! Discord outbound delivery domain (#1006).
 //!
-//! This directory module hosts the v3 outbound envelope, policy, planner,
-//! delivery implementation, result type, and shared transport/dedup
-//! primitives.
 
 use std::sync::OnceLock;
 pub mod bot_http;
 
 pub mod completed_turn_ledger; // #4564
 pub mod confirmation;
-pub mod decision;
 pub mod delivery;
 pub mod delivery_record; // #3089 B0
 pub use adk_runtime::services::discord::outbound::image_format;
@@ -41,19 +37,16 @@ pub mod serenity_reference;
 pub use serenity_reference::recovery_notice;
 mod transport;
 
+pub use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
 pub use crate::domain::outbound::port::DiscordOutboundClient;
 pub use crate::domain::outbound::result::DeliveryResult;
-pub use decision::{
-    DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS,
-    DISCORD_MESSAGE_SAFE_CHARS as DISCORD_SAFE_LIMIT_CHARS,
-};
 pub use message::DiscordOutboundMessage;
 pub use policy::DiscordOutboundPolicy;
 pub use transport::{
     HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation, OutboundDedupWait,
-    OutboundDeduper, outbound_fingerprint, post_serenity_message_with_nonce,
+    OutboundDeduper, outbound_fingerprint,
 };
-pub(super) use transport::{outbound_full_fingerprint, parse_channel_id};
+pub(super) use transport::{SerenityOutboundClient, outbound_full_fingerprint, parse_message_id};
 
 /// Process-wide in-memory outbound deduper shared by every Discord producer.
 ///

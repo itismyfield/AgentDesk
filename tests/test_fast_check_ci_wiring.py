@@ -89,7 +89,6 @@ PR_SCRIPT_TOOLS_SETUP = {
     "scripts_guards": _pr_script_tool_setup("shellcheck"),
     "scripts_contracts": _pr_script_tool_setup("zsh"),
 }
-FAST_CHECKS = ("fake_e2e", "lint", *sorted(SCRIPT_JOBS), "dashboard", "test_non_lib")
 PR_NEXTEST_WIRING = "scripts/ci/pr_nextest_wiring.rb"
 PR_NEXTEST_WORKER = "scripts/ci/nextest-pr-worker.sh"
 RUNNER_MEMORY_OBSERVER_NAMES = {
@@ -406,6 +405,18 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "shared-key": "cargo-target-debug0-v1",
             "save-if": False,
         })
+        built = next(i for i, step in enumerate(steps) if step.get("run") == "bash scripts/ci/prepare-fake-e2e.sh")
+        upload = steps[built + 1]
+        self.assertTrue(pinned_action(upload.get("uses"), "actions/upload-artifact"))
+        for event, uploads in (("pull_request", True), ("push", False)):
+            self.assertEqual(eval_step_if(upload["if"], {"github.event_name": event}), uploads)
+        self.assertEqual(upload["with"], {
+            "name": "fake-e2e-agentdesk",
+            "path": "${{ runner.temp }}/fake-e2e-bin/agentdesk",
+            "if-no-files-found": "error",
+            "retention-days": 1,
+            "overwrite": True,
+        })
         prev_cache = next(step for step in steps if step.get("id") == "prev_bin_cache")
         self.assertTrue(pinned_action(prev_cache.get("uses"), "actions/cache"))
         self.assertEqual(prev_cache["with"], {
@@ -650,12 +661,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("rust_tests", "include: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}", "worker: [0, 1, 2, 3, 4]", "matrix"),
             ("rust_tests", "-attempt-${{ github.run_attempt }}", "", "artifact uploads"),
             ("test_evidence", "python3 scripts/ci/nextest_ci.py collect-results", "python3 scripts/ci/nextest_ci.py --help", "exact cargo/test command list"),
-            ("test_evidence", "    needs: [changes, rust_build, rust_scope, rust_tests]\n", "    needs: [changes, rust_build, rust_tests]\n", "exact needs"),
+            ("test_evidence", "    needs: [changes, rust_build, rust_scope, rust_tests]\n", "    needs: [changes, rust_build, rust_tests]\n", "required needs closure"),
             ("base_compare", step_block(job_block(workflow, "base_compare"), "Compare tests with the comparison base"), "", 'exactly one "Compare tests with the comparison base"'),
             ("base_compare", " && needs.changes.outputs.rust_tests == 'true'", "", "required needs closure"),
             ("base_compare", step_block(job_block(workflow, "base_compare"), "Verify compiled Rust test inventory"), "", 'exactly one "Verify compiled Rust test inventory"'),
             ("base_compare", '          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"\n', "", "exact cargo/test command list"),
-            ("rust_scope", "needs: [changes, rust_build,", "needs: [changes, rust_build, base_compare,", "exact needs"),
+            ("rust_scope", "needs: [changes, rust_build]", "needs: [changes, rust_build, base_compare]", "exact needs"),
+            ("rust_tests", "needs: [changes, rust_build]", "needs: [changes, rust_build, rust_scope]", "exact needs"),
             ("rust_build", "--retry-mode all-once", "--retry-mode policy", "exact cargo/test command list"),
             ("rust_build", "--workers 12", "--workers 6", "exact cargo/test command list"),
             # Without CI Main's JUnit times the plan silently splits by test count again.
@@ -1573,31 +1585,15 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(diagnostic, result.stderr)
 
-    def test_pr_workers_require_success_or_skip_for_each_fast_check(self) -> None:
-        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        context = {"github.event.pull_request.draft": False, "cancelled()": False,
-                   "needs.changes.outputs.rust_tests": "true", "needs.rust_build.result": "success",
-                   **{f"needs.{job}.result": "success" for job in FAST_CHECKS}}
-        for check in FAST_CHECKS:
-            for result in ("failure", "cancelled", "skipped"):
-                for worker, scope in (("rust_scope", "[0]"), ("rust_tests", "[]")):
-                    case = {**context, f"needs.{check}.result": result,
-                            "needs.rust_build.outputs.scope_workers": scope, "needs.rust_scope.result": "skipped"}
-                    with self.subTest(check=check, result=result, worker=worker):
-                        self.assertEqual(eval_step_if(jobs[worker]["if"], case), result == "skipped")
-                        self.assertIn(check, jobs[worker]["needs"])
-
-    def test_required_gate_rejects_failed_fast_check_with_skipped_workers(self) -> None:
+    def test_failed_lint_does_not_hold_workers_or_pass_the_required_gate(self) -> None:
         from tests.test_comment_only_ci_gate import HEAVY_RAW, WorkflowSimulation
 
-        baseline = WorkflowSimulation(HEAVY_RAW, "false", scope_workers="[0]")
-        self.assertEqual(baseline.gate(), "success")
-        failed = WorkflowSimulation(HEAVY_RAW, "false", scope_workers="[0]", forced={"lint": "failure"})
+        run = WorkflowSimulation(HEAVY_RAW, "false", scope_workers="[0]", forced={"lint": "failure"})
         for worker in ("rust_scope", "rust_tests"):
-            self.assertEqual(baseline.results[worker], "success")
-            self.assertEqual(failed.results[worker], "skipped")
-        self.assertFalse(failed.verdicts()["Library test sweep (ubuntu-latest)"][0])
-        self.assertEqual(failed.gate(), "failure")
+            self.assertEqual(run.jobs[worker]["needs"], ["changes", "rust_build"])
+            self.assertEqual(run.results[worker], "success")
+        self.assertTrue(run.verdicts()["Library test sweep (ubuntu-latest)"][0])
+        self.assertEqual(run.gate(), "failure")
 
     def test_required_job_needs_closure_has_role_specific_scheduling_policy(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
@@ -1605,9 +1601,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
         built = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
         n_gate = built + " }}"
         uncached_build = built.replace(" != 'full'", " == ''")
-        worker_gate = uncached_build + "".join(
-            f" && (needs.{job}.result == 'success' || needs.{job}.result == 'skipped')" for job in FAST_CHECKS
-        )
         uncached_gate = MIRROR_IF.replace(" != 'full'", " == ''")
         rust_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}"
         cross_os = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
@@ -1616,9 +1609,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
             **dict.fromkeys(SCRIPT_JOBS, MIRROR_IF),
             "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": uncached_gate,
             "test_non_lib": uncached_build.replace(" && needs.rust_build.result == 'success'", " }}"),
-            "rust_scope": worker_gate + " && needs.rust_build.outputs.scope_workers != '[]' }}",
-            "rust_tests": (worker_gate + " && (needs.rust_scope.result == 'success' || "
-                           "(needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}"),
+            "rust_scope": uncached_build + " && needs.rust_build.outputs.scope_workers != '[]' }}",
+            "rust_tests": uncached_build + " }}",
             "relay_authority_mutations": RUST_REQUIRED_IF,
             "lint": _LINT_FILTER, "dashboard": "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}",
             "check_fast_cross_os": cross_os, "check_fast_cross_os_targets": cross_os,
@@ -1637,14 +1629,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for job_id, condition in expected_if.items():
             self.assertEqual(jobs[job_id].get("if"), condition, job_id)
         context = {"github.event.pull_request.draft": False, "cancelled()": False, "needs.changes.outputs.rust_tests": "true",
-                   "needs.rust_build.result": "success", **{f"needs.{job}.result": "success" for job in FAST_CHECKS}}
-        for workers, scope_result, sweep in (("[0]", "success", True), ("[0]", "failure", False),
-                                             ("[0]", "skipped", False), ("[]", "skipped", True)):
-            case = {**context, "needs.rust_build.outputs.scope_workers": workers,
-                    "needs.rust_scope.result": scope_result}
-            with self.subTest(workers=workers, scope_result=scope_result):
-                self.assertEqual(eval_step_if(jobs["rust_scope"]["if"], case), workers != "[]")
-                self.assertEqual(eval_step_if(jobs["rust_tests"]["if"], case), sweep)
+                   "needs.rust_build.result": "success"}
+        for workers in ("[0]", "[]"):
+            case = {**context, "needs.rust_build.outputs.scope_workers": workers}
+            self.assertEqual(eval_step_if(jobs["rust_scope"]["if"], case), workers != "[]")
+            self.assertTrue(eval_step_if(jobs["rust_tests"]["if"], case))
         for job_id in ("base_compare", "test_non_lib"):
             job = job_block(workflow, job_id)
             marker = f"    name: {jobs[job_id]['name']}\n"
@@ -2551,18 +2540,16 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             + hardening[job_match.end() :]
         )
 
-    def _run_hardening_with_repinned_pr_nextest_job(self, hardening, workflow, *job_ids, extra_files=None, **fixture):
+    def _run_hardening_with_repinned_pr_nextest_job(self, hardening, workflow, job_id):
         original = (REPO_ROOT / PR_NEXTEST_WIRING).read_text(encoding="utf-8")
-        wiring = original
-        for job_id in job_ids:
-            wiring = self._repin_job_hash(wiring, workflow, job_id)
+        wiring = self._repin_job_hash(original, workflow, job_id)
         old_pin = f"verify_helper_hash {PR_NEXTEST_WIRING} {hashlib.sha256(original.encode()).hexdigest()}"
         new_pin = f"verify_helper_hash {PR_NEXTEST_WIRING} {hashlib.sha256(wiring.encode()).hexdigest()}"
         self.assertIn(old_pin, hardening)
         gate = hardening.replace(old_pin, new_pin, 1)
         return self.run_hardening_fixture(
             workflow.replace(CI_RUNNER_HARDENING_SHA256, hashlib.sha256(gate.encode()).hexdigest()),
-            hardening_script=gate, extra_files={**(extra_files or {}), PR_NEXTEST_WIRING: wiring}, **fixture,
+            hardening_script=gate, extra_files={PR_NEXTEST_WIRING: wiring},
         )
 
     def test_nested_libtest_checker_is_required_and_fails_closed(self) -> None:

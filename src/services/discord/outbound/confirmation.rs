@@ -1,7 +1,6 @@
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::delivery::{deliver_outbound, first_raw_message_id};
-use super::message::OutboundTarget;
 use super::{
     DeliveryResult, DiscordOutboundMessage, DiscordOutboundPolicy, HttpOutboundClient,
     shared_outbound_deduper,
@@ -23,13 +22,11 @@ pub async fn send_command_confirmation_message(
         "discord-command-confirmation",
         "confirmation-posted",
         content.into(),
-        OutboundTarget::Channel(channel_id),
+        channel_id,
         DiscordOutboundPolicy::preserve_inline_content().without_idempotency(),
     );
 
-    let raw_message_id = match deliver_outbound(&client, shared_outbound_deduper(), message, None)
-        .await
-    {
+    let raw_message_id = match deliver_outbound(&client, shared_outbound_deduper(), message).await {
         DeliveryResult::Sent { messages, .. } | DeliveryResult::Fallback { messages, .. } => {
             first_raw_message_id(&messages)
                 .ok_or_else(|| confirmation_error("confirmation delivery returned no message id"))?

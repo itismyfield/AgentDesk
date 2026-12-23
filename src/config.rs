@@ -29,7 +29,7 @@ use agent_channels::{default_true, is_default};
 mod discord;
 pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
 mod channel_alias;
-pub use channel_alias::resolve_channel_alias;
+pub use channel_alias::{channel_snowflake, resolve_channel_alias};
 pub mod runtime_profile;
 pub mod test_instance;
 pub use runtime_profile::{ClusterConfig, ClusterIntakeRoutingConfig, RuntimeProfile};
@@ -67,7 +67,7 @@ pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifes
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub mod workspaces;
-pub use workspaces::{ProjectsConfig, WorkspaceConfig};
+pub use workspaces::{JudgeEval, ProjectsConfig, WorkspaceConfig};
 
 /// The last validated daemon config; absent until boot installs it.
 /// This read never loads a file or installs fallback defaults.
@@ -116,6 +116,8 @@ pub struct Config {
     pub shared_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_mcp_allowlist: Vec<String>,
     #[serde(default)]
     pub agents: Vec<AgentDef>,
     #[serde(default)]
@@ -690,6 +692,7 @@ impl Default for Config {
             providers: std::collections::BTreeMap::new(),
             shared_prompt: None,
             mcp_servers: std::collections::BTreeMap::new(),
+            review_mcp_allowlist: Vec::new(),
             agents: Vec::new(),
             github: GitHubConfig::default(),
             data: DataConfig::default(),

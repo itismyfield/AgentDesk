@@ -72,6 +72,7 @@ impl<B: BindingEvents> Sources<B> {
         replay: &mut ResumeReplay,
     ) -> Result<(), WriterAlarm> {
         self.replay_projection = deriver.replay_projection();
+        deriver.restore_started_bodies(writer.store().ledger());
         if self.reader_config.is_some() {
             self.observe_clock(wall_now)?;
             writer
@@ -160,10 +161,12 @@ impl<B: BindingEvents> Sources<B> {
             let key = self.owe_key(&cursor.source);
             let source = (&cursor.source, key.as_str());
             self.sync_parent(writer.store(), &key, deriver, Some(&consumed))?;
-            if let Some(SourceLink {
-                boundary: Boundary::Pending { .. },
-                ..
-            }) = self.rotation.links.get(&key)
+            if !cursor.retired
+                && matches!(&self.current, Current::Known(active) if active == &cursor.source)
+                && let Some(SourceLink {
+                    boundary: Boundary::Pending { .. },
+                    ..
+                }) = self.rotation.links.get(&key)
             {
                 let source = cursor.source.clone();
                 self.raised.push(WriterAlarm::BoundaryPending { source });

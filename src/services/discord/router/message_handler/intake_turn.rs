@@ -27,7 +27,6 @@ pub(in crate::services::discord) use crate::services::discord::queue_io::transpo
 
 pub(super) async fn handle_text_message(
     deps: &IntakeDeps<'_>,
-    preserve_on_cancel: bool,
     request: IntakeRequest,
     (queued_at, queued, owner): (
         Option<std::time::Instant>,
@@ -66,13 +65,12 @@ pub(super) async fn handle_text_message(
             has_reply_boundary,
             dm_hint,
             turn_kind,
-            preserve_on_cancel: _,
+            preserve_on_cancel,
         } = request;
         let retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
         let reply_context = retry_prompt_context.requeue();
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
-        let original_channel_id = channel_id;
         let channel_lookup = channel_id.to_channel(http).await.ok();
         if super::super::super::resolve_is_dm_channel(
             dm_hint,
@@ -143,11 +141,11 @@ pub(super) async fn handle_text_message(
         let mut pending_uploads = preloaded_uploads;
         let taken = if !pre_admission_control::may_complete_locally(user_text) {
             let (taken_uploads, cleared) =
-                pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
+                pre_admission_control::take_channel_input_state(shared, channel_id).await;
             let count = taken_uploads.len();
             pending_uploads.splice(0..0, taken_uploads);
             #[cfg(any(test, feature = "test-support"))]
-            super::super::intake_dispatch::after_upload_take(original_channel_id).await;
+            super::super::intake_dispatch::after_upload_take(channel_id).await;
             Some((count, cleared))
         } else {
             None
@@ -372,24 +370,21 @@ pub(super) async fn handle_text_message(
         let add_turn_pending = !super::super::super::is_internal_message_id(user_msg_id);
 
         let route = adk_thread::resolve(shared, channel_id, queued);
-        let channel_id = route.target;
         let final_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
         let Some(resolved_role_binding) = adk_thread::turn_binding(
             deps, route, final_thread_parent.as_ref(),
-            (original_channel_id, &mut pending_uploads, taken),
+            (&mut pending_uploads, taken),
         ).await else {
             return pre_admission_control::handled_locally(owner).await;
         };
         let Some(intake_runtime_transition) = runtime_transition::acquire_after_redirect_or_requeue(
             (http, shared, token, &provider),
-            (channel_id, original_channel_id),
+            channel_id,
             (turn_kind, request_owner, user_msg_id, user_text),
             (&reply_context, has_reply_boundary, merge_consecutive),
             &mut pending_uploads,
             (
                 reply_to_user_message,
-                &None,
-                None,
                 preserve_on_cancel,
                 (_queued_drain, route),
             ),
@@ -491,8 +486,7 @@ pub(super) async fn handle_text_message(
             pre_admission_control::resolve(
                 (http, shared, &provider, !pending_uploads.is_empty()),
                 (channel_id, user_msg_id),
-                (user_text, None),
-                (false, false),
+                user_text,
             )
             .await
         else {
@@ -503,12 +497,12 @@ pub(super) async fn handle_text_message(
             taken
         } else {
             let (taken_uploads, cleared) =
-                pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
+                pre_admission_control::take_channel_input_state(shared, channel_id).await;
             let count = taken_uploads.len();
             pending_uploads.splice(0..0, taken_uploads);
             (count, cleared)
         };
-        let session_was_cleared = intake_runtime_transition.session_was_cleared(taken_cleared);
+        let session_was_cleared = taken_cleared;
         super::input_payload::restore_session(
             shared, &provider, channel_id,
             super::input_payload::SessionRestore {
@@ -543,7 +537,7 @@ pub(super) async fn handle_text_message(
                     #[cfg(unix)]
                     if let Some(owner) = owner {
                         pending_uploads.truncate(taken_upload_count);
-                        host_refusal::restore_expiry_uploads(shared, original_channel_id, pending_uploads).await;
+                        host_refusal::restore_expiry_uploads(shared, channel_id, pending_uploads).await;
                         drop(intake_runtime_transition);
                         owner.defer_expiry(reason).await;
                         return Ok(IntakeExecution::Executed);
@@ -553,10 +547,10 @@ pub(super) async fn handle_text_message(
                     let _ = (reason, taken_upload_count);
                     super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads)?;
                     return race_loss::handle_race_loss_enqueue(
-                        http, shared, token, &provider, channel_id, original_channel_id,
+                        http, shared, token, &provider, channel_id, channel_id,
                         turn_kind, request_owner, user_msg_id, user_text, &reply_context,
                         has_reply_boundary, merge_consecutive, &pending_uploads, reply_to_user_message,
-                        &None, None, preserve_on_cancel, race_loss::QueuedIntakeCause::ExpiryDeferred,
+                        preserve_on_cancel, race_loss::QueuedIntakeCause::ExpiryDeferred,
                         route,
                     ).await.map(|_| IntakeExecution::Executed);
                 }
@@ -690,7 +684,7 @@ pub(super) async fn handle_text_message(
                 token,
                 &provider,
                 channel_id,
-                original_channel_id,
+                channel_id,
                 turn_kind,
                 request_owner,
                 user_msg_id,
@@ -700,8 +694,6 @@ pub(super) async fn handle_text_message(
                 merge_consecutive,
                 &pending_uploads,
                 reply_to_user_message,
-                &None,
-                None,
                 preserve_on_cancel,
                 race_loss::QueuedIntakeCause::RaceLoss,
                 route,
@@ -710,7 +702,7 @@ pub(super) async fn handle_text_message(
         }
         Box::pin(async move {
         let _turn_start_attempt = if add_turn_pending {
-            tv_start_current_with_attempt(shared, http, original_channel_id, user_msg_id, "intake_start")
+            tv_start_current_with_attempt(shared, http, channel_id, user_msg_id, "intake_start")
                 .await
                 .attempt()
         } else {
@@ -746,9 +738,8 @@ pub(super) async fn handle_text_message(
         let reply_context = prepared_prompt.rendered.clone();
 
         crate::services::discord::increment_global_active(shared, "intake_after_mailbox_slot");
-        shared
-            .turn_start_times
-            .insert(channel_id, std::time::Instant::now());
+        let claim_started = std::time::Instant::now();
+        shared.turn_start_times.insert(channel_id, claim_started);
         log_session_strategy_diagnostic(
             channel_id,
             &provider,
@@ -776,6 +767,7 @@ pub(super) async fn handle_text_message(
         };
         #[cfg(not(unix))]
         let agy_resume: Option<String> = None;
+        let codex_fallback = provider == ProviderKind::Codex && session_id.is_some();
         let channel_recent_context = load_channel_recent_context(
             shared.pg_pool.as_ref(),
             channel_id,
@@ -786,18 +778,25 @@ pub(super) async fn handle_text_message(
             false,
             dispatch_profile,
             None,
-            agy_resume.is_some(),
+            codex_fallback || agy_resume.is_some(),
         )
         .await;
         let selected_strategy = super::turn_context::panel_strategy(
             session_id.clone(), session_strategy_reason,
             channel_recent_context.as_ref(),
         );
-        let materialized_uploads = super::input_payload::prepare_uploads(
-            &pending_uploads,
-            shared.pg_pool.as_ref(),
-        )
-        .await?;
+        let materialized_uploads = match super::input_payload::prepare_uploads(&pending_uploads, shared.pg_pool.as_ref()).await {
+            Ok(uploads) => uploads,
+            Err(error) => {
+                if crate::services::discord::mailbox_finish::unwind_unstarted_turn(shared, channel_id, &cancel_token).await {
+                    shared.turn_start_times.remove_if(&channel_id, |_, at| *at == claim_started);
+                }
+                crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
+                    shared, http, channel_id, user_msg_id, _turn_start_attempt, "attachment_prepare_failed",
+                ).await;
+                return Err(error.into());
+            }
+        };
         let context_prompt = TurnContext {
             provider: &provider,
             session_id: session_id.as_deref(),
@@ -961,7 +960,7 @@ pub(super) async fn handle_text_message(
         let discard_refused = async |reason| {
             if recorded_selected {
                 crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
-                    shared, http, original_channel_id, user_msg_id, _turn_start_attempt, reason,
+                    shared, http, channel_id, user_msg_id, _turn_start_attempt, reason,
                 ).await;
             }
         };

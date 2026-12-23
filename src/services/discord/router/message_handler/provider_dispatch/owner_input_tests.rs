@@ -2,7 +2,7 @@ use super::super::StreamingTurn;
 use super::*;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, claim_turn};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use serde_json::{Value, json};
 use std::fs;
@@ -92,7 +92,8 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
             None,
         )
         .unwrap();
-        let turn = fixture_turn(None, &provider, &host, channel, Some(&name), PROMPT);
+        let turn =
+            StreamingTurn::test_fixture(None, &provider, &host, channel, Some(&name), PROMPT);
         let state = turn.cancel.prepare_herdr_interrupt(
             provider.clone(),
             &HostedOwner {
@@ -175,44 +176,6 @@ pub(super) mod idle;
 
 #[path = "owner_input_settled_front_tests.rs"]
 mod settled_front;
-
-fn fixture_turn<'a>(
-    pool: Option<&'a sqlx::PgPool>,
-    provider: &'a ProviderKind,
-    host: &'a TurnHost,
-    channel: u64,
-    pane: Option<&'a str>,
-    prompt: &'a str,
-) -> StreamingTurn<'a> {
-    StreamingTurn {
-        #[cfg(unix)]
-        native_context: None,
-        pool,
-        registration_origin: None,
-        agy_foreground: None,
-        shared: None,
-        provider,
-        prompt,
-        session_id: None,
-        working_dir: "/tmp",
-        system_prompt: None,
-        allowed_tools: &[],
-        cancel: Arc::new(CancelToken::new()),
-
-        tmux_session_name: pane,
-        session_key: None,
-        host,
-        channel_id: channel,
-        model: None,
-        native_fast_mode: None,
-        effort: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
-        compact_token_limit: None,
-        dispatch_type: None,
-        force_fresh: false,
-    }
-}
 
 #[path = "owner_input_stop_gate_tests.rs"]
 mod stop_gate;

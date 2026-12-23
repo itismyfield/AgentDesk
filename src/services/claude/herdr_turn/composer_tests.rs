@@ -1193,6 +1193,11 @@ fn uncertain_paste_or_enter_never_retries_or_claims_the_prompt_was_not_sent() {
         let owner = rig.context(NONCE);
         rig.run_provider(&owner, false);
         let (_, target) = bound_target(&rig, "uncertain-claude-paste");
+        std::fs::write(
+            session_host::session_temp_path("uncertain-claude-paste", "host_kind"),
+            "herdr",
+        )
+        .unwrap();
         let _admission = crate::services::herdr_admission::force_for_test(
             crate::services::herdr_admission::Admission::new(
                 true,
@@ -1254,6 +1259,11 @@ fn owner_changed_after_an_acknowledged_paste_never_claims_unsent_or_enters() {
         ),
     );
     let (_, target) = bound_target(&rig, "changed-after-paste");
+    std::fs::write(
+        session_host::session_temp_path("changed-after-paste", "host_kind"),
+        "herdr",
+    )
+    .unwrap();
     let moved = Arc::new(AtomicBool::new(false));
     let writer = moved.clone();
     rig.on_send(move |_| writer.store(true, Ordering::Release));

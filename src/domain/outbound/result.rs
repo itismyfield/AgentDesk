@@ -11,9 +11,6 @@ use super::key::OutboundDedupKey;
 pub enum FallbackUsed {
     MinimalFallback,
     LengthCompacted,
-    LengthSplit,
-    FileAttachment,
-    ParentChannel,
 }
 
 /// One Discord message produced by an outbound delivery.

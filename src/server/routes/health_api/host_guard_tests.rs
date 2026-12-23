@@ -114,7 +114,8 @@ async fn stale_mailbox_repair_refuses_while_the_owner_queue_holds_input_pg() {
                 if attempted {
                     let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
                     let unit = |item: &PendingQueueItem| Some((String::new(), item.text.clone()));
-                    owner.reserve_unit(attempt, unit)?;
+                    let key = owner.reserve_unit(attempt, unit)?;
+                    drop(owner.arm(&key, u64::MAX - 60_000)?);
                 }
                 Ok(queued)
             });

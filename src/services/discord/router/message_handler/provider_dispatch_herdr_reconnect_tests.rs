@@ -770,7 +770,7 @@ fn the_running_relay_reconnects_a_pane_its_first_pass_could_not_read_pg() {
     runtime.block_on(async { spawn_claude_idle_transcript_relay(shared) });
     let ended = AtomicBool::new(false);
     assert!(wait_for(&ended, "the first pass", || snapshots() > before));
-    assert!(!dedupe::herdr_execution_listed(fx.logical()));
+    assert!(dedupe::runtime_binding_for_tmux_session(fx.logical()).is_none());
     fx.rig.show_panes(&[PANE]);
     assert!(wait_for(&ended, "a later pass", || {
         dedupe::runtime_binding_for_tmux_session(fx.logical()).is_some()

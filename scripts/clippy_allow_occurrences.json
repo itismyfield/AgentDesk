@@ -113,24 +113,14 @@
       "count": 2
     },
     {
-      "path": "src/services/discord/outbound/delivery.rs",
-      "lint": "too_many_arguments",
-      "count": 3
-    },
-    {
       "path": "src/services/discord/outbound/delivery_record.rs",
       "lint": "too_many_arguments",
       "count": 2
     },
     {
-      "path": "src/services/discord/outbound/manual_delivery.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/discord/outbound/send_gate.rs",
       "lint": "too_many_arguments",
-      "count": 3
+      "count": 2
     },
     {
       "path": "src/services/discord/placeholder_live_events/mod.rs",

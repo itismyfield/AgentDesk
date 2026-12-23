@@ -21,6 +21,10 @@ impl TurnStopJudgement for ProviderChannelStop {
         ProviderChannelStop::host_refused(self)
     }
 
+    fn idle(&self) -> bool {
+        ProviderChannelStop::idle(self)
+    }
+
     fn unobserved_reason(&self) -> Option<&'static str> {
         ProviderChannelStop::unobserved_reason(self)
     }
@@ -129,6 +133,14 @@ impl TurnStopPort for HealthRegistry {
     ) -> BoxFuture<'a, Option<Arc<SharedData>>> {
         let gate = host_teardown_gate::nameless_runtime_teardown;
         Box::pin(gate(self, provider, channel_id, caller))
+    }
+
+    fn idle_runtime<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        channel_id: ChannelId,
+    ) -> BoxFuture<'a, Option<Arc<SharedData>>> {
+        Box::pin(host_teardown_gate::idle_runtime(self, provider, channel_id))
     }
 
     fn runtime_target_holds<'a>(

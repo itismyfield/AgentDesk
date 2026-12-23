@@ -200,7 +200,6 @@ struct Live {
     owed: OwedView,
     stopping: watch::Receiver<bool>,
     submission: Option<actor::codex_submission::Port>,
-    transition: Option<super::transition_port::TransitionPort>,
     clear_blocked: Option<mpsc::Sender<ClearReply>>,
     halted_fresh: bool,
     claude_missing: Option<Arc<missing::ClaudeMissing>>,
@@ -313,7 +312,6 @@ impl Readiness {
             owed,
             stopping,
             submission: None,
-            transition: None,
             clear_blocked: None,
             halted_fresh: false,
             claude_missing: None,
@@ -852,12 +850,12 @@ impl<I: HostIo> Hosted<'_, I> {
                 native,
             )
         };
-        let (ports, spawned) = self.spawn_ports(suspension, spawn);
+        let (submission, spawned) = self.spawn_submission(suspension, spawn);
         let actor = spawned?;
         let watched = (resumed.clone(), unsettled, owed, self.stopping.clone());
         let readiness = &self.claim.readiness;
         readiness.track(channel, Arc::clone(gate), watched);
-        let port = readiness.register_ports(channel, ports);
+        readiness.register_submission(channel, submission);
         let ready = AtomicBool::new(false);
         let on_resumed = || {
             ready.store(true, Ordering::SeqCst);
@@ -891,7 +889,6 @@ impl<I: HostIo> Hosted<'_, I> {
             self.io.writer_unavailable(channel);
         }
         drop(stop_tx);
-        readiness.close_transition(channel, port);
         cause.map(|cause| (cause, ready.load(Ordering::SeqCst)))
     }
 }

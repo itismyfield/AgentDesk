@@ -15,4 +15,4 @@
 
 `WriterClaudeFirstBefore.cfg`는 `LateClaudeEligibleCommits` 위반을 기대한다. `WriterClaudeFirstAfter.cfg`는 첫 출력 전 자격이 유지될 때의 진행, 단일 커밋, 기존 저장소와 미결 출력의 보호를 검사한다. 기대 결과는 `../expected/tui-o-writer/WriterAdoption.tsv`에 등록한다. 이전의 Legacy 대기를 모델 상태에 남기지 않고 Before 변형에서만 같은 진행 실패를 재현한다.
 
-`late_claude_first_output_after_failed_first_session`은 운영 teardown과 바인딩 기록 API로 writer 시작 전후의 실행 교체를 재현한다. 후계 전사가 offset 0에서 열리고 첫 본문이 한 번 게시되는지, 선행 출력이 미결이면 채택을 보류하는지 검사한다.
+`late_claude_first_output_after_failed_first_session`은 `confirmed_clear` 종료 기록과 바인딩 기록 API로 writer 시작 전후의 실행 교체를 재현한다. 후계 전사가 offset 0에서 열리고 첫 본문이 한 번 게시되는지, 선행 출력이 미결이면 채택을 보류하는지 검사한다.

@@ -55,7 +55,7 @@ fn adopt_under_symlinked_home(via_alias: bool) -> IngressOutcome {
         Some(CANARY_CHANNEL),
         None,
         false,
-        Some(alias.join("sessions")),
+        Some(alias.canonicalize().unwrap().join("sessions")),
         (None, Some("verified".into())),
     )
     .unwrap();

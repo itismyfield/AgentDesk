@@ -146,8 +146,6 @@ pub(super) async fn handle_race_loss_enqueue(
     merge_consecutive: bool,
     pending_uploads: &[crate::services::cluster::attachment_transfer::uploads::Upload],
     reply_to_user_message: bool,
-    dispatch_id_for_thread: &Option<String>,
-    turn_start_attempt: Option<crate::services::discord::turn_view_reconciler::TurnStartAttempt>,
     preserve_on_cancel: bool,
     cause: QueuedIntakeCause,
     route: crate::services::turn_orchestrator::QueuedRoute,
@@ -202,14 +200,6 @@ pub(super) async fn handle_race_loss_enqueue(
     .await;
 
     if let Some(persistence_error) = enqueue_outcome.persistence_error.as_ref() {
-        mailbox_reaction::clear_rejected_attempt_pending(
-            shared,
-            http,
-            channel_id,
-            user_msg_id,
-            turn_start_attempt,
-        )
-        .await;
         tracing::error!(
             provider = provider.as_str(),
             channel_id = channel_id.get(),
@@ -221,27 +211,10 @@ pub(super) async fn handle_race_loss_enqueue(
     }
 
     if input_refusal(enqueue_outcome.refusal_reason) {
-        mailbox_reaction::clear_rejected_attempt_pending(
-            shared,
-            http,
-            channel_id,
-            user_msg_id,
-            turn_start_attempt,
-        )
-        .await;
         return race_loss_input_failure(channel_id, enqueue_outcome.refusal_reason);
     }
 
-    // A refusal posts no card or `📬`; only the matching attempt clears its own `⏳`.
     if !enqueue_outcome.enqueued {
-        mailbox_reaction::clear_rejected_attempt_pending(
-            shared,
-            http,
-            channel_id,
-            user_msg_id,
-            turn_start_attempt,
-        )
-        .await;
         let ts = chrono::Local::now().format("%H:%M:%S");
         // #2728: log which refusal branch fired so race-loss dedup
         // incidents can be classified without re-reading code.
@@ -289,7 +262,7 @@ pub(super) async fn handle_race_loss_enqueue(
             http.clone(),
             shared.clone(),
             channel_id,
-            if reply_to_user_message && dispatch_id_for_thread.is_none() {
+            if reply_to_user_message {
                 Some((channel_id, user_msg_id))
             } else {
                 None
@@ -300,22 +273,6 @@ pub(super) async fn handle_race_loss_enqueue(
         match post_result {
             Ok(msg_id) => msg_id,
             Err(error) => {
-                // POST failed after enqueue: the intervention is already in
-                // the mailbox queue, so a later kickoff (or the deferred idle
-                // drain above) dispatches it and POSTs a fresh card through
-                // the missing-mapping fallback. Roll back the pending `⏳` to
-                // the marker-only queued state.
-                if let Some(turn_start_attempt) = turn_start_attempt {
-                    crate::services::discord::turn_view_reconciler::note_intake_start_rolled_back_to_queued(
-                        shared,
-                        channel_id,
-                        user_msg_id,
-                        shared.restart.current_generation,
-                        turn_start_attempt,
-                        "race_loss_placeholder_post_failed",
-                    )
-                    .await;
-                }
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(
                     "  [{ts}] ⚠ RACE: placeholder POST failed for race-lost message AFTER enqueue (channel {}, error={}); message remains queued, dispatch will POST fresh card",
@@ -386,15 +343,6 @@ pub(super) async fn handle_race_loss_enqueue(
             // attempt, and skip the mapping insert.
             drop(persist_guard);
             let _ = channel_id.delete_message(http, placeholder_msg_id).await;
-            crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
-                shared,
-                http,
-                channel_id,
-                user_msg_id,
-                turn_start_attempt,
-                "race_loss_orphan_placeholder",
-            )
-            .await;
             let ts = chrono::Local::now().format("%H:%M:%S");
             if dispatch_already_running_for_our_msg {
                 tracing::info!(
@@ -424,25 +372,26 @@ pub(super) async fn handle_race_loss_enqueue(
     // #1116/#2036: enqueue already happened above, then the marker path
     // rechecks ownership after the Discord await so a fast dequeue cannot
     // leave a stale 📬 behind.
-    let mut queued_marker_notified = false;
     let routed_to_thread = channel_id != original_channel_id;
-    if !routed_to_thread && should_add_turn_pending_reaction(dispatch_id_for_thread.as_deref()) {
+    if !routed_to_thread {
         let emoji = crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION;
-        queued_marker_notified = !enqueue_outcome.merged;
         mailbox_reaction::note_queue_pending(
             shared,
             http,
             channel_id,
             user_msg_id,
             enqueue_outcome.merged,
-            turn_start_attempt,
+            None,
             "race_loss_message_queued",
         )
         .await;
-        // #2036 Surface 3: detect queue→start races where the
-        // dispatch path consumed our mapping before this reaction
-        // landed and proactively unstick the emoji.
-        if !shared.queued_placeholder_still_owned(channel_id, user_msg_id, placeholder_msg_id) {
+        if !crate::services::discord::router::intake_gate::original_still_queued(
+            shared,
+            channel_id,
+            user_msg_id,
+        )
+        .await
+        {
             crate::services::discord::queue_marker::note_removed_current(
                 shared,
                 http,
@@ -569,17 +518,6 @@ pub(super) async fn handle_race_loss_enqueue(
         // (e.g. is_thread_routed) have no queued card to render — the bare
         // `...` placeholder would otherwise leak.
         let _ = channel_id.delete_message(http, placeholder_msg_id).await;
-    }
-    if !queued_marker_notified {
-        crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
-            shared,
-            http,
-            channel_id,
-            user_msg_id,
-            turn_start_attempt,
-            "race_loss_message_queued",
-        )
-        .await;
     }
     let ts = chrono::Local::now().format("%H:%M:%S");
     // #5170: only the mailbox start-turn claim can be lost to "another turn".

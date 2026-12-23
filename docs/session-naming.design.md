@@ -115,7 +115,7 @@ name의 NFC/NFD를 hash 단계에서 합치지 않는다. `session_temp_path`, `
 
 manifest는 **새 할당 예약만** 담당한다. artifact 준비 전에 create-new로 runtime/host/name/owner를 예약하고 read-back한다. 정상 다른 owner면 CandidateOccupied→다음 후보, 손상/미지원/읽기 실패면 allocation만 보류한다. formatter/read/restore/cleanup은 manifest를 보지 않는다. 기존 live에는 enrollment나 layout manifest를 새로 요구하지 않는다. 동명 다른 채널의 선점 경합·manifest만 남은 foreign 예약은 overwrite 없이 다음 후보로 간다. scope/owner가 같은 재시도는 기존 admission/nonce를 재검증한다.
 
-P2-6의 [pre-T3 capture L40](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/capture.rs#L40), `confirm.rs:102`, `discord/health/o_transition/codex_context.rs:236`은 기존 tmux_owner_path가 이 total formatter를 사용하므로 새 layout-Unknown 적응 대상에서 제외한다. 기존 marker의 NotFound/auth/owner 의미는 변경하지 않는다. d1의 G32/R19 개별 layout gateway와 S7a~d의 4조각은 폐기한다. source authority·fence가 서로 다른 prefix를 만들지 않는 시험은 유지한다. 부록 E에 정확한 수정 표면과 삭제 사유를 적는다.
+P2-6의 [pre-T3 capture L40](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/capture.rs#L40), `confirm.rs:102`, codex_context.rs(removed #10394)은 기존 tmux_owner_path가 이 total formatter를 사용하므로 새 layout-Unknown 적응 대상에서 제외한다. 기존 marker의 NotFound/auth/owner 의미는 변경하지 않는다. d1의 G32/R19 개별 layout gateway와 S7a~d의 4조각은 폐기한다. source authority·fence가 서로 다른 prefix를 만들지 않는 시험은 유지한다. 부록 E에 정확한 수정 표면과 삭제 사유를 적는다.
 
 ## 전환 순서와 rollback
 
@@ -187,7 +187,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | P2-3 | §사용자 결정 2~4 기본값/확인 요청·routine ID 확장 제외·충돌 규칙 통일 |
 | P2-4 | §외부 보호 판정식·부록 C 16파일 preflight·S8c 선행 |
 | P2-5 | §관리 표식 정확 target·§실측/활성화 표: =name:·탭·운영 조건 미확인/추후 시험 |
-| P2-6 | §파일 경로·부록 E: pure total formatter로 3 reader에 새 Unknown이 없어 개별 이관 삭제 |
+| P2-6 | §파일 경로·부록 E: pure total formatter로 남은 두 reader에 새 Unknown이 없어 개별 이관 삭제 |
 | P2-7 | §BindingContext/scheduled·S6 Rust 후보 SQL 두 지점·identity없는 scheduled RED |
 | P2-8 | §전환/rollback·S8c 호환 reader 하한 SHA |
 | P2-9 | §이름 규칙1·S8c AgentDesk-label→channel-id 시험/뮤턴트 |
@@ -234,7 +234,6 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/cli/doctor/orchestrator.rs` | prefix 있는 세션만 현재 runtime owner 파일 확인 후 server PID 수집 | M + `.owner`; PID 수집 범위만 치환 |
 | `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전) | prefix면 host marker refusal 검사 | M/legacy owner 확인 뒤 동일 refusal 검사 |
 | `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전) | prefix면 reset-tmux kill 대상 | M + 현재 runtime 소유 대조; 미표식 타인 세션 제외. 기존 prefix만으로 kill하던 main 결함을 넓히지 않음 |
-| `src/services/discord/health/o_transition/codex_census.rs:47` | prefix 세션을 Codex census live 집합에 넣음 | M/B가 현재 runtime의 managed locator인지 대조 |
 | `src/services/discord/health/watcher_respawn.rs:167` | prefix로 관리 tmux 여부/respawn eligibility 판단 | M + S/I/B; unknown은 기존 보존 분기로 |
 | `src/services/discord/relay_recovery/decision.rs:252` | prefix로 관리 tmux 여부/복구 분류 | M + S/I/B; probe 실패를 unmanaged로 해석하지 않음 |
 | `src/services/maintenance/jobs/worktree_orphan_sweep.rs:634` | prefix 세션의 pane cwd만 읽어 worktree 삭제 보호 | M이 관리 세션인 것을 입증; 표식 조회 실패 시 보호 집합 불완전으로 삭제 보류 |
@@ -372,7 +371,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 - 시험 후보 **1,954행 / 416파일**. 그중 `AgentDesk-` literal이 직접 있는 행 **1,940행 / 412파일**. 이 이름을 전부 새 이름으로 일괄 바꾸면 legacy read 시험이 사라지므로 금지.
 - 검색 토큰을 직접 담은 `#[test]/#[tokio::test]` 함수 **1,237개**. helper/fixture를 경유하는 간접 의존 시험은 이 수에 포함하지 않으므로 전체 영향 시험 수나 실행 수로 보고하지 않는다.
 - 비시험 텍스트 후보 **218행 / 100파일**에는 import·주석·생성 API 예시도 들어 있다. 위 판독 표가 그 후보를 의미별로 직접 검토한 결과다.
-- 직접 `starts_with("AgentDesk-")` 비시험 판정은 **7행 / 6파일**(doctor 1, cli utils 2, codex_census 1, watcher_respawn 1, relay decision 1, worktree sweep 1). 동적 provider 접두어 session_notice 및 TMUX_SESSION_PREFIX 사용은 별도 표에 포함.
+- 직접 `starts_with("AgentDesk-")` 비시험 판정은 **7행 / 6파일**(doctor 1, cli utils 2, codex_census 1(#10394에서 삭제), watcher_respawn 1, relay decision 1, worktree sweep 1). 동적 provider 접두어 session_notice 및 TMUX_SESSION_PREFIX 사용은 별도 표에 포함.
 - TMUX_SESSION_PREFIX는 **정의·import·re-export·문서 포함 13행 / 9파일**. 실제 판정은 표의 각 행을 사용한다.
 - 수량은 실측 정적 후보 계수이며 실행 시험 수가 아니다. 새 계약 RED는 naming, unmanaged collision, restart old/new, cleanup ownership, thread metadata 우선, dashboard/policy fallback에 별도로 작성한다.
 
@@ -995,9 +994,9 @@ HashedV2 basename = "adk-v2-" + lowercase_hex(SHA256(domain, runtime, host, exac
 |---|---|---|
 | [pre-T3 capture L40](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/capture.rs#L40) | `tmux_owner_path` 읽은 owner와 execution context owner 일치 | `tmux_owner_path→session_temp_path→class formatter` 경유이므로 자동 올바른 v1/v2 위치. 새 v2 owner+nonce/context fixture에서 capture 성공, raw legacy 경로만 둔 fixture는 불일치로 거절 |
 | [pre-T3 confirm L102](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/confirm.rs#L102) | vacancy/nonce 확인 후 owner NotFound는 현 정책상 허용 | formatter가 total이므로 manifest unknown을 NotFound로 압축하는 새 실패가 사라짐. 현 NotFound 의미를 넓히지 않고 v2 correct owner/changed owner fixture로 기존 조건 유지 확인 |
-| `src/services/discord/health/o_transition/codex_context.rs:236` | context/nonce/owner/watcher binding 일치 | 같은 중앙 formatter로 자동 해결. v2 owner marker fixture와 원인 제거 hash formatter mutant RED |
+| codex_context.rs(removed #10394) | context/nonce/owner/watcher binding 일치 | 같은 중앙 formatter로 자동 해결. v2 owner marker fixture와 원인 제거 hash formatter mutant RED |
 
-세 reader가 source authority를 잃는 문제가 해결됐다는 것이 아니다. **manifest layout Unknown 때문에 독립 적응해야 한다는 요구가 사라진 것**이며 기존 owner/nonce/vacancy guard는 그대로다. P2-6의 별도 prod 수정 항목은 이 사유로 삭제하고 위 contract fixture에 포함한다.
+남은 두 reader가 source authority를 잃는 문제가 해결됐다는 것이 아니다. **manifest layout Unknown 때문에 독립 적응해야 한다는 요구가 사라진 것**이며 기존 owner/nonce/vacancy guard는 그대로다. P2-6의 별도 prod 수정 항목은 이 사유로 삭제하고 위 contract fixture에 포함한다.
 
 ## 반드시 남는 접점
 
@@ -1020,7 +1019,7 @@ HashedV2 basename = "adk-v2-" + lowercase_hex(SHA256(domain, runtime, host, exac
 2. 새 일반/한글/장문/NFC-NFD exact input은 v2 ASCII hash basename, extension 포함255 이하. mutant: raw 이름 삽입 또는 NFC로 hash 입력 합치기 → RED.
 3. RuntimeHintFence와 source authority가 canonical/tmp writer와 같은 class prefix. mutant: fence만 legacy 원공식 유지 → RED.
 4. Codex cleanup이 new-name raw v1 path를 지우지 않고 hash canonical/tmp 후보만 사용. mutant: legacy_tmp만 raw old공식으로 남김 → RED.
-5. P2-6 세 reader는 new-name owner/nonce/context marker를 읽고 기존 same-execution 조건을 지킴. mutant: owner helper만 old raw공식 → RED.
+5. P2-6의 남은 두 reader는 new-name owner/nonce/context marker를 읽고 기존 same-execution 조건을 지킴. mutant: owner helper만 old raw공식 → RED.
 6. reservation 손상/삭제는 이미 살아 있는 v2 reader의 path 출력에 영향을 주지 않는다. fresh allocation의 reserve 실패는 0 artifact write/0 host create. mutant: path formatter가 reservation JSON을 조회함 → RED.
 7. 동명 다른 identity의 두 fresh allocation이 artifact 준비 전에 한 이름을 공유하지 않음. mutant: 예약을 output/FIFO 생성 뒤로 옮김 → RED.
 

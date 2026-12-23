@@ -22,6 +22,7 @@ use crate::services::session_host::HerdrMismatch;
 use crate::services::session_host::HerdrPaneEvidence;
 use crate::services::session_host::{EvidenceGap, RestoreResume, ServerWitness};
 use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::writer::host::test_io::{BindingLogHost, Posts};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events::{APPEND_FAULT, BindingEvent};
 use crate::services::tui_prompt_dedupe::{
@@ -668,62 +669,6 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
     }
 }
 
-/// The gateway side of an O writer host reading the binding log the launch wrote; the posts
-/// survive a restart so each result's posts can be counted.
-struct LaunchedLog {
-    posts: Arc<crate::services::tui_o::writer::host::test_io::Posts>,
-    alarms: crate::services::tui_o::writer::host::test_io::Alarms,
-}
-
-impl crate::services::tui_o::writer::host::HostIo for LaunchedLog {
-    type Port = crate::services::tui_o::writer::host::test_io::Posts;
-    type Lease = crate::services::tui_o::writer::host::test_io::AnyLease;
-    type Alarms = crate::services::tui_o::writer::host::test_io::Alarms;
-    type Bindings = crate::services::tui_o::writer::binding::ChannelBindingLog;
-
-    fn port(&self) -> impl Future<Output = Arc<Self::Port>> + Send {
-        std::future::ready(Arc::clone(&self.posts))
-    }
-
-    fn lease(&self) -> Self::Lease {
-        crate::services::tui_o::writer::host::test_io::AnyLease
-    }
-
-    fn alarms(&self) -> Self::Alarms {
-        self.alarms.clone()
-    }
-
-    fn bindings(
-        &self,
-        channel: u64,
-        provider: crate::services::tui_o::shadow::ShadowProvider,
-    ) -> Arc<Self::Bindings> {
-        Arc::new(crate::services::tui_o::writer::binding::ChannelBindingLog::new(channel, provider))
-    }
-
-    fn activation_facts(
-        &self,
-        _: u64,
-        _: crate::services::tui_o::shadow::ShadowProvider,
-    ) -> impl Future<
-        Output = Result<crate::services::tui_o::writer::activation::ActivationFacts, String>,
-    > + Send {
-        std::future::ready(Ok(Default::default()))
-    }
-
-    fn local_custody(
-        &self,
-        _: u64,
-        _: crate::services::tui_o::shadow::ShadowProvider,
-    ) -> Result<crate::services::tui_o::writer::host::Custody, String> {
-        Ok(crate::services::tui_o::writer::host::Custody::Free)
-    }
-
-    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
-    }
-}
-
 // A Herdr launch on a channel O owns: the writer posts its result, and after a stop with the next
 // result unread, the restarted host takes its store back and posts each result once.
 #[test]
@@ -756,7 +701,7 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
         crate::services::tui_o::cutover::test_override::force_candidates(&[(channel, ClaudeTui)]);
     let gate = Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
     gate.acquired();
-    let posts = Arc::new(crate::services::tui_o::writer::host::test_io::Posts::default());
+    let posts = Arc::new(Posts::default());
     let writer = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -766,7 +711,7 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
         writer.block_on(async { tokio::time::sleep(POLL_INTERVAL * count).await });
     };
     let host = || {
-        let io = Arc::new(LaunchedLog {
+        let io = Arc::new(BindingLogHost {
             posts: Arc::clone(&posts),
             alarms: Default::default(),
         });
@@ -779,7 +724,7 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
         let tasks = writer.block_on(async { start(ShadowProvider::Claude, true, parts) });
         (io, tasks)
     };
-    let halted = |io: &LaunchedLog| {
+    let halted = |io: &BindingLogHost| {
         let raised = io.alarms.0.lock().unwrap();
         let halted = raised.iter().filter(|(_, alarm)| {
             matches!(
@@ -992,10 +937,7 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     )]);
     let gate = Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
     gate.acquired();
-    let io = Arc::new(LaunchedLog {
-        posts: Default::default(),
-        alarms: Default::default(),
-    });
+    let io = Arc::new(BindingLogHost::default());
     let writer = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)

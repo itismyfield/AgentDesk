@@ -121,11 +121,6 @@
    {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "impl ChannelStore > fn init_codex_provenance", "cfg": "test"},
    {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "use super::{CodexProvenance, SCHEMA}", "cfg": "test"}
   ]},
-  {"name": "FORCED_EXECUTION", "class": "A", "why": "step-e errors: src/services/tui_o/writer/actor/transition_snapshot.rs:358 E0425; src/services/tui_o/writer/actor/transition_snapshot.rs:361 E0425", "items": [
-   {"file": "src/services/tui_o/writer/actor/transition_snapshot.rs", "item": "fn execution_read > stmt if let Some(forced) = FORCED_EXECUTION.with(|forced| forced.borrow().clone()) {", "cfg": "test"},
-   {"file": "src/services/tui_o/writer/actor/transition_snapshot.rs", "item": "fn force_execution_for_tests", "cfg": "test"},
-   {"file": "src/services/tui_o/writer/actor/transition_snapshot.rs", "item": "thread_local!{FORCED_EXECUTION}", "cfg": "test"}
-  ]},
   {"name": "EVENTS", "class": "A", "why": "step-e errors: src/services/tui_o/writer/boot.rs:242 E0425; src/services/tui_o/writer/boot.rs:246 E0425; src/services/tui_o/writer/boot.rs:247 E0425", "items": [
    {"file": "src/services/tui_o/writer/boot.rs", "item": "fn capture", "cfg": "test"},
    {"file": "src/services/tui_o/writer/boot.rs", "item": "fn events", "cfg": "test"},

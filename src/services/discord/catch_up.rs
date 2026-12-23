@@ -113,6 +113,7 @@ fn catch_up_fetch_mode_for_scan(progress: Option<u64>, retry: Option<u64>) -> Ca
 #[derive(Debug, Clone)]
 struct CatchUpChannelCandidate {
     channel_id: ChannelId,
+    thread_created_at: Option<serenity::Timestamp>,
     fallback_name: Option<String>,
     checkpoint_path: Option<PathBuf>,
     disk_checkpoint: Option<u64>,
@@ -139,6 +140,7 @@ fn insert_configured_catch_up_candidate(
         }
         Entry::Vacant(entry) => {
             entry.insert(CatchUpChannelCandidate {
+                thread_created_at: None,
                 channel_id: ChannelId::new(channel_id),
                 fallback_name,
                 checkpoint_path: None,
@@ -213,6 +215,7 @@ fn collect_catch_up_channel_candidates_with_bindings(
             candidates.insert(
                 channel_id_raw,
                 CatchUpChannelCandidate {
+                    thread_created_at: None,
                     channel_id: ChannelId::new(channel_id_raw),
                     fallback_name: None,
                     checkpoint_path: Some(path),
@@ -590,6 +593,7 @@ fn insert_retry_candidates<A: CatchUpDiscordApi + ?Sized>(
         candidates
             .entry(channel_id.get())
             .or_insert_with(|| CatchUpChannelCandidate {
+                thread_created_at: None,
                 channel_id,
                 fallback_name: None,
                 checkpoint_path: None,
@@ -702,18 +706,19 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     };
     let dir = root.join(provider.as_str());
 
-    let max_age = std::time::Duration::from_secs(300); // Only catch up messages within 5 minutes
-    // #429: prune stale checkpoints before iterating — files older than
-    // max_checkpoint_age were written by sessions that ended long before this
-    // restart, so catch-up is pointless and the API calls are wasted.
+    let max_age = std::time::Duration::from_secs(300);
     let max_checkpoint_age = std::time::Duration::from_secs(600); // 10 minutes
-    let pruned = prune_stale_checkpoint_files(&dir, max_checkpoint_age);
+    let (bindings, complete) = crate::services::channel_roles::registered_channel_snapshot();
+    let pruned = prune_stale_checkpoint_files(
+        &dir,
+        max_checkpoint_age,
+        complete.then_some(bindings.as_slice()),
+    );
     if pruned > 0 {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!("  [{ts}] 🧹 catch-up: pruned {pruned} stale checkpoint(s) (>10min old)");
     }
 
-    let bindings = settings::list_registered_channel_bindings();
     let foreign_channels = channels_owned_by_other_providers(&bindings, provider.as_str());
     let mut candidates = collect_catch_up_channel_candidates(&dir, provider, bindings);
     insert_retry_candidates(&deps, &foreign_channels, &mut candidates);
@@ -1038,7 +1043,7 @@ mod catch_up_recovery_tests {
         filetime::set_file_mtime(&checkpoint_path, old_mtime).expect("age checkpoint");
         filetime::set_file_mtime(&lock_path, old_mtime).expect("age lock sidecar");
 
-        let pruned = prune_stale_checkpoint_files(&dir, Duration::from_secs(600));
+        let pruned = prune_stale_checkpoint_files(&dir, Duration::from_secs(600), Some(&[]));
 
         assert_eq!(pruned, 1, "only the stale .txt checkpoint is pruned");
         assert!(
@@ -1063,6 +1068,7 @@ mod catch_up_recovery_tests {
                 candidates.insert(
                     channel_id.get(),
                     super::CatchUpChannelCandidate {
+                        thread_created_at: None,
                         channel_id,
                         fallback_name: None,
                         checkpoint_path: expected_path.clone(),

@@ -123,7 +123,7 @@ fn observe_hooks(
                         &prompt,
                         channel,
                         &decision,
-                        observation,
+                        observation.as_ref(),
                     )
                     .await;
                 }

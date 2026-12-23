@@ -1,13 +1,17 @@
+use axum::Json;
 use axum::extract::{Path, Query};
+use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Author, Body, Reply, Scope, error, ok, strict_body};
+use crate::db::projects::evals::{self, EvalInput};
 use crate::db::projects::runs;
 use crate::domain::pipeline::Owner;
 use crate::error::AppResult;
+use crate::services::project_engine::work::brief;
 
 #[derive(Deserialize)]
 pub struct Listed {
@@ -22,7 +26,10 @@ pub async fn list(scope: Scope, Query(query): Query<Listed>) -> AppResult<Reply>
 
 pub async fn get(scope: Scope, Path(id): Path<Uuid>) -> AppResult<Reply> {
     let run = runs::get(&scope.pool, id).await.map_err(error)?;
-    Ok(ok(json!({"run": run})))
+    let open = runs::look(&scope.pool, &scope.config.workspaces, id).await;
+    let url = scope.config.server.local_base_url();
+    let work = brief(&open.map_err(error)?, &run, &url);
+    Ok(ok(json!({"run": run, "work": work})))
 }
 
 #[derive(Deserialize)]
@@ -60,4 +67,21 @@ pub async fn submit(
     let (accepted, _) = sent.map_err(error)?;
     let run = runs::get(&scope.pool, id).await.map_err(error)?;
     Ok(ok(json!({"accepted": accepted, "run": run})))
+}
+
+pub async fn evaluate(
+    scope: Scope,
+    Author(actor): Author,
+    Path(id): Path<String>,
+    body: Body<EvalInput>,
+) -> AppResult<Reply> {
+    let (pool, workspaces) = (&scope.pool, &scope.config.workspaces);
+    let batch = evals::create(pool, workspaces, &id, strict_body(body)?, &actor).await;
+    let batch = json!({"batch": batch.map_err(error)?});
+    Ok((StatusCode::CREATED, Json(batch)))
+}
+
+pub async fn evaluated(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
+    let report = evals::report(&scope.pool, &id).await;
+    Ok(ok(report.map_err(error)?))
 }

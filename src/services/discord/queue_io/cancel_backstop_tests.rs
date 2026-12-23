@@ -76,6 +76,8 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
     let root = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let channel = ChannelId::new(6_016_201_000);
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("node-a"), &[(channel.get(), "node-a")]);
     let shared = make_shared_data_for_tests();
     let registry = HealthRegistry::new();
     registry.register("claude".into(), shared.clone()).await;
@@ -285,6 +287,8 @@ async fn external_arm_at_shutdown_is_inherited_by_the_original_backstop_task() {
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_215_000);
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("node-a"), &[(channel.get(), "node-a")]);
     let token = anchor_fixture(&shared, channel, false).await;
     let (mut dispatched, _hook) = capture_dispatch(channel);
     let barrier = support::ShutdownRace::install(channel);

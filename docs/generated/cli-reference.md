@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 32
-- Commands including nested subcommands: 59
+- Top-level commands: 33
+- Commands including nested subcommands: 63
 
 ## Global options
 
@@ -83,6 +83,10 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
 | [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the recipient under the request |  |
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
+| [`agentdesk project`](#agentdesk-project) |  |  |
+| [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
+| [`agentdesk project artifact`](#agentdesk-project-artifact) | Store a file a run made |  |
+| [`agentdesk project ask`](#agentdesk-project-ask) | Ask the operator before a stage starts |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
 
@@ -557,10 +561,11 @@ Usage: `agentdesk config sync-mcp`
 
 Call any API endpoint (curl replacement)
 
-Usage: `agentdesk api <METHOD> <PATH> [BODY]`
+Usage: `agentdesk api [OPTIONS] <METHOD> <PATH> [BODY]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
+| `--agent <ID>` | `String` |  | Send this agent ID in X-Agent-Id |
 | `<METHOD>` | `String` |  | HTTP method (GET, POST, PATCH, PUT, DELETE) |
 | `<PATH>` | `String` |  | API path (e.g. /api/health) |
 | `[BODY]` | `String` |  | Optional JSON body |
@@ -666,7 +671,7 @@ Usage: `agentdesk decision ask [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner. |
+| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner. multiple: true lets the answer take any number of up to 25 options; recommended: true marks the options its 추천대로 button confirms. |
 
 ### `agentdesk decision get`
 
@@ -700,6 +705,43 @@ Usage: `agentdesk decision close <REQUEST> <CONCLUSION>`
 |---|---|---|---|
 | `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
 | `<CONCLUSION>` | `String` |  |  |
+
+## `agentdesk project`
+
+Usage: `agentdesk project <COMMAND>`
+
+Subcommands:
+
+- `run` — Read or submit one run
+- `artifact` — Store a file a run made
+- `ask` — Ask the operator before a stage starts
+
+### `agentdesk project run`
+
+Read or submit one run
+
+Usage: `agentdesk project run`
+
+### `agentdesk project artifact`
+
+Store a file a run made
+
+Usage: `agentdesk project artifact`
+
+### `agentdesk project ask`
+
+Ask the operator before a stage starts
+
+Usage: `agentdesk project ask [OPTIONS] <PROJECT> <ITEM> <FILE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PROJECT>` | `String` |  |  |
+| `<ITEM>` | `String` |  |  |
+| `--stage <STAGE>` (required) | `String` |  |  |
+| `--key <KEY>` | `String` | `` | Element key of a repeated stage |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `<FILE>` | `String` |  | JSON path or - for stdin: {question, options: [{key, label}]} |
 
 ## `agentdesk o`
 

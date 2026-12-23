@@ -128,8 +128,9 @@ async fn late_claude_first_output_after_failed_first_session() {
     }
     use crate::services::provider::ProviderKind;
     use crate::services::tmux_common as tc;
+    use crate::services::tui_o::store::clear_end::{self, Appended, ClearEnd};
     use crate::services::tui_prompt_dedupe::binding_context::{
-        PreparedIncarnation, SpawnNonceMarker, observe_spawn_nonce_marker,
+        PreparedIncarnation, SpawnNonceMarker, observe_spawn_nonce_marker, stable_host_identity,
     };
     use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
 
@@ -184,6 +185,25 @@ async fn late_claude_first_output_after_failed_first_session() {
             drop(predecessor.stdin.take());
             let waiter = std::thread::spawn(move || predecessor.wait());
             assert!(join_within(waiter, WAIT_CAP).unwrap().success());
+            let SpawnNonceMarker::Known(execution_nonce) = observe_spawn_nonce_marker(logical)
+            else {
+                panic!("the predecessor has no execution nonce")
+            };
+            let (source, binding_seq) =
+                p5::claude_fold::settled_pane_source(CHANNEL, logical, Some(&execution_nonce))
+                    .unwrap();
+            let end = ClearEnd {
+                channel: CHANNEL,
+                provider: "claude".into(),
+                tmux_session: logical.into(),
+                execution_nonce,
+                source,
+                binding_seq,
+                host: stable_host_identity(),
+                ended_at: chrono::Utc::now(),
+                basis: "confirmed_clear".into(),
+            };
+            assert_eq!(clear_end::append(runtime, end).unwrap(), Appended::Durable);
             tc::cleanup_session_temp_files(logical);
             assert_eq!(
                 observe_spawn_nonce_marker(logical),

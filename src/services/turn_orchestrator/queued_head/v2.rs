@@ -92,16 +92,6 @@ pub struct Owner {
     drive_changes: tokio::sync::watch::Sender<()>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum DriveBlock {
-    HeadInjection,
-    EffortRestart,
-    #[cfg(unix)]
-    OutstandingClaim,
-    #[cfg(unix)]
-    RetryWait,
-}
-
 #[cfg(unix)]
 pub struct DriveState {
     pub source: Option<(u64, u64)>,
@@ -534,32 +524,36 @@ impl Owner {
         }
     }
 
+    #[cfg(unix)]
+    pub(crate) fn front_state(&self) -> Option<FrontState> {
+        let original = (self.snapshot.head_injection.as_ref())
+            .map(|head| &head.original)
+            .or_else(|| self.snapshot.items.first())?;
+        let blocked = self.front_block(original).or_else(|| {
+            if self.front_outstanding() {
+                Some(DriveBlock::OutstandingClaim)
+            } else {
+                self.front()
+                    .filter(|front| self.retry_waiting_for_recheck(front))
+                    .map(|_| DriveBlock::RetryWait)
+            }
+        });
+        Some(FrontState {
+            source: (original.message_id, original.queued_generation),
+            blocked,
+        })
+    }
+
     /// Reads the exact source, due and change signal in one mailbox turn.
     #[cfg(unix)]
     pub fn drive_state(&self, notices: bool) -> Option<DriveState> {
-        let original = self
-            .snapshot
-            .head_injection
-            .as_ref()
-            .map(|head| &head.original)
-            .or_else(|| self.snapshot.items.first());
-        if original.is_none() && (!notices || self.snapshot.hold_notices.is_empty()) {
+        let front = self.front_state();
+        if front.is_none() && (!notices || self.snapshot.hold_notices.is_empty()) {
             return None;
         }
-        let blocked = original.and_then(|original| {
-            self.front_block(original).or_else(|| {
-                if self.front_outstanding() {
-                    Some(DriveBlock::OutstandingClaim)
-                } else {
-                    self.front()
-                        .filter(|front| self.retry_waiting_for_recheck(front))
-                        .map(|_| DriveBlock::RetryWait)
-                }
-            })
-        });
         Some(DriveState {
-            source: original.map(|original| (original.message_id, original.queued_generation)),
-            blocked,
+            source: front.map(|front| front.source),
+            blocked: front.and_then(|front| front.blocked),
             due: self.drive_due(notices),
             changes: self.drive_changes.subscribe(),
         })
@@ -735,7 +729,7 @@ impl Owner {
         self.snapshot
             .closed
             .refusals()
-            .filter(|r| r.input.attempt.is_none())
+            .filter(|r| r.input.attempt.is_none() && r.notice.kind == refused::READINESS_UNPROVEN)
             .any(|refused| {
                 let id = &refused.input.identity;
                 id.primary == message

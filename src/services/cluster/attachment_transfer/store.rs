@@ -50,18 +50,6 @@ pub(crate) fn check_limits(bundle: &AttachmentBundleV1) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn put(
-    pool: &PgPool,
-    validated: &ValidatedAttachmentBundle,
-) -> Result<BundleRef, String> {
-    put_checked(pool, validated)
-        .await
-        .map_err(|error| match error {
-            ReadError::Storage(error) => error.to_string(),
-            ReadError::Rejected(detail) => detail,
-        })
-}
-
 pub async fn put_checked(
     pool: &PgPool,
     validated: &ValidatedAttachmentBundle,

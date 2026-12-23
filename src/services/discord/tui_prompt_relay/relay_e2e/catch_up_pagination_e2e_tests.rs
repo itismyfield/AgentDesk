@@ -1,15 +1,8 @@
 //! Phase-1 `catch_up` over the relay e2e mock: one unanswered user message in a
 //! channel of bot posts is only recovered if the mock pages from the cursor.
 
+use super::stop_command_catch_up_e2e::recent_snowflake_base;
 use super::{HistoryQuery, RelayE2eHarness};
-
-/// A snowflake base minted 30s ago, inside `catch_up`'s five-minute age window;
-/// the low 22 bits are free for a per-message sequence.
-fn recent_snowflake_base() -> u64 {
-    const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
-    let discord_ms = chrono::Utc::now().timestamp_millis() - 30_000 - DISCORD_EPOCH_MS;
-    u64::try_from(discord_ms).expect("after Discord epoch") << 22
-}
 
 /// Starts a role-map-bound channel holding 120 posts, oldest first in the
 /// returned ids, all from the bot except the one at `user_index`.

@@ -23,7 +23,6 @@ async fn hook_session_pg<R>(
         session_key: Some(&body.session_key),
         session_name: body.name.as_deref(),
         thread_channel_id: thread_channel_id.as_deref(),
-        dispatch_id: body.dispatch_id.as_deref(),
         channel_id: body.channel_id.as_deref(),
         parent_channel_id: body.parent_channel_id.as_deref(),
         ..Default::default()

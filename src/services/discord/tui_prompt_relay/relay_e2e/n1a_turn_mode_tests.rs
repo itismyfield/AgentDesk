@@ -56,7 +56,7 @@ fn n1a_confirmed_direct_prompt_posts_only_its_notice() {
             &prompt,
             h.channel_id,
             &decision,
-            observation,
+            observation.as_ref(),
         )
         .await;
 

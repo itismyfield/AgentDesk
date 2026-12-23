@@ -31,6 +31,14 @@ pub fn advance_last_message_checkpoint(
     checkpoint
 }
 
+pub fn persist_last_message_checkpoints(shared: &SharedData, provider: &ProviderKind) {
+    let ids = shared
+        .last_message_ids
+        .iter()
+        .map(|entry| (entry.key().get(), *entry.value()))
+        .collect();
+    runtime_store::save_all_last_message_ids(provider.as_str(), &ids);
+}
 /// Consume a legacy deferred-restart signal.
 ///
 /// #2713 changed restart semantics to quick-exit + rehydrate: provider TUI/tmux

@@ -200,8 +200,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}` |
   | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
   | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
-  | `rust_scope` | `changes`, `rust_build`, `fake_e2e`, `lint`, `scripts`, `scripts_contracts`, `scripts_guards`, `scripts_windows`, `dashboard`, `test_non_lib` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && (needs.fake_e2e.result == 'success' || needs.fake_e2e.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.scripts_contracts.result == 'success' || needs.scripts_contracts.result == 'skipped') && (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') && (needs.scripts_windows.result == 'success' || needs.scripts_windows.result == 'skipped') && (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') && (needs.test_non_lib.result == 'success' || needs.test_non_lib.result == 'skipped') && needs.rust_build.outputs.scope_workers != '[]' }}` |
-  | `rust_tests` | `changes`, `rust_build`, `rust_scope`, `fake_e2e`, `lint`, `scripts`, `scripts_contracts`, `scripts_guards`, `scripts_windows`, `dashboard`, `test_non_lib` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && (needs.fake_e2e.result == 'success' || needs.fake_e2e.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.scripts_contracts.result == 'success' || needs.scripts_contracts.result == 'skipped') && (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') && (needs.scripts_windows.result == 'success' || needs.scripts_windows.result == 'skipped') && (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') && (needs.test_non_lib.result == 'success' || needs.test_non_lib.result == 'skipped') && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}` |
+  | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
+  | `rust_tests` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
   | `scripts_*` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
   | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.result != 'skipped' }}` |
@@ -280,8 +280,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 
 ### `discord_outbound`
 
-- canonical_modules: `src/services/discord/outbound/{message,policy,result,decision,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/transport.rs`
-  (#1006 v3 domain types, pure planner, delivery implementation, shared
+- canonical_modules: `src/services/discord/outbound/{message,policy,result,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/transport.rs`
+  (#1006 v3 domain types, single-message delivery implementation, shared
   transport/dedup primitives, and the #3038 send-to-agent/manual outbound
   dispatch surface).
 - legacy_modules: none; `src/services/discord/outbound/legacy.rs` (removed) was removed
@@ -304,10 +304,11 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   worker. Interaction-token responses (`ctx.say`, `ComponentInteraction`) are
   the only allowed exception per #1175.
 - allowed_changes: `new_feature` only on the v3 `outbound/` submodules;
-  `extraction` from `formatting.rs` requires a contract update for ordered
-  chunk metadata.
+  `extraction` from `formatting.rs` requires preserving ordered chunk,
+  receipt and rollback contracts. Manual long payloads retain their outer
+  dedup reservation rather than using the deleted static split policy.
 - tests: per-module unit tests in
-  `outbound/{message,policy,decision,result}.rs`.
+  `outbound/{message,policy,result,delivery}.rs` and `outbound/manual_delivery/`.
 - related_issues: #1006, #1175, #1280.
 
 ### `task_notification_card_authority`
@@ -321,9 +322,9 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     owns card-before-answer promotion and exact reference selection.
   - `src/services/discord/gateway/outbound_messages.rs` adapts task-card
     create/edit operations to outbound v3. `src/services/discord/gateway.rs`
-    (giant review surface; TurnGateway orchestration seam) maps structured
-    Discord errors while `outbound/transport.rs` owns the nonce-aware Serenity
-    create boundary and enforces the create nonce.
+    (giant review surface) is the TurnGateway orchestration seam, while
+    `outbound/transport.rs` maps structured Discord errors, owns the nonce-aware
+    Serenity create boundary, and enforces the create nonce.
 - durable_state: PostgreSQL `task_notification_card_state` is cluster-shared
   authority. The process-local store is a test/non-PG fallback only.
 - invariants: one logical event row and stable nonce; ambiguous creates retry

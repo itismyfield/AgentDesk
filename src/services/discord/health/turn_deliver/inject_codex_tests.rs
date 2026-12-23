@@ -189,6 +189,18 @@ impl CodexPane {
         use crate::services::tui_prompt_dedupe::{
             PromptObservation, observe_codex_prompt_in_turn_at,
         };
+        let frame = self.header();
+        let (header, _) =
+            crate::services::tui_input::human_frame::parse(&frame).expect("owned frame");
+        assert_eq!(
+            crate::services::codex_tui::busy_inject::submitted(
+                &self.path("rollout.jsonl"),
+                0,
+                &header.nonce,
+            ),
+            Some(Some(TURN.to_string())),
+            "the native reader names the turn that took the input"
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             let observed = observe_codex_prompt_in_turn_at(

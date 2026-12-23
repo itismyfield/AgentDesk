@@ -478,7 +478,8 @@ fn restore_and_expiry_keep_colliding_channels_and_bindings_separate_pg() {
                 owned.then_some(stored_path),
                 "{case}"
             );
-            if session != owned.then_some(native) || expired != Ok(false) {
+            let resumed = (owned && !matches!(source, Binding)).then_some(native);
+            if session != resumed || expired != Ok(false) {
                 failures.push((case, session, expired));
             }
         }

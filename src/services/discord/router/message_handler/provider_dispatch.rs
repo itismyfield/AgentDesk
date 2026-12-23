@@ -68,6 +68,39 @@ pub(super) struct StreamingTurn<'a> {
     pub force_fresh: bool,
 }
 
+#[cfg(all(test, unix))]
+impl<'a> StreamingTurn<'a> {
+    fn test_fixture(
+        pool: Option<&'a sqlx::PgPool>,
+        provider: &'a ProviderKind,
+        host: &'a TurnHost,
+        channel: u64,
+        pane: Option<&'a str>,
+        prompt: &'a str,
+    ) -> Self {
+        Self {
+            native_context: None,
+            pool,
+            shared: None,
+            provider,
+            prompt,
+            session_id: None,
+            working_dir: "/tmp",
+            system_prompt: None,
+            allowed_tools: &[],
+            cancel: Arc::new(CancelToken::new()),
+            tmux_session_name: pane,
+            session_key: None,
+            host,
+            channel_id: channel,
+            model: None,
+            native_fast_mode: None,
+            effort: None,
+            compact_token_limit: None,
+            force_fresh: false,
+        }
+    }
+}
 /// User and headless workers report panic failures through the same bridge message.
 pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -> StreamMessage {
     let message = if let Some(value) = info.downcast_ref::<String>() {

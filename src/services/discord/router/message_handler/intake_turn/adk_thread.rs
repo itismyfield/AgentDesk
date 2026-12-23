@@ -26,7 +26,7 @@ pub(super) async fn turn_binding(
     deps: &IntakeDeps<'_>,
     route: Route,
     parent: Option<&(ChannelId, Option<String>)>,
-    (original, uploads, taken): (ChannelId, &mut PendingUploads, Option<(usize, bool)>),
+    (uploads, taken): (&mut PendingUploads, Option<(usize, bool)>),
 ) -> Option<ResolvedThreadRoleBinding> {
     let shared = deps.shared;
     let channel = route.target;
@@ -56,11 +56,11 @@ pub(super) async fn turn_binding(
             if let Some((count, cleared)) = taken {
                 uploads.truncate(count);
                 let restore = crate::services::discord::admin_host_guard::return_intake_input;
-                restore(shared, original, (std::mem::take(uploads), Some(cleared))).await;
+                restore(shared, channel, (std::mem::take(uploads), Some(cleared))).await;
             }
             let refusal = format!("dispatch role {role} conflicts with E2E channel {channel}");
-            tracing::warn!(channel_id = original.get(), "{refusal}");
-            host_refusal::notify(deps.http, shared, (channel, original), refusal).await;
+            tracing::warn!(channel_id = channel.get(), "{refusal}");
+            host_refusal::notify(deps.http, shared, (channel, channel), refusal).await;
             return None;
         }
     }
@@ -189,6 +189,7 @@ mod route_claim_tests {
             let boot =
                 serde_json::from_value(serde_json::json!({"server": {}, "agents": []})).unwrap();
             crate::services::tui_o::channel_policy::install(&boot).unwrap();
+            let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("codex");
             let channel = ChannelId::new(6_342_221);
             let alternate = ChannelId::new(6_342_222);
             let (shared, api) = runtime(channel, alternate, root.path()).await;

@@ -1,4 +1,4 @@
-<!-- doc-path-refs: removed src/server/routes/escalation.rs src/services/dispatches/discord_delivery/transport.rs -->
+<!-- doc-path-refs: removed src/server/routes/escalation.rs src/services/dispatches/discord_delivery/transport.rs src/services/discord/outbound/decision.rs -->
 <!-- doc-path-refs: removed src/services/discord/tmux_placeholder_suppression/unicode_units_tests.rs src/services/discord/tmux_watcher/completion_gate_tests.rs src/services/discord/tmux_watcher/session_bound_ack_tests.rs src/services/discord/tmux_watcher/tests.rs src/services/discord/tmux_watcher/turn_identity_tests.rs -->
 # 메신저 중립 선행 P0~P2 설계 (#8192)
 <!-- doc-path-refs: removed src/services/discord/abandon_request_store.rs src/services/discord/health/recovery/leak_recovery_ledger.rs -->
@@ -253,7 +253,7 @@ splitter는 기존 fence/semantic boundary 순서를 유지한 채 limit/units �
 | `src/services/discord/inflight/model.rs` | 588 |
 | `src/services/discord/mod.rs` | 437 |
 | `src/services/discord/outbound/decision.rs` | 14, 24, 26, 42, 43, 44, 157 |
-| `src/services/discord/outbound/delivery.rs` | 14, 700, 707, 709, 713, 726, 1217 |
+| `src/services/discord/outbound/delivery.rs` | #10158 이후 단일 메시지 정책·`truncate_with_marker` 및 단위 수 경계 시험 |
 | `src/services/discord/outbound/delivery_record.rs` | 665 |
 | `src/services/discord/outbound/manual_delivery.rs` | 365, 452 |
 | `src/services/discord/outbound/manual_delivery/discord_units_tests.rs` | 7, 103, 120, 164 |
@@ -475,7 +475,7 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | `src/services/discord/health/recovery/leak_recovery_ledger.rs` | `leak_recovery_fetch_continuation_contents:342` (343) | P → P2-G |
 | `src/services/discord/monitoring_status.rs` | `render_channel_monitoring_from_store:244` (245) | A |
 | `src/services/discord/outbound/o_delivery_evidence.rs` | `tail:384` (385) | C2 보류 |
-| `src/services/discord/outbound/transport.rs` | `post_serenity_message_with_nonce:22` (23) | A |
+| `src/services/discord/outbound/transport.rs` | `SerenityOutboundClient:42` (43) | A |
 | `src/services/discord/placeholder_sweeper.rs` | `edit_placeholder_safe:146` (147); `probe_placeholder_state:209` (210); `run_placeholder_sweep_pass:325` (326); `sweep_orphan_status_panel:773` (774) | A |
 | `src/services/discord/placeholder_sweeper/tick.rs` | `run_placeholder_sweeper_tick:77` (78) | A |
 | `src/services/discord/queue_io/auto_queue_eligibility.rs` | `queued_reach:46` (47) | P → P2-G |

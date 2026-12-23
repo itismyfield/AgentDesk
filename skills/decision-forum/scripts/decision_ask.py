@@ -32,7 +32,8 @@ def prepare(spec: dict) -> dict:
             internal.append(prefix + key)
         return value.strip()
 
-    request = {key: spec[key] for key in ("provider_hint", "idempotency_key", "record_only", "images", "recipient") if key in spec}
+    request = {key: spec[key] for key in ("provider_hint", "idempotency_key", "record_only", "images", "recipient", "multiple") if key in spec}
+    multiple = spec.get("multiple") is True
     request.update(agent_id=field(spec, "agent_id", visible=False), ref=field(spec, "ref", visible=False))
     if spec.get("record_only") is not True or spec.get("target") is not None:
         request["target"] = {"channel_id": field(spec.get("target"), "channel_id", "target.", visible=False)}
@@ -45,15 +46,18 @@ def prepare(spec: dict) -> dict:
         prefix = f"options[{index}]."
         option = {
             "label": field(source, "label", prefix),
-            "detail": "\n".join(f"- {label}: {field(source, key, prefix)}" for key, label in DETAIL.items()),
+            "detail": "\n".join(f"- {label}: {field(source, key, prefix)}" for key, label in DETAIL.items() if key == "effect" or not multiple),
         }
+        if isinstance(source, dict) and "recommended" in source:
+            option["recommended"] = source["recommended"]
         if isinstance(source, dict) and source.get("key") is not None:
             option["key"] = field(source, "key", prefix)
         request["options"].append(option)
     if missing:
         raise ValueError("DECISION_SPEC_MISSING " + " ".join(missing))
-    if not 2 <= len(options) <= 5:
-        raise ValueError("DECISION_OPTION_COUNT options: 선택지는 2~5개여야 합니다")
+    least, most = (1, 25) if multiple else (2, 5)
+    if not least <= len(options) <= most:
+        raise ValueError(f"DECISION_OPTION_COUNT options: 선택지는 {least}~{most}개여야 합니다")
     if internal:
         raise ValueError("DECISION_INTERNAL_NAME " + " ".join(internal) + ": 조각 키를 풀어 쓰고 #번호(설명)을 사용하세요")
     names = [option[key] for option in request["options"] for key in ("label", "key") if key in option]

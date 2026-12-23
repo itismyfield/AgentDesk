@@ -43,7 +43,9 @@ fi
 # AGENTDESK_DEPLOY_NO_DETACH=1 (e.g. to stream logs in the foreground).
 if [[ "$(uname)" == "Darwin" \
       && "${AGENTDESK_DEPLOY_DETACHED:-0}" != "1" \
-      && "${AGENTDESK_DEPLOY_NO_DETACH:-0}" != "1" ]]; then
+      && "${AGENTDESK_DEPLOY_NO_DETACH:-0}" != "1" \
+      && "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}" != "1" \
+      && -z "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" ]]; then
     _adk_deploy_log="${AGENTDESK_DEPLOY_LOG:-$HOME/.adk/release/logs/deploy-release.$$.log}"
     mkdir -p "$(dirname "$_adk_deploy_log")" 2>/dev/null || true
     AGENTDESK_DEPLOY_DETACHED=1 nohup "$0" "$@" >"$_adk_deploy_log" 2>&1 </dev/null &

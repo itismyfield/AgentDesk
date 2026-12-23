@@ -201,7 +201,7 @@ pub async fn v2_attempted_front(
     // Clear of `channel + 1`, which fixtures use as the active turn's message.
     let (front, behind) = (item(channel.get() + 101), item(channel.get() + 102));
     let attempt = serde_json::json!({"nonce": "front", "provider": provider.as_str(),
-        "target": {"host": "tmux", "owner": "front", "root": "/test", "execution_nonce": "e"},
+        "target": {"host": "tmux", "owner": format!("front-{channel}"), "root": "/test", "execution_nonce": "e"},
         "source": {"kind": "pre_source", "expected_session_id": null,
             "expected_transcript": null, "binding_watermark": null}});
     let attempted = handle.v2_request(move |slot| {
@@ -210,7 +210,8 @@ pub async fn v2_attempted_front(
             .enqueue_fixture(&front)
             .map_err(|e| format!("{e:?}"))?;
         let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
-        owner.reserve_unit(attempt, |item| Some((String::new(), item.text.clone())))?;
+        let key = owner.reserve_unit(attempt, |item| Some((String::new(), item.text.clone())))?;
+        drop(owner.arm(&key, u64::MAX - 60_000)?);
         if !waiting {
             return Ok(true);
         }

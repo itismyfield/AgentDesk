@@ -5,8 +5,8 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -42,8 +42,37 @@ fn conflict(reason: &str, message: &str) -> AppError {
     refusal(StatusCode::CONFLICT, ErrorCode::Conflict, reason, message)
 }
 
-fn revalidated(headers: &HeaderMap, body: &Value) -> Response {
-    let body = body.to_string();
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct DecisionPageResponse {
+    open_count: i64,
+    decisions: Vec<Entry>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct DecisionDetailResponse {
+    decision: Entry,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct DecisionSelectionResponse {
+    recorded: bool,
+    lifecycle: requests::Lifecycle,
+    selection: Option<inbox::Selection>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct DecisionOpinionResponse {
+    recorded: bool,
+    event_id: Uuid,
+}
+
+fn revalidated(headers: &HeaderMap, body: impl Serialize) -> AppResult<Response> {
+    let body = serde_json::to_string(&body).map_err(|err| AppError::internal(err.to_string()))?;
     let etag = super::etag::json_etag(&body);
     let mut response = super::etag::revalidate(headers, &etag, || {
         ([(header::CONTENT_TYPE, "application/json")], body).into_response()
@@ -51,7 +80,7 @@ fn revalidated(headers: &HeaderMap, body: &Value) -> Response {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    response
+    Ok(response)
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -134,10 +163,14 @@ pub(super) async fn list(
         .last()
         .filter(|_| more)
         .map(|last| cursor_after(query.status, last));
-    let body = json!({
-        "open_count": open_count, "decisions": decisions, "next_cursor": next_cursor,
-    });
-    Ok(revalidated(&headers, &body))
+    revalidated(
+        &headers,
+        DecisionPageResponse {
+            open_count,
+            decisions,
+            next_cursor,
+        },
+    )
 }
 
 pub(super) async fn detail(
@@ -151,7 +184,7 @@ pub(super) async fn detail(
         .await
         .map_err(database_unavailable)?
         .ok_or_else(not_found)?;
-    Ok(revalidated(&headers, &json!({ "decision": decision })))
+    revalidated(&headers, DecisionDetailResponse { decision })
 }
 
 async fn asked(pool: &PgPool, request_id: &str) -> AppResult<RequestRow> {
@@ -165,7 +198,7 @@ async fn admit(
     request: &RequestRow,
     owner: &SignedIn,
     idempotency_key: Option<Uuid>,
-    index: Option<usize>,
+    picks: Option<&[i16]>,
     text: &str,
 ) -> AppResult<Admission> {
     let actor = owner
@@ -175,7 +208,7 @@ async fn admit(
         .map_err(|_| AppError::internal("session has no Discord user"))?;
     let by = (actor, owner.user.name.as_str());
     let input = (by, Source::Dashboard { idempotency_key });
-    discussion::admit(pool, request, input, index, text)
+    discussion::admit(pool, request, input, picks, text)
         .await
         .map_err(database_unavailable)
 }
@@ -196,9 +229,10 @@ fn not_published() -> AppError {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Selection {
-    option_ordinal: i64,
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum Selection {
+    One { option_ordinal: i64 },
+    Many { option_ordinals: Vec<i64> },
 }
 
 pub(super) async fn select(
@@ -219,23 +253,24 @@ async fn record_selection(
     owner: &SignedIn,
     request_id: &str,
     body: Result<Json<Selection>, JsonRejection>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    let ordinal = strict_body(body)?.option_ordinal;
+) -> AppResult<(StatusCode, Json<DecisionSelectionResponse>)> {
+    let wanted = match strict_body(body)? {
+        Selection::One { option_ordinal } => vec![option_ordinal],
+        Selection::Many { option_ordinals } => option_ordinals,
+    };
     let pool = state.pool()?;
     let request = asked(pool, request_id).await?;
-    let index = ordinal
-        .checked_sub(1)
-        .and_then(|index| usize::try_from(index).ok())
-        .filter(|index| *index < request.options.len())
-        .ok_or_else(|| {
-            refusal(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorCode::Validation,
-                "option_not_found",
-                "the decision has no such option",
-            )
-        })?;
-    let recorded = match admit(pool, &request, owner, None, Some(index), "").await? {
+    let mut picks: Vec<i16> = (1..=request.options.len() as i16).collect();
+    picks.retain(|n| wanted.contains(&i64::from(*n)));
+    if picks.len() != wanted.len() || (picks.len() != 1 && !request.multiple) {
+        return Err(refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Validation,
+            "option_not_found",
+            "the decision has no such option",
+        ));
+    }
+    let recorded = match admit(pool, &request, owner, None, Some(&picks), "").await? {
         Admission::Recorded(_) => true,
         Admission::AlreadySelected(_) | Admission::Repeated { .. } => false,
         Admission::Closed => return Err(closed()),
@@ -245,7 +280,7 @@ async fn record_selection(
         .await
         .map_err(database_unavailable)?
         .ok_or_else(not_found)?;
-    let same = |chosen: &inbox::Selection| i64::from(chosen.ordinal) == ordinal;
+    let same = |chosen: &inbox::Selection| chosen.ordinals == picks;
     if !now.selection.0.as_ref().is_some_and(same) {
         return Err(already_selected().with_context("selection", now.selection));
     }
@@ -254,10 +289,14 @@ async fn record_selection(
     } else {
         StatusCode::OK
     };
-    let body = json!({
-        "recorded": recorded, "lifecycle": now.lifecycle, "selection": now.selection,
-    });
-    Ok((status, Json(body)))
+    Ok((
+        status,
+        Json(DecisionSelectionResponse {
+            recorded,
+            lifecycle: now.lifecycle,
+            selection: now.selection.0,
+        }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -285,7 +324,7 @@ async fn record_opinion(
     owner: &SignedIn,
     request_id: &str,
     body: Result<Json<Opinion>, JsonRejection>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<DecisionOpinionResponse>)> {
     let said = strict_body(body)?;
     let units = said.text.encode_utf16().count();
     if said.text.trim().is_empty() || units > OPINION_LIMIT {
@@ -316,6 +355,5 @@ async fn record_opinion(
             Admission::Closed => return Err(closed()),
             Admission::NotPublished => return Err(not_published()),
         };
-    let body = json!({ "recorded": recorded, "event_id": event_id });
-    Ok((status, Json(body)))
+    Ok((status, Json(DecisionOpinionResponse { recorded, event_id })))
 }

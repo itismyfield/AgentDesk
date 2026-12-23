@@ -987,9 +987,9 @@ mod verified_admission_tests {
                 .unwrap();
             let turn = request(&pool, &idle, &rig, &row, token.clone());
             let (sender, receiver) = std::sync::mpsc::channel();
-            let _fault = crate::services::provider::read_fault::after_offset(&idle.rollout, 0);
-            let error = verified_read_for_test(&turn, &target, &idle.rollout, sender).unwrap_err();
-            assert!(error.contains("scoped transcript read failure"), "{error}");
+            let unreadable = idle.rollout.parent().unwrap();
+            let error = verified_read_for_test(&turn, &target, unreadable, sender).unwrap_err();
+            assert!(error.starts_with("read Codex rollout"), "{error}");
             assert!(
                 !receiver
                     .try_iter()

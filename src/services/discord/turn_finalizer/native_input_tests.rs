@@ -1233,6 +1233,7 @@ mod native_redesign_red {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn r1_shared_history_publish_latch_of_one_channel_holds_no_other_channel() {
         let runtime = crate::config::TestRuntimeRootGuard::new();
+        let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
         let root = runtime.path().canonicalize().unwrap();
         let dir = root.join("runtime");
         std::fs::create_dir_all(&dir).unwrap();

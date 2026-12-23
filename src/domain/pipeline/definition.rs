@@ -155,7 +155,7 @@ pub enum Op {
     Equal,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Criteria {
     Acceptance,
@@ -180,6 +180,8 @@ pub enum LimitChoice {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineTool"))]
 pub struct Tool {
     pub argv: Vec<String>,
     pub lane: Vec<String>,
@@ -189,10 +191,13 @@ pub struct Tool {
     pub paid: Option<Price>,
     pub batch_max: Option<u32>,
     pub batch_wait_s: u32,
+    pub params: BTreeMap<String, Vec<Value>>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelinePrice"))]
 pub struct Price {
     pub usd: f64,
     pub per: Option<String>,
@@ -250,6 +255,7 @@ pub(super) fn option(key: &str, label: impl Into<String>) -> AskOption {
         key: Some(key.to_owned()),
         detail: String::new(),
         recommendation_percent: None,
+        recommended: false,
     }
 }
 
@@ -258,7 +264,7 @@ pub(super) fn refused(question: &str, options: &[AskOption]) -> Option<&'static 
         return Some("question_missing");
     }
     let long = !decision_options::fits([question, "", "", ""], options);
-    let refused = decision_options::stored_options(options).err();
+    let refused = decision_options::stored_options(options, false).err();
     refused.or(long.then_some("decision_too_long"))
 }
 
@@ -378,6 +384,24 @@ impl Stage {
         self.judge().map(|judge| &*judge.judges)
     }
 
+    pub fn sends_back(&self) -> Option<&str> {
+        self.on_fail.get(DEFAULT_CLASS).map(String::as_str)
+    }
+
+    pub fn gate(&self, role: &str, by: &Candidate) -> Option<String> {
+        let who = match &by.agent {
+            Some(agent) => json!([agent, by.provider]),
+            None => json!([by.provider, by.model, by.effort]),
+        };
+        match &self.run {
+            Work::Agent { agent, brief } if agent == role => {
+                let judge = self.judge();
+                judge.map(|judge| digest(&(brief, &judge.criteria, who)))
+            }
+            _ => Some(digest(&(role, who))),
+        }
+    }
+
     pub(super) fn blames(&self) -> BTreeSet<&str> {
         let targets = self.on_fail.values().map(String::as_str);
         let judges = self.judges();
@@ -432,6 +456,10 @@ impl Definition {
 
     pub(super) fn made_by<'a>(&'a self, stage: &'a Stage) -> Option<&'a Stage> {
         stage.judges().map_or(Some(stage), |id| self.stage(id))
+    }
+
+    pub fn by_draft(&self, stage: &Stage) -> bool {
+        self.made_by(stage).is_some_and(|maker| maker.drafts() > 1)
     }
 
     pub(super) fn each<'a>(&'a self, stage: &'a Stage) -> Option<(&'a str, &'a str)> {
@@ -638,6 +666,19 @@ impl Check<'_> {
         let batched = tool.batch_max.is_some_and(|most| most > 1);
         let early = batched && self.definition.early(stage).next().is_some();
         self.flag(early, ".needs", NOT_HERE, "a batch waits for whole stages");
+        self.params(".run.with", call, tool);
+    }
+
+    fn params(&mut self, at: &str, call: &ToolCall, tool: &Tool) {
+        for (name, value) in &call.with {
+            match tool.params.get(name) {
+                None => self.flag(true, at, UNKNOWN, name),
+                Some(choices) if !choices.is_empty() && !choices.contains(value) => {
+                    self.flag(true, at, NOT_HERE, name)
+                }
+                _ => (),
+            }
+        }
     }
 
     fn maker(&mut self, stage: &Stage, maker: &Maker) {
@@ -677,6 +718,9 @@ impl Check<'_> {
             self.flag(paid, ".skip_if", NOT_HERE, "a paid tool needs a stage");
             let picks = judged.is_some_and(|judged| judged.drafts() > 1);
             self.flag(picks, ".skip_if", NOT_HERE, "a picking judge always runs");
+            if let Some(tool) = tool {
+                self.params(".skip_if.with", call, tool);
+            }
         }
     }
 

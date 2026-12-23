@@ -167,6 +167,29 @@ impl HostedPaneRig {
     pub(crate) fn calls(&self) -> usize {
         self.peer.sends().len()
     }
+
+    pub(crate) fn reads(&self) -> usize {
+        let requests = self.peer.requests().into_iter();
+        requests.filter(|r| r["method"] == "pane.read").count()
+    }
+
+    pub(crate) fn configure(
+        &self,
+        channel: u64,
+    ) -> crate::config::session_hosts::ForcedSessionHosts {
+        use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, SESSION};
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {}, "cluster": {"instance_id": NODE},
+            "agents": [{"id": "inject", "name": "Inject", "channels": {
+                "claude": {"id": channel.to_string(), "runtime": "tui"}}}],
+            "session_hosts": {"herdr": {
+                "endpoints": {(KEY): {"execution_node": NODE, "socket_path": self.peer.socket(),
+                    "herdr_home": "/adk/herdr", "herdr_session": SESSION}},
+                "channels": {(channel.to_string()): KEY}}}
+        }))
+        .unwrap();
+        crate::config::session_hosts::force_config_for_test(&config)
+    }
 }
 
 pub(crate) struct HerdrReadyClaude {
@@ -183,7 +206,23 @@ impl HerdrReadyClaude {
         use crate::services::session_host::herdr_socket_rig_tests::NODE;
         let root = crate::config::runtime_root().expect("isolated fixture root");
         let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, &[channel]);
-        let mut seeded = store.open_channel(&era, channel).unwrap().unwrap();
+        let mut seeded = match store.open_channel(&era, channel).unwrap() {
+            Some(seeded) => seeded,
+            None => {
+                store
+                    .init_fixture_channel(&crate::services::tui_o::store::Initialized {
+                        initial_binding_seq: None,
+                        policy_parent: None,
+                        channel,
+                        sources: Vec::new(),
+                        initial_anchor: 1,
+                        build_digest: "test".into(),
+                        at: chrono::Utc::now(),
+                    })
+                    .unwrap();
+                store.open_channel(&era, channel).unwrap().unwrap()
+            }
+        };
         seeded.set_binding_checkpoint(1).unwrap();
         let stop = root.join("fixture-admission-off");
         Self {
@@ -348,6 +387,15 @@ impl InjectPane {
 
     pub(crate) fn host_calls(&self) -> usize {
         self.hosted.as_ref().map_or(0, HostedPaneRig::calls)
+    }
+
+    pub(crate) fn host_reads(&self) -> usize {
+        self.hosted.as_ref().map_or(0, HostedPaneRig::reads)
+    }
+
+    pub(crate) fn configure_host(&self) -> crate::config::session_hosts::ForcedSessionHosts {
+        let host = self.hosted.as_ref().expect("hosted pane");
+        host.configure(self.channel)
     }
 
     pub(crate) fn read(&self, name: &str) -> Option<String> {

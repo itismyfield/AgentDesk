@@ -445,6 +445,14 @@ check_runtime_guide_deploy() (
     }
     export -f ssh gh cargo launchctl curl tmux
 
+    darwin_guide_cli() (
+        unset AGENTDESK_DEPLOY_DETACHED AGENTDESK_DEPLOY_NO_DETACH
+        uname() { echo Darwin; }
+        nohup() { return 97; }
+        export -f uname nohup
+        AGENTDESK_DEPLOY_LOG="$TMP_ROOT/darwin-detach.log" "$DEPLOY_SH" 2>&1
+    )
+
     check_templates() {
         local path
         for path in "${templates[@]}"; do
@@ -453,7 +461,7 @@ check_runtime_guide_deploy() (
         done
     }
 
-    for label in guide-only tool-only mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry workflow-mixed; do
+    for label in guide-only tool-only mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry workflow-mixed darwin-guide darwin-incompatible; do
         target="$guide_sha"
         peer_source="$source_sha"
         allow_dirty=0
@@ -463,7 +471,7 @@ check_runtime_guide_deploy() (
             guide-only) guide_only=1; peer_source="$SHA_C" ;;
             tool-only) guide_only=1; peer_source="$tool_source" ;;
             mixed) target="$mixed_sha" ;;
-            workflow-mixed) guide_only=1; target="$guide_after_code_sha" ;;
+            workflow-mixed|darwin-incompatible) guide_only=1; target="$guide_after_code_sha" ;;
             force-full) AGENTDESK_DEPLOY_FORCE_FULL=1 ;;
             peer-mixed) peer_source="$SHA_B" ;;
             unknown-source) peer_source=0000000000000000000000000000000000000000 ;;
@@ -514,12 +522,15 @@ check_runtime_guide_deploy() (
             grep -qF 'DEPLOY FAILED' <<<"$out" \
                 || fail_test "$label: expected a failed detached child: $out"
             rc=1
+        elif [[ "$label" == darwin-* ]]; then
+            out="$(AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=1 AGENTDESK_DEPLOY_TARGET_SHA="$target" darwin_guide_cli)" || rc=$?
+            [[ "$out" != *'[detach]'* ]] || fail_test "$label: guide CLI detached: $out"
         else
             out="$(AGENTDESK_DEPLOY_TARGET_SHA="$target" AGENTDESK_DEPLOY_ALLOW_DIRTY="$allow_dirty" \
                 AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY="$guide_only" "$DEPLOY_SH" 2>&1)" || rc=$?
         fi
         case "$label" in
-            guide-only|tool-only|same-sha-retry)
+            guide-only|tool-only|same-sha-retry|darwin-guide)
                 [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
                     || fail_test "$label: expected release CLI success; rc=$rc: $out"
                 [ ! -s "$GH_CALLS_FILE" ] || fail_test "$label: queried CI Main"
@@ -540,6 +551,14 @@ check_runtime_guide_deploy() (
                         || fail_test "$label: changed the local guide without a peer verdict"
                     [ "$(shasum -a 256 "$peer_root/$guide" | awk '{print $1}')" = "$expected_sha" ] \
                         || fail_test "$label: did not reproduce the lost reply after peer installation"
+                elif [ "$label" = darwin-incompatible ]; then
+                    [[ "$rc" = 1 && "$out" == *'Guide-only target is incompatible'* ]] && [ ! -s "$GH_CALLS_FILE" ] \
+                        || fail_test "$label: expected synchronous leader refusal; rc=$rc: $out"
+                    local peer_rc=0 peer_out
+                    peer_out="$(AGENTDESK_ROOT_DIR="$peer_root" AGENTDESK_REPO_DIR="$PEER" \
+                        AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=0 AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET="$target" darwin_guide_cli)" || peer_rc=$?
+                    [[ "$peer_rc" = 3 && "$peer_out" == *'incompatible with the deployed peer binary'* ]] \
+                        || fail_test "$label: expected synchronous peer refusal; rc=$peer_rc: $peer_out"
                 elif [ "$label" = workflow-mixed ]; then
                     [ ! -s "$GH_CALLS_FILE" ] || fail_test "$label: entered the binary path"
                 else

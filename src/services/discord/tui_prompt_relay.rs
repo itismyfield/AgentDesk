@@ -62,8 +62,8 @@ use self::launch_script::parse_claude_tui_launch_script;
 mod codex_idle_rollout;
 #[cfg(unix)]
 use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
+#[cfg(test)]
 mod relay_ownership;
-use self::relay_ownership::clear_observed_external_turn_lease_if_current;
 
 mod synthetic_start_wiring; // #4002 shared Path-X wiring with #4082 neutral-note gate
 
@@ -192,13 +192,13 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
     }
     let injected_class = relay_prompt_decision.injected_class;
     let task_notification =
-        task_notification_prompt::observe(shared, &prompt, channel_id, injected_class);
+        task_notification_prompt::observe(&prompt, channel_id, injected_class);
     synthetic_start_wiring::post_passive_prompt_notice(
         shared,
         &prompt,
         channel_id,
         &relay_prompt_decision,
-        task_notification,
+        task_notification.as_ref(),
     )
     .await;
 }

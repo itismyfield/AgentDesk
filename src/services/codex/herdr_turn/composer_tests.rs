@@ -317,6 +317,12 @@ fn bound_native_codex_writes_large_multiline_once_without_geometry_replay() {
     let target = crate::services::session_host::herdr_endpoints()
         .target(&idle.row)
         .unwrap();
+    rig.answer(
+        "pane.read",
+        composer_reply(include_str!(
+            "../../../../tests/fixtures/tui_input/codex-0.160.0-idle.ansi"
+        )),
+    );
     let mut lines = vec!["x".repeat(73); 14];
     lines[0] = format!("-- '한글' {}", "x".repeat(62));
     let prompt = lines.join("\n");
@@ -399,9 +405,11 @@ fn native_followup_submits_once_across_cut_and_generalized_footers() {
         let target = crate::services::session_host::herdr_endpoints()
             .target(&idle.row)
             .unwrap();
-        rig.answer("pane.read", serde_json::json!({"type":"pane_read", "read":{
-            "pane_id":PANE, "source":"recent_unwrapped", "text":screen, "revision":1, "truncated":false,
-        }}));
+        let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&screen);
+        rig.answer_sequence(
+            "pane.read",
+            [composer_reply(&plain), composer_reply(&screen)],
+        );
         composer_ready(
             &target,
             None,
@@ -570,7 +578,7 @@ fn native_guarded_followup_dismisses_inline_security_once_before_digit_payload()
     assert_eq!(run.run, InputRun::Applied);
     let sends = rig.sends();
     assert_eq!(sends.len(), 3);
-    assert_eq!(sends[0]["keys"], serde_json::json!(["escape"]));
+    assert_eq!(sends[0]["keys"], serde_json::json!(["esc"]));
     assert_eq!(sends[1]["text"], "1 fixture follow-up");
     assert_eq!(sends[2]["keys"], serde_json::json!(["enter"]));
 }
@@ -688,7 +696,7 @@ fn native_plan_keeps_escape_authority_provider_specific() {
     assert_eq!(claude.run, InputRun::Applied);
     let sends = rig.sends();
     assert_eq!(sends.len(), 1);
-    assert_eq!(sends[0]["keys"], serde_json::json!(["escape"]));
+    assert_eq!(sends[0]["keys"], serde_json::json!(["esc"]));
 }
 
 #[test]
