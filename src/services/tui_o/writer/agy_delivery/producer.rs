@@ -728,7 +728,7 @@ async fn launch_and_prompt(
         return Err("agy recorded execution binding changed".into());
     }
     let mut observer = Writer {
-        translations: Translations::new(),
+        translations: Translations::default(),
         heartbeat_interval: turn.heartbeat_interval,
         root: turn.root,
         handoff: turn.handoff,
@@ -937,10 +937,10 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
             .map_err(problem)?;
         if prompt.terminal.is_none() {
             self.translations.start(thoughts);
+            self.live
+                .apply_translations(&mut self.translations)
+                .map_err(problem)?;
         }
-        self.live
-            .apply_translations(&mut self.translations)
-            .map_err(problem)?;
         let drained = self.live.drain_all(self.port, self.delivery).await;
         if let Err(error) = &drained {
             tracing::warn!(?error, "agy activity remains in custody");
@@ -963,7 +963,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
                 .live
                 .seal(prompt, Some((self.started, ended)), &members, quota)
                 .map_err(problem)?;
-            self.translations.abort();
+            std::mem::take(&mut self.translations).park((key, execution), &plan);
             if !matches!(drained, Ok(super::Progress::Complete)) {
                 return Err(problem(drained));
             }

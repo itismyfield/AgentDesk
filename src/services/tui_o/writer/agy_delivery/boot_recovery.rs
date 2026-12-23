@@ -144,7 +144,7 @@ pub async fn recover_pending<P, O, M>(
     ),
     permit: impl Fn(u64) -> Result<Option<BootHost>, String> + Send + Sync,
 ) where
-    P: super::LiveTransport + Send,
+    P: super::translate::LatePort,
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
     M: Future<Output = Result<bool, String>> + Send,
 {
