@@ -99,7 +99,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
 | [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
-| [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the operator under the request |  |
+| [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the recipient under the request |  |
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
@@ -881,7 +881,7 @@ Subcommands:
 
 - `ask` — Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session
 - `get` — Read one Decision request
-- `reply` — Post a follow-up that mentions the operator under the request
+- `reply` — Post a follow-up that mentions the recipient under the request
 - `close` — Close the request with its conclusion
 
 ### `agentdesk decision ask`
@@ -892,7 +892,7 @@ Usage: `agentdesk decision ask [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. |
+| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner. |
 
 ### `agentdesk decision get`
 
@@ -906,7 +906,7 @@ Usage: `agentdesk decision get <REQUEST>`
 
 ### `agentdesk decision reply`
 
-Post a follow-up that mentions the operator under the request
+Post a follow-up that mentions the recipient under the request
 
 Usage: `agentdesk decision reply [OPTIONS] <REQUEST> <BODY>`
 
