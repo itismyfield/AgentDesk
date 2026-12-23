@@ -1590,9 +1590,12 @@ async fn live_local_retry_from_aged_source_waits_and_expires() {
         age_segments(&harness, &a, 8);
 
         harness.port.say(BOT + 1, "readable");
-        let mut replies = harness.port.replies.lock().unwrap();
-        replies.push_back(Reply::Unsent);
-        drop(replies);
+        harness
+            .port
+            .replies
+            .lock()
+            .unwrap()
+            .push_back(Reply::Unsent);
         let mut actor = resume_gc_actor(&harness, &bindings);
         let progress = Publisher::new(CHANNEL);
         actor.deliver_owed_for_test(&progress).await;

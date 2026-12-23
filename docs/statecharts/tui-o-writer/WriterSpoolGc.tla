@@ -75,7 +75,7 @@ Deliver == /\ up = "run"
            /\ UNCHANGED <<bytes,base,through,held,open,proof,prefix,retired,seal,rotated,grown,up,boots>>
 \* A post that came back not found is sent once more, before the rest of the queue. The unit
 \* keeps its place until then. The mutant gives the place up.
-Miss == /\ up = "run" /\ x.again = {}
+Miss == /\ up = "run" /\ Aging /\ "row" \notin Expiry /\ x.again = {}
         /\ \E u \in Queue : /\ Postable(u) /\ x' = [x EXCEPT !.again = {u}]
                             /\ owed' = IF "forget" \in Expiry THEN owed \ {u} ELSE owed
         /\ UNCHANGED <<bytes,base,through,held,open,proof,prefix,retired,seal,rotated,grown,posts,up,boots>>
