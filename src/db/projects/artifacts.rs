@@ -15,7 +15,7 @@ pub struct Stored {
 pub async fn put(pool: &PgPool, new: &Stored) -> AppResult<Stored> {
     let stored = sqlx::query_as(
         "INSERT INTO artifacts (hash, node_id, bytes, media_type, name) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (hash) DO UPDATE SET hash = EXCLUDED.hash
+         ON CONFLICT (hash) DO UPDATE SET created_at = NOW()
          RETURNING hash, node_id, bytes, media_type, name",
     )
     .bind(&new.hash)
@@ -33,4 +33,27 @@ pub async fn get(pool: &PgPool, hash: &str) -> AppResult<Option<Stored>> {
         "SELECT hash, node_id, bytes, media_type, name FROM artifacts WHERE hash = $1",
     );
     Ok(stored.bind(hash).fetch_optional(pool).await?)
+}
+
+pub async fn forget(pool: &PgPool, days: i32) -> AppResult<()> {
+    sqlx::query(
+        "WITH kept AS (
+             SELECT DISTINCT hash #>> '{}' AS hash
+             FROM projects p JOIN project_items i ON i.project_id = p.id
+             LEFT JOIN stage_runs r ON r.item_uid = i.uid
+             CROSS JOIN LATERAL jsonb_path_query(jsonb_build_array(r.outputs, i.input),
+                 '$.** ? (@ starts with \"sha256:\")') hash
+             WHERE p.status <> 'archived')
+         DELETE FROM artifacts a WHERE created_at < NOW() - make_interval(days => $1)
+           AND NOT EXISTS (SELECT 1 FROM kept WHERE kept.hash = a.hash)",
+    )
+    .bind(days)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn known(pool: &PgPool, hashes: &[String]) -> AppResult<Vec<String>> {
+    let known = sqlx::query_scalar("SELECT hash FROM artifacts WHERE hash = ANY($1)");
+    Ok(known.bind(hashes).fetch_all(pool).await?)
 }

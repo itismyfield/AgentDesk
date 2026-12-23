@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Duration, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
@@ -14,6 +14,7 @@ use super::{
     pipelines, share, write,
 };
 use crate::config::WorkspaceConfig;
+use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::{
     Candidate, Case, Definition, Desk, Executor, ItemStatus, Owner, Plan, Run, Stage, StageView,
     State, digest,
@@ -511,6 +512,32 @@ pub async fn change<T>(
     tx.commit().await?;
     control::close_down(pool, &open.project.id).await?;
     Ok((done, plan))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asked {
+    pub stage: String,
+    #[serde(default)]
+    pub key: String,
+    pub question: String,
+    pub options: Vec<AskOption>,
+}
+
+pub async fn ask(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    uid: Uuid,
+    asked: Asked,
+    actor: &str,
+) -> AppResult<Run> {
+    let ask = |open: &mut Open| {
+        open.project.editable()?;
+        let place = (&*asked.stage, &*asked.key);
+        Ok(open.case.ask(place, asked.question, asked.options)?)
+    };
+    let (id, _) = change(pool, workspaces, uid, false, actor, ask).await?;
+    get(pool, id).await
 }
 
 async fn item_of(pool: &PgPool, run: Uuid) -> AppResult<Uuid> {

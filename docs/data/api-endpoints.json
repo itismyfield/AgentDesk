@@ -6953,6 +6953,132 @@
   },
   {
     "category": "queue",
+    "description": "Start one ready stage that `coord` owns and get its run; a repeated call answers the open run. 409 `stage_owned_by_server` or `stage_not_ready`. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "item": {
+        "description": "Item id inside the project.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "key": {
+        "description": "Stage instance.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "stage": {
+        "description": "Stage id.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/items/{item}/runs",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Ask the operator before a stage starts; the stage waits for the answer. 409 `stage_not_waiting` once the stage has begun. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "item": {
+        "description": "Item id inside the project.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "key": {
+        "description": "Stage instance.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "options": {
+        "description": "`{key, label}` choices, two or more.",
+        "location": "body",
+        "required": true,
+        "type": "array"
+      },
+      "question": {
+        "description": "Question for the operator.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "stage": {
+        "description": "Stage id.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/items/{item}/ask",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "List judge evaluation results, and per judge stage how often a person accepted what it failed or redid what it passed.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/evals",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Run one agent judge, or the triage role, over samples with known answers. The answer carries the batch id; the result appears under GET. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "candidate": {
+        "description": "Candidate of the stage's role.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      },
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "samples": {
+        "description": "`{item, reports, expected, proof}`; `stuck` instead of a judged result for triage.",
+        "location": "body",
+        "required": true,
+        "type": "array"
+      },
+      "stage": {
+        "description": "Stage the judge decides.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/evals",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
     "description": "Stop a project. Reserved runs settle as `not_started`; the project is `stopped` once no run is open. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
@@ -7001,7 +7127,7 @@
   },
   {
     "category": "queue",
-    "description": "Set who starts a stage. Unconsumed reservations of the former owner are released. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Set who starts a stage. Unconsumed reservations of the former owner are released. 409 `judge_not_evaluated` when `server` would run a judge without a passing evaluation. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PUT",
     "params": {
       "id": {
@@ -7097,7 +7223,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one stage run without its submission token.",
+    "description": "Read one stage run without its submission token, with `work`: the task, criteria, inputs, earlier failures and the report form.",
     "method": "GET",
     "params": {
       "run": {

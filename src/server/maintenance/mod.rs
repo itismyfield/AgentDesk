@@ -198,6 +198,13 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
             },
         ),
         job(
+            "storage.project_files",
+            DAY,
+            80,
+            WorkerLocal,
+            crate::services::project_engine::sweep,
+        ),
+        job(
             "campaign.land_node_prune",
             HOUR,
             0,

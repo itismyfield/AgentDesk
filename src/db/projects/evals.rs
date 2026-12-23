@@ -6,13 +6,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::events::record;
-use super::items::{self, Item};
+use super::events::{self, record};
+use super::items::{self, Item, ItemInput};
 use super::runs::{self, Open};
-use super::{Workspaces, invalid, lock, pipelines};
+use super::{Workspaces, conflict, find, invalid, lock, pipelines};
 use crate::config::JudgeEval;
-use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Kind, Outcome, Run, Spec, Stage};
-use crate::error::AppResult;
+use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Kind, Outcome, Run, Stage};
+use crate::error::{AppError, AppResult};
 
 const EVALUATED: &str = "judge_evaluated";
 const TRIES: usize = 4;
@@ -31,11 +31,9 @@ pub struct EvalInput {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
-    pub title: String,
+    pub item: ItemInput,
     #[serde(default)]
-    pub spec: Spec,
-    #[serde(default)]
-    pub outputs: BTreeMap<String, Value>,
+    pub reports: BTreeMap<String, Value>,
     pub expected: String,
     pub stuck: Option<String>,
     #[serde(default)]
@@ -68,7 +66,7 @@ pub async fn create(
     pool: &PgPool,
     workspaces: &Workspaces,
     project: &str,
-    input: &EvalInput,
+    input: EvalInput,
     actor: &str,
 ) -> AppResult<Uuid> {
     let mut tx = pool.begin().await?;
@@ -91,48 +89,40 @@ pub async fn create(
         "triage" => &["retry_stage", "wait", "return_to", "ask_human"],
         _ => &["pass", "fail"],
     };
-    let batch = Uuid::new_v4();
-    for (index, sample) in input.samples.iter().enumerate() {
+    let (batch, of) = (Uuid::new_v4(), input.samples.len());
+    for (index, sample) in input.samples.into_iter().enumerate() {
+        let at = |error: AppError| error.with_context("sample", index);
         let known = answers.contains(&&*sample.expected);
         let proven = sample.expected != "pass" || sample.proof.holds();
         if !known || !proven || sample.stuck.is_some() != (role == "triage") {
             let rule = "통과 표본은 닫은 지 7일이 지나고 다시 열리거나 이어진 이슈가 없거나 사람이 판정한 것이어야 합니다.";
-            return Err(invalid("sample_invalid", rule).with_context("sample", index));
+            return Err(at(invalid("sample_invalid", rule)));
         }
-        let item = Item {
-            uid: Uuid::new_v4(),
-            project_id: project.id.clone(),
+        let item = ItemInput {
             id: format!("eval-{}-{index}", &batch.simple().to_string()[..8]),
-            title: sample.title.clone(),
-            spec: sample.spec.clone(),
-            repo: project.repo.clone(),
+            closes_issue: false,
+            ..sample.item
+        };
+        let item = items::add(&mut tx, &project, item, actor)
+            .await
+            .map_err(at)?;
+        let mut open = runs::open(&mut tx, item.uid, true, workspaces).await?;
+        let stuck = sample.stuck.as_deref();
+        let key = open.case.rehearse(&input.stage, &sample.reports, stuck);
+        let key = key.map_err(|refused| at(refused.into()))?;
+        open.item = Item {
             status: ItemStatus::Running,
             pipeline_revision_id: Some(revision.id),
-            pinned_spec: Some(sample.spec.clone()),
-            revision: 1,
-            ..Item::default()
+            pinned_spec: Some(item.spec),
+            eval: Some(json!({
+                "batch": batch, "of": of, "stage": input.stage, "key": key,
+                "candidate": input.candidate, "judge": gate, "expected": sample.expected,
+            })),
+            ..open.item
         };
-        items::insert(&mut tx, &item).await?;
-        let mut open = runs::open(&mut tx, item.uid, true, workspaces).await?;
-        let key = open
-            .case
-            .rehearse(&input.stage, &sample.outputs, sample.stuck.as_deref());
-        let key = key.map_err(|refused| {
-            let refused = invalid(refused.code, refused.detail);
-            refused.with_context("sample", index)
-        })?;
-        let eval = json!({
-            "batch": batch, "of": input.samples.len(), "stage": input.stage, "key": key,
-            "candidate": input.candidate, "judge": gate, "expected": sample.expected,
-        });
-        sqlx::query("UPDATE project_items SET eval = $2 WHERE uid = $1")
-            .bind(item.uid)
-            .bind(eval)
-            .execute(&mut *tx)
-            .await?;
-        runs::store(&mut tx, &[], &open.case.runs.iter().collect::<Vec<_>>()).await?;
+        open.save(&mut tx, actor).await?;
     }
-    let asked = json!({"batch": batch, "stage": input.stage, "samples": input.samples.len()});
+    let asked = json!({"batch": batch, "stage": input.stage, "samples": of});
     record(&mut tx, project.at(), "eval_asked", actor, asked).await?;
     tx.commit().await?;
     Ok(batch)
@@ -180,22 +170,20 @@ pub async fn conclude(pool: &PgPool, opened: &[Open]) -> AppResult<()> {
         let Some(answers) = answers.filter(|_| whole) else {
             continue;
         };
-        let count = |rule: &dyn Fn(bool, Option<&str>, &str) -> bool| {
-            let good = |by: &str| GOOD.contains(&by);
-            let counted = answers
-                .iter()
-                .filter(|(told, said)| rule(good(told), *said, told));
+        let good = |by: &str| GOOD.contains(&by);
+        let count = |rule: &dyn Fn(bool, Option<bool>) -> bool| {
+            let counted = answers.iter();
+            let counted = counted.filter(|(told, said)| rule(good(told), said.map(good)));
             counted.count()
         };
-        let good = |said: Option<&str>| said.map(|by| GOOD.contains(&by));
-        let agreed = count(&|_, said, told| said == Some(told));
+        let agreed = answers.iter().filter(|(told, said)| *said == Some(told));
         let result = json!({
             "judge": eval["judge"], "stage": eval["stage"], "candidate": eval["candidate"],
-            "samples": answers.len(), "agreement": agreed as f64 / answers.len() as f64,
-            "bad": count(&|told, _, _| !told),
-            "false_pass": count(&|told, said, _| !told && good(said) == Some(true)),
-            "false_fail": count(&|told, said, _| told && good(said) == Some(false)),
-            "unanswered": count(&|_, said, _| said.is_none()),
+            "samples": answers.len(), "agreement": agreed.count() as f64 / answers.len() as f64,
+            "bad": count(&|told, _| !told),
+            "false_pass": count(&|told, said| !told && said == Some(true)),
+            "false_fail": count(&|told, said| told && said == Some(false)),
+            "unanswered": count(&|_, said| said.is_none()),
         });
         let mut tx = pool.begin().await?;
         let ended = sqlx::query(
@@ -214,12 +202,12 @@ pub async fn trusted(pool: &PgPool, rule: &JudgeEval) -> AppResult<BTreeSet<Stri
     let judges: Vec<String> = sqlx::query_scalar(
         "SELECT judge FROM (
              SELECT DISTINCT ON (payload->>'judge') payload->>'judge' AS judge, payload AS p
-             FROM project_events WHERE kind = $1 ORDER BY payload->>'judge', seq DESC) latest
-         WHERE (p->>'samples')::INT >= $2 AND (p->>'agreement')::FLOAT8 >= $3
-           AND (p->>'bad')::INT >= $4
-           AND (p->>'false_pass')::FLOAT8 <= $5 * (p->>'bad')::FLOAT8",
+             FROM project_events WHERE kind = 'judge_evaluated'
+             ORDER BY payload->>'judge', seq DESC) latest
+         WHERE (p->>'samples')::INT >= $1 AND (p->>'agreement')::FLOAT8 >= $2
+           AND (p->>'bad')::INT >= $3
+           AND (p->>'false_pass')::FLOAT8 <= $4 * (p->>'bad')::FLOAT8",
     )
-    .bind(EVALUATED)
     .bind(rule.min_samples as i32)
     .bind(rule.min_agreement)
     .bind(BAD_SAMPLES)
@@ -227,4 +215,43 @@ pub async fn trusted(pool: &PgPool, rule: &JudgeEval) -> AppResult<BTreeSet<Stri
     .fetch_all(pool)
     .await?;
     Ok(judges.into_iter().collect())
+}
+
+pub async fn proven(pool: &PgPool, rule: &JudgeEval, project: &str, stage: &str) -> AppResult<()> {
+    let mut conn = pool.acquire().await?;
+    let project = find(&mut conn, project).await?;
+    let definition = pipelines::current(&mut conn, &project).await?;
+    let judge = definition.stage(stage);
+    let judge = judge.and_then(|stage| Some((stage, stage.role()?)));
+    let gates = judge.into_iter().flat_map(|(stage, role)| {
+        let pool = definition.roles.get(role).into_iter().flatten();
+        pool.filter_map(move |by| stage.gate(role, by))
+    });
+    let gates: Vec<_> = gates.collect();
+    let trusted = trusted(pool, rule).await?;
+    if gates.is_empty() || gates.iter().any(|gate| trusted.contains(gate)) {
+        return Ok(());
+    }
+    let rule = "이 판정을 맡을 후보의 일치율 기록이 없거나 기준보다 낮습니다.";
+    Err(conflict("judge_not_evaluated", rule).with_context("stage", stage))
+}
+
+pub async fn report(pool: &PgPool, project: &str) -> AppResult<Value> {
+    let results = events::list(pool, project, Some(EVALUATED), 0).await?;
+    let overruled: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('stage', j.stage_id,
+             'accepted', COUNT(*) FILTER (WHERE j.outcome = 'failed' AND m.accepted_by IS NOT NULL),
+             'redone', COUNT(*) FILTER (WHERE j.outcome = 'passed' AND m.failures @> '[{\"from\": null}]'))
+         FROM project_items i JOIN stage_runs j ON j.item_uid = i.uid
+         JOIN project_pipeline_revisions v ON v.id = j.pipeline_revision_id
+         JOIN LATERAL jsonb_array_elements(v.definition->'stages') s ON s->>'id' = j.stage_id
+         JOIN stage_runs m ON m.item_uid = i.uid AND m.stage_id = s->>'judges'
+             AND j.input->'refs' @> jsonb_build_array(jsonb_build_object('run_id', m.id))
+         WHERE i.project_id = $1 AND i.eval IS NULL AND j.executor->>'type' = 'agent'
+         GROUP BY j.stage_id ORDER BY j.stage_id",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    Ok(json!({"evals": results, "overruled": overruled}))
 }

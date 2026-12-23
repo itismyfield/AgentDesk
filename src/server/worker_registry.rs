@@ -66,6 +66,8 @@ enum ServerWorkerId {
     WsBatchFlusher,
     RoutineRuntime,
     RoutineExecution,
+    ProjectPlanner,
+    ProjectRunner,
     SessionDiscovery,
     WatcherSupervisor,
     LocalMaintenance,
@@ -188,7 +190,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -324,6 +326,36 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         execution_scope: WorkerExecutionScope::WorkerLocal,
         health_owner: "routine_runs row state and tracing logs",
         notes: "Skipped when routines.enabled=false or postgres pool unavailable",
+    },
+    WorkerSpec {
+        id: ServerWorkerId::ProjectPlanner,
+        name: "project-planner",
+        kind: WorkerKind::TokioTask,
+        target: "services::project_engine::planner_loop",
+        responsibility: "Reserve ready project stages, start agent turns, post decisions and settle ended ones",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 57,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::LeaderOnly,
+        health_owner: "stage_runs row state and tracing logs",
+        notes: "Runs on startup, PostgreSQL notification and the next due time, with a 60-second fallback",
+    },
+    WorkerSpec {
+        id: ServerWorkerId::ProjectRunner,
+        name: "project-runner",
+        kind: WorkerKind::TokioTask,
+        target: "services::project_engine::runner_loop",
+        responsibility: "Consume reserved project runs on this node and call their registered tools and lanes",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 58,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::WorkerLocal,
+        health_owner: "stage_runs row state and tracing logs",
+        notes: "Runs on startup, PostgreSQL notification and the next due time, with a 60-second fallback",
     },
     WorkerSpec {
         id: ServerWorkerId::SessionDiscovery,

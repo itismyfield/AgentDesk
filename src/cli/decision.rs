@@ -143,7 +143,7 @@ fn owned<T>(
     send(&format!("/api/decisions/{id}"), &capability)
 }
 
-fn read_body(path: &str) -> Result<Value, String> {
+pub(super) fn read_body(path: &str) -> Result<Value, String> {
     let text = match path {
         "-" => std::io::read_to_string(std::io::stdin()),
         path => std::fs::read_to_string(path),
@@ -155,7 +155,7 @@ fn read_body(path: &str) -> Result<Value, String> {
     Ok(body)
 }
 
-fn print(reply: &Value) {
+pub(super) fn print(reply: &Value) {
     let pretty = serde_json::to_string_pretty(reply).unwrap_or_else(|_| reply.to_string());
     println!("{pretty}");
 }

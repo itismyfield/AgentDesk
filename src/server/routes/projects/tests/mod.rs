@@ -11,6 +11,11 @@ use crate::config::{Config, set_agentdesk_root_for_test};
 use crate::db::projects::runs;
 use crate::db::test_postgres_db::TestPostgresDb;
 
+#[cfg(unix)]
+mod loops;
+#[cfg(unix)]
+mod world;
+
 const TOKEN: &str = "projects-test-token";
 const FIXTURE: &str = include_str!("../../../../../tests/fixtures/pipeline/store.yaml");
 
@@ -46,6 +51,10 @@ fn pipeline(name: &str) -> Value {
 
 impl Site {
     async fn open() -> Self {
+        Self::of(&serde_yaml::from_str(FIXTURE).unwrap()).await
+    }
+
+    async fn of(source: &Value) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::query(
@@ -55,7 +64,6 @@ impl Site {
         .execute(&pool)
         .await
         .unwrap();
-        let source: Value = serde_yaml::from_str(FIXTURE).unwrap();
         let mut config = Config::default();
         config.server.auth_token = Some(TOKEN.into());
         config.projects = serde_json::from_value(source["projects"].clone()).unwrap();

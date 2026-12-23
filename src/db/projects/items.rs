@@ -79,7 +79,7 @@ impl Item {
     }
 }
 
-pub(super) async fn insert(conn: &mut PgConnection, item: &Item) -> AppResult<()> {
+async fn insert(conn: &mut PgConnection, item: &Item) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO project_items SELECT * FROM jsonb_populate_record(NULL::project_items, $1)",
     )
@@ -94,11 +94,11 @@ pub(super) async fn write(conn: &mut PgConnection, item: &Item) -> AppResult<()>
         "UPDATE project_items i
          SET (project_id, title, body, acceptance, input, skip, repo, issue_number, closes_issue,
               priority, roi, level, status, status_reason, pipeline_revision_id, pinned_spec,
-              cap_usd, pending_parent, released_at, revision) =
+              cap_usd, pending_parent, eval, released_at, revision) =
              (n.project_id, n.title, n.body, n.acceptance, n.input, n.skip, n.repo, n.issue_number,
               n.closes_issue, n.priority, n.roi, n.level, n.status, n.status_reason,
-              n.pipeline_revision_id, n.pinned_spec, n.cap_usd, n.pending_parent, n.released_at,
-              n.revision)
+              n.pipeline_revision_id, n.pinned_spec, n.cap_usd, n.pending_parent, n.eval,
+              n.released_at, n.revision)
          FROM jsonb_populate_record(NULL::project_items, $1) n WHERE i.uid = n.uid",
     )
     .bind(Json(item))
@@ -316,11 +316,22 @@ pub async fn create(
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
     project.editable()?;
-    valid(&mut tx, &project, &input).await?;
+    let item = add(&mut tx, &project, input, actor).await?;
+    tx.commit().await?;
+    Ok(item)
+}
+
+pub(super) async fn add(
+    conn: &mut PgConnection,
+    project: &Project,
+    input: ItemInput,
+    actor: &str,
+) -> AppResult<Item> {
+    valid(conn, project, &input).await?;
     let written = json!(input);
     let item = Item {
         uid: Uuid::new_v4(),
-        project_id: project.id,
+        project_id: project.id.clone(),
         id: input.id,
         title: input.title,
         spec: Spec {
@@ -329,7 +340,7 @@ pub async fn create(
             input: Value::Object(input.input),
             skip: input.skip,
         },
-        repo: input.repo.or(project.repo),
+        repo: input.repo.or_else(|| project.repo.clone()),
         issue_number: input.issue_number,
         closes_issue: input.closes_issue,
         priority: input.priority,
@@ -338,12 +349,11 @@ pub async fn create(
         revision: 1,
         ..Item::default()
     };
-    insert(&mut tx, &item).await?;
-    depend(&mut tx, &item, false, &input.depends_on).await?;
-    record(&mut tx, item.at(), "item_created", actor, written).await?;
-    refresh(&mut tx, &[item.uid], actor).await?;
-    let mut items = locked(&mut tx, &item.project_id, &[item.uid]).await?;
-    tx.commit().await?;
+    insert(conn, &item).await?;
+    depend(conn, &item, false, &input.depends_on).await?;
+    record(conn, item.at(), "item_created", actor, written).await?;
+    refresh(conn, &[item.uid], actor).await?;
+    let mut items = locked(conn, &item.project_id, &[item.uid]).await?;
     Ok(items.remove(0))
 }
 

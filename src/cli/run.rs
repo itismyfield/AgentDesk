@@ -73,6 +73,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Docs(_)
         | Commands::Guide(_)
         | Commands::Decision(_)
+        | Commands::Project(_)
         | Commands::ForceKill(_)
         | Commands::Monitoring { .. }
         | Commands::Discord { .. }
@@ -432,6 +433,7 @@ pub(crate) fn execute(
         Commands::ProviderCli(args) => exit_for_cli(super::provider_cli::cmd_provider_cli(args)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
+        Commands::Project(command) => exit_for_cli(super::project::run(command)),
         Commands::O(command) => exit_for_cli(super::o::run(command)),
         Commands::Health => exit_for_cli(super::client::cmd_health(json)),
         Commands::MachineCompare => exit_for_cli(super::client::cmd_machine_compare(json)),

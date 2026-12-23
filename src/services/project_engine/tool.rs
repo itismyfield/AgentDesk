@@ -185,7 +185,7 @@ impl Runner {
                 None => work::entry(open, run, &self.api),
             };
             let siblings: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM project_items WHERE uid <> $1 AND repo = $2
+                "SELECT COUNT(*) FROM project_items WHERE uid <> $1 AND repo = $2 AND eval IS NULL
                  AND issue_number = $3 AND status NOT IN ('done', 'cancelled')",
             )
             .bind(open.item.uid)

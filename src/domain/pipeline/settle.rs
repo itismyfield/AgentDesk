@@ -5,8 +5,10 @@ use uuid::Uuid;
 
 use super::board::Case;
 use super::definition::{ChoiceResult, Work, refused};
-use super::run::{Ask, Executor, Failure, Kind, Outcome, Run, State, Verdict};
+use super::plan::Step;
+use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, Verdict};
 use super::verdict::{Refusal, Report, Status};
+use crate::domain::decision_options::AskOption;
 
 const CHECK_S: u32 = 60;
 
@@ -233,6 +235,35 @@ impl Case {
         let run = &mut self.runs[made];
         run.revoked_at = run.accepted_by.map(|_| self.now);
         Ok(run.id)
+    }
+
+    pub fn ask(
+        &mut self,
+        (stage, key): (&str, &str),
+        question: String,
+        options: Vec<AskOption>,
+    ) -> Result<Uuid, Refusal> {
+        if let Some(code) = refused(&question, &options) {
+            return Err(Refusal::new(code, question));
+        }
+        let board = self.board();
+        let known = self.definition.stage(stage);
+        let known = known.is_some_and(|stage| !self.skipped(stage));
+        let listed = board.slots(stage);
+        let listed = listed.is_none_or(|slots| slots.contains_key(key));
+        let begun = |run: &Run| run.at(stage, key) && (run.open() || run.worked());
+        if !known || !listed || self.runs.iter().any(begun) {
+            return Err(Refusal::new("stage_not_waiting", stage));
+        }
+        let step = Step {
+            kind: Kind::Ask,
+            ask: Some(Ask::new(question, options)),
+            ..Step::default()
+        };
+        let run = self.reserve((stage, key), step, "", Input::default(), Executor::Decision);
+        let id = run.id;
+        self.runs.push(run);
+        Ok(id)
     }
 
     pub fn reopen(&mut self) -> Result<(), Refusal> {

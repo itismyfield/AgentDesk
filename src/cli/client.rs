@@ -6,7 +6,7 @@ use serde_json::Value;
 mod transport;
 pub(crate) use transport::get_json_at;
 use transport::request_json;
-pub(crate) use transport::{LOCAL_POST_READ, get_local_with, post_local_with};
+pub(crate) use transport::{LOCAL_POST_READ, get_local_with, post_local_with, put_local_file};
 #[cfg(test)]
 pub(crate) use transport::{LocalPostError, post_local};
 pub(crate) use transport::{post_full, post_json_local_at};

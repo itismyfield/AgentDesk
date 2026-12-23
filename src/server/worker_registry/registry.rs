@@ -413,6 +413,53 @@ impl SupervisedWorkerRegistry {
                 }
                 Ok(None)
             }
+            ServerWorkerId::ProjectPlanner | ServerWorkerId::ProjectRunner => {
+                use crate::services::discord::{decisions, pg_wakeup};
+                use crate::services::project_engine::{Engine, Runner, planner_loop, runner_loop};
+                use crate::services::routines::discord_port::RoutineBotHttpPort;
+
+                let Some(pool) = self.pg_pool.as_deref().cloned() else {
+                    self.log_skip(spec, "postgres pool unavailable");
+                    return Ok(None);
+                };
+                let woken = |pool: &PgPool| {
+                    pg_wakeup::subscribe(pool, pg_wakeup::Topic::ProjectEngine).into_stream()
+                };
+                if spec.id == ServerWorkerId::ProjectPlanner {
+                    let registry = self.health_registry.clone();
+                    self.register_leader_tokio(spec, move || {
+                        let asking = pool.clone();
+                        let engine = Engine {
+                            pool: pool.clone(),
+                            bots: registry.clone().map(|by| by as Arc<dyn RoutineBotHttpPort>),
+                            post: Box::new(move |question| {
+                                let pool = asking.clone();
+                                Box::pin(
+                                    async move { decisions::ask_for_run(&pool, question).await },
+                                )
+                            }),
+                        };
+                        planner_loop(engine, woken(&pool), pg_wakeup::FALLBACK)
+                    });
+                    return Ok(None);
+                }
+                let Some(root) = crate::config::runtime_root() else {
+                    self.log_skip(spec, "runtime root unavailable");
+                    return Ok(None);
+                };
+                let runner = Arc::new(Runner {
+                    pool,
+                    node: self.cluster_runtime.instance_id().to_owned(),
+                    dir: root.join("project-runs"),
+                    api: self.config.server.local_base_url(),
+                    cancelled: Default::default(),
+                });
+                self.register_tokio(spec, move || {
+                    let wakeups = woken(&runner.pool);
+                    runner_loop(runner.clone(), wakeups, pg_wakeup::FALLBACK)
+                });
+                Ok(None)
+            }
         }
     }
 

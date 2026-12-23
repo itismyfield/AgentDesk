@@ -1,13 +1,14 @@
 use axum::Json;
 use axum::extract::Path;
 use axum::http::StatusCode;
+use serde::Deserialize;
 use serde_json::json;
 
 use super::{Author, Body, Patch, Reason, Reply, Scope, explained, ok, strict_body};
 use crate::db::projects::control::{self, Action};
 use crate::db::projects::items::{self, ItemInput};
 use crate::db::projects::moving::{self, Move};
-use crate::db::projects::runs;
+use crate::db::projects::runs::{self, Asked};
 use crate::error::AppResult;
 
 type At = Path<(String, String)>;
@@ -88,4 +89,37 @@ pub async fn act(
     let cancel = control::act(&scope.pool, workspaces, (&id, &item), &action, &actor).await?;
     let view = view(&scope, &id, &item).await?;
     Ok(ok(json!({"item": view, "cancel": cancel})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Start {
+    stage: String,
+    #[serde(default)]
+    key: String,
+}
+
+pub async fn start(
+    scope: Scope,
+    Author(actor): Author,
+    Path((id, item)): At,
+    body: Body<Start>,
+) -> AppResult<Reply> {
+    let at = strict_body(body)?;
+    let uid = view(&scope, &id, &item).await?.item.uid;
+    let (workspaces, at) = (&scope.config.workspaces, (&*at.stage, &*at.key));
+    let run = runs::claim(&scope.pool, workspaces, uid, at, &actor).await?;
+    Ok(ok(json!({"run": run})))
+}
+
+pub async fn ask(
+    scope: Scope,
+    Author(actor): Author,
+    Path((id, item)): At,
+    body: Body<Asked>,
+) -> AppResult<Reply> {
+    let asked = strict_body(body)?;
+    let uid = view(&scope, &id, &item).await?.item.uid;
+    let run = runs::ask(&scope.pool, &scope.config.workspaces, uid, asked, &actor).await?;
+    Ok(ok(json!({"run": run})))
 }

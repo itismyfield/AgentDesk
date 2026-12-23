@@ -12,19 +12,24 @@ use axum::extract::{FromRequestParts, Path, Query};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::{Extension, Json};
+use poise::serenity_prelude::ChannelId;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
+
+use adk_discord::services::discord::session_runtime::resolve_channel_category;
 
 use super::AppState;
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
 use super::respond::{Reply, ok, strict_body};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::{
-    self, ProjectInput, StopMode, control, events, invalid, missing, pipelines,
+    self, ProjectInput, StopMode, conflict, control, evals, events, invalid, missing, pipelines,
 };
 use crate::domain::pipeline::{Catalog, Owner};
 use crate::error::{AppError, AppResult};
+use crate::services::discord::health::HealthRegistry;
+use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,
 };
@@ -34,6 +39,7 @@ pub type Body<T> = Result<Json<T>, JsonRejection>;
 pub struct Scope {
     pool: PgPool,
     config: Arc<Config>,
+    bots: Option<Arc<HealthRegistry>>,
 }
 
 impl FromRequestParts<AppState> for Scope {
@@ -43,6 +49,7 @@ impl FromRequestParts<AppState> for Scope {
         Ok(Self {
             pool: state.database_pool()?.clone(),
             config: crate::config::snapshot().unwrap_or_else(|| state.config.clone()),
+            bots: state.health_registry.clone(),
         })
     }
 }
@@ -112,11 +119,28 @@ impl Scope {
         let agent = agent.unwrap_or(&self.workspace(workspace)?.decision_agent);
         let channels = self.channels(agent).await?;
         let route = channels.map(|by| by.route(agent, &ProviderChoice::default()));
-        let channel = route.and_then(Result::ok).map(|route| route.channel);
-        if channel.is_some_and(|channel| channel_snowflake(&channel).is_some()) {
+        let route = route.and_then(Result::ok);
+        let route = route.and_then(|by| Some((by.provider, channel_snowflake(&by.channel)?)));
+        let found = match (&route, &self.bots) {
+            (Some((provider, channel)), Some(bots)) => {
+                let target = bots.input_target(provider.as_str(), *channel, false).await;
+                let unknown = |error| conflict("decision_target_unknown", format!("{error}"));
+                let target = target.map_err(unknown)?;
+                let (http, channel) = (&target.owner_http, ChannelId::new(*channel));
+                resolve_channel_category(http, None, channel)
+                    .await
+                    .1
+                    .is_some()
+            }
+            (route, _) => route.is_some(),
+        };
+        if found {
             return Ok(());
         }
-        let refused = invalid("decision_target_missing", "결정을 올릴 채널이 없습니다.");
+        let refused = invalid(
+            "decision_target_missing",
+            "결정을 올릴 채널과 그 채널의 카테고리가 있어야 합니다.",
+        );
         Err(refused.with_context("decision_agent", agent))
     }
 }
@@ -308,6 +332,9 @@ pub async fn own(
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
     let to = (&*stage, body.owner);
+    if body.owner == Owner::Server {
+        evals::proven(&scope.pool, &scope.config.projects.judge_eval, &id, &stage).await?;
+    }
     let workspaces = &scope.config.workspaces;
     let project = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await?;
     Ok(ok(json!({"project": project})))

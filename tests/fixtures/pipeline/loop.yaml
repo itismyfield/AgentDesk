@@ -1,0 +1,20 @@
+projects:
+  resources: {lane: 1}
+workspaces:
+  lab:
+    name: Lab
+    decision_agent: lab-agent
+    tools_dir: /nonexistent
+    tools:
+      lane: {argv: [worker.py], lane: [claude], resource: lane}
+      check: {argv: [worker.py], measures: [score]}
+      land: {argv: [worker.py]}
+pipeline:
+  pipeline: loop
+  roles:
+    writer: [{agent: lab-agent, provider: claude}]
+  stages:
+    - {id: make, name: 구현, run: {agent: writer, brief: 만든다}, outputs: {doc: data}}
+    - {id: check, name: 검사, judges: make, run: {tool: check, with: {word: 초안}}, pass: [{measure: score, op: ">=", value: 1}]}
+    - {id: land, name: 착지, needs: [make], run: {tool: land}, outputs: {main: data}}
+    - {id: verify, name: 검증, judges: land, needs: [make], run: {tool: check}, pass: [{measure: score, op: ">=", value: 1}], on_fail: make}

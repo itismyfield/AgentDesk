@@ -1,6 +1,7 @@
 mod agent;
 mod decision;
 mod lane;
+mod retention;
 mod tool;
 mod triage;
 mod work;
@@ -10,11 +11,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
 use futures::{Stream, StreamExt};
 use serde_json::json;
 use sqlx::PgPool;
 
 pub use decision::{PostDecision, Question};
+pub use retention::sweep;
 pub use tool::Runner;
 pub use work::brief;
 
@@ -43,8 +46,13 @@ struct Room {
     limited: BTreeSet<String>,
 }
 
+type Round<'a> = BoxFuture<'a, AppResult<Option<DateTime<Utc>>>>;
+
 pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send, most: Duration) {
-    each_wakeup(wakeups, most, async |config| engine.tick(&config).await).await;
+    let engine = &engine;
+    let tick =
+        |config: Arc<Config>| -> Round<'_> { Box::pin(async move { engine.tick(&config).await }) };
+    each_wakeup(wakeups, most, tick).await;
 }
 
 pub async fn runner_loop(
@@ -52,16 +60,17 @@ pub async fn runner_loop(
     wakeups: impl Stream<Item = ()> + Send,
     most: Duration,
 ) {
-    each_wakeup(wakeups, most, async |config| {
-        runner.round(&config).await.map(|(next, _)| next)
-    })
-    .await;
+    let runner = &runner;
+    let round = |config: Arc<Config>| -> Round<'_> {
+        Box::pin(async move { runner.round(&config).await.map(|(next, _)| next) })
+    };
+    each_wakeup(wakeups, most, round).await;
 }
 
-async fn each_wakeup(
+async fn each_wakeup<'a>(
     wakeups: impl Stream<Item = ()> + Send,
     most: Duration,
-    act: impl AsyncFn(Arc<Config>) -> AppResult<Option<DateTime<Utc>>>,
+    act: impl Fn(Arc<Config>) -> Round<'a>,
 ) {
     let wakeups = wakeups.fuse();
     tokio::pin!(wakeups);

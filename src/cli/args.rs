@@ -119,6 +119,7 @@ pub(crate) enum Commands {
     Herdr(crate::cli::herdr::HerdrArgs),
     /// Ask the operator to decide, and read a Decision request
     Decision(crate::cli::decision::DecisionArgs),
+    Project(crate::cli::project::ProjectArgs),
     /// Read-only checks of the O writer against local transcripts
     O(crate::cli::o::OArgs),
 }

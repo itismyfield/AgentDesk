@@ -50,6 +50,7 @@ pub struct StageView {
     pub thread: Option<Value>,
 }
 
+#[derive(Default)]
 pub(super) struct Step {
     pub kind: Kind,
     pub ask: Option<Ask>,
@@ -118,7 +119,7 @@ impl Case {
         };
         let targets = run.input.ask.as_ref().and_then(|ask| ask.targets.as_ref());
         slots.get(&run.instance_key).is_none_or(|slot| {
-            let moved = slot.input.is_some() && slot.digest != run.input_digest;
+            let moved = slot.input.is_some() && !run.fits(&slot.digest);
             moved || slot.exempt || targets.is_some() && targets != slot.appeal.as_ref()
         })
     }
@@ -200,7 +201,7 @@ impl Case {
     ) -> Option<Step> {
         let place = (&*stage.id, key);
         let open = |id: &str| self.runs.iter().find(|run| run.at(id, key) && run.open());
-        let current = |run: &Run| run.at(&stage.id, key) && run.input_digest == slot.digest;
+        let current = |run: &Run| run.at(&stage.id, key) && run.fits(&slot.digest);
         let history: Vec<_> = self.runs.iter().filter(|run| current(run)).collect();
         if let Some(run) = open(&stage.id) {
             let watches = |by: &Run| by.open() && by.target_run_id == Some(run.id);
