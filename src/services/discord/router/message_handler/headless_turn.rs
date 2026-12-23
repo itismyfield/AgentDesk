@@ -840,6 +840,13 @@ async fn start_reserved_headless_turn_admitted(
         Ok(recorded) => recorded,
         Err(error) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+            if matches!(error, SetupError::TimerWoken) {
+                crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
+                    &ctx.http,
+                    shared,
+                    channel_id.get(),
+                );
+            }
             if let SetupError::AlreadySettled(_) = error {
                 return Ok(HeadlessTurnStartOutcome::consumed(
                     reservation.turn_id(channel_id),

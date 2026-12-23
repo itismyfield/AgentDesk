@@ -106,13 +106,19 @@ impl Plan {
             fingerprint.update(id.to_be_bytes());
         }
         fingerprint.update(seal.last_seq.to_be_bytes());
+        let silent = recorded_footer.as_deref() == Some("")
+            && !crate::services::tui_input::input_key::is_discord_key(seal.key.id.get())
+            && matches!(&seal.terminal, Terminal::Done { body, split_version: DONE_SPLIT_VERSION, .. } if body.is_empty());
         let (body, footer) = match &seal.terminal {
             Terminal::Done {
                 conversation,
                 body,
                 sha256,
                 split_version: version @ (1 | DONE_SPLIT_VERSION),
-            } if !conversation.is_nil() && !body.trim().is_empty() && hash(body) == *sha256 => {
+            } if !conversation.is_nil()
+                && (silent || !body.trim().is_empty())
+                && hash(body) == *sha256 =>
+            {
                 fingerprint.update([*version as u8]);
                 fingerprint.update(conversation.as_bytes());
                 fingerprint.update(sha256);
@@ -134,7 +140,7 @@ impl Plan {
                         .strip_prefix(footer)
                         .and_then(|v| v.strip_prefix("\n-# "))
                         == Some(STEERING_NOTICE))
-                    && !text.trim().is_empty()
+                    && (silent || !text.trim().is_empty())
                     && text.encode_utf16().count() <= 2000 =>
             {
                 text
