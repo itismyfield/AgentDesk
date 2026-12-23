@@ -653,14 +653,24 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         std::fs::write(context_file, serde_json::to_vec(&context).unwrap()).unwrap();
     }
 
-    let row = record(&owner, N0, HostedState::Retired);
+    let rig = matches!(drift, ResumeDrift::FreshDelivered).then(HerdrRig::start);
+    let mut target = endpoint();
+    let mut row = record(&owner, N0, HostedState::Retired);
+    if let Some(rig) = &rig {
+        target.socket_addr = rig.socket().display().to_string();
+        row.location
+            .as_mut()
+            .unwrap()
+            .socket_addr
+            .clone_from(&target.socket_addr);
+    }
     seed_row(pool, (!legacy).then(|| wire(&row))).await;
     let row = if legacy {
         HostedRecord::Legacy
     } else {
         HostedRecord::Known(row)
     };
-    let delivering = matches!(drift, ResumeDrift::FreshDelivered);
+    let delivering = rig.is_some();
     let mut host = FakeHost::created(if delivering { PANE } else { "resume-pane" });
     if matches!(
         drift,
@@ -750,7 +760,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         pool,
         owner,
         channel_id: channel,
-        endpoint: endpoint(),
+        endpoint: target,
         row: Some(&row),
         prompt: "original",
         working_dir: cwd.to_str().unwrap(),
@@ -763,9 +773,9 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         hook_endpoint: Some("http://127.0.0.1:9".into()),
         cancel: None,
     };
-    if delivering {
+    if let Some(rig) = rig {
         assert_ne!(pinned.dev, source.dev);
-        deliver_after_reboot(turn, &mut ports).await;
+        deliver_after_reboot(turn, &mut ports, rig).await;
         events::forget_channel_for_tests(channel);
         events::set_test_root(old_log_root.as_deref());
         return pinned;
@@ -1131,20 +1141,15 @@ impl RebootDelivery {
     }
 }
 
-async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts) {
+async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts, rig: HerdrRig) {
     use crate::services::claude::fresh_notice::posted_for_tests;
     use crate::services::claude::herdr_turn::dispatch::execute;
     use crate::services::claude_tui::owner_input;
 
     readiness::initialize();
-    let rig = HerdrRig::start();
     let ep = &turn.endpoint;
-    let _registry = rig.registry_as_on_this_thread(
-        &ep.execution_node,
-        &ep.config_key,
-        Path::new(&ep.socket_addr),
-        &ep.herdr_session,
-    );
+    let _registry =
+        rig.registry_as_on_this_thread(&ep.execution_node, &ep.config_key, &ep.herdr_session);
     rig.show_panes(&[]);
     let idle = include_str!("../../../tests/fixtures/tui_input/claude-2.1.293-idle.txt");
     rig.answer(

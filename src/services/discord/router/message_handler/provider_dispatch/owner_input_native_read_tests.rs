@@ -712,7 +712,7 @@ fn i8457_md_cancelling_before_restart_delivers_only_the_successor_pg() {
 fn earlier_bound_pg(id: u64, case: Read) {
     let host = herdr::HerdrRig::start();
     let _registry = host.registry_on_this_thread();
-    let install = host.thread_installer(herdr::NODE, herdr::KEY, host.socket(), herdr::SESSION);
+    let install = host.thread_installer(herdr::NODE, herdr::KEY, herdr::SESSION);
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

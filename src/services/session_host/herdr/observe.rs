@@ -7,8 +7,6 @@ use super::contract::{HerdrOutcome, Witnessed};
 use super::model::{ExecutionState, HerdrCall, HerdrObservation, HerdrRequest, HerdrResult};
 use crate::services::session_host::model::HostError;
 
-pub const CANONICAL_CONFIG: &[u8] = b"[session]\nresume_agents_on_restore = false\n";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestoreUnverified {
     /// No connection, no handshake, or its peer process could not be read.

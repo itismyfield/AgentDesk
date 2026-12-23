@@ -19,7 +19,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::session_host::herdr_for_test::contract::HerdrTransport;
 use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
-use crate::services::session_host::herdr_for_test::observe::{CANONICAL_CONFIG, RestoreUnverified};
+use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
 use crate::services::session_host::herdr_for_test::pane_probe::{
     ProcessOs,
     test_support::{FakeOs, NONCE, context, env_naming},
@@ -29,6 +29,7 @@ use crate::services::session_host::herdr_gate_for_test::{HerdrGateRefusal, Mutat
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
+use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
 
 pub use super::herdr_termination_rig_socket::{LAUNCHED_PANE, SINGLE_PANE_TERMINATION};
 use super::herdr_termination_rig_socket::{

@@ -31,7 +31,7 @@ use crate::services::session_host::herdr_for_test::contract::{
     HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed,
 };
 use crate::services::session_host::herdr_for_test::model::{HerdrCall, HerdrEndpoint};
-use crate::services::session_host::herdr_for_test::observe::{CANONICAL_CONFIG, RestoreUnverified};
+use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
 use crate::services::session_host::herdr_for_test::pane_probe::start_text;
 use crate::services::session_host::herdr_for_test::provenance;
 use crate::services::session_host::herdr_for_test::transport::{
@@ -40,6 +40,7 @@ use crate::services::session_host::herdr_for_test::transport::{
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
+use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
 
 const NODE: &str = "mac-mini";
 const SESSION: &str = "adk";

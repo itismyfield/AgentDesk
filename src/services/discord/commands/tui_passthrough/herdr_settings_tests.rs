@@ -21,7 +21,7 @@ use crate::services::claude_tui::{
     host_input::{SpyGuard, SpyState},
 };
 use crate::services::discord::host_defer_gate::tests::map_channel;
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, NODE, PANE};
+use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
 const CHANNEL: u64 = 7_940_001;
@@ -68,7 +68,6 @@ fn screen(text: &str) -> Value {
 
 fn configured_endpoint() -> crate::services::herdr_launch::HerdrLaunchEndpoint {
     use crate::config::session_hosts;
-    let _hosts = session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let endpoint = session_hosts::herdr_endpoint(CHANNEL).unwrap();
     crate::services::turn_host::launch_endpoint(endpoint)
 }
@@ -220,14 +219,15 @@ fn now() -> f64 {
 }
 
 fn runtime(rig: &HerdrRig, tmux_keys: Arc<AtomicUsize>) -> tokio::runtime::Runtime {
-    let at = configured_endpoint();
-    let socket = std::path::Path::new(&at.socket_addr);
-    let registry = rig.thread_installer(NODE, &at.config_key, socket, &at.herdr_session);
+    let socket = rig.socket().to_owned();
+    let registry = rig.thread_installer(NODE, KEY, SESSION);
     let install = move || {
         registry();
-        std::mem::forget(crate::config::session_hosts::force_for_test(
+        std::mem::forget(crate::config::session_hosts::force_at_for_test(
             Some(NODE),
             &[(CHANNEL, NODE)],
+            &socket,
+            Some(KEY),
         ));
         std::mem::forget(crate::services::herdr_admission::force_for_test(
             crate::services::herdr_admission::Admission::new(

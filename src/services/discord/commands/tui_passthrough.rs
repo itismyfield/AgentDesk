@@ -582,7 +582,7 @@ mod host_guard_tests {
             )
         };
         let _admission = admission();
-        let registry = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+        let registry = rig.thread_installer(NODE, KEY, SESSION);
         let install = move || {
             registry();
             std::mem::forget(crate::config::session_hosts::force_config_for_test(&config));

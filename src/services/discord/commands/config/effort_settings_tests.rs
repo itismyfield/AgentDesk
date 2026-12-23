@@ -570,7 +570,13 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
             let node =
                 crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
             let hosts = [(parent, node.as_str())];
-            let _hosts = crate::config::session_hosts::force_for_test(Some(&node), &hosts);
+            let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+            let _hosts = crate::config::session_hosts::force_at_for_test(
+                Some(&node),
+                &hosts,
+                rig.socket(),
+                None,
+            );
             let _thread = force_relation_for_test(thread, Relation::Child { parent });
             let _codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
             let mut owner = test_support::owner(&thread.to_string());
@@ -584,15 +590,10 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
             let at = bound.location.as_mut().unwrap();
             (at.execution_node, at.endpoint_config_key) =
                 (node.clone(), format!("{node}-endpoint"));
-            at.socket_addr = "/adk/herdr/agentdesk.sock".into();
-            let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+            at.socket_addr = rig.socket().display().to_string();
             rig.show_panes(&[&at.pane_id]);
-            let _registry = rig.registry_as_on_this_thread(
-                &node,
-                &at.endpoint_config_key,
-                std::path::Path::new(&at.socket_addr),
-                &at.named_session,
-            );
+            let _registry =
+                rig.registry_as_on_this_thread(&node, &at.endpoint_config_key, &at.named_session);
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                        discord_token_hash, channel_id, hosted_execution)

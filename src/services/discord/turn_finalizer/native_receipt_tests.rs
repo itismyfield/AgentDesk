@@ -839,7 +839,7 @@ fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg(
     thread_local! {
         static WORKER: std::cell::RefCell<Option<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(None) };
     }
-    let install = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let install = rig.thread_installer(NODE, KEY, SESSION);
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

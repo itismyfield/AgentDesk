@@ -367,7 +367,7 @@ impl Intake {
             .adopted(Adoption::Pending);
         let worker_boot = boot.clone();
         let worker_config = config.clone();
-        let on_thread = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
+        let on_thread = fx.rig.thread_installer(NODE, KEY, SESSION);
         let launch_on_thread = fx.rig.thread_installer_with_launch(NODE, KEY, SESSION);
         let log_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
         let runtime = tokio::runtime::Builder::new_multi_thread()

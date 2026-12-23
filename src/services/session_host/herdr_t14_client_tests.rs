@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::config::session_hosts::BootSessionHosts;
-use crate::services::session_host::herdr::{observe, pane_probe::start_text, provenance};
+use crate::services::session_host::herdr::{pane_probe::start_text, provenance};
 use crate::services::session_host::herdr_registry::{self, HerdrRegistry};
 
 const FAKE_TEMPLATE: &str = include_str!("../../../tests/fixtures/herdr_t14_fake_provider.py");
@@ -313,7 +313,7 @@ impl RealServer {
         std::fs::write(dir.join("network.sb"), "(version 1)\n(allow default)\n(deny network-outbound)\n(allow network-outbound (remote ip \"localhost:*\") (remote unix-socket))\n").unwrap();
         std::fs::write(
             home.join(".config/herdr/config.toml"),
-            observe::CANONICAL_CONFIG,
+            crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG,
         )
         .unwrap();
         std::fs::File::options()

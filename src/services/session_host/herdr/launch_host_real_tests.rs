@@ -18,10 +18,10 @@ use crate::services::session_host::herdr_for_test::model::{
     HerdrCall, HerdrEndpoint, HerdrRequest,
 };
 use crate::services::session_host::herdr_for_test::model::{HerdrResult, HerdrSnapshot};
-use crate::services::session_host::herdr_for_test::observe::CANONICAL_CONFIG;
 use crate::services::session_host::herdr_for_test::transport::{
     HerdrSocketConfig, HerdrSocketTransport,
 };
+use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
 
 const BASE: &str = "/private/tmp/herdr-093-p9a";
 

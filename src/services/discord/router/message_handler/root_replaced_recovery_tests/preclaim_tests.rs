@@ -108,14 +108,7 @@ fn claimed_turn(
         socket_addr: endpoint.socket_path.display().to_string(),
         herdr_session: endpoint.herdr_session,
     };
-    let _registry = source.is_none().then(|| {
-        fx.rig.registry_as_on_this_thread(
-            &endpoint.execution_node,
-            &endpoint.config_key,
-            Path::new(&endpoint.socket_addr),
-            &endpoint.herdr_session,
-        )
-    });
+    let _registry = source.is_none().then(|| fx.rig.registry_on_this_thread());
     let launcher = Arc::new(Launcher::default());
     let host: Arc<dyn HerdrLaunchHost> = match source {
         Some(source) => Arc::new(PolicyLauncher {

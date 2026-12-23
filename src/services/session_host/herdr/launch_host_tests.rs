@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedLocation;
-use crate::services::session_host::herdr::observe::CANONICAL_CONFIG;
 use crate::services::session_host::herdr::provenance::{ProcessStart, StartIdentity};
 use crate::services::session_host::herdr::wire::LineJsonFraming;
+use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
 
 #[test]
 fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {

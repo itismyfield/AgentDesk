@@ -124,7 +124,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/crate_split/cfg_test_attach.tsv",
         "scripts/crate_split/extract_cfg_test_attach.py",
         "tests/test_crate_cfg_test.py",
-        "tests/fixtures/herdr_writer/**",
         "crates/**",
         *RUST_SCAN_INPUTS,
     ),

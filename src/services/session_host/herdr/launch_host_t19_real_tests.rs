@@ -16,7 +16,6 @@ use crate::services::session_host::herdr_for_test::launch_host::*;
 use crate::services::session_host::herdr_for_test::model::{
     HerdrCall, HerdrEndpoint, HerdrRequest,
 };
-use crate::services::session_host::herdr_for_test::observe;
 use crate::services::session_host::herdr_for_test::transport::{
     HerdrSocketConfig, HerdrSocketTransport,
 };
@@ -151,7 +150,7 @@ impl T19Server {
         std::os::unix::fs::symlink(dir.join("run"), dir.join("home/.config/herdr")).unwrap();
         std::fs::write(
             dir.join("home/.config/herdr/config.toml"),
-            observe::CANONICAL_CONFIG,
+            crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG,
         )
         .unwrap();
         std::fs::File::options()

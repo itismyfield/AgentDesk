@@ -179,7 +179,7 @@ fn check_bound_herdr_output(owner_case: OutputOwnerCase) {
     let rig = HerdrRig::start();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
         .build()
         .unwrap();
     runtime.block_on(async {
@@ -860,7 +860,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
     let rig = Arc::new(HerdrRig::start());
     let events = root.join("binding-log");
     std::fs::create_dir_all(&events).unwrap();
-    let install = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let install = rig.thread_installer(NODE, KEY, SESSION);
     let prepare = move || {
         install();
         binding_events::set_test_root(Some(&events));

@@ -312,10 +312,20 @@ pub fn force_selected_for_test(selection: migration::HostsBootSelection) -> Forc
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) -> ForcedSessionHosts {
+    force_at_for_test(local_node, channels, "/adk/herdr/agentdesk.sock", None)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn force_at_for_test(
+    local_node: Option<&str>,
+    channels: &[(u64, &str)],
+    socket: impl AsRef<std::path::Path>,
+    key: Option<&str>,
+) -> ForcedSessionHosts {
     let endpoint = |execution_node: &str| ChannelEndpoint {
-        key: format!("{execution_node}-endpoint"),
+        key: key.map_or_else(|| format!("{execution_node}-endpoint"), str::to_owned),
         execution_node: execution_node.to_owned(),
-        socket_path: "/adk/herdr/agentdesk.sock".into(),
+        socket_path: socket.as_ref().into(),
         herdr_home: "/adk/herdr".into(),
         herdr_session: "agentdesk".into(),
     };
