@@ -301,9 +301,6 @@ impl RelayProducer {
         !self.shutdown.load(Ordering::Acquire)
     }
 
-    /// Non-blocking enqueue: a full queue drops its oldest frame, and `false`
-    /// means the relay task has exited. Callers in production must always go through this entry
-    /// point — the producer registry hands out clones of this struct.
     pub fn try_send_frame(&self, payload: String) -> bool {
         self.try_send_frame_with_sequence(payload).is_alive()
     }

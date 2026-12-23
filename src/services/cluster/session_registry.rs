@@ -38,10 +38,6 @@ use super::session_matcher::MatchedChannel;
 /// consumer treats as "do a full reconcile via `list_matched`".
 const CHANGE_CHANNEL_CAPACITY: usize = 256;
 
-/// A single registry entry. Wraps the pure [`MatchedChannel`] with bookkeeping
-/// metadata (which cluster node owns the tmux server) so the supervisor / API
-/// can reason about ownership without re-probing tmux.
-///
 /// `instance_id` is the cluster instance whose dcserver process observed this
 /// session via its local `tmux list-sessions`. Discovery runs on every node
 /// (worker-local) so the supervisor can match watcher placement to host —

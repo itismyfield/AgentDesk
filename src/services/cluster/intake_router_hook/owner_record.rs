@@ -32,11 +32,7 @@ pub struct OwnerRecordSnapshot {
 /// Result of `acquire_owner_in_tx` (§3.3.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AcquireOutcome {
-    /// Ownership could not be determined safely (e.g. the index-guarded
-    /// impossible multi-active state). Caller rolls back and fails closed.
     Blocked { reason: String },
-    /// This instance owns the channel at `generation` (freshly acquired or
-    /// re-acquired after superseded/released).
     AcquiredLocal { generation: i64 },
 }
 
@@ -106,7 +102,7 @@ struct LatestOwnerAndCount {
     active_count: i64,
 }
 
-/// Acquire ownership for `id`, keying on the latest generation (§3.3.1). The caller MUST already hold `pg_advisory_xact_lock(id.advisory_key())`
+/// (§3.3.1). The caller MUST already hold `pg_advisory_xact_lock(id.advisory_key())`
 /// on `tx` so this runs serially against transfer/reclaim for the same channel.
 pub async fn acquire_owner_in_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -345,8 +341,6 @@ struct OpenRouteRow {
     user_msg_id: String,
 }
 
-/// Insert a held admission row, without an owner stamp, wrapped in a SAVEPOINT (§3.3.2, Fix4).
-///
 /// The open-route unique index is channel-only while the advisory key is
 /// `(provider, raw_channel_id)`, so same-channel multi-provider writers are not
 /// serialized and one INSERT can hit a 23505. PostgreSQL aborts the whole
@@ -354,8 +348,6 @@ struct OpenRouteRow {
 /// re-evaluate in the same tx" fails. Wrapping the INSERT in `SAVEPOINT
 /// admission` lets a 23505 roll back only the savepoint, keeping `tx` alive for
 /// the constraint-specific re-evaluation.
-///
-/// The caller MUST hold the channel advisory lock.
 pub async fn insert_admission_savepoint(
     tx: &mut Transaction<'_, Postgres>,
     payload: &InsertPendingPayload,
@@ -696,13 +688,6 @@ mod tests {
 
     // -- acquire ------------------------------------------------------------
 
-    /// CAS atomicity: two instances race to acquire the SAME fresh channel,
-    /// each under `pg_advisory_xact_lock`. Exactly one becomes owner
-    /// (`AcquiredLocal{0}`), the other is refused (`Blocked`), and
-    /// exactly one active gen0 row exists. Reverting the acquire's SELECT +
-    /// `iso_unique_active` reliance (or dropping the advisory lock) lets both
-    /// insert gen0 → the second hits `iso_unique_active` 23505 and the join
-    /// panics, or two active rows survive → the final count assert fails.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_acquire_yields_single_owner() {
         let pg = TestPostgresDb::create().await;
