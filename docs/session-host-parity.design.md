@@ -789,7 +789,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/discord/turn_bridge/retry_state.rs:262` | `kill_session_before_retry` | 종료 → `kill` | 아니오 · T |
 | `src/services/discord/turn_stop/claude_stop_foreground.rs:93` | `observe` | 관찰 → `capture_screen` | 예 · 직접 trait |
 | `src/services/discord/turn_stop/claude_stop_foreground.rs:110` | `recheck` | 관찰 → `capture_screen` | 예 · 직접 trait |
-| `src/services/discord/turn_stop/claude_stop_foreground.rs:130` | `send` | 입력 → `send_escape` | 예 · 직접 trait |
+| `src/services/discord/turn_stop/claude_stop_foreground.rs:115` | `send` | 입력 → `send_escape` | 예 · 직접 trait |
 | `src/services/discord/turn_stop/mod.rs:192` | `interrupt_on` | 중단 → `interrupt_keys` | 아니오 · T |
 | `src/services/discord/turn_stop/tests.rs:23` | `provider_interrupt_on_keeps_the_session_and_uses_only_the_planned_key` | 관찰 → `legacy_has_session_for_test` | 시험 전용 |
 | `src/services/discord/watchers/lifecycle/restore.rs:22` | `restore_tmux_watchers` | 관찰 → `list_session_names` | 아니오 · T |

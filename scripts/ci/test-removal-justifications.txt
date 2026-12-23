@@ -184,6 +184,7 @@ agentdesk services::discord::commands::tui_passthrough::herdr_settings_tests::he
 agentdesk services::discord::delivery_journal::* | removed | #9307 장부 이벤트 복원 및 전송 판정 삭제.
 agentdesk services::discord::dl_misc_test_host::codex_verified_tests::actual_fresh_selector_uses_canary_proof_and_other_channels_keep_newest_mtime | removed | keep-tui_prompt_dedupe-rw-fx-mm (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::dl_misc_test_host::tui_o_exact_pg_tests::* | removed | #9307 시험 전용 증명 기록과 ACK 삭제.
+agentdesk services::discord::dl_turn_bridge_test_host::herdr_stop_pane_tests::claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read | removed | i8081-remove-screen-turn-detection (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::dl_turn_finalizer_tests::residue_tests::issue_shape_surviving_inflight_row_holds_recovery_on_every_tick | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::completion::work_dispatch::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::health::channel_home_seed::tests::owner_home_seed_boot_reports_missing_without_import_and_reset_survives_restart_pg | removed | i10202-unused-features-delete-mm-2-mm-fx (landing train): test removed by the item, justification row restored at assembly
