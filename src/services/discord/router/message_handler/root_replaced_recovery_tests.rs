@@ -344,6 +344,7 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
     let pool = case.fx.pool.clone();
     let key = super::super::session_key(&case.fx.owner);
     let target = case.target();
+    let (held_input, mut observed_input) = tokio::sync::oneshot::channel();
     recovery::BEFORE_CAS.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move || {
             Box::pin(async move {
@@ -375,10 +376,17 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
                 let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel).await;
                 assert!(snapshot.pending_user_dispatch.is_none());
                 assert_eq!(snapshot.intervention_queue.len(), 1);
+                held_input.send(snapshot.intervention_queue[0].message_id).unwrap();
             })
         }))
     });
     case.pass();
+    assert_eq!(
+        observed_input
+            .try_recv()
+            .expect("input held before N1 retirement"),
+        queued.message_id
+    );
     let HostedRecord::Known(retired) = case.fx.record() else {
         panic!("retired N1")
     };
