@@ -1,5 +1,4 @@
 DESCRIPTIONS = {
-    'ADK_API_URL': "This module's api_base() prefers ADK_API_URL over AGENTDESK_API_URL — the hint must match that order.",
     'ADK_BUSY_INJECT': '`ADK_BUSY_INJECT` turns on busy-turn injection of human input into Claude TUI sessions, read once per process: `external` or `all` opens it for any turn holder…',
     'ADK_BUSY_INJECT_DISCORD_CHANNELS': '`ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read once per process: `*` or channel ids split by commas or spaces, thr…',
     'ADK_FORCE_LOCAL_MEMORY': '`ADK_FORCE_LOCAL_MEMORY=1` → always Local (testing / escape hatch).',
@@ -7,7 +6,6 @@ DESCRIPTIONS = {
     'ADK_OBSERVABILITY_EVENTS_PATH': 'Honors `ADK_OBSERVABILITY_EVENTS_PATH` for tests.',
     'ADK_QUEUED_HEAD_INJECT': '`ADK_QUEUED_HEAD_INJECT=1` opts into queued-head injection; absent values keep it off.',
     'AGENTDESK_AGY_ACP_RELAY_SPEC': 'The spec handoff the pane command gives this binary; `run_from_args` serves it before parsing arguments, so the relay needs no CLI surface and no server initia…',
-    'AGENTDESK_API_URL': "`env_hint` names the environment variable(s) the *caller's* `api_base()` actually honors — client.rs resolves `AGENTDESK_API_URL` only, while monitoring.rs pre…",
     'AGENTDESK_BINDING_CONTEXT': 'Hook capture reads this value without consulting mutable markers.',
     'AGENTDESK_CATCH_UP_SCAN_PACE_MS': '`AGENTDESK_CATCH_UP_SCAN_PACE_MS` overrides the gap (0 disables — used by tests and by operators who want the old unthrottled behaviour).',
     'AGENTDESK_CLAUDE_LIVE_BRIDGE_GUARD': 'Disabling the guard lets watcher respawn take over a live original.',

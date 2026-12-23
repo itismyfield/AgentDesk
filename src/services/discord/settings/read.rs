@@ -137,8 +137,6 @@ fn bot_settings_from_entries(
     configured: Option<&agentdesk_config::ResolvedDiscordBotConfig>,
     legacy: LegacyBotSettingsEntry,
 ) -> DiscordBotSettings {
-    let provider =
-        (configured.and_then(|bot| bot.provider.clone())).unwrap_or(ProviderKind::Claude);
     let allowed_tools = configured
         .and_then(|bot| bot.auth.allowed_tools.as_ref().cloned())
         .map(|tools| normalize_allowed_tools(&tools))
@@ -151,7 +149,7 @@ fn bot_settings_from_entries(
 
     DiscordBotSettings {
         agent: configured.and_then(|bot| bot.agent.clone()),
-        provider,
+        provider: (configured.and_then(|bot| bot.provider.clone())).unwrap_or(ProviderKind::Claude),
         allowed_tools,
         allowed_channel_ids: Option::unwrap_or_default(
             configured.and_then(|bot| bot.auth.allowed_channel_ids.clone()),
