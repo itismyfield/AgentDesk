@@ -990,5 +990,5 @@ _run_post_deploy_smoke_stage() {
 
     # Continuous E2E companion: dormant without its machine-local config, and never a deploy failure.
     bash "$SCRIPT_DIR/e2e/continuous/after_deploy.sh" "$REPO" "$(git -C "$REPO" rev-parse HEAD 2>/dev/null)" \
-        "$POST_DEPLOY_SMOKE_STAMP" || true
+        "$POST_DEPLOY_SMOKE_STAMP" | tee -a "$POST_DEPLOY_SMOKE_EVIDENCE" || true
 }

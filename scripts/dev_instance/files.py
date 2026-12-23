@@ -185,9 +185,11 @@ def credential_alias(root, relative, descriptor, metadata):
 def codex_arg0_path(relative) -> bool:
     return (
         len(relative) == 9
-        and relative[:7] == ("home", ".adk", "profiles", "codex", "test-codex", "tmp", "arg0-macos")
+        and relative[:6] == ("home", ".adk", "profiles", "codex", "test-codex", "tmp")
+        and relative[6] in {"arg0-macos", "arg0-linux"}
         and re.fullmatch(r"codex-arg0[A-Za-z0-9_-]+", relative[7]) is not None
-        and relative[8] in {"applypatch", "apply_patch"}
+        and (relative[8] in {"applypatch", "apply_patch"}
+             or (relative[6] == "arg0-linux" and relative[8] == "codex-linux-sandbox"))
     )
 
 
