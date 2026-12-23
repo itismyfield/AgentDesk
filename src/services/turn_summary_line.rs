@@ -10,6 +10,7 @@ pub use provider_error_presentation::{
     PROVIDER_FAILURE_SUMMARY, explicit_account_limit, quota_summary,
 };
 pub mod quota;
+pub mod recovery;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
