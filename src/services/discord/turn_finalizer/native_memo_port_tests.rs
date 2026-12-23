@@ -797,6 +797,77 @@ mod ticketless_run {
         rig.close().await;
     }
 
+    #[tokio::test]
+    async fn notice_closed_before_first_receipt_is_saved_when_it_arrives_pg() {
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
+        let channel = 10_376_011;
+        let (fixture, mut script, user_turn) =
+            joined_turn(&shared, &pool, &dir, (channel, channel + 1)).await;
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("writer"), true);
+        script.notified("early");
+        capture.poll(&shared).await;
+        assert!(stored(&pool).await.is_empty());
+        script.own();
+        script.notified("later");
+        poll_until_stored(&mut capture, &shared, &pool, &user_turn).await;
+        poll_until_stored(
+            &mut capture,
+            &shared,
+            &pool,
+            &format!("claude-run:{channel}:later"),
+        )
+        .await;
+        let replies: Vec<_> = stored(&pool).await.into_iter().map(|row| row.2).collect();
+        assert_eq!(replies, ["early reply", "later reply", "user reply"]);
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn notice_after_large_captured_progress_survives_restart_pg() {
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
+        let channel = 10_376_012;
+        let (fixture, mut script, user_turn) =
+            joined_turn(&shared, &pool, &dir, (channel, channel + 1)).await;
+        script.own();
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("writer"), true);
+        poll_until_stored(&mut capture, &shared, &pool, &user_turn).await;
+        script.notice("large");
+        script.row(
+            json!({"type":"progress", "uuid":"progress", "parentToolUseID":"toolu_large",
+            "data":{"type":"bash_progress", "fullOutput":"x".repeat(33 << 19)}}),
+        );
+        for _ in 0..18 {
+            read(&mut capture);
+        }
+        let prefix = std::fs::read(&script.path).unwrap();
+        drop(capture);
+        drop(shared);
+        script.answer("answer", "recovered reply");
+        script.close();
+        let shared = rig.boot(2);
+        let mut capture = SupplyCapture::resume_at(
+            &fixture,
+            &dir.join("restarted"),
+            true,
+            prefix.len() as u64,
+            hex::encode(Sha256::digest(&prefix)),
+        );
+        poll_until_stored(
+            &mut capture,
+            &shared,
+            &pool,
+            &format!("claude-run:{channel}:large"),
+        )
+        .await;
+        let replies: Vec<_> = stored(&pool).await.into_iter().map(|row| row.2).collect();
+        assert_eq!(replies, ["recovered reply", "user reply"]);
+        rig.close().await;
+    }
+
     async fn large_run_is_stored(
         channel: u64,
         input: &str,
