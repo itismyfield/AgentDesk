@@ -386,6 +386,19 @@ fn log_mirror_timeout(tmux_name: &str, entered_timeout: bool) {
     }
 }
 
+#[cfg(unix)]
+type MirrorKey = (super::pg_wakeup::PoolKey, String, String);
+#[cfg(unix)]
+type Rehydrated = (
+    u64,
+    Vec<String>,
+    TmuxMirrorEpoch,
+    super::pg_wakeup::Subscription,
+);
+#[cfg(unix)]
+static REHYDRATE_HOST_CACHE: LazyLock<Mutex<HashMap<MirrorKey, Rehydrated>>> =
+    LazyLock::new(Default::default);
+
 /// Read the keyed guard's host evidence on the blocking pool before probing a pane.
 #[cfg(unix)]
 pub fn mirror_evict_admitted(
@@ -424,8 +437,40 @@ pub fn mirror_evict_admitted(
             .or(channel_hint)
             .unwrap_or(0);
         let hashes = provider_hashes(shared, provider).await;
+        use super::pg_wakeup::{Subscription, Topic, subscribe};
         use tracing::Instrument as _;
-        let label = if MIRROR_TIMEOUT_PASS.with_borrow(Option::is_some) {
+        let scheduled = MIRROR_TIMEOUT_PASS.with_borrow(Option::is_some);
+        let cache = || {
+            REHYDRATE_HOST_CACHE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let sample = if scheduled && let (Some(pool), Some(epoch)) = (&shared.pg_pool, &epoch) {
+            let key = (
+                Subscription::pool_key(pool),
+                provider.as_str().to_owned(),
+                tmux_name.to_owned(),
+            );
+            let wake = subscribe(pool, Topic::PresenceUnbound);
+            let mut entries = cache();
+            if entries.len() > 4096 {
+                entries.retain(|_, (_, _, _, w)| w.unchanged());
+            }
+            if let Some((id, keys, prior, listener)) = entries.get(&key)
+                && *id == channel
+                && *keys == hashes
+                && prior == epoch
+                && listener.listener().ptr_eq(&wake.listener())
+                && listener.unchanged()
+            {
+                return Some(tmux_admission());
+            }
+            entries.remove(&key);
+            Some((key, (channel, hashes.clone(), epoch.clone(), wake)))
+        } else {
+            None
+        };
+        let label = if scheduled {
             "host_defer.mirror.rehydrate"
         } else {
             "host_defer.mirror"
@@ -439,7 +484,12 @@ pub fn mirror_evict_admitted(
             tmux_name,
         );
         match super::inflight::mirror_host_for_lookup(&lookup, provider, channel, &key, tmux_name) {
-            Some(HostKind::Tmux) => Some(tmux_admission()),
+            Some(HostKind::Tmux) => {
+                if let Some((key, entry)) = sample {
+                    cache().insert(key, entry);
+                }
+                Some(tmux_admission())
+            }
             Some(HostKind::Herdr) => {
                 let nonce = match lookup {
                     HostedLookup::Found(row) => match row.record {

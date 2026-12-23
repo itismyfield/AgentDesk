@@ -36,6 +36,13 @@ async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg(
     let rig = Rig::new_on(make, channel, true, false).await;
     let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
+    use crate::services::discord::pg_wakeup::{Topic, subscribe};
+    use crate::services::tui_o::writer::host::HostIo as _;
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    let mut wake = subscribe(pool, Topic::PresenceUnbound);
+    tokio::time::timeout(Duration::from_secs(5), wake.changed())
+        .await
+        .unwrap();
     let worker = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, channel);
     let io = test_host::over(rig.shared.clone(), Duration::ZERO, None);
     let reading = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel).await;
@@ -54,6 +61,7 @@ async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg(
     assert!(supervisor > 0);
     assert_eq!(count("turn_presence.missing"), 0);
     let published = count("turn_presence.publish.revalidate");
+    let mut due = io.presence_due();
     let producer = host::test_io::read_missing_producer(&io, channel, ShadowProvider::Claude).await;
     assert!(producer.is_some());
     assert!(count("turn_presence.missing") > 0);
@@ -62,6 +70,19 @@ async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg(
     assert_eq!(count("turn_presence.read"), 0);
     assert_eq!(count("turn_presence.unbound"), 0);
     assert_eq!(count("turn_presence.publish"), 0);
+    assert!(!due());
+    sqlx::query(
+        "INSERT INTO sessions (session_key,channel_id,status) VALUES ('parked', $1, 'turn_active')",
+    )
+    .bind(channel.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), wake.changed())
+        .await
+        .unwrap();
+    assert!(due());
+    assert!(!due());
     drop(capture);
 
     let shared = rig.shared.clone();

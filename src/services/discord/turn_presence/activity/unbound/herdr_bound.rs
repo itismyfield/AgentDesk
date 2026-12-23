@@ -5,35 +5,54 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::discord::SharedData;
+use crate::services::session_host::thread_host::{
+    ReattachRoute, reattach_route, reattach_route_is_current,
+};
 use poise::serenity_prelude::ChannelId;
-use std::sync::Arc;
 
 /// The logical session of this node's Bound Herdr execution on `channel` once a reconcile admitted
 /// it, judged as a claimed watcher would be; `None` leaves the channel to the Unbound read.
 pub async fn admitted(
-    shared: &Arc<SharedData>,
+    shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
-    use crate::services::session_host::thread_host::{reattach_route, reattach_route_is_current};
-    let route = reattach_route(channel.get())?;
-    let token_hash = &shared.token_hash;
+    read_admitted(shared, provider, channel)
+        .await
+        .map(|(name, _, _)| name)
+}
+
+pub(super) async fn read_admitted(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<(String, HostedObservation, ReattachRoute)> {
+    let id = channel.get();
+    let route = reattach_route(id)?;
+    let pool = shared.pg_pool.as_ref()?;
     let channel_text = channel.to_string();
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: token_hash,
-        channel_id: &channel_text,
-    };
-    let key = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity,
-    };
-    let HostedLookup::Found(found) = load_hosted_execution_pg(shared.pg_pool.as_ref()?, key).await
-    else {
+    let key = canonical_key(shared, provider, &channel_text);
+    let HostedLookup::Found(found) = load_hosted_execution_pg(pool, key).await else {
         return None;
     };
-    reattach_route_is_current(channel.get(), provider, &route).then_some(())?;
-    admitted_at(shared, provider, channel, &found, &route.endpoint)
+    reattach_route_is_current(id, provider, &route).then_some(())?;
+    let name = admitted_at(shared, provider, channel, &found, &route.endpoint)?;
+    Some((name, found, route))
+}
+
+pub(super) fn canonical_key<'a>(
+    shared: &'a SharedData,
+    provider: &'a ProviderKind,
+    channel_id: &'a str,
+) -> HostedLookupKey<'a> {
+    HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &shared.token_hash,
+            channel_id,
+        },
+    }
 }
 
 pub(super) fn admitted_at(

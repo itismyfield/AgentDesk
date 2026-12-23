@@ -130,8 +130,18 @@ type Results = BTreeMap<i64, RowResult>;
 /// it counted.
 #[derive(Default)]
 struct Pass {
+    quiet: BTreeMap<bool, QuietPass>,
     results: Results,
     holds: Option<Result<usize, String>>,
+}
+
+use crate::services::discord::pg_wakeup::{Subscription, Topic, subscribe};
+struct QuietPass {
+    wake: Subscription,
+    node: String,
+    root: Option<std::path::PathBuf>,
+    endpoints: &'static crate::services::session_host::herdr_registry::HerdrRegistry,
+    admitted: Vec<(u64, HostedExecution, ReattachRoute, Reconnect)>,
 }
 
 type PassStore = Arc<Mutex<Pass>>;
@@ -198,13 +208,17 @@ pub fn reconnect_restarted_herdr_with_shared(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
 ) {
-    reconnect_pass(shared, provider, &pass_store());
+    reconnect_pass(shared, provider, &pass_store(), false);
+}
+pub fn reconnect_restarted_herdr_forced(shared: &Arc<SharedData>, provider: &ProviderKind) {
+    reconnect_pass(shared, provider, &pass_store(), true);
 }
 
 fn reconnect_pass(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     store: &Mutex<Pass>,
+    force: bool,
 ) {
     let codex = *provider == ProviderKind::Codex;
     if codex && !crate::services::turn_host::herdr_turn_switched_on_for(provider) {
@@ -227,6 +241,32 @@ fn reconnect_pass(
     ) else {
         return;
     };
+    let wake = subscribe(pool, Topic::PresenceUnbound);
+    let root = crate::config::runtime_root();
+    let endpoints = herdr_endpoints();
+    let previous = with_pass(store, |pass| pass.quiet.remove(&codex));
+    if !force
+        && let Some(q) = previous
+        && q.node == node
+        && q.root == root
+        && std::ptr::eq(q.endpoints, endpoints)
+        && q.wake.listener().ptr_eq(&wake.listener())
+        && q.wake.unchanged()
+        && q.admitted.iter().all(|(id, record, route, result)| {
+            thread_host::reattach_route_is_current(*id, provider, route)
+                && admission(*id, record) == Some(*result)
+        })
+    {
+        with_pass(store, |pass| pass.quiet.insert(codex, q));
+        return;
+    }
+    let mut quiet = QuietPass {
+        wake,
+        node: node.clone(),
+        root,
+        endpoints,
+        admitted: Vec::new(),
+    };
     let rows = match runtime.block_on(list_local_herdr_rows_pg(
         pool,
         &node,
@@ -238,7 +278,7 @@ fn reconnect_pass(
             return;
         }
     };
-    resolve_unplaced_rows(&runtime, shared, pool, &node, codex);
+    let settled = resolve_unplaced_rows(&runtime, shared, pool, &node, codex);
     // Pruning drops old Bound observations once their rows are Retired.
     let incomplete: BTreeSet<_> = rows
         .iter()
@@ -355,9 +395,23 @@ fn reconnect_pass(
             complete(record, actor);
             continue;
         }
+        if matches!(
+            result.reconnect,
+            Reconnect::Published | Reconnect::AwaitingOwnClear
+        ) && let Ok(id) = record.owner.channel_id.parse()
+            && let Some(route) = thread_host::reattach_route(id)
+        {
+            quiet
+                .admitted
+                .push((id, record.clone(), route, result.reconnect));
+        }
         after.insert(row.session_id(), result);
     }
+    let settled = settled && after.len() == quiet.admitted.len();
     with_pass(store, |pass| {
+        if settled {
+            pass.quiet.insert(codex, quiet);
+        }
         // The other pass's rows keep their results; a row gone from the listing is dropped.
         let listed = |id: &i64| rows.iter().any(|row| row.session_id() == *id);
         pass.results
@@ -393,13 +447,13 @@ fn resolve_unplaced_rows(
     pool: &PgPool,
     node: &str,
     codex: bool,
-) {
+) -> bool {
     use crate::services::herdr_launch::unplaced::{Unplaced, quiet, resolve_unplaced};
     let rows = match runtime.block_on(list_local_unplaced_pending_pg(pool, node)) {
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(%error, "herdr unplaced: rows unreadable");
-            return;
+            return false;
         }
     };
     let root = crate::config::runtime_root().map(|root| root.display().to_string());
@@ -427,7 +481,7 @@ fn resolve_unplaced_rows(
             continue;
         }
         let Some(host) = crate::services::claude::herdr_turn::boot_launch_host() else {
-            return;
+            return false;
         };
         let channel = crate::services::discord::ChannelId::new(channel);
         let Ok(lease) = crate::services::discord::session_transition::UnplacedLease::try_acquire(
@@ -447,6 +501,7 @@ fn resolve_unplaced_rows(
         };
         runtime.block_on(resolve_unplaced(&lease, &target));
     }
+    !rows.iter().any(|row| codex_row(&row.record) == codex)
 }
 
 /// Whether `nonce` was not tried in the last half minute; trying it now records the time.
