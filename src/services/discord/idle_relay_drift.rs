@@ -1,11 +1,8 @@
 use std::time::{Duration, Instant};
 
-pub const DRIFT_STATE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
 #[derive(Debug)]
 pub struct DriftState {
     first_seen_at: Instant,
-    pub last_touched_at: Instant,
     last_warn_at: Option<Instant>,
     suppressed_count: u64,
 }
@@ -14,7 +11,6 @@ impl DriftState {
     pub fn new(now: Instant) -> Self {
         Self {
             first_seen_at: now,
-            last_touched_at: now,
             last_warn_at: None,
             suppressed_count: 0,
         }
@@ -37,7 +33,6 @@ pub struct WarnDecision {
 /// Pure rate-limiter core (time injected) so the suppression policy is unit
 /// testable without wall-clock dependence. Mutates `state` in place.
 pub fn decide_drift_warn(state: &mut DriftState, now: Instant, interval: Duration) -> WarnDecision {
-    state.last_touched_at = now;
     let drift_age_secs = now.saturating_duration_since(state.first_seen_at).as_secs();
     let elapsed = now.saturating_duration_since(state.last_warn_at.unwrap_or(now));
     let emit = state.last_warn_at.is_none() || elapsed >= interval;

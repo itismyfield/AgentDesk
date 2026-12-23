@@ -6,69 +6,6 @@
 //! `gateway`, `long_send_rollback`, `bridge_gateway`, `terminal_delivery` and
 //! `turn_output_controller` all reference it unguarded, so the gate broke every
 //! non-unix build (34 errors, nightly red for 5 days).
-//! #3089 A0 — behavior-preserving disposition policy for the
-//! `ReplaceLongMessageOutcome` returned by `replace_long_message_raw_with_outcome`.
-//!
-//! The terminal-delivery surfaces (tmux_watcher, session_relay_sink,
-//! standby_relay) each `match` on that outcome and pick three load-bearing
-//! decisions that the #3089 controller cutover must preserve exactly:
-//!
-//!   1. relay_ok          — is the response considered delivered/committed?
-//!   2. retry_from_offset — must the watcher reset the offset and retry the
-//!                          SAME range after a retry-safe transient failure?
-//!   3. preserve_original — after `SentFallbackAfterEditFailure` the original
-//!                          msg_id is NEVER deleted (#2757): a transient edit
-//!                          failure must not vacuum a message that may already
-//!                          hold streamed assistant content.
-//!
-//! Before #3089 these decisions were inline literals at each call site, so a
-//! cutover could silently drop `retry_from_offset = true` or re-introduce the
-//! #2757 deletion with every test staying green. Folding them into these pure,
-//! production-CALLED functions makes the A0 characterization tests pin the real
-//! behavior. The extraction is strictly behavior-preserving — every returned
-//! value equals the literal the call site previously assigned.
-
-use super::formatting::ReplaceLongMessageOutcome;
-
-/// Variant discriminant of the `Result<ReplaceLongMessageOutcome, _>` the
-/// surfaces match on. Lets the pure policy decide disposition from the variant
-/// alone, while the call sites keep destructuring the payload fields they log.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReplaceOutcomeKind {
-    EditedOriginal,
-    SentFallbackAfterEditFailure,
-    PartialContinuationFailure,
-    TransportError,
-}
-
-impl ReplaceOutcomeKind {
-    /// Classify the `Result<ReplaceLongMessageOutcome, _>` exactly as the
-    /// surfaces' `match` arms do. Production calls this so the watcher's
-    /// relay-plan decision is derived from the real outcome, not a hardcoded
-    /// variant.
-    pub fn of<E>(result: &Result<ReplaceLongMessageOutcome, E>) -> Self {
-        match result {
-            Ok(ReplaceLongMessageOutcome::EditedOriginal) => Self::EditedOriginal,
-            Ok(ReplaceLongMessageOutcome::SentFallbackAfterEditFailure { .. }) => {
-                Self::SentFallbackAfterEditFailure
-            }
-            Ok(ReplaceLongMessageOutcome::PartialContinuationFailure { .. }) => {
-                Self::PartialContinuationFailure
-            }
-            Err(_) => Self::TransportError,
-        }
-    }
-}
-
-/// Watcher relay disposition: the two flags the tmux_watcher relay loop sets
-/// before its post-relay `if relay_ok` / `if retry_terminal_delivery_from_offset`
-/// branches. `retry_offset` maps to the loop's
-/// `retry_terminal_delivery_from_offset`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct WatcherTerminalRelayPlan {
-    pub(super) relay_ok: bool,
-    pub(super) retry_offset: bool,
-}
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,34 +182,6 @@ pub fn classify_watcher_send_failure(
     classify_watcher_send_failure_message(&error.to_string())
 }
 
-/// The watcher's base post-edit disposition for each outcome of
-/// `replace_long_message_raw_with_outcome`. Committed edit/fallback outcomes do
-/// not retry; uncommitted failures still need concrete error classification
-/// before production code rewinds.
-pub(super) fn watcher_terminal_relay_plan(kind: ReplaceOutcomeKind) -> WatcherTerminalRelayPlan {
-    match kind {
-        // Committed in their own arms (edit consumed / fallback preserved the
-        // original): the watcher does not touch the two flags there, so the plan
-        // is the loop's initial state.
-        ReplaceOutcomeKind::EditedOriginal | ReplaceOutcomeKind::SentFallbackAfterEditFailure => {
-            WatcherTerminalRelayPlan {
-                relay_ok: true,
-                retry_offset: false,
-            }
-        }
-        // Partial continuation failures are retry-safe only after their sender
-        // reports successful cleanup. TransportError alone is not proof that no
-        // bytes landed; callers must classify the concrete error surface before
-        // applying this retry plan.
-        ReplaceOutcomeKind::PartialContinuationFailure | ReplaceOutcomeKind::TransportError => {
-            WatcherTerminalRelayPlan {
-                relay_ok: false,
-                retry_offset: true,
-            }
-        }
-    }
-}
-
 /// #2757 disposition for the `SentFallbackAfterEditFailure` arm shared by
 /// session_relay_sink and standby_relay: after a fallback send the original
 /// msg_id is preserved (never deleted) and the turn is still treated as
@@ -301,95 +210,12 @@ impl EditFailFallbackDisposition {
 
 #[cfg(test)]
 mod a0_replace_outcome_policy_tests {
-    //! #3089 A0 — characterization of the production disposition policy that
-    //! tmux_watcher, session_relay_sink and standby_relay all now CALL. These
-    //! assertions exercise the real functions (not a re-stated branch), so the
-    //! codex-listed mutations break them:
-    //!   * deleting `retry_offset = true` (now sourced
-    //!     from `watcher_terminal_relay_plan`) flips the High-1 assertion;
-    //!   * re-introducing the #2757 delete (`deletes_original` -> true) or
-    //!     dropping the delivered status flips the High-2 assertions.
-    use super::super::formatting::ReplaceLongMessageOutcome;
     use super::{
-        EditFailFallbackDisposition, ReplaceOutcomeKind, WatcherSendFailureClass,
+        EditFailFallbackDisposition, WatcherSendFailureClass,
         classify_watcher_send_failure_message, classify_watcher_send_failure_status,
         edit_fail_fallback_disposition, strip_watcher_send_failure_class_marker,
-        watcher_send_failure_classified_message, watcher_terminal_relay_plan,
+        watcher_send_failure_classified_message,
     };
-
-    fn partial_continuation() -> ReplaceLongMessageOutcome {
-        ReplaceLongMessageOutcome::PartialContinuationFailure {
-            sent_chunks: 1,
-            total_chunks: 3,
-            failed_chunk_index: 1,
-            sent_continuation_message_ids: vec![10],
-            cleanup_errors: vec![],
-            error: "boom".to_string(),
-        }
-    }
-
-    // -- High 1: tmux_watcher relay disposition -------------------------------
-
-    #[test]
-    fn a0_of_classifies_each_result_arm_like_the_watcher_match() {
-        let edited: Result<ReplaceLongMessageOutcome, String> =
-            Ok(ReplaceLongMessageOutcome::EditedOriginal);
-        let fallback: Result<ReplaceLongMessageOutcome, String> =
-            Ok(ReplaceLongMessageOutcome::SentFallbackAfterEditFailure {
-                edit_error: "e".to_string(),
-                replacement_anchor: None,
-            });
-        let partial: Result<ReplaceLongMessageOutcome, String> = Ok(partial_continuation());
-        let err: Result<ReplaceLongMessageOutcome, String> = Err("transport".to_string());
-
-        assert_eq!(
-            ReplaceOutcomeKind::of(&edited),
-            ReplaceOutcomeKind::EditedOriginal
-        );
-        assert_eq!(
-            ReplaceOutcomeKind::of(&fallback),
-            ReplaceOutcomeKind::SentFallbackAfterEditFailure
-        );
-        assert_eq!(
-            ReplaceOutcomeKind::of(&partial),
-            ReplaceOutcomeKind::PartialContinuationFailure
-        );
-        assert_eq!(
-            ReplaceOutcomeKind::of(&err),
-            ReplaceOutcomeKind::TransportError
-        );
-    }
-
-    #[test]
-    fn a0_uncommitted_failures_are_offset_retry_signals() {
-        // Not committed, retry the SAME range from the reset offset. Deleting
-        // `retry_... = true` from the production plan makes these assertions fail.
-        let plan = watcher_terminal_relay_plan(ReplaceOutcomeKind::PartialContinuationFailure);
-        assert!(!plan.relay_ok, "partial send is NOT a terminal commit");
-        assert!(
-            plan.retry_offset,
-            "partial send MUST reset the offset and retry the same range"
-        );
-        let transport = watcher_terminal_relay_plan(ReplaceOutcomeKind::TransportError);
-        assert!(!transport.relay_ok, "a transport error is not committed");
-        assert!(
-            transport.retry_offset,
-            "a transport error MUST reset the offset and retry the same range"
-        );
-    }
-
-    #[test]
-    fn a0_committed_arms_never_request_offset_retry() {
-        // If a mutation made a committed arm retry, or made it not-ok, these fail.
-        let edited = watcher_terminal_relay_plan(ReplaceOutcomeKind::EditedOriginal);
-        assert!(edited.relay_ok, "an edited original is committed");
-        assert!(!edited.retry_offset);
-
-        let fallback =
-            watcher_terminal_relay_plan(ReplaceOutcomeKind::SentFallbackAfterEditFailure);
-        assert!(fallback.relay_ok, "a preserved fallback is committed");
-        assert!(!fallback.retry_offset);
-    }
 
     #[test]
     fn watcher_send_failure_status_classifies_transient_vs_permanent_4154() {

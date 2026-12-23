@@ -43,7 +43,6 @@ pub(crate) use adk_discord::services::discord::host_liveness;
 pub(crate) mod host_teardown_fixture_test_host;
 pub(crate) use adk_discord::services::discord::host_teardown_gate;
 pub(crate) use adk_discord::services::discord::http;
-use adk_discord::services::discord::idle_relay_drift;
 use adk_discord::services::discord::inflight;
 use adk_discord::services::discord::mailbox_finish;
 use adk_discord::services::discord::mailbox_probe;

@@ -308,11 +308,6 @@
       "count": 1
     },
     {
-      "path": "src/services/discord/turn_view_reconciler/orphan_sweep.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/discord/turn_view_reconciler/resolution.rs",
       "lint": "too_many_arguments",
       "count": 1
