@@ -26,8 +26,8 @@ report_failed_tests() {
 # Keep the unittest command lines intact for callers that extract their modules.
 # The child keeps its original traps and stdout; wait for tee before reading the log.
 capture_script_check_stderr() {
-  script_check_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-script-checks.XXXXXX")
-  trap 'rm -f -- "$script_check_dir"/*; command -p rmdir "$script_check_dir"' EXIT
+  script_check_dir=$(mktemp -d "${TMPDIR:-/tmp}/sc.XXXXXX")
+  trap 'rm -rf -- "$script_check_dir"' EXIT
   local -a stages
   if SCRIPT_CHECK_CAPTURE_PARENT=$$ SCRIPT_CHECK_CAPTURE_DIR="$script_check_dir" \
       "$BASH" "${BASH_SOURCE[0]}" "$@" 2>&1 >&3 3>&- | tee "$script_check_dir/stderr" >&2 3>&-; then
@@ -204,7 +204,7 @@ elif [ "$#" -gt 0 ]; then
 fi
 else
   script_check_inputs_loaded=1
-  [ ! -f "$script_check_dir/inventory" ] || _module_inventory_refreshed=1
+  [ ! -f "${script_check_dir%/*}/inventory" ] || _module_inventory_refreshed=1
 fi
 SCRIPT_CHECK_LIST="${SCRIPT_CHECK_LIST:-}"
 script_check_self_tests_only="${SCRIPT_CHECK_SELF_TESTS_ONLY:-}"
@@ -316,7 +316,7 @@ report_script_check_failure() {
   if [ "$BASH_SUBSHELL" -eq 0 ]; then
     script_check_timing_end "$status"
     if [[ -n "$script_check_worker" && -n "$_module_inventory_refreshed" ]]; then
-      : > "$script_check_dir/inventory"
+      : > "${script_check_dir%/*}/inventory"
     fi
   fi
   # The parent reports failed pipelines/subshells once. Expected negatives in
@@ -358,34 +358,116 @@ if [ -n "$SCRIPT_CHECK_SHARD$SCRIPT_CHECK_LIST$script_check_self_tests_only$scri
   trap script_check_guard DEBUG
 fi
 
-run_single_check_file() {
-  local rc failed
+script_check_groups_busy() {
+  local group
+  for group in $1; do
+    [[ "$2" != *" $group "* ]] || return 0
+  done
+  return 1
+}
+
+start_check_worker() {
+  local dir="$script_check_dir/w-$1" summary=""
+  mkdir -p "$dir/t"
+  : > "$dir/stdout"
+  : > "$dir/stderr"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || summary="$dir/summary"
+  set -m
+  TMPDIR="$dir/t" GITHUB_STEP_SUMMARY="$summary" SCRIPT_CHECK_WORKER_PARENT=$$ \
+    SCRIPT_CHECK_SHARD="$SCRIPT_CHECK_SHARD" "$BASH" \
+    -c 'source "$1" "$2" "$3" "$4"' script-check-worker "${BASH_SOURCE[0]}" \
+    "${check_queue[$1]}" "$dir" "${check_shards[$1]}" \
+    </dev/null >"$dir/stdout" 2>"$dir/stderr" 5<&- 6<&- &
+  check_pids[$1]=$!
+  set +m
+}
+
+stop_check_workers() {
+  local pid
+  trap - ERR EXIT INT TERM
+  for pid in $(jobs -pr); do kill -s TERM -- "-$pid" 2>/dev/null || true; done
+  exit "$1"
+}
+
+finish_check_worker() {
+  local dir="$script_check_dir/w-$1" rc="${check_statuses[$1]}" failed
+  if [ -s "$dir/summary" ]; then
+    cat "$dir/summary" >> "$GITHUB_STEP_SUMMARY" || true
+  fi
+  if [ "$rc" -ne 0 ]; then
+    [ "$first_rc" -ne 0 ] || first_rc=$rc
+    if [ -f "$dir/failed" ] && IFS= read -r failed < "$dir/failed"; then
+      report_failed_tests "$dir/stderr"
+      failures+="${failures:+ | }$failed"
+    else
+      echo "ERROR: ${check_queue[$1]} ended with status $rc before reporting a result" >&2
+      check_stop=1
+    fi
+  fi
+  rm -rf -- "$dir" || true
+}
+
+run_check_queue() {
+  local total=${#check_queue[@]} jobs="${SCRIPT_CHECK_JOBS:-4}" head=0 streaming="" idx live busy running
+  local -a check_pids=() check_statuses=()
+  if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
+    CURRENT_CHECK="check queue"
+    echo "ERROR: invalid SCRIPT_CHECK_JOBS '$jobs' (expected positive integer)" >&2
+    exit 1
+  fi
   : > "$script_check_dir/per_check"
-  : > "$script_check_dir/failed"
-  if SCRIPT_CHECK_WORKER_PARENT=$$ SCRIPT_CHECK_SHARD="$SCRIPT_CHECK_SHARD" "$BASH" \
-      -c 'source "$1" "$2" "$3" "$4"' script-check-worker "${BASH_SOURCE[0]}" \
-      "$1" "$script_check_dir" "$2" 2>&1 >&3 3>&- | {
-    tee "$script_check_dir/check_stderr" || {
-      rc=$?
-      : > "$script_check_dir/capture_failed"
-      exit "$rc"
-    }
-  } >&2 3>&-; then
-    return 0
-  else
-    rc=$?
+  if [ "$total" -gt 1 ] && [ "$jobs" -gt 1 ]; then
+    export SCRIPT_CHECK_INNER_JOBS="${SCRIPT_CHECK_INNER_JOBS:-2}"
+    ! command -v rustup >/dev/null 2>&1 || rustc --version >/dev/null 2>&1 || true
   fi
-  if [ -f "$script_check_dir/capture_failed" ] || ! IFS= read -r failed < "$script_check_dir/failed"; then
-    trap - ERR EXIT
-    exit "$rc"
-  fi
-  report_failed_tests "$script_check_dir/check_stderr"
-  [ "$first_rc" -ne 0 ] || first_rc=$rc
-  failures+="${failures:+ | }$failed"
+  trap 'stop_check_workers 130' INT
+  trap 'stop_check_workers 143' TERM
+  while [ "$head" -lt "$total" ]; do
+    live="$(jobs -pr)" busy=" " running=0
+    for ((idx = head; idx < total; idx++)); do
+      if [ -z "${check_pids[$idx]:-}" ] || [ -n "${check_statuses[$idx]:-}" ]; then continue; fi
+      if script_check_contains "${check_pids[$idx]}" "$live"; then
+        running=$((running + 1)) busy+="${check_groups[$idx]} "
+      else
+        check_statuses[$idx]=0
+        wait "${check_pids[$idx]}" || check_statuses[$idx]=$?
+      fi
+    done
+    for ((idx = head; idx < total; idx++)); do
+      if [ -n "$check_stop" ] || [ "$running" -ge "$jobs" ]; then break; fi
+      [ -z "${check_pids[$idx]:-}" ] || continue
+      if ! script_check_groups_busy "${check_groups[$idx]}" "$busy"; then
+        start_check_worker "$idx"
+        running=$((running + 1))
+      fi
+      busy+="${check_groups[$idx]} "
+    done
+    while [ "$head" -lt "$total" ]; do
+      if [ -z "${check_pids[$head]:-}" ]; then
+        [ -n "$check_stop" ] || break
+        head=$((head + 1))
+        continue
+      fi
+      if [ "$streaming" != "$head" ]; then
+        exec 5<"$script_check_dir/w-$head/stdout" 6<"$script_check_dir/w-$head/stderr"
+        streaming=$head
+      fi
+      cat <&5
+      cat <&6 >&2
+      [ -n "${check_statuses[$head]:-}" ] || break
+      finish_check_worker "$head"
+      head=$((head + 1))
+    done
+    [ "$head" -ge "$total" ] || sleep 0.2
+  done
+  exec 5<&- 6<&-
+  trap - INT TERM
 }
 
 run_registered_checks() {
-  local check_file first_rc=0 failures="" selected_shard="" script_check_select_fragment=""
+  local check_file first_rc=0 failures="" selected_shard="" script_check_select_fragment="" check_stop=""
+  local serial_group='# serial-group: ([a-z][a-z -]*)'
+  local -a check_queue=() check_shards=() check_groups=()
   if [ -n "$script_check_worker" ]; then
     check_files=("$script_check_worker")
   fi
@@ -403,16 +485,30 @@ run_registered_checks() {
     # shellcheck source=/dev/null
     source "$check_file"
     if [ -n "$script_check_worker" ]; then exit 0; fi
-    if [ -n "$selected_shard" ]; then run_single_check_file "$check_file" "$selected_shard" 3>&1; fi
+    if [ -n "$selected_shard" ]; then
+      check_queue+=("$check_file") check_shards+=("$selected_shard")
+      if [[ "$(<"$check_file")" =~ $serial_group ]]; then
+        check_groups+=("${BASH_REMATCH[1]}")
+      else
+        check_groups+=("")
+      fi
+    fi
   done
   if [[ -n "$script_check_title" && "$CURRENT_CHECK" != "$script_check_title" ]]; then
     echo "ERROR: unknown check '$script_check_title'" >&2
     exit 1
   fi
+  if [ "${#check_queue[@]}" -gt 0 ]; then
+    trap - DEBUG
+    run_check_queue
+    trap script_check_guard DEBUG
+  fi
   if [ "$first_rc" -ne 0 ]; then
-    printf 'FAILED_CHECKS: %s\n' "$failures"
-    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-      printf 'FAILED_CHECKS: %s\n' "$failures" >> "$GITHUB_STEP_SUMMARY" || true
+    if [ -n "$failures" ]; then
+      printf 'FAILED_CHECKS: %s\n' "$failures"
+      if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        printf 'FAILED_CHECKS: %s\n' "$failures" >> "$GITHUB_STEP_SUMMARY" || true
+      fi
     fi
     trap - ERR EXIT
     exit "$first_rc"

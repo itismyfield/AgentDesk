@@ -247,7 +247,7 @@ class SweepReuse(Fixture):
                     "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
         names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
                  "Non-lib tests", "Lint runner", "CI required", "fake_e2e / Fake Discord and Herdr", "Script checks runner",
-                 *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2", "contracts3", "e2e"))]
+                 *(f"Script checks runner ({shard})" for shard in ("guards", "contracts"))]
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
         self.audit_job = self.jobs[2]
         self.audit_job["steps"] = [

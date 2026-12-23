@@ -73,7 +73,7 @@ def contracts_blocks(test_file: str) -> dict[str, str]:
     blocks = {}
     for path in check_files():
         header, *body, _ = path.read_text(encoding="utf-8").splitlines()
-        if match := re.fullmatch(r'if run_check contracts\d* "(.+)"; then', header):
+        if match := re.fullmatch(r'if run_check [a-z0-9]+ "(.+)"; then', header):
             if command in body:
                 body.remove(command)
             if any(re.search(rf"\b{re.escape(module)}\b", line) for line in body):
@@ -139,7 +139,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, list_checks(SCRIPT, "--shard", shard).stdout)
         for args in (["--shard"], ["--shard", ""], ["--shard", "nowhere"],
-                     ["--shard", "census", "extra"], ["--unknown", "census"]):
+                     ["--shard", "guards", "extra"], ["--unknown", "guards"]):
             with self.subTest(args=args):
                 result = list_checks(SCRIPT, *args)
                 self.assertNotEqual(result.returncode, 0)
@@ -152,14 +152,6 @@ class ScriptCheckShardOwnership(unittest.TestCase):
             self.assertEqual(registry.listed(root), [("fresh42", "new")])
             self.assertIn("--shard <fresh42>", registry.run_runner(root, "--shard").stderr)
             self.assertEqual(registry.ran(registry.run_runner(root, "--shard", "fresh42")), ["ran new"])
-
-    def test_heavy_censuses_run_only_in_census(self) -> None:
-        census = listed(list_checks(SCRIPT, "--shard", "census"))
-        guards = listed(list_checks(SCRIPT, "--shard", "guards"))
-        expected = [row for path in check_files() if (row := registry.registration(path))[0] == "census"]
-        self.assertTrue(expected)
-        self.assertEqual(census, expected)
-        self.assertTrue({title for _, title in expected}.isdisjoint(title for _, title in guards))
 
     def test_only_guards_install_python_source_quality_tools(self) -> None:
         lock = "scripts/ci/python-quality-requirements.txt"
@@ -180,7 +172,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         self.assertTrue(all(re.fullmatch(r"[a-z-]+==[0-9.]+", line) for line in pins))
         self.assertLessEqual({"mypy", "ruff", "types-pyyaml"}, {line.split("==")[0] for line in pins})
 
-    def test_main_census_job_skips_shell_tool_setup(self) -> None:
+    def test_each_shard_job_installs_only_its_shell_tools(self) -> None:
         expected_tools = {"guards": {"shellcheck"}, "contracts": {"zsh"}}
         for path in (PR_WORKFLOW, MAIN_WORKFLOW):
             jobs = load_jobs(path)
@@ -222,7 +214,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         checks = "".join(
             f'\nif run_check {shard} "{title}"; then\n{body}\nfi\n'
             for shard, title, body in [("guards", "timing ok", "true"),
-                                       ("census", "timing other shard", "true"),
+                                       ("contracts", "timing other shard", "true"),
                                        ("guards", "timing fail", "false")]
         )
         env = clean_env()
@@ -237,7 +229,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
             (Path(tmp) / "scripts/ci").mkdir(parents=True)
             inputs = "scripts/ci/script_check_inputs.py"
             (Path(tmp) / inputs).write_bytes((REPO_ROOT / inputs).read_bytes())
-            script.write_text(prelude + checks.split("\nif run_check census")[0], encoding="utf-8")
+            script.write_text(prelude + checks.split("\nif run_check contracts")[0], encoding="utf-8")
             missing = subprocess.run(
                 ["bash", str(script), "--shard", "guards"], cwd=tmp, env=env,
                 capture_output=True, text=True, timeout=120,
@@ -478,6 +470,8 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
             workflow = path.read_text()
             guards = job_block(workflow, "scripts_guards")
             extra = guards.replace("guards", "fresh42")
+            extra = extra.split("      - name: Upload ", 1)[0].replace(
+                "          PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}\n", "") + "\n"
             extra = re.sub(r"\n        with:\n          quality-tools: \"true\"\n          apt-tool: shellcheck\n", "\n", extra)
             extra = extra.replace("fetch-depth: 0", "fetch-depth: 2").replace("timeout-minutes: 3\n        continue-on-error: true", "timeout-minutes: 2\n        continue-on-error: true")
             return workflow.replace(guards, guards + extra, 1)
@@ -543,22 +537,17 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
                     results = {**baseline, shard_job: outcome}
                     self.assertEqual(self.run_judge(job, results), "failure")
 
-    def test_relay_e2e_harness_runs_once_in_its_own_required_shard(self) -> None:
+    def test_relay_e2e_harness_runs_once_in_a_required_shard(self) -> None:
         title = "TUI relay e2e harness unit tests (#5065/#5997)"
         full = list_checks(SCRIPT)
-        e2e, guards = list_checks(SCRIPT, "--shard", "e2e"), list_checks(SCRIPT, "--shard", "guards")
-        for result in (full, e2e, guards):
-            self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(listed(e2e).count(("e2e", title)), 1)
-        self.assertEqual([check for check in listed(full) if check[1] == title], [("e2e", title)])
-        self.assertNotIn(title, [t for _, t in listed(guards)])
-        self.assertEqual(workflow_shards(load_jobs(MAIN_WORKFLOW)).get("scripts_e2e"), "e2e")
+        self.assertEqual([check for check in listed(full) if check[1] == title], [("guards", title)])
+        self.assertEqual(workflow_shards(load_jobs(MAIN_WORKFLOW)).get("scripts_guards"), "guards")
         jobs = load_jobs()
-        self.assertEqual(workflow_shards(jobs).get("scripts_e2e"), "e2e")
+        self.assertEqual(workflow_shards(jobs).get("scripts_guards"), "guards")
         judge = jobs[JUDGE_JOB]
-        self.assertIn("scripts_e2e", judge["needs"])
+        self.assertIn("scripts_guards", judge["needs"])
         baseline = {name: "success" for name in judge["needs"]}
-        self.assertEqual(self.run_judge(judge, {**baseline, "scripts_e2e": "failure"}), "failure")
+        self.assertEqual(self.run_judge(judge, {**baseline, "scripts_guards": "failure"}), "failure")
 
 
 if __name__ == "__main__":

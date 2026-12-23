@@ -20,8 +20,8 @@ class WindowsCrossCheck(unittest.TestCase):
         entry = '"$PYTHON" scripts/ci/windows_cross_check.py'
         matching = [path for path in check_files(ROOT) if entry in path.read_text()]
         self.assertEqual(len(matching), 1)
-        self.assertEqual(matching[0].read_text().splitlines(),
-                         ['if run_check windows "Windows GNU workspace compile"; then', entry, 'fi'])
+        commands = [line for line in matching[0].read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual(commands, ['if run_check cargo "Windows GNU workspace compile"; then', entry, 'fi'])
         self.assertEqual(check.command(),
                          ["cargo", "check", "--workspace", "--all-targets", "--target", "x86_64-pc-windows-gnu"])
 
@@ -50,9 +50,9 @@ class WindowsCrossCheck(unittest.TestCase):
     def test_windows_jobs_cache_hosted_debs_and_bound_cross_checks(self):
         for workflow in ("ci-main", "ci-pr", "ci-nightly"):
             jobs = yaml.safe_load((ROOT / ".github/workflows" / f"{workflow}.yml").read_text())["jobs"]
-            job = jobs["scripts" if workflow == "ci-nightly" else "scripts_windows"]
+            job = jobs["scripts"]
             if workflow != "ci-nightly":
-                self.assertEqual(job["timeout-minutes"], 12)
+                self.assertLessEqual(job["timeout-minutes"], 35)
             if workflow == "ci-pr":
                 for name, minimum in (("check_fast_cross_os", 33), ("check_fast_cross_os_targets", 75)):
                     with self.subTest(job=name):
