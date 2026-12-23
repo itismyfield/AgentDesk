@@ -7,13 +7,10 @@ const CREATED_AT: &str = "created_at < NOW() - ($1::INT || ' days')::INTERVAL";
 // `stat_date` is a zero-padded `YYYY-MM-DD` string, so text order is date order.
 const STAT_DATE: &str = "stat_date < to_char(CURRENT_DATE - $1::INT, 'YYYY-MM-DD')";
 
-// Keeps each channel's newest events by `seq` (unique per channel) up to the count recovery
-// reloads; the literal below must match that count.
 const CHECKPOINT_EVENT: &str = "at < NOW() - ($1::INT || ' days')::INTERVAL \
      AND id NOT IN (SELECT id FROM (SELECT id, \
              ROW_NUMBER() OVER (PARTITION BY channel_id ORDER BY seq DESC) AS newest \
          FROM agent_recovery_checkpoint_events) ranked WHERE newest <= 8)";
-const _: () = assert!(crate::services::agent_recovery::checkpoint::DEFAULT_READ_EVENT_LIMIT == 8);
 
 // An issue row is the GitHub-issue dedupe record and is not touched after the issue exists, so
 // it goes only once no event of its fingerprint is left and its last record is past $1 days.

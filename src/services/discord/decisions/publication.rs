@@ -193,13 +193,9 @@ pub(super) async fn reconcile(
         if thread.parent_id != Some(forum) || author != request.provider_bot_id {
             continue;
         }
-        let route = Route::ChannelMessage {
-            channel_id: thread.id,
-            message_id: thread.id.get().into(),
-        };
-        let Ok(starter) = http
-            .fire::<Value>(Request::new(route, LightMethod::Get))
-            .await
+        let starter = thread.id.get().into();
+        let Ok(starter) =
+            crate::services::discord::http::channel_message_value(http, thread.id, starter).await
         else {
             continue;
         };

@@ -536,7 +536,6 @@ mod tests {
                 .with_compact_token_limit(Some(272_000))
                 .with_readonly_mode(true)
                 .with_fast_mode_enabled(Some(false))
-                .with_goals_enabled(Some(true))
                 .with_cwd(Some("/tmp/another"))
                 .with_add_dirs(&["/fixture/private-dir-after"]);
             let mismatch = judge(&key, &changed, nonce).unwrap_err();
@@ -548,7 +547,6 @@ mod tests {
                     "compact_token_limit",
                     "cwd",
                     "fast_mode_enabled",
-                    "goals_enabled",
                     "model",
                     "readonly_mode",
                     "reasoning_effort"

@@ -430,6 +430,7 @@ jobs:
               - 'src/services/discord/task_supervisor.rs'
               - 'src/services/discord/terminal_delivery_custody/**'
               - 'src/services/discord/test_fixtures.rs'
+              - 'src/services/discord/thread_api.rs'
               - 'src/services/discord/tmux_watcher_registry.rs'
               - 'src/services/discord/tmux_watcher_registry/**'
               - 'src/services/discord/tui_direct_abort_marker/**'
