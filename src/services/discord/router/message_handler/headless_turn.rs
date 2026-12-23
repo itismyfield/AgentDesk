@@ -202,7 +202,11 @@ async fn start_reserved_headless_turn_admitted(
     let initial_mode = if early_thread_parent.is_some() {
         ExecutionMode::for_channel(&provider, channel_id.get())
     } else {
-        ExecutionMode::for_request(&provider, channel_id.get(), resolved_channel_name_for_session.as_deref())
+        ExecutionMode::for_request(
+            &provider,
+            channel_id.get(),
+            resolved_channel_name_for_session.as_deref(),
+        )
     };
     let refusal = async || {
         replay_request.host_refusal(

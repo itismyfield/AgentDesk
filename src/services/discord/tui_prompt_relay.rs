@@ -91,11 +91,11 @@ mod source_tick;
 // #5188: session-rotation settle pass (pure planner always compiled + tested).
 mod session_rotation_settle;
 #[cfg(unix)]
+use self::claude_idle_runtime::claude_tui_rehydrate_start_offset;
+#[cfg(unix)]
 pub(super) use self::claude_idle_runtime::resolve_known_tmux_channel_id;
 #[cfg(unix)]
 pub(super) use self::claude_idle_runtime::resolve_rehydrated_claude_tmux_channel_id;
-#[cfg(unix)]
-use self::claude_idle_runtime::claude_tui_rehydrate_start_offset;
 #[cfg(unix)]
 pub(super) use self::claude_idle_runtime::spawn_claude_idle_transcript_relay;
 #[cfg(unix)]
@@ -142,7 +142,9 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
         spawn_codex_idle_rollout_relay(shared.clone());
     }
     #[cfg(unix)]
-    if matches!(provider, ProviderKind::Claude) && !CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED.swap(true, Ordering::AcqRel) {
+    if matches!(provider, ProviderKind::Claude)
+        && !CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED.swap(true, Ordering::AcqRel)
+    {
         spawn_claude_idle_transcript_relay(shared.clone());
     }
 

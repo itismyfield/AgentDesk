@@ -184,7 +184,9 @@ async fn resolve_channel_runtime_for_launch(
         }
     }
     drop(data);
-    let channel_name = channel_name.or_else(|| super::super::adk_session::registered_channel_fallback_name(channel_id, provider));
+    let channel_name = channel_name.or_else(|| {
+        super::super::adk_session::registered_channel_fallback_name(channel_id, provider)
+    });
     let tmux_session_name = if provider.supports_tui_hosting() {
         channel_name
             .as_ref()

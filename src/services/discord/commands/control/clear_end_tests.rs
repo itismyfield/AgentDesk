@@ -148,10 +148,8 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
     .await;
     let archive = ArchiveMock::start(channel.get()).await;
     let http = &archive.discord.http;
-    let preserved = reset_channel_provider_state(
-        http, &shared, &provider, channel, false, false, None,
-    )
-    .await;
+    let preserved =
+        reset_channel_provider_state(http, &shared, &provider, channel, false, false, None).await;
     assert!(matches!(preserved, ManagedReset::Applied(_)));
     assert_eq!(
         stored_selectors(&pool, &managed.key).await.0.as_deref(),
@@ -159,16 +157,8 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
     );
     archive.no_new_archive(0).await;
     sqlx::query("ALTER TABLE sessions ADD CONSTRAINT fixture_no_reset CHECK (claude_session_id IS NOT NULL) NOT VALID").execute(&pool).await.unwrap();
-    let failed = reset_channel_provider_state(
-        http,
-        &shared,
-        &provider,
-        channel,
-        true,
-        false,
-        None,
-    )
-    .await;
+    let failed =
+        reset_channel_provider_state(http, &shared, &provider, channel, true, false, None).await;
     assert!(matches!(failed, ManagedReset::Applied(_)));
     assert_eq!(
         stored_selectors(&pool, &managed.key).await.0.as_deref(),
@@ -179,29 +169,13 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
         .execute(&pool)
         .await
         .unwrap();
-    let reset = reset_channel_provider_state(
-        http,
-        &shared,
-        &provider,
-        channel,
-        true,
-        false,
-        None,
-    )
-    .await;
+    let reset =
+        reset_channel_provider_state(http, &shared, &provider, channel, true, false, None).await;
     assert!(matches!(reset, ManagedReset::Applied(_)));
     assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
     archive.archived_once().await;
-    let repeated = reset_channel_provider_state(
-        http,
-        &shared,
-        &provider,
-        channel,
-        true,
-        false,
-        None,
-    )
-    .await;
+    let repeated =
+        reset_channel_provider_state(http, &shared, &provider, channel, true, false, None).await;
     assert!(matches!(repeated, ManagedReset::Applied(_)));
     archive.no_new_archive(1).await;
     pool.close().await;

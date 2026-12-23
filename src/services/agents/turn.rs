@@ -128,7 +128,9 @@ impl AgentTurnSessionRow {
             thread_channel_id: row.try_get("thread_channel_id")?,
             runtime_channel_id: row.try_get("runtime_channel_id")?,
             host_unsupported: match HostedLookup::from_session_row(row) {
-                HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => Some("execution identity unverified".into()),
+                HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => {
+                    Some("execution identity unverified".into())
+                }
                 _ => None,
             },
             #[cfg(unix)]
