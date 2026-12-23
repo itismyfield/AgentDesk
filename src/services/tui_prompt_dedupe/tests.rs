@@ -474,6 +474,7 @@ fn context_prefixed_relays_do_not_inherit_a_plain_frames_injection_history() {
     let transcript = tempfile::NamedTempFile::new().unwrap();
     let pane = "context-prefixed-relay";
     let plain = idle("ann", "7", "same body");
+    let paste = |text: &str| format!("<pasted_content id=\"dfd9\">\n{text}\n</pasted_content id=\"dfd9\">");
     let observe = |prompt: &str| observe_prompt_by_tmux("claude", pane, prompt);
     assert!(is_discord_relayed_user_prompt(&plain));
     assert_eq!(observe(&plain), PromptObservation::Ignored);
@@ -487,13 +488,16 @@ fn context_prefixed_relays_do_not_inherit_a_plain_frames_injection_history() {
     .unwrap();
     assert!(!is_discord_relayed_user_prompt(&plain));
     assert_eq!(observe(&plain), PromptObservation::InjectedSteer);
+    assert_eq!(observe(&paste(&plain)), PromptObservation::InjectedSteer);
     for prefix in [
         "[File uploaded] photo.png → /tmp/photo.png (24 bytes)",
         "[Reply context — replied-to message]\nAuthor: ann\nprior text",
     ] {
         let prompt = format!("{prefix}\n\n{plain}");
-        assert!(is_discord_relayed_user_prompt(&prompt), "{prefix}");
-        assert_eq!(observe(&prompt), PromptObservation::Ignored, "{prefix}");
+        for form in [&prompt, &paste(&prompt)] {
+            assert!(is_discord_relayed_user_prompt(form), "{form}");
+            assert_eq!(observe(form), PromptObservation::Ignored, "{form}");
+        }
     }
 }
 
