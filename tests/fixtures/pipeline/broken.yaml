@@ -56,3 +56,6 @@
 - [youtube_video, approve, {run: {decision: {options: [{key: a, label: 가, result: pass}]}}}, stages.approve.run.decision, options_must_be_two_to_five]
 - [youtube_video, approve, {run: {decision: {options: [{key: a, label: 가, result: fail}]}}}, stages.approve.run.decision, not_allowed_here]
 - [youtube_video, approve, {run: {decision: {options: [{key: a, label: 가, result: pass}, {key: b, label: 2번, result: fail}]}}}, stages.approve.run.decision, option_names_must_be_distinct_words]
+- [code, pre_devverify, {run: {with: {path: lifecycle}}}, stages.pre_devverify.run.with, unknown_name]
+- [code, pre_devverify, {run: {with: {paths: low}}}, stages.pre_devverify.run.with, not_allowed_here]
+- [code, review, {skip_if: {with: {kind: art}}}, stages.review.skip_if.with, not_allowed_here]
