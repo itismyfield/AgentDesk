@@ -161,7 +161,7 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 | 후속 작업 | `commands/stop.rs:203–240` 및 `commands/text_commands.rs:25`. 확인된 publish 뒤 정리, 보존된 대기 입력 재개; stop 키 재전송 경로가 아니다. |
 
 tmux에서 처음 확인한 foreground가 사라지거나 composer 잠금 뒤
-소스/턴이 바뀌면 `turn_stop/claude_stop_foreground.rs:104–128`에서
+소스/턴이 바뀌면 `turn_stop/claude_stop_foreground.rs`에서
 전송을 거절한다. 토큰 없는 stop은 열린 턴 재관측 실패도 거절한다
 (`turn_stop/claude_stop_delivery.rs:321–335`). 전송 오류나 불확실한
 호스트 응답은 성공이 아니며 SIGINT로 승격하지 않는다(:342–394).
@@ -197,3 +197,5 @@ follow-up을 건드리지 않는지 별도로 확인해야 한다.
 [구조화 판정 차트](claude-stop-structured.chart.mmd). 역사적 13개 cfg를 유지하고 별도 초기・다음 상태로 새 정책을 검증한다.
 
 TLC 1.7.4 실제 결과: `ClaudeStopStructuredBefore` 1.2초, `ClaudeStopStructuredFixed` 0.6초, `ClaudeStopStructuredNoRecheck` 1.9초로 모두 기대값 일치. 변경 대상 stop cfg만 별도 root에 복사해 `scripts/ci/statecharts_tlc.py --root <stop-only-root> --jobs 2` 실행: Claude 16개(이전 13개 + 신규 3개), Codex stop 9개(이전 5개 + 신규 4개), 총 25/25 PASS, 20.5초, `STEP_RC=0`. Codex 비-stop readiness cfg와 Rust 시험은 실행하지 않았다.
+
+<!-- doc-path-refs: removed claude_stop_pane.rs turn_stop/claude_stop_pane.rs -->
