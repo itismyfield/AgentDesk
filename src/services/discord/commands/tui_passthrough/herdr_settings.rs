@@ -14,10 +14,12 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
-use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, host_input, input};
+use crate::services::claude_tui::busy_inject::modal;
+use crate::services::claude_tui::{
+    composer_lock, hook_bundle::statusline, host_input, input, readiness,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HerdrTarget, herdr_endpoints};
-use crate::services::tmux_common as tc;
 
 tokio::task_local! {
     pub(super) static COMMAND_WAIT: Duration;
@@ -214,33 +216,31 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
 
 /// The pane's last 80 rows, or why Herdr's reply was refused.
 fn screen(pane: &HerdrTarget) -> Result<String, String> {
-    pane.capture_checked(-80)
+    pane.capture_ansi_checked(-80)
         .map_err(|why| format!("pane 읽기 실패: {why:?}"))
 }
 
 /// Ok once the pane shows a ready composer under no dialog.
-fn ready_pane(pane: &HerdrTarget) -> Result<(), String> {
-    ready(&screen(pane)?)
-        .then_some(())
-        .ok_or("pane ready 대기 시간 초과".into())
-}
-
-fn ready(capture: &str) -> bool {
-    !tc::tmux_capture_indicates_claude_tui_interactive_modal(capture)
-        && input::final_prompt_ready(&input::prompt_readiness_snapshot_from_capture(
-            Some(capture),
-            true,
-        ))
+fn ready_pane(pane: &HerdrTarget, logical: &str) -> Result<(), String> {
+    (readiness::control_composer_clear(&screen(pane)?)
+        && readiness::control_ready(logical, Some(pane.execution_nonce())))
+    .then_some(())
+    .ok_or("pane ready 대기 시간 초과".into())
 }
 
 fn close_after(pane: &HerdrTarget, timeout: Duration, reason: String) -> String {
-    let modal = tc::tmux_capture_indicates_claude_tui_interactive_modal;
-    let closed = if screen(pane).map_or(true, |c| modal(&c)) {
+    let closed = if screen(pane).is_ok_and(|c| modal(&c)) {
         host_input::run_herdr(pane, &[input::TuiInputAction::Escape], None).into_legacy()
     } else {
         Ok(())
     };
-    match closed.and_then(|()| wait(timeout, || ready_pane(pane))) {
+    match closed.and_then(|()| {
+        wait(timeout, || {
+            (!modal(&screen(pane)?))
+                .then_some(())
+                .ok_or("확인 창 닫힘 미확인".into())
+        })
+    }) {
         Ok(()) => reason,
         Err(why) => format!("{reason} (확인 창이 남았을 수 있음: {why})"),
     }
@@ -283,7 +283,7 @@ fn record(session: &str, after: f64) -> Result<Value, &'static str> {
 async fn with_ready_pane<T: Send + 'static>(
     shared: &Arc<SharedData>,
     (token, channel): (&str, ChannelId),
-    apply: impl FnOnce(&HerdrTarget, &str, f64, Duration) -> Result<T, String> + Send + 'static,
+    apply: impl FnOnce(&HerdrTarget, &str, &str, f64, Duration) -> Result<T, String> + Send + 'static,
     save: impl FnOnce(&T, &mut crate::services::discord::DiscordBotSettings),
 ) -> Result<T, String> {
     let after = SystemTime::now()
@@ -299,16 +299,13 @@ async fn with_ready_pane<T: Send + 'static>(
         let handle = tokio::runtime::Handle::current();
         let original = handle.block_on(target(&shared, channel))?;
         let (pane, logical, native) = original.clone();
-        wait(timeout, || ready_pane(&pane))?;
+        wait(timeout, || ready_pane(&pane, &logical))?;
         composer_lock::with_composer_mutation_lock(&logical, || {
             if handle.block_on(target(&shared, channel))? != original {
                 return Err("pane 소유 실행 변경".into());
             }
-            let capture = screen(&pane)?;
-            if !ready(&capture) {
-                return Err("준비 상태가 바뀌었습니다".into());
-            }
-            let result = apply(&pane, &native, after, timeout)?;
+            ready_pane(&pane, &logical)?;
+            let result = apply(&pane, &logical, &native, after, timeout)?;
             if handle.block_on(target(&shared, channel))? != original {
                 return Err("적용 미확인: pane 소유 실행 변경".into());
             }
@@ -334,7 +331,7 @@ pub(super) async fn effort(
     channel: ChannelId,
     level: &'static str,
 ) -> Result<(), String> {
-    let apply = move |pane: &HerdrTarget, native: &str, after, timeout| {
+    let apply = move |pane: &HerdrTarget, _logical: &str, native: &str, after, timeout| {
         submit(pane, timeout, format!("/effort {level}"), || {
             let seen = &record(native, after).map_err(str::to_string)?["effort"]["level"];
             (seen.as_str() == Some(level))
@@ -362,7 +359,7 @@ pub(in crate::services::discord::commands) async fn fast(
     if !herdr_claude_tui(&ProviderKind::Claude, channel, true) {
         return Err("Herdr /fast는 live Claude TUI pane에서만 지원합니다.".into());
     }
-    let apply = move |pane: &HerdrTarget, native: &str, after, timeout| {
+    let apply = move |pane: &HerdrTarget, logical: &str, native: &str, after, timeout| {
         let read = |after| {
             record(native, after).map_err(str::to_string)?["fast_mode"]
                 .as_bool()
@@ -378,6 +375,7 @@ pub(in crate::services::discord::commands) async fn fast(
             .map_err(|e| e.to_string())?
             .as_secs_f64();
         let command = format!("/fast {}", if next { "on" } else { "off" });
+        ready_pane(pane, logical)?;
         submit(pane, timeout, command, || {
             let seen = read(sent_at)?;
             (seen == next)

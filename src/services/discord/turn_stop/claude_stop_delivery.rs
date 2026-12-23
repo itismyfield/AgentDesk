@@ -30,22 +30,6 @@ pub(super) enum ClaudeTuiInterruptPhase {
     Ambiguous,
 }
 
-impl ClaudeTuiInterruptPhase {
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::PromptReady => "prompt_ready",
-            Self::UserSubmitted => "user_submitted",
-            Self::ActiveGeneration => "active_generation",
-            Self::Ambiguous => "ambiguous",
-        }
-    }
-}
-
-pub fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool) {
-    let (ready, active) = super::claude_stop_pane::legacy_evidence(pane);
-    (ready, !super::claude_stop_pane::veto(pane) && active)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

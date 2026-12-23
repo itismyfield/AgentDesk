@@ -18,8 +18,11 @@ input-single-path/HerdrComposerWaitCauseFixedOverlay.cfg	HerdrComposerWaitCause	
 input-single-path/HerdrComposerWaitCauseFixedSessionPaused.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseFixedSourceNone.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseFixedUnread.cfg	HerdrComposerWaitCause	-	Resolution
+input-single-path/HerdrComposerWaitCauseMenuFixed.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseMutantNoRewakeDialog.cfg	HerdrComposerWaitCause	-	Resolution
 input-single-path/HerdrComposerWaitCauseMutantSettleAnyLaunching.cfg	HerdrComposerWaitCause	-	LaunchDelivers
+input-single-path/HerdrComposerWaitCauseProviderWaitBefore.cfg	HerdrComposerWaitCause	ProviderWaitDoesNotHold	HeldInputDelivers
+input-single-path/HerdrComposerWaitCauseProviderWaitFixed.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseRowKeyedHold.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseRowRacer.cfg	HerdrComposerWaitCause	RetryNotRefusedByUntouched	HeldInputDelivers
 input-single-path/HerdrComposerWaitCauseRowRacerRestart.cfg	HerdrComposerWaitCause	RetryNotRefusedByUntouched	HeldInputDelivers

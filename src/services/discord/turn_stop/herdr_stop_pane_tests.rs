@@ -1,6 +1,5 @@
 use crate::services::discord::commands::stop::run_slash_stop;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
-use crate::services::discord::turn_stop::claude_stop_delivery::claude_tui_stop_pane_evidence;
 use crate::services::discord::turn_stop::codex_stop_delivery::{
     HerdrDelivery, HerdrNotSent, HerdrStop,
 };
@@ -10,15 +9,12 @@ use crate::services::discord::turn_stop::codex_stop_delivery_test_support::{
 };
 use crate::services::discord::turn_stop::stop_host::tests::Fixture;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
+use crate::services::session_host::herdr_socket_rig_tests::PANE;
 use crate::services::tui_prompt_dedupe as dedupe;
-use crate::test_support::wait::{WAIT_CAP, join_within};
+use crate::test_support::wait::WAIT_CAP;
 use serde_json::json;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::io::Write;
+use std::path::Path;
 use std::sync::{Arc, atomic::Ordering};
 
 macro_rules! claude_capture {
@@ -29,89 +25,6 @@ macro_rules! claude_capture {
             ".txt"
         ))
     };
-}
-
-struct HerdrStrips {
-    backend: PathBuf,
-    reads: Arc<std::sync::Mutex<Vec<String>>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl HerdrStrips {
-    fn over(rig: &HerdrRig) -> Self {
-        let front = rig.socket().to_path_buf();
-        let backend = front.with_extension("rig");
-        std::fs::rename(&front, &backend).unwrap();
-        let listener = UnixListener::bind(&front).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (stopped, rig_socket, log) = (stop.clone(), backend.clone(), reads.clone());
-        let thread = std::thread::spawn(move || {
-            while !stopped.load(Ordering::SeqCst) {
-                let Ok((client, _)) = listener.accept() else {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                    continue;
-                };
-                relay(client, &rig_socket, &log);
-            }
-        });
-        Self {
-            backend,
-            reads,
-            stop,
-            thread: Some(thread),
-        }
-    }
-}
-
-fn relay(client: UnixStream, rig_socket: &Path, reads: &std::sync::Mutex<Vec<String>>) {
-    let _ = client.set_nonblocking(false);
-    let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(3)));
-    let mut writer = client.try_clone().unwrap();
-    let mut reader = BufReader::new(client);
-    let mut line = String::new();
-    let _ = reader.read_line(&mut line);
-    let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else {
-        return;
-    };
-    if request["method"] == "pane.read" {
-        let id = format!("\"id\":{}", request["id"]);
-        let line = line.trim_end().replacen(&id, "\"id\":\"ID\"", 1);
-        reads.lock().unwrap().push(line);
-    }
-    let mut rig = UnixStream::connect(rig_socket).unwrap();
-    rig.write_all(line.as_bytes()).unwrap();
-    let _ = rig.shutdown(Shutdown::Write);
-    let mut reply = String::new();
-    let _ = rig.read_to_string(&mut reply);
-    if request["method"] == "pane.read" && !reply.trim().is_empty() {
-        let ansi = request["params"]["format"] == "ansi";
-        let mut answer: serde_json::Value = serde_json::from_str(&reply).unwrap();
-        let text = &mut answer["result"]["read"]["text"];
-        if let Some(styled) = text.as_str() {
-            *text = json!(match ansi {
-                true => styled.replace('\n', "\r\n"),
-                false => crate::services::codex_tui::input::strip_ansi_escape_sequences(styled),
-            });
-        }
-        answer["result"]["read"]["format"] = json!(if ansi { "ansi" } else { "text" });
-        reply = format!("{answer}\n");
-    }
-    let _ = writer.write_all(reply.as_bytes());
-    let _ = writer.shutdown(Shutdown::Write);
-    let _ = reader.read_to_end(&mut Vec::new());
-}
-
-impl Drop for HerdrStrips {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            join_within(thread, WAIT_CAP);
-        }
-        let _ = std::fs::remove_file(&self.backend);
-    }
 }
 
 enum Edit<'a> {
@@ -128,7 +41,7 @@ fn stop_over(
     n: u64,
     screen: &str,
     edit: Edit<'_>,
-) -> (&'static str, usize, Vec<String>) {
+) -> (&'static str, usize) {
     let case = runtime.block_on(Case::new(make, pool, root, provider, n));
     let fresh;
     let (append, bytes) = match edit {
@@ -147,13 +60,11 @@ fn stop_over(
         .unwrap();
     transcript.write_all(bytes).unwrap();
     let _registry = case.rig.registry_on_this_thread();
-    let strips = HerdrStrips::over(&case.rig);
     case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":screen,"revision":3,"truncated":false}}));
     let reply = runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
     let text = reply.text();
     runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
-    let reads = strips.reads.lock().unwrap().clone();
-    (text, case.escapes(), reads)
+    (text, case.escapes())
 }
 
 fn with_pool(check: impl FnOnce(&sqlx::PgPool, &Path, &tokio::runtime::Runtime)) {
@@ -381,11 +292,9 @@ fn claude_stop_uses_current_foreground_evidence() {
     use crate::services::claude_tui::activity::{self, Background, Foreground};
     use crate::services::claude_tui::hook_server::HookEventKind::{PostToolUse, PreToolUse};
 
-    let unread = HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved)).reply();
     with_pool(|pool, root, runtime| {
         let mut writes = Vec::new();
         for (n, screen) in [(802, "wrapped"), (803, "background"), (804, "unread")] {
-            let (logs, _capture) = capture_stop_events();
             let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
             case.append_claude_row(json!({
                 "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
@@ -424,7 +333,6 @@ fn claude_stop_uses_current_foreground_evidence() {
                 case.rig.answer("pane.read", json!({"type":"ok"}));
             } else {
                 let wrapped = "⏺ Bash(sleep 15)\n  ⎿  Running\n✽ Running a long foreground\n  command… (3s · esc to\n  interrupt)\n─\n❯\n─";
-                assert!(!claude_tui_stop_pane_evidence(wrapped).1);
                 case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":wrapped,"revision":3,"truncated":false}}));
             }
             let reply =
@@ -432,15 +340,22 @@ fn claude_stop_uses_current_foreground_evidence() {
             let text = reply.text();
             runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
             writes.push(case.escapes());
-            if screen == "unread" {
-                assert_eq!(text, unread);
-                assert!(logs.lock().unwrap().iter().any(|event| {
-                    event.contains("herdr_stop_unobserved")
-                        && event.contains(&format!("{:?}", "unread=\"screen\""))
-                }));
-            }
+            assert_eq!(
+                text,
+                if screen == "background" {
+                    idle()
+                } else {
+                    sent()
+                }
+            );
+            assert!(
+                case.rig
+                    .requests()
+                    .iter()
+                    .all(|r| r["method"] != "pane.read")
+            );
         }
-        assert_eq!(writes, [1, 0, 0]);
+        assert_eq!(writes, [1, 0, 1]);
     });
 }
 
@@ -515,7 +430,6 @@ fn herdr_stop_interrupts_the_submitted_claude_stream_with_an_empty_composer() {
     let code_mode =
         include_str!("../../../../tests/fixtures/tui_input/claude-2.1.328-code-mode-tool.txt");
     let quiet = "────────\n❯\n────────";
-    assert!(crate::services::tmux_common::tmux_capture_indicates_claude_tui_prompt_marker(busy));
     with_pool(|pool, root, runtime| {
         for (n, surface, mode, screen, expected) in [
             (834, "!stop", "first", busy, Foreground::Tool),
@@ -829,12 +743,11 @@ fn herdr_text_stop_escapes_streaming_without_recognizable_foreground_chrome() {
     use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
 
     let wrapped = "⏺ Bash(sleep 90)\n  ⎿  Running\n✽ Running a long foreground\n  command… (31s · esc to\n  interrupt)\n─\n❯\n─";
-    assert!(!claude_tui_stop_pane_evidence(wrapped).1);
     with_pool(|pool, root, runtime| {
         for (n, screen, state, keys) in [
             (826, wrapped, TuiTurnState::Streaming, 1),
             (827, "─\n❯ my draft\n─", TuiTurnState::Streaming, 1),
-            (828, "1. Allow once\n2. Deny", TuiTurnState::Streaming, 0),
+            (828, "1. Allow once\n2. Deny", TuiTurnState::Streaming, 1),
             (829, "─\n❯\n─", TuiTurnState::Idle, 0),
         ] {
             let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
@@ -977,7 +890,7 @@ fn a_finished_herdr_turn_answers_a_stop_once_a_passing_transition_ends() {
 }
 
 #[test]
-fn claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read() {
+fn claude_stop_keeps_its_turn_across_records_appended_during_the_host_identity_check() {
     use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
     use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
 
@@ -1008,11 +921,9 @@ fn claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read() {
             }));
             case.claude_tool_hook(PreToolUse, "fg");
             let _registry = case.rig.registry_on_this_thread();
-            let wrapped = "⏺ Bash(sleep 15)\n  ⎿  Running\n✽ Running a long foreground\n  command… (3s · esc to\n  interrupt)\n─\n❯\n─";
-            case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":wrapped,"revision":3,"truncated":false}}));
             let path = case.path.clone();
             case.rig.on_reply(move |call| {
-                if matches!(call.request, HerdrRequest::PaneRead { .. }) {
+                if matches!(call.request, HerdrRequest::PaneProcessInfo { .. }) {
                     let mut file = std::fs::OpenOptions::new()
                         .append(true)
                         .open(&path)
@@ -1106,7 +1017,6 @@ fn herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript()
     let live =
         include_str!("../../../../tests/fixtures/tui_input/claude-2.1.328-code-mode-tool.txt");
     let footer = include_str!("../../../../tests/fixtures/tui_input/claude-2.1.311-c2-busy.txt");
-    assert_eq!(claude_tui_stop_pane_evidence(live), (true, true));
     let unread = HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved)).reply();
     let reply =
         |blocks: serde_json::Value| json!({"type":"assistant","message":{"content":blocks}});
@@ -1198,7 +1108,6 @@ fn herdr_claude_code_mode_stop_reads_a_running_or_generating_turn() {
     let generating = live
         .replace(tool, "")
         .replace(spinner, "✽ Ideating… (7s · ↓ 300 tokens)");
-    assert_eq!(claude_tui_stop_pane_evidence(&generating), (true, true));
     let unread = HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved)).reply();
     let running = code_mode_turn(300 * 1024);
     let reply = r#"{"type":"assistant","sessionId":"parent","message":{"content":[{"type":"text","text":"작업"#;

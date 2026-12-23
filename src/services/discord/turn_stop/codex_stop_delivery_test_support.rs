@@ -1,5 +1,7 @@
 use super::codex_stop_delivery::{HerdrDelivery, admit_herdr_command, interrupt_herdr};
-use super::codex_stop_delivery_hook_test_support::{AFTER_IDENTITY, AFTER_SEND, BEFORE_LATE_STOP};
+use super::codex_stop_delivery_hook_test_support::{
+    AFTER_CODEX_PIN, AFTER_IDENTITY, AFTER_SEND, BEFORE_LATE_STOP,
+};
 use super::stop_host::tests::{Mark, mark};
 use crate::db::dispatched_sessions::hosted_execution::{
     HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
@@ -29,6 +31,7 @@ impl Drop for Switch {
         HERDR_CANCEL_OVERRIDE.set(None);
         *AFTER_IDENTITY.lock().unwrap() = None;
         *AFTER_SEND.lock().unwrap() = None;
+        *AFTER_CODEX_PIN.lock().unwrap() = None;
         *BEFORE_LATE_STOP.lock().unwrap() = None;
     }
 }
@@ -157,7 +160,7 @@ impl Case {
         } else {
             format!(
                 "{}\n",
-                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}})
+                json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}})
             )
         };
         let file = seed.then(|| {

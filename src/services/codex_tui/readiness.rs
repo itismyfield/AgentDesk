@@ -109,11 +109,46 @@ pub(crate) fn note_hook(
         return;
     };
     record(
-        Key {
-            nonce: Some(ctx.execution_nonce.clone()),
-            path,
-        },
+        Key::new(Some(ctx.execution_nonce.clone()), path),
         kind,
+        turn,
+        at,
+    );
+}
+
+impl Key {
+    fn new(nonce: Option<String>, path: PathBuf) -> Self {
+        Self {
+            nonce,
+            path: path.canonicalize().unwrap_or(path),
+        }
+    }
+}
+
+pub fn stop_hook_matches(
+    path: &Path,
+    nonce: &str,
+    turn: &str,
+    activity: Option<DateTime<Utc>>,
+) -> bool {
+    let key = Key::new(Some(nonce.to_owned()), path.to_path_buf());
+    let state = evidence();
+    state
+        .get(&key)
+        .is_some_and(|known| stop_matches(known, turn, activity))
+}
+
+fn stop_matches(known: &Evidence, turn: &str, activity: Option<DateTime<Utc>>) -> bool {
+    known.stop.as_ref().is_some_and(|(stopped, seen)| {
+        stopped == turn && activity.is_none_or(|activity| activity <= *seen)
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn stop_hook_for_tests(path: &Path, nonce: &str, turn: &str, at: DateTime<Utc>) {
+    record(
+        Key::new(Some(nonce.to_owned()), path.to_path_buf()),
+        &HookEventKind::Stop,
         turn,
         at,
     );
@@ -195,10 +230,7 @@ pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
         HostLiveness::DeadOrAbsent => return Verdict::Gone,
         HostLiveness::ProbeError => return Verdict::Unknown(Why::ProbeError),
     }
-    let key = Key {
-        nonce: pane.nonce,
-        path: pane.source,
-    };
+    let key = Key::new(pane.nonce, pane.source);
     let file = identity(&key.path);
     let read = file.and_then(|_| read_latest_turn(&key.path));
     // A turn that started before this execution's launch context belongs to an earlier one.
@@ -245,11 +277,9 @@ pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
         return Verdict::Unknown(Why::Unreadable);
     }
     // A Stop hook ends the turn it names unless the turn recorded activity after the hook.
-    let stopped = turn.as_ref().is_some_and(|turn| {
-        known.stop.as_ref().is_some_and(|(stopped, seen)| {
-            stopped == turn && activity.is_none_or(|activity| activity <= *seen)
-        })
-    });
+    let stopped = turn
+        .as_ref()
+        .is_some_and(|turn| stop_matches(&known, turn, activity));
     match end {
         NativeEnd::Ended => Verdict::Idle(Proof { key, file, turn }),
         NativeEnd::Open | NativeEnd::Unknown if stopped => Verdict::Idle(Proof { key, file, turn }),
