@@ -2571,13 +2571,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
                 shutil.copyfile(path, workflows / path.name)
             (workflows / WARM_WORKFLOW.name).write_text(WARM_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
             (workflows / "ci-nightly.yml").write_text(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
-            (root / SCCACHE_ACTION).parent.mkdir(parents=True)
-            (root / SCCACHE_ACTION).write_bytes((REPO_ROOT / SCCACHE_ACTION).read_bytes())
-            (root / PR_NEXTEST_SETUP).parent.mkdir(parents=True)
-            (root / PR_NEXTEST_SETUP).write_bytes((REPO_ROOT / PR_NEXTEST_SETUP).read_bytes())
-            (root / SCRIPT_CHECKS_SETUP).parent.mkdir(parents=True)
-            (root / SCRIPT_CHECKS_SETUP).write_bytes((REPO_ROOT / SCRIPT_CHECKS_SETUP).read_bytes())
-            shutil.copytree(REPO_ROOT / ".github/actions/ensure-swap", root / ".github/actions/ensure-swap")
+            shutil.copytree(REPO_ROOT / ".github/actions", root / ".github/actions")
             for name, content in (extra_workflows or {}).items():
                 (workflows / name).write_text(content, encoding="utf-8")
             script = hardening_script or (

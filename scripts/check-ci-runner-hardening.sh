@@ -42,7 +42,8 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a2616
 verify_helper_hash scripts/ci/reuse_pr_sweep.py b64e0df8b83a56e5fd8c15cb8b0a471b9ef3ef395d34554a27fb426df1098a98 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb fa3a642ca49fd36c2441e8b9835e210e5579396f450e520dddeb3d092403fca3 || exit 1
+verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 75bb9a69fdfa221ec0d6d15141fe5adbdafe85a6bcacc1388289d6d2da35b894 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -717,7 +718,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "0a39f5f864491c8a8bad448ca9521ac186f0c4697e1cf60d7f3391e82d1ec3aa",
+    "job_sha256" => "c051dea899f443973cc6c089b8b6ec88d3b08dba785b2e206746567754dd54ed",
     "cargo_steps" => {
       "cargo check" => {
         "commands" => ["cargo check --workspace --all-targets"],
@@ -731,7 +732,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "6113059bb043ae1337dfc3cbeffab4a073eac6e6f001e4ef3bfefbe4fc9a08d1",
+    "job_sha256" => "9881cc227503570c46a203f52e8a63a3f6f2f4517bc63a8a8c0b445c5a024795",
     "cargo_steps" => {
       "Writer namespace exact Windows targets" => {
         "commands" => ["./scripts/ci/run-writer-namespace-windows-targets.sh"],
