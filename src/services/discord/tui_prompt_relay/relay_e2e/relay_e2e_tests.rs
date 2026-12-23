@@ -269,7 +269,7 @@ pub(super) struct RelayE2eHarness {
     _provider_guard: crate::config::TestEnvVarGuard,
     _config_guard: crate::config::TestEnvVarGuard,
     _root_guard: crate::config::TestEnvVarGuard,
-    _hosting: Option<crate::services::provider_hosting::ForcedHosting>,
+    pub(super) _hosting: Option<crate::services::provider_hosting::ForcedHosting>,
     _env_lock: crate::config_live_reload::TestLiveGuard,
     root: tempfile::TempDir,
 }

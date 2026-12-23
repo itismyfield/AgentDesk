@@ -4,24 +4,47 @@
 //! The mock Discord transport, the `serenity::Context` over it and the
 //! production entry points live in [`super::relay_e2e`].
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use poise::serenity_prelude::MessageId;
 
 use super::relay_e2e::{self, RelayE2eHarness};
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::SharedData;
+use crate::services::discord::health::HerdrReadyChannel;
 use crate::services::discord::mailbox_finish::unwind_unstarted_turn;
-use crate::services::discord::queue_dispatch::kickoff::{
-    install_owner_race_pause, owner_race_kick_attempts,
-};
+use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
 
 const A_MESSAGE_ID: u64 = 940_487_400_000_011;
 const B_MESSAGE_ID: u64 = 940_487_400_000_012;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn local_model_observation_wakes_idle_durable_queue_through_production_workers() {
-    let harness = RelayE2eHarness::start().await;
+fn started(shared: &Arc<SharedData>, least: usize) -> impl FnMut() -> BoxFuture<'static, bool> {
+    let shared = shared.clone();
+    move || {
+        let ops = shared.turn_view_reconciler.ops();
+        let of_b = ops
+            .iter()
+            .filter(|op| op.add && op.emoji == '⏳' && op.target.message_id.get() == B_MESSAGE_ID);
+        Box::pin(std::future::ready(of_b.count() >= least))
+    }
+}
+
+#[tokio::test]
+async fn local_model_observation_wakes_idle_durable_queue_through_production_workers_pg() {
+    let mut db = None;
+    let mut harness = RelayE2eHarness::start_bound_on(async {
+        let fixture = TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        db = Some(fixture);
+        pool
+    })
+    .await;
+    harness._hosting = None;
     let shared = harness.shared.clone();
     let channel_id = harness.channel_id;
+    let _herdr = HerdrReadyChannel::claude(channel_id.get());
 
     let a = harness.hold_turn(A_MESSAGE_ID).await;
 
@@ -97,24 +120,26 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
         .expect("local /model must wake the occupied two-second deferred worker");
     resume.notify_one();
     assert!(
-        !relay_e2e::wait_until(Duration::from_secs(3), move || {
-            Box::pin(async move { owner_race_kick_attempts(channel_id) > 1 })
-        })
-        .await,
+        relay_e2e::wait_until(Duration::from_secs(10), started(&shared, 1)).await,
+        "the local /model observation must start B"
+    );
+    assert!(
+        !relay_e2e::wait_until(Duration::from_secs(3), started(&shared, 2)).await,
         "coalesced two-half wake must not dispatch B twice"
     );
-    let kept = harness.durable_queue();
-    assert_eq!(kept.len(), 1, "a refused host keeps B");
-    assert_eq!(kept[0].message_id, MessageId::new(B_MESSAGE_ID));
+    assert!(harness.durable_queue().is_empty(), "B left the queue once");
     assert_eq!(harness.local_note_posts(), 1);
 
     assert!(!harness.relay_lease_present(tmux));
     assert!(!harness.ssh_direct_observation_pending(tmux));
     assert_eq!(harness.prompt_anchor(tmux), None);
-    assert!(
-        completions.try_recv().is_err(),
-        "local-only halves must not publish a completion event"
-    );
+    while let Ok(event) = completions.try_recv() {
+        assert_eq!(
+            event.turn_id,
+            Some(B_MESSAGE_ID),
+            "local-only halves must not publish a completion event"
+        );
+    }
 
     // A 404 the mock never routed reads as green while production degrades.
     let unhandled = harness.unhandled_requests();

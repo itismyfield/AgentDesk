@@ -149,6 +149,7 @@ pub fn write_codex_tui_rollout_marker(
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn write_codex_tui_rollout_marker_with_start_offset(
     tmux_session_name: &str,
     rollout_path: &Path,
@@ -156,16 +157,6 @@ pub fn write_codex_tui_rollout_marker_with_start_offset(
     rollout_start_offset: Option<u64>,
 ) -> Result<(), String> {
     with_tmux_source_authority(tmux_session_name, |authority| {
-        if crate::services::codex::codex_direct_tui_hook_overrides_enabled()
-            && hook_retired(authority, rollout_path, session_id)
-        {
-            tracing::info!(
-                tmux_session_name,
-                rollout_path = %rollout_path.display(),
-                "Codex rollout marker not moved back to a source a hook retired"
-            );
-            return Ok(());
-        }
         write_codex_tui_rollout_marker_under_source_authority(
             authority,
             rollout_path,
@@ -255,21 +246,6 @@ pub fn write_codex_tui_rollout_marker_under_source_authority(
     }
     std::fs::write(&path, format!("{value}\n"))
         .map_err(|error| format!("failed to write Codex TUI rollout marker: {error}"))
-}
-
-/// Whether hook history shows `rollout_path` already replaced, or cannot be read with hooks on.
-fn hook_retired(
-    authority: &TmuxSourceAuthority<'_>,
-    rollout_path: &Path,
-    session_id: Option<&str>,
-) -> bool {
-    let claim = crate::services::tui_prompt_dedupe::TuiRuntimeBinding::codex(
-        rollout_path,
-        session_id.map(str::to_owned),
-        0,
-        (None, None),
-    );
-    crate::services::tui_prompt_dedupe::codex_tail_source_retired(authority, &claim)
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -149,12 +149,17 @@ async fn pending_start(h: &RelayE2eHarness) -> view::TurnStartAttempt {
 }
 
 #[tokio::test]
-async fn accepted_claim_emits_one_pending_then_a_refused_launch_releases() {
-    let mut h = RelayE2eHarness::start().await;
+async fn accepted_claim_emits_one_pending_then_a_refused_launch_releases_pg() {
+    let mut db = None;
+    let mut h = RelayE2eHarness::start_bound_on(async {
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        db = Some(fixture);
+        pool
+    })
+    .await;
     h._hosting = None;
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some("node-a"), &[(CHANNEL_ID, "node-a")]);
-    let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
+    let _herdr = discord::health::HerdrReadyChannel::claude(CHANNEL_ID);
     let probe = observe(&h, false);
     let mut task = intake(&h);
     finish(&mut task).await.unwrap();

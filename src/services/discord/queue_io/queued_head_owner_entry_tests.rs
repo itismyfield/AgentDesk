@@ -1,7 +1,7 @@
 //! Entries into a channel the input owner holds, through the real route and kickoff: each reaches
 //! the owner and runs none of the legacy steps.
 use super::*;
-use crate::services::discord::health::HerdrReadyClaude;
+use crate::services::discord::health::HerdrReadyChannel;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionState, status};
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::routine::synthetic_original;
@@ -9,13 +9,14 @@ use crate::services::discord::queue_io::input_owner::routine::synthetic_original
 #[tokio::test(flavor = "current_thread")]
 async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _herdr = HerdrReadyClaude::new(7_272_582);
+    let _herdr = HerdrReadyChannel::claude(7_272_582);
     let fixture = Fixture::build(7_272_582, "all").await;
     // A booted process has settled its generation; a synthetic original is of that generation.
     let generation = runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "5").unwrap();
     let channel = fixture.channel.get();
+    let _held = crate::services::discord::health::hold_busy_channel(&fixture.shared, channel).await;
     let prompt = "start through the owner";
     let request = Request::builder()
         .method(Method::POST)

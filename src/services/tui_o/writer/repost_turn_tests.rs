@@ -263,7 +263,7 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
     let provider = ProviderKind::Claude;
     let key = || async { None };
     assert_eq!(posted, Step::Done);
-    assert!(
+    assert_eq!(
         turn_host::refusal_before_turn(
             Some(&pool),
             &provider,
@@ -272,8 +272,8 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
             true,
             ExecutionMode::NonTerminal
         )
-        .await
-        .is_none()
+        .await,
+        Some(turn_host::HerdrRefusal::HostUnconfigured)
     );
     assert!(matches!(
         turn_host::for_key(

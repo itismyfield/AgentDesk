@@ -678,14 +678,16 @@ mod tests {
                 );
             }
         }
-        let boundary = RecentContextBoundary {
-            kind: RecentContextBoundaryKind::ResumeFailed,
+        let mut boundary = RecentContextBoundary {
+            kind: RecentContextBoundaryKind::Cleared,
             previous_session: Some(PreviousProviderSession {
                 provider: "codex".into(),
                 session_id: "failed-native".into(),
                 path: Some(path.clone()),
             }),
         };
+        record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
+        boundary.kind = RecentContextBoundaryKind::ResumeFailed;
         record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
         let named = load(&pool).await;
         let text = &named.rendered_context;

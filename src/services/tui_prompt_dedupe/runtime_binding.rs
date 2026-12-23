@@ -29,9 +29,8 @@ pub mod codex_verified;
 #[cfg(test)]
 pub(crate) use codex_hook::SHADOW_IO_CALLS;
 pub use codex_hook::{
-    codex_tail_source_retired, codex_tui_binding_is_subagent, observe_codex_herdr_hook,
-    observe_codex_hook, observe_codex_shadow, register_codex_herdr_placeholder,
-    register_launched_tmux_runtime_binding,
+    codex_tui_binding_is_subagent, observe_codex_herdr_hook, observe_codex_hook,
+    observe_codex_shadow, register_codex_herdr_placeholder, register_launched_tmux_runtime_binding,
     register_launched_tmux_runtime_binding_under_source_authority,
 };
 #[cfg(any(test, feature = "test-support"))]

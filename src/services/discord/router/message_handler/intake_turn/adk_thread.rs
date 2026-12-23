@@ -129,6 +129,7 @@ mod route_claim_tests {
         channel: ChannelId,
         alternate: ChannelId,
         workspace: &std::path::Path,
+        pool: sqlx::PgPool,
     ) -> (Arc<SharedData>, Recorder) {
         let api = await_within(
             Recorder::start_with(Arc::new(move |_, path| {
@@ -141,14 +142,15 @@ mod route_claim_tests {
         )
         .await;
         crate::services::discord::internal_api::init(api.port, None);
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        let mut shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
         Arc::get_mut(&mut shared).unwrap().api_port = api.port;
         shared.settings.write().await.provider = ProviderKind::Codex;
         crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "").await;
         {
             let mut core = shared.core.lock().await;
             let session = core.sessions.get_mut(&channel).unwrap();
-            session.channel_name = None;
+            session.channel_name = Some("route-claim".into());
             session.current_path = Some(workspace.display().to_string());
             session.session_id = Some("route-claim-existing".into());
         }
@@ -172,10 +174,10 @@ mod route_claim_tests {
         };
 
         #[tokio::test]
-        async fn e2e_role_conflict_settles_only_its_front_and_restores_original_input() {
+        async fn e2e_role_conflict_settles_only_its_front_and_restores_original_input_pg() {
             if !child(concat!(
                 module_path!(),
-                "::e2e_role_conflict_settles_only_its_front_and_restores_original_input"
+                "::e2e_role_conflict_settles_only_its_front_and_restores_original_input_pg"
             )) {
                 return;
             }
@@ -189,10 +191,12 @@ mod route_claim_tests {
             let boot =
                 serde_json::from_value(serde_json::json!({"server": {}, "agents": []})).unwrap();
             crate::services::tui_o::channel_policy::install(&boot).unwrap();
-            let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("codex");
             let channel = ChannelId::new(6_342_221);
             let alternate = ChannelId::new(6_342_222);
-            let (shared, api) = runtime(channel, alternate, root.path()).await;
+            let _herdr = discord::health::HerdrReadyChannel::codex(channel.get());
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let (shared, api) = runtime(channel, alternate, root.path(), pool).await;
             let _control = discord::e2e_control::TestControlGuard::set(true, [channel.get()]);
             let _rest = discord::shared_state::test_rest::install(api.http.clone());
             shared

@@ -380,7 +380,6 @@ mod work_dispatch {
         for variant in variants {
             let home = tempfile::tempdir().unwrap();
             let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
-                .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1907,6 +1906,7 @@ async fn completion_records_only_its_own_run_once() {
             .fetch_all(pool)
         };
         let port = NativeEffectPorts::new(&shared);
+        owner.lock().await.claim_effect(&id).await.unwrap().unwrap();
         let failed_ack = Watch::new(
             &snapshot,
             Plan {
@@ -2364,7 +2364,13 @@ async fn native_8148_completion_empty_boot_settles_its_origins_once_pg() {
             .fetch_one(&fixture.pool)
             .await
             .unwrap();
-    assert_eq!(origins, run.input_origin_ids);
+    assert_eq!(
+        origins,
+        [
+            "native-receipt-origin".to_string(),
+            crate::db::turns::discord_delivery_origin(channel, channel + 1)
+        ]
+    );
     assert!(port.drive(&owner, &id).await.unwrap());
     assert_eq!(owner.lock().await.settlement().revision(), revision);
     assert_eq!(transcript(&fixture.pool, &turn_id).await, None);

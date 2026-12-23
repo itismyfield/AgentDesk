@@ -4,7 +4,7 @@ use super::agents_turn_deliver::{
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::OWNER_ADOPTS_FOR_TEST as ADOPTS;
 use crate::services::discord::health::{
-    HealthRegistry, HerdrReadyClaude, InjectPane, claim_kinded, register_inject_runtime,
+    HealthRegistry, HerdrReadyChannel, InjectPane, claim_kinded, register_inject_runtime,
 };
 use crate::services::provider::ProviderKind;
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -46,12 +46,12 @@ struct Fixture {
     fail_posts: Arc<AtomicBool>,
     failed_post_started: Arc<Notify>,
     release_failed_post: Arc<Semaphore>,
-    _herdr: Option<HerdrReadyClaude>,
+    _herdr: Option<HerdrReadyChannel>,
 }
 
 impl Fixture {
     async fn new(channel: u64, legacy: bool) -> Self {
-        let herdr = (!legacy).then(|| HerdrReadyClaude::new(channel));
+        let herdr = (!legacy).then(|| HerdrReadyChannel::claude(channel));
         let mut fixture = Self::with_server_token(channel, legacy, None).await;
         if herdr.is_some() {
             crate::services::discord::host_defer_gate::tests::map_channel(

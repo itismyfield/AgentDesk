@@ -16,7 +16,7 @@ use crate::services::discord::health::{HealthRegistry, InjectPane, register_inje
 use crate::services::discord::host_defer_gate::tests::map_channel;
 use crate::services::discord::queue_io::queued_head_inject::hook_tests::Probe;
 use crate::services::discord::{SharedData, queue_dispatch, queue_io, router, runtime_store};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, Intervention, QueueIdentity, QueuedHeadClaim,
 };
@@ -40,8 +40,7 @@ struct Fixture {
     shared: Arc<SharedData>,
     pane: InjectPane,
     channel: ChannelId,
-    holder: Arc<CancelToken>,
-    holder_message: MessageId,
+    turns: Option<crate::services::tui_o::turn_mode::TestConfirmation>,
     http: Arc<serenity::Http>,
     channel_gets: Arc<AtomicUsize>,
     parent_gets: Arc<AtomicUsize>,
@@ -158,17 +157,9 @@ impl Fixture {
         let mut pane = InjectPane::new(channel, mode);
         pane.bind_hosted(&pool, &shared.token_hash).await;
         inject_hook::set_queued_head(channel, true);
-        let holder_message = MessageId::new(channel + 500);
-        crate::services::discord::health::start_without_gateway(channel);
-        let holder = Arc::new(CancelToken::new());
+        let turns = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
         let channel = ChannelId::new(channel);
         let probe = Probe::install(channel);
-        assert!(
-            shared
-                .mailbox(channel)
-                .try_start_turn(holder.clone(), UserId::new(100), holder_message)
-                .await
-        );
 
         let channel_gets = Arc::new(AtomicUsize::new(0));
         let counted_gets = channel_gets.clone();
@@ -311,8 +302,7 @@ impl Fixture {
             shared,
             pane,
             channel,
-            holder,
-            holder_message,
+            turns: Some(turns),
             http,
             channel_gets,
             parent_gets,
@@ -325,9 +315,7 @@ impl Fixture {
         }
     }
 
-    /// A process restart: a new runtime with its own mailbox registry restores the queue from disk
-    /// as startup does, on the same pane, transcript and database; `busy` holds the same turn again.
-    async fn restart(&mut self, busy: bool) {
+    async fn restart(&mut self) {
         let registry = HealthRegistry::new();
         let channels = [self.channel.get()];
         let shared = register_inject_runtime(&registry, &channels, Some(self.pool.clone())).await;
@@ -344,13 +332,6 @@ impl Fixture {
                 "claude": {"id": self.channel.to_string(), "prompt_file": "prompt.md"}
             }}]),
         );
-        let mailbox = shared.mailbox(self.channel);
-        let (holder, owner) = (self.holder.clone(), UserId::new(100));
-        if busy && mailbox.snapshot().await.cancel_token.is_none() {
-            mailbox
-                .restore_active_turn(holder, owner, self.holder_message)
-                .await;
-        }
         let restore =
             crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests;
         restore(&self.http, &shared, &ProviderKind::Claude).await;
@@ -515,16 +496,11 @@ impl Fixture {
         assert_eq!(self.bytes(), original);
     }
 
-    async fn assert_holder_kept(&self) {
+    async fn assert_unclaimed(&self) {
         let snapshot = self.shared.mailbox(self.channel).snapshot().await;
-        assert!(
-            snapshot
-                .cancel_token
-                .as_ref()
-                .is_some_and(|token| Arc::ptr_eq(token, &self.holder))
-        );
-        assert_eq!(snapshot.active_user_message_id, Some(self.holder_message));
-        assert_eq!(snapshot.active_request_owner, Some(UserId::new(100)));
+        assert!(snapshot.cancel_token.is_none());
+        assert_eq!(snapshot.active_user_message_id, None);
+        assert_eq!(snapshot.active_request_owner, None);
     }
 }
 
@@ -637,7 +613,7 @@ async fn kickoff_reuses_channel_routing_lookup_before_queued_head_attempt_pg() {
         assert_eq!(reads, (expected_child_gets, usize::from(parent.is_some())));
         assert!(reads.0 + reads.1 <= 2);
         assert!(fixture.queue().await.is_empty());
-        fixture.assert_holder_kept().await;
+        fixture.assert_unclaimed().await;
     }
 }
 
@@ -703,7 +679,7 @@ async fn s2b_a_head_whose_author_is_not_named_stays_queued_pg() {
         assert_eq!(fixture.pane.host_calls(), 0, "{lookup}");
         assert_eq!(format!("{:?}", fixture.queue().await), queue, "{lookup}");
         assert_eq!(fixture.bytes(), bytes, "{lookup}");
-        fixture.assert_holder_kept().await;
+        fixture.assert_unclaimed().await;
     }
 }
 
@@ -722,10 +698,7 @@ async fn s2b_actual_router_kickoff_injects_only_the_canonical_head_and_settles_i
     assert_eq!(text, " status?", "the owner must paste the original H body");
     let nonce = fixture.pane.nonce().expect("hidden attempt id");
     assert_eq!((header.name, header.nonce), (AUTHOR_NAME, nonce.as_str()));
-    assert_eq!(
-        header.author, "200",
-        "H's author must not become holder A's author"
-    );
+    assert_eq!(header.author, "200");
     assert!(
         crate::services::tui_input::human_frame::history::registered(
             &fixture.pane.nonce().expect("hidden attempt id"),
@@ -763,8 +736,7 @@ async fn s2b_actual_router_kickoff_injects_only_the_canonical_head_and_settles_i
         terminal[0]["sources"][0]["queued_generation"],
         before[0].queued_generation
     );
-    assert_ne!(before[0].message_id, fixture.holder_message);
-    fixture.assert_holder_kept().await;
+    fixture.assert_unclaimed().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -810,7 +782,7 @@ async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
     let retag = format!(" · {}]", nonce_of(again));
     assert_eq!(*again, first.replacen(&format!(" · {nonce}]"), &retag, 1));
     assert!(fixture.queue().await.is_empty());
-    fixture.assert_holder_kept().await;
+    fixture.assert_unclaimed().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -847,7 +819,7 @@ async fn s2b_actual_router_kickoff_unconfirmed_preserves_head_and_tail_across_re
     );
     assert!(take.persistence_error.is_none());
     assert_eq!(fixture.bytes(), original);
-    fixture.assert_holder_kept().await;
+    fixture.assert_unclaimed().await;
 }
 
 /// Claude Code's paste block around `inner`, opened and closed with the given ids.
@@ -895,7 +867,7 @@ async fn s2b_actual_router_kickoff_settles_a_head_claude_recorded_in_a_paste_blo
         assert_eq!(identity["sources"].as_array().unwrap().len(), 1);
         assert_eq!(identity["sources"][0]["message_id"], head.message_id.get());
     }
-    fixture.assert_holder_kept().await;
+    fixture.assert_unclaimed().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -922,7 +894,7 @@ async fn s2b_actual_router_kickoff_keeps_nonexact_receipts_unknown_without_resen
         fixture.kick().await;
         assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"], "{case}");
         fixture.assert_unknown_barrier(before).await;
-        fixture.assert_holder_kept().await;
+        fixture.assert_unclaimed().await;
     }
 }
 
@@ -995,7 +967,7 @@ async fn s2b_cancelled_kickoff_caller_leaves_the_reserved_owner_to_finish_pg() {
         fixture.disk()["terminal_identities"][0]["queued_generation"],
         head.queued_generation
     );
-    fixture.assert_holder_kept().await;
+    fixture.assert_unclaimed().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1008,7 +980,7 @@ async fn s2b_reserved_owner_panic_keeps_unknown_and_never_retries_the_executor_p
     fixture.kick().await;
     assert_eq!(fixture.pane.host_calls(), 0);
     fixture.assert_unknown_barrier(before).await;
-    fixture.assert_holder_kept().await;
+    fixture.assert_unclaimed().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1042,7 +1014,7 @@ async fn s2b_reserved_and_may_owners_detect_same_path_binding_replacement_before
         assert_eq!(payloads(items(fixture.disk())), before);
         let disk = fixture.disk();
         assert!(disk.is_array() || disk["head_injection"].is_null());
-        fixture.assert_holder_kept().await;
+        fixture.assert_unclaimed().await;
     }
 }
 
@@ -1080,7 +1052,7 @@ async fn s2b_acknowledged_owner_keeps_unknown_when_same_path_binding_changes_pg(
             );
         }
         fixture.assert_unknown_barrier(before).await;
-        fixture.assert_holder_kept().await;
+        fixture.assert_unclaimed().await;
     }
 }
 
@@ -1130,7 +1102,7 @@ async fn s2b_actor_rechecks_both_gates_and_the_admitted_channel_before_reserving
         if let Some(other) = other {
             assert_eq!(other.tmux_calls(), 0);
         }
-        fixture.assert_holder_kept().await;
+        fixture.assert_unclaimed().await;
     }
 }
 
@@ -1158,7 +1130,7 @@ async fn s2b_a_definite_not_sent_releases_the_head_after_the_effect_pg() {
         disk.is_array() || disk["head_injection"].is_null(),
         "a proven NotSent must release H rather than quarantine it as UNKNOWN"
     );
-    fixture.assert_holder_kept().await;
+    fixture.assert_unclaimed().await;
 }
 
 /// Through the real deliver route, a busy pane takes a new input past a backlog that is all
@@ -1206,9 +1178,6 @@ async fn a_deliver_passes_a_parked_only_backlog_and_leaves_it_queued_pg() {
         .shared
         .mailboxes
         .remove_fixture_for_test(fresh.channel);
-    let actor = fresh.shared.mailbox(fresh.channel);
-    let holder = (fresh.holder.clone(), UserId::new(100), fresh.holder_message);
-    assert!(actor.try_start_turn(holder.0, holder.1, holder.2).await);
     assert!(
         fresh.queue().await.is_empty(),
         "the fresh actor has not loaded the disk queue"
@@ -1247,7 +1216,7 @@ async fn a_parked_head_is_never_typed_and_a_reserved_head_still_holds_the_order_
         .await;
     assert!(matches!(claimed, QueuedHeadClaim::NotEligible));
     assert_eq!(fixture.bytes(), before);
-    fixture.assert_holder_kept().await;
+    fixture.assert_unclaimed().await;
 
     // Reserve the head while it is ready, then park every queued input behind the reservation.
     let record = runtime_store::discord_busy_followup_retries_root()
@@ -1311,7 +1280,6 @@ async fn unread_idle_composer_leaves_the_queued_head_unsent_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(7_314_202, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    let _turns = crate::services::tui_o::turn_mode::TestConfirmation::new(fixture.channel.get());
     fixture.pane.set("cap.before", "unrecognized composer");
     fixture.pane.set(
         InjectPane::TRANSCRIPT,
@@ -1357,7 +1325,8 @@ async fn queued_busy_injection_marks_committed_source(observed: bool) {
     use crate::services::turn_orchestrator::{InterventionMode, SourceMessageQueuedGeneration};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::build(7_646_001 + u64::from(observed), "all").await;
+    let mut fixture = Fixture::build(7_646_001 + u64::from(observed), "all").await;
+    drop(fixture.turns.take());
     let channel = fixture.channel;
     let _gate = router::busy_inject_support::open_gate(channel.get());
     fixture

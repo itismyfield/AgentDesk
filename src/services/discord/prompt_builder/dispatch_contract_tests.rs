@@ -337,7 +337,7 @@ fn prompt_manifest_log_records_hash_metadata_without_full_content() {
 
     // Exactly the metadata logged at info level — no full_content field exists.
     let layer_hashes = format!("{:?}", prompt_manifest_layer_hashes(&manifest));
-    assert_eq!(manifest.layers.len(), 6);
+    assert_eq!(manifest.layers.len(), 5);
     assert_eq!(manifest.layer_count, 4);
     assert_eq!(
         manifest.total_input_bytes,

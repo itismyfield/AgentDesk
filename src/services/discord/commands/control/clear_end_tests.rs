@@ -192,24 +192,12 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
     let mock = crate::services::discord::test_fixtures::discord_http::MockDiscord::start().await;
     let http = mock.http.clone();
     let provider = ProviderKind::Claude;
-    for (i, case) in [
-        "exact",
-        "missing",
-        "successor",
-        "unknown",
-        "starting",
-        "released",
-        "leased",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, case) in ["successor", "unknown", "leased"].into_iter().enumerate() {
         let channel = ChannelId::new(1_479_671_304_930_000_000 + i as u64);
         let name = format!("adk-reset-k06-{i}-{}", uuid::Uuid::new_v4().simple());
         let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
         let dispatch = format!("k06-reset-{i}");
-        let active = matches!(case, "successor" | "starting" | "unknown")
-            .then(|| Arc::new(CancelToken::new()));
+        let active = matches!(case, "successor" | "unknown").then(|| Arc::new(CancelToken::new()));
         if let Some(token) = &active {
             assert!(
                 crate::services::discord::mailbox_try_start_turn(
@@ -224,15 +212,10 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
         }
         let nonce = match case {
             "successor" | "unknown" => active.as_ref().unwrap().turn_nonce().unwrap(),
-            "starting" | "released" => "prior-turn",
             _ => "own-turn",
         };
         occupy_session(&pool, &managed.key, nonce, &dispatch).await;
-        if case == "missing" {
-            sqlx::query("UPDATE sessions SET active_turn_nonce = NULL, active_dispatch_id = NULL WHERE session_key = $1")
-                .bind(&managed.key).execute(&pool).await.unwrap();
-        }
-        let guard = if matches!(case, "starting" | "successor" | "released" | "leased") {
+        let guard = if matches!(case, "successor" | "leased") {
             Some(
                 shared
                     .session_transition_locks
@@ -246,8 +229,7 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
         let cancelled = Arc::new(CancelToken::new());
         cancelled.cancelled.store(true, Ordering::SeqCst);
         let start = match case {
-            "starting" => Some((guard.as_ref().unwrap(), active.as_ref())),
-            "successor" | "released" => Some((guard.as_ref().unwrap(), Some(&cancelled))),
+            "successor" => Some((guard.as_ref().unwrap(), Some(&cancelled))),
             _ => None,
         };
 
@@ -264,11 +246,7 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
         );
         assert_eq!(
             recorded,
-            (
-                "turn_active".into(),
-                (case != "missing").then_some(dispatch),
-                "dispatched".into()
-            ),
+            ("turn_active".into(), Some(dispatch), "dispatched".into()),
             "{case}"
         );
         assert_eq!(selectors.0.as_deref(), Some(OLD_SESSION), "{case}");

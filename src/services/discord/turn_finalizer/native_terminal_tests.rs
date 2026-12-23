@@ -1517,6 +1517,16 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             effect_step(&shared, &owner, &id).await.unwrap(),
             Some(EffectStep::Projection)
         );
+        assert!(
+            !owner
+                .lock()
+                .await
+                .claim_effect(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .superseded()
+        );
         let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, key.channel_id);
         if matches!(case, "persistence" | "later-release" | "large") {
             let waiting = channel + 2;

@@ -85,7 +85,7 @@ pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
-    BusyChannel, HerdrReadyClaude, InjectPane, claim_kinded, end_turn, hold_busy_channel,
+    BusyChannel, HerdrReadyChannel, InjectPane, claim_kinded, end_turn, hold_busy_channel,
     inject_hook, queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
     start_without_gateway,
 };

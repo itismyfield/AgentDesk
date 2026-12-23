@@ -315,7 +315,7 @@ fn a_long_held_herdr_turn_ends_on_its_own_abort() {
     for kib in [70, 1100] {
         let path = root.path().join(format!("long-{kib}.jsonl"));
         let mut file = std::fs::File::create(&path).unwrap();
-        let header = json!({"type":"session_meta","payload":{"id":"parent"}});
+        let header = json!({"type":"session_meta","payload":{"id":"parent","cwd":"/work"}});
         writeln!(file, "{header}").unwrap();
         writeln!(file, "{opener}").unwrap();
         let reasoning = json!({
@@ -376,7 +376,7 @@ fn a_held_turn_ends_only_on_the_turn_its_reader_saw() {
     };
     let header = format!(
         "{}\n",
-        json!({"type":"session_meta","payload":{"id":"parent"}})
+        json!({"type":"session_meta","payload":{"id":"parent","cwd":"/work"}})
     );
     let opened = header.clone() + &event("task_started", "a");
     for id in ["a", "b"] {

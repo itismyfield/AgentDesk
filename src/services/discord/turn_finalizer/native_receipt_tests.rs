@@ -399,11 +399,17 @@ async fn receipts(pool: &sqlx::PgPool, turn: TurnKey) -> Vec<(Vec<String>, Optio
         .unwrap()
 }
 
-fn completed(origin: &str) -> Vec<(Vec<String>, Option<String>)> {
-    vec![(vec![origin.into()], Some("completed".into()))]
+fn settled_origins(turn: TurnKey, origin: &str) -> Vec<String> {
+    let delivery =
+        crate::db::turns::discord_delivery_origin(turn.channel_id.get(), turn.user_msg_id);
+    vec![origin.into(), delivery]
 }
 
-async fn assert_receipt_debt(owner: &EffectOwner, id: &AttemptId, origin: &str) {
+fn completed(turn: TurnKey, origin: &str) -> Vec<(Vec<String>, Option<String>)> {
+    vec![(settled_origins(turn, origin), Some("completed".into()))]
+}
+
+async fn assert_receipt_debt(owner: &EffectOwner, id: &AttemptId, turn: TurnKey, origin: &str) {
     let state = owner.lock().await;
     assert!(matches!(
         state.settlement().attempt(id).unwrap().phase,
@@ -411,7 +417,7 @@ async fn assert_receipt_debt(owner: &EffectOwner, id: &AttemptId, origin: &str) 
     ));
     let claim = state.settlement().effect_claim(id).unwrap();
     assert_eq!(claim.step(), EffectStep::TerminalReceipt);
-    assert_eq!(claim.capture().origins, [origin]);
+    assert_eq!(claim.capture().origins, settled_origins(turn, origin));
 }
 
 async fn registered_primary(
@@ -619,7 +625,7 @@ async fn native_completion_commits_its_origin_before_releasing_the_turn_pg() {
     )
     .await
     .unwrap();
-    assert_receipt_debt(&owner, &id, origin).await;
+    assert_receipt_debt(&owner, &id, turn, origin).await;
     assert!(Arc::ptr_eq(
         &shared
             .mailbox(turn.channel_id)
@@ -637,7 +643,7 @@ async fn native_completion_commits_its_origin_before_releasing_the_turn_pg() {
         .unwrap()
         .unwrap();
     retired(&owner, &id, ResultKind::Executed).await;
-    assert_eq!(receipts(&pool, turn).await, completed(origin));
+    assert_eq!(receipts(&pool, turn).await, completed(turn, origin));
     pool.close().await;
     db.drop().await;
 }
@@ -668,7 +674,7 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
     receipt_outage(&pool, true).await;
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &live).await;
-    assert_receipt_debt(&owner, &id, origin).await;
+    assert_receipt_debt(&owner, &id, turn, origin).await;
     drop(owner);
     drop(live);
     for (generation, down) in [(2, true), (3, false)] {
@@ -682,14 +688,14 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
         let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{generation}")), true);
         native_poll(&mut capture, &shared).await;
         if down {
-            assert_receipt_debt(&owner, &id, origin).await;
+            assert_receipt_debt(&owner, &id, turn, origin).await;
             assert!(receipts(&pool, turn).await.is_empty());
         } else {
             retired(&owner, &id, ResultKind::Executed).await;
             assert!(!owner.lock().await.has_pending_recovery());
         }
     }
-    assert_eq!(receipts(&pool, turn).await, completed(origin));
+    assert_eq!(receipts(&pool, turn).await, completed(turn, origin));
     pool.close().await;
     db.drop().await;
 }

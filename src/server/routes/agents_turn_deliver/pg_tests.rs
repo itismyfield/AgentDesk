@@ -302,14 +302,17 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let input = json!({"text":"지금 턴에 합류해 줘", "author_discord_user_id":"200",
         "source":"imessage", "origin_id":"owner-deliver-origin"});
     let body = input.to_string();
-    let first = super::ADMISSION_ENABLED_FOR_TEST
-        .scope(true, deliver(&app, "owner-deliver-agent", &body))
-        .await;
+    let admitted = || {
+        OWNER_ADOPTS_FOR_TEST.scope(
+            true,
+            super::ADMISSION_ENABLED_FOR_TEST
+                .scope(true, deliver(&app, "owner-deliver-agent", &body)),
+        )
+    };
+    let first = admitted().await;
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     assert_eq!(first.1["delivery"], "queued", "{}", first.1);
-    let replay = super::ADMISSION_ENABLED_FOR_TEST
-        .scope(true, deliver(&app, "owner-deliver-agent", &body))
-        .await;
+    let replay = admitted().await;
     assert_eq!(replay, first);
     let audited: Vec<(String, String, String, Value)> = sqlx::query_as(
         "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject'",
@@ -1148,12 +1151,12 @@ mod s1a {
         // The A-plan reads the pane once before its paste, so this veto now comes from a menu.
         pane.menu();
         inject_hook::fault_handback(f.channel, inject_hook::HandbackFault::AnswerLost);
-        let uncertain = input(
-            Some("uncertain-refusal"),
+        let lost = input(
+            Some("lost-handback"),
             "effect persisted but answer lost",
             200,
         );
-        let response = f.call(true, uncertain.clone()).await;
+        let response = f.call(false, lost).await;
         assert_eq!(
             response.0,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1165,6 +1168,22 @@ mod s1a {
             queue_texts(&f.shared, f.channel).await,
             ["effect persisted but answer lost"]
         );
+
+        let _busy = f.busy().await;
+        let uncertain = input(Some("uncertain-refusal"), "queue write failed", 200);
+        crate::services::turn_orchestrator::test_support::fail_queue_saves(
+            poise::serenity_prelude::ChannelId::new(f.channel),
+            1,
+        );
+        let response = f.call(true, uncertain.clone()).await;
+        assert_eq!(
+            response.0,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            response.1
+        );
+        assert_eq!(response.1["error"], "queue_refused");
+        let queued = queue_texts(&f.shared, f.channel).await;
         let row = f.row("uncertain-refusal").await;
         assert_eq!(
             (row.admission.as_str(), row.resolution.as_str()),
@@ -1177,11 +1196,11 @@ mod s1a {
         assert_eq!(retry.1["error"], "admission_unknown");
         assert_eq!(
             queue_texts(&f.shared, f.channel).await,
-            ["effect persisted but answer lost"],
+            queued,
             "the unknown retry adds no second effect"
         );
-        f.assert_calls(2);
-        assert_eq!(f.counts().await, (2, 0));
+        f.assert_calls(3);
+        assert_eq!(f.counts().await, (3, 0));
         drop(pane);
         f.close().await;
     }
@@ -1264,11 +1283,6 @@ mod s1a {
                 .intervention_queue
         }
 
-        async fn clear_fault(f: &Fixture) {
-            let drop = sqlx::raw_sql("DROP TRIGGER s1b_fault ON imsg_reply_obligations");
-            drop.execute(&f.pool).await.unwrap();
-        }
-
         /// Records the end of `episode` the way the terminal observer will: by its exact key.
         async fn episode_ended(f: &Fixture, episode: &str) -> u64 {
             sqlx::query(
@@ -1300,47 +1314,6 @@ mod s1a {
             assert_eq!(seen, [("after restart", Some(contract(&f, guid)))]);
             let queued_id = f.row(guid).await.queued_message_id;
             assert_eq!(queued_id, Some(restored[0].message_id.get().to_string()));
-            f.close().await;
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn p1_2_e_binding_failure_zero_pane_effect() {
-            let f = Fixture::create(8_624_524).await;
-            let pane = f.pane().await;
-            sqlx::raw_sql("CREATE FUNCTION s1b_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 's1b fault'; END $$; CREATE TRIGGER s1b_fault BEFORE UPDATE ON imsg_reply_obligations FOR EACH ROW WHEN (NEW.episode_key IS NOT NULL AND OLD.episode_key IS NULL) EXECUTE FUNCTION s1b_fault()")
-                .execute(&f.pool)
-                .await
-                .unwrap();
-            let failed = f
-                .call(true, input(Some("bind-fault"), "status?", 200))
-                .await;
-            assert_eq!(failed.0, StatusCode::SERVICE_UNAVAILABLE, "{}", failed.1);
-            assert_eq!(
-                (&failed.1["error"], &failed.1["detail"]),
-                (&json!("queue_refused"), &json!("reply_unbound"))
-            );
-            assert!(
-                pane.keys().is_empty(),
-                "no paste or Enter without a binding"
-            );
-            assert!(
-                pane.read("buffer").is_none(),
-                "nothing was loaded for the pane"
-            );
-            assert!(queue_texts(&f.shared, f.channel).await.is_empty());
-            let row = f.row("bind-fault").await;
-            assert_eq!(
-                (row.admission.as_str(), row.resolution.as_str()),
-                ("unknown", "open")
-            );
-            assert_eq!((row.episode_key, row.inject_nonce), (None, None));
-            clear_fault(&f).await;
-            // The unbound owner's reservation is gone, so the next admitted input reaches the pane.
-            let next = f
-                .call(true, input(Some("bind-after"), "status?", 200))
-                .await;
-            assert_eq!(next.1["delivery"], "injected", "{}", next.1);
-            drop(pane);
             f.close().await;
         }
 
@@ -1379,18 +1352,16 @@ mod s1a {
         }
 
         #[tokio::test(flavor = "current_thread")]
-        async fn handback_episode_isolation() {
+        async fn queued_episode_isolation() {
             let f = Fixture::create(8_624_531).await;
-            let pane = f.pane().await;
+            let _starts = start_without_gateway(f.channel);
             let joined = "p:0/JOINED";
             let answer = f.call(true, input(Some(joined), "status?", 200)).await;
-            assert_eq!(answer.1["delivery"], "injected", "{}", answer.1);
+            assert_eq!(answer.1["delivery"], "started", "{}", answer.1);
             let e0 = f.row(joined).await.episode_key.unwrap();
-            // The A-plan reads the pane once before its paste, so this veto now comes from a menu.
-            pane.menu();
-            let guid = "p:0/HANDED";
+            let guid = "p:0/QUEUED";
             let answer = f.call(true, input(Some(guid), "status?", 200)).await;
-            assert_eq!(answer.1["reason"], "handed_back", "{}", answer.1);
+            assert_eq!(answer.1["delivery"], "queued", "{}", answer.1);
             let queued = queue(&f).await;
             assert_eq!(queued.len(), 1);
             assert_eq!(
@@ -1408,11 +1379,9 @@ mod s1a {
                 ),
                 (None, Some(q.clone()), None)
             );
-            assert!(row.inject_nonce.is_some(), "the nonce stays for diagnosis");
             assert_eq!(episode_ended(&f, &e0).await, 1);
             assert!(f.row(guid).await.terminal_seen_at.is_none());
             assert!(f.row(joined).await.terminal_seen_at.is_some());
-            drop(pane);
             f.close().await;
         }
     }

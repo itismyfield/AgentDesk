@@ -190,16 +190,25 @@ impl HostedPaneRig {
     }
 }
 
-pub(crate) struct HerdrReadyClaude {
+pub(crate) struct HerdrReadyChannel {
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
     _switch: crate::services::turn_host::ForcedSwitch,
+    _codex: Option<crate::services::turn_host::ForcedCodexSwitch>,
     _admission: crate::services::herdr_admission::ForcedAdmission,
     _owned: crate::services::tui_o::cutover::test_override::ChannelsGuard,
     _writer: crate::services::herdr_launch::WriterAcceptsGuard,
 }
 
-impl HerdrReadyClaude {
-    pub(crate) fn new(channel: u64) -> Self {
+impl HerdrReadyChannel {
+    pub(crate) fn claude(channel: u64) -> Self {
+        Self::new(channel, RuntimeHandoffKind::ClaudeTui)
+    }
+
+    pub(crate) fn codex(channel: u64) -> Self {
+        Self::new(channel, RuntimeHandoffKind::CodexTui)
+    }
+
+    fn new(channel: u64, kind: RuntimeHandoffKind) -> Self {
         use crate::services::herdr_admission::{Admission, force_for_test};
         use crate::services::session_host::herdr_socket_rig_tests::NODE;
         let root = crate::config::runtime_root().expect("isolated fixture root");
@@ -226,10 +235,11 @@ impl HerdrReadyClaude {
         Self {
             _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)]),
             _switch: crate::services::turn_host::force_switch_for_test(Some(true)),
+            _codex: (kind == RuntimeHandoffKind::CodexTui)
+                .then(|| crate::services::turn_host::force_codex_switch_for_test(Some(true))),
             _admission: force_for_test(Admission::new(true, Some(stop))),
             _owned: crate::services::tui_o::cutover::test_override::force_channels(&[(
-                channel,
-                RuntimeHandoffKind::ClaudeTui,
+                channel, kind,
             )]),
             _writer: crate::services::herdr_launch::force_writer_accepts(Some(true)),
         }
