@@ -255,6 +255,7 @@ pub(super) fn option(key: &str, label: impl Into<String>) -> AskOption {
         key: Some(key.to_owned()),
         detail: String::new(),
         recommendation_percent: None,
+        recommended: false,
     }
 }
 
@@ -263,7 +264,7 @@ pub(super) fn refused(question: &str, options: &[AskOption]) -> Option<&'static 
         return Some("question_missing");
     }
     let long = !decision_options::fits([question, "", "", ""], options);
-    let refused = decision_options::stored_options(options).err();
+    let refused = decision_options::stored_options(options, false).err();
     refused.or(long.then_some("decision_too_long"))
 }
 

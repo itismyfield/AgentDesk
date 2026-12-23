@@ -258,9 +258,9 @@ Discord 생성→수신 지연은 별도 수치이며 server/observer의 서로 
 동일 native session의 실제 busy source이며, foreground hold tool 진입과 A terminal record를 남긴다.
 B 수신 직전 managed active claim/inflight와 durable external holder가 모두 없음을 동일 session/nonce에
 연결해 확인해야 한다. `native` 라벨만 붙이거나 managed 턴 A를 시작한 것만으로 이 조건을 충족하지 않는다.
-`intake_gate.rs:989`–:1015·:1073의 managed active 큐잉/return과
+[기준 main intake gate L989–L1015](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/intake_gate.rs#L989-L1015)·[L1073](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/intake_gate.rs#L1073)의 managed active 큐잉/return과
 `router/message_handler/provider_dispatch/owner_input.rs:200`–:241의 external-holder/`hand_busy`는
-`router/message_handler/intake_turn.rs:1753`–:1768과 다른 경로다.
+[기준 main intake turn L1753–L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1753-L1768)과 다른 경로다.
 따라서 B가 실제 pre-submit busy 분기에 도달한 witness를 필수로 저장한다. 선행 상태나 분기 witness가
 없으면 `UNEVALUABLE(precondition)`이며 원증상 RED/GREEN으로 세지 않는다.
 
@@ -281,8 +281,8 @@ B를 A 종료 후 보내는 순차 시험은 불가능하다. 구체적으로 �
 trace는 인스턴스의 bounded observation NDJSON에 metadata만 기록하고, body/token/운영 session은 싣지 않는다.
 receipt 없는 host나 provider format은 `BLOCKED_CAPABILITY`다. 10초 경계·같은 시각·A end 직전/직후·
 늦게 도착한 source record를 deterministic replay로 검증한다. native source 순서와 수집 도착 순서를 구분한다.
-수리 전 고정 SHA에서 **위와 같은 선행/분기 witness** 및 :1768의 `hosted_tui_busy_pre_submit`을 함께 관측한다.
-이 조건의 `intake_turn.rs:1753` Herdr 제외→:1768 `defer_before_submit`은 A 종료 뒤 B를 처리해
+수리 전 고정 SHA에서 **위와 같은 선행/분기 witness** 및 [L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1768)의 `hosted_tui_busy_pre_submit`을 함께 관측한다.
+이 조건의 [L1753](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1753) Herdr 제외→[L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1768) `defer_before_submit`은 A 종료 뒤 B를 처리해
 `submit < A_end` 또는 10초 단언에 RED여야 한다. 수리 후 GREEN과 Herdr 제외를 복구한 뮤턴트 RED도
 동일 witness 조건으로 제출한다. 이미 Herdr를 포함하는 `queued_head_covers`나 managed 대조군의 GREEN만으로
 원증상을 통과시키지 않는다. 결과 순서만 유지돼도 시간 단언이 RED여야 한다.

@@ -21,16 +21,8 @@ async fn a_refused_input_without_a_placeholder_learns_why_as_a_reply() {
     let (channel_id, user) = (ChannelId::new(channel), MessageId::new(7_507_302));
     let notice = claude_tui_busy_followup_refusal_notice(None);
     for placeholder in [None, Some(MessageId::new(7_507_303))] {
-        apply_tui_busy_enqueue_refusal(
-            &shared,
-            &mock.http,
-            &crate::services::provider::ProviderKind::Claude,
-            (channel_id, user, placeholder),
-            None,
-            None,
-            None,
-        )
-        .await;
+        apply_tui_busy_enqueue_refusal(&shared, &mock.http, (channel_id, user, placeholder), None)
+            .await;
     }
     let requests = mock.successful_requests_for(channel);
     assert_eq!(requests.len(), 2, "{requests:?}");

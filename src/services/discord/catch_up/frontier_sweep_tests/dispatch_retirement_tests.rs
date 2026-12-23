@@ -135,8 +135,8 @@ async fn phase2_pg_retries_preserve_retirement_and_recover_both_unread_pages_pg(
         settings.allow_all_users = true;
     }
     let channel = ChannelId::new(8_518_043);
-    let before = id(1, 700);
-    let too_old = id(2, 350);
+    let before = id(1, 86_420);
+    let too_old = id(2, 86_410);
     let discarded = id(3, 120);
     fx.seed_checkpoint(channel, before);
     let mut history = vec![own_reply(channel, before), human(channel, too_old)];
@@ -206,6 +206,12 @@ async fn phase2_receipt_retry_keeps_phase1_retirement_and_discard_pg() {
         .await
         .unwrap();
     set_receipt_scan_pool(&mut fx, &scan_pool).await;
+    fx.shared
+        .settings
+        .write()
+        .await
+        .allowed_bot_ids
+        .push(INFO_BOT_ID);
     let channel = ChannelId::new(8_518_045);
     let (before, discarded, too_old, late) = (id(1, 700), id(2, 340), id(3, 320), id(4, 60));
     fx.seed_checkpoint(channel, before);
@@ -220,7 +226,7 @@ async fn phase2_receipt_retry_keeps_phase1_retirement_and_discard_pg() {
     let mut history = vec![
         own_reply(channel, before),
         human(channel, discarded),
-        human(channel, too_old),
+        discord_message(channel, too_old, INFO_BOT_ID, true, "automated input"),
     ];
     let interrupted = StrictApi::new(&fx.shared)
         .with_history(channel, history.clone())
