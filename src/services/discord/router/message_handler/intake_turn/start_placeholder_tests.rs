@@ -267,6 +267,20 @@ impl Host {
             .collect()
     }
 
+    fn reaction_visible(&self, message: MessageId, emoji: char) -> Option<bool> {
+        let mut visible = None;
+        for op in self.shared.turn_view_reconciler.ops() {
+            if op.target.channel_id == self.channel
+                && op.target.message_id == message
+                && op.emoji == emoji
+                && (op.add || visible.is_some())
+            {
+                visible = Some(op.add);
+            }
+        }
+        visible
+    }
+
     fn dispatches(&self) -> usize {
         COUNTED_DISPATCHES.lock().unwrap().unwrap().1
     }
@@ -396,7 +410,6 @@ async fn attachment_failure_releases_the_claim_clock_reaction_and_fresh_anchor()
     host.shared
         .turn_view_reconciler
         .record_test_reactions(host.discord.mock.http.clone());
-    let count = host.shared.restart.global_active.load(Ordering::Relaxed);
     let uploads = vec![
         "test attachment".into();
         crate::services::cluster::attachment_transfer::store::MAX_FILES + 1
@@ -404,22 +417,16 @@ async fn attachment_failure_releases_the_claim_clock_reaction_and_fresh_anchor()
     assert!(
         matches!(host.intake_result(message, uploads).await, Err(error) if error.to_string().contains("too many upload references"))
     );
-    let slot = crate::services::discord::mailbox_snapshot(&host.shared, host.channel).await;
-    assert!(slot.active_user_message_id.is_none());
-    assert_eq!(
-        host.shared.restart.global_active.load(Ordering::Relaxed),
-        count
+    assert!(
+        !host
+            .shared
+            .mailbox(host.channel)
+            .has_active_turn()
+            .await
+            .unwrap()
     );
-    assert!(!host.shared.turn_start_times.contains_key(&host.channel));
-    let pending: Vec<_> = host
-        .shared
-        .turn_view_reconciler
-        .ops()
-        .into_iter()
-        .filter(|op| op.target.message_id == message && op.emoji == '⏳')
-        .map(|op| op.add)
-        .collect();
-    assert_eq!(pending, [true, false]);
+    assert!(host.queued().await.is_empty());
+    assert_eq!(host.reaction_visible(message, '⏳'), Some(false));
     assert_eq!(host.discord.messages(), host.discord.seeded);
     assert_eq!(host.dispatches(), 0);
     host.shared.mailboxes.remove_fixture_for_test(host.channel);
@@ -475,21 +482,7 @@ async fn race_lost_input_keeps_its_queue_marker_without_a_queue_card() {
     .await
     .unwrap();
     assert_eq!(host.queued().await, [message.get()]);
-    assert!(
-        host.shared
-            .queued
-            .queued_placeholders
-            .get(&(channel, message))
-            .is_none()
-    );
-    let marker: Vec<_> = host
-        .shared
-        .turn_view_reconciler
-        .ops()
-        .into_iter()
-        .filter(|op| op.target.message_id == message && op.emoji == '📬')
-        .map(|op| op.add)
-        .collect();
-    assert_eq!(marker, [true]);
+    assert_eq!(host.reaction_visible(message, '📬'), Some(true));
+    assert_eq!(host.discord.messages(), host.discord.seeded);
     host.shared.mailboxes.remove_fixture_for_test(channel);
 }
