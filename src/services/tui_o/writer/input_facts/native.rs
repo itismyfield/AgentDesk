@@ -135,6 +135,18 @@ impl EvidenceRegistration {
 
 #[cfg(unix)]
 impl Ticket {
+    pub(crate) fn offset_in(
+        &self,
+        source: &crate::services::tui_o::shadow::SourceId,
+        devices: &[u64],
+    ) -> Option<u64> {
+        let s = self.source.as_ref()?;
+        (s.session_id == source.session_id
+            && s.transcript == source.path
+            && same_registered_file(s.file, [source.dev, source.ino], devices))
+        .then_some(s.offset)
+    }
+
     pub fn matches_binding(&self, binding: &SourceBinding, devices: &[u64]) -> bool {
         self.channel_id == binding.channel_id
             && self.source.as_ref().is_some_and(|s| {
@@ -142,13 +154,7 @@ impl Ticket {
                     (binding.provider, s.provider.as_str()),
                     (ShadowProvider::Claude, "claude") | (ShadowProvider::Codex, "codex")
                 ) && self.key.provider() == Some(s.provider.as_str())
-                    && s.session_id == binding.source.session_id
-                    && s.transcript == binding.source.path
-                    && same_registered_file(
-                        s.file,
-                        [binding.source.dev, binding.source.ino],
-                        devices,
-                    )
+                    && self.offset_in(&binding.source, devices).is_some()
                     && self.key.targets(&s.target)
                     && s.target["execution_nonce"]
                         .as_str()

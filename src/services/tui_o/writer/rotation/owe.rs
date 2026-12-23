@@ -27,8 +27,6 @@ use super::super::input_notices::NoticeOrigin;
 #[cfg(unix)]
 use super::super::reply_anchor::anchor_of;
 #[cfg(unix)]
-use crate::services::tui_input::human_frame::history::v2::native::same_registered_file;
-#[cfg(unix)]
 struct OriginMemo {
     tail: u64,
     index: std::sync::Arc<NativeBindings>,
@@ -905,19 +903,7 @@ impl<B: BindingEvents> Sources<B> {
                     .iter()
                     .filter(|r| !r.receipts.is_empty())
                     .map(|r| {
-                        let offset = r
-                            .ticket
-                            .source
-                            .as_ref()
-                            .filter(|s| {
-                                s.transcript == source.path
-                                    && same_registered_file(
-                                        s.file,
-                                        [source.dev, source.ino],
-                                        &devices,
-                                    )
-                            })
-                            .map_or(0, |s| s.offset);
+                        let offset = r.ticket.offset_in(&source, &devices).unwrap_or_default();
                         (offset, anchor_of(&r.ticket))
                     })
                     .min();
