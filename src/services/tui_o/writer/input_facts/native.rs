@@ -190,7 +190,7 @@ mod projection {
     mod fold;
     mod membership;
     use super::*;
-    use crate::services::agent_protocol::claude_record::OpenPrompts;
+    use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
@@ -231,6 +231,7 @@ mod projection {
         range: (u64, u64),
         row: Option<String>,
         meta: bool,
+        notification: bool,
         event: Option<Event>,
         boundaries: Vec<Edge>,
         receipt: Option<receipt::Fact>,
@@ -646,6 +647,7 @@ mod projection {
                         || crate::services::tui_o::shadow::identity::record_is_compact_summary(
                             value,
                         ),
+                    notification: ClaudeRecord::new(value).native_notification(),
                 });
             }
             Ok(())

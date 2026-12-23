@@ -138,6 +138,13 @@ impl OpenPrompts {
         self.open.first().map(|(id, _)| id.as_str())
     }
 
+    pub(crate) fn refusal_ends(&mut self, row: ClaudeRecord<'_>, submitted: Option<&str>) -> bool {
+        self.refused(row).is_some_and(|id| match submitted {
+            Some(prompt) => prompt == id,
+            None => self.is_empty(),
+        })
+    }
+
     pub(crate) fn refused(&mut self, row: ClaudeRecord<'_>) -> Option<String> {
         if row.sidechain {
             return None;

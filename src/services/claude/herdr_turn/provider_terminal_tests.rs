@@ -206,6 +206,116 @@ fn a_compact_summary_neither_starts_nor_splits_a_herdr_claude_turn() {
 }
 
 #[test]
+fn a_task_notification_turn_never_settles_a_herdr_claude_input() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let parse = |line: &str| serde_json::from_str::<serde_json::Value>(line).unwrap();
+    let reply = |text: &str| json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}});
+    let refusal = |target: &str| {
+        json!({"type":"system","subtype":"model_refusal_no_fallback","uuid":"stop",
+            "refusedUserMessageUuid":target})
+    };
+    let own = || {
+        let prompt =
+            json!({"type":"user","uuid":"own","message":{"role":"user","content":"실제 입력"}});
+        vec![prompt, reply("own answer"), parse(TURN_END)]
+    };
+    let mut wrong = Vec::new();
+    for meta in [false, true] {
+        let mut notice = json!({"type":"user","uuid":"note","origin":{"kind":"task-notification"},
+            "message":{"role":"user","content":"<task-notification>done</task-notification>"}});
+        if meta {
+            notice["isMeta"] = json!(true);
+        }
+        let refused = vec![notice.clone(), refusal("note")];
+        let completed = vec![notice.clone(), reply("task answer"), parse(TURN_END)];
+        for (name, turn) in [("refused", refused), ("completed", completed)] {
+            let path = dir.path().join(format!("{name}-{meta}.jsonl"));
+            let alone = read_and_replay(&path, &turn, Duration::from_millis(400));
+            if alone != (None, None) {
+                wrong.push(format!("{name} meta={meta} alone: {alone:?}"));
+            }
+            let lines = [turn, own()].concat();
+            let read = read_and_replay(&path, &lines, Duration::from_secs(5));
+            let mut file = std::fs::File::open(&path).unwrap();
+            let len = file.metadata().unwrap().len();
+            let expected = Some((0, NativeTerminalKind::Completed, len));
+            if read != (expected, expected) {
+                wrong.push(format!(
+                    "{name} meta={meta} then the waiting input: {read:?}"
+                ));
+            }
+            let submitted = chrono::DateTime::UNIX_EPOCH;
+            let ended = ended_turn_read(&mut file, submitted, len).unwrap();
+            if !matches!(&ended, TurnRead::Terminal(ended)
+                if ended.output == [TurnOutput::Text("own answer".into())])
+            {
+                wrong.push(format!("{name} meta={meta} output: {ended:?}"));
+            }
+        }
+        let rows = [
+            own()[0].clone(),
+            notice.clone(),
+            refusal("own"),
+            reply("task answer"),
+            parse(TURN_END),
+        ];
+        let path = dir.path().join(format!("own-refused-{meta}.jsonl"));
+        let (live, replay) = read_and_replay(&path, &rows, Duration::from_secs(5));
+        for result in [live, replay] {
+            assert_eq!(
+                result.map(|(_, kind, _)| kind),
+                Some(NativeTerminalKind::Aborted),
+                "meta={meta}"
+            );
+        }
+        let mut during = own();
+        during.splice(1..1, [notice, refusal("note")]);
+        let path = dir.path().join(format!("during-{meta}.jsonl"));
+        let read = read_and_replay(&path, &during, Duration::from_secs(5));
+        let expected = Some((
+            0,
+            NativeTerminalKind::Completed,
+            std::fs::metadata(&path).unwrap().len(),
+        ));
+        if read != (expected, expected) {
+            wrong.push(format!(
+                "notice inside the input's turn meta={meta}: {read:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_task_notification_answer_never_completes_an_unanswered_herdr_input() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let parse = |line: &str| serde_json::from_str::<serde_json::Value>(line).unwrap();
+    let own = json!({"type":"user","uuid":"own","message":{"role":"user","content":"실제 입력"}});
+    let note = json!({"type":"user","uuid":"note","origin":{"kind":"task-notification"},
+        "message":{"role":"user","content":"<task-notification>done</task-notification>"}});
+    let path = dir.path().join("unanswered.jsonl");
+    let rows = [own.clone(), note.clone(), parse(ASSISTANT), parse(TURN_END)];
+    assert_eq!(
+        read_and_replay(&path, &rows, Duration::from_millis(400)),
+        (None, None)
+    );
+    let path = dir.path().join("answered.jsonl");
+    let rows = [
+        own,
+        parse(ASSISTANT),
+        note,
+        parse(ASSISTANT),
+        parse(TURN_END),
+    ];
+    let (live, replay) = read_and_replay(&path, &rows, Duration::from_secs(5));
+    let end = std::fs::metadata(&path).unwrap().len();
+    let completed = Some((0, NativeTerminalKind::Completed, end));
+    assert_eq!((live, replay), (completed, completed));
+}
+
+#[test]
 fn claude_replay_requires_the_sampled_extent_and_a_live_row_requires_complete_lines() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("turn.jsonl");

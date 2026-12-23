@@ -158,6 +158,7 @@ pub(super) fn reduce(
     for (index, record) in records.iter().chain(closer).enumerate() {
         if let Some(Event::Prompt { hashes, .. }) = &record.event
             && !record.meta
+            && (!record.notification || replacement(record).is_some())
         {
             for (i, owned) in member.iter().enumerate() {
                 if let Some(owned) = owned
