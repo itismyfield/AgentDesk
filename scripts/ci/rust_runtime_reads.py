@@ -33,11 +33,11 @@ class ParseOnlyReader:
 # Whole-source pins make an added raw-text assertion revoke the exception.
 PARSE_ONLY_READERS = {
     SCENARIO_READER: ParseOnlyReader(
-        "244e19b31ba0e5f8b9c843406802f1bd1141df5f88ef782681a6d8420a1d94a1",
+        "dfbeb339d20dd5db78c93fe7a6921015962ab40421ca8490514f44aee86b078f",
         "tests/e2e/tui_relay/scenarios",
-        87,
-        90,
-        "Lines 70-75 enumerate .yaml only; 87-90 read then immediately parse with serde_yaml; "
+        75,
+        78,
+        "Lines 58-63 enumerate .yaml only; 75-78 read then immediately parse with serde_yaml; "
         "later assertions consume parsed values, never raw YAML text.",
     ),
 }

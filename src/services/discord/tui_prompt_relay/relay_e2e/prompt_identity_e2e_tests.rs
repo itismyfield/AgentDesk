@@ -77,7 +77,7 @@ async fn start_with_probe(
         harness.use_mock_provider_bot(timeout).await;
     }
     if setup.owner {
-        harness.attach_tmux_watcher(tmux, "prompt-identity.jsonl");
+        dedupe::register_tmux_channel(tmux, super::CHANNEL_ID);
     }
     for session in sessions {
         dedupe::register_provider_session(PROVIDER_KEY, session, tmux);
@@ -101,7 +101,32 @@ fn observe_hooks(
             let shared = shared.clone();
             let counter = counter.clone();
             Box::pin(async move {
-                super::super::relay_observed_prompt(&shared, prompt).await;
+                use super::super::{
+                    relay_observed_prompt_injected_prompt_decision, synthetic_start_wiring,
+                    task_notification_prompt,
+                };
+                let _unannounced = synthetic_start_wiring::UnannouncedPromptIdGuard(&prompt);
+                let _unowned = synthetic_start_wiring::UnownedNativeTurnGuard(&prompt);
+                if let Some(owner) =
+                    dedupe::owner_channel_for_tmux_session(&prompt.tmux_session_name)
+                {
+                    let channel = poise::serenity_prelude::ChannelId::new(owner);
+                    let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
+                    let observation = task_notification_prompt::observe(
+                        &shared,
+                        &prompt,
+                        channel,
+                        decision.injected_class,
+                    );
+                    synthetic_start_wiring::post_passive_prompt_notice(
+                        &shared,
+                        &prompt,
+                        channel,
+                        &decision,
+                        observation,
+                    )
+                    .await;
+                }
                 counter.fetch_add(1, Ordering::SeqCst);
             })
         },
@@ -179,11 +204,11 @@ fn announcements_of(harness: &RelayE2eHarness, prompt: &str) -> usize {
 }
 
 async fn wait_for_announcement(harness: &RelayE2eHarness) {
-    wait_for_announcement_of(harness, PROMPT, 1).await;
+    wait_for_announcement_of(harness, PROMPT).await;
 }
 
 /// Waits for `prompt`'s announcement and the `placeholders`-th `...` placeholder.
-async fn wait_for_announcement_of(harness: &RelayE2eHarness, prompt: &str, placeholders: usize) {
+async fn wait_for_announcement_of(harness: &RelayE2eHarness, prompt: &str) {
     let messages = harness.mock.messages.clone();
     let wanted = prompt.to_string();
     let announced = wait_until(WAIT, move || {
@@ -206,7 +231,6 @@ async fn wait_for_announcement_of(harness: &RelayE2eHarness, prompt: &str, place
         harness.messages(),
         harness.unhandled_requests()
     );
-    assert!(harness.wait_for_placeholder_posts(placeholders, WAIT).await);
 }
 
 /// Returns once the relay has POSTed `attempts` announcements and dropped its lease.
@@ -308,7 +332,7 @@ async fn an_aliased_hook_broadcast_twice_is_announced_once() {
     );
     assert_eq!(probe.alias_dequeued.load(Ordering::SeqCst), 1);
     assert_eq!(probe.observation_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(settled_counts(&harness).await, (1, 1, 1));
+    assert_eq!(settled_counts(&harness).await, (1, 1, 0));
     drop(hooks);
 }
 
@@ -331,7 +355,7 @@ async fn a_refused_announcement_leaves_the_prompt_to_the_idle_scanner() {
         dedupe::PromptObservation::PublishedSshDirect
     );
     wait_for_announcement(&harness).await;
-    assert_eq!(settled_counts(&harness).await, (2, 1, 1));
+    assert_eq!(settled_counts(&harness).await, (2, 1, 0));
     drop(hook_tx);
 }
 
@@ -352,7 +376,7 @@ async fn a_hook_resent_after_a_relay_without_a_post_is_announced_once() {
         .expect("observer subscribed");
     wait_for_relays(&relayed, 1).await;
 
-    harness.attach_tmux_watcher(tmux, "prompt-identity.jsonl");
+    dedupe::register_tmux_channel(tmux, super::CHANNEL_ID);
     dedupe::age_observed_prompt_records_for_tests(PROVIDER_KEY, tmux, Duration::from_secs(31));
     hook_tx
         .send(hook_event(session))
@@ -362,6 +386,6 @@ async fn a_hook_resent_after_a_relay_without_a_post_is_announced_once() {
         scanner_sees_the_row(tmux),
         dedupe::PromptObservation::SuppressedReplayedEntry
     );
-    assert_eq!(settled_counts(&harness).await, (1, 1, 1));
+    assert_eq!(settled_counts(&harness).await, (1, 1, 0));
     drop(hook_tx);
 }

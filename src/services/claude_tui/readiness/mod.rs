@@ -4,7 +4,6 @@ mod closed_turn;
 pub mod compact;
 #[cfg(unix)]
 pub use source::adopt_awaiting_clear;
-mod dialog;
 mod evidence;
 pub mod idle;
 mod restored_reply;
@@ -18,7 +17,6 @@ pub mod test_support;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "readiness_tests.rs"]
 pub mod tests;
-mod wait;
 mod watched;
 #[cfg(unix)]
 pub use watched::running_turn;
@@ -554,22 +552,6 @@ impl Reservation {
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
-    #[cfg(unix)]
-    pub(crate) fn reserve_thread_body(
-        &self,
-        channel: Option<u64>,
-        warm: bool,
-    ) -> Result<(), String> {
-        crate::services::claude::tui_session_launch::reserve_thread_body_before_key(
-            channel,
-            &self.source.session,
-            self.source.nonce.as_deref(),
-            &self.source.native,
-            &self.source.path,
-            warm,
-        )
-    }
-
     pub(crate) fn current(&self) -> bool {
         if Source::current(&self.source.session, Some(&self.source.path)).as_ref()
             != Some(&self.source)
@@ -626,7 +608,6 @@ impl Reservation {
         }
     }
 }
-pub(crate) use wait::prepare;
 
 /// Both root output blocking and feedback continuation use this same fence before replying.
 pub fn note_hook(
@@ -646,7 +627,6 @@ pub fn note_hook(
     {
         return;
     }
-    let _compact_wake = compact::HookWake;
     let Some(path) = payload["transcript_path"].as_str().map(PathBuf::from) else {
         return;
     };
@@ -907,32 +887,6 @@ pub(crate) fn settle_unanswered_stop(path: &Path, end: u64) {
     if moved {
         changed(&mut state);
     }
-}
-
-pub(crate) fn watch_current(session: &str, followup: bool) {
-    #[cfg(unix)]
-    {
-        let session = session.to_owned();
-        super::owner_input::record_preparation_watch(Box::new(move || {
-            use super::busy_inject::Screen;
-            let ready = if followup {
-                followup_target(&session, None)
-            } else {
-                observe(&session, None).is_some()
-            };
-            if ready
-                && super::host_input::capture_legacy(&session)
-                    .as_deref()
-                    .is_none_or(|capture| !idle::focus_modal(capture))
-            {
-                Screen::Ready
-            } else {
-                Screen::Unknown
-            }
-        }));
-    }
-    #[cfg(not(unix))]
-    let _ = (session, followup);
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

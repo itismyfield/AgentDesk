@@ -2,16 +2,11 @@ use super::*;
 use crate::services::provider::cancel_token_cleanup::executor::{
     CleanupOutcome, CleanupRequest, TmuxCleanupIntent,
 };
-use crate::services::session_host::{self, HostKind, HostSessionRef, host_for};
 
 pub mod claude_stop_delivery;
 mod claude_stop_foreground;
 pub mod claude_stop_identity;
 pub mod claude_stop_pane;
-mod native_stop;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod native_stop_probe_test_support;
-pub use native_stop::NativeStop;
 #[cfg(unix)]
 pub mod codex_stop_delivery;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -22,23 +17,17 @@ mod interrupt_policy;
 pub mod judged_stop;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod judged_stop_test_support;
-mod owned_input_stop;
 mod pid_exit;
 mod process_backend_cancel;
 pub mod process_table;
-pub mod session_stop;
 pub mod stop_host;
 
-use claude_stop_delivery::interrupt_claude_turn_session_preserving;
-use interrupt_policy::*;
+use interrupt_policy::ProviderTurnInterruptOutcome;
 use pid_exit::wait_for_pid_exit;
 use process_backend_cancel::{
     hard_stop_unresponsive_process_backend_turn, interrupt_process_backend_turn,
 };
-use process_table::{provider_cli_pid_in_tmux, send_sigint};
-use stop_host::{LegacyTmuxName, StopOutcome, StopTarget};
-
-pub(super) use session_stop::SessionStop;
+use stop_host::{StopOutcome, StopTarget};
 
 #[cfg(unix)]
 pub use codex_stop_delivery::herdr_marked;
@@ -60,352 +49,14 @@ pub fn tmux_generation_file_mtime_ns(_tmux_session_name: &str) -> i64 {
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
-const PROVIDER_INTERRUPT_SETTLE: Duration = Duration::from_millis(750);
 const PROVIDER_HARD_STOP_GRACE: Duration = Duration::from_millis(1500);
 
-fn tmux_ready_for_input_without_tui_pane(tmux_session_name: &str, provider: &ProviderKind) -> bool {
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
-    let runtime_kind = binding
-        .as_ref()
-        .map(|binding| binding.runtime_kind)
-        .or_else(|| {
-            crate::services::tmux_common::resolve_tmux_runtime_kind_marker(tmux_session_name)
-        });
-    if let Some(ready) = binding
-        .as_ref()
-        .and_then(|binding| {
-            crate::services::tui_turn_state::runtime_binding_ready_for_input(
-                provider, binding, true,
-            )
-        })
-        .map(crate::services::tui_turn_state::TuiReadyState::is_ready)
-    {
-        return ready;
-    }
-    crate::services::provider::tmux_session_fallback_ready_for_input(
-        tmux_session_name,
-        provider,
-        runtime_kind,
-    )
-    .is_some_and(crate::services::pane_readiness::FallbackPaneReadiness::is_ready)
-}
-
-async fn interrupt_session_on(
-    target: &StopTarget,
-    provider: &ProviderKind,
-    reason: &str,
-    observed_open: Arc<dyn Fn() -> bool + Send + Sync>,
-) -> ProviderTurnInterruptOutcome {
-    interrupt_observed_session_on(target, provider, reason, observed_open, None).await
-}
-
-async fn interrupt_observed_session_on(
-    target: &StopTarget,
-    provider: &ProviderKind,
-    reason: &str,
-    observed_open: Arc<dyn Fn() -> bool + Send + Sync>,
-    owned_source: Option<crate::services::tui_o::shadow::SourceBinding>,
-) -> ProviderTurnInterruptOutcome {
-    let Some(name) = target.legacy_name() else {
-        return stop_host::not_sent();
-    };
-    if !observed_open() {
-        return stop_host::not_sent();
-    }
-    if matches!(provider, ProviderKind::Claude) {
-        if let Some(source) = owned_source {
-            return claude_stop_delivery::interrupt_owned_claude_session(
-                name.as_str().to_string(),
-                reason,
-                observed_open,
-                source,
-            )
-            .await;
-        }
-        return claude_stop_delivery::interrupt_claude_session(
-            None,
-            Some(name.as_str().to_string()),
-            reason,
-            Some(observed_open),
-            None,
-        )
-        .await;
-    }
-    let token = Arc::new(CancelToken::from_persisted_turn_nonce(None));
-    token.bind_unmanaged_session_name(name.as_str());
-    interrupt_on(
-        target,
-        provider,
-        &token,
-        reason,
-        owned_source.map(|_| observed_open),
-    )
-    .await
-}
-
-async fn interrupt_on(
-    target: &StopTarget,
-    provider: &ProviderKind,
-    token: &Arc<CancelToken>,
-    reason: &str,
-    open: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-) -> ProviderTurnInterruptOutcome {
-    let tracked_child_pid = token.child_pid_value();
-    let tmux_session_name = match target {
-        StopTarget::Process => {
-            return interrupt_process_backend_turn(provider, tracked_child_pid, reason);
-        }
-        StopTarget::LegacyTmux(name) => name.as_str(),
-        _ => return stop_host::interrupt_unhosted(target, provider, token, reason).await,
-    };
-    let tmux_session = Some(tmux_session_name.to_string());
-    let Some(plan) = provider_turn_interrupt_plan(provider) else {
-        return ProviderTurnInterruptOutcome {
-            tmux_session,
-            sent_keys: false,
-            fallback_sigint_pid: None,
-            missing_tmux_session: false,
-            sigint_target_missing: false,
-        };
-    };
-
-    if matches!(provider, ProviderKind::Claude) {
-        let _ = plan;
-        return interrupt_claude_turn_session_preserving(token, tmux_session, reason).await;
-    }
-
-    let owned = open.is_some();
-    let sent_keys = if plan.keys.is_empty() {
-        true
+pub fn observed_stop_text(sent: bool) -> &'static str {
+    if sent {
+        "중단 요청을 전달했어요. 같은 작업의 종료 기록을 기다려요."
     } else {
-        let session_for_send = tmux_session_name.to_string();
-        let keys = plan.keys.to_vec();
-        let send_result = tokio::task::spawn_blocking(move || {
-            if open.is_some_and(|check| !check()) {
-                return Err("observed turn changed".to_string());
-            }
-            session_host::TmuxHost.interrupt_keys(&session_for_send, &keys)
-        })
-        .await;
-
-        match send_result {
-            Ok(Ok(output)) if output.status.success() => true,
-            Ok(Ok(output)) => {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                tracing::warn!(
-                    "provider turn interrupt send-keys failed: provider={} session={} reason={} status={} stderr={}",
-                    provider.as_str(),
-                    tmux_session_name,
-                    reason,
-                    output.status,
-                    stderr
-                );
-                false
-            }
-            Ok(Err(error)) => {
-                tracing::warn!(
-                    "provider turn interrupt send-keys error: provider={} session={} reason={} error={}",
-                    provider.as_str(),
-                    tmux_session_name,
-                    reason,
-                    error
-                );
-                false
-            }
-            Err(error) => {
-                tracing::warn!(
-                    "provider turn interrupt send-keys join error: provider={} session={} reason={} error={}",
-                    provider.as_str(),
-                    tmux_session_name,
-                    reason,
-                    error
-                );
-                false
-            }
-        }
-    };
-
-    if !sent_keys || owned {
-        return ProviderTurnInterruptOutcome {
-            tmux_session,
-            sent_keys,
-            fallback_sigint_pid: None,
-            missing_tmux_session: false,
-            sigint_target_missing: false,
-        };
+        "중단 미확인: 중단 키 전달을 확인하지 못했습니다. 현재 턴과 실행 상태를 유지합니다."
     }
-
-    let preinterrupt_session = tmux_session_name.to_string();
-    let preinterrupt_provider = provider.clone();
-    let early_provider_pid = tokio::task::spawn_blocking(move || {
-        provider_cli_pid_in_tmux(
-            &preinterrupt_session,
-            &preinterrupt_provider,
-            tracked_child_pid,
-        )
-    })
-    .await
-    .ok()
-    .flatten();
-    if let Some(pid) = early_provider_pid {
-        wait_for_pid_exit(pid, PROVIDER_INTERRUPT_SETTLE).await;
-    } else {
-        tokio::time::sleep(PROVIDER_INTERRUPT_SETTLE).await;
-    }
-
-    let session_for_probe = tmux_session_name.to_string();
-    let provider_for_probe = provider.clone();
-    let probe = tokio::task::spawn_blocking(move || {
-        let ready_for_input =
-            tmux_ready_for_input_without_tui_pane(&session_for_probe, &provider_for_probe);
-        let provider_pid =
-            provider_cli_pid_in_tmux(&session_for_probe, &provider_for_probe, tracked_child_pid);
-        (ready_for_input, provider_pid)
-    })
-    .await;
-
-    let (ready_for_input, provider_pid) = match probe {
-        Ok(values) => values,
-        Err(error) => {
-            tracing::warn!(
-                "provider turn interrupt probe join error: provider={} session={} reason={} error={}",
-                provider.as_str(),
-                tmux_session_name,
-                reason,
-                error
-            );
-            (false, None)
-        }
-    };
-
-    let resolved_sigint_pid =
-        fallback_sigint_pid_for_provider(provider, ready_for_input, provider_pid);
-
-    let suppress_claude_teardown_sigint = claude_teardown_sigint_suppressed(provider, reason);
-    if suppress_claude_teardown_sigint && (resolved_sigint_pid.is_some() || !ready_for_input) {
-        tracing::warn!(
-            "provider turn interrupt SIGINT suppressed: provider={} session={} reason={} \
-             detail=anonymous_preserve_session_teardown (claude SIGINT==process-kill on a busy TUI; \
-             leaving live turn for watcher reconcile to avoid #3169 warm-followup session kill)",
-            provider.as_str(),
-            tmux_session_name,
-            reason
-        );
-    }
-    let fallback_sigint_pid = if suppress_claude_teardown_sigint {
-        None
-    } else {
-        resolved_sigint_pid
-    };
-
-    let sigint_target_missing = if suppress_claude_teardown_sigint {
-        false
-    } else {
-        interrupt_sigint_target_missing(
-            provider,
-            plan.keys.is_empty(),
-            ready_for_input,
-            fallback_sigint_pid,
-        )
-    };
-    if sigint_target_missing {
-        tracing::error!(
-            "provider turn interrupt SIGINT target missing: provider={} session={} reason={} \
-             detail=active_turn_without_provider_pid (PID lookup returned None; SIGINT not delivered) — escalating",
-            provider.as_str(),
-            tmux_session_name,
-            reason
-        );
-    }
-
-    if let Some(pid) = fallback_sigint_pid {
-        if let Err(error) = send_sigint(pid) {
-            tracing::warn!(
-                "provider turn interrupt SIGINT fallback failed: provider={} session={} pid={} reason={} error={}",
-                provider.as_str(),
-                tmux_session_name,
-                pid,
-                reason,
-                error
-            );
-        } else {
-            tracing::info!(
-                "provider turn interrupt SIGINT fallback sent: provider={} session={} pid={} reason={}",
-                provider.as_str(),
-                tmux_session_name,
-                pid,
-                reason
-            );
-        }
-    }
-
-    ProviderTurnInterruptOutcome {
-        tmux_session,
-        sent_keys,
-        fallback_sigint_pid,
-        missing_tmux_session: false,
-        sigint_target_missing,
-    }
-}
-
-pub fn bind_cancel_token_tmux_runtime(
-    provider: &ProviderKind,
-    token: &Arc<CancelToken>,
-    tmux_session_name: &str,
-    reason: &str,
-) -> Option<u32> {
-    bind_token_name(provider, token, tmux_session_name);
-    if !super::host_liveness::local_tmux(tmux_session_name, None) {
-        return None;
-    }
-    register_legacy_pid(provider, token, tmux_session_name, reason)
-}
-
-fn bind_judged_legacy(
-    provider: &ProviderKind,
-    token: &Arc<CancelToken>,
-    name: &LegacyTmuxName,
-    reason: &str,
-) -> Option<u32> {
-    bind_token_name(provider, token, name.as_str());
-    register_legacy_pid(provider, token, name.as_str(), reason)
-}
-
-fn bind_token_name(provider: &ProviderKind, token: &CancelToken, tmux_session_name: &str) {
-    if matches!(provider, ProviderKind::Claude) {
-        token.bind_claude_tmux_session(tmux_session_name);
-    } else {
-        token.bind_unmanaged_session_name(tmux_session_name);
-    }
-}
-
-fn register_legacy_pid(
-    provider: &ProviderKind,
-    token: &Arc<CancelToken>,
-    tmux_session_name: &str,
-    reason: &str,
-) -> Option<u32> {
-    let tracked_child_pid = token.child_pid_value();
-    let provider_pid = provider_cli_pid_in_tmux(tmux_session_name, provider, tracked_child_pid);
-    if let Some(pid) = provider_pid {
-        token.store_child_pid_if_empty(pid);
-        tracing::info!(
-            "cancel token tmux runtime rebound: provider={} session={} pid={} reason={}",
-            provider.as_str(),
-            tmux_session_name,
-            pid,
-            reason
-        );
-    } else {
-        tracing::warn!(
-            "cancel token tmux runtime rebound without provider pid: provider={} session={} reason={}",
-            provider.as_str(),
-            tmux_session_name,
-            reason
-        );
-    }
-    provider_pid
 }
 
 pub async fn stop_active_turn(
@@ -449,168 +100,30 @@ pub async fn stop_active_turn_on(
     cleanup_policy: TmuxCleanupPolicy,
     reason: &str,
 ) -> StopOutcome {
-    let interrupt_outcome = interrupt_on(target, provider, token, reason, None).await;
+    let interrupt_outcome = match target {
+        StopTarget::Process => {
+            interrupt_process_backend_turn(provider, token.child_pid_value(), reason)
+        }
+        StopTarget::Refused { name, refusal } => {
+            tracing::warn!(
+                %name,
+                ?refusal,
+                provider = provider.as_str(),
+                reason,
+                "stop interrupt refused: no owned execution target"
+            );
+            stop_host::not_sent()
+        }
+    };
     let cleanup = cancel_active_token_on(Some(target), token, cleanup_policy, reason);
-    let outcome = &interrupt_outcome;
-    hard_stop_unresponsive_provider_cli_turn(
-        provider,
-        token,
-        target,
-        cleanup_policy,
-        outcome,
-        reason,
-    )
-    .await;
+    if matches!(target, StopTarget::Process) && !cleanup_policy.should_cleanup_tmux() {
+        hard_stop_unresponsive_process_backend_turn(provider, token, &interrupt_outcome, reason)
+            .await;
+    }
     StopOutcome {
         termination_recorded: cleanup.termination_confirmed(),
         settlement: target.settlement(cleanup.host_refused),
     }
-}
-
-async fn hard_stop_unresponsive_provider_cli_turn(
-    provider: &ProviderKind,
-    token: &Arc<CancelToken>,
-    target: &StopTarget,
-    cleanup_policy: TmuxCleanupPolicy,
-    interrupt_outcome: &ProviderTurnInterruptOutcome,
-    reason: &str,
-) {
-    if cleanup_policy.should_cleanup_tmux() || !target.reaches_legacy_host() {
-        return;
-    }
-
-    let tmux_session_name = target.legacy_name().map(|name| name.as_str().to_string());
-    let Some(tmux_session_name) = tmux_session_name else {
-        hard_stop_unresponsive_process_backend_turn(provider, token, interrupt_outcome, reason)
-            .await;
-        return;
-    };
-
-    let effective_fallback_sigint_pid =
-        if let Some(target_pid) = interrupt_outcome.fallback_sigint_pid {
-            let exited = wait_for_pid_exit(target_pid, PROVIDER_HARD_STOP_GRACE).await;
-            if exited { None } else { Some(target_pid) }
-        } else {
-            tokio::time::sleep(PROVIDER_HARD_STOP_GRACE).await;
-            None
-        };
-
-    let tracked_child_pid = token.child_pid_value();
-    let provider_for_probe = provider.clone();
-    let session_for_probe = tmux_session_name.clone();
-    let probe = tokio::task::spawn_blocking(move || {
-        let pane_pid = host_for(HostKind::Tmux)
-            .execution_pid(HostSessionRef::tmux(&session_for_probe))
-            .ok()
-            .flatten();
-        let session_alive = pane_pid.is_some();
-        let ready_for_input =
-            tmux_ready_for_input_without_tui_pane(&session_for_probe, &provider_for_probe);
-        let current_provider_pid =
-            provider_cli_pid_in_tmux(&session_for_probe, &provider_for_probe, tracked_child_pid);
-        (
-            session_alive,
-            ready_for_input,
-            current_provider_pid,
-            pane_pid,
-        )
-    })
-    .await;
-
-    let (session_alive, ready_for_input, current_provider_pid, pane_pid) = match probe {
-        Ok(values) => values,
-        Err(error) => {
-            tracing::warn!(
-                "provider hard-stop probe join error: provider={} session={} reason={} error={}",
-                provider.as_str(),
-                tmux_session_name,
-                reason,
-                error
-            );
-            (false, false, None, None)
-        }
-    };
-
-    if interrupt_outcome.sigint_target_missing && session_alive && !ready_for_input {
-        match current_provider_pid {
-            Some(pid) if Some(pid) != pane_pid => {
-                if let Err(error) = send_sigint(pid) {
-                    tracing::warn!(
-                        "provider hard-stop SIGINT re-delivery failed: provider={} session={} pid={} reason={} error={}",
-                        provider.as_str(),
-                        tmux_session_name,
-                        pid,
-                        reason,
-                        error
-                    );
-                } else {
-                    tracing::info!(
-                        "provider hard-stop SIGINT re-delivered after missed interrupt target: provider={} session={} pid={} reason={}",
-                        provider.as_str(),
-                        tmux_session_name,
-                        pid,
-                        reason
-                    );
-                }
-            }
-            _ => {
-                tracing::error!(
-                    "provider hard-stop could not escalate missed SIGINT: provider={} session={} reason={} \
-                     detail=no_live_non_pane_provider_pid (interrupt did not reach the turn)",
-                    provider.as_str(),
-                    tmux_session_name,
-                    reason
-                );
-            }
-        }
-    }
-
-    let Some(pid) = hard_stop_pid_for_unresponsive_provider(
-        provider,
-        cleanup_policy,
-        session_alive,
-        ready_for_input,
-        current_provider_pid,
-        effective_fallback_sigint_pid,
-        pane_pid,
-    ) else {
-        return;
-    };
-
-    tracing::warn!(
-        "provider turn did not stop after interrupt; killing provider pid: provider={} session={} pid={} reason={}",
-        provider.as_str(),
-        tmux_session_name,
-        pid,
-        reason
-    );
-    crate::services::process::kill_pid_tree(pid);
-}
-
-fn hard_stop_pid_for_unresponsive_provider(
-    provider: &ProviderKind,
-    cleanup_policy: TmuxCleanupPolicy,
-    session_alive: bool,
-    ready_for_input: bool,
-    current_provider_pid: Option<u32>,
-    previous_provider_pid: Option<u32>,
-    pane_pid: Option<u32>,
-) -> Option<u32> {
-    if cleanup_policy.should_cleanup_tmux() || !session_alive || ready_for_input {
-        return None;
-    }
-
-    if matches!(provider, ProviderKind::Claude) {
-        return None;
-    }
-
-    let candidate = current_provider_pid.or(previous_provider_pid)?;
-
-    if Some(candidate) == pane_pid {
-        return None;
-    }
-
-    Some(candidate)
 }
 
 pub fn cancel_active_token(

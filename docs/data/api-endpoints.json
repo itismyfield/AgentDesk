@@ -90,8 +90,7 @@
           "observation_status": "observed"
         },
         "server_up": true,
-        "status": "healthy",
-        "watcher_count": 0
+        "status": "healthy"
       },
       "scenario": "happy",
       "status": 200
@@ -2460,7 +2459,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Force-kill a session without retrying a legacy dispatch. The Full loopback CLI uses a boot-bound permit that preserves Herdr executions. With the P11 terminate switch on, a regular request retires a Claude/Codex Herdr execution the session row owns before disconnecting the session; the reply adds `termination` with `lifecycle_path: herdr-terminate`.",
+    "description": "Terminate a verified session execution without retrying its dispatch. The Full loopback CLI uses a boot-bound permit for exact nonterminal Process execution only; it does not retire Herdr sessions. An authorized regular HTTP request can retire an exact Claude/Codex Herdr execution when the terminate switch is enabled. Success on that path reports lifecycle_path=herdr-terminate and termination.result=retired; the historical tmux_killed field is false and is not termination evidence.",
     "example": {
       "request": {
         "body": {
@@ -2471,9 +2470,15 @@
         }
       },
       "response": {
-        "killed": true,
+        "inflight_cleared": true,
+        "lifecycle_path": "herdr-terminate",
         "ok": true,
-        "session_key": "claude/hash123/mac-mini:AgentDesk-example-channel-01"
+        "queue_preserved": true,
+        "termination": {
+          "detail": "retired",
+          "result": "retired"
+        },
+        "tmux_killed": false
       },
       "scenario": "happy",
       "status": 200
@@ -2484,9 +2489,10 @@
   },
   {
     "category": "dispatches",
-    "description": "Kill only the tmux process for an idle session while preserving the session row and provider resume metadata.",
+    "description": "Request guarded idle cleanup on the owner of the bound Herdr execution. The owner rechecks the idle threshold, execution identity, mailbox occupancy and child sessions before disconnecting the row with its resume selector preserved. An unverified owner or newly active execution is never closed.",
     "error_example": {
       "request": {
+        "body": {},
         "path": {
           "session_key": "provider:missing"
         }
@@ -2507,18 +2513,22 @@
         }
       },
       "response": {
-        "active_dispatch_id": null,
+        "hosted_terminated": true,
         "ok": true,
-        "session_row_preserved": true,
-        "tmux_killed": true,
-        "tmux_session_name": "AgentDesk-example-channel-01",
-        "tmux_was_alive": true
+        "session_row_disconnected": true,
+        "session_row_preserved": true
       },
       "scenario": "happy",
       "status": 200
     },
     "method": "POST",
     "params": {
+      "minimum_idle_minutes": {
+        "description": "Optional stricter minimum age; cannot shorten the policy threshold.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
       "reason": {
         "description": "Human-readable reason recorded in termination audit.",
         "location": "body",
@@ -2526,13 +2536,13 @@
         "type": "string"
       },
       "session_key": {
-        "description": "Session key in legacy host:tmux_name or namespaced provider/token/host:tmux_name form",
+        "description": "Primary dispatched session key",
         "location": "path",
         "required": true,
         "type": "string"
       }
     },
-    "path": "/api/sessions/{session_key}/kill-tmux",
+    "path": "/api/sessions/{session_key}/idle-cleanup",
     "subcategory": "sessions"
   },
   {
@@ -2597,14 +2607,14 @@
       "response": {
         "auto_selected": false,
         "in_memory_rebound": true,
-        "lifecycle_path": "canonical",
+        "lifecycle_path": "herdr-retired",
         "ok": true,
         "previous_cwd": "~/.adk/release/worktrees/claude-adk-cc-20260723-054531",
         "previous_session_id": "00000000-0000-4000-8000-000000000001",
         "session_key": "claude/hash123/mac-mini:AgentDesk-example-channel-01",
         "target_cwd": "~/.adk/release/worktrees/claude-adk-cc-20260723-050333",
         "target_session_id": "00000000-0000-4000-8000-000000000003",
-        "tmux_killed": true
+        "tmux_killed": false
       },
       "scenario": "happy",
       "status": 200
@@ -3582,7 +3592,7 @@
   {
     "category": "queue",
     "curl_example": "curl -X POST 'http://localhost:8791/api/turns/example-id-19d-03/cancel?force=false'",
-    "description": "Cancel the active turn in a channel. Default (force=false) requests the preserve path: drain the channel mailbox while leaving the live tmux session and tool subprocesses (cargo, claude CLI, …) alone — the usual meaning of 'queue 정리'. NOTE: this is best-effort, not a hard guarantee. The underlying C-c → SIGKILL → child cleanup can still take the tmux session down as a side effect (e.g. the Claude TUI wrapper exits when `claude` exits). The authoritative side-effect signal is `tmux_killed=true` in the response; treat that flag as the source of truth regardless of `lifecycle_path` (canonical, runtime-fallback, and direct-fallback paths can all report `tmux_killed=true` on the preserve route — `lifecycle_path` only describes which cleanup route ran, not whether tmux survived). force=true tears the tmux session down and SIGKILLs the entire child PID tree; the turn will not complete gracefully. Reserve force=true for explicit recovery (#1196). With the P11 terminate switch on, force=true on this channel's Claude/Codex Herdr execution retires it through the terminate service instead, and the reply adds `termination` with `lifecycle_path: herdr-terminate`. Always inspect `tmux_killed`, `lifecycle_path`, `queue_preserved`, and `inflight_cleared` to learn what actually happened. `queue_preserved` is nullable: true means measured preservation, false means measured loss, null means unmeasured (formerly true). `queue_disk_present_before/after` are nullable file-existence readings; null means unknown (formerly false). `queue_loss_recorded=true` proves no removal; any unrecorded captured loss is false, and recorded removals or incomplete evidence are null. Force purges with dead-lettered items and preserve calls without a health registry therefore return null. `queued_remaining` uses only depth measured after the last drain/purge attempt; refused hydration (including three purge-closed refusals), unreachable purge, and a purge that finds no global mailbox mirror yield null unless a later guard measured depth. A failed empty save reports the actor post-rollback depth, with `queue_purged=0`; an unreachable purge reports `queue_purged=null`. Clients must accept null without treating it as preservation or absence. See src/server/routes/queue_api.rs::cancel_turn and src/services/queue.rs::QueueService::cancel_turn.",
+    "description": "Cancel the active turn in a channel. By default (force=false), request a stop with queued inputs preserved; a live Herdr turn uses the hosted stop path. With force=true, an eligible Claude/Codex Herdr execution can be retired when termination is enabled, or an exact nonterminal Process execution can be stopped. Unverified execution does not authorize a kill. For Herdr retirement read lifecycle_path=herdr-terminate and termination.result=retired, not the historical tmux_killed field. On the normal cancel path, inspect mailbox_foreground_free and inflight_cleared to confirm completion. `queue_preserved` is nullable: true means measured preservation, false means measured loss, null means unmeasured (formerly true). `queue_disk_present_before/after` are nullable file-existence readings; null means unknown (formerly false). `queue_loss_recorded=true` proves no removal; any unrecorded captured loss is false, and recorded removals or incomplete evidence are null. Force purges with dead-lettered items and preserve calls without a health registry therefore return null. `queued_remaining` uses only depth measured after the last drain/purge attempt; refused hydration (including three purge-closed refusals), unreachable purge, and a purge that finds no global mailbox mirror yield null unless a later guard measured depth. A failed empty save reports the actor post-rollback depth, with `queue_purged=0`; an unreachable purge reports `queue_purged=null`. Clients must accept null without treating it as preservation or absence. See src/server/routes/queue_api.rs::cancel_turn and src/services/queue.rs::QueueService::cancel_turn.",
     "error_example": {
       "request": {
         "path": {
@@ -3637,7 +3647,7 @@
       },
       "force": {
         "default": false,
-        "description": "false (default): drain mailbox and request the preserve path (live tmux session + tool subprocesses kept alive on a best-effort basis; `tmux_killed=true` in the response indicates the session died as a side effect). true: SIGKILL the tmux session and child PID tree; in-flight cargo/claude subprocesses are terminated.",
+        "description": "false (default): request a stop while preserving queued inputs. true: request exact execution termination; unavailable or changed execution evidence is refused.",
         "location": "query",
         "required": false,
         "type": "boolean"
@@ -4473,7 +4483,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Reset a stale busy session to idle only when it has no active dispatch and an expired heartbeat.",
+    "description": "Look up a stale session without changing it. Until execution end can be verified by the terminal host, returns reconciled=false and reason=no_terminal_host_witness.",
     "method": "POST",
     "params": {
       "session_key": {

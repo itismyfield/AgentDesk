@@ -145,8 +145,6 @@ pub(in crate::services::discord) async fn build_health_report(
         .values()
         .filter(|snapshot| snapshot.recovery_started_at.is_some())
         .count();
-    let watchers = shared.tmux_watchers.len();
-    let channel_watcher = shared.tmux_watchers.contains_key(&channel_id);
     let channel_recovering = channel_snapshot.recovery_started_at.is_some();
     let current_path_text =
         compact_path(session_path.unwrap_or_else(|| "(no session)".to_string()));
@@ -169,8 +167,6 @@ pub(in crate::services::discord) async fn build_health_report(
         "recovering"
     } else if active_request {
         "working"
-    } else if channel_watcher {
-        "watching"
     } else {
         "idle"
     };
@@ -181,7 +177,7 @@ pub(in crate::services::discord) async fn build_health_report(
 - dcserver pid: `{}`
 - release: current `{}`, previous `{}`
 - runtime: sessions `{}`, active `{}`, queued `{}/{}`
-- bridge: watchers `{}`, recovering `{}`
+- bridge: recovering `{}`
 
 **This Channel**
 - state: `{}`
@@ -190,8 +186,8 @@ pub(in crate::services::discord) async fn build_health_report(
 - session_id: `{}`
 - raw_provider_session_id: `{}`
 - session_key: `{}`
-- tmux: `{}`
-- bridge: active `{}`, watcher `{}`
+- pane: `{}`
+- bridge: active `{}`
 - queue: interventions `{}`, uploads `{}`
 ",
         provider.as_str(),
@@ -202,7 +198,6 @@ pub(in crate::services::discord) async fn build_health_report(
         active_request_count,
         queued_channel_count,
         queued_total,
-        watchers,
         recovering_count,
         channel_state,
         queue_namespace,
@@ -212,7 +207,6 @@ pub(in crate::services::discord) async fn build_health_report(
         truncate_str(session_key_text, 96),
         tmux_alive,
         if active_request { "yes" } else { "no" },
-        if channel_watcher { "yes" } else { "no" },
         queued_count,
         pending_uploads
     )
@@ -252,14 +246,11 @@ pub(in crate::services::discord) async fn build_status_report(
     let raw_provider_session_id_text = raw_provider_session_id.as_deref().unwrap_or("없음");
     let (tmux_alive, live_cwd) =
         diagnostic_pane(shared, provider, channel_id, tmux_name, true).await;
-    let channel_watcher = shared.tmux_watchers.contains_key(&channel_id);
     let channel_recovering = channel_snapshot.recovery_started_at.is_some();
     let channel_state = if channel_recovering {
         "recovering"
     } else if active_request {
         "working"
-    } else if channel_watcher {
-        "watching"
     } else {
         "idle"
     };
@@ -283,7 +274,7 @@ pub(in crate::services::discord) async fn build_status_report(
 {}
 - raw_provider_session_id: `{}`
 - session_key: `{}`
-- tmux: `{}`
+- pane: `{}`
 - owner: {}
 - queue: interventions `{}`, uploads `{}`
 - history: items `{}`, cleared `{}`

@@ -6,187 +6,6 @@ pub(super) enum RelayEmissionKind {
     ObservedPrompt,
 }
 
-#[cfg(unix)]
-pub(super) fn herdr_source(name: &str) -> bool {
-    use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
-    crate::services::tui_prompt_dedupe::herdr_execution_listed(name)
-        || read_host_kind_marker(name) == HostKindMarker::Known(HostKind::Herdr)
-}
-
-#[cfg(unix)]
-pub(super) fn codex_poll_source_retired(channel: u64, name: &str) -> bool {
-    use crate::services::session_host::with_tmux_source_authority;
-    use crate::services::tui_prompt_dedupe::{
-        self as dedupe,
-        binding_context::{SpawnNonceMarker, observe_spawn_nonce_marker},
-        binding_events::codex::source_ahead,
-    };
-
-    with_tmux_source_authority(name, |authority| {
-        if dedupe::owner_channel_for_tmux_session(name) != Some(channel) {
-            return false;
-        }
-        let Some(binding) =
-            dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
-        else {
-            return false;
-        };
-        let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(name) else {
-            return false;
-        };
-        binding.runtime_kind == RuntimeHandoffKind::CodexTui
-            && matches!(
-                source_ahead(
-                    channel,
-                    name,
-                    &nonce,
-                    binding.session_id.as_deref(),
-                    std::path::Path::new(&binding.output_path)
-                ),
-                Ok(Some(_))
-            )
-    })
-}
-
-/// Early-return RAII guard for [`relay_observed_prompt`]: armed right after
-/// [`record_observed_external_turn_lease`] records & stores a (possibly
-/// `BridgeAdapter`-owned, hence delivery-blocking) lease, it clears that exact
-/// lease BY GENERATION on every early-return between the record and the point
-/// where the bridge legitimately takes ownership of the in-flight turn.
-///
-/// WHY clear-by-generation (not by full value): a NEWER turn may have re-taken
-/// the same `(provider, tmux_session, channel)` lease while this relay was awaiting
-/// the notify HTTP resolve / Discord POST; a by-key or by-value clear could clobber
-/// that newer lease (the exact no-clobber race the per-record generation nonce was
-/// added to kill, #3041 P1-4 codex). Clearing only the captured generation leaves a
-/// newer (even value-identical `Unassigned`) lease untouched.
-///
-/// SUCCESS-PATH PERSISTENCE: on the path where the bridge posts the card/anchor and
-/// retains the in-flight turn, the lease MUST persist so the watcher/sink does not
-/// double-deliver. The caller therefore [`disarm`](Self::disarm)s this guard right
-/// before the bridge-tail ownership block; only the genuinely-aborting early-returns
-/// (registry None, notify resolve `Err`/503, task-card repeat, anchor POST failure)
-/// leave the guard armed → its clear releases the lease so legitimate delivery can
-/// proceed.
-pub(super) struct TuiDirectObservedLeaseEarlyReturnGuard {
-    provider: Option<ProviderKind>,
-    tmux_session_name: String,
-    channel_id: ChannelId,
-    /// Generation of the lease this guard armed with; Drop clears ONLY this exact
-    /// generation (sentinel `UNRECORDED` clears nothing).
-    generation: u64,
-    active: bool,
-}
-
-impl TuiDirectObservedLeaseEarlyReturnGuard {
-    /// Arm a guard capturing the generation of the just-recorded `lease`. When the
-    /// provider string is not a known [`ProviderKind`] the guard is inert (no key to
-    /// clear by) but still constructed so callers keep a uniform disarm point.
-    pub(super) fn arm(
-        provider_str: &str,
-        tmux_session_name: &str,
-        channel_id: ChannelId,
-        generation: u64,
-    ) -> Self {
-        Self {
-            provider: ProviderKind::from_str(provider_str),
-            tmux_session_name: tmux_session_name.to_string(),
-            channel_id,
-            generation,
-            active: true,
-        }
-    }
-
-    pub(super) fn disarm(&mut self) {
-        self.active = false;
-    }
-}
-
-impl Drop for TuiDirectObservedLeaseEarlyReturnGuard {
-    fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
-        let Some(provider) = self.provider.as_ref() else {
-            return;
-        };
-        // Compare-and-clear by the captured generation: a newer same-key lease
-        // recorded during a slow notify-resolve / POST await has a DIFFERENT
-        // generation and survives this drop (no clobber).
-        crate::services::tui_prompt_dedupe::clear_external_input_relay_lease_if_generation_matches(
-            provider.as_str(),
-            &self.tmux_session_name,
-            self.channel_id.get(),
-            self.generation,
-        );
-    }
-}
-
-pub(super) fn record_observed_external_turn_lease(
-    shared: &Arc<SharedData>,
-    prompt: &ObservedTuiPrompt,
-    channel_id: ChannelId,
-) -> ExternalInputRelayLease {
-    let provider = ProviderKind::from_str(&prompt.provider);
-    let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
-        &prompt.tmux_session_name,
-    );
-    let runtime_kind = binding.as_ref().map(|binding| binding.runtime_kind);
-    let relay_output_path = external_input_relay_output_path(
-        shared,
-        &prompt.provider,
-        &prompt.tmux_session_name,
-        channel_id,
-        binding.as_ref(),
-    );
-    let relay_owner = external_input_relay_owner_for_output(
-        shared,
-        &prompt.tmux_session_name,
-        relay_output_path.as_deref(),
-    );
-    let session_key = provider.as_ref().map(|provider| {
-        super::super::adk_session::build_namespaced_session_key(
-            &shared.token_hash,
-            provider,
-            &prompt.tmux_session_name,
-        )
-    });
-    let lease = ExternalInputRelayLease {
-        channel_id: Some(channel_id.get()),
-        turn_id: Some(external_input_turn_id(
-            &prompt.provider,
-            channel_id,
-            &prompt.tmux_session_name,
-            prompt.observed_at,
-        )),
-        session_key,
-        relay_owner,
-        runtime_kind,
-        generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-        hosted_source: prompt.hosted_source.clone(),
-    };
-    // Capture the RECORDED lease (with its stamped generation) so the caller's
-    // later `clear_observed_external_turn_lease_if_current` matches the exact
-    // stored identity and never clobbers a newer turn's lease.
-    let lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        &prompt.provider,
-        &prompt.tmux_session_name,
-        lease,
-    );
-    tracing::info!(
-        provider = %prompt.provider,
-        channel_id = channel_id.get(),
-        tmux_session_name = %prompt.tmux_session_name,
-        turn_id = lease.turn_id.as_deref().unwrap_or(""),
-        session_key = lease.session_key.as_deref().unwrap_or(""),
-        relay_owner = lease.relay_owner.as_str(),
-        runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
-        "observed TUI-direct input as already-submitted external turn"
-    );
-    lease
-}
-
 /// Clear the external-input turn lease recorded by
 /// [`record_observed_external_turn_lease`] for THIS observation, if it is still
 /// the current lease (exact match).
@@ -209,26 +28,6 @@ pub(super) fn clear_observed_external_turn_lease_if_current(
         channel_id.get(),
         lease,
     )
-}
-
-pub(super) fn external_input_relay_binding(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: ChannelId,
-    binding: Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
-) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
-    let binding = binding?;
-    #[cfg(unix)]
-    {
-        if provider
-            .trim()
-            .eq_ignore_ascii_case(ProviderKind::Codex.as_str())
-            && binding.runtime_kind == RuntimeHandoffKind::CodexTui
-        {
-            return resolved_codex_idle_relay_binding(tmux_session_name, channel_id);
-        }
-    }
-    Some(binding)
 }
 
 #[cfg(unix)]
@@ -327,54 +126,6 @@ fn resolved_codex_idle_relay_binding_inner(
     )
 }
 
-pub(super) fn external_input_relay_output_path(
-    shared: &Arc<SharedData>,
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: ChannelId,
-    binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
-) -> Option<PathBuf> {
-    let binding = binding?;
-    #[cfg(unix)]
-    {
-        if provider
-            .trim()
-            .eq_ignore_ascii_case(ProviderKind::Claude.as_str())
-            && binding.runtime_kind == RuntimeHandoffKind::ClaudeTui
-        {
-            // `None` means the binding names a headless SDK transcript with no TUI one to move
-            // to; its path is no output source for this pane's input.
-            return resolved_claude_idle_relay_transcript_path(
-                shared,
-                tmux_session_name,
-                channel_id,
-                binding,
-            );
-        }
-        if provider
-            .trim()
-            .eq_ignore_ascii_case(ProviderKind::Codex.as_str())
-            && binding.runtime_kind == RuntimeHandoffKind::CodexTui
-        {
-            return Some(PathBuf::from(&binding.output_path));
-        }
-    }
-    Some(PathBuf::from(binding.relay_output_path()))
-}
-
-pub(super) fn external_input_relay_start_offset(
-    provider: &ProviderKind,
-    binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
-) -> u64 {
-    let Some(binding) = binding else {
-        return 0;
-    };
-    if provider == &ProviderKind::Codex && binding.runtime_kind == RuntimeHandoffKind::CodexTui {
-        return binding.last_offset;
-    }
-    binding.relay_last_offset()
-}
-
 #[cfg(test)]
 pub(super) fn record_external_turn_lease_for_output(
     shared: &Arc<SharedData>,
@@ -383,7 +134,6 @@ pub(super) fn record_external_turn_lease_for_output(
     tmux_session_name: &str,
     runtime_kind: RuntimeHandoffKind,
     output_path: &Path,
-    observed_at: chrono::DateTime<chrono::Utc>,
 ) -> ExternalInputRelayLease {
     let hosted_source = crate::services::tui_prompt_dedupe::hosted_source::capture(
         provider.as_str(),
@@ -392,16 +142,10 @@ pub(super) fn record_external_turn_lease_for_output(
         output_path,
         None,
     );
-    let relay_owner =
-        external_input_relay_owner_for_output(shared, tmux_session_name, Some(output_path));
+    let relay_owner = ExternalInputRelayOwner::BridgeAdapter;
     let lease = ExternalInputRelayLease {
         channel_id: Some(channel_id.get()),
-        turn_id: Some(external_input_turn_id(
-            provider.as_str(),
-            channel_id,
-            tmux_session_name,
-            observed_at,
-        )),
+        turn_id: Some(format!("external-{channel_id}-{tmux_session_name}")),
         session_key: Some(super::super::adk_session::build_namespaced_session_key(
             &shared.token_hash,
             provider,
@@ -413,104 +157,11 @@ pub(super) fn record_external_turn_lease_for_output(
             crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
         hosted_source,
     };
-    // Return the RECORDED lease (with its stamped generation) so a later
-    // exact-match clear targets the precise stored identity.
     crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
         provider.as_str(),
         tmux_session_name,
         lease,
     )
-}
-
-pub(super) fn external_input_turn_id(
-    provider: &str,
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-    observed_at: chrono::DateTime<chrono::Utc>,
-) -> String {
-    format!(
-        "external:{}:{}:{}:{}",
-        provider.trim(),
-        channel_id.get(),
-        tmux_session_name.trim(),
-        observed_at.timestamp_millis()
-    )
-}
-
-pub(super) fn external_input_relay_owner_for_output(
-    shared: &Arc<SharedData>,
-    tmux_session_name: &str,
-    output_path: Option<&Path>,
-) -> ExternalInputRelayOwner {
-    external_input_relay_owner_for_watchers(
-        &shared.tmux_watchers,
-        tmux_session_name,
-        output_path,
-        session_bound_discord_delivery_enabled(),
-    )
-}
-
-pub(super) fn session_bound_discord_delivery_enabled() -> bool {
-    #[cfg(unix)]
-    {
-        super::super::session_relay_sink::session_bound_discord_delivery_enabled()
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
-}
-
-pub(super) fn external_input_relay_owner_for_watchers(
-    watchers: &super::super::TmuxWatcherRegistry,
-    tmux_session_name: &str,
-    output_path: Option<&Path>,
-    session_bound_discord_delivery_enabled: bool,
-) -> ExternalInputRelayOwner {
-    let watcher_alive = watchers
-        .tmux_session_live_for_relay(tmux_session_name)
-        .is_some_and(|live| live);
-    if !watcher_alive {
-        return ExternalInputRelayOwner::BridgeAdapter;
-    }
-
-    let watcher_covers_output = match output_path {
-        Some(output_path) => watchers
-            .watcher_output_path(tmux_session_name)
-            .is_some_and(|watcher_path| Path::new(&watcher_path) == output_path),
-        None => true,
-    };
-    if !watcher_covers_output {
-        return ExternalInputRelayOwner::BridgeAdapter;
-    }
-
-    if session_bound_discord_delivery_enabled {
-        // TUI-direct observations do not create a foreground inflight row yet.
-        // A session-bound StreamRelay can only be the terminal owner for an
-        // external-input turn once such an inflight exists; otherwise the
-        // watcher can acknowledge frames without a Discord terminal commit.
-        ExternalInputRelayOwner::BridgeAdapter
-    } else {
-        ExternalInputRelayOwner::TmuxWatcher
-    }
-}
-
-pub(super) fn claim_should_adopt_relay_owner(
-    claimed: bool,
-    current_owner: ExternalInputRelayOwner,
-    claimed_owner: ExternalInputRelayOwner,
-) -> bool {
-    claimed && current_owner != claimed_owner
-}
-
-pub(super) fn parse_external_input_relay_owner(value: &str) -> ExternalInputRelayOwner {
-    match value {
-        "bridge_adapter" => ExternalInputRelayOwner::BridgeAdapter,
-        "tui_prompt_relay" => ExternalInputRelayOwner::TuiPromptRelay,
-        "tmux_watcher" => ExternalInputRelayOwner::TmuxWatcher,
-        "session_bound_relay" => ExternalInputRelayOwner::SessionBoundRelay,
-        _ => ExternalInputRelayOwner::Unassigned,
-    }
 }
 
 #[cfg(all(test, unix))]

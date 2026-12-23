@@ -4,14 +4,12 @@ use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     self as session_actor, HookSessionActorPin,
 };
-use crate::services::discord::inflight::{GuardedSaveOutcome, InflightEpisodePin};
+use crate::services::discord::inflight::InflightEpisodePin;
 
-#[cfg(unix)]
-use crate::services::discord::inflight::synthetic_claim::{DormantSyntheticClaim, TuiDirectExternalInputLeaseGuard};
 use crate::services::discord::inflight::synthetic_claim::{CLAIMS, Witness};
-#[cfg(test)]
-pub(in crate::services::discord::tui_prompt_relay) use crate::services::discord::inflight::synthetic_claim::{
-    preserve_admitted_source, preserve_stamped_source,
+#[cfg(unix)]
+use crate::services::discord::inflight::synthetic_claim::{
+    DormantSyntheticClaim, TuiDirectExternalInputLeaseGuard,
 };
 
 /// Actor proof of a claim delegated to a non-bridge owner. Kept apart from `CLAIMS`
@@ -19,29 +17,8 @@ pub(in crate::services::discord::tui_prompt_relay) use crate::services::discord:
 static DELEGATED: LazyLock<Mutex<std::collections::HashMap<(String, u64), Witness>>> =
     LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
-/// What the claim is, decided from the row read before it takes the slot (I21).
-#[derive(Clone, Debug)]
-pub(super) enum AdmissionClass {
-    /// No row for this anchor: a new episode.
-    Construction,
-    /// A row for this anchor exists: re-adopting its episode, whatever token.
-    PersistedAdoption {
-        pin: Box<InflightEpisodePin>,
-        row_nonce: Option<String>,
-    },
-}
-
 #[cfg(test)]
 type TestPause = Option<(u64, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>;
-
-#[cfg(test)]
-pub(in crate::services::discord::tui_prompt_relay) static ADMISSION_PAUSE: Mutex<TestPause> =
-    Mutex::new(None);
-
-#[cfg(test)]
-pub(super) async fn pause_after_admission_for_test(channel: ChannelId) {
-    pause_for_test(&ADMISSION_PAUSE, channel).await;
-}
 
 /// One-shot test pause: parks `channel`'s claim until the test resumes it.
 #[cfg(test)]
@@ -63,47 +40,6 @@ pub(in crate::services::discord::tui_prompt_relay) async fn pause_for_test(
     }
 }
 
-pub(super) async fn actor_is_current(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    anchor: MessageId,
-    actor: &Arc<CancelToken>,
-) -> bool {
-    let current = super::super::super::mailbox_snapshot(shared, channel).await;
-    current.active_user_message_id == Some(anchor)
-        && current
-            .cancel_token
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, actor))
-}
-
-pub(super) fn refresh_actor_matches(
-    row: &InflightTurnState,
-    actor: Option<&Arc<CancelToken>>,
-    admission: (bool, &AdmissionClass),
-) -> bool {
-    let (freshly_admitted, class) = admission;
-    // A fresh slot refreshes only the episode it classified before claiming.
-    if freshly_admitted
-        && !matches!(class, AdmissionClass::PersistedAdoption { pin, .. }
-            if pin.is_same_episode_as(&InflightEpisodePin::from_state(row)))
-    {
-        return false;
-    }
-    if row.effective_relay_owner_kind() != RelayOwnerKind::None {
-        return true;
-    }
-    let Some(actor) = actor else { return false };
-    let claims = CLAIMS.lock().unwrap_or_else(|error| error.into_inner());
-    match claims
-        .get(&(row.provider.clone(), row.channel_id))
-        .and_then(|witness| witness.actor.upgrade().map(|saved| (witness, saved)))
-    {
-        Some((witness, saved)) => witness.episode.matches_state(row) && Arc::ptr_eq(&saved, actor),
-        None => freshly_admitted,
-    }
-}
-
 pub(super) async fn capture_session_pin(
     shared: &Arc<SharedData>,
     session_key: Option<&str>,
@@ -120,172 +56,6 @@ pub(super) async fn capture_session_pin(
 #[cfg(test)]
 pub(in crate::services::discord::tui_prompt_relay) static PREPARE_PAUSE: Mutex<TestPause> =
     Mutex::new(None);
-
-pub(super) struct PreparedAdmission<'a> {
-    pub(super) token: Arc<CancelToken>,
-    pub(super) pg_pin: Option<HookSessionActorPin>,
-    pub(super) class: AdmissionClass,
-    pub(super) fence: AdmissionFence<'a>,
-}
-
-/// Preserve a detached live allocation before entering a mailbox slot.
-/// Construction only while no row for this anchor exists; a retained or fresh
-/// token over such a row is a re-adoption of the row's episode (I21).
-pub(super) async fn prepare_admission<'a>(
-    shared: &'a Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    logical: &str,
-    anchor: MessageId,
-    lease: &ExternalInputRelayLease,
-    borrowed: Option<&'a tokio::sync::OwnedMutexGuard<()>>,
-) -> Result<PreparedAdmission<'a>, String> {
-    let fence =
-        AdmissionFence::capture(shared, provider, channel, logical, lease, borrowed).await?;
-    let pg_pin = capture_session_pin(shared, lease.session_key.as_deref()).await?;
-    let row = super::super::super::inflight::load_inflight_state_read_only_result(
-        provider,
-        channel.get(),
-    )?
-    .filter(|row| row.user_msg_id == anchor.get());
-    let retained = row
-        .as_ref()
-        .map(retained_actor)
-        .transpose()
-        .map_err(|()| "synthetic original actor proof changed")?;
-    let class = match row {
-        Some(row) => AdmissionClass::PersistedAdoption {
-            pin: Box::new(InflightEpisodePin::from_state(&row)),
-            row_nonce: row.turn_nonce,
-        },
-        None => AdmissionClass::Construction,
-    };
-    #[cfg(test)]
-    pause_for_test(&PREPARE_PAUSE, channel).await;
-    Ok(PreparedAdmission {
-        token: retained
-            .flatten()
-            .unwrap_or_else(|| Arc::new(CancelToken::new())),
-        pg_pin,
-        class,
-        fence,
-    })
-}
-
-/// Enter the slot as a background turn. A re-adoption is fenced on the row's
-/// episode in the claim's own actor step; a construction is not fenced.
-pub(super) async fn admit_kinded(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    prepared: &PreparedAdmission<'_>,
-    owner: serenity::UserId,
-    anchor: MessageId,
-) -> bool {
-    if let Err(error) = prepared.fence.revalidate().await {
-        tracing::warn!(%error, "synthetic execution changed before actor admission");
-        return false;
-    }
-    let token = prepared.token.clone();
-    let background = crate::services::turn_orchestrator::ActiveTurnKind::Background;
-    let AdmissionClass::PersistedAdoption { row_nonce, .. } = &prepared.class else {
-        return super::super::super::mailbox_try_start_turn_kinded(
-            shared, channel, token, owner, anchor, background,
-        )
-        .await;
-    };
-    let admission = super::super::super::queue_io::mailbox_try_start_turn_adopting(
-        shared,
-        channel,
-        token,
-        owner,
-        anchor,
-        background,
-        row_nonce.clone(),
-    )
-    .await;
-    if admission.refused_released_episode {
-        tracing::warn!(
-            channel_id = channel.get(),
-            anchor_message_id = anchor.get(),
-            "refused re-adoption of a released TUI-direct episode"
-        );
-    }
-    admission.started
-}
-
-pub(super) async fn refresh_existing(
-    shared: &Arc<SharedData>,
-    mut row: InflightTurnState,
-    lease: &ExternalInputRelayLease,
-    relay_owner: ExternalInputRelayOwner,
-    owner_kind: RelayOwnerKind,
-    admission: (Option<&Arc<CancelToken>>, bool, &AdmissionFence<'_>),
-    pg_pin: Option<HookSessionActorPin>,
-) -> TuiDirectSyntheticTurnClaim {
-    let (actor, freshly_admitted, fence) = admission;
-    use super::super::super::inflight;
-    let pg_pin = original_session_pin(&row, actor).unwrap_or(pg_pin);
-    // Pin, nonce and version of the episode as classified, fixed before any mutation below.
-    let original = row.clone();
-    let expected = inflight::InflightTurnIdentity::from_state(&row);
-    if !row_matches_fence(&row, lease, fence).await {
-        if freshly_admitted {
-            release_unrecorded_actor(shared, &row, actor, false).await;
-        }
-        return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
-    }
-    if let Some((record_id, nonce)) = fence.hosted_identity() {
-        row.hosted_record_id = Some(record_id);
-        row.hosted_execution_nonce = Some(nonce);
-        if row.session_id.is_none() {
-            row.session_id = lease
-                .hosted_source
-                .as_ref()
-                .map(|pin| pin.source.session_id.clone());
-        }
-    }
-    row.turn_nonce = actor.and_then(|actor| actor.turn_nonce().map(str::to_owned));
-    row.set_relay_owner_kind(owner_kind);
-    row.restamp_external_turn_lease(lease);
-    #[cfg(test)]
-    pause_for_test(&PREPARE_PAUSE, ChannelId::new(row.channel_id)).await;
-    if let Err(error) = fence.revalidate().await {
-        tracing::warn!(%error, "synthetic execution changed before row refresh");
-        if freshly_admitted {
-            release_unrecorded_actor(shared, &row, actor, false).await;
-        }
-        return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
-    }
-    let anchor = (
-        ChannelId::new(row.channel_id),
-        MessageId::new(row.user_msg_id),
-    );
-    let actor_current = match actor {
-        Some(actor) => actor_is_current(shared, anchor.0, anchor.1, actor).await,
-        None => false,
-    };
-    // Preserve the original source boundary and both consumed/delivered progress.
-    let saved = if !actor_current {
-        GuardedSaveOutcome::SuccessorOwned
-    } else if row.turn_nonce == original.turn_nonce {
-        inflight::save_inflight_state_if_identity_matches_allow_output_restamp(
-            &row,
-            &expected,
-            "tui_direct_synthetic_refresh",
-        )
-    } else {
-        original.save_admitted_nonce_transition(&row, "tui_direct_synthetic_refresh")
-    };
-    let claimed = if saved == GuardedSaveOutcome::Saved {
-        record_admitted(shared, &row, actor, pg_pin, freshly_admitted).await
-    } else {
-        if freshly_admitted {
-            release_unrecorded_actor(shared, &row, actor, false).await;
-        }
-        false
-    };
-    TuiDirectSyntheticTurnClaim::new(relay_owner, claimed)
-}
 
 async fn row_matches_fence(
     row: &InflightTurnState,
@@ -322,39 +92,6 @@ async fn row_matches_fence(
             Some(row.session_id.as_deref().unwrap_or(&pin.source.session_id)),
         )
         .await
-}
-
-pub(super) async fn record_admitted(
-    shared: &Arc<SharedData>,
-    row: &InflightTurnState,
-    actor: Option<&Arc<CancelToken>>,
-    pg_pin: Option<HookSessionActorPin>,
-    freshly_admitted: bool,
-) -> bool {
-    let still_owned = match actor {
-        Some(actor) => {
-            actor_is_current(
-                shared,
-                ChannelId::new(row.channel_id),
-                MessageId::new(row.user_msg_id),
-                actor,
-            )
-            .await
-        }
-        None => false,
-    };
-    let claimed = still_owned && record(row, actor, pg_pin);
-    if freshly_admitted {
-        if claimed {
-            super::super::super::increment_global_active(shared, "tui_direct_synthetic_claim");
-            shared
-                .turn_start_times
-                .insert(ChannelId::new(row.channel_id), std::time::Instant::now());
-        } else {
-            release_unrecorded_actor(shared, row, actor, false).await;
-        }
-    }
-    claimed
 }
 
 pub(super) async fn release_unrecorded_actor(
@@ -480,7 +217,6 @@ pub(in crate::services::discord) async fn capture_dormant_partial(
         || row.rebind_origin
         || row.turn_start_offset.is_none()
         || row.turn_nonce.as_deref().is_none_or(str::is_empty)
-        || tui_direct_watcher_can_own_output(&shared.tmux_watchers, tmux, Some(output))
         || (!retained
             && crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
                 .get_live_producer(tmux)

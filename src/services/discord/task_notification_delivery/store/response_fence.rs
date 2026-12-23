@@ -116,18 +116,6 @@ pub(in super::super) async fn claim_existing_response_delivery(
     existing_response_delivery(pool, lookup_scope, response_turn_key, Some(owner)).await
 }
 
-/// Recover a persisted send without creating or taking over a claim for an unsent response.
-pub(in crate::services::discord) async fn settle_existing_task_response_delivery(
-    pool: Option<&PgPool>,
-    channel_id: u64,
-    provider: &str,
-    session_key: &str,
-    response_turn_key: &str,
-) -> Result<Option<ExistingResponseDelivery>, String> {
-    let scope = TaskCardScope::new(channel_id, provider, session_key, "lookup-only");
-    existing_response_delivery(pool, &scope, response_turn_key, None).await
-}
-
 async fn existing_response_delivery(
     pool: Option<&PgPool>,
     lookup_scope: &TaskCardScope,

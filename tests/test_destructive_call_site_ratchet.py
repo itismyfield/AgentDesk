@@ -29,7 +29,7 @@ def write(root: Path, rel: str, body: str) -> None:
     path.write_text(body, encoding="utf-8")
 
 
-COMMITTED_CLEANUP_CALL = "fn settle() { cleanup::reconcile_already_committed_after_edit_failure(ctx).await; }\n"
+COMMITTED_CLEANUP_CALL = "fn settle() { cleanup::committed_terminal_anchor_protects_delete(ctx).await; }\n"
 
 
 def write_committed_cleanup_callers(root: Path) -> None:
@@ -66,9 +66,7 @@ class SourceContractTests(unittest.TestCase):
             "src/services/claude_tui/host_input.rs",
             "src/services/codex_tui/host_input.rs",
             "src/services/tui_input/actor/pane.rs",
-            "src/services/tui_input/submission_tmux.rs",
             "src/services/claude_tui/busy_inject.rs",
-            "src/services/claude_tui/busy_inject/stash.rs",
             "src/services/codex_tui/busy_inject.rs",
             "src/services/discord/queue_io/input_owner/effect/codex.rs",
         ]
@@ -79,48 +77,11 @@ class SourceContractTests(unittest.TestCase):
                     self.assertNotRegex(code, pattern)
             self.assertNotRegex(code, r"\b(?:Command\s*::\s*new|runtime_command)\s*\(")
 
-    def test_registry_remeasurement_and_p2_1_classification_are_explicit(self) -> None:
-        self.assertEqual(
-            self.registry_subcounts,
-            {
-                "direct_channel_remove": 1,
-                "remove_if_current": 3,
-                "cancel_and_remove_if_current": 0,
-                "remove_locked_helper": 2,
-            },
-        )
-        watcher_backstop = ROOT / "src/services/discord/turn_finalizer/watcher_backstop.rs"
-        production = ratchet.RUST_LEXER._production_text(watcher_backstop)
-        self.assertNotRegex(production, ratchet.REGISTRY_PATTERNS["direct_channel_remove"])
-
-    def test_fenced_binder_is_the_foreign_recovery_call_site(self) -> None:
-        self.assertEqual(
-            self.actual["identity_fence_bind"],
-            {
-                "src/services/discord/tui_direct_pending_start/foreign_recovery.rs": 1,
-            },
-        )
-        # The owner file both defines and re-spells the binder; counting it would
-        # make the category track the implementation instead of its callers.
-        self.assertNotIn(ratchet.REGISTRY_OWNER, self.actual["identity_fence_bind"])
-        owner_production = ratchet.RUST_LEXER._production_text(ROOT / ratchet.REGISTRY_OWNER)
-        self.assertRegex(owner_production, ratchet.IDENTITY_FENCE_PATTERN)
-
-    def test_every_fenced_site_binds_both_s4_conjuncts(self) -> None:
-        # #5071 relay-tail S4 r2 (P1-2 ①): the delivery conjunct rides on a
-        # SECOND binder, and the growth ratchet cannot see it disappear — losing
-        # `.with_terminal_delivery_fence(..)` is a decrease, which this ratchet
-        # allows by design. The pairing pass is what makes the two move together.
-        self.assertEqual(
-            self.actual["delivery_fence_bind"],
-            {
-                "src/services/discord/tui_direct_pending_start/foreign_recovery.rs": 1,
-            },
-        )
-        self.assertEqual(self.actual["delivery_fence_bind"], self.actual["identity_fence_bind"])
-        self.assertNotIn(ratchet.REGISTRY_OWNER, self.actual["delivery_fence_bind"])
-        owner_production = ratchet.RUST_LEXER._production_text(ROOT / ratchet.REGISTRY_OWNER)
-        self.assertRegex(owner_production, ratchet.DELIVERY_FENCE_PATTERN)
+    def test_retired_watcher_registry_has_no_baseline_or_fence_callers(self) -> None:
+        self.assertEqual(self.registry_subcounts, dict.fromkeys(ratchet.REGISTRY_PATTERNS, 0))
+        for category in ("registry_remove", *ratchet.FENCE_PAIR):
+            self.assertEqual(self.baseline[category], {})
+            self.assertEqual(self.actual[category], {})
         self.assertEqual(ratchet.pairing_errors(self.actual), [])
 
     def test_ci_wiring_runs_scanner(self) -> None:
@@ -174,9 +135,7 @@ class SourceContractTests(unittest.TestCase):
         for category in self.payload["categories"].values():
             category["comment"] = "Updated explanation."
         try:
-            self.test_registry_remeasurement_and_p2_1_classification_are_explicit()
-            self.test_fenced_binder_is_the_foreign_recovery_call_site()
-            self.test_every_fenced_site_binds_both_s4_conjuncts()
+            self.test_retired_watcher_registry_has_no_baseline_or_fence_callers()
         finally:
             self.payload = original
 
@@ -202,22 +161,22 @@ class RatchetDiscriminationTests(unittest.TestCase):
                     self.assertEqual(len(ratchet.growth_errors(actual, empty_counts())), 3)
                     self.assertEqual(ratchet.pairing_errors(actual), [])
 
-    def test_registry_owner_exclusions_are_exact_files(self) -> None:
+    def test_retired_registry_owner_paths_are_no_longer_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             body = ("fn probe() { state.remove_tmux_session_locked(guard, name); "
                     "state.under_identity_fence(identity).with_terminal_delivery_fence(delivery); }")
-            for owner in (
+            paths = (
                 "src/services/discord/tmux_watcher_registry.rs",
                 "src/services/discord/health/relay_state.rs",
-            ):
-                write(root, owner, body)
-            child = "src/services/discord/health/relay_state/probe.rs"
-            write(root, child, body)
+                "src/services/discord/health/relay_state/probe.rs",
+            )
+            for path in paths:
+                write(root, path, body)
             actual, subcounts = ratchet.scan(root)
             for category in ("registry_remove", "identity_fence_bind", "delivery_fence_bind"):
-                self.assertEqual(actual[category], {child: 1})
-            self.assertEqual(subcounts["remove_locked_helper"], 1)
+                self.assertEqual(actual[category], dict.fromkeys(paths, 1))
+            self.assertEqual(subcounts["remove_locked_helper"], len(paths))
 
     DECLARED_CLOSE_SITES = {
         "src/services/discord/fixtures/herdr_termination_rig_socket.rs": 1,
@@ -586,32 +545,6 @@ class RatchetDiscriminationTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("structural_candidate_apply 0x", errors[0])
 
-    def test_stale_sweep_consumers_are_inside_the_warrant_pairing_gate(self) -> None:
-        rel = "src/services/stale_turn_reconciler.rs"
-        actual, _subcounts = scan_baseline_listed_files()
-        self.assertEqual(actual["structural_candidate_apply"].get(rel), 1)
-        self.assertEqual(actual["destructive_warrant_bind"].get(rel), 1)
-        production = ratchet.RUST_LEXER._production_text(ROOT / rel)
-        dropped = production.replace(
-            "                destructive_warrant_bind(\n",
-            "                unpaired_warrant(\n",
-            1,
-        )
-        self.assertEqual(
-            len(ratchet.STRUCTURAL_CANDIDATE_PATTERN.findall(dropped)),
-            1,
-        )
-        self.assertEqual(
-            len(ratchet.DESTRUCTIVE_WARRANT_PATTERN.findall(dropped)),
-            0,
-        )
-        mutated = empty_counts()
-        mutated["structural_candidate_apply"] = {rel: 1}
-        errors = ratchet.pairing_errors(mutated)
-        self.assertEqual(len(errors), 1)
-        self.assertIn("warrant_pairing", errors[0])
-        self.assertIn(rel, errors[0])
-
     def test_existing_file_growth_is_red_but_deletion_is_allowed(self) -> None:
         baseline = empty_counts()
         baseline["tmux_kill"] = {"src/a.rs": 2, "src/deleted.rs": 3}
@@ -747,11 +680,7 @@ fn probe() {
 
     def test_repin_preserves_registry_context_without_changing_counts(self) -> None:
         expected = (
-            "Measured production external removals are 1/3/0/2 (total 6). "
-            "#7651 removed the direct remove_locked call in health/recovery/watchdog_pass.rs "
-            "and cancel_and_remove_channel_if_current in health/relay_auto_heal.rs. "
-            "The design measured 10/2/3/2 including a test-only removal in turn_finalizer/watcher_backstop.rs. "
-            "Channel remove_locked counts as direct removal. remove_tmux_session_locked is a separate helper."
+            "T3 removed managed watcher registry storage and demotion; pin production registry removal at zero."
         )
         for values in ((10, 2, 3, 2), (1, 0, 0, 0)):
             with self.subTest(subcounts=values), tempfile.TemporaryDirectory() as tmp:
@@ -967,7 +896,7 @@ class ManagedTmuxKillTests(unittest.TestCase):
             lookalike = "src/services/platform/tmux_extra.rs"
             write(root, lookalike, self.CALL)
             actual, subcounts = ratchet.scan(root)
-        self.assertEqual(actual[self.CATEGORY], {lookalike: 1})
+        self.assertEqual(actual[self.CATEGORY], {lookalike: 1, "src/services/session_host/tmux_host.rs": 1})
 
     def test_fixed_non_managed_limits_allow_decreases_and_refuse_growth(self) -> None:
         allowed = {
@@ -1047,7 +976,8 @@ class TmuxBoundaryTests(unittest.TestCase):
                 'fn commands() { let sample = r#"예시\ntmux capture-pane; tmux list-panes"#; }\n'
             )
             write(root, rel, body)
-            write(root, "src/services/session_host/tmux_host/probe.rs", body)
+            retired = "src/services/session_host/tmux_host/probe.rs"
+            write(root, retired, body)
             write(root, "src/services/probe_tests.rs", body)
             output = io.StringIO()
             with redirect_stdout(output):
@@ -1056,15 +986,19 @@ class TmuxBoundaryTests(unittest.TestCase):
             observe = "tmux_observe_outside_adapter"
             command = "tmux_command_args_outside_adapter"
             expected = [
-                (rel, 4, 19, observe, "capture_pane"), (rel, 8, 5, observe, "capture_pane"),
-                (rel, 11, 6, command, "capture-pane"), (rel, 11, 25, command, "list-panes"),
+                (path, line, column, category, target)
+                for path in (rel, retired)
+                for line, column, category, target in (
+                    (4, 19, observe, "capture_pane"), (8, 5, observe, "capture_pane"),
+                    (11, 6, command, "capture-pane"), (11, 25, command, "list-panes"),
+                )
             ]
             self.assertEqual(
                 [(s["path"], s["line"], s["column"], s["category"], s["target"]) for s in sites],
                 expected,
             )
             counts, _ = ratchet.scan(root)
-            self.assertEqual((counts[observe], counts[command]), ({rel: 2}, {rel: 2}))
+            self.assertEqual((counts[observe], counts[command]), ({rel: 2, retired: 2}, {rel: 2, retired: 2}))
             self.assertFalse((root / ratchet.BASELINE_PATH).exists())
 
     def test_each_boundary_rejects_new_files_and_growth_but_allows_decreases(self) -> None:
@@ -1141,7 +1075,11 @@ class TmuxBoundaryTests(unittest.TestCase):
             ]))
             actual, subcounts = ratchet.scan(root)
         for category in self.CASES:
-            self.assertEqual(actual[category], {rel: 3 if category == "tmux_command_args_outside_adapter" else 2})
+            self.assertEqual(actual[category], {
+                rel: 3 if category == "tmux_command_args_outside_adapter" else 2,
+                "src/services/session_host/tmux_host.rs": 1,
+                "src/services/session_host/tmux_host/input.rs": 1,
+            })
 
     def test_scoped_refresh_preserves_every_other_baseline_category(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1167,9 +1105,9 @@ class CommittedCleanupParityTests(unittest.TestCase):
 
     # A comment and a cfg(test) call keep the spelling but no longer settle the placeholder.
     UNCALLED = (
-        "// reconcile_already_committed_after_edit_failure( used to run here\n"
-        "pub(crate) async fn reconcile_already_committed_after_edit_failure(ctx: Ctx) {}\n"
-        "#[cfg(test)]\nmod tests {\n    fn t() { reconcile_already_committed_after_edit_failure(ctx); }\n}\n"
+        "// committed_terminal_anchor_protects_delete( used to run here\n"
+        "pub(crate) async fn committed_terminal_anchor_protects_delete(ctx: Ctx) {}\n"
+        "#[cfg(test)]\nmod tests {\n    fn t() { committed_terminal_anchor_protects_delete(ctx); }\n}\n"
     )
 
     def _tree(self, root: Path) -> None:

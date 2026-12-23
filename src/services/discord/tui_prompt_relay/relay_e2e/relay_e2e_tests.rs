@@ -186,8 +186,8 @@ use crate::services::discord::turn_completion_events::{
     TurnCompletionEvent, subscribe_turn_completion_events,
 };
 use crate::services::discord::{
-    ChannelMailboxSnapshot, Data, Error, ProviderKind, SharedData, TmuxWatcherHandle, inflight,
-    mailbox_snapshot, router,
+    ChannelMailboxSnapshot, Data, Error, ProviderKind, SharedData, inflight, mailbox_snapshot,
+    router,
 };
 use crate::services::tui_prompt_dedupe as dedupe;
 use crate::services::turn_orchestrator as orchestrator;
@@ -239,21 +239,6 @@ pub(super) fn boxed_intake<'a>(
     data: &'a Data,
 ) -> impl std::future::Future<Output = Result<(), Error>> + 'a {
     Box::pin(router::handle_event(ctx, event, data))
-}
-
-fn watcher_handle(tmux_session_name: &str, output_path: &std::path::Path) -> TmuxWatcherHandle {
-    TmuxWatcherHandle {
-        tmux_session_name: tmux_session_name.to_string(),
-        output_path: output_path.display().to_string(),
-        paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        resume_offset: Arc::new(std::sync::Mutex::new(None)),
-        cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        pause_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
-            crate::services::discord::tmux_watcher_now_ms(),
-        )),
-    }
 }
 
 /// What the `claude` stand-in answers.
@@ -341,6 +326,7 @@ pub(super) struct RelayE2eHarness {
     _provider_guard: crate::config::TestEnvVarGuard,
     _config_guard: crate::config::TestEnvVarGuard,
     _root_guard: crate::config::TestEnvVarGuard,
+    _hosting: Option<crate::services::provider_hosting::ForcedHosting>,
     _env_lock: crate::config_live_reload::TestLiveGuard,
     root: tempfile::TempDir,
 }
@@ -454,6 +440,9 @@ impl RelayE2eHarness {
         // Storage opens after the shared test-env lock, the canonical lock order.
         let pool = storage.await;
         let unbound = pool.is_some() && !bind_with_pool;
+        let hosting = (!unbound).then(|| {
+            crate::services::provider_hosting::ForcedHosting::non_terminal(provider.as_str())
+        });
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         if unbound {
@@ -514,6 +503,7 @@ impl RelayE2eHarness {
             _provider_guard: provider_guard,
             _config_guard: config_guard,
             _root_guard: root_guard,
+            _hosting: hosting,
             _env_lock: live_guard,
             root,
         }
@@ -817,27 +807,6 @@ impl RelayE2eHarness {
             .await;
     }
 
-    /// Registers a watcher over a fresh empty transcript in the isolated root,
-    /// as attaching to a live TUI session would.
-    pub(super) fn attach_tmux_watcher(&self, tmux: &str, transcript_name: &str) -> PathBuf {
-        let transcript_path = self.root.path().join(transcript_name);
-        std::fs::write(&transcript_path, "").expect("write watcher transcript");
-        self.shared
-            .tmux_watchers
-            .insert(self.channel_id, watcher_handle(tmux, &transcript_path));
-        transcript_path
-    }
-
-    pub(super) fn spawn_relay_worker(&self) {
-        super::spawn_tui_prompt_relay(self.shared.clone(), self.data.provider.clone());
-    }
-
-    /// The tmux-direct injection path: a prompt observed on the TUI rather than
-    /// arriving through Discord intake.
-    pub(super) fn observe_tui_prompt(&self, tmux: &str, text: &str) -> dedupe::PromptObservation {
-        dedupe::observe_prompt_by_provider_session(PROVIDER_KEY, tmux, text)
-    }
-
     pub(super) fn relay_lease_present(&self, tmux: &str) -> bool {
         dedupe::external_input_relay_lease_present(PROVIDER_KEY, tmux, CHANNEL_ID)
     }
@@ -848,14 +817,6 @@ impl RelayE2eHarness {
 
     pub(super) fn prompt_anchor(&self, tmux: &str) -> Option<dedupe::TuiPromptAnchor> {
         dedupe::prompt_anchor_for_response(PROVIDER_KEY, tmux, CHANNEL_ID)
-    }
-
-    /// Whether persisted inflight state claims synthetic TUI-direct ownership of
-    /// `tmux`. `InflightTurnState` is not nameable outside `discord::inflight`,
-    /// so the fixture exposes the predicate rather than the value.
-    pub(super) fn synthetic_inflight_matches(&self, tmux: &str, generation: u64) -> bool {
-        let state = inflight::load_inflight_state_read_only(&self.data.provider, CHANNEL_ID);
-        super::tui_direct_watcher_synthetic_inflight_matches(state.as_ref(), tmux, generation)
     }
 }
 

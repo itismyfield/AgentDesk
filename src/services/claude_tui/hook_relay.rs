@@ -710,61 +710,6 @@ fn unlink_failure_marker(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path)
 }
 
-pub(crate) fn drain_hook_relay_failure_markers(
-    provider: &str,
-    session_id: &str,
-) -> Vec<HookRelayFailureMarker> {
-    drain_hook_relay_failure_markers_at(provider, session_id, Utc::now())
-}
-
-fn drain_hook_relay_failure_markers_at(
-    provider: &str,
-    session_id: &str,
-    now: DateTime<Utc>,
-) -> Vec<HookRelayFailureMarker> {
-    let Some(marker_dir) = failure_marker_dir(provider) else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(&marker_dir) else {
-        return Vec::new();
-    };
-
-    let expected_provider = provider.trim().to_ascii_lowercase();
-    let mut markers = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        if !is_failure_marker_path(&path) {
-            continue;
-        }
-        let Ok(contents) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        match serde_json::from_str::<HookRelayFailureMarker>(&contents) {
-            Ok(marker) if marker_is_stale(&marker, now) => {
-                failure_sweep::forget_logged(&path, Some(&marker), "stale");
-            }
-            Ok(marker)
-                if marker.provider == expected_provider && marker.session_id == session_id =>
-            {
-                failure_sweep::remove_drained_marker(&path, &marker);
-                markers.push(marker);
-            }
-            Ok(_) => {}
-            Err(error) => {
-                failure_sweep::forget_logged(
-                    &path,
-                    None,
-                    &format!("invalid marker for {expected_provider}: {error}"),
-                );
-            }
-        }
-    }
-    markers
-}
-
 fn is_failure_marker_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -788,6 +733,21 @@ mod tests {
     /// How long a wait for something that must happen polls before failing: a hang detector, not a
     /// bound of the contract, so a slow runner only makes a broken build fail later.
     const LIVENESS: Duration = Duration::from_secs(10);
+
+    pub(super) fn failure_markers(provider: &str, session_id: &str) -> Vec<HookRelayFailureMarker> {
+        let Some(dir) = failure_marker_dir(provider) else {
+            return Vec::new();
+        };
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| is_failure_marker_path(&entry.path()))
+            .filter_map(|entry| std::fs::read(entry.path()).ok())
+            .filter_map(|bytes| serde_json::from_slice::<HookRelayFailureMarker>(&bytes).ok())
+            .filter(|marker| marker.provider == provider && marker.session_id == session_id)
+            .collect()
+    }
 
     #[cfg(unix)]
     const NON_WAIT_RELAY_PARENT_TEST_ENV: &str = "AGENTDESK_HOOK_RELAY_NON_WAIT_PARENT_TEST";
@@ -1200,7 +1160,7 @@ mod tests {
 
         let marker_dir = marker_dir_under_root(temp_dir.path(), "claude");
         wait_for_published_markers(&marker_dir, 1);
-        let markers = drain_hook_relay_failure_markers("claude", "hanging-non-wait-session");
+        let markers = failure_markers("claude", "hanging-non-wait-session");
         assert_eq!(markers.len(), 1, "worker failure must remain durable");
         assert_eq!(markers[0].event, "PostToolUse");
         assert!(markers[0].error.contains("timed out"));
@@ -1410,18 +1370,9 @@ mod tests {
             path
         });
 
-        {
-            let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-            assert!(drain_hook_relay_failure_markers_at("claude", "other-session", now).is_empty());
-            assert!(older.is_file() && old.is_file() && recent.is_file());
-        }
         let first_sweep_at = now + chrono::TimeDelta::hours(2);
         let sweep = |time| failure_sweep::sweep_due(root.path().to_owned(), "claude", time);
-        assert_eq!(
-            sweep(first_sweep_at).unwrap().await.unwrap(),
-            2,
-            "legacy drain left all three unmatched markers; the first sweep should report two"
-        );
+        assert_eq!(sweep(first_sweep_at).unwrap().await.unwrap(), 2);
         assert!(!older.exists() && !old.exists() && recent.is_file());
 
         let half_hour = first_sweep_at + chrono::TimeDelta::minutes(30);

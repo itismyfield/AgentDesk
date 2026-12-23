@@ -404,82 +404,11 @@ fn claude_transcript_may_be_tui(path: &Path) -> bool {
     )
 }
 
-pub fn claude_transcript_timestamp_at_or_after(
-    transcript_path: &Path,
-    turn_started_at: DateTime<Utc>,
-) -> Result<Option<u64>, String> {
-    let file = std::fs::File::open(transcript_path).map_err(|error| {
-        format!(
-            "read transcript {}: {error}",
-            transcript_path.to_string_lossy()
-        )
-    })?;
-    let mut reader = std::io::BufReader::new(file);
-    let mut line = String::new();
-    let mut offset = 0u64;
-    loop {
-        line.clear();
-        let line_start_offset = offset;
-        let read = reader
-            .read_line(&mut line)
-            .map_err(|error| format!("read transcript line: {error}"))?;
-        if read == 0 {
-            return Ok(None);
-        }
-        offset = offset.saturating_add(read as u64);
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            if !line.ends_with('\n') {
-                return Ok(None);
-            }
-            continue;
-        };
-        if let Some(timestamp) = claude_transcript_line_timestamp(&json)
-            && timestamp >= turn_started_at
-        {
-            return Ok(Some(line_start_offset));
-        }
-    }
-}
-
 pub fn claude_transcript_line_timestamp(value: &serde_json::Value) -> Option<DateTime<Utc>> {
     let raw = value.get("timestamp")?.as_str()?;
     DateTime::parse_from_rfc3339(raw)
         .ok()
         .map(|timestamp| timestamp.with_timezone(&Utc))
-}
-
-/// Return the first and last parseable Claude JSONL timestamps. Continuation
-/// discovery uses these semantic activity bounds instead of filesystem mtime
-/// alone so a newer same-cwd transcript cannot steal another session's relay.
-#[allow(clippy::type_complexity)]
-pub fn claude_transcript_timestamp_bounds(
-    transcript_path: &Path,
-) -> Result<Option<(DateTime<Utc>, DateTime<Utc>)>, String> {
-    let file = std::fs::File::open(transcript_path).map_err(|error| {
-        format!(
-            "read transcript {}: {error}",
-            transcript_path.to_string_lossy()
-        )
-    })?;
-    let reader = std::io::BufReader::new(file);
-    let mut first = None;
-    let mut last = None;
-    for line in reader.lines() {
-        let line = line.map_err(|error| format!("read transcript line: {error}"))?;
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
-            continue;
-        };
-        let Some(timestamp) = claude_transcript_line_timestamp(&value) else {
-            continue;
-        };
-        first.get_or_insert(timestamp);
-        last = Some(timestamp);
-    }
-    Ok(first.zip(last))
 }
 
 pub fn observe_transcript_turn_state(

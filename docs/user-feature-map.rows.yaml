@@ -214,7 +214,6 @@ features:
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
-  - src/services/discord/turn_stop/native_stop_contract_tests.rs::preserve_stop_failed_command_notice_once_and_reader_continues
   - src/services/discord/router/message_handler/provider_dispatch_codex_herdr_http_cancel_tests.rs::a_non_forced_http_cancel_settles_a_live_turn_on_its_own_abort_pg
   applicable:
   - host: tmux
@@ -253,7 +252,7 @@ features:
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
-  - src/services/discord/commands/control/clear_end_tests.rs::a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
+  - src/services/discord/commands/control/clear_end_tests.rs::a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg
   - src/services/discord/commands/control/herdr_recovery_tests.rs::live_clear_forgets_the_retired_selector_pg
   - scripts/e2e/tui_relay/test_herdr_observe.py::HerdrTextClear.test_clear_completion_shares_the_refusal_boundary
   applicable:
@@ -472,8 +471,7 @@ features:
   pending_assertions:
   - assertion_id: host_handoff_observed
     issue: '#8120'
-    reason: Herdr launch 및 row/nonce readiness 단위시험은 main에 있다. E-19/E-30 identity 단계는 Herdr N/A이므로 실제 endpoint·session
-      넘김 witness는 pending이다.
+    reason: E-19는 재시작 전후 Herdr pane·nonce 연속성을 관측한다. 사용자 동의와 정확한 endpoint·session 간 이관 증거는 별도이며 아직 pending이다.
     input_sources:
     - human
 - feature_id: effort-model
@@ -670,7 +668,7 @@ host_parity:
     herdr: '같은 표시 계약. #8114 실제 Herdr 시험에서 📬→➕ 관측'
     verdict: 다름
     owner: '#8113의 host/source 조합별 잔여, #8120 반응 이력'
-    evidence: '`src/services/discord/router/intake_queue_transaction.rs:331,339`, `src/services/discord/router/intake_gate/busy_inject.rs:369`.
+    evidence: '`src/services/discord/router/intake_queue_transaction.rs:331,339`, `src/services/discord/router/intake_gate/busy_inject.rs`.
       [#8114 종료 댓글](https://github.com/itismyfield/AgentDesk/issues/8114)과 #8113 참조'
     coverage_tuples:
     - host: tmux
@@ -761,7 +759,7 @@ host_parity:
     verdict: 다름
     owner: '#8128 E0 격리 시험은 독립 착수 가능. 공통 기록 연결 E는 #7583 S07b 이후, 종료 본체 변경 시 S07c, binding context 변경 시 S07f와 조율'
     evidence: '`src/services/discord/commands/control/clear_teardown.rs:76,104–122,148`, `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:45`,
-      `src/services/discord/commands/control/clear_teardown/codex_end_record.rs:15`, `src/services/codex_tui/execution_end/attempt.rs:168–195`.
+      `src/services/codex_tui/execution_end/attempt.rs`의 실행 종료 증거.
       Stop·Terminate 경계는 행 2 상세'
   - feature_id: reset-clear
     scope: '`!restart`·`/restart` 확인된 실제 직접 채널'
@@ -782,13 +780,12 @@ host_parity:
     evidence: '[기존 설계 §3.8 U5](herdr-parity-restart.design.md#38-tmux와의-차이-전수와-남은-결정), `src/services/discord/commands/restart/herdr.rs:253,431`.
       clear가 seed를 취소하는 경계도 보존'
   - feature_id: reset-clear
-    scope: provider reset·dispatch recreate
+    scope: provider reset·퇴역한 tmux dispatch recreate
     tmux: 실제 대상 row에 reset을 적용하고 명령별로 새 실행 또는 동일 대화를 선택
-    herdr: 공유 reset·recreate 경로는 실제 호스트와 실행을 검증한다
+    herdr: provider reset은 현재 hosted 실행 종료 증거를 검증한다. tmux 이름 기반 recreate는 퇴역했다.
     verdict: 다름
     owner: '#8128 R2a. reset·relaunch는 #7583 S07b, recreate는 S07c'
-    evidence: '`src/services/discord/admin_host_guard.rs`, `src/services/discord/commands/tmux_recreate.rs`,
-      `src/services/discord/commands/control/provider_reset.rs`'
+    evidence: '`src/services/discord/admin_host_guard.rs`, `src/services/discord/commands/control/provider_reset.rs`'
   - feature_id: reset-clear
     scope: '`/resume`·API resume-previous'
     tmux: 선택한 이전 대화의 native selector를 다시 연결
@@ -827,11 +824,11 @@ host_parity:
   - feature_id: reset-clear
     scope: 5분 주기 정책의 idle 정리(기본 6시간)
     tmux: 적격 메인 채널의 idle 실행을 닫고 selector를 보존. 다음 입력은 같은 대화 재개
-    herdr: Rust tick의 소유 노드 분류가 Herdr를 건너뜀
+    herdr: 소유 노드의 확인된 hosted 실행만 idle 정리 대상으로 삼고 기존 selector를 보존한다.
     verdict: 다름
     owner: '#8128 R2c, #7583 S07e 이후. 기존 idle·소유 guard와 selector 보존 계약 적용'
-    evidence: '`src/server/maintenance_tick.rs:130`, `src/server/maintenance_tick.rs`의 `policy_tick_loop`, `src/server/maintenance_tick.rs:252`, `src/services/dispatched_sessions/idle_candidates.rs:246,358`,
-      `src/services/dispatched_sessions/tmux_cleanup.rs:94,132,308`. active dispatch와 child는 이 정책 대상에서 제외'
+    evidence: '`src/server/maintenance_tick.rs:130`, `src/server/maintenance_tick.rs:56`의 `policy_tick_loop`, `src/server/maintenance_tick.rs:252`, `src/services/dispatched_sessions/idle_candidates.rs:246,358`,
+      `src/services/dispatched_sessions/hosted_cleanup.rs`. active dispatch와 child는 이 정책 대상에서 제외'
   - feature_id: reset-clear
     scope: 배포 후 smoke 초기화
     tmux: 격리 E2E cell의 lease/turn CAS·!clear ACK
@@ -952,7 +949,7 @@ host_parity:
     verdict: 같음
     owner: '검증된 channel의 세션 연속 계약, #8077 구현. 양쪽 실제 세대 및 Cancel 입증 #8120'
     evidence: '`src/services/herdr_launch.rs:64,410`, `src/services/discord/router/herdr_consent.rs:115,193,375`, `src/services/discord/commands/stop.rs:98`.
-      E-19/E-30의 기존 identity는 Herdr에 그대로 적용할 수 없음'
+      E-19는 같은 Herdr pane·nonce 재연결만 관측; E-30은 퇴역했고 호스트 간 인계·취소 근거가 아님'
   - feature_id: herdr-handoff
     scope: 사용자 소유 Herdr 서버 동의/복귀
     tmux: 외부 Herdr 서버 승인 대상 없음
@@ -978,7 +975,7 @@ host_parity:
     herdr: 저장 경로, active pane 즉시 적용을 위한 relaunch 조건은 제외
     verdict: 다름
     owner: '#8128 R2b, #8109 적용 경로'
-    evidence: '`src/services/discord/commands/config/provider_settings.rs:182,190,196,229,272`, `src/services/discord/commands/control/relaunch.rs:343`.
+    evidence: '`src/services/discord/commands/config/provider_settings.rs:182,190,196,229,272`.
       clear/stop 시 pending 전이 확인'
   - feature_id: effort-model
     scope: Claude `/effort`·`/fast`
@@ -986,7 +983,7 @@ host_parity:
     herdr: live pane 직접 적용. 실행이 끝난 채널은 저장하고 다음 글의 기동부터 적용
     verdict: 다름
     owner: '#8109. 실제 reset이 필요한 fast 설정의 소비는 #8128 R2b'
-    evidence: '`src/services/discord/commands/tui_passthrough.rs:84,389`, `src/services/discord/commands/fast_mode.rs:54,97`,
+    evidence: '`src/services/discord/commands/tui_passthrough.rs:82,326`, `src/services/discord/commands/fast_mode.rs:54,97`,
       `src/services/discord/commands/tui_passthrough/herdr_settings.rs:51,331,356`'
   - feature_id: effort-model
     scope: Codex 메시지 본문 `/model`
@@ -1044,7 +1041,7 @@ host_parity:
   - feature_id: null
     scope: API `/agents/{id}/turn`·diag·세션 `/output`·`agentdesk diag`
     tmux: 최근 화면과 상태·메타데이터 제공
-    herdr: tmux probe/화면이 guard로 생략되고 `host_unsupported`·`session_host_not_tmux` 노출
+    herdr: '`/output`은 현재 hosted locator의 관측만 반환한다. raw tmux 출력 API는 퇴역했다.'
     verdict: 다름
     owner: '#8128 D, #7583 S07a agent 조회, S07e output 관찰 포트'
     evidence: '`src/server/routes/domains/agents.rs:21,29`, `src/server/routes/domains/runtime.rs:95,99,132,139,144`, `src/server/routes/agents.rs:156,206,641,924,947`,
@@ -1053,20 +1050,19 @@ host_parity:
   - feature_id: null
     scope: watch-agent-turn
     tmux: 실제 상태·최근 터미널 출력 관찰
-    herdr: 기존 tmux 출력 API·직접 probe에 의존해 Herdr 화면 누락 가능
+    herdr: 공통 `/output`을 소비하도록 외부 호출자를 확인해야 한다. 예전 raw tmux 출력 API는 폐기됐다.
     verdict: 다름
     owner: '#8128 D와 외부 호출자 확인'
     evidence: '`src/services/dispatched_sessions/output.rs:90,179`, 저장소 밖 watch-agent-turn 스킬 문서 60·66·88·94행'
   - feature_id: null
-    scope: API `kill-tmux`
+    scope: API `/sessions/{session_key}/idle-cleanup`와 퇴역한 `kill-tmux`
     tmux: raw tmux 이름 기반 cleanup. 다른 host 소유 marker는 보존
-    herdr: 이 raw host 계약의 대상에서 제외. 사용자 수준 종료는 Terminate/force-kill 행으로 제공
+    herdr: 기존 인증 아래 검증된 Herdr 실행만 정리한다. 이름이나 누락된 행만으로 종료하지 않는다.
     verdict: 불가피
     reason: raw tmux 세션 이름과 정리 계약
     approval: unrecorded
-    owner: '#8275 퇴역 대상. CLI reset-tmux는 #8709에서 삭제'
-    evidence: '`src/server/routes/domains/runtime.rs:84`, `src/services/dispatched_sessions/tmux_cleanup.rs:26`.
-      별도 idle 정책 호출과 selector 보존은 위 행에서 판정'
+    owner: '#8128 Herdr 정리 전환. #8709에서 raw tmux API와 CLI를 퇴역'
+    evidence: '`src/server/routes/domains/runtime.rs`의 idle-cleanup route, `src/services/dispatched_sessions/idle_candidates.rs`의 cleanup_idle_session_impl. selector 보존 계약은 위 행에서 판정'
   - feature_id: null
     scope: provider auth login
     tmux: 인증 전용 tmux terminal·attach
@@ -1075,11 +1071,11 @@ host_parity:
     owner: '#7583 Windows·수명, #8275 전에 별도 제품 검토. 행 1에는 TUI 대화 세션의 reset만 포함'
     evidence: '`src/server/routes/provider_auth_profiles.rs:511,516`, `src/services/provider_cli/session_guard.rs:51,184`'
   - feature_id: null
-    scope: '`GET /api/sessions?restart_gate=1`'
+    scope: '퇴역한 `GET /api/sessions?restart_gate=1` projection'
     tmux: 로컬 legacy tmux 활성 턴에만 restart_gate_local_tmux=true 표시
-    herdr: Herdr 세션은 restart_gate_local_tmux=false로 표시
+    herdr: Herdr 세션과 배포 판정은 이 삭제된 projection을 사용하지 않는다.
     verdict: 다름
-    owner: '#8275 raw tmux projection, #7583 actual locator. 배포·수동 재시작은 이 표시로 진행 여부를 결정하지 않음'
+    owner: '#8128·#8709 raw tmux projection 퇴역. 배포·수동 재시작은 현재 hosted evidence를 사용'
     evidence: '`src/server/routes/domains/runtime.rs:145`, `src/server/routes/agents_crud.rs`.
       Agent PATCH는 별도 handler(`src/server/routes/agents_crud.rs`)'
   - feature_id: null

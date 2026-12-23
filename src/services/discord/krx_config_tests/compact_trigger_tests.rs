@@ -1,5 +1,3 @@
-//! Compact-trigger tests that build the discord-layer managed turn identity, moved out of KRX.
-
 use crate::services::claude_compact_trigger::tests::{armed_state, pane, panes_is_empty};
 #[cfg(unix)]
 use crate::services::claude_compact_trigger::tests::{observe_and_decide, threshold_for};
@@ -14,16 +12,11 @@ use crate::services::claude_tui::readiness::compact::Outcome;
 use crate::services::discord::ManagedCompactTurnIdentity;
 use crate::services::provider::ProviderKind;
 
-/// How long a wait for something that must happen polls before failing: a hang detector, not a
-/// bound of the contract, so a slow runner only makes a broken build fail later.
-#[cfg(unix)]
-const LIVENESS: std::time::Duration = std::time::Duration::from_secs(10);
-
 #[test]
 fn active_usage_missing_model_or_provenance_does_not_create_pane_state() {
     let _guard = state_test_guard();
     assert!(!observe_active_usage(
-        ManagedCompactTurnIdentity::test_fixture(42, "tmux-4631"),
+        ManagedCompactTurnIdentity::test_fixture(42, "managed-4631"),
         &ProviderKind::Claude,
         None,
         (Some(560_000), Some(0), Some(0)),
@@ -32,7 +25,7 @@ fn active_usage_missing_model_or_provenance_does_not_create_pane_state() {
     ));
     assert!(panes_is_empty());
     assert!(!observe_active_usage(
-        ManagedCompactTurnIdentity::test_fixture(42, "tmux-4631"),
+        ManagedCompactTurnIdentity::test_fixture(42, "managed-4631"),
         &ProviderKind::Claude,
         Some("routed-sonnet[1m]"),
         (Some(560_000), Some(0), Some(0)),
@@ -46,7 +39,7 @@ fn active_usage_missing_model_or_provenance_does_not_create_pane_state() {
 fn active_usage_rejects_partial_usage_before_creating_pane_state() {
     let _guard = state_test_guard();
     assert!(!observe_active_usage(
-        ManagedCompactTurnIdentity::test_fixture(42, "tmux-4631"),
+        ManagedCompactTurnIdentity::test_fixture(42, "managed-4631"),
         &ProviderKind::Claude,
         Some("routed-sonnet[1m]"),
         (Some(560_000), None, Some(0)),
@@ -60,7 +53,7 @@ fn active_usage_rejects_partial_usage_before_creating_pane_state() {
 fn active_usage_non_claude_provider_does_not_create_pane_state() {
     let _guard = state_test_guard();
     assert!(!observe_active_usage(
-        ManagedCompactTurnIdentity::test_fixture(42, "tmux-4631"),
+        ManagedCompactTurnIdentity::test_fixture(42, "managed-4631"),
         &ProviderKind::Codex,
         Some("routed-sonnet[1m]"),
         (Some(560_000), Some(0), Some(0)),
@@ -70,10 +63,9 @@ fn active_usage_non_claude_provider_does_not_create_pane_state() {
     assert!(panes_is_empty());
 }
 
-/// The worker is parked behind the physical pane's composer lock. While it is
-/// parked, the live turn authority changes from the captured Managed identity
-/// to ExternalInput or ExternalAdopted. The post-lock authority recheck must
-/// reject the stale worker before the submit closure can mutate the composer.
+#[cfg(unix)]
+const LIVENESS: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[cfg(unix)]
 #[test]
 fn queued_worker_revalidates_live_turn_authority_after_composer_barrier() {
@@ -164,9 +156,6 @@ fn queued_worker_revalidates_live_turn_authority_after_composer_barrier() {
     }
 }
 
-/// Degrade-safe no-inject paths never touch the armed flag and never spawn a
-/// worker (so these are safe to call without a Tokio runtime): a non-Claude
-/// provider, an unresolvable window, and a zero/disabled percent.
 #[test]
 fn maybe_inject_degrades_safely_without_touching_the_flag() {
     let _guard = state_test_guard();
@@ -207,4 +196,27 @@ fn maybe_inject_degrades_safely_without_touching_the_flag() {
         300_000,
     );
     assert!(armed_state(&pane).is_none());
+}
+
+#[test]
+fn active_usage_without_a_proven_native_pane_does_not_arm_or_consume_a_cycle() {
+    let _guard = state_test_guard();
+    let turn = ManagedCompactTurnIdentity::test_fixture(42, "managed-4631");
+    assert!(!observe_active_usage(
+        turn.clone(),
+        &ProviderKind::Claude,
+        Some("routed-sonnet[1m]"),
+        (Some(900_000), Some(0), Some(0)),
+        50,
+        300_000,
+    ));
+    maybe_inject_compact(
+        turn,
+        &ProviderKind::Claude,
+        900_000,
+        Some(1_000_000),
+        50,
+        300_000,
+    );
+    assert!(panes_is_empty());
 }

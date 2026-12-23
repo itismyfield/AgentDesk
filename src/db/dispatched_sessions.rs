@@ -37,54 +37,6 @@ async fn resolve_session_locator_pg(
         .map_err(|error| format!("resolve {operation} locator: {error:?}"))
 }
 
-/// Reads the `sessions.channel_id` column (the dispatch-time owner channel a
-/// session's own hook upsert records via
-/// `channel_id = COALESCE(EXCLUDED.channel_id, sessions.channel_id)`) plus the
-/// owning `instance_id`, so a registry-drifted ROUTINE tmux session — which has
-/// no settings channel binding and whose `agent_id`/`thread_channel_id` are NULL
-/// (so `load_force_kill_session_pg` cannot resolve it) — can re-derive its
-/// authoritative owner channel. The drift self-heal still gates this value
-/// behind a live-pane check, an instance-id guard, and a dedupe-mirror agreement
-/// check before promoting it; this function is read-only and never authoritative
-/// on its own.
-pub async fn load_session_channel_id_pg(
-    pool: &PgPool,
-    session_key: &str,
-) -> Result<Option<(u64, Option<String>)>, String> {
-    let resolved_key =
-        crate::db::dispatched_session_canonical_identity::resolve_session_key_pg(pool, session_key)
-            .await
-            .map_err(|error| format!("resolve session locator {session_key}: {error:?}"))?;
-    let Some(resolved_key) = resolved_key else {
-        return Ok(None);
-    };
-    let row: Option<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT channel_id, instance_id FROM sessions WHERE session_key = $1")
-            .bind(&resolved_key)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| {
-                format!(
-                    "load session channel_id {session_key}: {}",
-                    crate::utils::redact::redact_known_secrets(&error.to_string())
-                )
-            })?;
-
-    let Some((channel_id, instance_id)) = row else {
-        return Ok(None);
-    };
-    let Some(channel_id) = channel_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value != 0)
-    else {
-        return Ok(None);
-    };
-    Ok(Some((channel_id, instance_id)))
-}
-
 /// Current provider-binding context for a session row, used by the
 /// `/resume` rebind path. Returns the row's `active_dispatch_id` (so the caller
 /// can refuse to rebind a channel with in-flight dispatch work), plus the
@@ -315,19 +267,6 @@ pub mod selector_cleanup_tests {
         .unwrap() // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
     }
 
-    pub async fn assert_cleanup_preserved_selectors(pool: &sqlx::PgPool, session_key: &str) {
-        let (status, active_dispatch_id, claude_session_id, raw_provider_session_id) =
-            session_state(pool, session_key).await;
-
-        assert_eq!(status, "disconnected");
-        assert_eq!(active_dispatch_id, None);
-        assert_eq!(claude_session_id.as_deref(), Some("claude-selector-1841"));
-        assert_eq!(
-            raw_provider_session_id.as_deref(),
-            Some("raw-selector-1841")
-        );
-    }
-
     #[cfg(test)]
     async fn upsert_claude_selector_session(
         pool: &sqlx::PgPool,
@@ -368,89 +307,10 @@ pub mod selector_cleanup_tests {
     mod session_authority_pg_tests {
         use super::super::{
             clear_stale_session_id_pg, load_provider_session_ids_pg,
-            mark_raw_provider_transcript_growth_if_observed_pg,
-            reconcile_orphaned_tmuxless_session_pg, reset_provider_session_pg,
+            mark_raw_provider_transcript_growth_if_observed_pg, reset_provider_session_pg,
             update_raw_provider_transcript_len_watermark_pg,
         };
         use super::*;
-
-        /// #2861: an idle row whose tmux already vanished must be reconciled to
-        /// `disconnected` (selectors preserved) so it leaves the idle-kill pool.
-        #[tokio::test]
-        async fn reconcile_orphaned_tmuxless_session_pg_disconnects_idle_row_preserving_selectors()
-        {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:tmuxless-idle-zombie";
-
-            seed_session_with_selectors(&pool, session_key, "idle", None).await;
-
-            assert!(reconcile_orphaned_tmuxless_session_pg(&pool, session_key).await);
-            assert_cleanup_preserved_selectors(&pool, session_key).await;
-
-            // Idempotent: an already-disconnected row reports no further transition.
-            assert!(!reconcile_orphaned_tmuxless_session_pg(&pool, session_key).await);
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        /// #2861: a row with an in-flight dispatch is owned by force-kill / the
-        /// stuck-dispatch watchdog — the stale-tmux reconcile must leave it alone.
-        #[tokio::test]
-        async fn reconcile_orphaned_tmuxless_session_pg_skips_rows_with_active_dispatch() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:tmuxless-with-dispatch";
-
-            seed_session_with_selectors(&pool, session_key, "idle", Some("dispatch-2861")).await;
-
-            assert!(!reconcile_orphaned_tmuxless_session_pg(&pool, session_key).await);
-            let (status, active_dispatch_id, _, _) = session_state(&pool, session_key).await;
-            assert_eq!(status, "idle");
-            assert_eq!(active_dispatch_id.as_deref(), Some("dispatch-2861"));
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        /// #3052: a tmux-only idle cleanup (the reconcile path `/kill-tmux` runs
-        /// when tmux is already gone) must leave BOTH provider resume selector
-        /// columns intact, and the resume lookup (`load_provider_session_ids_pg`)
-        /// must still surface them so provider-native resume can succeed.
-        #[tokio::test]
-        async fn tmux_only_kill_preserves_resume_selectors() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:tmux-only-resume-selector";
-
-            seed_session_with_selectors(&pool, session_key, "idle", None).await;
-
-            // Simulate the tmux-only idle cleanup reconcile.
-            assert!(reconcile_orphaned_tmuxless_session_pg(&pool, session_key).await);
-
-            // Both selector columns must survive the cleanup.
-            assert_cleanup_preserved_selectors(&pool, session_key).await;
-
-            // The resume lookup used by kill-tmux's resumable check and by the
-            // session-restore fallback must still return both selectors.
-            let ids = load_provider_session_ids_pg(&pool, session_key, Some("claude"))
-                .await
-                .unwrap() // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-                .expect("session row must still exist after tmux-only cleanup"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            assert_eq!(
-                ids.claude_session_id.as_deref(),
-                Some("claude-selector-1841")
-            );
-            assert_eq!(
-                ids.raw_provider_session_id.as_deref(),
-                Some("raw-selector-1841"),
-                "raw provider selector must survive so native resume can fall back to it"
-            );
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
 
         #[tokio::test]
         async fn same_claude_session_id_heartbeats_do_not_refresh_recorded_at_guard() {
@@ -797,28 +657,6 @@ pub mod selector_cleanup_tests {
             pool.close().await;
             pg_db.drop().await;
         }
-
-        /// #2861 (review): `/kill-tmux` is a public route, so the reconcile must
-        /// only touch `idle` rows — never terminal (`aborted`) or other live-ish
-        /// states (`turn_active`/`awaiting_user`/`awaiting_bg`). Those must be left
-        /// for force-kill / the dispatch watchdog, not rewritten to `disconnected`.
-        #[tokio::test]
-        async fn reconcile_orphaned_tmuxless_session_pg_only_touches_idle_status() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-
-            for non_idle in ["aborted", "turn_active", "awaiting_user", "awaiting_bg"] {
-                let session_key = format!("host:tmuxless-{non_idle}");
-                seed_session_with_selectors(&pool, &session_key, non_idle, None).await;
-
-                assert!(!reconcile_orphaned_tmuxless_session_pg(&pool, &session_key).await);
-                let (status, _, _, _) = session_state(&pool, &session_key).await;
-                assert_eq!(status, non_idle, "non-idle status must not be rewritten");
-            }
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
     }
 }
 
@@ -979,64 +817,6 @@ pub async fn idle_released_turn_pg(
     Ok(())
 }
 
-/// Reconcile an **idle** session row whose tmux session has already vanished.
-///
-/// When `kill-tmux` discovers `tmux_was_alive == false`, an idle row claims a
-/// live provider process that no longer exists. Left as-is (status `idle`), such
-/// a row stays in the `idle-kill` candidate pool forever and — being among the
-/// oldest — monopolizes the per-tick kill budget, starving genuinely-alive idle
-/// sessions behind it (#2861). Transition it to `disconnected` while preserving
-/// provider selectors (claude_session_id etc.) so resume on the next user
-/// message still works via the selector path.
-///
-/// The guard is deliberately tight: **only `status = 'idle'` rows with no
-/// in-flight dispatch are touched.** `kill-tmux` is a public API route, so a
-/// caller could hit a tmuxless `completed`/`failed`/`cancelled`/`aborted` row;
-/// those terminal/history states must NOT be rewritten to `disconnected`.
-/// Sessions with an active dispatch are owned by force-kill / the stuck-dispatch
-/// watchdog, not this reconcile.
-///
-/// Returns true if a row transitioned.
-pub async fn reconcile_orphaned_tmuxless_session_pg(pool: &PgPool, session_key: &str) -> bool {
-    let resolved_session_key =
-        match resolve_session_locator_pg(pool, session_key, "orphan reconcile").await {
-            Ok(Some(resolved_session_key)) => resolved_session_key,
-            Ok(None) => return false,
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::utils::redact::redact_known_secrets(&error),
-                    "[dispatched-sessions] orphan reconciliation locator resolution failed"
-                );
-                return false;
-            }
-        };
-    match sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected'
-         WHERE session_key = $1
-           AND status = 'idle'
-           AND active_dispatch_id IS NULL",
-    )
-    .bind(&resolved_session_key)
-    .execute(pool)
-    .await
-    {
-        Ok(result) => result.rows_affected() > 0,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] reconcile_orphaned_tmuxless_session_pg: failed for {}: {}",
-                session_key,
-                error
-            );
-            false
-        }
-    }
-}
-
-/// Return the effective "last seen" instant idle-kill selects on for a session
-/// (`COALESCE(last_heartbeat, created_at)`), as a unix-epoch nanosecond count.
-/// Used by the kill-time live-activity guard (#3053) to compare against runtime
-/// file mtimes (relay output / generation marker / provider transcript).
 /// `None` when the row is absent or the timestamp cannot be decoded.
 pub async fn session_last_seen_unix_nanos_pg(pool: &PgPool, session_key: &str) -> Option<i64> {
     let resolved_session_key = resolve_session_locator_pg(pool, session_key, "last-seen session")
@@ -1052,56 +832,6 @@ pub async fn session_last_seen_unix_nanos_pg(pool: &PgPool, session_key: &str) -
     .ok()
     .flatten();
     last_seen.map(|value| value.timestamp_nanos_opt().unwrap_or(0))
-}
-
-/// Refresh `sessions.last_heartbeat` to the exact runtime activity timestamp.
-/// This keeps idle cleanup anchored to "last output" rather than the later
-/// cleanup tick that noticed the missed heartbeat.
-pub async fn refresh_session_heartbeat_by_key_to_unix_nanos_pg(
-    pool: &PgPool,
-    session_key: &str,
-    unix_nanos: i64,
-) -> bool {
-    let resolved_session_key =
-        match resolve_session_locator_pg(pool, session_key, "heartbeat session").await {
-            Ok(Some(resolved_session_key)) => resolved_session_key,
-            Ok(None) => return false,
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::utils::redact::redact_known_secrets(&error),
-                    "[dispatched-sessions] heartbeat locator resolution failed"
-                );
-                return false;
-            }
-        };
-    let secs = unix_nanos.div_euclid(1_000_000_000);
-    let nanos = unix_nanos.rem_euclid(1_000_000_000) as u32;
-    let Some(activity_at) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nanos) else {
-        return false;
-    };
-    match sqlx::query(
-        "UPDATE sessions
-         SET last_heartbeat = GREATEST(
-             COALESCE(last_heartbeat, TIMESTAMPTZ 'epoch'),
-             $2
-         )
-         WHERE session_key = $1",
-    )
-    .bind(&resolved_session_key)
-    .bind(activity_at)
-    .execute(pool)
-    .await
-    {
-        Ok(result) => result.rows_affected() > 0,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] refresh_session_heartbeat_by_key_to_unix_nanos_pg: failed for {}: {}",
-                session_key,
-                error
-            );
-            false
-        }
-    }
 }
 
 pub async fn load_session_by_id_pg(

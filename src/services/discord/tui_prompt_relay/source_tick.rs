@@ -1,11 +1,7 @@
-//! Source discovery runs even when Legacy body delivery cannot run.
-use super::super::host_defer_gate::with_mirror_timeout_summary;
+use super::super::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared;
 use super::*;
+use crate::services::claude_tui::hook_server;
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
-
-#[cfg(all(test, unix))]
-#[path = "restore_after_rehydration_tests.rs"]
-mod restore_after_rehydration_tests;
 
 pub(super) const CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES: u64 = 65_536;
 
@@ -24,28 +20,37 @@ pub(super) struct CodexResolvedSource {
     pub scan_legacy_inputs: bool,
 }
 
+async fn rehydrate_when_due(
+    provider: ProviderKind,
+    next_rehydrate: &mut tokio::time::Instant,
+    pass: impl FnOnce(&ProviderKind) + Send + 'static,
+) {
+    let now = tokio::time::Instant::now();
+    if now < *next_rehydrate {
+        return;
+    }
+    let name = provider.as_str().to_owned();
+    if let Err(error) = tokio::task::spawn_blocking(move || pass(&provider)).await {
+        tracing::warn!(
+            provider = name,
+            %error,
+            "TUI binding rehydrate task panicked or was cancelled"
+        );
+    }
+    *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
+}
+
 pub(super) async fn claude_rehydrate_source_phase(
     shared: &Arc<SharedData>,
     next_rehydrate: &mut tokio::time::Instant,
 ) {
-    let now = tokio::time::Instant::now();
-    if now >= *next_rehydrate {
-        // Pane probes block; keep the existing pass on the blocking pool.
-        let shared_for_rehydrate = shared.clone();
-        let rehydrate_result = tokio::task::spawn_blocking(move || {
-            with_mirror_timeout_summary(&ProviderKind::Claude, || {
-                rehydrate_existing_claude_tui_bindings(&shared_for_rehydrate);
-            });
-        })
-        .await;
-        if let Err(error) = rehydrate_result {
-            tracing::warn!(
-                error = %error,
-                "Claude TUI binding rehydrate task panicked or was cancelled"
-            );
-        }
-        *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
-    }
+    let shared = shared.clone();
+    rehydrate_when_due(ProviderKind::Claude, next_rehydrate, move |provider| {
+        hook_server::retry_deferred_claude_adoptions();
+        reconnect_restarted_herdr_with_shared(&shared, provider);
+        hook_server::mark_boot_discovery_complete();
+    })
+    .await;
 }
 
 pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) -> Vec<ClaudeIdleSource> {
@@ -113,14 +118,6 @@ pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) -> Vec<ClaudeI
             super::super::subagent_card::observe(shared, channel_id, path);
         }
         if !transcript_turns {
-            let transcript_path = transcript_path.filter(|path| {
-                session_bound_discord_delivery_enabled()
-                    || !super::claude_source::watcher_covers_claude_transcript(
-                        shared,
-                        &tmux_session_name,
-                        path,
-                    )
-            });
             candidates.push(ClaudeIdleSource {
                 tmux_session_name,
                 channel_id,
@@ -132,66 +129,16 @@ pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) -> Vec<ClaudeI
     candidates
 }
 
-pub(super) fn rehydrate_codex_source_bindings(shared: &Arc<SharedData>) {
-    crate::services::tui_prompt_dedupe::resolve_codex_claims();
-    with_mirror_timeout_summary(&ProviderKind::Codex, || {
-        rehydrate_existing_codex_tui_bindings(shared);
-    });
-}
-
-/// A source bound after the boot scan wakes its channel's existing input owner once
-/// per exact source; it never re-attaches a legacy watcher.
-async fn wake_exact_codex_owners(shared: &Arc<SharedData>) {
-    static WOKEN: Mutex<std::collections::BTreeSet<(u64, String, String)>> =
-        Mutex::new(std::collections::BTreeSet::new());
-    use crate::services::discord::turn_presence::activity::unbound::exact_bound::codex_wake_source;
-    for (tmux, _) in
-        crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::CodexTui)
-    {
-        let Some(channel) =
-            crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(&tmux)
-        else {
-            continue;
-        };
-        let channel_id = ChannelId::new(channel);
-        if shared.tmux_watchers.channel_binding(&channel_id).is_some() {
-            continue;
-        }
-        let Some(output_path) = codex_wake_source(shared, channel_id, &tmux).await else {
-            continue;
-        };
-        if !WOKEN
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert((channel, tmux, output_path))
-        {
-            continue;
-        }
-        crate::services::discord::schedule_deferred_idle_queue_kickoff(
-            shared.clone(),
-            ProviderKind::Codex,
-            channel_id,
-            "codex_exact_source_bound",
-        );
-    }
-}
-
 pub(super) async fn codex_source_phase(
     shared: &Arc<SharedData>,
     next_rehydrate: &mut tokio::time::Instant,
 ) -> Vec<CodexResolvedSource> {
-    let now = tokio::time::Instant::now();
-    if now >= *next_rehydrate {
-        let shared_for_rehydrate = shared.clone();
-        let completed = super::codex_idle_rollout::codex_discovery_pass(move || {
-            rehydrate_codex_source_bindings(&shared_for_rehydrate);
-        })
-        .await;
-        if completed {
-            wake_exact_codex_owners(shared).await;
-        }
-        *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
-    }
+    let shared_for_rehydrate = shared.clone();
+    rehydrate_when_due(ProviderKind::Codex, next_rehydrate, move |provider| {
+        crate::services::tui_prompt_dedupe::resolve_codex_claims();
+        reconnect_restarted_herdr_with_shared(&shared_for_rehydrate, provider);
+    })
+    .await;
 
     let mut candidates = Vec::new();
     for (tmux_session_name, _) in

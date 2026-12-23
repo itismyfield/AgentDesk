@@ -416,46 +416,6 @@ pub async fn note_tui_anchor_started(
         .await
 }
 
-pub async fn note_tui_anchor_cleared(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: Option<u64>,
-    source: &'static str,
-) -> bool {
-    let Some(generation) = generation else {
-        return shared
-            .turn_view_reconciler
-            .clear_orphan_pending_tui_anchor(shared, channel_id, message_id, &|_, _| false, source)
-            .await;
-    };
-    note_tui_anchor_delivery(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewState::None,
-        source,
-    )
-    .await
-    .delivered()
-}
-
-pub(in crate::services::discord) async fn note_tui_anchor_completed(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    let target = TurnViewTarget::tui_direct_bot_anchor(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_completed(shared, target, owner, TurnViewIdentity::ProviderBot, source)
-        .await
-}
-
 pub(in crate::services::discord) async fn note_tui_anchor_completed_delivery(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

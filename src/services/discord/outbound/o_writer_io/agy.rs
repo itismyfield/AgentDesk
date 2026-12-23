@@ -655,7 +655,7 @@ mod tests {
                 discord::mailbox_try_start_turn(&shared, channel, token_a.clone(), user, msg_a)
                     .await
             );
-            discord::increment_global_active(&shared, "agy fixture a");
+            discord::bot_runtime::increment_global_active(&shared, "agy fixture a");
             let http = Arc::new(serenity::Http::new("fixture-token"));
             shared
                 .turn_view_reconciler
@@ -679,7 +679,7 @@ mod tests {
                 discord::mailbox_try_start_turn(&shared, channel, token_b.clone(), user, msg_b)
                     .await
             );
-            discord::increment_global_active(&shared, "agy fixture b");
+            discord::bot_runtime::increment_global_active(&shared, "agy fixture b");
             assert!(start_view(&shared, &http, channel, msg_b, "agy fixture b").await);
             AgyProjection(shared.clone())
                 .apply(lease, Effect::ReleaseLease)

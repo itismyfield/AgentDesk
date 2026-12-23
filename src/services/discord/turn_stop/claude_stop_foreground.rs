@@ -1,7 +1,7 @@
 use super::claude_stop_delivery::ClaudeTuiInterruptPhase;
 use crate::services::claude_tui::activity::{self, Foreground, Snapshot};
 use crate::services::session_host::{
-    HostError, HostMutation, HostSessionRef, InteractiveSessionHost, TmuxHost,
+    HostError, HostMutation, HostSessionRef, InteractiveSessionHost,
 };
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
 use std::path::Path;
@@ -67,10 +67,6 @@ impl ForegroundEvidence {
         let now = Self::observe(session, path, nonce, None);
         self.matches_source && now.matches_source && self.snapshot.same_turn(&now.snapshot)
     }
-
-    pub(super) fn current(&self) -> bool {
-        self.matches_source && self.snapshot.try_current()
-    }
 }
 
 pub(super) fn send_escape(
@@ -78,58 +74,4 @@ pub(super) fn send_escape(
     session: HostSessionRef<'_>,
 ) -> Result<HostMutation, HostError> {
     host.send_keys(session, &["Escape"])
-}
-
-pub(super) struct TmuxForegroundProbe {
-    pub(super) path: String,
-    pub(super) phase: ClaudeTuiInterruptPhase,
-    initial: ForegroundEvidence,
-    rechecked: std::cell::Cell<Option<ForegroundEvidence>>,
-}
-
-impl TmuxForegroundProbe {
-    pub(super) fn observe(session: &str, path: String, owned: Option<&SourceBinding>) -> Self {
-        let screen = TmuxHost
-            .capture_screen(HostSessionRef::tmux(session), -160)
-            .ok();
-        let initial = ForegroundEvidence::observe(session, &path, None, owned);
-        Self {
-            phase: initial.phase(screen.as_deref()),
-            path,
-            initial,
-            rechecked: Default::default(),
-        }
-    }
-
-    pub(super) fn recheck(
-        &self,
-        session: &str,
-        owned: Option<&SourceBinding>,
-    ) -> Result<(), String> {
-        let screen = TmuxHost
-            .capture_screen(HostSessionRef::tmux(session), -160)
-            .ok();
-        let now = ForegroundEvidence::observe(session, &self.path, None, owned);
-        if !self.initial.snapshot.same_turn(&now.snapshot)
-            || now.phase(screen.as_deref()) != ClaudeTuiInterruptPhase::ActiveGeneration
-        {
-            return Err("Claude stop no longer has foreground permission".into());
-        }
-        self.rechecked.set(Some(now));
-        Ok(())
-    }
-
-    pub(super) fn send(&self, session: &str) -> Result<HostMutation, String> {
-        if !self
-            .rechecked
-            .take()
-            .is_some_and(|evidence| evidence.current())
-        {
-            return Err("Claude foreground evidence changed before Escape".into());
-        }
-        match send_escape(&TmuxHost, HostSessionRef::tmux(session)) {
-            Ok(result @ (HostMutation::Confirmed | HostMutation::Indeterminate(_))) => Ok(result),
-            result => Err(format!("Claude Escape delivery failed: {result:?}")),
-        }
-    }
 }

@@ -349,7 +349,7 @@ async fn native_codex_restart_sink_fixture() {
                 &std::fs::File::open(&path).unwrap(),
             );
         // Native recovery needs the actual opened file even in the default Legacy mode.
-        let witness = crate::services::discord::tmux::tmux_output_stream::watcher_source_witness(
+        let witness = crate::services::discord::native_codex::watcher_source_witness(
             &ProviderKind::Codex,
             tmux,
             path.to_str().unwrap(),
@@ -410,9 +410,10 @@ async fn native_codex_restart_sink_fixture() {
         let mut unread = source[cursor as usize..].to_string();
         let mut parser_state = crate::services::session_backend::StreamLineState::new();
         let mut response = row.full_response.clone();
-        let mut tools = crate::services::discord::tmux::WatcherToolState::new();
+        let mut tools =
+            crate::services::discord::turn_finalizer::transcript_lines::WatcherToolState::new();
         tools.set_provider(&ProviderKind::Codex);
-        let decoder = crate::services::discord::tmux::tmux_output_stream::read_native_codex_state(
+        let decoder = crate::services::discord::native_codex::read_native_codex_state(
             path.to_str().unwrap(),
             start,
             cursor,
@@ -425,7 +426,7 @@ async fn native_codex_restart_sink_fixture() {
         tools.restore_native_codex(decoder, &mut response);
         let output_offset = unread.rfind("{\"type\":\"response_item\"").unwrap();
         let output = unread.split_off(output_offset);
-        let pending = crate::services::discord::tmux::process_watcher_lines_for_turn(
+        let pending = crate::services::discord::turn_finalizer::transcript_lines::process_watcher_lines_for_turn(
             &mut unread,
             &mut parser_state,
             &mut response,
@@ -439,7 +440,7 @@ async fn native_codex_restart_sink_fixture() {
         );
         assert!(unread.is_empty());
         unread.push_str(&output);
-        let parsed = crate::services::discord::tmux::process_watcher_lines_for_turn(
+        let parsed = crate::services::discord::turn_finalizer::transcript_lines::process_watcher_lines_for_turn(
             &mut unread,
             &mut parser_state,
             &mut response,
@@ -875,12 +876,6 @@ impl crate::services::discord::gateway::TurnGateway for RelayContractFakeGateway
 
     fn bot_owner_provider(&self) -> Option<ProviderKind> {
         None
-    }
-}
-
-impl SessionBoundDiscordRelaySink {
-    pub(in crate::services::discord) fn enable_delivery_for_test(&self) {
-        SESSION_BOUND_DISCORD_DELIVERY_ENABLED.store(true, Ordering::Release);
     }
 }
 

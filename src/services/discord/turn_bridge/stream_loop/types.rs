@@ -386,8 +386,7 @@ pub(in crate::services::discord::turn_bridge) struct StreamLoopState<'a> {
     pub(in crate::services::discord::turn_bridge) has_post_tool_text: &'a mut bool,
     pub(in crate::services::discord::turn_bridge) watcher_owns_assistant_relay: &'a mut bool,
     pub(in crate::services::discord::turn_bridge) watcher_relay_available_for_turn: &'a mut bool,
-    pub(in crate::services::discord::turn_bridge) watcher_delivery_pin:
-        &'a mut Option<WatcherClaimIncarnation>,
+
     pub(in crate::services::discord::turn_bridge) standby_relay_owns_output: &'a mut bool,
     pub(in crate::services::discord::turn_bridge) last_assistant_text_line: &'a mut Option<String>,
     pub(in crate::services::discord::turn_bridge) long_running_placeholder_active:
@@ -445,7 +444,6 @@ pub(in crate::services::discord::turn_bridge) struct StreamLoopState<'a> {
         &'a mut tokio::time::Instant,
     pub(in crate::services::discord::turn_bridge) bridge_spans: &'a mut BridgeLatencySpans,
     pub(in crate::services::discord::turn_bridge) status_panel_generation: &'a mut u64,
-    pub(in crate::services::discord::turn_bridge) entry_watcher_epoch_current: &'a mut bool,
 }
 
 pub(in crate::services::discord::turn_bridge) struct StreamLoopOutput {

@@ -1,12 +1,10 @@
 //! Terminal delivery custody reads for callers below Discord, through readers the runtime installs.
 
-use super::clear_relaunch::Captured;
 use std::sync::OnceLock;
 
 /// The custody store's two read-only questions, supplied by `discord::terminal_delivery_custody`.
 pub struct TerminalCustody {
     pub retains_channel: fn(u64) -> Result<bool, String>,
-    pub codex_absent_launch_clear: fn(&Captured) -> bool,
 }
 
 static READERS: OnceLock<TerminalCustody> = OnceLock::new();
@@ -29,14 +27,20 @@ pub(crate) fn retains_channel_with(
     (readers.retains_channel)(channel)
 }
 
-/// Whether no pending custody holds this capture; an uninstalled reader never reads clear.
-pub(crate) fn codex_absent_launch_clear(captured: &Captured) -> bool {
-    codex_absent_launch_clear_with(captured, READERS.get())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub(crate) fn codex_absent_launch_clear_with(
-    captured: &Captured,
-    readers: Option<&TerminalCustody>,
-) -> bool {
-    readers.is_some_and(|readers| (readers.codex_absent_launch_clear)(captured))
+    #[test]
+    fn absent_reader_does_not_clear_retained_delivery_custody() {
+        assert_eq!(
+            retains_channel_with(41, None),
+            Err("terminal delivery custody reader not installed".into()),
+        );
+        let reader = TerminalCustody {
+            retains_channel: |channel| Ok(channel == 41),
+        };
+        assert_eq!(retains_channel_with(41, Some(&reader)), Ok(true));
+        assert_eq!(retains_channel_with(42, Some(&reader)), Ok(false));
+    }
 }

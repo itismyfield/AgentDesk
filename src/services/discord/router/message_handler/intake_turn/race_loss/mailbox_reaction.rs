@@ -18,26 +18,6 @@ pub(super) async fn clear_rejected_attempt_pending(
     .await;
 }
 
-pub(in crate::services::discord::router::message_handler) async fn note_busy_tui_pre_submit_queue_pending(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    user_msg_id: MessageId,
-    merged: bool,
-    turn_start_attempt: Option<crate::services::discord::turn_view_reconciler::TurnStartAttempt>,
-) {
-    note_queue_pending(
-        shared,
-        http,
-        channel_id,
-        user_msg_id,
-        merged,
-        turn_start_attempt,
-        "tui_busy_pre_submit_message_queued",
-    )
-    .await;
-}
-
 pub(super) async fn note_queue_pending(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,

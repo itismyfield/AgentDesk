@@ -28,7 +28,6 @@ const detail = {
   uptime_secs: 60,
   deferred_hooks: 0,
   queue_depth: 0,
-  watcher_count: 0,
   recovery_duration: 0,
   providers: [
     { name: "claude", connected: true, active_turns: 0, queue_depth: 0, sessions: 0, restart_pending: false, last_turn_at: null },

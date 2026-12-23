@@ -278,41 +278,6 @@ async fn finish_cwd_update(
     }
 }
 
-pub(super) async fn correct_session_cwd_to_tmux(
-    pg_pool: Option<&sqlx::PgPool>,
-    token_hash: &str,
-    provider: &ProviderKind,
-    channel_name: &str,
-    channel_id: u64,
-    tmux_cwd: &str,
-    deadline: Option<Instant>,
-) -> bool {
-    let Some(pool) = pg_pool else {
-        return false;
-    };
-    let Some(session_keys) = cwd_keys(
-        pool,
-        token_hash,
-        provider,
-        channel_name,
-        channel_id,
-        deadline,
-    )
-    .await
-    else {
-        return false;
-    };
-    for session_key in session_keys {
-        if finish_cwd_update(deadline, sqlx::query(
-            "UPDATE sessions SET cwd = $1, channel_id = $2
-             WHERE session_key = $3 AND (channel_id = $2 OR channel_id IS NULL) AND hosted_execution IS NULL",
-        ).bind(tmux_cwd).bind(channel_id.to_string()).bind(&session_key).execute(pool)).await {
-            return true;
-        }
-    }
-    false
-}
-
 pub(in crate::services::discord) async fn prior_selector_cwd(
     shared: &SharedData,
     channel: ChannelId,

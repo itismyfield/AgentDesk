@@ -3,7 +3,6 @@
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum HostKind {
-        Tmux => "tmux",
         Process => "process",
         Herdr => "herdr",
     }
@@ -15,7 +14,6 @@ impl HostKind {
     /// Exact inverse of `as_str`; any other text is `None`, never a tmux default.
     pub fn from_persisted(value: &str) -> Option<Self> {
         match value {
-            "tmux" => Some(Self::Tmux),
             "process" => Some(Self::Process),
             "herdr" => Some(Self::Herdr),
             _ => None,
@@ -31,4 +29,24 @@ pub enum HostKindMarker {
     Unrecognized(String),
     /// Present but unreadable; never reported as absent.
     ReadFailed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostPresence {
+    Present,
+    Missing,
+    ProbeFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostLiveness {
+    Live,
+    DeadOrAbsent,
+    ProbeError,
+}
+
+impl From<bool> for HostLiveness {
+    fn from(live: bool) -> Self {
+        if live { Self::Live } else { Self::DeadOrAbsent }
+    }
 }

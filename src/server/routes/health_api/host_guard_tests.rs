@@ -1,6 +1,3 @@
-//! HTTP entry tests for the host guard the stale-mailbox repair takes before its tmux
-//! probe, its turn stop, its session disconnect and its inflight clear.
-
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use poise::serenity_prelude::ChannelId;
@@ -8,7 +5,7 @@ use tower::ServiceExt;
 
 use crate::services::discord::host_teardown_fixture_test_host::runtime;
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, busy_turn, channel_key, seed, turn_kept,
+    Stored, channel_key, nameless_turn, seed, turn_kept,
 };
 
 async fn post_repair(
@@ -49,30 +46,15 @@ async fn session_status(pool: &sqlx::PgPool, key: &str) -> Option<String> {
         .unwrap()
 }
 
-// Only a found legacy row reaches the injected tmux probe; every other stored answer is a
-// 409 that leaves the turn, its inflight row and the active session row as they were.
 #[tokio::test]
-async fn stale_mailbox_repair_defers_before_the_tmux_probe_unless_the_row_is_legacy_pg() {
-    use crate::services::session_host::test_support::InjectedPresenceGuard;
-    use crate::services::session_host::{HostPresence, HostSessionRef};
+async fn stale_mailbox_repair_refuses_live_actor_without_execution_end_proof_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (shared, registry) = runtime(&pool).await;
-    let legacy = [
-        HostPresence::Missing,
-        HostPresence::Present,
-        HostPresence::ProbeFailed,
-    ]
-    .map(|presence| (Stored::Legacy, presence));
-    // A probe that would fail shows the host refusal comes before it.
-    let refused = Stored::ALL[1..]
-        .iter()
-        .map(|stored| (*stored, HostPresence::ProbeFailed));
-    for (n, (stored, presence)) in legacy.into_iter().chain(refused).enumerate() {
+    for (n, stored) in Stored::ALL.into_iter().enumerate() {
         let channel = ChannelId::new(1_479_671_299_585_000_000 + n as u64);
         let name = format!("AgentDesk-claude-p4a-repair-{n}");
-        let _probe = InjectedPresenceGuard::set(HostSessionRef::tmux(&name), presence);
         let key = channel_key(&shared, &name);
         seed(&pool, &key, &name, channel.get(), stored).await;
         sqlx::query(
@@ -83,27 +65,15 @@ async fn stale_mailbox_repair_defers_before_the_tmux_probe_unless_the_row_is_leg
         .execute(&pool)
         .await
         .unwrap();
-        let token = busy_turn(&shared, channel, &name).await;
+        let before = session_status(&pool, &key).await;
+        let token = nameless_turn(&shared, channel).await;
         let (status, json) = post_repair(registry.clone(), &pool, channel).await;
-        let kept = turn_kept(&shared, channel, &token).await;
-        let row = session_status(&pool, &key).await;
-        let case = format!("{stored:?} {presence:?} {json}");
-        let gate = match (stored, presence) {
-            (Stored::Legacy, HostPresence::Missing) => {
-                assert_eq!(status, StatusCode::OK, "{case}");
-                assert!(!kept, "{case}");
-                assert_eq!(row.as_deref(), Some("disconnected"), "{case}");
-                continue;
-            }
-            (Stored::Legacy, HostPresence::Present) => "tmux_present",
-            (Stored::Legacy, HostPresence::ProbeFailed) => "tmux_probe_failed",
-            _ => "host_not_legacy_tmux",
-        };
+        let case = format!("{stored:?} {json}");
         assert_eq!(status, StatusCode::CONFLICT, "{case}");
-        assert_eq!(json["safety_gate"], gate, "{case}");
-        assert!(kept, "{case}");
-        let unchanged = row.is_none_or(|status| status == "turn_active");
-        assert!(unchanged, "{case}");
+        assert_eq!(json["safety_gate"], "execution_unverified", "{case}");
+        assert_eq!(json["applied"], false, "{case}");
+        assert!(turn_kept(&shared, channel, &token).await, "{case}");
+        assert_eq!(session_status(&pool, &key).await, before, "{case}");
     }
     pool.close().await;
     db.drop().await;

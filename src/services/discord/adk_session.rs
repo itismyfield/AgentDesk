@@ -1,19 +1,13 @@
-use crate::services::provider::ProviderRuntimeExt;
 use std::path::Path;
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 
 use super::SharedData;
-use crate::services::observability::turn_lifecycle::{
-    ContextCompactionDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
-    provider_session_fingerprint,
-};
+use crate::services::observability::turn_lifecycle::provider_session_fingerprint;
 use crate::services::provider::ProviderKind;
 
 const SESSION_INFO_MAX_CHARS: usize = 60;
-pub(super) const CONTEXT_COMPACTION_PRESERVED_SECTIONS: [&str; 5] =
-    ["Goal", "Progress", "Decisions", "Files", "Next"];
 
 /// Parse `DISPATCH:<uuid> - <title>` format and return the dispatch_id (uuid part).
 pub fn parse_dispatch_id(text: &str) -> Option<String> {
@@ -70,20 +64,12 @@ pub async fn build_adk_session_key(
     super::session_locator::channel_key(shared, provider, channel_id.get(), preferred).await
 }
 
-/// [`build_adk_session_key`] for a turn; a channel with no name takes the key of its row returning
-/// to tmux, so the queue gate and the turn judge the same row.
 pub async fn turn_session_key(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
 ) -> Option<String> {
-    match build_adk_session_key(shared, channel_id, provider, None).await {
-        Some(key) => Some(key),
-        None => {
-            let returning = super::host_defer_gate::returning_session_key;
-            returning(shared, provider, channel_id.get()).await
-        }
-    }
+    build_adk_session_key(shared, channel_id, provider, None).await
 }
 
 /// #4658 session-isolation guard: choose the session-key basis. When a
@@ -255,74 +241,6 @@ pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
     }
     let percent = ((u128::from(tokens) * 100) / u128::from(context_window)) as u64;
     percent.min(100)
-}
-
-pub(super) fn context_compaction_details(
-    before_pct: u64,
-    after_pct: Option<u64>,
-) -> ContextCompactionDetails {
-    ContextCompactionDetails {
-        before_pct,
-        after_pct,
-        preserved_sections: CONTEXT_COMPACTION_PRESERVED_SECTIONS
-            .iter()
-            .map(|section| (*section).to_string())
-            .collect(),
-    }
-}
-
-pub(super) async fn emit_context_compacted_lifecycle_for_inflight(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-    before_pct: u64,
-    after_pct: Option<u64>,
-) -> bool {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return false;
-    };
-    let Some(inflight) = super::inflight::legacy_channel_state(provider, channel_id.get()) else {
-        return false;
-    };
-    if inflight.rebind_origin || inflight.user_msg_id == 0 {
-        return false;
-    }
-
-    let turn_id = format!("discord:{}:{}", channel_id.get(), inflight.user_msg_id);
-    let mut emit = TurnLifecycleEmit::new(
-        turn_id.clone(),
-        channel_id.get().to_string(),
-        TurnEvent::ContextCompacted(context_compaction_details(before_pct, after_pct)),
-        "automatic context compaction completed",
-    );
-    if let Some(session_key) = inflight
-        .session_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        emit = emit.session_key(session_key.to_string());
-    }
-    if let Some(dispatch_id) = inflight
-        .dispatch_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        emit = emit.dispatch_id(dispatch_id.to_string());
-    }
-
-    match emit_turn_lifecycle(pool, emit).await {
-        Ok(Some(_)) => true,
-        Ok(None) => false,
-        Err(error) => {
-            tracing::warn!(
-                "failed to emit context compacted lifecycle event for turn {}: {error}",
-                turn_id
-            );
-            false
-        }
-    }
 }
 
 /// Fetch the stored executable provider session selector from DB for a given session_key.
@@ -942,92 +860,6 @@ async fn load_context_threshold_rows(
         .into_iter()
         .filter_map(|(key, value)| Some((key, value?)))
         .collect())
-}
-
-/// #2849 + #3262: at a watcher-completed turn boundary (pane idle), backfill the
-/// exact final context usage onto the status panel AND — for Claude only — inject
-/// `/compact` if live usage just crossed the configured
-/// `context_compact_percent_claude` threshold.
-pub(super) async fn backfill_completed_panel_usage_and_maybe_inject_compact(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    state: &crate::services::session_backend::StreamLineState,
-    provider: &ProviderKind,
-    tmux_session_name: &str,
-) {
-    // One usage signal feeds both the panel Context line and the Claude `/compact`
-    // trigger, so it is computed once for every turn completion.
-    let usage = crate::db::turns::TurnTokenUsage {
-        input_tokens: state.accum_input_tokens,
-        cache_create_tokens: state.accum_cache_create_tokens,
-        cache_read_tokens: state.accum_cache_read_tokens,
-        output_tokens: state.accum_output_tokens,
-    };
-    let occupied = usage.context_occupancy_input_tokens();
-    // A Claude pane's real window belongs to its launch-time provenance, not
-    // today's live config. A mutable TUI can only ever prove the conservative
-    // launch-bound maximum, so the trigger uses that bound while panel display
-    // keeps the provider's model-derived window.
-    let claude_trigger_window = matches!(provider, ProviderKind::Claude)
-        .then(|| {
-            crate::services::claude_compact_context::context_window_for_turn(
-                tmux_session_name,
-                state.last_model.as_deref(),
-            )
-        })
-        .flatten();
-    let compact_window_source = claude_trigger_window
-        .map(|_| crate::services::claude_compact_trigger::CompactWindowSource::FallbackMax);
-    let context_window = provider.resolve_context_window(state.last_model.as_deref());
-    let ctx_cfg = fetch_context_thresholds(shared.pg_pool.as_ref()).await;
-    let compact_pct = ctx_cfg.compact_pct_for(provider);
-
-    // The panel Context line needs real usage; this guard must not gate the compact
-    // trigger below, whose re-arm signal is a post-compact drop to ~0 usage.
-    if occupied != 0 && context_window != 0 {
-        shared.ui.placeholder_live_events.set_context_panel_usage(
-            channel_id,
-            state.last_session_id.as_deref(),
-            usage.input_tokens,
-            usage.cache_create_tokens,
-            usage.cache_read_tokens,
-            context_window,
-            compact_pct,
-        );
-    }
-
-    // The token trigger runs even when `occupied == 0`: a post-compact usage
-    // reset is the observable re-arm signal handled inside the trigger.
-    // Launch-bound panes use the conservative maximum-window threshold; missing
-    // provenance/model remains a no-op. Idempotency is keyed on observable USAGE
-    // occupancy (`occupied`), never on a cosmetic `auto_compacted` string
-    // heuristic.
-    if matches!(provider, ProviderKind::Claude)
-        && let Some(turn_identity) =
-            super::ManagedCompactTurnIdentity::capture_live(channel_id.get(), tmux_session_name)
-    {
-        match compact_window_source {
-            Some(window_source) => {
-                crate::services::claude_compact_trigger::maybe_inject_compact_with_source(
-                    turn_identity,
-                    provider,
-                    occupied,
-                    claude_trigger_window,
-                    compact_pct,
-                    ctx_cfg.compact_lower_bound_tokens,
-                    window_source,
-                );
-            }
-            None => crate::services::claude_compact_trigger::maybe_inject_compact(
-                turn_identity,
-                provider,
-                occupied,
-                None,
-                compact_pct,
-                ctx_cfg.compact_lower_bound_tokens,
-            ),
-        }
-    }
 }
 
 #[cfg(test)]

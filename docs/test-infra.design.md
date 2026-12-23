@@ -74,7 +74,7 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | tmux | `src/domain/provider/naming.rs:6`의 고정 `AgentDesk` prefix; `src/services/platform/tmux.rs:30`은 `-u`만 지정 | 공통 command 생성과 raw tmux 진입점 전수 확인. socket·prefix를 launch/scan/attach/cancel/clear/recovery 모두에 전달 |
 | Herdr | `src/services/herdr_launch.rs:59`, `src/config/session_hosts.rs:158`은 host 선택 시 exact channel 조회 | 시험 endpoint 설정과 실제 session host가 일치. 기본 endpoint는 test mode에서 오류 |
 | provider 설정 sync | `src/bootstrap.rs:43`, `src/lib.rs:267`의 일반 RunServer initialize는 MCP sync 수행 | 명시 `dcserver` 경로는 이 initialize를 통과하지 않는 현재 동작 유지. 이를 무조건 발생하는 dcserver 부작용으로 오인하지 않음. HOME·provider home 격리는 별도로 필요 |
-| HOME·host 탐색 | `src/services/provider_auth_profile.rs:189`, `:485`의 profile home; `src/services/codex/tui_session_launch.rs:149`의 HOME fallback; `src/services/cluster/session_discovery.rs:707`의 tmux 스캔 | test HOME 아래 named profile만 허용. 시험 Herdr home은 개인 경로와 겹치지 않는 격리 형제 경로로 배치. [과거 전용 home 보호 근거](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/path.rs#L47) |
+| HOME·host 탐색 | `src/services/provider_auth_profile.rs:189`, `:485`의 profile home; `src/services/codex/tui_session_launch.rs:149`의 HOME fallback; [T3 이전 session discovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/cluster/session_discovery.rs#L707)의 tmux 스캔 | test HOME 아래 named profile만 허용. 시험 Herdr home은 개인 경로와 겹치지 않는 격리 형제 경로로 배치. [과거 전용 home 보호 근거](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/path.rs#L47) |
 | store·Herdr default | `src/services/tui_o/store/mod.rs:182`의 root/o_store; `src/config/session_hosts/user_default.rs:31`의 기본 socket | root와 HOME을 모두 강제. 시험 프로필에서 user_default 빈 endpoint 금지 |
 | launchd·doctor | `src/cli/dcserver.rs:15`, `:255`, `:681`, `:734`의 release label/restart fallback; `src/cli/doctor/orchestrator.rs`의 fix restart | 미등록 test label과 고유 `AGENTDESK_RELEASE_TMUX_SESSION` 필수. test startup에서 release/누락 label 거부, 직접 doctor/restart fallback 거부. 후계 dcserver도 supervisor의 lease FD를 받아야 함 |
 | CLI 기본 API | `src/cli/monitoring.rs:3`, `:32`는 기본8791; `src/cli/client.rs:16`은 env/root 사용 | dcserver·provider 자식 모두 두 API env를 시험 주소로 명시; monitoring 등록도 시험 endpoint만 사용 |
@@ -266,7 +266,7 @@ thread→parent binding과 O/Legacy의 evaluated output receipt도 필수다. `A
 신규 ID는 구현 착수 때 충돌 없는 번호를 정한다. 기존 E-63은 최종 순서/1회만 본다
 (`tests/e2e/tui_relay/scenarios/E-63-input-order-across-restart.yaml:17`, `:101`).
 E-14는 기존 thread ID의 stale reattach 시험이지 fresh thread 시험이 아니다
-(`tests/e2e/tui_relay/scenarios/E-14-claude-tui-thread-stale-reattach.yaml:9`).
+([T3 이전 E-14-claude-tui-thread-stale-reattach](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/tests/e2e/tui_relay/scenarios/E-14-claude-tui-thread-stale-reattach.yaml#L9)).
 `scripts/e2e/run_tui_relay.py:1073`의 현재 지원 목록에는 아래 reaction/주입시간/host 단언이 없다.
 
 | 계약·첫 대상 | 필수 관측과 실패 조건 |
@@ -427,7 +427,7 @@ E1 실행 join key는 scenario×cell×claim tuple×qualifiers×assertion operati
 | 기능·결함 | 첫 조합·프로필 | main 근거·남은 확인 |
 | --- | --- | --- |
 | busy 반응 #8113 | tmux/Claude/channel/busy, managed 턴; 이후 herdr·Codex 통제군 | `src/services/discord/router/intake_gate.rs`는 기본 옵션, `src/services/discord/router/intake_queue_transaction.rs:96`은 QueueState 기본값. 새 이력 단언 필요 |
-| busy 주입 #8114 | herdr/Claude/channel/busy; tmux 및 Codex 대응군 | `src/services/discord/router/message_handler/intake_turn.rs:1109`, `:1754`에 Herdr 제외. **이미 있는** `src/services/discord/router/intake_gate/busy_inject.rs:90` queued_head_covers의 Herdr 포함은 재구현하지 않음 |
+| busy 주입 #8114 | herdr/Claude/channel/busy; tmux 및 Codex 대응군 | `src/services/discord/router/message_handler/intake_turn.rs:1109`, 에 Herdr 제외. **이미 있는** `src/services/discord/router/intake_gate/busy_inject.rs:90` queued_head_covers의 Herdr 포함은 재구현하지 않음 |
 | 새 스레드 #8115 | tmux/herdr × Claude × thread × idle/unowned, preferred node ready·v1 slots 없음 | `src/services/cluster/intake_router_hook/placement.rs:24`, `:96` → `src/services/cluster/execution_capacity.rs:56`의 필터. fresh start의 실제 node/session 확인 필요 |
 | thread host·출력 #8118 | herdr/Claude/thread/idle와 busy; tmux 통제군, Codex 확대 | `src/services/herdr_launch.rs:59` → `src/config/session_hosts.rs:158` exact lookup; `src/services/tui_o/channel_policy.rs:74`에 parent 상속 없음. host뿐 아니라 source binding·tui_o·후속/취소까지 |
 

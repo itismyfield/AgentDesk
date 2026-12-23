@@ -117,7 +117,7 @@
           "source": "src/services/claude_tui/hook_relay.rs",
           "function": "claude_non_wait_hanging_transport_returns_after_stdout_within_750ms",
           "stdout": "inherited",
-          "sha256": "bb0e5e79aab3ce9f8c92c9840c93ad1e0d7dd5764303411d7e94feb8af42dd09",
+          "sha256": "66d36ac9ca8ef7aa49197de5537b325a5d6fab946080fa35a5c1b79bbeb22956",
           "ignored_args": 1
         }
       ]
@@ -170,21 +170,6 @@
           "function": "helper",
           "stdout": "piped",
           "sha256": "53c2989cadc3cc998e8479d87357998320ebb46f6e69ce216e3421c10529ad75",
-          "ignored_args": 1
-        }
-      ]
-    },
-    {
-      "id": "services::tui_input::submission_tmux::guarded::transport_tests::cgb2_fixture_reaps_after_sigkill_within_600_seconds",
-      "source": "src/services/tui_input/submission_tmux/guarded/transport_tests.rs",
-      "platform": "linux",
-      "parents": [],
-      "calls": [
-        {
-          "source": "src/services/tui_input/submission_tmux/guarded/transport_tests.rs",
-          "function": "verify_cgb2_fixture_teardown",
-          "stdout": "piped",
-          "sha256": "96c32db8194e6b6e52443bbd59db3d06de4b49ad510bb01d3686726ae953aee7",
           "ignored_args": 1
         }
       ]

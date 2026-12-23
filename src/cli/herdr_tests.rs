@@ -335,7 +335,7 @@ fn status_shows_rows_panes_and_holds_without_paths_pg() {
     let status = node.rt.block_on(status(&node.pool)).unwrap();
     let expected = json!({
         "executions": [{"channel": CHANNEL, "provider": "claude", "state": "bound",
-            "nonce": NONCE, "launch_evidence": "recorded", "pane": "provider_running",
+            "nonce": NONCE, "launch_evidence": "recorded", "pane": "provider_running", "pane_id": PANE,
             "input_hold": {"recorded_at": at}}],
         "other_input_holds": [{"nonce": OTHER, "recorded_at": other_at}],
     });

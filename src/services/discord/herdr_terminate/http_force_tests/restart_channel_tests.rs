@@ -625,6 +625,7 @@ fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
         install_owner(&node).await;
         waiting(&node).await;
         rig.require_confirmation(true);
+        let initial_closes = node.effects(&rig).await.closes();
         let wakes = Wakes::observe(&node.shared);
         let said = Arc::new(Mutex::new(Vec::new()));
         let (seen, mailbox) = (said.clone(), node.shared.mailbox(channel()));
@@ -671,6 +672,7 @@ fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
             selectors(&node).await,
             (Some(SELECTOR.into()), Some(SELECTOR.into()))
         );
+        assert_eq!(node.effects(&rig).await.closes(), initial_closes + 1);
         drop(wakes);
         node.finish().await;
     });

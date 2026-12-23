@@ -11,7 +11,7 @@
 | `screen` = `idle`/`words`/`spinner`/`footer` | 화면 증거. `words`는 실행 표시는 없고 프롬프트나 응답 본문에 chrome 낱말(`current work`, `esc to interrupt`)만 있는 유휴 화면 | `claude_stop_pane::chrome_rows`, `legacy_evidence`, `interrupt_offered` |
 | `Live`/`Offered` | stop 전용 판독: chrome 행의 스피너 프레임·interrupt 표시만 본다 | `turn_stop/claude_stop_pane.rs`의 `chrome_rows`와 `legacy_evidence` |
 | `WideLive`/`WideOffered` | 수리 전 판독: 일반 busy 판독과 문자열 포함 검사라 `words`도 active로 읽는다 | `tmux_common::tmux_capture_indicates_claude_tui_actively_streaming` |
-| `Sends` | Esc 전달 판정 | `classify_tui_interrupt_phase` (`claude_stop_delivery.rs:179`), Herdr `deliver` (`codex_stop_delivery.rs:719`, `:791`) |
+| `Sends` | Esc 전달 판정 | `classify_tui_interrupt_phase` (`claude_stop_delivery.rs` (T3 이전 179행)), Herdr `deliver` (`codex_stop_delivery.rs:719`, `:791`) |
 
 `ToolReturns`는 Code Mode의 `REPL`처럼 도구가 바로 반환하고 실제 작업은 계속 도는 경우다. 꼬리가 다시 user 행(`tool_result`)이 된다. `Metadata`는 Claude가 턴 중이나 턴 뒤에 `permission-mode` 같은 세션 기록을 덧붙이는 경우다. `Outgrow`는 턴이 꼬리 읽기 범위보다 길어져 user 행을 못 찾는 경우다. `FinishLate`는 종료 기록이 화면 갱신보다 먼저 보이는 순간이다.
 
@@ -143,7 +143,7 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 | `Outgrow` (:31) | 역사적 꼬리 읽기 한도 추상화. 현재 판독 실패·불확실성은 `activity/transcript.rs:45`, `activity/mod.rs:514`의 관측으로 들어온다. 미판독 자체는 Esc 허가가 아니다. |
 | `Finish`, `FinishLate` (:34–37) | `activity/mod.rs:52`의 종료 처리와 `activity/transcript.rs:45`의 완료 기록. 화면 갱신과 이 기록은 별도 관측이다. |
 | `Stop`, `Next` (:67–72) | 이전 화면 정책의 최종 판정을 보존한 모형. 역사적 화면 분류기는 `turn_stop/claude_stop_pane.rs:23`에 남지만 현재 전달의 권한은 아래 foreground 경계에 있다. |
-| `ForegroundInit` (:98), `BeginStop` (:116) | 현재 소스를 읽는 `activity/source.rs:30`, `activity/mod.rs:514`; tmux 초기 `turn_stop/claude_stop_foreground.rs:91`, Herdr `turn_stop/codex_stop_delivery.rs:701`. |
+| `ForegroundInit` (:98), `BeginStop` (:116) | 현재 소스를 읽는 `activity/source.rs:30`, `activity/mod.rs:514`; tmux 초기 `turn_stop/claude_stop_foreground.rs`, Herdr `turn_stop/codex_stop_delivery.rs:701`. |
 | `LoseForeground` (:123) | `activity/hooks.rs:77`, `activity/transcript.rs:45`, `activity/tools.rs:112,153`의 종료·임대·열린 호출 판정. |
 | `ShowProtectedInput`, `HideProtectedInput` (:129–134) | `turn_stop/claude_stop_foreground.rs:51`, `turn_stop/claude_stop_pane.rs:3`의 capture 실패, 초안 및 모달 veto. |
 | `ReplaceExecution` (:139) | `activity/mod.rs:280,301`의 소스·턴 대조, `turn_stop/claude_stop_delivery.rs:12,41`의 토큰/세대와 composer 경계. |
@@ -155,15 +155,15 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 | Discord `!stop` | `commands/text_commands.rs:99` → `commands/text_commands/native_stop.rs:4` → `commands/text_commands.rs:14` → `turn_stop/judged_stop.rs:293,388`. |
 | HTTP agent stop | `src/server/routes/domains/runtime.rs:149` → `src/server/routes/agents_stop.rs:4,41–65,103`; Herdr는 `commands/stop.rs:137` → `turn_stop/judged_stop.rs:321`; 일반 경로는 `src/services/turn_lifecycle.rs:71,333`의 큐 보존 stop. |
 | HTTP queue cancel / Discord `/cancel-queued` | `src/server/routes/domains/runtime.rs:116` → `src/server/routes/queued_inputs_api.rs:172` → `src/services/discord/health/waiting_inputs.rs:152`; Discord `commands/control.rs:822,844,856`. 대기 입력만 대상으로 하며 전경 stop이나 키 전달의 우회로가 아니다. |
-| 토큰 없는 관측·세션 stop | `turn_stop/judged_stop.rs:417–433` → `turn_stop/owned_input_stop.rs:18–65` 또는 `turn_stop/session_stop.rs:27,66`, `turn_stop/mod.rs:94–145` → `turn_stop/claude_stop_delivery.rs:151,169,186`. 소유 소스와 현재 실행을 대조하며 확정되지 않은 관측은 전달 성공이 아니다. |
-| Native/토큰 소유 | `turn_stop/judged_stop.rs:192,211,236` → `turn_stop/native_stop.rs:353–382` 또는 `turn_stop/mod.rs:183` → `turn_stop/claude_stop_delivery.rs:134,142,186`. |
+| 토큰 없는 관측·세션 stop | `turn_stop/judged_stop.rs` (T3 이전 417–433행) → [T3 이전 owned input stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/owned_input_stop.rs#L18-L65) 또는 `session_stop (T3 이전),66`, `turn_stop/mod.rs:94–145` → `turn_stop/claude_stop_delivery.rs (T3 이전 151행),169,186`. 소유 소스와 현재 실행을 대조하며 확정되지 않은 관측은 전달 성공이 아니다. |
+| Native/토큰 소유 | `turn_stop/judged_stop.rs:192,211,236` → [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L353-L382) 또는 `turn_stop/mod.rs:183` → `turn_stop/claude_stop_delivery.rs:134,142,186`. |
 | Herdr holder / late delivery | `turn_stop/codex_stop_delivery.rs:378,388,459,493,568,576,701,808–838`; `src/services/session_host/herdr_host.rs:171`과 `herdr_gate.rs:666`의 pinned 키 전달. |
 | 후속 작업 | `commands/stop.rs:203–240` 및 `commands/text_commands.rs:25`. 확인된 publish 뒤 정리, 보존된 대기 입력 재개; stop 키 재전송 경로가 아니다. |
 
 tmux에서 처음 확인한 foreground가 사라지거나 composer 잠금 뒤
-소스/턴이 바뀌면 `turn_stop/claude_stop_foreground.rs:104–128`에서
+소스/턴이 바뀌면 `turn_stop/claude_stop_foreground.rs`에서
 전송을 거절한다. 토큰 없는 stop은 열린 턴 재관측 실패도 거절한다
-(`turn_stop/claude_stop_delivery.rs:321–335`). 전송 오류나 불확실한
+(`turn_stop/claude_stop_delivery.rs` (T3 이전 321–335행)). 전송 오류나 불확실한
 호스트 응답은 성공이 아니며 SIGINT로 승격하지 않는다(:342–394).
 Herdr는 pin 획득 뒤 소스·턴·holder·cancel switch 중 하나가 바뀌면
 pin을 버리고 전송하지 않는다 (`turn_stop/codex_stop_delivery.rs:808–825`).

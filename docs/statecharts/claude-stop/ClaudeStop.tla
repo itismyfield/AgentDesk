@@ -97,8 +97,8 @@ Samples == {
 
 ForegroundInit ==
     /\ HistoryInit
-    /\ \E host \in {"tmux", "herdr"}, sample \in Samples:
-        stop = [host |-> host, phase |-> "initial", activity |-> sample[1],
+    /\ \E sample \in Samples:
+        stop = [phase |-> "initial", activity |-> sample[1],
                 pane |-> sample[2], hidden |-> FALSE, sameExecution |-> TRUE, admitted |-> FALSE]
 
 \* A failed screen read ("unavailable") may hide a draft or modal the stop cannot see.
@@ -115,7 +115,7 @@ Permit ==
 
 BeginStop ==
     /\ stop.phase = "initial"
-    /\ LET admitted == stop.host = "herdr" \/ Permit
+    /\ LET admitted == TRUE
        IN stop' = [stop EXCEPT !.phase = IF admitted THEN "checking" ELSE "refused",
                                !.admitted = admitted]
     /\ UNCHANGED vars

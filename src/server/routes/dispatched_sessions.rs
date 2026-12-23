@@ -9,7 +9,7 @@ use super::respond::{POOL_UNAVAILABLE, error, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 
 pub use crate::services::dispatched_sessions::{
-    DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, KillTmuxOptions,
+    DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, IdleCleanupOptions,
     ListDispatchedSessionsQuery, SessionOutputQuery,
 };
 
@@ -110,7 +110,6 @@ pub async fn session_output(
         headers,
         Path(id),
         Query(params),
-        crate::services::discord::admin_host_guard::session_key_refusal_port,
     )
     .await
 }
@@ -159,14 +158,13 @@ pub(crate) async fn idle_cleanup_candidates(
     crate::services::dispatched_sessions::idle_cleanup_candidates(state, headers, page).await
 }
 
-/// POST /api/sessions/{session_key}/kill-tmux
-pub async fn kill_tmux_session(
+pub async fn cleanup_idle_session(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(session_key): Path<String>,
-    Json(body): Json<KillTmuxOptions>,
+    Json(body): Json<IdleCleanupOptions>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    crate::services::dispatched_sessions::kill_tmux_session(
+    crate::services::dispatched_sessions::cleanup_idle_session(
         State(state),
         headers,
         Path(session_key),
@@ -175,49 +173,15 @@ pub async fn kill_tmux_session(
     .await
 }
 
-pub(crate) fn precondition_changed_response(
-    session_key: &str,
-    diagnostic: crate::services::stale_turn_reconciler::PreconditionDiagnostic,
-) -> (StatusCode, serde_json::Value) {
-    (
-        StatusCode::CONFLICT,
-        serde_json::json!({
-            "ok": false,
-            "session_key": session_key,
-            "reconciled": false,
-            "reason": "precondition_changed",
-            "retry": true,
-            "message": "session state changed during reconciliation; retry to evaluate a fresh snapshot",
-            "diagnostic_at": "after_failed_update",
-            "diagnostic": diagnostic,
-        }),
-    )
-}
-
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Default, serde::Serialize)]
+#[derive(serde::Serialize)]
 pub(crate) struct SessionReconcileResponse {
     ok: bool,
     session_key: String,
     reconciled: bool,
-    #[cfg_attr(test, ts(optional))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<&'static str>,
-    #[cfg_attr(test, ts(optional))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<&'static str>,
-    #[cfg_attr(test, ts(optional))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mailbox_foreground_released: Option<bool>,
-    #[cfg_attr(test, ts(optional))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mailbox_release_verdict: Option<&'static str>,
-    #[cfg_attr(test, ts(optional))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    qualification: Option<&'static str>,
+    reason: &'static str,
 }
 
-/// POST /api/sessions/{session_key}/reconcile-stale-turn
 pub async fn reconcile_stale_turn(
     State(state): State<AppState>,
     Path(session_key): Path<String>,
@@ -225,65 +189,17 @@ pub async fn reconcile_stale_turn(
     let pool = state.pg_pool.as_ref().ok_or_else(|| {
         AppError::internal("Postgres pool unavailable").with_code(ErrorCode::Database)
     })?;
-    // An alias names the row; the reconcile and the mailbox release follow its current primary.
-    let session_key =
-        crate::services::dispatched_sessions::current_session_key_pg(pool, &session_key)
+    let row =
+        crate::db::dispatched_sessions::termination::load_force_kill_session_pg(pool, &session_key)
             .await
-            .map_err(AppError::database)?;
-    let outcome =
-        crate::services::stale_turn_reconciler::reconcile_stale_turn_by_key_pg(pool, &session_key)
-            .await
-            .map_err(|error| AppError::database(format!("reconcile stale turn: {error}")))?;
-
-    match outcome {
-        crate::services::stale_turn_reconciler::SessionReconcileOutcome::Reconciled(
-            qualification,
-        ) => {
-            // The mailbox foreground anchor, not the row, holds the channel: release it too,
-            // through the guarded authority that cannot take a live turn's anchor.
-            let release = match crate::domain::session_identity::tmux_name_from_session_key(&session_key) {
-                Some(tmux_name) => {
-                    crate::services::discord::health::release_zombie_foreground_turn_by_tmux_name(
-                        state.health_registry.as_deref(),
-                        &tmux_name,
-                        "reconcile_stale_turn",
-                    )
-                    .await
-                }
-                None => crate::services::discord::zombie_foreground_release::ZombieForegroundReleaseOutcome::default(),
-            };
-            Ok(ok(serde_json::json!(SessionReconcileResponse {
-                ok: true,
-                session_key,
-                reconciled: true,
-                reason: None,
-                status: Some("idle"),
-                mailbox_foreground_released: Some(release.released),
-                mailbox_release_verdict: Some(release.verdict_str()),
-                qualification: Some(qualification.as_str()),
-            })))
-        }
-        crate::services::stale_turn_reconciler::SessionReconcileOutcome::Unchanged => {
-            Ok(ok(serde_json::json!(SessionReconcileResponse {
-                ok: true,
-                session_key,
-                reason: Some(
-                    "session is live, or has an inflight turn record, \
-                     or its tmux evidence was not terminal"
-                ),
-                ..Default::default()
-            })))
-        }
-        crate::services::stale_turn_reconciler::SessionReconcileOutcome::PreconditionChanged(
-            diagnostic,
-        ) => {
-            let (status, body) = precondition_changed_response(&session_key, diagnostic);
-            Ok((status, Json(body)))
-        }
-        crate::services::stale_turn_reconciler::SessionReconcileOutcome::NotFound => {
-            Err(AppError::not_found("session not found"))
-        }
-    }
+            .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?
+            .ok_or_else(|| AppError::not_found("session not found"))?;
+    Ok(ok(serde_json::json!(SessionReconcileResponse {
+        ok: true,
+        session_key: row.0,
+        reconciled: false,
+        reason: "no_terminal_host_witness",
+    })))
 }
 
 /// POST /api/sessions/{session_key}/resume-previous

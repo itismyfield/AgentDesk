@@ -1578,7 +1578,7 @@ cat >"$LIVE_FIX/bin/curl" <<'EOF'
 for arg in "$@"; do
   case "$arg" in
     *'/api/sessions?restart_gate=1')
-      echo '{"sessions":[{"session_key":"codex/h/n:AgentDesk-codex-live","channel_id":"42","status":"turn_active","owner":{"is_local":true},"restart_gate_local_tmux":false}]}'
+      echo '{"sessions":[{"session_key":"codex/h/n:AgentDesk-codex-live","channel_id":"42","status":"turn_active","owner":{"is_local":true}}]}'
       exit 0 ;;
     */api/health/detail)
       echo '{"global_active":1,"global_finalizing":0,"queue_depth":0,"providers":[{"name":"codex","restart_pending":true}]}'

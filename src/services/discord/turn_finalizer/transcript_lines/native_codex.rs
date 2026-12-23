@@ -12,7 +12,6 @@ pub(super) fn process_native_codex_messages(
     let mut result = WatcherLineOutcome::default();
     tools.observe_native_codex_run(record);
     for message in messages {
-        tools.summary_outcome.native(&message);
         let mut canonical_terminal_response = None;
         let mut value = match message {
             StreamMessage::Init { session_id, .. } => {

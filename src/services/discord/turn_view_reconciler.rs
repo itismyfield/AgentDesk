@@ -33,7 +33,6 @@ mod reaction_set;
 mod resolution;
 mod store;
 // The TUI-direct prompt anchor `⏳ → ✅` completers the relay and the watcher call.
-pub mod anchor_completion;
 pub use orphan_sweep::sweep_orphan_tui_anchor_reactions;
 
 const CONSUMED: &str = "native_consumed";
@@ -674,25 +673,6 @@ impl TurnViewReconciler {
         self.targets.insert(target, applied_target.clone());
         self.persist_target(target, &applied_target, shared, source);
         TurnViewDelivery::Delivered
-    }
-
-    pub(in crate::services::discord) async fn note_turn_completed(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        owner: TurnViewOwner,
-        identity: TurnViewIdentity,
-        source: &'static str,
-    ) -> bool {
-        self.note_state(
-            shared,
-            target,
-            owner,
-            identity,
-            TurnViewState::Completed,
-            source,
-        )
-        .await
     }
 
     pub(in crate::services::discord) async fn note_turn_cleared(

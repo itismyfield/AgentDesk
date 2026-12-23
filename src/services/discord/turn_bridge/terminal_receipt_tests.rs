@@ -140,7 +140,7 @@ async fn run_with(
         message_id,
     );
     assert!(start.await);
-    discord::increment_global_active(&shared, "test_bridge_admission");
+    discord::bot_runtime::increment_global_active(&shared, "test_bridge_admission");
     inflight::save_inflight_state(&row).unwrap();
     let entry = inflight::load_inflight_state(&ProviderKind::Codex, channel).unwrap();
 
@@ -154,12 +154,7 @@ async fn run_with(
     let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
     bridge.completion_tx = Some(completion_tx);
     let (tx, rx) = std::sync::mpsc::channel();
-    super::super::bridge_entry_persist::spawn_turn_bridge(
-        shared.clone(),
-        cancel.clone(),
-        rx,
-        bridge,
-    );
+    super::super::spawn_turn_bridge(shared.clone(), cancel.clone(), rx, bridge);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !inflight::load_inflight_state(&ProviderKind::Codex, channel)
         .is_some_and(|saved| saved.save_generation > entry.save_generation)

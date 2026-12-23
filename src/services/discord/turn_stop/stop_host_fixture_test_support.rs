@@ -2,15 +2,11 @@
 
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use super::super::process_table;
+use super::super::{ProviderKind, process_table};
 use super::*;
-use crate::services::claude_tui::host_input::InputRefusal;
-use crate::services::session_host::{
-    self, HostCapabilities, HostError, HostLiveness, HostMutation, HostPresence, HostSessionRef,
-    SessionTargetInput, TargetSource,
-};
+use crate::services::session_host;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Server {
@@ -149,32 +145,6 @@ impl Fixture {
         std::fs::write(self.dir.path().join("mode"), mode).unwrap();
     }
 
-    pub fn ready(&self, session: &str) {
-        std::fs::write(self.dir.path().join("ready"), session).unwrap();
-    }
-
-    pub fn pane(&self, text: &str) {
-        std::fs::write(self.dir.path().join("pane"), text).unwrap();
-    }
-
-    pub fn reject_capture(&self, reject: bool) {
-        let path = self.dir.path().join("reject_capture");
-        if reject {
-            std::fs::write(path, "reject").unwrap();
-        } else {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-
-    pub fn reject_escape(&self, reject: bool) {
-        let path = self.dir.path().join("reject_escape");
-        if reject {
-            std::fs::write(path, "reject").unwrap();
-        } else {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-
     pub fn pid(&self) -> u32 {
         self.codex.id()
     }
@@ -222,146 +192,4 @@ pub fn bound_token(provider: &ProviderKind, name: &str) -> Arc<CancelToken> {
         token.bind_unmanaged_session_name(name);
     }
     token
-}
-
-pub struct FakeHerdr {
-    pub ops: Mutex<Vec<String>>,
-    pub capture: Result<String, HostError>,
-    pub keys: Result<HostMutation, HostError>,
-}
-
-impl FakeHerdr {
-    pub fn new(keys: Result<HostMutation, HostError>) -> Arc<Self> {
-        Arc::new(Self {
-            ops: Mutex::default(),
-            capture: Ok("· Actioning… (4m 7s · esc to interrupt)".to_string()),
-            keys,
-        })
-    }
-
-    fn record(&self, op: String) {
-        self.ops.lock().unwrap().push(op);
-    }
-
-    pub fn escapes(&self) -> usize {
-        let ops = self.ops.lock().unwrap();
-        ops.iter()
-            .filter(|op| *op == "send_keys pane-7 Escape")
-            .count()
-    }
-}
-
-impl InteractiveSessionHost for FakeHerdr {
-    fn kind(&self) -> HostKind {
-        HostKind::Herdr
-    }
-    fn capabilities(&self) -> HostCapabilities {
-        HostCapabilities::default()
-    }
-    fn presence(&self, _: HostSessionRef<'_>) -> HostPresence {
-        HostPresence::Present
-    }
-    fn liveness(&self, _: HostSessionRef<'_>) -> HostLiveness {
-        HostLiveness::Live
-    }
-    fn send_text(&self, session: HostSessionRef<'_>, _: &str) -> Result<HostMutation, HostError> {
-        self.record(format!("send_text {}", session.name));
-        Ok(HostMutation::Confirmed)
-    }
-    fn send_keys(
-        &self,
-        session: HostSessionRef<'_>,
-        keys: &[&str],
-    ) -> Result<HostMutation, HostError> {
-        self.record(format!("send_keys {} {}", session.name, keys.join(",")));
-        self.keys.clone()
-    }
-    fn interrupt(&self, session: HostSessionRef<'_>) -> Result<HostMutation, HostError> {
-        self.record(format!("interrupt {}", session.name));
-        Ok(HostMutation::Confirmed)
-    }
-    fn capture_screen(&self, session: HostSessionRef<'_>, _: i32) -> Result<String, HostError> {
-        self.record(format!("capture {}", session.name));
-        self.capture.clone()
-    }
-    fn current_working_dir(
-        &self,
-        _: HostSessionRef<'_>,
-    ) -> Result<Option<std::path::PathBuf>, HostError> {
-        Ok(None)
-    }
-    fn execution_pid(&self, _: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
-        Ok(None)
-    }
-}
-
-struct Gate(Result<(), InputRefusal>);
-
-impl MutationGate for Gate {
-    fn admit(&self, _session: &str) -> Result<(), InputRefusal> {
-        self.0
-    }
-}
-
-pub fn herdr_target(
-    provider: &ProviderKind,
-    session: &str,
-    host: Arc<FakeHerdr>,
-    gate: Result<(), InputRefusal>,
-) -> StopTarget {
-    let resolved = ResolvedSessionTarget {
-        input: SessionTargetInput::SessionKey(session.to_string()),
-        session_key: Some(session.to_string()),
-        host: TargetHost::Known {
-            kind: HostKind::Herdr,
-            source: TargetSource::SessionRecord,
-            name: "pane-7".to_string(),
-        },
-    };
-    StopTarget::from_session_target(provider, session, &resolved, host, Arc::new(Gate(gate)))
-}
-
-pub fn generating_turn(fx: &Fixture, session: &str) -> (Arc<CancelToken>, std::path::PathBuf) {
-    let (token, transcript) = unpinned_generating_turn(fx, session);
-    let user = std::fs::read_to_string(&transcript).unwrap();
-    let end = user.find('\n').unwrap() as u64 + 1;
-    #[cfg(unix)]
-    if let Some(pin) = crate::services::claude_tui::input::UserReceipt::native_pin_before_tail(
-        session,
-        "go",
-        Some("fixture-sid"),
-        end,
-    ) {
-        token.native_stop.receipt_sink().adopt(pin);
-    }
-    (token, transcript)
-}
-
-pub fn unpinned_generating_turn(
-    fx: &Fixture,
-    session: &str,
-) -> (Arc<CancelToken>, std::path::PathBuf) {
-    let transcript = fx.dir.path().join(format!("{session}.jsonl"));
-    let user = serde_json::json!({"type": "user", "uuid": format!("{session}-go"),
-        "sessionId": "fixture-sid", "message": {"role": "user", "content": "go"}});
-    let assistant = serde_json::json!({"type": "assistant", "message": {"content": []}});
-    std::fs::write(&transcript, format!("{user}\n{assistant}\n")).unwrap();
-    std::fs::write(
-        session_host::session_temp_path(session, "spawn_nonce"),
-        format!("{session}-pane"),
-    )
-    .unwrap();
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-        session,
-        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-            output_path: transcript.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: None,
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-    (bound_token(&ProviderKind::Claude, session), transcript)
 }

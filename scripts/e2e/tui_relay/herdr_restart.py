@@ -159,11 +159,14 @@ def run(driver, args):
             restart["before"] = mark["observation"]
             restart["mark_run_id"] = mark["run_id"]
             # Same cell lease key as the driver's normal sweep, so the two never share a channel.
-            with driver.lease.acquire(f"{args.cell}-{run_id}", cell=args.cell.replace("-herdr", "-tui")):
+            with driver.lease.acquire(f"{args.cell}-{run_id}", cell=args.cell):
                 verify_clock = boot_clock()
                 after = herdr.observe(driver, args, reconnected=True)
                 restart["after"] = after
-                if any(after["row"].get(k) != mark["observation"]["row"].get(k) for k in ("channel", "provider", "nonce")):
+                pane = after["row"].get("pane_id")
+                if not isinstance(pane, str) or not pane.strip() or any(
+                        after["row"].get(k) != mark["observation"]["row"].get(k)
+                        for k in ("channel", "provider", "pane_id", "nonce")):
                     raise ValueError("restart target row continuity failed")
                 restart.update(incarnation_evidence(after, mark) or restart_evidence(after, mark, verify_clock))
                 if restart["restart_evidence"] == "not_observed" and "boot_incarnation_before" in restart:

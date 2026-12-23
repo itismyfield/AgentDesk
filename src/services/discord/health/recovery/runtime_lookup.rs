@@ -104,8 +104,7 @@ pub(super) async fn find_runtime_channel_match(
                     let data = shared.core.lock().await;
                     data.sessions.contains_key(&channel_id)
                 };
-                let has_watcher = shared.tmux_watchers.contains_key(&channel_id);
-                if has_session || has_watcher {
+                if has_session {
                     runtime_evidence = Some(RuntimeChannelMatch {
                         provider,
                         shared,
@@ -164,15 +163,8 @@ pub async fn stop_runtime_turn_preserving_watcher(
     tmux_name: Option<&str>,
     stop_source: &'static str,
 ) -> HardStopRuntimeResult {
-    runtime_turn_cleanup_by_lookup(
-        registry,
-        provider_name,
-        channel_id,
-        tmux_name,
-        stop_source,
-        false,
-    )
-    .await
+    runtime_turn_cleanup_by_lookup(registry, provider_name, channel_id, tmux_name, stop_source)
+        .await
 }
 
 pub async fn stop_providerless_runtime_turn_preserving_watcher_strict_ownership(
@@ -180,7 +172,7 @@ pub async fn stop_providerless_runtime_turn_preserving_watcher_strict_ownership(
     channel_id: u64,
     stop_source: &'static str,
 ) -> HardStopRuntimeResult {
-    runtime_turn_cleanup_by_lookup(registry, None, Some(channel_id), None, stop_source, false).await
+    runtime_turn_cleanup_by_lookup(registry, None, Some(channel_id), None, stop_source).await
 }
 
 /// `expected_actor` binds the finish to the mailbox incarnation that accepted
@@ -226,7 +218,7 @@ pub async fn finish_cancelled_provider_channel_mailbox(
         &finish,
         owned_role_override,
         stop_source,
-        (true, true),
+        true,
     )
     .await;
     let after = runtime.shared.restart.global_active.load(Ordering::Acquire);
@@ -256,7 +248,6 @@ async fn runtime_turn_cleanup_by_lookup(
     channel_id: Option<u64>,
     tmux_name: Option<&str>,
     stop_source: &'static str,
-    stop_watcher: bool,
 ) -> HardStopRuntimeResult {
     let channel_id = channel_id.map(ChannelId::new);
 
@@ -269,7 +260,7 @@ async fn runtime_turn_cleanup_by_lookup(
         let judged = discord::turn_stop::ChannelStop::judge(shared, provider, channel, None, false);
         let judged = judged.await;
         let judged = discord::turn_stop::ChannelStop::offline_if_closed(judged);
-        if !stop_watcher && discord::turn_stop::keeps_turn(&judged) {
+        if discord::turn_stop::keeps_turn(&judged) {
             let (cleanup_path, had_active_turn) = ("host-guard-kept", true);
             let kept = HardStopRuntimeResult::default();
             return HardStopRuntimeResult {
@@ -294,7 +285,7 @@ async fn runtime_turn_cleanup_by_lookup(
             &finish,
             owned_role_override,
             stop_source,
-            (stop_watcher, true),
+            true,
         )
         .await;
         return HardStopRuntimeResult {

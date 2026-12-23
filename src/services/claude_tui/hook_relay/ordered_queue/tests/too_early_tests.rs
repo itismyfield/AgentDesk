@@ -215,7 +215,6 @@ fn receiver_status_decides_whether_a_failed_send_is_resent() {
 
 #[test]
 fn endpoint_error_text_neither_retries_nor_quarantines_the_head() {
-    use crate::services::claude_tui::hook_relay::drain_hook_relay_failure_markers;
     let event = "SessionStart";
     for status in [409, 425, 503] {
         let root = crate::config::TestRuntimeRootGuard::new();
@@ -235,7 +234,8 @@ fn endpoint_error_text_neither_retries_nor_quarantines_the_head() {
             process_ordered_hook_relay_request(&paths[0]).unwrap(),
             OrderedHookRelayProcessOutcome::Completed
         ));
-        let markers = drain_hook_relay_failure_markers("claude", &session);
+        let markers =
+            crate::services::claude_tui::hook_relay::tests::failure_markers("claude", &session);
         assert_eq!(markers.len(), 1);
         assert!(
             markers[0]

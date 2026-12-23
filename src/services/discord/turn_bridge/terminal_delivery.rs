@@ -4,7 +4,7 @@ use super::super::inflight::CodexRange;
 #[cfg(unix)]
 use super::super::outbound::delivery_record as dr;
 #[cfg(unix)]
-use super::super::tmux::tmux_watcher::terminal_long_chunks as watcher_mutation;
+use super::super::outbound::delivery_record::terminal_long_chunks as watcher_mutation;
 use super::*;
 use crate::services::session_host::with_tmux_source_authority;
 
@@ -452,15 +452,6 @@ pub(super) fn silent_turn_skip_marks_committed(acquire: &BridgeLeaseAcquire) -> 
 /// live holder (the watcher) owns delivery of this range, so the bridge must be a
 /// TRUE no-op on completion side-effects.
 ///
-/// These two pure predicates mirror the downstream epilogue gates so the
-/// "a Skip preserves retry state" contract is unit-testable without driving the
-/// whole 5000-line turn loop:
-///   * [`bridge_epilogue_clears_inflight`] — the `~9017` clear-vs-preserve fork:
-///     a preserved turn is SAVED (re-deliverable), never cleared.
-///   * [`bridge_epilogue_marks_watcher_delivered`] — the `~8422` gate that signs
-///     the watcher off as already-delivered: a preserved turn must NOT mark the
-///     watcher delivered (it never delivered the range).
-///
 /// `~9017`: the bridge clears inflight ONLY when neither preserving for retry nor
 /// delegating output to another owner. A preserved turn is saved, not cleared.
 pub(super) fn bridge_epilogue_clears_inflight(
@@ -492,16 +483,6 @@ pub(super) fn bridge_epilogue_skip_save_is_identity_guarded(
     bridge_skip_holder_owns_inflight: bool,
 ) -> bool {
     bridge_skip_holder_owns_inflight
-}
-
-/// `~8422`: the bridge signs the watcher off as already-delivered ONLY when not
-/// preserving for retry and not delegating relay to the watcher. A preserved turn
-/// must NOT mark the watcher delivered.
-pub(super) fn bridge_epilogue_marks_watcher_delivered(
-    preserve_inflight_for_cleanup_retry: bool,
-    bridge_relay_delegated_to_watcher: bool,
-) -> bool {
-    !preserve_inflight_for_cleanup_retry && !bridge_relay_delegated_to_watcher
 }
 
 pub(super) fn bridge_delivery_lease_key_for_inflight(
@@ -737,7 +718,7 @@ impl PinnedBridgeDeliveryLease {
                 if source_is_live
                     && !guard.as_ref().is_some_and(|mutation| {
                         mutation.advance(
-                            crate::services::discord::tmux::WatcherDeliveryTarget {
+                            crate::services::discord::outbound::delivery_record::WatcherDeliveryTarget {
                                 shared,
                                 provider: &self.provider,
                                 channel_id: owner,
@@ -807,21 +788,68 @@ impl Drop for BridgeDeliveryLease {
 mod tests {
 
     use super::{
-        bridge_epilogue_clears_inflight, bridge_epilogue_marks_watcher_delivered,
-        bridge_epilogue_skip_save_is_identity_guarded, empty_sink_commits_fully_consumed_response,
-        empty_sink_preserves_retry, mirror_frozen_prefix_ids,
-        record_stopped_turn_terminal_replace_delivery, send_ordered_long_terminal_chunks,
-        terminal_delivery_should_send_new_chunks, turn_bridge_replace_outcome_committed,
+        bridge_epilogue_clears_inflight, bridge_epilogue_skip_save_is_identity_guarded,
+        empty_sink_commits_fully_consumed_response, empty_sink_preserves_retry,
+        mirror_frozen_prefix_ids, record_stopped_turn_terminal_replace_delivery,
+        send_ordered_long_terminal_chunks, terminal_delivery_should_send_new_chunks,
+        turn_bridge_replace_outcome_committed,
     };
     use crate::services::discord::formatting;
     use crate::services::discord::formatting::ReplaceLongMessageOutcome;
     use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
-    use crate::services::discord::{
-        DeliveryLeaseKey, InflightTurnState, make_shared_data_for_tests,
-    };
+    use crate::services::discord::{InflightTurnState, make_shared_data_for_tests};
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::{ChannelId, MessageId};
     use std::sync::{Arc, Mutex};
+
+    #[cfg(unix)]
+    #[test]
+    fn stopped_turn_terminal_replace_raw_fingerprint_refuses_phantom_rerelay_4081() {
+        use crate::services::discord::outbound::delivery_record;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = make_shared_data_for_tests();
+        let provider = ProviderKind::Codex;
+        let session = "AgentDesk-codex-native-stop-raw-4081";
+        let channel = ChannelId::new(74_084);
+        let raw = "# stopped heading\nraw extractor body";
+        let displayed = format!(
+            "{}\n\n[Stopped]",
+            formatting::format_for_discord_with_provider(raw, &provider)
+        );
+
+        let generation = std::path::PathBuf::from(
+            crate::services::session_host::session_temp_path(session, "generation"),
+        );
+        std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+        std::fs::write(generation, b"1").unwrap();
+        delivery_record::advance_watcher_confirmed_end(
+            &shared,
+            &provider,
+            channel,
+            session,
+            raw.len() as u64,
+            "stopped_raw_test",
+        );
+        record_stopped_turn_terminal_replace_delivery(
+            &shared,
+            &provider,
+            channel,
+            Some(session),
+            (0, raw.len() as u64),
+            MessageId::new(94_084),
+            channel,
+            raw,
+            74_085,
+        );
+
+        assert!(delivery_record::recent_delivered_content_matches(
+            &provider, channel, session, raw,
+        ));
+        assert!(!delivery_record::recent_delivered_content_matches(
+            &provider, channel, session, &displayed,
+        ));
+    }
 
     #[derive(Default)]
     struct FakeOrderedChunkGateway {
@@ -940,23 +968,12 @@ mod tests {
         }
     }
 
-    // #3041 P1-2 (codex P1-c): every bridge skip arm sets
-    // `preserve_inflight_for_cleanup_retry = true`. These predicates encode the two
-    // downstream epilogue gates the production loop now routes through; the
-    // assertions prove a Skip (preserve = true) is a TRUE no-op on completion
-    // side-effects — inflight is NOT cleared and the watcher is NOT marked
-    // delivered — so the turn stays fully retry-able if the holder later fails.
     #[test]
     fn bridge_skip_preserves_inflight_and_does_not_mark_watcher_delivered() {
         // A B2 Skip sets preserve = true → the epilogue must NOT clear inflight…
         assert!(
             !bridge_epilogue_clears_inflight(true, false, false),
             "a preserved (skipped) turn must NOT clear inflight — it stays retry-able"
-        );
-        // …and must NOT mark the watcher delivered (the bridge never delivered it).
-        assert!(
-            !bridge_epilogue_marks_watcher_delivered(true, false),
-            "a preserved (skipped) turn must NOT mark the watcher delivered"
         );
     }
 
@@ -1035,10 +1052,7 @@ mod tests {
 
     #[test]
     fn bridge_non_skip_normal_completion_clears_and_marks_delivered() {
-        // A normal committed turn (preserve = false, no delegation, not a
-        // restart-cancel) DOES clear inflight and DOES mark the watcher delivered.
         assert!(bridge_epilogue_clears_inflight(false, false, false));
-        assert!(bridge_epilogue_marks_watcher_delivered(false, false));
     }
 
     #[test]
@@ -1047,9 +1061,6 @@ mod tests {
         assert!(!bridge_epilogue_clears_inflight(false, true, false));
         // A restart-mode cancel saves inflight on its own branch → never clear here.
         assert!(!bridge_epilogue_clears_inflight(false, false, true));
-        // Relay delegated to the watcher → the watcher relays itself; the bridge
-        // must not also sign it off as delivered.
-        assert!(!bridge_epilogue_marks_watcher_delivered(false, true));
     }
 
     fn replace_committed(outcome: ReplaceLongMessageOutcome) -> bool {
@@ -1221,89 +1232,6 @@ mod tests {
         );
     }
 
-    // #4353: drives `discord::tmux` (cfg(unix)) directly.
-    #[cfg(unix)]
-    #[test]
-    fn stopped_turn_terminal_replace_raw_fingerprint_refuses_phantom_rerelay_4081() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        struct EnvReset(Option<std::ffi::OsString>);
-        impl Drop for EnvReset {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                    None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-                }
-            }
-        }
-        let _env_reset = EnvReset(std::env::var_os("AGENTDESK_ROOT_DIR"));
-        let temp = tempfile::TempDir::new().expect("temp runtime root");
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-
-        let shared = make_shared_data_for_tests();
-        let provider = ProviderKind::Codex;
-        let session = "AgentDesk-codex-adk-cdx-stop-raw-4081";
-        let channel_id = ChannelId::new(7_4084);
-        let raw_body = "# stopped heading\nraw extractor body";
-        let display_body = format!(
-            "{}\n\n[Stopped]",
-            formatting::format_for_discord_with_provider(raw_body, &provider)
-        );
-        assert_ne!(raw_body, display_body);
-
-        let gen_path = crate::services::session_host::session_temp_path(session, "generation");
-        std::fs::create_dir_all(std::path::Path::new(&gen_path).parent().unwrap()).unwrap();
-        std::fs::write(&gen_path, b"1").unwrap();
-        crate::services::discord::tmux::advance_watcher_confirmed_end(
-            &shared,
-            &provider,
-            channel_id,
-            session,
-            raw_body.len() as u64,
-            "terminal_delivery_tests:stopped_turn_terminal_replace_raw_fingerprint_refuses_phantom_rerelay_4081",
-        );
-        record_stopped_turn_terminal_replace_delivery(
-            &shared,
-            &provider,
-            channel_id,
-            Some(session),
-            (0, raw_body.len() as u64),
-            MessageId::new(94_084),
-            channel_id,
-            raw_body,
-            0,
-        );
-
-        let degenerate_key =
-            DeliveryLeaseKey::new_for_site(channel_id, 33, 0, None, None, "watcher");
-        let recent_raw =
-            super::super::super::outbound::delivery_record::recent_delivered_content_matches(
-                &provider, channel_id, session, raw_body,
-            );
-        assert!(degenerate_key.is_degenerate_legacy());
-        assert!(
-            recent_raw,
-            "stopped-turn terminal replace must fingerprint the raw extractor body"
-        );
-        assert!(
-            !super::super::super::outbound::delivery_record::recent_delivered_content_matches(
-                &provider,
-                channel_id,
-                session,
-                &display_body,
-            ),
-            "display formatting plus [Stopped] must not enter the duplicate fingerprint"
-        );
-        let fresh_assistant_text_in_observed_range = false;
-        assert!(
-            degenerate_key.is_degenerate_legacy()
-                && recent_raw
-                && !fresh_assistant_text_in_observed_range,
-            "phantom degenerate-key re-relay of the same raw bytes must be refused"
-        );
-    }
-
     // #3041 P1-2: matrix tests for the BRIDGE delivery-lease wiring. These drive
     // `BridgeDeliveryLease::acquire` / `commit_and_advance` against a REAL
     // per-channel `DeliveryLeaseCell` (the SAME cell the watcher uses), proving:
@@ -1318,10 +1246,11 @@ mod tests {
     // `start_paused` keeps the heartbeat's `tokio::time::interval` from doing real
     // sleeps; the lease deadline reclaim is driven via explicit `now_ms` args.
     mod bridge_delivery_lease {
+        use crate::services::discord::delivery_lease_cell::LeaseSnapshot;
         use crate::services::discord::turn_finalizer::TurnKey;
         use crate::services::discord::{
-            DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot,
-            lease_now_ms, make_shared_data_for_tests,
+            DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, lease_now_ms,
+            make_shared_data_for_tests,
         };
         use poise::serenity_prelude::ChannelId;
 
@@ -2173,7 +2102,7 @@ mod tests {
                 assert_eq!(record.delivered_frontier, Some(g2_frontier));
                 assert!(dr::historical_pinned_delivery_exists(&source, 5_264_005));
                 #[rustfmt::skip]
-                assert!(matches!(stale_shared.delivery_lease(ch).read(), crate::services::discord::LeaseSnapshot::Unleased));
+                assert!(matches!(stale_shared.delivery_lease(ch).read(), crate::services::discord::delivery_lease_cell::LeaseSnapshot::Unleased));
             }
         }
     }

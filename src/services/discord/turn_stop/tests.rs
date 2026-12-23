@@ -1,47 +1,5 @@
 use super::*;
 
-async fn interrupt_provider_cli_turn(
-    provider: &ProviderKind,
-    token: &Arc<CancelToken>,
-    reason: &str,
-) -> ProviderTurnInterruptOutcome {
-    interrupt_on(&StopTarget::for_token(token), provider, token, reason, None).await
-}
-
-#[cfg(unix)]
-#[test]
-fn provider_interrupt_on_keeps_the_session_and_uses_only_the_planned_key() {
-    use super::stop_host::tests::{Fixture, bound_token, run};
-    use crate::services::session_host::TmuxHost;
-
-    let fixture = Fixture::new();
-    let name = "stop-fixture";
-    let token = bound_token(&ProviderKind::Codex, name);
-    run(async {
-        let outcome = interrupt_provider_cli_turn(&ProviderKind::Codex, &token, "cancel").await;
-        assert!(outcome.sent_keys, "{outcome:?}");
-        assert!(TmuxHost.legacy_has_session_for_test(name));
-        let calls = fixture.take_calls();
-        assert_eq!(
-            calls
-                .iter()
-                .filter(|call| call.starts_with("send-keys "))
-                .count(),
-            1
-        );
-        assert!(
-            calls
-                .iter()
-                .any(|call| call == "send-keys -t =stop-fixture: Escape"),
-            "{calls:?}"
-        );
-        assert!(
-            !calls.iter().any(|call| call.contains("kill-")),
-            "{calls:?}"
-        );
-    });
-}
-
 #[cfg(unix)]
 #[test]
 fn issue_3169_process_backend_anonymous_teardown_is_noop() {
@@ -51,12 +9,11 @@ fn issue_3169_process_backend_anonymous_teardown_is_noop() {
         let token = std::sync::Arc::new(CancelToken::new());
         token.store_child_pid(43169);
 
-        let outcome = interrupt_provider_cli_turn(
+        let outcome = interrupt_process_backend_turn(
             &ProviderKind::Claude,
-            &token,
+            token.child_pid_value(),
             ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON,
-        )
-        .await;
+        );
 
         assert!(process_table::take_sigint_test_events().is_empty());
         assert_eq!(outcome.tmux_session, None);

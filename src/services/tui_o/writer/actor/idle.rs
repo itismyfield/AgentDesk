@@ -186,12 +186,6 @@ impl Tick {
         }
     }
 
-    pub(super) fn rescoped(&mut self) {
-        self.transcripts.spool = None;
-        self.stamp = None;
-        self.native_changed();
-    }
-
     fn native_changed(&mut self) {
         #[cfg(unix)]
         {

@@ -1,10 +1,6 @@
 //! DL `turn_bridge` 시험 가운데 ROOT 항목을 쓰는 것을 ROOT binary에서 돌리는 host. `#[path]` 선언만 둔다.
 
 #[cfg(unix)]
-#[path = "turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests/background_child_ordering_tests.rs"]
-mod background_child_ordering_tests;
-
-#[cfg(unix)]
 #[path = "turn_bridge/before_start_stop_tests.rs"]
 pub(super) mod before_start_stop_tests;
 

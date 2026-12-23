@@ -11,7 +11,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SCRIPT_DIR="$REPO_ROOT/scripts"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-smoke-turns-test.XXXXXX")
-trap 'rm -rf "$TMP_ROOT"' EXIT
+cleanup_test_dir() { command python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$TMP_ROOT"; }
+trap cleanup_test_dir EXIT
 
 bash "$REPO_ROOT/tests/fixtures/copy_deploy_smoke.sh" "$TMP_ROOT" "${SMOKE_SH_OVERRIDE:-}"
 . "$TMP_ROOT/e2e/post_deploy_smoke.sh"
@@ -31,10 +32,12 @@ import yaml
 parser = argparse.ArgumentParser()
 for flag in ("--base-url", "--cell", "--channel-id", "--scenarios", "--filter", "--output",
              "--queue-runtime-root", "--phase-deadline-s", "--phase-deadline-per-turn-s", "--required-agent-mode",
-             "--required-coverage-class", "--run-id"):
+             "--required-coverage-class", "--run-id", "--herdr-endpoint", "--herdr-status-bin"):
     parser.add_argument(flag)
 parser.add_argument("--no-reset-before-each", action="store_true")
 args = parser.parse_args()
+if args.cell not in {"claude-herdr", "codex-herdr"} or args.herdr_endpoint != "local" or not args.herdr_status_bin:
+    raise SystemExit("expected the configured Herdr cell and its local CLI")
 sys.path.insert(0, str(Path(args.scenarios).resolve().parents[3] / "scripts/e2e"))
 from tui_relay import clear_fresh_session
 from tui_relay.wait_timeout import expand_markers
@@ -79,6 +82,17 @@ row["assertions"] = []
 if args.filter in {"E-50", "E-51"} and status == "pass":
     idle = {"channel_id": args.channel_id, "provider": args.cell.split("-")[0], "status": "idle", "queue_files_clear": True}
     row["post_scenario_idle"] = idle
+    def observation(pane, nonce):
+        return {"surface": "GET /api/health/detail", "status_surface": "agentdesk herdr status",
+                "validated": True, "current_input_holds": 0, "herdr": {"input_holds": 0},
+                "row": {"channel": args.channel_id, "provider": args.cell.split("-")[0], "state": "bound",
+                        "nonce": nonce, "pane": "provider_running", "pane_id": pane,
+                        "launch_evidence": "recorded", "input_hold": None}}
+    first, followup, fresh = observation("warm", "first"), observation("warm", "first"), observation("new", "second")
+    if mode == "warm_replaced":
+        followup = observation("different", "first")
+    row["herdr_observations"] = [first, fresh]
+    row["herdr_turn_lineage"] = {"T1": first, "T2": followup, "AFTER_CLEAR": fresh}
     plan = clear_fresh_session.plan(scenario, cell=args.cell)
     row["assertions"] = [{"spec": spec, "passed": True} for spec in expand_markers(plan["assertions"], run_id)]
     row["assertions"].append({"spec": {"post_scenario_cell_idle": True}, "passed": True, "details": idle})
@@ -130,8 +144,8 @@ run_case() {
         POST_DEPLOY_SMOKE_STAMP=fixture; POST_DEPLOY_SMOKE_EVIDENCE="$root/evidence"
         POST_DEPLOY_SMOKE_TMP_DIR="$root/tmp"; POST_DEPLOY_SMOKE_LOG_PATH="$ADK_REL/logs/dcserver.stdout.log"
         POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096
-        POST_DEPLOY_SMOKE_RELAY_CELL=claude-tui; POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID="$relay_channel"
-        POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="codex-tui"
+        POST_DEPLOY_SMOKE_RELAY_CELL=claude-herdr; POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID="$relay_channel"
+        POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="codex-herdr"
         POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
         POST_DEPLOY_SMOKE_FAILURES=()
         POST_DEPLOY_SMOKE_TURN_COVERAGE='not run'
@@ -149,7 +163,7 @@ run_case() {
                         echo gateway-ready >> "$root/calls"
                         echo "gateway-ready fixture rc=${FAKE_GATEWAY_RC:-0}"; return "${FAKE_GATEWAY_RC:-0}"
                     fi
-                    if [[ "$*" == *"--cell claude-tui"* && -f "$root/argv.E-50" && "${2:-}" = "${DENY_RETRY_GATE:-}" ]]; then
+                    if [[ "$*" == *"--cell claude-herdr"* && -f "$root/argv.E-50" && "${2:-}" = "${DENY_RETRY_GATE:-}" ]]; then
                         if [ "$2" = quota ]; then echo "exhausted"; return 0; fi
                         echo "writer not ready"; return 1
                     fi
@@ -212,117 +226,64 @@ run_case() {
     printf '%s' "$root"
 }
 
-# claude-tui runs on its own tmux agent; adk-claude-tui-e2e is the claude-herdr worker.
 two_cells='agents:
   - id: adk-claude-tui-e2e
-    channels: {claude: {id: "900000000000084764"}}
-  - id: adk-claude-tui-2-e2e
     channels: {claude: {id: "1000000000000047611"}}
   - id: adk-codex-tui-e2e
-    channels: {codex: {id: "1000000000000084751"}}'
+    channels: {codex: {id: "1000000000000084751"}}
+session_hosts:
+  herdr:
+    channels: {1000000000000047611: local, 1000000000000084751: local}'
 claude_only='agents:
-  - id: adk-claude-tui-2-e2e
-    channels: {claude: {id: "1000000000000047611"}}'
+  - id: adk-claude-tui-e2e
+    channels: {claude: {id: "1000000000000047611"}}
+session_hosts:
+  herdr:
+    channels: {1000000000000047611: local}'
 export FIXTURES
 
 # 1. Healthy deploy: both scenarios run, each reports a pass line.
 root=$(run_case clean 1000000000000047611 "$two_cells" 0)
 grep -q '^RC=0$' "$root/out" || fail_test "clean: rc $(cat "$root/out")"
 grep -q '^COVERAGE=E-50=pass E-51=pass$' "$root/out" || fail_test "clean: coverage $(cat "$root/out")"
-grep -q '^relay E-50 cell=claude-tui result=pass path=tui deliveries T1=1 T2=1 AFTER_CLEAR=1 composer_not_detected=0 warm_followup_kill=0 cold_resume=0 steps: unrecorded$' "$root/evidence" \
+grep -q '^relay E-50 cell=claude-herdr result=pass path=herdr deliveries T1=1 T2=1 AFTER_CLEAR=1 herdr=detail+CLI steps: unrecorded$' "$root/evidence" \
     || fail_test "clean: E-50 pass line missing"
-grep -q '^relay E-51 cell=codex-tui result=pass ' "$root/evidence" || fail_test "clean: E-51 pass line missing"
-grep -q -- '--cell claude-tui --channel-id 1000000000000047611 .*--filter E-50 --run-id fixture-E-50-claude-tui --no-reset-before-each --phase-deadline-per-turn-s 60 ' "$root/argv" \
+grep -q '^relay E-51 cell=codex-herdr result=pass ' "$root/evidence" || fail_test "clean: E-51 pass line missing"
+grep -q -- '--cell claude-herdr --channel-id 1000000000000047611 .*--filter E-50 --run-id fixture-E-50-claude-herdr --no-reset-before-each --phase-deadline-per-turn-s 60 ' "$root/argv" \
     || fail_test "clean: E-50 driver args $(cat "$root/argv")"
-grep -q -- '--cell codex-tui --channel-id 1000000000000084751 .*--filter E-51 --run-id fixture-E-51-codex-tui --no-reset-before-each --phase-deadline-s 150 ' "$root/argv" \
+grep -q -- '--cell codex-herdr --channel-id 1000000000000084751 .*--filter E-51 --run-id fixture-E-51-codex-herdr --no-reset-before-each --phase-deadline-s 150 ' "$root/argv" \
     || fail_test "clean: E-51 driver args"
 ! grep -q '^FAIL:' "$root/evidence" || fail_test "clean: unexpected FAIL"
 
-# 2. Codex warm follow-up kill: bodies arrived, the run log decides FAIL.
-root=$(run_case warm_kill 1000000000000047611 "$two_cells" 0 FAKE_MODE_E_51=warm_kill)
-grep -q '^RC=1$' "$root/out" || fail_test "warm_kill: rc"
-grep -q '^COVERAGE=E-50=pass E-51=FAIL$' "$root/out" || fail_test "warm_kill: coverage $(cat "$root/out")"
-grep -q '^FAIL: relay E-51 cell=codex-tui result=FAIL path=tui deliveries T1=1 T2=1 AFTER_CLEAR=1 composer_not_detected=2 warm_followup_kill=2 cold_resume=2;' "$root/evidence" \
-    || fail_test "warm_kill: FAIL line missing $(cat "$root/evidence")"
-grep -q 'relay E-51 cell=codex-tui result=FAIL' "$root/alert" || fail_test "warm_kill: alert lacks the scenario line"
-grep -q 'turn scenarios: E-50=pass E-51=FAIL' "$root/alert" || fail_test "warm_kill: alert lacks turn coverage"
+
+root=$(run_case warm_replaced 1000000000000047611 "$two_cells" 0 FAKE_MODE_E_51=warm_replaced)
+grep -q '^RC=1$' "$root/out" || fail_test "warm_replaced: rc"
+grep -q '^COVERAGE=E-50=pass E-51=FAIL$' "$root/out" || fail_test "warm_replaced: coverage $(cat "$root/out")"
+grep -q '^FAIL: relay E-51 cell=codex-herdr result=FAIL path=herdr deliveries T1=1 T2=1 AFTER_CLEAR=1 herdr=detail+CLI; .*warm follow-up replaced the Herdr pane' "$root/evidence" \
+    || fail_test "warm_replaced: FAIL line missing $(cat "$root/evidence")"
+grep -q 'relay E-51 cell=codex-herdr result=FAIL' "$root/alert" || fail_test "warm_replaced: alert lacks the scenario line"
+grep -q 'turn scenarios: E-50=pass E-51=FAIL' "$root/alert" || fail_test "warm_replaced: alert lacks turn coverage"
 grep -q 'Turn scenarios: `E-50=pass E-51=FAIL`' "$root/release/logs/post-deploy-smoke-issue-draft-fixture.md" \
-    || fail_test "warm_kill: issue draft lacks turn coverage"
+    || fail_test "warm_replaced: issue draft lacks turn coverage"
 
 # 3. Claude body withheld after !clear.
 root=$(run_case withheld 1000000000000047611 "$two_cells" 0 FAKE_MODE_E_50=withheld)
 grep -q '^COVERAGE=E-50=FAIL E-51=pass$' "$root/out" || fail_test "withheld: coverage"
-grep -q '^FAIL: relay E-50 cell=claude-tui result=FAIL path=tui deliveries T1=1 T2=1 AFTER_CLEAR=0 .*AFTER_CLEAR body withheld after !clear (0 deliveries)' "$root/evidence" \
+grep -q '^FAIL: relay E-50 cell=claude-herdr result=FAIL path=herdr deliveries T1=1 T2=1 AFTER_CLEAR=0 .*AFTER_CLEAR body withheld after !clear (0 deliveries)' "$root/evidence" \
     || fail_test "withheld: FAIL line missing"
 
-test_rotation_retry() {
-    local mode root scenario runs expected_rc result alerts gate
-    for mode in rotated_once rotated rewritten log_absent no_fingerprint end_unreadable tail_failed same_prefix rewrite_during_tail \
-        rotated_withheld rotated_dirty rotated_unbound rotated_no_cleanup rotated_bad_assertion rotated_missing_assertion bad_config \
-        retry_quota retry_busy retry_binding rotate_then_empty rotate_then_no_cleanup rotate_then_withheld; do
-        result=FAIL; expected_rc=1; alerts=1; runs=1; gate=""
-        case "$mode" in
-            rotated_once|rewrite_during_tail) result=pass; expected_rc=0; alerts=0; runs=2 ;;
-            rotated|rewritten|rotate_then_*) runs=2 ;;
-            retry_quota) gate=quota ;;
-            retry_busy) gate=preflight ;;
-            retry_binding) gate=cell-path ;;
-        esac
-        local first_mode="$mode" second_mode=clean config="$two_cells"
-        if [ "$mode" = bad_config ]; then
-            config="${two_cells/1000000000000047611/1000000000000047612}"
-            first_mode=rotated_once
-        fi
-        [ -z "$gate" ] || first_mode=rotated_once
-        if [ "$mode" = rotated_once ]; then
-            second_mode=rotated_once
-            config="$two_cells
-session_hosts: {herdr: {channels: {1000000000000047611: local}}}"
-        fi
-        root=$(run_case "$mode" 1000000000000047611 "$config" 0 "FAKE_MODE_E_50=$first_mode" "FAKE_MODE_E_51=$second_mode" "DENY_RETRY_GATE=$gate")
-        grep -qx "RC=$expected_rc" "$root/out" || fail_test "$mode: rc"
-        local codex=pass
-        case "$mode" in no_fingerprint|end_unreadable|tail_failed) codex=FAIL ;; esac
-        grep -qx "COVERAGE=E-50=$result E-51=$codex" "$root/out" || fail_test "$mode: coverage"
-        [ "$(grep -c -- '--filter E-50 ' "$root/argv")" -eq "$runs" ] || fail_test "$mode: E-50 attempts"
-        local notices=0
-        [ ! -e "$root/notices" ] || notices=$(wc -l < "$root/notices")
-        [ "$notices" -eq "$alerts" ] || fail_test "$mode: failure notifications"
-        if [ -n "$gate" ]; then grep -q "^FAIL: .*retry" "$root/evidence" || fail_test "$mode: retry denial"; fi
-        if [ "$mode" = rotated_once ]; then
-            [ "$(grep -c -- '--filter E-51 ' "$root/argv")" -eq 2 ] || fail_test "$mode: E-51 attempts"
-            ! grep -q '^FAIL:' "$root/evidence" || fail_test "$mode: premature failure"
-            grep -q '^relay E-50 .*result=RETRY path=herdr .*log fingerprint changed' "$root/evidence" || fail_test "$mode: missing first evidence"
-            cmp -s "$root/tmp/dcserver-E-50-retry.log" "$FIXTURES/turns-clean.dcserver.log" || fail_test "$mode: mixed log generations"
-            for scenario in E-50 E-51; do
-                [ "$(grep -c "^relay $scenario .*result=pass " "$root/evidence")" -eq 1 ] || fail_test "$mode: final $scenario verdict"
-                python3 - "$root/argv" "$scenario" <<'PYTEST' || fail_test "$mode: independent $scenario reports"
-import json, sys
-from pathlib import Path
-calls = [line.split() for line in Path(sys.argv[1]).read_text().splitlines()]
-rows = []
-for call in calls:
-    if call[call.index("--filter")+1] == sys.argv[2]:
-        cell, run, out = (call[call.index(flag)+1] for flag in ("--cell", "--run-id", "--output"))
-        assert json.loads((Path(out) / f"report.{cell}.json").read_text())["run_id"] == run
-        rows.append((run, out))
-assert len(rows) == 2 and all(len(set(column)) == 2 for column in zip(*rows))
-PYTEST
-            done
-        fi
-        case "$mode" in
-            rotated|rewritten|log_absent|no_fingerprint|end_unreadable|tail_failed|same_prefix)
-                grep -q '^FAIL: relay E-50 .*dcserver log excerpt unavailable' "$root/evidence" || fail_test "$mode: not fail-closed" ;;
-        esac
-    done
-}
-test_rotation_retry
+for mode in rotated_once log_absent no_fingerprint end_unreadable tail_failed same_prefix rewrite_during_tail; do
+    root=$(run_case "$mode" 1000000000000047611 "$two_cells" 0 "FAKE_MODE_E_50=$mode")
+    grep -qx 'RC=0' "$root/out" || fail_test "$mode: log continuity cannot substitute for the Herdr witness"
+    [ "$(grep -c -- '--filter E-50 ' "$root/argv")" -eq 1 ] || fail_test "$mode: duplicate real turn"
+    ! grep -q '^FAIL:' "$root/evidence" || fail_test "$mode: false alarm"
+done
 
 # 5. No Codex cell configured: E-51 is a skip note, not a failure.
 root=$(run_case codex_absent 1000000000000047611 "$claude_only" 0)
 grep -q '^RC=0$' "$root/out" || fail_test "codex_absent: rc"
 grep -q '^COVERAGE=E-50=pass E-51=skipped$' "$root/out" || fail_test "codex_absent: coverage"
-grep -q '^relay E-51=skipped: no codex-tui E2E cell configured$' "$root/evidence" || fail_test "codex_absent: note"
+grep -q '^relay E-51=skipped: no codex-herdr E2E cell configured$' "$root/evidence" || fail_test "codex_absent: note"
 
 # 6. E-1 resolved no channel (standby/unconfigured) or the cell is busy: nothing is sent.
 root=$(run_case standby "" "$two_cells" 0)
@@ -359,7 +320,7 @@ server = http.server.HTTPServer(("127.0.0.1", 0), Quota)
 server.serve_forever()
 PY
 QUOTA_SERVER_PID=$!
-trap 'kill "$QUOTA_SERVER_PID" 2>/dev/null; rm -rf "$TMP_ROOT"' EXIT
+trap 'kill "$QUOTA_SERVER_PID" 2>/dev/null; cleanup_test_dir' EXIT
 read -r quota_port < "$QUOTA_ROOT/port"
 root=$(run_case quota_exhausted 1000000000000047611 "$two_cells" 0 "FAKE_REL_PORT=$quota_port" FAKE_MODE_E_51=withheld)
 grep -q '^RC=0$' "$root/out" || fail_test "quota_exhausted: rc $(cat "$root/out")"
@@ -378,82 +339,44 @@ root=$(run_case quota_stale 1000000000000047611 "$two_cells" 0 "FAKE_REL_PORT=$q
 grep -q '^COVERAGE=E-50=pass E-51=pass$' "$root/out" || fail_test "quota_stale: coverage $(cat "$root/out")"
 grep -q -- '--filter E-51 ' "$root/argv" || fail_test "quota_stale: E-51 did not run"
 
-herdr_cells="$two_cells
-session_hosts:
-  herdr:
-    channels: {1000000000000047611: local}"
+herdr_cells="$two_cells"
 # A visible !clear refusal on a Herdr channel is what the user saw: FAIL, quoting the reply.
 root=$(run_case rotation 1000000000000047611 "$herdr_cells" 0 FAKE_MODE_E_50=rotation)
 grep -q '^RC=1$' "$root/out" || fail_test "rotation: rc"
 grep -q '^COVERAGE=E-50=FAIL E-51=pass$' "$root/out" || fail_test "rotation: coverage"
-grep -q '^FAIL: relay E-50 cell=claude-tui result=FAIL path=herdr .*세션을 초기화하지 못했어요: herdr clear refused: rotation_unsettled(59)' "$root/evidence" \
+grep -q '^FAIL: relay E-50 cell=claude-herdr result=FAIL path=herdr .*세션을 초기화하지 못했어요: herdr clear refused: rotation_unsettled(59)' "$root/evidence" \
     || fail_test "rotation: refusal not reported as FAIL $(cat "$root/evidence")"
-grep -q 'relay E-50 cell=claude-tui result=FAIL' "$root/alert" || fail_test "rotation: no alert"
+grep -q 'relay E-50 cell=claude-herdr result=FAIL' "$root/alert" || fail_test "rotation: no alert"
 # Every body delivered on a Herdr channel is a plain pass.
 root=$(run_case herdr_pass 1000000000000047611 "$herdr_cells" 0)
 grep -q '^COVERAGE=E-50=pass E-51=pass$' "$root/out" || fail_test "herdr_pass: coverage $(cat "$root/out")"
-grep -q '^relay E-50 cell=claude-tui result=pass path=herdr deliveries T1=1 T2=1 AFTER_CLEAR=1 ' "$root/evidence" \
+grep -q '^relay E-50 cell=claude-herdr result=pass path=herdr deliveries T1=1 T2=1 AFTER_CLEAR=1 ' "$root/evidence" \
     || fail_test "herdr_pass: pass line"
-# Headless turn/start never runs a Herdr channel: E-1 is not sent there; a 422 elsewhere is a FAIL.
-root=$(run_case e1_herdr 1000000000000047611 "$herdr_cells" 0 FAKE_MODE_E_1=e1_gap)
+root=$(run_case e1_herdr 1000000000000047611 "$herdr_cells" 0)
 grep -q '^RC=0$' "$root/out" || fail_test "e1_herdr: rc $(cat "$root/out")"
-grep -q '^relay cell=claude-tui channel=1000000000000047611 path=herdr$' "$root/evidence" || fail_test "e1_herdr: path line"
-grep -q '^relay E-1=not applicable path=herdr: ' "$root/evidence" || fail_test "e1_herdr: note"
-! grep -q -- '--filter E-1 ' "$root/argv" 2>/dev/null || fail_test "e1_herdr: E-1 sent to a Herdr channel"
-root=$(run_case e1_tmux_422 1000000000000047611 "$two_cells" 0 FAKE_MODE_E_1=e1_gap)
-grep -q '^RC=1$' "$root/out" || fail_test "e1_tmux_422: rc"
-grep -q '^FAIL: relay E-1 round-trip failed' "$root/evidence" || fail_test "e1_tmux_422: FAIL"
-! grep -q 'KNOWN_GAP' "$root/evidence" || fail_test "e1_tmux_422: classified as a known gap"
+grep -q '^relay cell=claude-herdr channel=1000000000000047611 path=herdr$' "$root/evidence" || fail_test "e1_herdr: path line"
+grep -q '^relay E-1 round-trip=pass$' "$root/evidence" || fail_test "e1_herdr: relay did not pass"
+grep -q -- '--herdr-endpoint local .*--filter E-1 ' "$root/argv" || fail_test "e1_herdr: no guarded Herdr call"
+root=$(run_case e1_herdr_422 1000000000000047611 "$two_cells" 0 FAKE_MODE_E_1=e1_gap)
+grep -q '^RC=1$' "$root/out" || fail_test "e1_herdr_422: rc"
+grep -q '^FAIL: relay E-1 round-trip failed' "$root/evidence" || fail_test "e1_herdr_422: FAIL"
+! grep -q 'KNOWN_GAP' "$root/evidence" || fail_test "e1_herdr_422: classified as a known gap"
 
-# The live layout maps only the Herdr worker's channel: claude-tui is a plain tmux PASS whose
-# channel, tmux session and workspace tag all come from adk-claude-tui-2-e2e.
-split_cells="$two_cells
-session_hosts:
-  herdr:
-    channels: {900000000000084764: local}"
-herdr_agent_busy='[{"status":"turn_active","channel_id":"900000000000084764","session_key":"claude/h/n:AgentDesk-claude-adk-claude-tui-e2e"}]'
-root=$(run_case e1_turns_split "" "$split_cells" 0 "FAKE_SESSIONS=$herdr_agent_busy")
-grep -q '^RC=0$' "$root/out" || fail_test "split: rc $(cat "$root/out")"
-grep -q '^relay E-1 round-trip=pass$' "$root/evidence" || fail_test "split: the Herdr agent's session must not hold claude-tui's E-1"
-grep -q -- '--cell claude-tui --channel-id 1000000000000047611 .*--filter E-1 ' "$root/argv" || fail_test "split: E-1 channel $(cat "$root/argv")"
-grep -q -- '--cell claude-tui --channel-id 1000000000000047611 .*--filter E-50 ' "$root/argv" || fail_test "split: E-50 channel"
-grep -q '^COVERAGE=E-50=pass E-51=pass$' "$root/out" || fail_test "split: coverage $(cat "$root/out")"
-grep -q '^relay E-50 cell=claude-tui result=pass .* warm_followup_kill=0 ' "$root/evidence" \
-    || fail_test "split: the Herdr agent's tmux kill counted against claude-tui"
-root=$(run_case e1_tmux_agent_busy "" "$split_cells" 0 \
-    'FAKE_SESSIONS=[{"status":"turn_active","channel_id":"999","session_key":"claude/h/n:AgentDesk-claude-adk-claude-tui-2-e2e-t999"}]')
-grep -q '^relay E-1=skipped: foreign active turn on cell$' "$root/evidence" || fail_test "tmux agent busy: not detected"
-[ ! -s "$root/argv" ] || fail_test "tmux agent busy: driver ran"
-# Without its own agent, claude-tui fails instead of falling back to the Herdr worker's channel.
-old_agent_only='agents:
-  - id: adk-claude-tui-e2e
-    channels: {claude: {id: "900000000000084764"}}
-  - id: adk-codex-tui-e2e
-    channels: {codex: {id: "1000000000000084751"}}'
-root=$(run_case e1_old_agent_only "" "$old_agent_only" 0)
-grep -q '^RC=1$' "$root/out" || fail_test "old agent only: rc $(cat "$root/out")"
-grep -q '^FAIL: relay E-1: could not resolve claude-tui channel' "$root/evidence" || fail_test "old agent only: not a FAIL"
-grep -q "'adk-claude-tui-2-e2e' not found" "$root/evidence" || fail_test "old agent only: missing agent unnamed"
-[ ! -s "$root/argv" ] || fail_test "old agent only: driver ran $(cat "$root/argv")"
+root=$(run_case e1_wrong_host "" "${two_cells/1000000000000047611: local/900000000000084764: local}" 0)
+grep -q '^RC=1$' "$root/out" || fail_test "wrong host: rc"
+grep -q '^FAIL: relay E-1: could not read the session host' "$root/evidence" || fail_test "wrong host: no failure"
+[ ! -s "$root/argv" ] || fail_test "wrong host: driver ran"
 
-# Full smoke on the live layout (relay channel owned by Herdr): E-1 and E-35 are each reported once
-# as not applicable, E-50/E-51 are judged, and nothing is a known gap or unexpected pass.
-root=$(run_case full_herdr "" "$herdr_cells" 0 FAKE_MODE_E_1=e1_gap)
+root=$(run_case full_herdr "" "$herdr_cells" 0)
 grep -q '^RC=0$' "$root/out" || fail_test "full_herdr: rc $(cat "$root/out")"
-[ "$(grep -c 'not applicable' "$root/evidence")" -eq 2 ] || fail_test "full_herdr: not-applicable notes $(cat "$root/evidence")"
-grep -q '^durable_record_probe=not applicable: claude-tui channel is Herdr-configured' "$root/evidence" || fail_test "full_herdr: E-35 note"
-! grep -q -- '--filter E-35 ' "$root/argv" || fail_test "full_herdr: E-35 ran on a Herdr channel"
-grep -q '^relay E-50 cell=claude-tui result=pass path=herdr ' "$root/evidence" || fail_test "full_herdr: E-50"
+grep -q '^relay E-1 round-trip=pass$' "$root/evidence" || fail_test "full_herdr: E-1"
+grep -q '^durable_record_probe=not applicable: claude-herdr channel is Herdr-configured' "$root/evidence" || fail_test "full_herdr: E-35 note"
+! grep -q -- '--filter E-35 ' "$root/argv" || fail_test "full_herdr: legacy E-35 probe was run"
+grep -q '^relay E-50 cell=claude-herdr result=pass path=herdr ' "$root/evidence" || fail_test "full_herdr: E-50"
 grep -q '^△ Post-deploy functional smoke completed with coverage gap (relay wedge coverage: clean; durable record coverage: not applicable: ' "$root/out" \
     || fail_test "full_herdr: summary $(cat "$root/out")"
 ! grep -q 'KNOWN_GAP\|UNEXPECTED_PASS\|^FAIL:' "$root/evidence" || fail_test "full_herdr: classified or failed"
 [ ! -f "$root/alert" ] || fail_test "full_herdr: false alarm"
-# On a tmux relay channel E-35 still runs and its evaluated probe keeps the clean summary.
-root=$(run_case full_tmux "" "$split_cells" 0)
-grep -q '^RC=0$' "$root/out" || fail_test "full_tmux: rc $(cat "$root/out")"
-grep -q -- '--filter E-35 ' "$root/argv" || fail_test "full_tmux: E-35 did not run"
-grep -q '^durable_record_probe=evaluated' "$root/evidence" || fail_test "full_tmux: E-35 not evaluated"
-grep -q '^✓ Post-deploy functional smoke passed ' "$root/out" || fail_test "full_tmux: summary $(cat "$root/out")"
 # A gateway that never becomes ready is one FAIL, and no Discord message or reset is sent.
 root=$(run_case full_gateway "" "$herdr_cells" 0 FAKE_GATEWAY_RC=1)
 grep -q '^RC=1$' "$root/out" || fail_test "full_gateway: rc"

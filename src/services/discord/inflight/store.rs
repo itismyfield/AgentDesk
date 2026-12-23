@@ -15,7 +15,6 @@ enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum InflightDeliveryRewindReason {
         TerminalErrorReset => "terminal_error_reset",
-        MissingWatcherReclaim => "missing_watcher_reclaim",
     }
     pub(in crate::services::discord) fn as_str(self) -> &'static str
 );
@@ -118,7 +117,7 @@ fn inflight_state_lock_path(path: &Path) -> PathBuf {
 /// Cooperating cleanup must keep held sidecars. Closing the handle, including on exit, unlocks it.
 pub fn lock_inflight_state_path(path: &Path) -> Result<InflightStateFileLock, String> {
     #[cfg(any(test, feature = "test-support"))]
-    boot_observation::attempt(path, boot_observation::Attempt::Lock);
+    boot_observation::lock_attempt(path);
     acquire_inflight_lock(path, InflightLockMode::Blocking, |_| {}).map_err(TryLockRefusal::detail)
 }
 
@@ -224,101 +223,23 @@ pub(super) mod boot_observation {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
-    use tokio::sync::oneshot;
 
-    #[derive(Clone, Debug, Default)]
-    pub struct Counts {
-        pub(crate) preparations: usize,
-        pub(crate) reservations: usize,
-        pub sources: BTreeMap<PathBuf, [usize; 3]>,
-    }
+    pub(crate) type LockAttempts = Mutex<BTreeMap<PathBuf, usize>>;
 
-    pub(crate) enum Attempt {
-        Lock,
-        Read,
-        Unlink,
-    }
-
-    struct Observation {
-        counts: Mutex<Counts>,
-        latch: Mutex<Option<oneshot::Receiver<()>>>,
-    }
-
-    fn registry() -> &'static Mutex<BTreeMap<PathBuf, Arc<Observation>>> {
-        static ROOTS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Observation>>>> = OnceLock::new();
+    pub(crate) fn registry() -> &'static Mutex<BTreeMap<PathBuf, Arc<LockAttempts>>> {
+        static ROOTS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<LockAttempts>>>> = OnceLock::new();
         ROOTS.get_or_init(Mutex::default)
     }
 
-    // Root-keyed process state follows custody/reaper work onto blocking threads.
-    pub struct Probe {
-        root: PathBuf,
-        observation: Arc<Observation>,
-    }
-
-    impl Probe {
-        pub fn new(root: PathBuf, latch: oneshot::Receiver<()>) -> Self {
-            let observation = Arc::new(Observation {
-                counts: Mutex::new(Counts::default()),
-                latch: Mutex::new(Some(latch)),
-            });
-            assert!(
-                registry()
-                    .lock()
-                    .unwrap()
-                    .insert(root.clone(), observation.clone())
-                    .is_none()
-            );
-            Self { root, observation }
-        }
-
-        pub fn counts(&self) -> Counts {
-            self.observation.counts.lock().unwrap().clone()
-        }
-    }
-
-    impl Drop for Probe {
-        fn drop(&mut self) {
-            registry().lock().unwrap().remove(&self.root);
-        }
-    }
-
-    fn at(path: &Path) -> Option<Arc<Observation>> {
-        registry()
+    pub(crate) fn lock_attempt(path: &Path) {
+        let attempts = registry()
             .lock()
             .unwrap()
             .iter()
             .find(|(root, _)| path.starts_with(root))
-            .map(|(_, observation)| observation.clone())
-    }
-
-    pub(crate) fn attempt(path: &Path, attempt: Attempt) {
-        if let Some(observation) = at(path) {
-            let index = match attempt {
-                Attempt::Lock => 0,
-                Attempt::Read => 1,
-                Attempt::Unlink => 2,
-            };
-            observation
-                .counts
-                .lock()
-                .unwrap()
-                .sources
-                .entry(path.to_owned())
-                .or_default()[index] += 1;
-        }
-    }
-
-    pub(crate) fn preparing() -> Option<oneshot::Receiver<()>> {
-        let observation = at(&crate::services::discord::runtime_store::runtime_root()?)?;
-        observation.counts.lock().unwrap().preparations += 1;
-        observation.latch.lock().unwrap().take()
-    }
-
-    pub(crate) fn reserved() {
-        if let Some(observation) =
-            crate::services::discord::runtime_store::runtime_root().and_then(|root| at(&root))
-        {
-            observation.counts.lock().unwrap().reservations += 1;
+            .map(|(_, attempts)| attempts.clone());
+        if let Some(attempts) = attempts {
+            *attempts.lock().unwrap().entry(path.to_owned()).or_default() += 1;
         }
     }
 }
@@ -582,8 +503,6 @@ fn persist_under_lock_inner(
     }
     bump_save_generation_for_write(path, &mut updated)?;
     let json = serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())?;
-    #[cfg(any(test, feature = "test-support"))]
-    super::managed_submission::fault::check(path, updated.channel_id, caller, &json)?;
     publish_row(path, &json)?;
     Ok(Some(updated))
 }
@@ -848,50 +767,7 @@ pub(super) mod population_tests {
             super::super::save_store::save_inflight_state_in_root(&blocker, &state).unwrap_err(),
             mkdir_error.to_string()
         );
-        use super::super::watcher_state::{
-            WatcherProgressOutcome, WatcherStreamProgressPatch,
-            persist_watcher_stream_progress_locked_in_root,
-        };
-        let patch = WatcherStreamProgressPatch {
-            current_msg_id: None,
-            full_response: String::new(),
-            response_sent_offset: 0,
-            current_tool_line: None,
-            prev_tool_status: None,
-            task_notification_kind: None,
-            any_tool_used: false,
-            has_post_tool_text: false,
-            streaming_rollover_frozen_msg_ids: vec![],
-        };
-        assert_eq!(
-            persist_watcher_stream_progress_locked_in_root(
-                &blocker,
-                &ProviderKind::Claude,
-                channel,
-                None,
-                "off",
-                patch.clone()
-            ),
-            WatcherProgressOutcome::IoError
-        );
-        let empty = root.path().join("empty");
-        assert_eq!(
-            persist_watcher_stream_progress_locked_in_root(
-                &empty,
-                &ProviderKind::Claude,
-                channel,
-                None,
-                "off",
-                patch
-            ),
-            WatcherProgressOutcome::RowAbsent
-        );
-        let absent = empty.join(format!("claude/{channel}.json"));
-        assert!(!absent.exists());
-        assert!(
-            absent.with_extension("json.lock").exists(),
-            "original off writers create sidecar before missing-row result"
-        );
+        let absent = root.path().join(format!("empty/claude/{channel}.json"));
         let held = lock_inflight_state_path(&absent).unwrap();
         let baseline = open_inflight_lock_file(&inflight_state_lock_path(&absent))
             .unwrap()

@@ -114,9 +114,12 @@ DOC_TOUCH_RULES: tuple[TouchRule, ...] = (
         reason="Discord outbound API changes must refresh the callsite coverage map.",
     ),
     TouchRule(
-        patterns=("src/services/discord/tmux.rs",),
+        patterns=(
+            "src/services/discord/recovery_engine/herdr_reader.rs",
+            "src/services/discord/herdr_terminate.rs",
+        ),
         required_doc=CHANGE_SURFACE_DOC,
-        reason="tmux watcher changes must refresh the migration-sensitive surface map.",
+        reason="Herdr reattachment and termination changes must refresh the migration-sensitive surface map.",
     ),
     TouchRule(
         patterns=(

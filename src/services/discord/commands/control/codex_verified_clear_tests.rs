@@ -1,21 +1,15 @@
 use super::*;
 use crate::config::TestEnvVarGuard;
 use crate::services::discord::commands::config::test_rt as runtime;
-use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
-use crate::services::provider_teardown::test_support::FakeTmux;
+use crate::services::discord::make_shared_data_for_tests;
 use crate::services::session_host;
-use crate::services::tui_o::{
-    shadow::{ShadowProvider, UnitKey, UnitKind},
-    store::{Initialized, OStore, StoreConfig, ledger::LedgerEntry},
-};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Fixture {
-    fake: FakeTmux,
-    root: tempfile::TempDir,
+    _root: tempfile::TempDir,
     _env: [TestEnvVarGuard; 2],
     context: BindingContext,
     canonical: PathBuf,
@@ -67,7 +61,6 @@ impl Fixture {
         let relay = PathBuf::from(tc(&tmux, "jsonl"));
         fs::write(&native, b"pre-hook native output\n").unwrap();
         fs::write(&relay, b"pre-hook relay output\n").unwrap();
-        let fake = FakeTmux::install(&tmux);
         let alive = Arc::new(AtomicBool::new(true));
         crate::services::session_backend::insert_process_session(
             tmux,
@@ -84,8 +77,7 @@ impl Fixture {
             })
             .collect();
         Self {
-            fake,
-            root,
+            _root: root,
             _env: env,
             context,
             canonical: prepared.path,
@@ -129,29 +121,6 @@ impl Fixture {
             self.alive.load(Ordering::SeqCst),
             "the process is never killed"
         );
-        let calls = self.fake.take_calls();
-        assert!(
-            calls.iter().all(|call| {
-                !call.starts_with("kill-session") && !call.starts_with("send-keys")
-            }),
-            "no kill or next input: {calls:?}"
-        );
-    }
-}
-
-impl Fixture {
-    /// The process and tmux session are gone with the spawn nonce the pin rested on, so the next
-    /// launch of this session is not held for its old incarnation's proof.
-    fn assert_ended_and_unpinned(&self) {
-        let tmux = &self.context.tmux_session;
-        assert!(!self.alive.load(Ordering::SeqCst), "the process ends");
-        assert!(self.fake.missing_flag().exists());
-        assert!(
-            !dedupe::codex_verified_requires_proof(tmux),
-            "the pin is released"
-        );
-        let hold = crate::services::codex_tui::verified_hold::preflight(tmux, None);
-        assert!(hold.is_none(), "the next launch is not held");
     }
 }
 
@@ -165,123 +134,19 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_output() {
-    let fixture = Fixture::new("verified");
-    fixture.fake.become_missing_after_kill();
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, fixture.root.path())
-        .unwrap()
-        .unwrap();
-    let channel = fixture.channel();
-    let init = Initialized {
-        initial_binding_seq: None,
-        policy_parent: None,
-        channel: channel.get(),
-        sources: vec![],
-        initial_anchor: 101,
-        build_digest: "clear-gate-test".into(),
-        at: chrono::Utc::now(),
-    };
-    let era = store
-        .begin_fixture_era(&[channel.get()], init.at, |_| Ok(init.clone()))
-        .unwrap();
-    let mut owed = store.open_channel(&era, channel.get()).unwrap().unwrap();
-    owed.append_ledger(LedgerEntry::Prepared {
-        tool_card_members: Vec::new(),
-        reply_to: None,
-        notice_origin: None,
-        nonce: None,
-        local_retry: None,
-        serial: 1,
-        unit_key: UnitKey {
-            channel_id: channel.get(),
-            provider: ShadowProvider::Codex,
-            native_key: "pre-hook-owed".into(),
-            kind: UnitKind::Body,
-        },
-        piece_index: 0,
-        payload: "owed before hook".into(),
-        anchor_id: 101,
-        epoch: 1,
-    })
-    .unwrap();
-    let ledger = fixture
-        .root
-        .path()
-        .join(format!("o_store/{}/ledger.jsonl", channel.get()));
-    let owed_before = fs::read(&ledger).unwrap();
-    runtime().block_on(async {
-        let shared = fixture.shared().await;
-        let provider = ProviderKind::Codex;
-        let token = Arc::new(CancelToken::new());
-        token.bind_unmanaged_session_name(&fixture.context.tmux_session);
-        assert!(
-            mailbox_try_start_turn(
-                &shared,
-                channel,
-                token.clone(),
-                serenity::UserId::new(1),
-                serenity::MessageId::new(6_845_004)
-            )
-            .await
-        );
-        clear_persist_failure_tests::seed_backlog(&shared, &provider, channel).await;
-        let http = Arc::new(serenity::Http::new(""));
-
-        let fenced = clear_channel_session_state_with_session_key(
-            &http, &shared, &provider, channel, "/clear", None,
-        );
-        let first = fenced
-            .await
-            .expect("a verified incarnation is cleared like any other");
-        let public = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
-        let second = public
-            .await
-            .expect("and cleared again from the public entry");
-        let queued = serenity::MessageId::new(channel.get() + 1);
-        assert_eq!(first.discarded, Some([queued].into()));
-        assert_eq!(second.discarded_count(), Some(0));
-        assert!(
-            token.cancelled.load(Ordering::SeqCst),
-            "the running turn stops"
-        );
-        assert_eq!(
-            clear_persist_failure_tests::queue_len(&shared, channel).await,
-            0
-        );
-        assert_eq!(
-            clear_persist_failure_tests::session_state(&shared, channel).await,
-            (None, true)
-        );
-    });
-    assert_eq!(fs::read(ledger).unwrap(), owed_before);
-    assert_eq!(
-        owed.ledger().unresolved().unwrap().1.payload,
-        "owed before hook"
-    );
-    fixture.assert_ended_and_unpinned();
-}
-
-#[test]
 fn codex_verified_managed_reset_refuses_history_reset_and_recreation() {
     let fixture = Fixture::new("verified");
     runtime().block_on(async {
         let shared = fixture.shared().await;
         let http = Arc::new(serenity::Http::new(""));
-        for (reset, history, recreate) in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
-            (true, true, true),
-        ] {
+        for (reset, history) in [(true, false), (false, true), (true, true)] {
             let result = reset_channel_provider_state(
                 &http,
                 &shared,
                 &ProviderKind::Codex,
                 fixture.channel(),
-                "test managed reset",
                 reset,
                 history,
-                recreate,
                 None,
             )
             .await;
@@ -306,10 +171,6 @@ fn codex_verified_managed_reset_refuses_history_reset_and_recreation() {
 #[test]
 fn codex_verified_low_level_reset_and_unavailable_context_preserve_evidence() {
     let fixture = Fixture::new("verified");
-    assert!(!reset_managed_process_session(
-        &fixture.context.tmux_session
-    ));
-    fixture.assert_files_and_process_unchanged();
     fs::write(&fixture.canonical, b"unreadable canonical context").unwrap();
     let marker = session_host::session_temp_path(
         &fixture.context.tmux_session,
@@ -325,8 +186,5 @@ fn codex_verified_low_level_reset_and_unavailable_context_preserve_evidence() {
             Some(VERIFIED_CODEX_RESET_REFUSAL)
         );
     });
-    assert!(!reset_managed_process_session(
-        &fixture.context.tmux_session
-    ));
     assert!(fixture.alive.load(Ordering::SeqCst));
 }

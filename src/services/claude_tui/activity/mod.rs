@@ -315,22 +315,6 @@ impl Snapshot {
         self.source == other.source && self.turn == other.turn
     }
 
-    /// Revalidate the watcher read and observation under the same source authority.
-    pub fn try_current_for_watcher(
-        &self,
-        matches_read: impl FnOnce(&TmuxSourceAuthority<'_>) -> bool,
-    ) -> bool {
-        self.try_current_with(|authority| {
-            matches_read(authority)
-                && (self.foreground == Foreground::Idle
-                    || self.expires.is_some_and(|until| {
-                        self.source
-                            .as_ref()
-                            .is_some_and(|source| clock(&source.session) < until)
-                    }))
-        })
-    }
-
     fn try_current_with(
         &self,
         matches_read: impl FnOnce(&TmuxSourceAuthority<'_>) -> bool,
@@ -360,20 +344,6 @@ impl Snapshot {
                 && matches_read(authority)
         })
         .unwrap_or(false)
-    }
-
-    /// The current active turn must intersect the bytes the watcher actually opened.
-    pub fn watcher_turn_floor(
-        &self,
-        channel: u64,
-        path: &std::path::Path,
-        file: SourceFileIdentity,
-        range: &std::ops::Range<u64>,
-    ) -> Option<u64> {
-        if !matches!(self.foreground, Foreground::Generating | Foreground::Tool) {
-            return None;
-        }
-        self.watcher_scoped_floor(channel, path, file, range)
     }
 
     pub fn watcher_turn_evidence(

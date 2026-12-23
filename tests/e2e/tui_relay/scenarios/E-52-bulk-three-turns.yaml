@@ -3,20 +3,23 @@ title: 일괄 활성화 연속 3턴, placeholder 잔존과 턴당 완료 카드 
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-pipe, claude-tui, codex-pipe, codex-tui]
+cells: [claude-herdr, codex-herdr]
 isolation: required
 steps:
-  - send_prompt: "응답에 정확히 한 줄로 [E2E:E52:TURN-1] 만 출력해줘."
+  - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E52:TURN-1] 만 출력해줘."
   - wait_for_discord_text: "[E2E:E52:TURN-1]"
     timeout_s: 240
+    relay_author: provider
   - wait_idle_s: 3
-  - send_prompt: "응답에 정확히 한 줄로 [E2E:E52:TURN-2] 만 출력해줘."
+  - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E52:TURN-2] 만 출력해줘."
   - wait_for_discord_text: "[E2E:E52:TURN-2]"
     timeout_s: 240
+    relay_author: provider
   - wait_idle_s: 3
-  - send_prompt: "응답에 정확히 한 줄로 [E2E:E52:TURN-3] 만 출력해줘."
+  - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E52:TURN-3] 만 출력해줘."
   - wait_for_discord_text: "[E2E:E52:TURN-3]"
     timeout_s: 240
+    relay_author: provider
 assertions:
   - raw_message_count_between_markers:
       min: 3

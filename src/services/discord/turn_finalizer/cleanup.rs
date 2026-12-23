@@ -9,7 +9,6 @@ use crate::services::discord::inflight::{RelayOwnerKind, clear_inflight_state_if
 mod already_finalized;
 pub(in crate::services::discord) use already_finalized::DuplicateCleanup;
 pub(super) use already_finalized::already_finalized_active_state;
-pub(in crate::services::discord) mod terminal_release;
 
 #[derive(Clone, Copy)]
 struct ReactionCleanupRequest {
@@ -253,15 +252,6 @@ impl SyntheticClaimSnapshot {
             turn_start_offset: None,
             relay_ownership_only: false,
             relay_owner_kind: crate::services::discord::inflight::RelayOwnerKind::None,
-        }
-    }
-    pub(in crate::services::discord) fn for_completed_input(
-        row: &crate::services::discord::inflight::InflightTurnState,
-    ) -> Self {
-        Self {
-            completed_input_generation: (!row.rebind_origin && !row.silent_turn)
-                .then_some(row.born_generation),
-            ..Self::from_row(row)
         }
     }
 }
@@ -854,107 +844,6 @@ mod tests {
                 });
             });
         }
-    }
-
-    #[test]
-    fn allowed_bot_idle_claude_tui_completion_replaces_hourglass_once() {
-        use crate::services::agent_protocol::RuntimeHandoffKind;
-        use crate::services::discord::{turn_admission, turn_view_reconciler};
-
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                let channel = ChannelId::new(8_510_001);
-                let message = MessageId::new(real_message_id(8510));
-                let announce = UserId::new(8510);
-                let prompt = "Check the latest turn report";
-                let provider = ProviderKind::Claude;
-                assert!(turn_admission::is_allowed_turn_sender(
-                    &[],
-                    Some(announce.get()),
-                    announce.get(),
-                    true,
-                    prompt,
-                ));
-                let mailbox = shared.mailbox(channel);
-                let token = Arc::new(CancelToken::new());
-                assert_eq!(mailbox.has_active_turn().await, Ok(false));
-                assert!(
-                    mailbox
-                        .try_start_turn(token.clone(), announce, message)
-                        .await
-                );
-                let mut row = InflightTurnState::new(
-                    provider.clone(),
-                    channel.get(),
-                    None,
-                    announce.get(),
-                    message.get(),
-                    0,
-                    prompt.into(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    0,
-                );
-                row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-                row.turn_nonce = token.turn_nonce().map(str::to_owned);
-                save_inflight_state(&row).unwrap();
-                let http = Arc::new(serenity::http::Http::new("fixture-token"));
-                shared
-                    .turn_view_reconciler
-                    .record_test_reactions(http.clone());
-                assert!(
-                    turn_view_reconciler::note_intake_turn_started_current(
-                        &shared, &http, channel, message, "intake",
-                    )
-                    .await
-                );
-                let key = TurnKey::new(channel, message.get(), shared.restart.current_generation)
-                    .with_episode_nonce(token.turn_nonce());
-                let mut snapshot = SyntheticClaimSnapshot::for_completed_input(&row);
-                snapshot.recovery_actor = Some(Arc::downgrade(&token));
-                let context = FinalizeContext {
-                    allow_completion_cleanup: true,
-                    ..FinalizeContext::stale_busy_mailbox()
-                };
-                begin_reaction_cleanup_recording();
-                let submit = || {
-                    shared.turn_finalizer.submit_terminal_with_claim_snapshot(
-                        key,
-                        provider.clone(),
-                        TerminalEvent::Complete,
-                        context,
-                        Some(snapshot.clone()),
-                        shared.clone(),
-                    )
-                };
-                assert!(matches!(
-                    submit().await,
-                    FinalizeOutcome::Finalized {
-                        removed_token: Some(_),
-                        ..
-                    }
-                ));
-                assert!(matches!(submit().await, FinalizeOutcome::AlreadyFinalized));
-                assert_eq!(mailbox.has_active_turn().await, Ok(false));
-                assert!(
-                    crate::services::discord::inflight::load_inflight_state_read_only(
-                        &provider,
-                        channel.get(),
-                    )
-                    .is_none()
-                );
-                assert_eq!(
-                    recorded_actions(&take_reaction_cleanup_records()),
-                    [
-                        (channel.get(), message.get(), '⏳', false),
-                        (channel.get(), message.get(), '✅', true),
-                    ]
-                );
-            });
-        });
     }
 
     #[test]

@@ -48,7 +48,7 @@
 
 | 단계 | 모델 / 관측 | 구판 코드 근거 |
 |---|---|---|
-| 0 | 저장 cursor A0, session 빈 값 | Claude handoff `claude.rs:1989` 및 runtime binding `runtime_binding.rs:799`의 정상 생산 경로; review가 source identity 이력을 확인 |
+| 0 | 저장 cursor A0, session 빈 값 | Claude handoff `claude.rs` 및 runtime binding `runtime_binding.rs:799`의 정상 생산 경로; review가 source identity 이력을 확인 |
 | 1 | Bound(A0), cp1 | `writer/rotation.rs:478`의 bind 적용 후 `:485`의 checkpoint 전진 |
 | 2 | 파일 존재 중 A0→A1 실제 이름 확정, cursor는 A0 한 개, cp2 | `writer/renumbered.rs:214`의 bind_name, `:221` prefix reopen, `:222` confirm; 기존 `source_identity_tests.rs:95`~`:117`이 cursor1/cp2의 지원 상태를 검사 |
 | 3 | A pathname Missing | 모델 환경 전이. 이미 캡처한 cursor/spool은 남는다 |

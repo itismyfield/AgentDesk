@@ -351,6 +351,8 @@ async fn canonical_identity_alias_delete_targets_primary_pg() {
     )
     .await
     .expect("preserve delete alias");
+    let retired = wire(&record(&owner(channel_id), "n1", HostedState::Retired));
+    set_raw(&pool, primary_key, Some(retired)).await;
     let owner_id: i64 = sqlx::query_scalar("SELECT id FROM sessions WHERE session_key = $1")
         .bind(primary_key)
         .fetch_one(&pool)
@@ -919,7 +921,8 @@ async fn seed_retention(pool: &PgPool, prefix: &str, base: &str, status: &str, t
     }
 }
 
-const KEPT: [&str; 7] = [
+const KEPT: [&str; 8] = [
+    "a-legacy",
     "c-pending",
     "d-bound",
     "e-future",
@@ -944,19 +947,17 @@ async fn hosted_execution_explicit_delete_refuses_live_and_unknown_rows_pg() {
             "{key}: {error:?}"
         );
     }
-    for key in ["del-a-legacy", "del-b-retired"] {
-        let result = delete_session_by_key_pg(&pool, key).await.unwrap();
-        assert!(result.session_id.is_some(), "{key}");
-        assert_eq!(result.deleted, 1, "{key}");
-    }
+    let result = delete_session_by_key_pg(&pool, "del-b-retired")
+        .await
+        .unwrap();
+    assert!(result.session_id.is_some());
+    assert_eq!(result.deleted, 1);
     let kept: Vec<String> = KEPT.iter().map(|name| format!("del-{name}")).collect();
     assert_eq!(remaining_keys(&pool).await, kept);
     pool.close().await;
     db.drop().await;
 }
 
-/// A NULL record keeps its row at every cleanup site unless each locator's `.host_kind`
-/// marker is absent or tmux; the alias row has its Herdr marker only on the alias.
 #[tokio::test]
 async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -997,34 +998,24 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
                 _ => std::fs::write(marker(name), name).unwrap(),
             }
         }
-        let deletable = |name: &str| matches!(name, "absent" | "tmux");
         match site {
             "gc" => {
-                let expected = [key("absent"), key("tmux")];
-                let mut deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |probed| {
-                    assert!(
-                        expected.contains(&probed),
-                        "preserved marker reached the probe"
-                    );
-                    async { SessionPresence::Missing }
+                let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |_| async {
+                    panic!("unverified row reached the cleanup witness");
                 })
                 .await;
-                deleted.sort();
-                assert_eq!(deleted, expected);
+                assert!(deleted.is_empty());
             }
             _ => {
                 for name in names {
-                    let result = delete_session_by_key_pg(&pool, &key(name)).await;
-                    let deleted = result.as_ref().map(|result| result.deleted);
-                    assert_eq!(deleted.is_ok(), deletable(name), "{name}: {deleted:?}");
+                    assert!(
+                        delete_session_by_key_pg(&pool, &key(name)).await.is_err(),
+                        "{name}"
+                    );
                 }
             }
         }
-        let mut kept: Vec<String> = names
-            .into_iter()
-            .filter(|n| !deletable(n))
-            .map(key)
-            .collect();
+        let mut kept: Vec<String> = names.into_iter().map(key).collect();
         kept.sort();
         assert_eq!(remaining_keys(&pool).await, kept, "{site}");
         sqlx::query("DELETE FROM sessions")
@@ -1250,22 +1241,20 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
     lock.rollback().await.unwrap();
 
     // A row judged deletable is deleted only if it still reads as judged under the lock.
-    for (index, n) in ["legacy", "other-owner", "respelled"]
+    for (index, n) in ["unchanged", "other-owner", "respelled"]
         .into_iter()
         .enumerate()
     {
         let channel = format!("410{index}");
         let retired = wire(&record(&owner(&channel), "n1", HostedState::Retired));
         insert_session(&pool, &key(n), "idle", None).await;
+        set_identity(&pool, &key(n), &channel).await;
+        set_raw(&pool, &key(n), Some(retired.clone())).await;
         let change = match n {
-            "legacy" => None,
+            "unchanged" => None,
             "other-owner" => Some(wire(&record(&owner_other(), "n1", HostedState::Retired))),
-            _ => Some(respelled(retired.clone())),
+            _ => Some(respelled(retired)),
         };
-        if change.is_some() {
-            set_identity(&pool, &key(n), &channel).await;
-            set_raw(&pool, &key(n), Some(retired)).await;
-        }
         let mut lock = pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
             .bind(key(n))
@@ -1294,35 +1283,6 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
 }
 
 #[tokio::test]
-async fn hosted_execution_explicit_delete_sees_a_marker_written_during_its_lock_wait_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let name = "AgentDesk-claude-lock-marker-only";
-    let key = format!("test-host:{name}");
-    insert_session(&pool, &key, "idle", None).await;
-    let mut lock = pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
-        .bind(&key)
-        .fetch_all(&mut *lock)
-        .await
-        .unwrap();
-    let (task_pool, task_key) = (pool.clone(), key.clone());
-    let delete = tokio::spawn(async move { delete_session_by_key_pg(&task_pool, &task_key).await });
-    await_lock_wait(&pool, "%FOR UPDATE%").await;
-    // Only the marker changes; the row and its aliases read exactly as first judged.
-    let marker = session_host::session_temp_path(name, "host_kind");
-    std::fs::write(marker, "herdr").unwrap();
-    lock.commit().await.unwrap();
-
-    let result = delete.await.unwrap();
-    assert!(result.is_err_and(|error| error.contains("non-tmux host marker")));
-    assert_eq!(remaining_keys(&pool).await, [key]);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -1342,7 +1302,7 @@ async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg()
         let thread = format!("15006283718294285{index:02}");
         insert_session(&pool, &key(name), "idle", Some(&thread)).await;
         set_identity(&pool, &key(name), &channel).await;
-        if matches!(name, "then-respelled" | "then-rehomed" | "then-pending") {
+        if name != "traced" {
             let record = record(&owner(&channel), "n1", HostedState::Retired);
             set_raw(&pool, &key(name), Some(wire(&record))).await;
         }
@@ -1378,18 +1338,14 @@ async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg()
     })
     .await;
     deleted.sort();
-    assert_eq!(deleted, [key("a-legacy"), key("b-retired")]);
+    assert_eq!(deleted, [key("b-retired")]);
     let mut probed = probed.lock().unwrap().clone();
     probed.sort();
-    let mut expected: Vec<_> = ["a-legacy", "b-retired"]
-        .into_iter()
-        .chain(changed)
-        .map(key)
-        .collect();
+    let mut expected: Vec<_> = ["b-retired"].into_iter().chain(changed).map(key).collect();
     expected.sort();
     assert_eq!(
         probed, expected,
-        "only rows judged legacy or retired reach the tmux probe"
+        "only rows with an exact retired record reach the cleanup witness"
     );
     let mut kept: Vec<_> = KEPT
         .into_iter()
@@ -2190,7 +2146,7 @@ async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg()
         .await
         .unwrap()
         .unwrap();
-    assert!(crate::services::tmux_turn_liveness::cleanup_host::cleanup_row_deletable(&candidate));
+    assert!(candidate.record_deletable());
     set_raw(&pool, key, Some(wire(&pending(&owner("434"), "new")))).await;
     let result = apply_session_delete_pg(&pool, key, Some(&candidate)).await;
     assert!(result.is_err_and(|error| error.contains("changed after its hosted execution check")));

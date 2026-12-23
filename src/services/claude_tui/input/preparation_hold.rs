@@ -1,5 +1,4 @@
 //! Readiness waits keep their typed evidence through legacy string adapters.
-use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectPhase {
@@ -25,10 +24,6 @@ impl PreparationHold {
     pub const COLD_PANE_UNOBSERVED: &str = "cold_pane_unobserved";
     #[cfg(any(test, feature = "test-support"))]
     pub fn before_for_test(session: &str, reason: &'static str, detail: String) -> Self {
-        Self::before(session, reason, detail)
-    }
-
-    pub(crate) fn before(session: &str, reason: &'static str, detail: String) -> Self {
         Self {
             target: session.into(),
             reason,
@@ -39,58 +34,7 @@ impl PreparationHold {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn uncertain_for_test(session: &str, detail: String) -> Self {
-        Self::uncertain(session, detail)
-    }
-
-    pub(crate) fn uncertain(session: &str, detail: String) -> Self {
-        Self {
-            target: session.into(),
-            reason: "submission_uncertain",
-            phase: EffectPhase::PayloadUncertain,
-            detail,
-            modal: false,
-            unproven: None,
-        }
-    }
-
-    /// The readiness wait timed out; `unproven` when the source idled with no turn or fence open.
-    pub(crate) fn evidence_pending(
-        session: &str,
-        detail: String,
-        unproven: Option<crate::services::claude_tui::readiness::Unproven>,
-    ) -> Self {
-        Self {
-            unproven,
-            ..Self::before(session, Self::IDLE_EVIDENCE_PENDING, detail)
-        }
-    }
-
     pub fn may_requeue(&self) -> bool {
         self.phase == EffectPhase::BeforePayload
-    }
-}
-
-#[cfg(unix)]
-pub(super) fn idle_stash_stopped(
-    session: &str,
-    error: SubmissionError,
-    modal: bool,
-) -> SubmissionError {
-    use crate::services::tui_input::submission::Refusal;
-    use host_input::{InputRefusal, InputRun};
-    match error {
-        SubmissionError::Guarded(InputRun::Refused(InputRefusal::Composer(
-            Refusal::NotReady | Refusal::CaptureUnavailable | Refusal::WriterContended,
-        ))) => SubmissionError::Held(PreparationHold {
-            target: session.into(),
-            reason: "composer_not_ready",
-            phase: EffectPhase::BeforePayload,
-            detail: "claude tui idle preparation held before payload".into(),
-            modal,
-            unproven: None,
-        }),
-        other => other,
     }
 }

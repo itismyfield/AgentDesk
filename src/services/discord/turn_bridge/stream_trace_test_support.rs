@@ -186,7 +186,7 @@ mod tests {
         row.full_response = frozen.clone();
         row.response_sent_offset = frozen.len();
         inflight::save_inflight_state(&row).unwrap();
-        crate::services::discord::increment_global_active(&shared, "test_8160_bridge");
+        crate::services::discord::bot_runtime::increment_global_active(&shared, "test_8160_bridge");
         let shown = Arc::new(RecordingDirectGateway::default());
         let context = TurnBridgeContext {
             provider: provider.clone(),

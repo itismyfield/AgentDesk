@@ -7,20 +7,6 @@ use crate::services::tui_o::writer::binding::{
 };
 use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
 
-pub async fn wait_metadata(
-    store: &ChannelStore,
-    alarms: &impl AlarmSink,
-    stopping: &watch::Receiver<bool>,
-) -> bool {
-    match super::fresh_input::wait_metadata(store, alarms, stopping).await {
-        Ok(ready) => ready,
-        Err(reason) => {
-            super::hold(alarms, store.init().channel, reason);
-            false
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct Posts {
     records: Mutex<Vec<(u64, SeenMessage)>>,

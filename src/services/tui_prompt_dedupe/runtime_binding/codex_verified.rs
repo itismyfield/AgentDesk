@@ -698,33 +698,6 @@ pub fn resolve_registered_claims() {
     }
 }
 
-pub fn codex_verified_discovered_channel(tmux: &str) -> Option<u64> {
-    session_host::with_tmux_source_authority(tmux, |authority| {
-        current_context(authority).ok().flatten()?.channel_id
-    })
-}
-
-pub fn channel_allowed_under_source_authority(
-    authority: &TmuxSourceAuthority<'_>,
-    channel: u64,
-) -> bool {
-    match super::codex_policy::disposition(authority) {
-        super::codex_policy::SourcePolicyState::Legacy => true,
-        super::codex_policy::SourcePolicyState::VerifiedCurrent(pin) => {
-            let context = pin.into_context();
-            context.channel_id == Some(channel)
-                && channel != 0
-                && with_runtime_binding_state_under_source_authority(authority, |state| {
-                    state
-                        .channel_by_tmux
-                        .get(authority.session())
-                        .is_none_or(|entry| entry.value == channel)
-                })
-        }
-        super::codex_policy::SourcePolicyState::VerifiedUnavailable => false,
-    }
-}
-
 pub fn recover_discovered_codex_binding(tmux: &str, channel: u64) -> bool {
     session_host::with_tmux_source_authority(tmux, |authority| {
         recover_discovered_codex_binding_under_source_authority(authority, channel)

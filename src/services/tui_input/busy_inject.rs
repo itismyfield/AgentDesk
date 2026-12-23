@@ -18,13 +18,6 @@ pub const TIMING: Timing = Timing {
     confirm_poll: Duration::from_millis(250),
 };
 
-pub(crate) fn tmux_names(session: &str, nonce: &str) -> bool {
-    !session.is_empty()
-        && session
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-        && nonce.chars().all(|c| c.is_ascii_alphanumeric())
-}
 pub(crate) fn validate_and_lock<R>(
     text: &str,
     (nonce, body): (&str, &str),

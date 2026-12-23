@@ -10,31 +10,6 @@ pub(in crate::services::discord::turn_bridge) enum StreamLoopOutcome {
     NativeSettled,
 }
 
-/// Guarded input stays held through cancellation; Legacy fence refusals still yield to user stops.
-pub(in crate::services::discord::turn_bridge) fn held_before_submit(
-    creator_state: &crate::services::discord::inflight::InflightTurnState,
-    cancelled: bool,
-) -> bool {
-    if creator_state
-        .managed_submission_capability()
-        .is_some_and(|attempt| {
-            attempt.matches_attempt(creator_state) && attempt.preparation_hold().is_some()
-        })
-    {
-        return false;
-    }
-    if creator_state
-        .managed_submission_capability()
-        .is_some_and(|submission| submission.guarded_hold())
-    {
-        return true;
-    }
-    !cancelled
-        && creator_state
-            .managed_submission_capability()
-            .is_some_and(|submission| submission.refusal().is_some())
-}
-
 /// A Herdr turn whose input may have been submitted, or that took a user stop, ends only on its
 /// provider's admitted terminal; EOF, a dead pane or a disconnect leave the turn, row and slot held.
 /// The one exception is a sealed before-start proof, which the bridge settles as a policy close.
@@ -116,12 +91,10 @@ pub(in crate::services::discord::turn_bridge) struct SavedExitCandidateProjectio
 }
 
 pub(in crate::services::discord::turn_bridge) fn reconcile_saved_exit_candidate(
-    shared: &SharedData,
     state: &mut SavedExitCandidateProjection<'_>,
     current_msg_id_before_settle: MessageId,
 ) {
     super::super::bridge_entry_persist::reconcile_runtime_locals_from_inflight_state(
-        shared,
         &mut state.runtime,
     );
     super::super::bridge_entry_persist::clear_last_edit_text_if_current_message_changed(
@@ -153,7 +126,7 @@ fn saved_exit_candidate_projection<'a>(
             watcher_owner_channel_id: &mut *state.watcher_owner_channel_id,
             watcher_owns_assistant_relay: &mut *state.watcher_owns_assistant_relay,
             watcher_relay_available_for_turn: &mut *state.watcher_relay_available_for_turn,
-            watcher_delivery_pin: &mut *state.watcher_delivery_pin,
+
             standby_relay_owns_output: &mut *state.standby_relay_owns_output,
             status_panel_msg_id: &mut *state.status_panel_msg_id,
             status_panel_generation: &mut *state.status_panel_generation,
@@ -163,7 +136,6 @@ fn saved_exit_candidate_projection<'a>(
 }
 
 pub(super) struct StreamLoopExitCandidateContext<'context, 'state, G: TurnGateway + ?Sized> {
-    pub(super) shared: &'context SharedData,
     pub(super) gateway: &'context G,
     pub(super) provider: &'context ProviderKind,
     pub(super) token_hash: &'context str,
@@ -199,10 +171,6 @@ pub(super) async fn settle_and_reconcile_exit_candidate<G: TurnGateway + ?Sized>
     .await
     {
         let mut projection = saved_exit_candidate_projection(&mut context.state);
-        reconcile_saved_exit_candidate(
-            context.shared,
-            &mut projection,
-            current_msg_id_before_exit_settle,
-        );
+        reconcile_saved_exit_candidate(&mut projection, current_msg_id_before_exit_settle);
     }
 }

@@ -49,9 +49,6 @@ impl Transitions {
         self.job.is_some()
     }
 
-    pub(super) fn has_apply_job(&self) -> bool {
-        self.job.as_ref().is_some_and(|job| job.apply)
-    }
     pub(super) fn new(receiver: Option<Receiver>, stop: watch::Receiver<bool>) -> Self {
         let job = None;
         Self {
@@ -688,10 +685,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         });
     }
 }
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[path = "scoped_transition_support.rs"]
-pub(super) mod scoped_support;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hooks {

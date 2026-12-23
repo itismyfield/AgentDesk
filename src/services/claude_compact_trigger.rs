@@ -10,8 +10,7 @@ use crate::services::claude_compact_context::{
 use crate::services::claude_tui::readiness::compact::{self, Outcome};
 use crate::services::provider::ProviderKind;
 
-mod turn_identity;
-pub use turn_identity::CompactTurnIdentity;
+pub use compact::CompactTurnIdentity;
 
 // The key lives in a private child so only test builds can name it outside this module.
 mod pane_key {
@@ -301,6 +300,10 @@ pub fn observe_active_usage<T: CompactTurnIdentity>(
     let (Some(input_tokens), Some(cache_create_tokens), Some(cache_read_tokens)) = usage else {
         return false;
     };
+    if turn_identity.herdr_target().is_none() {
+        return false;
+    }
+    crate::services::claude_compact_context::register_launch_provenance(tmux_session_name);
     let occupied = input_tokens
         .saturating_add(cache_create_tokens)
         .saturating_add(cache_read_tokens);
@@ -397,6 +400,9 @@ pub fn maybe_inject_compact_with_source<T: CompactTurnIdentity>(
         );
         return;
     };
+    let Some(target) = turn_identity.herdr_target() else {
+        return;
+    };
     let Some(threshold) =
         compact_threshold(actual_window_tokens, compact_percent, lower_bound_tokens)
     else {
@@ -413,7 +419,7 @@ pub fn maybe_inject_compact_with_source<T: CompactTurnIdentity>(
     };
 
     let worker_pane = pane.clone();
-    if !compact::spawn(&pane.tmux_session_name, move |pending| {
+    if !compact::spawn(&pane.tmux_session_name, target, move |pending| {
         let outcome = submit_under_composer_lock(
             &worker_pane,
             generation,

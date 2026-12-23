@@ -1,10 +1,9 @@
 use super::*;
 use crate::config::TestEnvVarGuard;
 use crate::services::discord::{
-    mailbox_snapshot, mailbox_try_start_turn, make_shared_data_for_tests,
+    mailbox_snapshot, mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::provider_teardown::test_support::FakeTmux;
 use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
@@ -101,14 +100,12 @@ pub(crate) async fn use_codex_settings_for_reset(shared: &SharedData) {
 }
 
 struct Fixture {
-    fake: FakeTmux,
     root: tempfile::TempDir,
     _env: [TestEnvVarGuard; 2],
     channel: ChannelId,
     name: String,
     tmux: String,
     files: Vec<(PathBuf, Vec<u8>)>,
-    alive: Arc<AtomicBool>,
     _dedupe_lock: std::sync::MutexGuard<'static, ()>,
     _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
 }
@@ -146,24 +143,13 @@ impl Fixture {
         fs::create_dir_all(upload.parent().unwrap()).unwrap();
         fs::write(&upload, b"retained upload artifact").unwrap();
         files.push((upload, b"retained upload artifact".to_vec()));
-        let fake = FakeTmux::install(&tmux);
-        let alive = Arc::new(AtomicBool::new(true));
-        crate::services::session_backend::insert_process_session(
-            tmux.clone(),
-            crate::services::session_backend::SessionHandle::TestProcess {
-                pid: 6_845_012,
-                alive: alive.clone(),
-            },
-        );
         Self {
-            fake,
             root,
             _env: env,
             channel,
             name,
             tmux,
             files,
-            alive,
             _dedupe_lock: dedupe_lock,
             _env_lock: env_lock,
         }
@@ -171,12 +157,13 @@ impl Fixture {
 
     async fn runtime(
         &self,
+        pool: Option<sqlx::PgPool>,
     ) -> (
         Arc<SharedData>,
         super::super::health::HealthRegistry,
         Arc<CancelToken>,
     ) {
-        let shared = make_shared_data_for_tests();
+        let shared = make_shared_data_for_tests_with_storage(pool);
         use_codex_settings_for_reset(&shared).await;
         shared.core.lock().await.sessions.insert(
             self.channel,
@@ -210,7 +197,6 @@ impl Fixture {
             },
         );
         let token = Arc::new(CancelToken::new());
-        token.bind_unmanaged_session_name(&self.tmux);
         assert!(
             mailbox_try_start_turn(
                 &shared,
@@ -267,17 +253,9 @@ impl Fixture {
             vec![crate::services::cluster::attachment_transfer::uploads::Upload::Local(upload)]
         );
         assert!(!session.cleared);
-        assert!(self.alive.load(Ordering::SeqCst));
         for (path, bytes) in &self.files {
             assert_eq!(fs::read(path).unwrap(), *bytes);
         }
-        let calls = self.fake.take_calls();
-        assert!(
-            calls
-                .iter()
-                .all(|call| !call.starts_with("kill-session") && !call.starts_with("send-keys")),
-            "{calls:?}"
-        );
     }
 }
 
@@ -287,7 +265,6 @@ fn binding_context_fixture() -> (tempfile::TempDir, [TestEnvVarGuard; 2]) {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = crate::services::session_backend::remove_process_session(&self.tmux);
         dedupe::reset_state_for_tests();
         dedupe::binding_events::set_test_root(None);
     }
@@ -301,10 +278,23 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn verified_health_clear_rechecks_late_pin_after_host_validation() {
+fn verified_health_clear_rechecks_late_pin_after_host_validation_pg() {
     let fixture = Fixture::new();
     runtime().block_on(async {
-        let (shared, registry, token) = fixture.runtime().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
+        let (shared, registry, token) = fixture.runtime(Some(pool.clone())).await;
+        assert!(
+            super::super::commands::control::verified_codex_reset_refusal_for_target(
+                &shared,
+                &ProviderKind::Codex,
+                fixture.channel,
+                Some(&fixture.tmux),
+            )
+            .await
+            .is_none()
+        );
         let tmux = fixture.tmux.clone();
         let channel = fixture.channel.get();
         let root = fixture.root.path().to_owned();
@@ -325,7 +315,7 @@ fn verified_health_clear_rechecks_late_pin_after_host_validation() {
         .await;
         assert!(
             visited.load(Ordering::SeqCst),
-            "the host admitted the legacy target first"
+            "the isolated store showed no hosted execution before the pin"
         );
         assert!(
             matches!(result, Some(ManagedReset::Refused(reason)) if reason.contains("검증된 Codex"))
@@ -333,6 +323,8 @@ fn verified_health_clear_rechecks_late_pin_after_host_validation() {
         fixture
             .assert_unchanged(&shared, &token, &queue_bytes, &dispatch_bytes)
             .await;
+        pool.close().await;
+        db.drop().await;
     });
 }
 
@@ -352,7 +344,7 @@ fn verified_startup_reset_hold_is_limited_to_the_exact_trial_target() {
     let _mode =
         ModeRestore(SOURCE_MODE_TEST.with(|mode| mode.replace(Some(CodexSourceMode::Verified))));
     runtime().block_on(async {
-        let (shared, _, _) = fixture.runtime().await;
+        let (shared, _, _) = fixture.runtime(None).await;
         let channel = ChannelId::new(CANARY_CHANNEL);
         {
             let mut core = shared.core.lock().await;

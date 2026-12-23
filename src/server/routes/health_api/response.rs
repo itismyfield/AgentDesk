@@ -125,7 +125,6 @@ async fn assemble(
         "version": env!("CARGO_PKG_VERSION"),
         "deferred_hooks": 0,
         "queue_depth": 0,
-        "watcher_count": 0,
         "recovery_duration": 0.0,
     });
     let mut status = health::HealthStatus::Healthy;
@@ -303,10 +302,6 @@ fn finalize_health_body(
                 .join("index.html")
                 .exists()
     );
-    let worker_restart_flapping = crate::server::worker_recovery::recovery_flapping_info();
-    if !worker_restart_flapping.is_empty() {
-        json["worker_restart_flapping"] = serde_json::Value::Array(worker_restart_flapping);
-    }
     json["delivery_record_rollout"] = outbound::delivery_record_rollout_health_json();
     json["resident_loops"] = crate::services::resident_loops::health_json();
     if detailed {

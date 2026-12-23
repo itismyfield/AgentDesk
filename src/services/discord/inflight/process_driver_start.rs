@@ -12,8 +12,6 @@ pub enum StartEntry {
     DiscordIntake,
 }
 
-/// Sets `headless_process_start` when the start runs on a process driver: an explicit process
-/// backend, or a provider without a managed tmux backend (Antigravity). TUI/Herdr stay false.
 pub fn stamp_process_driver_start(
     state: &mut InflightTurnState,
     host: &TurnHost,
@@ -21,8 +19,8 @@ pub fn stamp_process_driver_start(
 ) {
     let process_cli = state
         .provider_kind()
-        .is_some_and(|provider| !provider.uses_managed_tmux_backend());
-    state.headless_process_start = matches!(host, TurnHost::Tmux | TurnHost::StreamJson)
+        .is_some_and(|provider| provider == crate::services::provider::ProviderKind::Antigravity);
+    state.headless_process_start = matches!(host, TurnHost::NonTerminal | TurnHost::StreamJson)
         && match state.runtime_kind {
             Some(RuntimeHandoffKind::ProcessBackend) => true,
             Some(_) => false,
@@ -74,7 +72,11 @@ mod tests {
     #[test]
     fn intake_agy_resume_turn_marks_process_driver_start() {
         let mut state = intake_resume_row(ProviderKind::Antigravity, None);
-        stamp_process_driver_start(&mut state, &TurnHost::Tmux, StartEntry::DiscordIntake);
+        stamp_process_driver_start(
+            &mut state,
+            &TurnHost::NonTerminal,
+            StartEntry::DiscordIntake,
+        );
         assert!(state.headless_process_start);
     }
 }

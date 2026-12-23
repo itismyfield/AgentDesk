@@ -6,7 +6,6 @@ use axum::{
     extract::{Path, State},
 };
 use serde::Serialize;
-use serde_json::{Value, json};
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]

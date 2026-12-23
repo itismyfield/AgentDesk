@@ -4,7 +4,7 @@
 pub mod registration;
 
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
-use crate::services::session_host::{self, SessionPresence};
+use crate::services::session_host;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -370,12 +370,7 @@ impl PreparedIncarnation {
             source_policy: pinned.1,
             resume_start: None,
         };
-        sweep(
-            provider,
-            Utc::now(),
-            32,
-            crate::services::platform::tmux::session_presence,
-        );
+        sweep(provider, Utc::now(), 32);
         Self::create(context).map_err(|e| format!("create binding context: {e}"))
     }
 
@@ -478,13 +473,7 @@ impl PreparedIncarnation {
     }
 
     pub fn finish_spawn(&self, result: io::Result<String>) -> Result<(), String> {
-        result.map(|_| ()).map_err(|error| {
-            session_host::TmuxHost.kill(
-                &self.context.tmux_session,
-                "binding context publication failed",
-            );
-            format!("publish binding context: {error}")
-        })?;
+        result.map_err(|error| format!("publish binding context: {error}"))?;
         #[cfg(unix)]
         registration::complete(&self.context)
             .map_err(|error| format!("Held(registration_refused): {error}"))?;
@@ -547,12 +536,7 @@ fn sync_archive_parent(path: &Path) -> io::Result<()> {
     crate::domain::file_sync::fsync_parent_dir(path)
 }
 
-fn sweep(
-    provider: &str,
-    now: DateTime<Utc>,
-    budget: usize,
-    probe: impl Fn(&str) -> SessionPresence,
-) {
+fn sweep(provider: &str, now: DateTime<Utc>, budget: usize) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let Ok(path) = context_path(provider, &"0".repeat(32)) else {
         return;
@@ -593,12 +577,10 @@ fn sweep(
         if ctx.retains_delivery_context() {
             continue;
         }
-        let presence = probe(&ctx.tmux_session);
         session_host::with_tmux_source_authority(&ctx.tmux_session, |_| {
             let retired = match observe_spawn_nonce_marker(&ctx.tmux_session) {
                 SpawnNonceMarker::Known(n) => n != ctx.execution_nonce,
-                SpawnNonceMarker::Absent => presence == SessionPresence::Missing,
-                SpawnNonceMarker::Unreadable => false,
+                SpawnNonceMarker::Absent | SpawnNonceMarker::Unreadable => false,
             };
             if retired {
                 let _ = fs::remove_file(path);
@@ -627,8 +609,6 @@ pub use test_support::fixture_after_shared_test_env_lock;
 pub mod tests {
     pub use super::test_support::{fake_tmux, fixture, fixture_after_shared_test_env_lock};
     use super::*;
-    #[cfg(test)]
-    use SessionPresence::{Missing, Present, ProbeFailed};
 
     pub fn prepared() -> PreparedIncarnation {
         let tmux = format!("binding-{}", uuid::Uuid::new_v4().simple());
@@ -692,29 +672,21 @@ pub mod tests {
     fn binding_context_t8_gc_requires_retirement_and_rotates() {
         let (_root, _env) = fixture();
         for marker in ["same", "other", "absent", "unreadable"] {
-            for presence in [Present, Missing, ProbeFailed] {
-                for age in [1, 8] {
-                    let p = prepared();
-                    let marker_path =
-                        session_host::session_temp_path(&p.context.tmux_session, "spawn_nonce");
-                    match marker {
-                        "same" => fs::write(marker_path, &p.context.execution_nonce).unwrap(),
-                        "other" => fs::write(marker_path, "replacement").unwrap(),
-                        "unreadable" => fs::create_dir(marker_path).unwrap(),
-                        _ => (),
-                    }
-                    sweep(
-                        "claude",
-                        Utc::now() + chrono::Duration::days(age),
-                        128,
-                        |_| presence,
-                    );
-                    let retired = age == 8
-                        && (marker == "other" || (marker == "absent" && presence == Missing));
-                    assert_eq!(p.path.exists(), !retired, "{marker} {presence:?} {age}");
-                    if p.path.exists() {
-                        fs::remove_file(p.path).unwrap();
-                    }
+            for age in [1, 8] {
+                let p = prepared();
+                let marker_path =
+                    session_host::session_temp_path(&p.context.tmux_session, "spawn_nonce");
+                match marker {
+                    "same" => fs::write(marker_path, &p.context.execution_nonce).unwrap(),
+                    "other" => fs::write(marker_path, "replacement").unwrap(),
+                    "unreadable" => fs::create_dir(marker_path).unwrap(),
+                    _ => (),
+                }
+                sweep("claude", Utc::now() + chrono::Duration::days(age), 128);
+                let retired = age == 8 && marker == "other";
+                assert_eq!(p.path.exists(), !retired, "{marker} {age}");
+                if p.path.exists() {
+                    fs::remove_file(p.path).unwrap();
                 }
             }
         }
@@ -725,10 +697,13 @@ pub mod tests {
         )
         .unwrap();
         let retired = prepared();
+        fs::write(
+            session_host::session_temp_path(&retired.context.tmux_session, "spawn_nonce"),
+            "replacement",
+        )
+        .unwrap();
         for _ in 0..3 {
-            sweep("claude", Utc::now() + chrono::Duration::days(8), 1, |_| {
-                SessionPresence::Missing
-            });
+            sweep("claude", Utc::now() + chrono::Duration::days(8), 1);
         }
         assert!(kept.path.exists());
         assert!(!retired.path.exists());
@@ -742,28 +717,23 @@ pub mod tests {
             .with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
         fs::rename(&p.path, &temp).unwrap();
         let now = Utc::now() + chrono::Duration::days(8);
-        for presence in [Present, ProbeFailed] {
-            sweep("claude", now, 128, |_| presence);
-            assert!(temp.exists());
-        }
+        sweep("claude", now, 128);
+        assert!(temp.exists());
         let marker = session_host::session_temp_path(&p.context.tmux_session, "spawn_nonce");
         fs::write(&marker, &p.context.execution_nonce).unwrap();
-        sweep("claude", now, 128, |_| Missing);
+        sweep("claude", now, 128);
         assert!(temp.exists());
-        fs::remove_file(&marker).unwrap();
-        sweep("claude", Utc::now(), 128, |_| Missing);
+        fs::write(&marker, "replacement").unwrap();
+        sweep("claude", Utc::now(), 128);
         assert!(temp.exists());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             let worker = session_host::with_tmux_source_authority(&p.context.tmux_session, |_| {
                 let worker = scope.spawn(|| {
-                    sweep("claude", now, 128, |_| {
-                        tx.send(()).unwrap();
-                        Missing
-                    })
+                    tx.send(()).unwrap();
+                    sweep("claude", now, 128);
                 });
                 rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(50));
                 assert!(temp.exists(), "writer still owns the temporary context");
                 worker
             });
@@ -774,7 +744,7 @@ pub mod tests {
             "retired crash residue is swept after writer releases authority"
         );
         fs::write(&temp, b"partial JSON").unwrap();
-        sweep("claude", now, 128, |_| Missing);
+        sweep("claude", now, 128);
         assert!(temp.exists());
     }
 }

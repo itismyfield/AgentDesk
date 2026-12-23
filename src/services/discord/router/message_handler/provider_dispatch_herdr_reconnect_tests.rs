@@ -734,6 +734,36 @@ fn reconnect_pass_is_shared_across_threads_and_isolated_between_fixtures_pg() {
     release_herdr_execution(fx.logical(), &nonce);
 }
 
+#[test]
+fn the_running_relay_reconnects_a_pane_its_first_pass_could_not_read_pg() {
+    use crate::services::discord::tui_prompt_relay::spawn_tui_prompt_relay;
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    let fx = Fixture::new("relay-reconnect", None);
+    let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+    forget_launched_process(&fx, &nonce);
+    fx.rig.answer("session.snapshot", json!({"type": "ok"}));
+    let snapshots = || {
+        let requests = fx.rig.requests();
+        let reads = requests
+            .iter()
+            .filter(|request| request["method"] == "session.snapshot");
+        reads.count()
+    };
+    let before = snapshots();
+    let shared = restarted_runtime(&fx);
+    let runtime = first_input_runtime(&fx, restart_hosts(&fx, CHANNEL));
+    runtime.block_on(async { spawn_tui_prompt_relay(shared, ProviderKind::Claude) });
+    let ended = AtomicBool::new(false);
+    assert!(wait_for(&ended, "the first pass", || snapshots() > before));
+    assert!(!dedupe::herdr_execution_listed(fx.logical()));
+    fx.rig.show_panes(&[PANE]);
+    assert!(wait_for(&ended, "a later pass", || {
+        dedupe::runtime_binding_for_tmux_session(fx.logical()).is_some()
+    }));
+    assert!(dedupe::herdr_execution_listed(fx.logical()));
+}
+
 /// The launched execution's own SessionStart(clear) Pending of `cleared`, as its hook logs it
 /// before the cleared session's transcript exists; returns where that transcript goes.
 pub(super) fn clear_pending(fx: &Fixture, cleared: &str) -> std::path::PathBuf {
@@ -803,7 +833,7 @@ fn first_input_runtime(fx: &Fixture, config: crate::config::Config) -> tokio::ru
 fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
     use crate::services::discord::ChannelId;
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
-    use crate::services::discord::turn_presence::activity::unbound::herdr_bound;
+    use crate::services::discord::turn_presence::activity::admitted_session;
     use crate::services::tui_prompt_dedupe as dedupe;
 
     let fx = Fixture::new("own-clear", None);
@@ -821,7 +851,7 @@ fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
     assert!(!runtime.block_on(first_input_waits(&shared, &provider, channel)));
     let admitted = || {
         fx.rt
-            .block_on(herdr_bound::admitted(&shared, &provider, channel))
+            .block_on(admitted_session(&shared, &provider, channel))
     };
     assert_eq!(admitted().as_deref(), Some(fx.logical()));
     let _entered = fx.rt.enter();

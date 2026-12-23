@@ -56,12 +56,6 @@ pub(super) const CLAUDE_IDLE_TICK_PHASES: [ClaudeIdleTickPhase; 3] = [
     ClaudeIdleTickPhase::Input,
 ];
 
-#[cfg(test)]
-pub(super) async fn relay_idle_claude_bindings(shared: &Arc<SharedData>) {
-    let candidates = super::source_tick::claude_source_phase(shared).await;
-    relay_claude_inputs(shared, candidates).await;
-}
-
 #[cfg(unix)]
 async fn relay_claude_inputs(
     shared: &Arc<SharedData>,
@@ -201,7 +195,7 @@ async fn relay_claude_inputs(
                 } else {
                     false
                 };
-                super::super::tmux::reset_stale_relay_watermark_if_output_regressed(
+                super::super::relay_coord::watermark::reset_stale_relay_watermark_if_output_regressed(
                     shared.as_ref(),
                     channel_id,
                     &tmux_session_name,
@@ -274,22 +268,6 @@ async fn relay_claude_inputs(
     }
 }
 
-/// #3105 (codex P2): the eviction in `evict_dead_orphaned_claude_tui_mirrors` is
-/// destructive (it tombstones the dedupe mirror and so removes self-heal), so the
-/// liveness check that gates it must be conservative against a TRANSIENT
-/// pane-probe flake. We require the "no live pane" verdict to hold across multiple
-/// samples (with a short delay between them) — a single negative read must never
-/// declare a session dead. `1` would reproduce the original single-sample bug.
-#[cfg(unix)]
-pub(super) const DEAD_ORPHANED_PANE_PROBE_SAMPLES: usize = 3;
-
-/// Delay between consecutive pane probes. A genuinely-live session that briefly
-/// flaked recovers within one of these windows; a genuinely-gone session stays
-/// dead across all of them. Kept small so the (rare) eviction path adds at most
-/// a few hundred ms to a single rehydrate pass that runs every 5s.
-#[cfg(unix)]
-pub(super) const DEAD_ORPHANED_PANE_PROBE_DELAY: Duration = Duration::from_millis(75);
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -344,17 +322,10 @@ pub(in crate::services::discord) fn resolve_rehydrated_claude_tmux_channel_id(
 /// This observes ownership for census and reset guards without publishing a binding.
 #[cfg(unix)]
 pub(in crate::services::discord) fn resolve_known_tmux_channel_id(
-    shared: &SharedData,
     tmux_session_name: &str,
 ) -> Option<u64> {
     let durable = crate::services::tmux_common::read_tmux_channel_binding(tmux_session_name);
     durable
-        .or_else(|| {
-            shared
-                .tmux_watchers
-                .owner_channel_for_tmux_session(tmux_session_name)
-                .map(|channel| channel.get())
-        })
         .or_else(|| {
             let provider = crate::services::provider::session_source::tmux_session_provider(
                 tmux_session_name,
@@ -449,7 +420,3 @@ pub(super) fn advance_claude_tmux_runtime_binding_offset(
         offset,
     )
 }
-
-#[cfg(all(test, unix))]
-#[path = "claude_source_idle_tests.rs"]
-mod source_idle_tests;

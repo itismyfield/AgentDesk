@@ -20,7 +20,6 @@ D = "src/services/discord/"
 R = D + "runtime_bootstrap/boot_retirement"
 INSTALLER = D + "watchers/lifecycle/o_only_install"
 RETIRED_INSTALLER_FILES = (INSTALLER + ".rs", INSTALLER + "_tests.rs")
-INSTALLER_FIXTURE = D + "watchers/lifecycle/watcher_install_fixture_tests.rs"
 RETIRED_INSTALLER_SYMBOL = re.compile(
     r'\b(?:restore_retired_o_watchers|RetiredOWatcherRestore|install_mapped_retired_o_watcher'
     r'|o_only_restore|o_only_retry|record_retired_o_install_outcome|retired_o_install_due'
@@ -32,13 +31,13 @@ INSTALLER_REFERENCE = re.compile(r'\binclude\s*!\s*\([^;]*?\)|#\[.*?\]', re.S)
 # "*" pins a whole file.
 PROTECTED = {
     'src/cli/dcserver.rs': {'handle_dcserver': '2a1a61116c16b22770e572104e41a662bebf2cf9cd7f55025ec19d9b7a500e5e'},
-    'src/services/discord/runtime_bootstrap.rs': {'run_bot': '79614d5d549ecc45d8dd2d6edbdbb142f9dcf56727079d9bbb664b006cea0631',
+    'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'b51ae36729376b37c178f1a65f586220f7e279351f1a0e4c64a3a6557cca1135',
         'start_standby_runtime': 'fe2e996b7e5fa48866d44cf039ba3d975dd5fbd15fceac68309f5db2b1cd3b6d'},
     'src/services/discord/runtime_bootstrap/native_input.rs': {
         'prepare_native_boot': 'bd3b516b98501a9940ecacdaf7f6190ca42b5ff4509f857a76b51a9ba5efca2a'},
     'src/services/discord/tui_direct_pending_start/turn_retirement.rs': {'confirm_at_boot': '0fcb65b86d20e635dc528875e291f03a060e673ec12bc86484716ce831e4633a'},
     'src/services/discord/runtime_bootstrap/o_writer_host.rs': {'adopted': '0c53d048fbe7eb3bcb28f029373daf4c94f3fd3b5189748af6d3d77f186b214b'},
-    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': '7c881f8d6cbbc249c12365d8275f195e1759d93c878960d48a633303f86a79fe'}}
+    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': '4a250a3645a4717190fa98a860f12b9c62a81165a101b1933ee23f1467022d6b'}}
 SYMBOL = re.compile(r"\b(?:Boot(?:Cohort|Slot|Publication|WorkOnce|Roster|Bot|Selection|Result|RetirementHealth)|boot_retirement|boot_status|install_process|wait_released|publish_with)\b")
 # The deleted RETIRED gate (#6325 23C): any production return of its owner or readers fails.
 RETIRED_GATE = re.compile(r"\b(?:legacy_supervision|legacy_retired|retired_in|RetiredForTest)\b")
@@ -136,8 +135,6 @@ def check(root):
             for path in sorted(retired_paths)
             if path.exists() or path.is_symlink() or path in files or path in skips
         ]
-        if root / INSTALLER_FIXTURE not in skips:
-            errors.append(f"{INSTALLER_FIXTURE}: test fixture is not in the validated skip set")
         sources = {}
         for path in files:
             name = path.relative_to(root).as_posix()

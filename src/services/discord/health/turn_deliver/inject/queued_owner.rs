@@ -10,7 +10,6 @@ pub(super) async fn queued_attempt(
     expected: QueueIdentity,
     parent: Option<ChannelId>,
     gate: fn(ChannelId, Option<ChannelId>) -> bool,
-    source: Option<(String, SourceGuard)>,
 ) -> InjectAttempt {
     #[cfg(test)]
     if shared
@@ -19,7 +18,7 @@ pub(super) async fn queued_attempt(
         .await
         .unwrap_or(false)
     {
-        return v2_queued_attempt(shared, request, expected, source).await;
+        return v2_queued_attempt(shared, request, expected).await;
     }
     // A head already proven taken is consumed before the busy check, so an idle pane is no veto.
     if let Some(mended) = super::queued_reconcile::mend(shared, request, parent, gate).await {
@@ -30,10 +29,7 @@ pub(super) async fn queued_attempt(
     };
     // Named before the session transition is held, which nothing then waits on.
     let primary = expected.primary;
-    let named = match source.as_ref() {
-        Some((name, _)) => Ok(name.clone()),
-        None => author_name(shared, request.channel_id, primary, request.author_id).await,
-    };
+    let named = author_name(shared, request.channel_id, primary, request.author_id).await;
     let name = match named {
         Ok(name) => name,
         Err(veto) => return InjectAttempt::NotSent(veto),
@@ -54,7 +50,6 @@ pub(super) async fn queued_attempt(
     };
     // The detached owner outlives a cancelled request through claim, pane I/O and durable settle.
     let owner = async move {
-        let _source = source;
         let mailbox = shared.mailbox(request.channel_id);
         let persistence = crate::services::discord::queue_persistence_context(
             &shared,
@@ -154,13 +149,8 @@ pub(super) async fn queued_attempt(
                 let herdr = target.herdr.clone();
                 let native_turn = target.native_turn.clone();
                 move || {
-                    let pane = if herdr.is_some() {
-                        Err(String::new())
-                    } else {
-                        pane(input.channel, &session)
-                    };
                     provider.run(
-                        (&pane, herdr.as_ref()),
+                        &herdr,
                         (&session, &transcript, native_turn.as_deref()),
                         turn_id,
                         MessageId::new(primary),
@@ -216,16 +206,13 @@ pub(super) async fn queued_attempt(
                     &source_generations,
                 )
                 .await;
-                // A live source is marked by its intake caller after this owner returns.
-                if _source.is_none() {
-                    super::catch_up_race::mark_confirmed(
-                        &shared,
-                        &request.provider,
-                        request.channel_id,
-                        &source_generations,
-                    )
-                    .await;
-                }
+                super::catch_up_race::mark_confirmed(
+                    &shared,
+                    &request.provider,
+                    request.channel_id,
+                    &source_generations,
+                )
+                .await;
             }
             // A committed NotSent is the actor's proof that the head is back at the queue front.
             if let (InjectAttempt::NotSent(veto), Some(turn_id)) = (&attempt, turn_id) {
@@ -249,7 +236,6 @@ async fn v2_queued_attempt(
     shared: &Arc<SharedData>,
     request: &HumanInputRequest,
     expected: QueueIdentity,
-    source: Option<(String, SourceGuard)>,
 ) -> InjectAttempt {
     let mailbox = shared.mailbox(request.channel_id);
     let (key, original_text, author) = match mailbox
@@ -273,18 +259,13 @@ async fn v2_queued_attempt(
     let Some(provider) = QueuedProvider::select(&request.provider, request.channel_id.get()) else {
         return InjectAttempt::NotSent("provider_unsupported");
     };
-    let name = match source.as_ref() {
-        Some((name, _)) => Ok(name.clone()),
-        None => {
-            author_name(
-                shared,
-                request.channel_id,
-                expected.primary,
-                request.author_id,
-            )
-            .await
-        }
-    };
+    let name = author_name(
+        shared,
+        request.channel_id,
+        expected.primary,
+        request.author_id,
+    )
+    .await;
     let name = match name {
         Ok(name) => name,
         Err(veto) => return InjectAttempt::NotSent(veto),
@@ -325,16 +306,10 @@ async fn v2_queued_attempt(
     let effect_turn = turn_id.clone();
     let kind = request.provider.clone();
     match v2_effect(&mailbox, now, move |_frame| {
-        let _source = source;
         let target = target;
-        let pane = if target.herdr.is_some() {
-            Err(String::new())
-        } else {
-            pane(input.channel, &target.session)
-        };
         let delivered = matches!(
             provider.run(
-                (&pane, target.herdr.as_ref()),
+                &target.herdr,
                 (
                     &target.session,
                     &target.transcript,

@@ -12,13 +12,11 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::session_host::host_for;
 use crate::services::session_host::{HostKind, HostRecover, HostRecovery};
-use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 use crate::services::{session_host::HerdrExecutionMatch, session_host::HerdrExecutionReader};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostReconcile {
-    /// A found row with no hosted record keeps main's tmux path.
-    Legacy,
+    NotHosted,
     /// The stored Bound execution against what its pane runs now.
     Herdr(HerdrExecutionMatch),
     /// The same comparison for a launch that never reached Bound; nothing reconnects to it.
@@ -30,14 +28,11 @@ pub enum HostReconcile {
 }
 
 impl HostReconcile {
-    /// Only a confirmed match lets input, an attach or a watcher take the pane.
     pub fn admits_reconnect(&self) -> bool {
         *self == Self::Herdr(HerdrExecutionMatch::Match)
     }
 }
 
-/// The found row's record against its exact pane; a missing, failed or conflicting read is
-/// never legacy.
 pub fn reconcile_hosted(lookup: &HostedLookup, reader: &dyn HerdrExecutionReader) -> HostReconcile {
     match lookup {
         HostedLookup::Found(found) => reconcile_record(&found.record, reader),
@@ -49,7 +44,7 @@ pub fn reconcile_hosted(lookup: &HostedLookup, reader: &dyn HerdrExecutionReader
 fn reconcile_record(record: &HostedRecord, reader: &dyn HerdrExecutionReader) -> HostReconcile {
     use HerdrExecutionMatch::{Match, Mismatch, Unknown};
     let record = match record {
-        HostedRecord::Legacy => return HostReconcile::Legacy,
+        HostedRecord::Legacy => return HostReconcile::NotHosted,
         HostedRecord::Known(record) => record,
         HostedRecord::Unknown(_) => {
             return HostReconcile::Unresolved("unreadable hosted record".to_string());
@@ -78,13 +73,6 @@ pub async fn reconcile_hosted_session_pg(
 ) -> HostReconcile {
     let lookup = load_hosted_execution_pg(pool, key).await;
     reconcile_hosted(&lookup, reader)
-}
-
-/// Whether the name's `.host_kind` marker names a host other than tmux; an absent or
-/// unreadable marker does not.
-pub fn names_another_host(tmux_name: &str) -> bool {
-    let marker = read_host_kind_marker(tmux_name);
-    matches!(marker, HostKindMarker::Known(kind) if kind != HostKind::Tmux)
 }
 
 /// The hosted row of a Claude channel.

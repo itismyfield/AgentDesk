@@ -178,9 +178,6 @@ pub struct Stamp {
     closed: Result<ClosedBoundary, NoBoundary>,
 }
 
-#[cfg(unix)]
-use unbound::exact_bound::LocalCodexSource;
-
 mod closed_boundary;
 pub use closed_boundary::{ClosedBoundary, NoBoundary};
 
@@ -192,8 +189,6 @@ pub struct Reading {
     pub watch: Option<Arc<Mutex<Watch>>>,
     #[cfg(unix)]
     pub unbound: Option<unbound::live::Stamp>,
-    #[cfg(unix)]
-    local_codex: Option<LocalCodexSource>,
 }
 
 impl Reading {
@@ -218,8 +213,6 @@ impl Reading {
             watch,
             #[cfg(unix)]
             unbound: None,
-            #[cfg(unix)]
-            local_codex: None,
         }
     }
 
@@ -249,14 +242,6 @@ impl Reading {
         #[cfg(unix)]
         if let (Some(stamp), Some(watch)) = (&self.unbound, &self.watch) {
             return stamp.publish(watch, publish).await;
-        }
-        #[cfg(unix)]
-        if self
-            .local_codex
-            .as_ref()
-            .is_some_and(|source| !source.current())
-        {
-            return None;
         }
         let (Some(stamp), Some(watch)) = (&self.stamp, &self.watch) else {
             return Some(publish());
@@ -484,22 +469,7 @@ async fn read_now(
         ProviderKind::Codex => ShadowProvider::Codex,
         _ => return unstamped(observed(Activity::Unknown, "provider_unsupported")),
     };
-    let bound = (shared.tmux_watchers.channel_binding(&channel))
-        .filter(|watcher| watcher.owner_channel_id == channel)
-        .map(|watcher| watcher.tmux_session_name);
-    #[cfg(unix)]
-    let bound = match bound {
-        None => unbound::herdr_bound::admitted(shared, provider, channel).await,
-        bound => bound,
-    };
-    #[cfg(unix)]
-    let local_codex = if bound.is_none() && *provider == ProviderKind::Codex {
-        LocalCodexSource::admitted(shared, channel).await
-    } else {
-        None
-    };
-    #[cfg(unix)]
-    let bound = bound.or_else(|| local_codex.as_ref().map(|source| source.session.clone()));
+    let bound = admitted_session(shared, provider, channel).await;
     #[cfg(unix)]
     if bound.is_some() {
         unbound::hold_leaf::rearm(channel.get());
@@ -518,7 +488,6 @@ async fn read_now(
                     stamp: None,
                     watch: Some(watch),
                     unbound: Some(stamp),
-                    local_codex: None,
                 };
             }
             #[cfg(not(unix))]
@@ -544,8 +513,6 @@ async fn read_now(
         root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
     });
     let held = watch.clone();
-    #[cfg(unix)]
-    let host_checked = host_checked || local_codex.is_some();
     let judged = tokio::task::spawn_blocking(move || {
         #[cfg(all(unix, any(test, feature = "test-support")))]
         crate::services::tui_o::shadow::capture::io_trace::take();
@@ -562,26 +529,8 @@ async fn read_now(
         );
         answer
     });
-    let judged = judged.await;
-    #[cfg(unix)]
-    if let (Some(source), Ok((answer, stamp))) = (&local_codex, &judged) {
-        if answer.activity != Activity::Unknown
-            && !source.matches_read(stamp.as_ref().and_then(|stamp| stamp.source.as_deref()))
-        {
-            return Reading::bound(
-                observed(Activity::Unknown, "source_changed"),
-                None,
-                None,
-                None,
-            );
-        }
-    }
-    match judged {
-        Ok((observed, stamp)) => Reading {
-            #[cfg(unix)]
-            local_codex,
-            ..Reading::bound(observed, stamp, Some(watch), Some(&label))
-        },
+    match judged.await {
+        Ok((observed, stamp)) => Reading::bound(observed, stamp, Some(watch), Some(&label)),
         Err(_) => unstamped(observed(Activity::Unknown, "probe_failed")),
     }
 }
@@ -1040,7 +989,11 @@ impl Ports for LivePorts {
         if matches!(provider, ShadowProvider::Antigravity) {
             return SessionLiveness::Unknown;
         }
-        self.scoped(|| crate::services::discord::host_liveness::observe_liveness(session, None))
+        self.scoped(|| {
+            crate::services::session_host::operation_policy::historical_execution_liveness(session)
+                .map(SessionLiveness::from)
+                .unwrap_or(SessionLiveness::Unknown)
+        })
     }
     fn binding_seq(&self, channel: u64) -> Result<u64, String> {
         use crate::services::tui_prompt_dedupe::binding_events::subscribe_binding_events;
@@ -1060,8 +1013,10 @@ impl Ports for LivePorts {
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
     fn session_present(&self, session: &str) -> bool {
-        use crate::services::{platform::tmux::session_presence, session_host::SessionPresence};
-        session_presence(session) != SessionPresence::Missing
+        use crate::services::session_host::{
+            HostLiveness, operation_policy::historical_execution_liveness,
+        };
+        historical_execution_liveness(session) != Some(HostLiveness::DeadOrAbsent)
     }
 
     fn final_ready(&self, session: &str) -> bool {
@@ -1117,3 +1072,41 @@ mod effort_restart_baseline_tests;
 
 #[cfg(all(test, unix))]
 mod claude_activity_tests;
+
+#[cfg(not(unix))]
+pub async fn admitted_session(_: &SharedData, _: &ProviderKind, _: ChannelId) -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
+pub async fn admitted_session(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<String> {
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+    };
+    use crate::services::session_host::thread_host::{reattach_route, reattach_route_is_current};
+    let route = reattach_route(channel.get())?;
+    let token_hash = &shared.token_hash;
+    let channel_text = channel.to_string();
+    let identity = CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: token_hash,
+        channel_id: &channel_text,
+    };
+    let key = HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity,
+    };
+    let HostedLookup::Found(found) = load_hosted_execution_pg(shared.pg_pool.as_ref()?, key).await
+    else {
+        return None;
+    };
+    reattach_route_is_current(channel.get(), provider, &route).then_some(())?;
+    unbound::herdr_bound::admitted_at(shared, provider, channel, &found, &route.endpoint)
+}

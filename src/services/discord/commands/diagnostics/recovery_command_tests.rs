@@ -40,7 +40,7 @@ async fn status_shows_complete_session_cwd_and_missing_transcript() {
     assert!(!text.contains("inflight"));
     assert!(text.contains(&format!("cwd: `{cwd}`")), "{text}");
     assert!(text.contains("transcript: `없음`"), "{text}");
-    assert!(text.contains("- tmux: `unknown`"), "{text}");
+    assert!(text.contains("- pane: `unknown`"), "{text}");
 }
 
 #[cfg(unix)]
@@ -247,11 +247,11 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     };
     tmux.take_calls();
     let status = deferred_status(&api, &data, channel, false).await;
-    assert!(status.contains("- tmux: `unsupported-host`"), "{status}");
+    assert!(status.contains("- pane: `unsupported-host`"), "{status}");
     assert!(status.contains("- cwd: `없음`"), "{status}");
     assert_eq!(tmux.take_calls(), Vec::<String>::new());
     let health = build_health_report(&data.shared, &data.provider, channel).await;
-    assert!(health.contains("- tmux: `unsupported-host`"), "{health}");
+    assert!(health.contains("- pane: `unsupported-host`"), "{health}");
     assert_eq!(tmux.take_calls(), Vec::<String>::new());
     db.drop().await;
 }
@@ -333,7 +333,7 @@ async fn status_prefers_stored_pane_cwd_and_falls_back_on_pane_get_failure_pg() 
     let check = async |expected: &str, pane_gets: usize| {
         let before = rig.requests().len();
         let status = build_status_report(&data.shared, &data.provider, channel).await;
-        assert!(status.contains("- tmux: `alive`"), "{status}");
+        assert!(status.contains("- pane: `alive`"), "{status}");
         assert!(!status.contains("/replacement"), "{status}");
         assert_eq!(
             status.matches("/cached").count(),
@@ -482,7 +482,7 @@ async fn status_defers_before_stored_pane_cwd_failure_pg() {
             1,
             "{requests:?}"
         );
-        assert!(status.contains("- tmux: `alive`"), "{status}");
+        assert!(status.contains("- pane: `alive`"), "{status}");
         assert!(status.contains("- cwd: `/cached`"), "{status}");
     }
     db.drop().await;

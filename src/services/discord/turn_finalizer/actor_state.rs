@@ -2,11 +2,6 @@ use super::completion_admission::CompletionAdmission;
 use super::*;
 
 impl TurnFinalizer {
-    /// #3018 — register a turn so the ledger knows it exists before any
-    /// terminal can arrive. Idempotent: a second `Start` for a key already in
-    /// the ledger only refreshes the relay owner. #3016 phase-5a: `shared` is
-    /// downgraded to a `Weak` carried on the `Start` so the actor primes its
-    /// `cached_shared` from the first register (see `FinalizeMsg::Start`).
     pub fn register_start(
         &self,
         key: TurnKey,
@@ -59,10 +54,6 @@ pub struct LedgerEntry {
     pub(super) provider: ProviderKind,
     pub(super) turn_key: TurnKey,
     pub terminal_deadline: Option<Instant>,
-    pub watcher_backstop_deadline: Option<Instant>,
-    pub(super) watcher_backstop_probe_at: Option<Instant>,
-    pub(super) watcher_backstop_terminal_streak: u8,
-    pub(super) watcher_backstop_deadline_pulled: bool,
     pub completion_admission: CompletionAdmission,
     pub(super) finalized_at: Option<Instant>,
     /// The exact policy close this entry owns until it finalizes; never shared with another key.
@@ -80,7 +71,6 @@ impl LedgerEntry {
         relay_owner: RelayOwnerKind,
         recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
         plan: CompletionAdmissionPlan,
-        watcher_backstop_deadline: Option<Instant>,
     ) -> Self {
         Self {
             recovery_lease,
@@ -89,10 +79,6 @@ impl LedgerEntry {
             provider,
             turn_key: key,
             terminal_deadline: None,
-            watcher_backstop_deadline,
-            watcher_backstop_probe_at: None,
-            watcher_backstop_terminal_streak: 0,
-            watcher_backstop_deadline_pulled: false,
             completion_admission: CompletionAdmission::new(plan),
             finalized_at: None,
             pending_policy_commit: None,
@@ -157,7 +143,6 @@ pub fn handle_start(
     msg: FinalizeMsg,
     ledger: &mut HashMap<LedgerKey, LedgerEntry>,
     pending_admission: &mut HashMap<LedgerKey, PendingCompletionAdmission>,
-    cached_shared: &mut Option<std::sync::Weak<SharedData>>,
 ) {
     let FinalizeMsg::Start {
         key,
@@ -170,31 +155,14 @@ pub fn handle_start(
     else {
         return;
     };
-    // #3016 phase-5a: prime the reconcile cache from the very
-    // FIRST register so a FRESH actor whose first watcher-owned
-    // turn never submits its own terminal still gets the
-    // far-backstop tick. `is_none()` guard: the `Terminal` arm
-    // stays authoritative (always overwrites with the live Arc);
-    // a dead `Weak` here just skips reconcile harmlessly until a
-    // live submission re-primes it.
-    if cached_shared.is_none() {
-        *cached_shared = Some(shared.clone());
-    }
-    // #3016 phase-5a: a watcher-owned handoff arms the FAR
-    // backstop so a never-terminated turn is visible to the
-    // reconciler. `get_or_insert`: set ONCE — a repeat `Start`
-    // must never push an armed deadline forward (the EPIC's
-    // never-finalizing bug, mirrored from the gate-timeout arm).
-    let arm_watcher_backstop = relay_owner == RelayOwnerKind::Watcher;
     // A `Start` consumes only pre-ledger edges for its exact
     // generation. Older generation authority remains isolated
     // until TTL GC instead of pre-settling the current turn.
     let exact_key = key.exact_key();
     let pending = take_exact_pending_completion_admission(pending_admission, exact_key);
-    let deadline = arm_watcher_backstop.then(|| Instant::now() + WATCHER_REGISTER_BACKSTOP);
     let (lease, plan) = (recovery_lease, completion_admission_plan);
     let entry = ledger.entry(exact_key).or_insert_with(|| {
-        LedgerEntry::registered(key, provider.clone(), relay_owner, lease, plan, deadline)
+        LedgerEntry::registered(key, provider.clone(), relay_owner, lease, plan)
     });
     if entry.phase != Phase::Finalized {
         entry.relay_owner = relay_owner;
@@ -204,11 +172,6 @@ pub fn handle_start(
             .completion_admission
             .update_plan(completion_admission_plan);
         apply_pending_completion_admission(entry, pending);
-        if arm_watcher_backstop {
-            entry
-                .watcher_backstop_deadline
-                .get_or_insert_with(|| Instant::now() + WATCHER_REGISTER_BACKSTOP);
-        }
         if let Some(shared) = shared.upgrade() {
             publish_claimed_queue_eligible(&shared, entry);
         }

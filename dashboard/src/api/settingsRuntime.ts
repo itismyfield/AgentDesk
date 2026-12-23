@@ -104,7 +104,6 @@ function normalizeHealth(raw: unknown): HealthResponse {
     global_finalizing: source.global_finalizing,
     deferred_hooks: source.deferred_hooks,
     queue_depth: source.queue_depth,
-    watcher_count: source.watcher_count,
     recovery_duration: source.recovery_duration,
     degraded_reasons: Array.isArray(source.degraded_reasons)
       ? source.degraded_reasons.filter((reason) => typeof reason === "string")

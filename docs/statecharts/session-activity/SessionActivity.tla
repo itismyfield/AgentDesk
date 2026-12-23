@@ -26,16 +26,15 @@ Initial == [mode |-> Mode, actual |-> InitialActual, transcript |-> Normalize(In
             stopRead |-> FALSE, stopAllowed |-> FALSE, stopActual |-> "idle", stopEpoch |-> 0, stopProof |-> "unknown", esc |-> FALSE,
             stopSent |-> FALSE, badEvidence |-> FALSE, badPhysical |-> FALSE,
             cleaned |-> FALSE, badKill |-> FALSE, idleRepair |-> "unchecked",
-            orphanEntry |-> "tick", orphanHost |-> "tmux", orphanRow |-> "missing",
+            orphanEntry |-> "tick", orphanRow |-> "missing",
             orphanEvidence |-> "unknown", orphanStop |-> "none", orphanResult |-> "pending"]
 vars == <<r>>
 Init == IF WatcherOrphan
         THEN \E entry \in {"tick", "bodiless-terminal"},
-                host \in {"tmux", "herdr"},
                 row \in {"missing", "present"},
                 evidence \in {"active", "terminal", "unknown", "other-execution"},
                 stop \in {"none", "other-range"} :
-            r = [Initial EXCEPT !.orphanEntry = entry, !.orphanHost = host,
+            r = [Initial EXCEPT !.orphanEntry = entry,
                   !.orphanRow = row, !.orphanEvidence = evidence, !.orphanStop = stop]
         ELSE r = Initial
 
@@ -71,7 +70,7 @@ OrphanReclaim ==
     IF r.orphanRow = "present"
     THEN r.orphanEntry = "bodiless-terminal" \/ r.orphanStop = "same-range"
     ELSE IF Mode = "orphan-before"
-         THEN r.orphanEntry = "bodiless-terminal" \/ r.orphanHost = "tmux" \/ r.orphanStop = "same-range"
+         THEN r.orphanEntry = "bodiless-terminal" \/ r.orphanStop = "same-range"
          ELSE CASE r.orphanEvidence = "active" -> FALSE
                 [] r.orphanEvidence = "terminal" -> TRUE
                 [] OTHER -> r.orphanStop = "same-range"

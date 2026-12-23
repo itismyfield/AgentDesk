@@ -1,5 +1,5 @@
 -------------------------- MODULE ThreadIngress --------------------------
-\* API/thread join projection of InputPath custody and TmuxSession cold/warm launch.
+\* API/thread join projection of InputPath custody and cold/warm launch placement.
 \* Production baseline: ad04f6f3ecc33e86e7dc0968822ce2ce3f087e90.
 EXTENDS Naturals
 CONSTANTS Target, InitialSession, ActualHost, DesiredHost, Mutation, CanCrash
@@ -334,7 +334,7 @@ RFresh(k, bound) ==
 RResume(k) ==
     /\ rpane' = "live" /\ rlaunches' = rlaunches + 1
     /\ rfate' = [rfate EXCEPT ![k] = "submitted"]
-    \* The resumed pane's SessionStart hook records a real verified binding for its tmux.
+    \* The resumed pane's SessionStart hook records a real verified binding for its pane.
     /\ rbinding' = "hook"
     /\ UNCHANGED <<rprevious, rstored, rposts, rnotice, rprompt, rshown, rfreshPending, rfreshOnBound, rcrashes, rruns>>
 RRefuse(k) ==
@@ -394,7 +394,7 @@ RClear ==
     /\ UNCHANGED <<rfate, rposts, rnotice, rprompt, rshown, rfreshPending, rfreshOnBound, rcrashes,
                    rruns, rlaunches>>
 \* The routine's next process run in the same thread re-points the thread session at its own
-\* process session (log: tmux=AgentDesk-claude-routine-process-<turn>-...).
+\* process session.
 RRoutineNext ==
     /\ RFrame
     /\ rprevious' = "none"

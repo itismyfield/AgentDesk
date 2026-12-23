@@ -1,4 +1,4 @@
-# design-4712 — `tmux_watcher.rs` 분해 슬라이스 (릴레이 안정화 병목 해소)
+# design-4712 — [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) 분해 슬라이스 (릴레이 안정화 병목 해소)
 <!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal.rs -->
 
 <!-- doc-path-refs: removed scripts/check_test_lane_coverage.py scripts/test_lane_coverage_baseline.txt -->
@@ -17,7 +17,7 @@
 
 ### F1 — **캡처가 5개가 아니라 6개다. 빠뜨리면 컴파일이 안 된다.** (오케스트레이터 직접 확인)
 
-`tmux_watcher.rs`(작성 당시 3501행):
+[T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)(작성 당시 3501행):
 ```rust
 if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldown_ok {
 ```
@@ -75,8 +75,8 @@ if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldow
 
 - `3425–3552`는 정확히 128줄, 외부 `continue`/`break`/`return` **0개**, `?` 연산자 **없음** → `Outcome` enum 불필요
 - S-A는 `slot_guard.release()`(`:2885-2887`) **이후**에 위치 → `RelaySlotGuard` drop 순서와 **무관**
-- `liveness.rs`의 contract 앵커 무영향, `MIN_CONTRACT_ANCHORS = 20` 정확(현재 실측 38개)
-- PR #4972가 실제로 `tmux_watcher.rs` + 3개 래칫 매니페스트를 수정하는 것은 사실
+- `liveness.rs` (삭제됨)의 contract 앵커 무영향, `MIN_CONTRACT_ANCHORS = 20` 정확(현재 실측 38개)
+- PR #4972가 실제로 [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) + 3개 래칫 매니페스트를 수정하는 것은 사실
 - #4229에 W1–W8 설계가 **실재**하며 S-A/S-B/S-C 구조가 대체로 일치
 - `docs/relay-state-contract.md`의 배달 권위 불변식을 S-A가 직접 깨는 지점은 **발견되지 않음**
 
@@ -86,18 +86,18 @@ if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldow
 
 ## 0. 스코프 정정 — 이 파일의 주인은 #4712가 아니라 **#4229**다
 
-설계 착수 지시가 "#4712 = tmux_watcher.rs 분해"였는데 **틀렸다.** 이슈 본문/댓글이 명시적으로 배제한다:
+설계 착수 지시가 "#4712 = [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) 분해"였는데 **틀렸다.** 이슈 본문/댓글이 명시적으로 배제한다:
 
 | 출처 | 내용 |
 |---|---|
-| #4712 댓글 | *"이 이슈의 실행 대상은 registry의 `decompose_issue=#4712` 28건 중 **#4229가 전담하는 `tmux_watcher.rs`를 제외한 27건**"* |
-| #4712 댓글 표 | `src/services/discord/tmux_watcher.rs` → *"**#4229 W1–W8 전담; #4712에서 중복 분해 금지**"* |
-| #4712 댓글 | *"`tmux_watcher.rs` \| registry umbrella만; **분해 구현 없음** \| **#4229 W1→W8**가 root behavior-preserving extraction 전담"* |
+| #4712 댓글 | *"이 이슈의 실행 대상은 registry의 `decompose_issue=#4712` 28건 중 **#4229가 전담하는 [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)를 제외한 27건**"* |
+| #4712 댓글 표 | [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) → *"**#4229 W1–W8 전담; #4712에서 중복 분해 금지**"* |
+| #4712 댓글 | *"[T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) \| registry umbrella만; **분해 구현 없음** \| **#4229 W1→W8**가 root behavior-preserving extraction 전담"* |
 | `scripts/giant_file_registry.toml:279` | `decompose_issue = "#4712"` ← **모순** |
 
 **정합성 액션(별건)**: registry의 `decompose_issue`와 `ratchet_admission_history.toml`의 태그를 `#4229`로 고치거나, #4712에 "이 필드는 umbrella 포인터"라고 기록해야 한다. 지금 두 산출물이 서로 다른 말을 하고 있고, **이번 디스패치가 잘못 스코프된 원인이 정확히 이것이다.**
 
-**따라서 아래 슬라이스는 새 분해가 아니라 #4229의 기존 W1–W8 설계를 재측정한 것이다.** 새로 추가한 판단은 **실행 순서**뿐이고, 그마저 #4229의 2026-07-24 노트("토큰 tail은 별도 `terminal_token_update.rs`로 먼저 떼면 W7 자체가 더 작고 안전하다")를 따랐다.
+**따라서 아래 슬라이스는 새 분해가 아니라 #4229의 기존 W1–W8 설계를 재측정한 것이다.** 새로 추가한 판단은 **실행 순서**뿐이고, 그마저 #4229의 2026-07-24 노트("토큰 tail은 별도 [T3 이전 terminal token update](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_token_update.rs)로 먼저 떼면 W7 자체가 더 작고 안전하다")를 따랐다.
 
 ### 0.1 오케스트레이터 직접 재확인 (2026-07-29)
 
@@ -107,11 +107,11 @@ if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldow
 | hotfile cap 3571 / giant baseline 3571 / 실제 3569 → **여유 2** | ✅ `hotfile_ratchet.toml`, 당시 giant 기준선 비교, `wc -l` |
 | #4712가 tmux_watcher.rs를 #4229에 위임 | ✅ 댓글 본문 직접 확인 |
 | registry는 `#4712`로 태그 | ✅ `giant_file_registry.toml:279` |
-| **PR #4972 OPEN + 같은 핫파일 + 3개 래칫 매니페스트 전부 수정** | ✅ files: `tmux_watcher.rs`, `hotfile_ratchet.toml`, `audit_maintainability_giant_baseline.toml`, `ratchet_admission_history.toml`, `test_lane_coverage_baseline.txt`, `outbound/delivery_record.rs`, `tmux_watcher/commit_decisions.rs`, `justfile`, `tests/test_fast_check_ci_wiring.py` |
+| **PR #4972 OPEN + 같은 핫파일 + 3개 래칫 매니페스트 전부 수정** | ✅ files: [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs), `hotfile_ratchet.toml`, `audit_maintainability_giant_baseline.toml`, `ratchet_admission_history.toml`, `test_lane_coverage_baseline.txt`, `outbound/delivery_record.rs`, [T3 이전 commit decisions](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/commit_decisions.rs), `justfile`, `tests/test_fast_check_ci_wiring.py` |
 
 ### 0.2 내가(오케스트레이터) 디스패치에 넣은 틀린 전제 3개
 
-1. **"#4912가 `tmux.rs` → `tmux_watcher/discrete_trigger_marker.rs`로 171줄 옮긴 선례"** — main 기준으로는 거짓. 그 파일은 `8cb56b09a feat(relay): add discrete machine trigger markers (#4804)`가 만든 것이다. 다만 **#4912 브랜치가 실제로 그 이동을 하고 있는 것은 사실**(diff 실측: `tmux.rs -171`, `discrete_trigger_marker.rs +171`)이라 설계 에이전트는 미머지 브랜치를 볼 수 없었을 뿐이다. → 지시할 때 "미머지 브랜치"라고 명시했어야 했다.
+1. **"#4912가 `tmux.rs` → [T3 이전 discrete trigger marker](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/discrete_trigger_marker.rs)로 171줄 옮긴 선례"** — main 기준으로는 거짓. 그 파일은 `8cb56b09a feat(relay): add discrete machine trigger markers (#4804)`가 만든 것이다. 다만 **#4912 브랜치가 실제로 그 이동을 하고 있는 것은 사실**(diff 실측: `tmux.rs -171`, `discrete_trigger_marker +171`)이라 설계 에이전트는 미머지 브랜치를 볼 수 없었을 뿐이다. → 지시할 때 "미머지 브랜치"라고 명시했어야 했다.
 2. **"#4953에서 모듈 경로 변경이 CI 레인 분류를 깨뜨린 실사고"** — 서술이 부정확. #4953은 `[ci-red]` 트래커였고 수리는 테스트 레이스였다. **다만 설계 에이전트가 진짜 위험을 대신 찾아냈다** — §6.1의 `test_lane_coverage_baseline.txt` 게이트가 내가 말한 것보다 **더 강한** 하드 실패다.
 3. **"신규 모듈 1000줄"** — 아니다. **700**이다.
 
@@ -120,7 +120,7 @@ if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldow
 ## 1. 실측 현재 상태
 
 ```
-src/services/discord/tmux_watcher.rs                     3569 raw
+[T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)                     3569 raw
 scripts/hotfile_ratchet.toml                         3571  (raw cap)   → 여유 2
 당시 giant 기준선 비교                                  3571  (prod cap)  → 여유 2
 scripts/audit_maintainability_config.toml:35             tmux_watcher/** = 700
@@ -134,7 +134,7 @@ scripts/audit_maintainability_config.toml:35             tmux_watcher/** = 700
 - `235–3565` `tmux_output_watcher_with_restore` — **3331줄, 파일의 93.3%**
 - `431–3553` `'watcher_loop: loop`
 
-**모듈 경로 주의**: `tmux.rs`가 `#[path = "tmux_watcher.rs"] mod tmux_watcher;`라서 논리 경로는 `services::discord::tmux::tmux_watcher`다 (`services::discord::tmux_watcher`가 **아님**).
+**모듈 경로 주의**: `tmux.rs`가 `#[path = "tmux_watcher (T3 이전)"] mod tmux_watcher;`라서 논리 경로는 `services::discord::tmux::tmux_watcher`다 (`services::discord::tmux_watcher`가 **아님**).
 
 ### 루프 본문 블록 맵 (재측정, #4229 스테이지 라벨)
 
@@ -177,7 +177,7 @@ new_cap = measured_after_slice + R      (R = 60)
 
 이건 현재 3571 대비 **모든 경우에 큰 감소**다 — 절대 증가가 아니므로 "줄이는 방향만" 규칙을 문자 그대로 지키고 `[[admission]]` 이벤트도 생기지 않는다. `R`은 #4961/#4973을 위한 **명시적·문서화된 예산**이다.
 
-**R = 60 산정 근거.** PR #4972(Phase B 시도, OPEN)가 Phase B 루트 비용의 유일한 실측이다 — `tmux_watcher.rs`에 **+10 / −2 = net +8**, `:2332` soft-terminal `continue`에 `commit_proven_soft_terminal_backlog(...)` 호출 하나. #4973의 전체 계약은 같은 호출 지점에 partial-prefix 처리(계약 3), START-continuity(계약 4), non-destructive failure(계약 5)를 추가한다. 60은 관측된 하한의 약 7배이면서 파일의 1.8% 미만이다.
+**R = 60 산정 근거.** PR #4972(Phase B 시도, OPEN)가 Phase B 루트 비용의 유일한 실측이다 — [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)에 **+10 / −2 = net +8**, `:2332` soft-terminal `continue`에 `commit_proven_soft_terminal_backlog(...)` 호출 하나. #4973의 전체 계약은 같은 호출 지점에 partial-prefix 처리(계약 3), START-continuity(계약 4), non-destructive failure(계약 5)를 추가한다. 60은 관측된 하한의 약 7배이면서 파일의 1.8% 미만이다.
 
 **예약은 시한부다**: #4973 구현이 머지되는 즉시, 또는 4주 후 중 빠른 쪽에 measured로 재래칫. **이 문장을 매니페스트 주석에 넣어야** 실패 지점에서 발견된다.
 
@@ -192,9 +192,9 @@ new_cap = measured_after_slice + R      (R = 60)
 | S-B (W1) | ~3175 | 3235 | 60 | yes |
 | S-C (W7a) | ~3100 | 3160 | 60 | yes |
 
-**W7b 하나면 충분하다.** 128줄, **외부 제어흐름 0**, **가변 write-back 0**, 읽기 전용 캡처 5개. 이미 바이트 동일 듀얼리뷰를 통과한 #4229 S5(`post_stream_exit.rs`, 254줄)보다 **엄격히 더 안전**하다. 게다가 #4961이 편집하는 영역(`:2332`, `:2790`)과 **위상적으로 분리**돼 있어 텍스트 충돌이 불가능하다.
+**W7b 하나면 충분하다.** 128줄, **외부 제어흐름 0**, **가변 write-back 0**, 읽기 전용 캡처 5개. 이미 바이트 동일 듀얼리뷰를 통과한 #4229 S5([T3 이전 post stream exit](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/post_stream_exit.rs), 254줄)보다 **엄격히 더 안전**하다. 게다가 #4961이 편집하는 영역(`:2332`, `:2790`)과 **위상적으로 분리**돼 있어 텍스트 충돌이 불가능하다.
 
-**슬라이스 없이 지금 당장 가능한 추가 해제**: #4973의 non-root 작업 — `outbound/delivery_record.rs`의 receipt 스키마, `tmux_watcher/streaming_status_tick.rs`의 POST-success 기록, `health/relay_auto_heal.rs`의 redrive 진입 계약 — 은 **#3016 핫파일을 하나도 안 건드린다.** S-A와 **병렬로 오늘 착수 가능.**
+**슬라이스 없이 지금 당장 가능한 추가 해제**: #4973의 non-root 작업 — `outbound/delivery_record.rs`의 receipt 스키마, [T3 이전 streaming status tick](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/streaming_status_tick.rs)의 POST-success 기록, `health/relay_auto_heal.rs`의 redrive 진입 계약 — 은 **#3016 핫파일을 하나도 안 건드린다.** S-A와 **병렬로 오늘 착수 가능.**
 
 ---
 
@@ -210,7 +210,7 @@ new_cap = measured_after_slice + R      (R = 60)
 
 ### S-A — W7b: terminal token update + auto-compact tail ← **해제 슬라이스**
 
-- **이동**: `tmux_watcher.rs`(작성 당시 3425–3552행) → 신규 `src/services/discord/tmux_watcher/terminal_token_update.rs`
+- **이동**: [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)(작성 당시 3425–3552행) → 신규 [T3 이전 terminal token update](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_token_update.rs)
 - **정확한 내용**: 단일 `if let Some(tokens) = result_usage.map(|usage| usage.context_occupancy_input_tokens()) { … }` 문장. 내부: ADK 세션키 빌드, `shared.core` 락 하 `channel_name` 조회, `thread_channel_id` 파싱, `resolve_role_binding` → `agent_id`, `watcher_terminal_token_update_status(...)`로 `post_adk_session_status(...)`, auto-compact 임계 평가, pg cooldown-key `bind`/`execute`, `enqueue_outbox_best_effort` 🗜️ 알림.
 - **신규 심볼**: `pub(super) async fn run_watcher_terminal_token_update(ctx: WatcherTerminalTokenUpdateContext<'_>)`
 - **Context 구조체 (5필드, 전부 읽기 전용)**: `shared: &Arc<SharedData>`, `channel_id: ChannelId`, `tmux_session_name: &str`, `result_usage: Option<TokenUsage>`, `watcher_direct_terminal_idle_committed: bool`
@@ -224,7 +224,7 @@ new_cap = measured_after_slice + R      (R = 60)
 
 ### S-B — W1: pre-emit guard coordinator
 
-- **이동**: `698–1017` → `tmux_watcher/pre_emit_guard.rs`
+- **이동**: `698–1017` → [T3 이전 pre emit guard](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/pre_emit_guard.rs)
 - **내용**: 최종 pre-relay 재검사(`paused_now`/`epoch_changed_now`/`turn_delivered_now`/`deferred_monitor_ready`) → `should_suppress_relay_before_emit` arm(`:707`); `watcher_should_yield_to_active_bridge_turn` arm(`:763`); output-metadata 중복범위 가드(`:836`); `last_relayed_offset` strict-`<` dedup(`:854`); stale-resume 탐지+복구(`:909–1017`, `full_response`를 비움).
 - **Outcome enum**: `PreEmitGuardOutcome::{Continue, Proceed}` — 외부 `continue` 3개가 `Continue`로 축약.
 - **write-back**: `full_response`가 `&mut State`에 있어야 함(stale-resume arm이 비움). `last_relayed_offset`, monitor-token locals도.
@@ -271,7 +271,7 @@ new_cap = measured_after_slice + R      (R = 60)
 
 로직 변경은 #4961/#4973 자체 PR로 완전히 격리되며, 예약된 헤드룸에 착지한다:
 
-- **L1 (#4973, non-root)**: streaming-POST 성공 시점의 durable receipt 스키마 + write. 파일: `outbound/delivery_record.rs`, `tmux_watcher/streaming_status_tick.rs`. **non-hot, S-A와 병렬로 즉시 착수 가능.**
+- **L1 (#4973, non-root)**: streaming-POST 성공 시점의 durable receipt 스키마 + write. 파일: `outbound/delivery_record.rs`, [T3 이전 streaming status tick](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/streaming_status_tick.rs). **non-hot, S-A와 병렬로 즉시 착수 가능.**
 - **L2 (#4973, non-root)**: redrive 진입점 계약 — lookup-before-rewind, partial-prefix, START-continuity, non-destructive failure. 파일: `health/relay_auto_heal.rs`. non-hot.
 - **L3 (#4961, root)**: `:2332` soft-terminal 호출 지점. **hot, S-A 예약 필요, 직렬.**
 
@@ -281,11 +281,11 @@ new_cap = measured_after_slice + R      (R = 60)
 
 ## 5. 핫파일 동시성 판정
 
-**루트를 건드리는 모든 슬라이스는 엄격히 직렬.** `tmux_watcher.rs`는 `check_hotfile_ratchet.py`의 `REQUIRED_HOTFILES`이자 #3016 동시편집 금지 4파일 중 하나다. **"disjoint" 슬라이스끼리도 병렬 불가** — 모든 슬라이스가 `hotfile_ratchet.toml`과 당시 giant 기준선의 같은 항목을 편집하기 때문이다.
+**루트를 건드리는 모든 슬라이스는 엄격히 직렬.** [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)는 `check_hotfile_ratchet.py`의 `REQUIRED_HOTFILES`이자 #3016 동시편집 금지 4파일 중 하나다. **"disjoint" 슬라이스끼리도 병렬 불가** — 모든 슬라이스가 `hotfile_ratchet.toml`과 당시 giant 기준선의 같은 항목을 편집하기 때문이다.
 
 **병렬 가능한 것**: 이미 추출된 자식 모듈 내부 작업(전부 non-hot) / #4973 L1+L2 / 다른 27개 #4712 항목(`session_relay_sink.rs`, `turn_finalizer.rs` 제외 — 별도 hot).
 
-**즉시 블로커: PR #4972가 OPEN이고 `tmux_watcher.rs` + 3개 래칫 매니페스트 전부를 건드린다.** #3016상 이게 열려 있는 동안 어떤 슬라이스도 시작할 수 없다. #4973이 무동작 판정을 기록했으므로 **S-A 전에 #4972를 닫아야 한다.**
+**즉시 블로커: PR #4972가 OPEN이고 [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) + 3개 래칫 매니페스트 전부를 건드린다.** #3016상 이게 열려 있는 동안 어떤 슬라이스도 시작할 수 없다. #4973이 무동작 판정을 기록했으므로 **S-A 전에 #4972를 닫아야 한다.**
 
 **레인 가용성은 7/24 스카우트 가정보다 훨씬 좋다** — 당시 큐(#4860 → #4533 → #4639 → #4259 R4 → #4759) 중 **#4533/#4639/#4259/#4759 전부 CLOSED.** #4860만 OPEN. 레인은 사실상 비어 있다.
 
@@ -316,13 +316,13 @@ stale  = baseline - current              # 사라진 모듈        → FAIL
 
 ### 6.2 `#[path]`가 논리 모듈 경로에 영향을 주나?
 
-**아니다 — 그래서 이 계획이 안전하다.** `#[path]`는 *파일* 해석만 바꾸고 논리 경로는 `mod` 선언 체인에서 나온다. 인트리 증거: `tmux_watcher/liveness.rs`의 논리 경로는 `services::discord::tmux::tmux_watcher::liveness`(baseline 412행)다.
+**아니다 — 그래서 이 계획이 안전하다.** `#[path]`는 *파일* 해석만 바꾸고 논리 경로는 `mod` 선언 체인에서 나온다. 인트리 증거: [T3 이전 liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/liveness.rs)의 논리 경로는 `services::discord::tmux::tmux_watcher::liveness`(baseline 412행)다.
 
-따라서 `tmux_watcher.rs` 안의 새 `#[path = "tmux_watcher/terminal_token_update.rs"] mod terminal_token_update;`는 `services::discord::tmux::tmux_watcher::terminal_token_update`가 된다. **`cargo test --lib tmux_watcher`가 계속 매칭된다.** `check_test_lane_coverage.py`도 `#[path]` 별칭을 명시적으로 해석(`PATH_ATTR_RE`)하므로 rustc와 판정이 일치한다.
+따라서 [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) 안의 새 `#[path = "terminal_token_update (T3 이전)"] mod terminal_token_update;`는 `services::discord::tmux::tmux_watcher::terminal_token_update`가 된다. **`cargo test --lib tmux_watcher`가 계속 매칭된다.** `check_test_lane_coverage.py`도 `#[path]` 별칭을 명시적으로 해석(`PATH_ATTR_RE`)하므로 rustc와 판정이 일치한다.
 
 ### 6.3 contract-symbol 게이트 — 경로 결합 참조 2개 보존 필수
 
-`tmux_watcher/liveness.rs`의 `relay_state_contract_refs` 모듈은 **컴파일돼야 하는 모듈 경로 표현식**을 앵커로 갖는다:
+[T3 이전 liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/liveness.rs)의 `relay_state_contract_refs` 모듈은 **컴파일돼야 하는 모듈 경로 표현식**을 앵커로 갖는다:
 
 ```rust
 use super::super::loop_poll_prologue::poll_watcher_output_or_continue as _;
@@ -332,9 +332,9 @@ use super::reacquire_watcher_inflight_for_active_stream as _;
 use crate::services::discord::tmux::advance_watcher_confirmed_end as _;
 ```
 
-**W8 관련 하드 제약**: `tmux_output_watcher_with_restore`는 **`tmux_watcher.rs`의 직속 자식으로 남아야 한다.** W8 "closing pass"가 이걸 옮기거나 이름을 바꾸면 `check_fast` 레인에서 컴파일 실패.
+**W8 관련 하드 제약**: `tmux_output_watcher_with_restore`는 **[T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)의 직속 자식으로 남아야 한다.** W8 "closing pass"가 이걸 옮기거나 이름을 바꾸면 `check_fast` 레인에서 컴파일 실패.
 
-추가로 `check_contract_symbol_refs.py:104-113`의 `REFERENCE_SOURCE_MODULES`와 `ci-pr.yml:190-193`의 `relay_contract` 경로 필터가 둘 다 `liveness.rs`를 하드코딩하고 CI 주석이 *"Keep this list in sync"*라 한다. 계약 앵커 심볼을 `liveness.rs` 밖으로 옮기면 **둘 다** 같은 PR에서 갱신해야 한다. `MIN_CONTRACT_ANCHORS = 20`은 절대 낮추면 안 되는 하한(#4269). **S-A~S-C는 `liveness.rs`를 건드리지 않는다.**
+추가로 `check_contract_symbol_refs.py:104-113`의 `REFERENCE_SOURCE_MODULES`와 `ci-pr.yml:190-193`의 `relay_contract` 경로 필터가 둘 다 `liveness.rs` (삭제됨)를 하드코딩하고 CI 주석이 *"Keep this list in sync"*라 한다. 계약 앵커 심볼을 `liveness.rs` (삭제됨) 밖으로 옮기면 **둘 다** 같은 PR에서 갱신해야 한다. `MIN_CONTRACT_ANCHORS = 20`은 절대 낮추면 안 되는 하한(#4269). **S-A~S-C는 `liveness.rs` (삭제됨)를 건드리지 않는다.**
 
 ### 6.4 가시성 변경이 필요한가?
 
@@ -344,7 +344,7 @@ use crate::services::discord::tmux::advance_watcher_confirmed_end as _;
 
 ### 6.5 change-surfaces 문서 게이트가 걸리나?
 
-`check_agent_maintenance_docs.py:111-115`의 `DOC_TOUCH_RULES`는 `tmux.rs`를 키로 쓰지 `tmux_watcher.rs`가 아니다. 따라서 `tmux_watcher.rs`만 건드리면 강제되지 **않는다.** 다만 `check_change_surface_line_counts`가 그 문서에 이름 붙은 frozen 경로를 `module-inventory.md`와 교차검사하고 **ghost 항목에서 하드 실패**한다(#3036). S1–S8 선례(change-surfaces.md:345-370)대로 자식 모듈 노트를 추가하라 — **비용은 한 문단, 실패 모드는 red main.**
+`check_agent_maintenance_docs.py:111-115`의 `DOC_TOUCH_RULES`는 `tmux.rs`를 키로 쓰지 [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)가 아니다. 따라서 [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)만 건드리면 강제되지 **않는다.** 다만 `check_change_surface_line_counts`가 그 문서에 이름 붙은 frozen 경로를 `module-inventory.md`와 교차검사하고 **ghost 항목에서 하드 실패**한다(#3036). S1–S8 선례(change-surfaces.md:345-370)대로 자식 모듈 노트를 추가하라 — **비용은 한 문단, 실패 모드는 red main.**
 
 ### 6.6 이 계획이 못 덮는 것
 
@@ -358,7 +358,7 @@ use crate::services::discord::tmux::advance_watcher_confirmed_end as _;
 
 ### **GO — S-A(W7b) 즉시, 단 블로커 1개 해소 조건.**
 
-**블로커(선행 필수)**: PR **#4972**가 OPEN이고 `tmux_watcher.rs` + `hotfile_ratchet.toml` + `audit_maintainability_giant_baseline.toml` + `ratchet_admission_history.toml`을 수정한다. #3016상 동시편집 금지이며 매니페스트 편집이 S-A와 라인 단위로 충돌한다. #4973이 #4972의 교차리뷰 판정을 **무동작**으로 기록. → **S-A 개시 전 #4972를 닫거나(또는 머지 후 supersede) 처리.** 유일한 진짜 블로커이며 절차적·당일 해소 가능.
+**블로커(선행 필수)**: PR **#4972**가 OPEN이고 [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) + `hotfile_ratchet.toml` + `audit_maintainability_giant_baseline.toml` + `ratchet_admission_history.toml`을 수정한다. #3016상 동시편집 금지이며 매니페스트 편집이 S-A와 라인 단위로 충돌한다. #4973이 #4972의 교차리뷰 판정을 **무동작**으로 기록. → **S-A 개시 전 #4972를 닫거나(또는 머지 후 supersede) 처리.** 유일한 진짜 블로커이며 절차적·당일 해소 가능.
 
 **블로커는 아니지만 S-A PR에서 반드시 처리**:
 - `check_test_lane_coverage.py` 실행 — 추출 모듈에 `#[cfg(test)] mod` **없어야** 함(§6.1)
@@ -375,8 +375,8 @@ use crate::services::discord::tmux::advance_watcher_confirmed_end as _;
 
 ## 구현 시 핵심 파일
 
-- `src/services/discord/tmux_watcher.rs` (핫파일; S-A는 `3425–3552` 이동)
+- [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) (핫파일; S-A는 `3425–3552` 이동)
 - `scripts/hotfile_ratchet.toml` (raw cap `3571`)
 - 당시 giant 기준선 비교 (prod cap `3571`)
 - `scripts/test_lane_coverage_baseline.txt` + `scripts/check_test_lane_coverage.py` (§6.1 하드 게이트)
-- `src/services/discord/tmux_watcher/liveness.rs`의 `relay_state_contract_refs` (W8을 제약하는 경로 결합 계약 앵커)
+- [T3 이전 liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/liveness.rs)의 `relay_state_contract_refs` (W8을 제약하는 경로 결합 계약 앵커)

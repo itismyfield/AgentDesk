@@ -21,7 +21,7 @@ There is no explicit `herdr && busy => hold` rule in the existing models. This i
 | Model action/value | Production coordinate / required design behavior |
 |---|---|
 | `HostReady`, `Drive` | `router/message_handler/intake_turn.rs:1109-1113,1751-1766` and `router/message_handler/provider_dispatch/owner_input.rs:1060-1086`: make the existing owned busy predicates/read host-aware. `intake_gate/busy_inject.rs:82-99` is the legacy offer and retains its Herdr exclusion; `owner_takes` keeps owner traffic on one path. |
-| `ObserveEarly`, `LegacyDiagnostic` | `intake_turn.rs:1551-1552`: observe an eligible common busy target before entering the legacy tmux diagnostic block. This is entry ordering, without a new host/readiness classification policy. |
+| `ObserveEarly`, `LegacyDiagnostic` | `intake_turn.rs`: observe an eligible common busy target before entering the legacy tmux diagnostic block. This is entry ordering, without a new host/readiness classification policy. |
 | `ClearState`, `ExistingIdle` | `claude/herdr_turn.rs:295,322,367`: a verified same-execution `awaited_clear` delegates to the existing Idle/cleared-source path in both main and the proposal. It must never be fed to strict Busy source validation. |
 | `OReady` | `tui_o/turn_mode.rs:41`, `tui_o/writer/host.rs:372`: confirmed transcript turn mode and a writer that currently accepts the channel are prerequisites for the Herdr extension. Configuration alone is insufficient. |
 | No extra answer observer | `tui_prompt_dedupe/injected_steer.rs:243-249`: confirmed O owns the row's answer. The design calls the existing owned busy path with no extra `until_done`/legacy busy observer. |
@@ -46,7 +46,7 @@ There is no explicit `herdr && busy => hold` rule in the existing models. This i
 
 | Model transition | Rust coordinate |
 |---|---|
-| `Effect` writes once and reaches sent, not settled | `Adapter::submit` in `src/services/claude_tui/host_input/busy/tmux.rs` and `Adapter::send` in `src/services/claude_tui/host_input/busy/herdr.rs` gate the paste and Enter. |
+| `Effect` writes once and reaches sent, not settled | `Adapter::submit` in [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/host_input/busy/tmux.rs) and `Adapter::send` in `src/services/claude_tui/host_input/busy/herdr.rs` gate the paste and Enter. |
 | `NativeProof` needs this submission's provider row | `transcript_submission` in `src/services/claude_tui/busy_inject.rs` checks the registered attempt, current transcript file and complete exact row after the pre-send offset. `await_receipt` bounds the wait. Live and queued legacy inputs share `run_claude` in `src/services/discord/health/turn_deliver/inject.rs`. |
 | `Settle` follows proof; uncertainty cannot resend | `run_with_owner` in `src/services/discord/queue_io/input_owner/effect.rs` marks delivery only for `Completion::Submitted`. Missing or mixed evidence leaves the owner Unknown; the existing deadline retains its original without replay. The model abstracts the polling window and custody deadline. |
 
@@ -181,8 +181,8 @@ Slice1은 기존 owner Busy route/IO를 같은 operation으로 옮기는 동작 
 | Transition | Code (`file:line`) | Before (`WrappedChromeGate`) | After (`None`) |
 |---|---|---|---|
 | HTTP entry `Drive` | `health/turn_deliver.rs:510` → `turn_deliver/inject.rs:408` (transcript busy), `:425` (Bound pane) | held | `may` |
-| Queued-head entry `Drive` | `queue_io/queued_head_inject.rs:82` → `inject/queued_provider.rs:51,71` → `inject.rs:841` | held | `may` |
-| Current execution (`target = generation`) | `inject/queued_support.rs:61` | unchanged | unchanged |
+| Queued-head entry `Drive` | `queue_io/queued_head_inject.rs:82` → `inject/queued_provider.rs:51,71` → `inject.rs` | held | `may` |
+| Current execution (`target = generation`) | `inject/queued_support.rs` | unchanged | unchanged |
 | Modal / draft (`blocked`) | `inject/herdr.rs` (`judge`: modal and composer checks) | unchanged | unchanged |
 | Live turn under the composer lock | `inject/herdr.rs` (`judge`: transcript only) | screen and transcript | transcript |
 | `Effect` / `NativeProof` / unknown result | `inject/herdr.rs:98,118,138` | unchanged | unchanged |

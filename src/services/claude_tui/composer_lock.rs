@@ -6,23 +6,8 @@
 //! waiting behind a normal turn's readiness phase.
 
 #[cfg(unix)]
-use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::Mutex;
-
-#[cfg(unix)]
-static SESSION_TURN_LOCKS: crate::services::tui_input::locks::KeyedMutexTable =
-    crate::services::tui_input::locks::KeyedMutexTable::new();
-
-#[cfg(unix)]
 static COMPOSER_MUTATION_LOCKS: crate::services::tui_input::locks::KeyedMutexTable =
     crate::services::tui_input::locks::KeyedMutexTable::new();
-
-/// Return the turn-lifetime lock for one hosted Claude pane.
-#[cfg(unix)]
-pub(crate) fn session_turn_lock(tmux_session_name: &str) -> Arc<Mutex<()>> {
-    SESSION_TURN_LOCKS.lock_arc(tmux_session_name)
-}
 
 /// Run one narrow composer mutation atomically with other mutations for the
 /// same pane. Readiness waits deliberately stay outside this helper so a normal

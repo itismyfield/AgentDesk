@@ -36,7 +36,7 @@ Four code paths can deliver provider output to Discord today:
 | Path | File | Role today |
 |------|------|------------|
 | `spawn_turn_bridge` | `turn_bridge/mod.rs` | Owns Discord-originated turns: placeholder edits, chunking, finalization, mailbox cleanup. Sets `relay_owner_kind = Watcher` for the live turn. |
-| `tmux_watcher` | `tmux_watcher.rs` | Tails the rollout/jsonl, relays output, post-terminal suppression, heartbeat-updates inflight, and has a *direct-send* path for TUI input it detects itself. |
+| `tmux_watcher` | [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) | Tails the rollout/jsonl, relays output, post-terminal suppression, heartbeat-updates inflight, and has a *direct-send* path for TUI input it detects itself. |
 | `SessionBoundDiscordRelaySink` (idle jsonl relay) | `session_relay_sink.rs` | `run_idle_jsonl_relay_loop` tails `matched.expected_rollout_path` for sessions with **no** active inflight (scheduled wakeups / idle background output). |
 | `tui_prompt_relay` | `tui_prompt_relay.rs` | Detects TUI-direct prompts (Claude hooks, Codex rollout scan, watcher fallback), holds `external_input_relay_lease` + `prompt_anchor`, and an idle-tail path that sends the response directly. |
 
@@ -216,7 +216,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   — killing the very session the higher-level session strategy
   selected for reuse (`resumed=true`, `tmux_alive=true`).
 - The same shape exists in `claude.rs` via
-  `classify_local_tmux_startup_plan` → `RecreateStaleSession` (claude.rs:1987,
+  `classify_local_tmux_startup_plan` → `RecreateStaleSession` (claude.rs,
   3313) and in `qwen.rs` (removed).
 - **Why the diagnosis agent's naive gate is wrong:** gating the kill behind
   `session_id.is_none()` (or `!resumed`) would *skip the kill but still fall
@@ -241,7 +241,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   relay** — the harm is watcher/pane churn plus the misleading conflation of
   *conversation-reuse* with *pane-recreate* in the logs.
 - The original incident's reason string (`stale local session cleanup before
-  recreate`) is the **wrapper** path (`codex.rs:2008`), which only kills when
+  recreate`) is the **wrapper** path (`codex.rs`), which only kills when
   `session_usable == false` (jsonl/input FIFO/`.sh` unresolvable for a live
   pane). When the files *are* resolvable the wrapper warm-follows-up with no
   kill.

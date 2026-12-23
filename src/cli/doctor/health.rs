@@ -208,17 +208,6 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             "check Postgres/SQLite availability and server logs".to_string(),
         ),
         // #4515 PR2: worker-local recovery circuit reasons.
-        ["worker_local_restart_budget_exhausted", worker] => reason(
-            WORKER,
-            Error,
-            ExplicitRestartRequired,
-            format!(
-                "worker-local worker {worker} exhausted its restart budget and is permanently stopped"
-            ),
-            format!(
-                "inspect dcserver logs for {worker} crash cause; the process exits for launchd KeepAlive restart unless the cross-process crash-loop guard held it"
-            ),
-        ),
         ["worker_local_loop_owned_terminated", worker] => reason(
             WORKER,
             Warning,
@@ -229,15 +218,6 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             format!(
                 "inspect dcserver logs for {worker}; a dcserver restart is required to recover it"
             ),
-        ),
-        ["worker_local_restart_flapping", worker, count] => reason(
-            WORKER,
-            Warning,
-            ReadOnly,
-            format!(
-                "worker-local worker {worker} restarted {count} time(s) within the budget window"
-            ),
-            format!("inspect dcserver logs for repeated {worker} exits"),
         ),
         _ => reason(
             "health",
@@ -426,33 +406,13 @@ mod health_classification_tests {
 
     #[test]
     fn worker_recovery_reason_codes_classify() {
-        // #4515 PR2: budget exhaustion is a fatal, restart-required error.
-        let exhausted =
-            classify_degraded_reason("worker_local_restart_budget_exhausted:github_sync");
-        assert_eq!(exhausted.subsystem, "worker_recovery");
-        assert_eq!(exhausted.severity, Severity::Error);
-        assert_eq!(exhausted.fix_safety, FixSafety::ExplicitRestartRequired);
-        assert!(exhausted.summary.contains("github_sync"));
-        assert_ne!(exhausted.summary, exhausted.raw);
-
-        // An un-migrated LoopOwned worker death is a warning needing a restart.
         let terminated =
-            classify_degraded_reason("worker_local_loop_owned_terminated:watcher_supervisor");
+            classify_degraded_reason("worker_local_loop_owned_terminated:cluster_heartbeat");
         assert_eq!(terminated.subsystem, "worker_recovery");
         assert_eq!(terminated.severity, Severity::Warning);
         assert_eq!(terminated.fix_safety, FixSafety::ExplicitRestartRequired);
-        assert!(terminated.summary.contains("watcher_supervisor"));
+        assert!(terminated.summary.contains("cluster_heartbeat"));
         assert_ne!(terminated.summary, terminated.raw);
-
-        // Flapping is read-only informational.
-        let flapping =
-            classify_degraded_reason("worker_local_restart_flapping:session_discovery:3");
-        assert_eq!(flapping.subsystem, "worker_recovery");
-        assert_eq!(flapping.severity, Severity::Warning);
-        assert_eq!(flapping.fix_safety, FixSafety::ReadOnly);
-        assert!(flapping.summary.contains("session_discovery"));
-        assert!(flapping.summary.contains('3'));
-        assert_ne!(flapping.summary, flapping.raw);
     }
 
     #[test]

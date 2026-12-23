@@ -109,7 +109,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
     pub(crate) use adk_runtime::services::observability;
-    pub(crate) use adk_runtime::services::pane_readiness;
     pub(crate) use adk_runtime::services::platform;
     pub(crate) use adk_runtime::services::process;
     pub(crate) use adk_runtime::services::process_boot;
@@ -117,14 +116,11 @@ pub mod services {
     pub(crate) use adk_runtime::services::provider_auth_profile;
     pub(crate) use adk_runtime::services::provider_cli;
     pub(crate) use adk_runtime::services::provider_usage;
-    pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_forwarding;
     pub(crate) use adk_runtime::services::session_host;
     pub(crate) use adk_runtime::services::settings;
     pub(crate) use adk_runtime::services::stream_json_cli;
-    pub(crate) use adk_runtime::services::termination_audit;
-    pub(crate) use adk_runtime::services::tmux_common;
-    pub(crate) use adk_runtime::services::tmux_diagnostics;
+
     pub(crate) use adk_runtime::services::tui_input;
     pub(crate) use adk_runtime::services::tui_o;
     pub(crate) use adk_runtime::services::tui_prompt_dedupe;
@@ -155,7 +151,6 @@ pub mod services {
     pub mod session_resume;
     pub mod session_selector_validity;
     pub mod stale_turn_reconciler;
-    pub mod tmux_turn_liveness;
     pub mod tool_output_guard;
     pub mod turn_cancel_finalizer;
     pub mod turn_cancel_queue_guard;
@@ -186,9 +181,6 @@ pub mod services {
     mod krx_config_tests {
         #[path = "krx_config_tests/logging_filter_tests.rs"]
         mod logging_filter_tests;
-        #[cfg(unix)]
-        #[path = "krx_config_tests/tmux_readiness_tests.rs"]
-        mod tmux_readiness_tests;
     }
 
     #[cfg(test)]

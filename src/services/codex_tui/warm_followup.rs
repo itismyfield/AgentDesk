@@ -1,434 +1,9 @@
-use crate::services::session_host;
-#[cfg(unix)]
-pub mod submit;
-#[cfg(unix)]
-use submit::settle_submit;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use submit::test_support::install_clear_end;
-
 pub(crate) mod evidence;
-pub use evidence::write_codex_tui_launch_options_evidence;
-use std::path::Path;
-use std::sync::mpsc::Sender;
-
-use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
-use crate::services::codex::CodexLaunchOptions;
-use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
-
-use super::host_input::{self, InputTarget};
-use super::input::{
-    CodexFollowupPromptSubmitOutcome, PromptReadinessKind, PromptReadinessSnapshot,
-};
-use super::session::{CodexTuiRolloutMarker, CodexTuiSessionSelection};
-
-const WARM_FOLLOWUP_ENV: &str = "AGENTDESK_CODEX_TUI_WARM_FOLLOWUP";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodexWarmFallbackReason {
-    RuntimeKindMismatch,
-    RolloutBindingMismatch,
-    LaunchOptionsChanged,
-    InputReadinessFailed,
-    SubmitFailed,
-}
-
-impl CodexWarmFallbackReason {
-    pub(crate) fn reason_code(self) -> &'static str {
-        match self {
-            Self::RuntimeKindMismatch => "runtime_kind_mismatch",
-            Self::RolloutBindingMismatch => "rollout_binding_mismatch",
-            Self::LaunchOptionsChanged => "launch_options_changed",
-            Self::InputReadinessFailed => "input_readiness_failed",
-            Self::SubmitFailed => "submit_failed",
-        }
-    }
-
-    pub(crate) fn reason_text(self) -> &'static str {
-        match self {
-            Self::RuntimeKindMismatch => "Codex TUI warm follow-up runtime kind mismatch",
-            Self::RolloutBindingMismatch => "Codex TUI warm follow-up rollout binding mismatch",
-            Self::LaunchOptionsChanged => "Codex TUI warm follow-up launch options changed",
-            Self::InputReadinessFailed => "Codex TUI warm follow-up input readiness failed",
-            Self::SubmitFailed => "Codex TUI warm follow-up submit failed",
-        }
-    }
-}
-
-pub enum CodexWarmFollowupOutcome {
-    Terminal(Result<(), String>),
-    Fallback(CodexWarmFallbackReason),
-    LegacyPath,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WarmEligibilitySignals {
-    force_fresh: bool,
-    session_exists: bool,
-    live_pane: bool,
-    resume_selected: bool,
-    runtime_kind_matches: bool,
-    rollout_binding_matches: bool,
-    launch_options_match: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WarmEligibilityDecision {
-    Eligible,
-    Fallback(CodexWarmFallbackReason),
-    LegacyPath,
-}
-
-fn decide_warm_eligibility(signals: WarmEligibilitySignals) -> WarmEligibilityDecision {
-    if signals.force_fresh
-        || !signals.session_exists
-        || !signals.live_pane
-        || !signals.resume_selected
-    {
-        return WarmEligibilityDecision::LegacyPath;
-    }
-    if !signals.runtime_kind_matches {
-        return WarmEligibilityDecision::Fallback(CodexWarmFallbackReason::RuntimeKindMismatch);
-    }
-    if !signals.rollout_binding_matches {
-        return WarmEligibilityDecision::Fallback(CodexWarmFallbackReason::RolloutBindingMismatch);
-    }
-    if !signals.launch_options_match {
-        return WarmEligibilityDecision::Fallback(CodexWarmFallbackReason::LaunchOptionsChanged);
-    }
-    WarmEligibilityDecision::Eligible
-}
-
-pub fn codex_tui_warm_followup_enabled() -> bool {
-    crate::utils::env_flag(WARM_FOLLOWUP_ENV, true)
-}
-
-fn paths_match(left: &Path, right: &Path) -> bool {
-    let left = std::fs::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
-    let right = std::fs::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
-    left == right
-}
-
-fn rollout_binding_matches(
-    selection: &CodexTuiSessionSelection,
-    marker: Option<&CodexTuiRolloutMarker>,
-) -> bool {
-    let (Some(marker), Some(selected_path), Some(selected_session_id)) = (
-        marker,
-        selection.rollout_path.as_deref(),
-        selection.selected_session_id.as_deref(),
-    ) else {
-        return false;
-    };
-    marker.session_id.as_deref() == Some(selected_session_id)
-        && paths_match(&marker.rollout_path, selected_path)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WarmInputDecision {
-    ReusePane,
-    Fallback(CodexWarmFallbackReason),
-}
-
-fn decide_warm_input(snapshot: &PromptReadinessSnapshot) -> WarmInputDecision {
-    if snapshot.live_marker() {
-        WarmInputDecision::ReusePane
-    } else {
-        WarmInputDecision::Fallback(CodexWarmFallbackReason::InputReadinessFailed)
-    }
-}
-
-fn pre_enter_failure_allows_fallback(
-    rollout_len_before_submit: u64,
-    rollout_len_after_submit: Option<u64>,
-) -> bool {
-    rollout_len_after_submit == Some(rollout_len_before_submit)
-}
-
-fn log_fallback(tmux_session_name: &str, reason: CodexWarmFallbackReason, detail: &str) {
-    tracing::warn!(
-        tmux_session_name,
-        fallback_reason = reason.reason_code(),
-        detail,
-        "Codex TUI warm follow-up falling back to one cold resume launch"
-    );
-}
-
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn try_codex_tui_warm_followup(
-    selection: &CodexTuiSessionSelection,
-    launch_options: &CodexLaunchOptions,
-    force_fresh: bool,
-    session_exists: bool,
-    live_pane: bool,
-    prompt: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-    report_channel_id: Option<u64>,
-) -> CodexWarmFollowupOutcome {
-    if super::verified_hold::existing_incarnation(tmux_session_name) {
-        return CodexWarmFollowupOutcome::Terminal(super::verified_hold::wait_for_cancel(
-            tmux_session_name,
-            cancel_token.as_ref(),
-        ));
-    }
-    let target = InputTarget::legacy_tmux(tmux_session_name);
-    warm_followup_on(
-        &target,
-        WarmFollowupRequest {
-            selection,
-            launch_options,
-            force_fresh,
-            session_exists,
-            live_pane,
-            prompt,
-            sender,
-            cancel_token,
-            report_channel_id,
-        },
-    )
-}
-
-/// Turn inputs for [`warm_followup_on`], everything except the input target.
-#[cfg(unix)]
-struct WarmFollowupRequest<'a> {
-    selection: &'a CodexTuiSessionSelection,
-    launch_options: &'a CodexLaunchOptions,
-    force_fresh: bool,
-    session_exists: bool,
-    live_pane: bool,
-    prompt: &'a str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    report_channel_id: Option<u64>,
-}
-
-/// Warm follow-up on `target`: only a confirmed tmux session is reused, killed
-/// or handed back for a relaunch.
-#[cfg(unix)]
-fn warm_followup_on(
-    target: &InputTarget,
-    request: WarmFollowupRequest<'_>,
-) -> CodexWarmFollowupOutcome {
-    let WarmFollowupRequest {
-        selection,
-        launch_options,
-        force_fresh,
-        session_exists,
-        live_pane,
-        prompt,
-        sender,
-        cancel_token,
-        report_channel_id,
-    } = request;
-    let tmux_session_name = match target.tmux_session() {
-        Ok(session) => session,
-        Err(refusal) => {
-            let run = host_input::InputRun::Refused(refusal);
-            return CodexWarmFollowupOutcome::Terminal(Err(host_input::LEGACY_INPUT.refusal(&run)));
-        }
-    };
-    let marker = super::session::read_codex_tui_rollout_marker(tmux_session_name);
-    let launch_options_judgement = evidence::judge(tmux_session_name, launch_options, None);
-    let eligibility = decide_warm_eligibility(WarmEligibilitySignals {
-        force_fresh,
-        session_exists,
-        live_pane,
-        resume_selected: selection.resume,
-        runtime_kind_matches: crate::services::tmux_common::resolve_tmux_runtime_kind_marker(
-            tmux_session_name,
-        ) == Some(RuntimeHandoffKind::CodexTui),
-        rollout_binding_matches: rollout_binding_matches(selection, marker.as_ref()),
-        launch_options_match: launch_options_judgement.is_ok(),
-    });
-    match eligibility {
-        WarmEligibilityDecision::LegacyPath => return CodexWarmFollowupOutcome::LegacyPath,
-        WarmEligibilityDecision::Fallback(
-            reason @ CodexWarmFallbackReason::LaunchOptionsChanged,
-        ) => {
-            if let Err(mismatch) = &launch_options_judgement {
-                mismatch.log(
-                    tmux_session_name,
-                    "Codex TUI warm follow-up falling back to one cold resume launch",
-                );
-            }
-            return CodexWarmFollowupOutcome::Fallback(reason);
-        }
-        WarmEligibilityDecision::Fallback(reason) => {
-            log_fallback(tmux_session_name, reason, "eligibility gate rejected reuse");
-            return CodexWarmFollowupOutcome::Fallback(reason);
-        }
-        WarmEligibilityDecision::Eligible => {}
-    }
-
-    crate::services::codex::wire_cancel_token_to_tmux_session(
-        cancel_token.as_ref(),
-        tmux_session_name,
-    );
-    if let Err(error) = super::input::wait_until_codex_tui_input_ready(
-        tmux_session_name,
-        PromptReadinessKind::Followup,
-        cancel_token.as_ref(),
-    ) {
-        if super::input::is_prompt_ready_cancelled_error(&error) {
-            return CodexWarmFollowupOutcome::Terminal(Ok(()));
-        }
-        let snapshot = super::input::prompt_readiness_snapshot(tmux_session_name);
-        let reason = match decide_warm_input(&snapshot) {
-            WarmInputDecision::Fallback(reason) => reason,
-            WarmInputDecision::ReusePane => CodexWarmFallbackReason::InputReadinessFailed,
-        };
-        log_fallback(tmux_session_name, reason, &error);
-        return CodexWarmFollowupOutcome::Fallback(reason);
-    }
-    if cancel_requested(cancel_token.as_deref()) {
-        return CodexWarmFollowupOutcome::Terminal(Ok(()));
-    }
-    let ready_snapshot = super::input::prompt_readiness_snapshot(tmux_session_name);
-    if let WarmInputDecision::Fallback(reason) = decide_warm_input(&ready_snapshot) {
-        log_fallback(
-            tmux_session_name,
-            reason,
-            "strict post-wait pane snapshot rejected reuse",
-        );
-        return CodexWarmFollowupOutcome::Fallback(reason);
-    }
-
-    let rollout_path = selection
-        .rollout_path
-        .as_deref()
-        .expect("eligible warm follow-up has a rollout path");
-    let session_id = selection
-        .selected_session_id
-        .as_deref()
-        .expect("eligible warm follow-up has a session id");
-    let rollout_len_before_submit = match std::fs::metadata(rollout_path) {
-        Ok(metadata) => metadata.len(),
-        Err(error) => {
-            let reason = CodexWarmFallbackReason::RolloutBindingMismatch;
-            log_fallback(tmux_session_name, reason, &error.to_string());
-            return CodexWarmFollowupOutcome::Fallback(reason);
-        }
-    };
-    let start_offset = rollout_len_before_submit.max(
-        marker
-            .as_ref()
-            .and_then(|marker| marker.rollout_start_offset)
-            .unwrap_or(0),
-    );
-    // Held until this handoff's tail returns; an input seen first waits for its turn.
-    let _handoff = claim_handoff(tmux_session_name, prompt, report_channel_id);
-
-    if let Err(error) = preflight_warm_effect(tmux_session_name, report_channel_id, launch_options)
-    {
-        return CodexWarmFollowupOutcome::Terminal(Err(error));
-    }
-    let outcome = super::input::submit_codex_followup_prompt(
-        tmux_session_name,
-        prompt,
-        cancel_token.as_deref(),
-    );
-    if let Some(settled) = settle_submit(
-        tmux_session_name,
-        outcome,
-        rollout_path,
-        rollout_len_before_submit,
-        prompt,
-        report_channel_id,
-    ) {
-        return settled;
-    }
-
-    let at = (rollout_path, start_offset, session_id);
-    let tail = tail_to_end(at, sender, cancel_token, tmux_session_name, prompt);
-    CodexWarmFollowupOutcome::Terminal(tail)
-}
-
-/// Reserves the Discord handoff and records the prompt and its channel before the submit they guard.
-#[cfg(unix)]
-fn claim_handoff(
-    tmux: &str,
-    prompt: &str,
-    channel: Option<u64>,
-) -> crate::services::tui_prompt_dedupe::HandoffGuard {
-    use crate::services::tui_prompt_dedupe as dedupe;
-    let handoff = dedupe::reserve_discord_handoff(ProviderKind::Codex.as_str(), tmux, prompt);
-    dedupe::record_discord_originated_prompt(ProviderKind::Codex.as_str(), tmux, prompt);
-    if let Some(channel) = channel {
-        dedupe::register_tmux_channel(tmux, channel);
-    }
-    handoff
-}
-
-/// Tails a submitted turn's rollout to its end on `sender`, then hands the pane to the watcher.
-#[cfg(unix)]
-fn tail_to_end(
-    (rollout, start, session): (&Path, u64, &str),
-    sender: Sender<StreamMessage>,
-    cancel: Option<std::sync::Arc<CancelToken>>,
-    tmux: &str,
-    prompt: &str,
-) -> Result<(), String> {
-    let alive = || host_input::legacy_pane_alive(tmux);
-    let tail = super::rollout_tail::tail_warm_followup_rollout_for_tmux;
-    match tail(
-        rollout,
-        start,
-        session,
-        sender.clone(),
-        cancel.clone(),
-        alive,
-        tmux,
-        prompt,
-    ) {
-        Ok(tail) => {
-            crate::services::codex::emit_codex_tui_post_tail_handoff(tail, sender, cancel, tmux)
-        }
-        Err(_) if cancel_requested(cancel.as_deref()) => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-/// The owner's idle submit observed as this follow-up observes its own: handoff, dedupe and
-/// channel records come before that submit, then the rollout is tailed to its end on `sender`.
-#[cfg(unix)]
-pub fn owner_observer(
-    (tmux, prompt, channel): (&str, &str, u64),
-    (session_id, working_dir): (Option<&str>, &Path),
-    sender: Sender<StreamMessage>,
-    cancel: std::sync::Arc<CancelToken>,
-) -> Option<Box<dyn FnOnce() -> Result<(), String> + Send>> {
-    crate::services::codex::wire_cancel_token_to_tmux_session(Some(&cancel), tmux);
-    let selection = super::session::resolve_codex_tui_session(session_id, working_dir, None, false);
-    let (rollout, session) = (selection.rollout_path?, selection.selected_session_id?);
-    let start = std::fs::metadata(&rollout).ok()?.len();
-    let handoff = claim_handoff(tmux, prompt, Some(channel));
-    let (tmux, prompt) = (tmux.to_string(), prompt.to_string());
-    Some(Box::new(move || {
-        let _handoff = handoff;
-        let at = (rollout.as_path(), start, session.as_str());
-        tail_to_end(at, sender, Some(cancel), &tmux, &prompt)
-    }))
-}
-
-#[cfg(unix)]
-fn preflight_warm_effect(
-    tmux: &str,
-    channel: Option<u64>,
-    options: &CodexLaunchOptions,
-) -> Result<(), String> {
-    match crate::services::codex::tui_preflight(tmux, channel, options, None)
-        .map_err(|error| error.to_string())?
-    {
-        "verified" => Err(crate::services::codex::CodexTuiLaunchRefused::UnprovedPane.to_string()),
-        _ => Ok(()),
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::codex::CodexLaunchOptions;
 
     struct EnvRestore {
         key: &'static str,
@@ -450,22 +25,6 @@ mod tests {
                 Some(value) => unsafe { std::env::set_var(self.key, value) },
                 None => unsafe { std::env::remove_var(self.key) },
             }
-        }
-    }
-
-    #[test]
-    fn kill_switch_defaults_on_and_zero_disables() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _restore = EnvRestore::capture(WARM_FOLLOWUP_ENV);
-        unsafe { std::env::remove_var(WARM_FOLLOWUP_ENV) };
-        assert!(codex_tui_warm_followup_enabled());
-        unsafe { std::env::set_var(WARM_FOLLOWUP_ENV, "0") };
-        assert!(!codex_tui_warm_followup_enabled());
-        for value in ["false", " NO ", "Off"] {
-            unsafe { std::env::set_var(WARM_FOLLOWUP_ENV, value) };
-            assert!(!codex_tui_warm_followup_enabled(), "{value}");
         }
     }
 
@@ -501,213 +60,79 @@ mod tests {
     #[test]
     fn launch_options_mismatch_names_missing_and_each_changed_field() {
         let (_lock, _dir, _restore) = isolated_launch_evidence_env();
-        let tmux = "AgentDesk-codex-warm-evidence";
+        let key = "AgentDesk-codex-warm-evidence";
+        let nonce = "herdr-launch";
 
-        use evidence::{LaunchOptionsMismatch, judge};
+        use evidence::{LaunchOptionsMismatch, LaunchOptionsSnapshot};
+        let judge = |options: &CodexLaunchOptions, nonce: &str| {
+            evidence::judge_snapshot(key, &LaunchOptionsSnapshot::of(options), nonce)
+        };
         let first = launched_options("turn one")
             .with_developer_instructions(Some("initial"))
             .with_add_dirs(&["/fixture/private-dir-before"]);
         let next = launched_options("turn two")
             .with_resume_session_id(Some("session-one"))
             .with_add_dirs(&["/fixture/private-dir-before"]);
-        for nonce in [None, Some("herdr-launch")] {
-            let key = format!("{tmux}-{}", nonce.unwrap_or("tmux"));
-            assert_eq!(
-                judge(&key, &first, nonce),
-                Err(LaunchOptionsMismatch::Missing)
-            );
-            super::super::session::write_codex_tui_launch_options_fingerprint(&key, "").unwrap();
-            assert_eq!(judge(&key, &first, nonce).unwrap_err().kind(), "unreadable");
-            match nonce {
-                None => write_codex_tui_launch_options_evidence(&key, &first).unwrap(),
-                Some(_) => evidence::write(&key, &first, nonce).unwrap(),
-            }
-            assert_eq!(judge(&key, &next, nonce), Ok(()));
-            if nonce.is_some() {
-                assert_eq!(
-                    judge(&key, &next, Some("other")),
-                    Err(LaunchOptionsMismatch::Foreign)
-                );
-            }
-            let changed = next
-                .clone()
-                .with_model(Some("gpt-6-sol"))
-                .with_reasoning_effort(Some("high"))
-                .with_compact_token_limit(Some(272_000))
-                .with_readonly_mode(true)
-                .with_fast_mode_enabled(Some(false))
-                .with_goals_enabled(Some(true))
-                .with_cwd(Some("/tmp/another"))
-                .with_add_dirs(&["/fixture/private-dir-after"]);
-            let mismatch = judge(&key, &changed, nonce).unwrap_err();
-            assert_eq!(mismatch.kind(), "changed");
-            assert_eq!(
-                mismatch.changed_field_names(),
-                Some(vec![
-                    "add_dir",
-                    "compact_token_limit",
-                    "cwd",
-                    "fast_mode_enabled",
-                    "goals_enabled",
-                    "model",
-                    "readonly_mode",
-                    "reasoning_effort"
-                ])
-            );
-            let detail = mismatch.detail_log();
-            for expected in [
-                "add_dir: <redacted> -> <redacted>",
-                "compact_token_limit: 217600 -> 272000",
-                "cwd: <redacted> -> <redacted>",
-                "model: gpt-6-luna -> gpt-6-sol",
-                "reasoning_effort: <none> -> high",
-                "readonly_mode: false -> true",
-            ] {
-                assert!(detail.contains(expected), "{detail}");
-            }
-            for hidden in [
-                "/fixture/private-dir-before",
-                "/fixture/private-dir-after",
-                "/tmp/work",
-                "/tmp/another",
-            ] {
-                assert!(!detail.contains(hidden), "{detail}");
-                assert!(!format!("{mismatch:?}").contains(hidden));
-            }
-
-            let custom = next
-                .clone()
-                .with_model(Some("private-model-selector"))
-                .with_reasoning_effort(Some("private-effort-value"));
-            let custom = judge(&key, &custom, nonce).unwrap_err();
-            assert_eq!(
-                custom.detail_log(),
-                "model: gpt-6-luna -> <redacted>; reasoning_effort: <none> -> <redacted>"
-            );
-        }
-    }
-}
-
-#[cfg(unix)]
-pub(crate) struct VerifiedWarmRequest<'a> {
-    pub tmux: &'a str,
-    pub channel: u64,
-    pub session_id: &'a str,
-    pub cwd: &'a Path,
-    pub prompt: &'a str,
-    pub options: &'a CodexLaunchOptions,
-    pub token: std::sync::Arc<CancelToken>,
-    pub sender: Sender<StreamMessage>,
-}
-
-/// The exact warm path keeps its incarnation and never falls through to relaunch or cleanup.
-#[cfg(unix)]
-pub(crate) fn verified_warm(request: VerifiedWarmRequest<'_>) -> Result<(), String> {
-    let tmux_session_name = request.tmux;
-    let lock = crate::services::codex::codex_tui_session_turn_lock(tmux_session_name);
-    let _turn = lock.lock().unwrap_or_else(|error| error.into_inner());
-    let token = std::sync::Arc::clone(&request.token);
-    let result = verified_warm_inner(request);
-    if let Err(error) = &result {
-        #[cfg(any(test, feature = "test-support"))]
-        actual_boundary(&format!("held:{error}"));
-        tracing::warn!(
-            tmux_session_name,
-            error,
-            "verified warm evidence held; preserving pane"
+        assert_eq!(judge(&first, nonce), Err(LaunchOptionsMismatch::Missing));
+        super::super::session::write_codex_tui_launch_options_fingerprint(key, "").unwrap();
+        assert_eq!(judge(&first, nonce).unwrap_err().kind(), "unreadable");
+        evidence::write_snapshot(key, &LaunchOptionsSnapshot::of(&first), nonce).unwrap();
+        assert_eq!(judge(&next, nonce), Ok(()));
+        assert_eq!(judge(&next, "other"), Err(LaunchOptionsMismatch::Foreign));
+        let changed = next
+            .clone()
+            .with_model(Some("gpt-6-sol"))
+            .with_reasoning_effort(Some("high"))
+            .with_compact_token_limit(Some(272_000))
+            .with_readonly_mode(true)
+            .with_fast_mode_enabled(Some(false))
+            .with_goals_enabled(Some(true))
+            .with_cwd(Some("/tmp/another"))
+            .with_add_dirs(&["/fixture/private-dir-after"]);
+        let mismatch = judge(&changed, nonce).unwrap_err();
+        assert_eq!(mismatch.kind(), "changed");
+        assert_eq!(
+            mismatch.changed_field_names(),
+            Some(vec![
+                "add_dir",
+                "compact_token_limit",
+                "cwd",
+                "fast_mode_enabled",
+                "goals_enabled",
+                "model",
+                "readonly_mode",
+                "reasoning_effort"
+            ])
         );
-        return super::verified_hold::wait_for_cancel(tmux_session_name, Some(&token));
-    }
-    result
-}
-
-#[cfg(unix)]
-fn verified_warm_inner(request: VerifiedWarmRequest<'_>) -> Result<(), String> {
-    use crate::services::tui_prompt_dedupe::codex_verified::VerifiedSourceSnapshot;
-    let source =
-        session_host::with_tmux_source_authority(request.tmux, VerifiedSourceSnapshot::capture)
-            .map_err(|error| error.to_string())?;
-    if request.tmux != super::canary::CANARY_TMUX
-        || request.channel != super::canary::CANARY_CHANNEL
-        || source.context().channel_id != Some(request.channel)
-        || source.execution().source.session_id != request.session_id
-        || !super::rollout_tail::rollout_file_matches_cwd(
-            &source.execution().source.path,
-            request.cwd,
-        )
-        || evidence::judge(request.tmux, request.options, None).is_err()
-        || crate::services::tmux_common::resolve_tmux_runtime_kind_marker(request.tmux)
-            != Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui)
-    {
-        return Err("verified warm incarnation mismatch".into());
-    }
-    crate::services::codex::verified_warm_preflight(request.options, source.context())
-        .map_err(|reason| format!("verified warm ineligible: {reason:?}"))?;
-    let start = std::fs::metadata(&source.execution().source.path)
-        .map_err(|error| error.to_string())?
-        .len();
-    let guard = |send: &mut dyn FnMut() -> host_input::InputRun| {
-        let refused = || host_input::InputRun::Refused(host_input::InputRefusal::Conflict);
-        let Ok(eligibility) =
-            crate::services::codex::verified_warm_preflight(request.options, source.context())
-        else {
-            return refused();
-        };
-        session_host::with_tmux_source_authority(request.tmux, |authority| {
-            if source.recheck(authority).is_err()
-                || eligibility.recheck().is_err()
-                || cancel_requested(Some(request.token.as_ref()))
-            {
-                return refused();
-            }
-            send()
-        })
-    };
-    let submitted = super::host_input::submit_verified_followup(
-        request.tmux,
-        request.prompt,
-        request.token.as_ref(),
-        &guard,
-    );
-    if !matches!(
-        submitted,
-        super::input::CodexFollowupPromptSubmitOutcome::Submitted
-    ) {
-        return Err(format!("verified prompt submission: {submitted:?}"));
-    }
-    super::execution_end::producer::warm_bound(Some(request.channel), request.tmux);
-    let sender = request.sender.clone();
-    let token = std::sync::Arc::clone(&request.token);
-    let tail = super::rollout_tail::tail_warm_followup_rollout_for_tmux(
-        &source.execution().source.path,
-        start,
-        request.session_id,
-        request.sender,
-        Some(request.token),
-        || session_host::legacy_collapse::tmux_live_pane_bool(request.tmux),
-        request.tmux,
-        request.prompt,
-    )?;
-    crate::services::codex::emit_codex_tui_post_tail_handoff(
-        tail,
-        sender,
-        Some(token),
-        request.tmux,
-    )
-}
-
-#[cfg(any(test, feature = "test-support"))]
-type ActualBoundary = Box<dyn FnMut(&str)>;
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    pub static ACTUAL_BOUNDARY: std::cell::RefCell<Option<ActualBoundary>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn actual_boundary(stage: &str) {
-    ACTUAL_BOUNDARY.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().as_mut() {
-            hook(stage);
+        let detail = mismatch.detail_log();
+        for expected in [
+            "add_dir: <redacted> -> <redacted>",
+            "compact_token_limit: 217600 -> 272000",
+            "cwd: <redacted> -> <redacted>",
+            "model: gpt-6-luna -> gpt-6-sol",
+            "reasoning_effort: <none> -> high",
+            "readonly_mode: false -> true",
+        ] {
+            assert!(detail.contains(expected), "{detail}");
         }
-    });
+        for hidden in [
+            "/fixture/private-dir-before",
+            "/fixture/private-dir-after",
+            "/tmp/work",
+            "/tmp/another",
+        ] {
+            assert!(!detail.contains(hidden), "{detail}");
+            assert!(!format!("{mismatch:?}").contains(hidden));
+        }
+
+        let custom = next
+            .clone()
+            .with_model(Some("private-model-selector"))
+            .with_reasoning_effort(Some("private-effort-value"));
+        let custom = judge(&custom, nonce).unwrap_err();
+        assert_eq!(
+            custom.detail_log(),
+            "model: gpt-6-luna -> <redacted>; reasoning_effort: <none> -> <redacted>"
+        );
+    }
 }

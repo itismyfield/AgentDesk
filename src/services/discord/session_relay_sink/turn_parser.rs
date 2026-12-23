@@ -4,7 +4,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_backend::StreamLineState;
 use std::collections::VecDeque;
 
-use super::super::tmux::{WatcherToolState, process_watcher_lines};
+use super::super::turn_finalizer::transcript_lines::{WatcherToolState, process_watcher_lines};
 use super::task_notification_context;
 
 mod read_source_marks;
@@ -176,7 +176,7 @@ impl SessionRelayParser {
             // can authorize native delivery; the sink replays that source range.
             if frame.terminal_consumed_end.is_none()
                 && frame.relay_range.is_none()
-                && super::super::tmux::tmux_output_stream::is_native_codex_payload(
+                && super::super::native_codex::is_native_codex_payload(
                     &frame.binding.provider,
                     &frame.payload,
                 )

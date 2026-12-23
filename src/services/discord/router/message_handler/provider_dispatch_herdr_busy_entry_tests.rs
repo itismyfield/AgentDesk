@@ -35,16 +35,6 @@ thread_local! {
     static WORKER_GUARDS: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-// Restore PATH before discarding this fixture's process-wide probe answer.
-struct ScopedTmuxPath(Option<Guard>);
-
-impl Drop for ScopedTmuxPath {
-    fn drop(&mut self) {
-        drop(self.0.take());
-        crate::services::platform::tmux::invalidate_availability_cache();
-    }
-}
-
 struct SourceHost {
     io: Arc<TestHost>,
     shared: Arc<SharedData>,
@@ -125,7 +115,7 @@ struct Intake {
         crate::config_live_reload::TestLiveGuard,
     ),
     _routing: Guard,
-    _tmux: ScopedTmuxPath,
+    _tmux: Guard,
     _boot: test_override::ChannelsGuard,
 }
 
@@ -356,10 +346,7 @@ impl Intake {
         )
         .unwrap();
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let no_tmux = ScopedTmuxPath(Some(Guard::prepend_path_after_shared_test_env_lock(
-            fx.cwd.path(),
-        )));
-        crate::services::platform::tmux::invalidate_availability_cache();
+        let no_tmux = Guard::prepend_path_after_shared_test_env_lock(fx.cwd.path());
         let session_hosts_guard = crate::config::session_hosts::force_config_for_test(&config);
         crate::config_live_reload::install(config.clone());
         let boot = BootChannels::validate(&config)
@@ -1299,6 +1286,23 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
         http_start::finish_answer(&started.path, &started.session, 1);
         source_input_settled(&intake, &next_original, &heads).await;
         source_input_settled(&intake, &original, &heads).await;
+        use crate::services::turn_orchestrator::{queued_head::v2::source_admission::Admitted, v2_queue};
+        let channel = ChannelId::new(CHANNEL);
+        let context = discord::queue_persistence_context(&intake.shared, &ProviderKind::Claude, channel);
+        let (path, namespace) = v2_queue(&context, channel).unwrap();
+        intake.mailbox.v2_adopt(path, namespace).await.unwrap();
+        for duplicate in [&original, &next_original] {
+            assert_eq!(
+                intake.mailbox
+                    .v2_admit_ticket((*duplicate).clone(), AdmissionTicket::new().as_str().to_owned())
+                    .await.unwrap(),
+                Admitted::Duplicate,
+            );
+        }
+        let next = intake.mailbox
+            .v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.front()))
+            .await.unwrap();
+        assert!(next.is_none());
         assert_eq!(fx.rig.sends(), sends);
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
         let tmux = crate::config::runtime_root()

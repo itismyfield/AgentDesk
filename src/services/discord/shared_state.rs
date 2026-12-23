@@ -42,7 +42,6 @@ pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
 /// Catch-up, restart and recovery operations installed by the runtime bootstrap.
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
-    pub idle_tmux_repair_ready_for_input: fn(&ProviderKind, u64, &str) -> bool,
     #[cfg(unix)]
     pub consent_endpoint: fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
 }
@@ -540,8 +539,6 @@ pub fn clear_codex_goals_reset_pending_for_channel(
         .is_some()
 }
 
-type PendingStartResume = Box<dyn FnOnce(&Arc<SharedData>) + Send>;
-
 /// #3038 cluster E — restart-lifecycle state: per-channel recovery/reconcile
 /// bookkeeping for the current boot, restart/shutdown drain flags, and the
 /// process-global active/finalizing/shutdown counters.
@@ -553,7 +550,6 @@ type PendingStartResume = Box<dyn FnOnce(&Arc<SharedData>) + Send>;
 /// and break the deferred-restart / shutdown barrier arithmetic.
 pub struct RestartLifecycle {
     pub restoring_inputs: std::sync::atomic::AtomicBool,
-    pub pending_starts: std::sync::Mutex<Vec<PendingStartResume>>,
     pub channel_recovery: std::sync::OnceLock<dashmap::DashMap<ChannelId, Vec<RestartWork>>>,
     pub replay_restart:
         std::sync::OnceLock<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,

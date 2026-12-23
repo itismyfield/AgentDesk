@@ -30,7 +30,7 @@ DETAIL = {"boot_incarnation": "boot-1", "status": "healthy", "fully_recovered": 
           "tui_o_writer_readiness": [{"provider": "claude", "channel_id": "20", "accepts": True}], "herdr": HERDR,
           "release_source": {"node_hostname": "host", "deployed_repo_head": HEAD}}
 RUNNING = {"channel": "20", "provider": "claude", "state": "bound", "input_hold": None, "pane": "provider_running",
-           "launch_evidence": "recorded", "nonce": "n1"}
+           "pane_id": "p1", "launch_evidence": "recorded", "nonce": "n1"}
 RESOURCE = {"guild": "1", "parents": ["20", "30"], "bot_set": ["4"]}
 CONTRACT = {"busy_basis": None, "placement": None, "operation": "clear_and_turns", "occurrence": 1}
 SESSION = "AgentDesk-claude-adk-claude-tui-2-e2e"
@@ -247,6 +247,8 @@ class Driver(Fixture):
                     if index == 2:
                         client.send("20", "!clear")
                         session.append(self.root / f"session-{len(posted.sent)}.jsonl")
+                        write_json(self.root / "herdr-status.json", {"executions": [
+                            {**RUNNING, "provider": cell.split("-")[0], "pane_id": "p2", "nonce": "n2"}], "other_input_holds": []})
                     client.send("20", f"say {marker}")
                     row["marker_counts"][marker] = 1
                     kind = dict(enumerate(answers)).get(index)
@@ -257,6 +259,9 @@ class Driver(Fixture):
                     else:
                         lines(session[-1], asked(marker), *([] if kind == "silent" else [
                             claude(turn_id, output_tokens=500 if kind == "huge" else 2, cache_read_input_tokens=500 if kind == "cached" else 3)]))
+                    if args.cell.endswith("-herdr"):
+                        row.setdefault("herdr_turn_lineage", {})[marker.rstrip("]").rsplit(":", 1)[-1]] = (
+                            driver.herdr.observe(driver, args))
                     if stray and index == 0:
                         client.send("20", stray)
                 except turn_gate.Stop as stop:

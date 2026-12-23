@@ -251,7 +251,7 @@ class ReviewFindings(unittest.TestCase):
                     self.assertRaisesRegex(driver.HarnessEvidenceError, "Discord"):
                 judge({"thread_session_started": True}, record)
         root = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios"
-        e14 = next(s for s in driver.load_scenarios(root, cell="claude-tui") if s["id"] == "E-14")
+        e14 = next(s for s in driver.load_scenarios(root / "retired", cell="claude-tui") if s["id"] == "E-14")
         self.assertIn("send_discord_prompt", e14["steps"][0])
 
 
@@ -265,9 +265,8 @@ class Loader(unittest.TestCase):
                 driver.validate_scenario_schema({"assertions": [spec]})
         root = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios"
         loaded = {s["id"]: s for s in driver.load_scenarios(root, cell="claude-tui")}
-        ops = {sid: {next(iter(spec)) for spec in loaded[sid]["assertions"]} for sid in ("E-63", "E-14")}
-        self.assertLessEqual({"reaction_history", "busy_injection_within"}, ops["E-63"])
-        self.assertLessEqual({"thread_session_started", "session_host"}, ops["E-14"])
+        operations = {next(iter(spec)) for spec in loaded["E-63"]["assertions"]}
+        self.assertLessEqual({"reaction_history", "busy_injection_within"}, operations)
 
 
 ORIGIN = "[origin=operational_alert]"

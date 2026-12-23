@@ -55,11 +55,6 @@ impl Log {
             .matches(text)
             .count()
     }
-
-    #[cfg(unix)]
-    pub(super) fn contents(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
 }
 
 struct PgOutage {
@@ -1737,28 +1732,6 @@ async fn missing_halt_durable_binding_retries_once_pg() {
         "::missing_halt_durable_binding_retries_once_pg"
     )) {
         scenario("gateway", Wake::Binding).await;
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn missing_halt_fresh_input_breaks_writer_cycle_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_halt_fresh_input_breaks_writer_cycle_pg"
-    )) {
-        super::fresh_input_after_halt(false).await;
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn missing_halt_clear_waits_for_successor_binding_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_halt_clear_waits_for_successor_binding_pg"
-    )) {
-        super::fresh_input_after_halt(true).await;
     }
 }
 

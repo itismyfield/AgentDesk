@@ -94,12 +94,12 @@ YAML의 timeout 합이나 약 3.3시간이라는 과거 명세 합
 | 묶음 | 고정 목록·조합 | 입력/턴/시간 근거와 주기 |
 | --- | --- | --- |
 | P: 배포 SHA 핵심 | E-50(Claude/Herdr/channel), E-51(Codex/Herdr/channel), R-marker(Claude/tmux/channel/busy), R-inject(Claude/Herdr/channel/native-busy/no-managed-or-external-holder), R-fresh(Claude/tmux/thread/primary-no-slots), R-host(Claude/Herdr/thread/primary-no-slots, busy 후속·취소 포함) | 기존 둘은 작업 prompt 6개; 신규는 A+B, A+B, 첫 입력, A+B로 **계획상 7개**, 합 13개. busy 합류가 성공하면 계획상 native 턴 10개지만 **실제 턴 미실측**. 기존 둘의 시간 proxy만 있고 전체는 unknown. 배포 완료 이벤트당 중복 제거한 요청 1개, 자동 실행은 실측 활성화 뒤 |
-| R1: 기본 relay | E-1, E-2, E-3, E-5, E-15; 지원하는 두 TUI provider, host를 회차별 tmux/Herdr 교대 | n=0, 실제 턴/시간/token unknown |
-| R2: 입력·본문·로컬 제어 | E-16, E-20, E-22, E-23, E-52, E-64; YAML cells와 실제 capability의 교집합 | n=0. E-20은 같은 세션에 입력 동시 도착이며 provider 활성 턴 2개를 요구하는 E-11과 다름 |
-| R3: 직접 TUI·압축·모델 | E-4, E-6, E-7, E-10, E-21, E-37, E-68; tmux TUI 및 YAML의 provider만 | n=0; Herdr에 tmux-only 키 검사를 N/A로 바꿔 전체 PASS하지 않음 |
-| R4: 복원·중단 | E-8, E-9, E-12, E-14, E-17, E-18, E-19, E-30, E-31, E-54, E-63 | n=0; E-17은 matrix 전용으로 adapter가 필요. 재시작/취소는 #8124 소유 instance만, 기존 release restart 경로 사용 금지 |
+| R1: 기본 relay | E-1, E-2, E-3, E-5, E-15; Claude·Codex의 Herdr 셀 | n=0, 실제 턴/시간/token unknown |
+| R2: 입력·본문·로컬 제어 | E-20, E-22, E-23, E-52; YAML cells와 실제 capability의 교집합 | n=0. E-20은 같은 세션에 입력 동시 도착이며 provider 활성 턴 2개를 요구하는 E-11과 다름 |
+| R3: 직접 TUI·압축·모델 | E-6, E-7, E-37; YAML의 provider만 | n=0; Herdr 셀이 없는 시나리오는 평가 불가로 남기고 PASS로 세지 않음 |
+| R4: 복원·중단 | E-8, E-9, E-17, E-18, E-19, E-31, E-54, E-63 | n=0; E-17은 matrix 전용으로 adapter가 필요. 재시작/취소는 #8124 소유 instance만, 기존 release restart 경로 사용 금지 |
 | R5: 출력·장기 작업 | E-35, E-53, E-60, E-61, E-62; O/Legacy 프로필을 분리 | n=0; O인 E-60/61과 Legacy인 E-62를 한 boot의 결과로 합치지 않음 |
-| F: 전체 census | 위 R1–R5 + E-50/51 + 별도 E-11, E-13, E-36 = 기존 live 39개, 여기에 신규 네 시나리오 | n=0. 하루 1회 전체는 **비활성 후보**. full inventory와 full live를 구분. 매일 다 도는 시간/token 예산을 아직 제시할 수 없음 |
+| F: 전체 census | 위 R1–R5 + E-50/51 + 별도 E-11, E-13, E-36 = 기존 live 30개, 여기에 신규 네 시나리오 | n=0. 하루 1회 전체는 **비활성 후보**. full inventory와 full live를 구분. 매일 다 도는 시간/token 예산을 아직 제시할 수 없음 |
 
 순환은 **한 번에 R1–R5 중 한 조각·한 cell**, 다음 회차에 cursor를 전진한다. P는 고정 회귀 조합,
 순환은 그 대응 Codex/thread/tmux/Herdr 통제군을 점차 채운다. 조합별 최근성을 별도 표시한다.
@@ -109,10 +109,10 @@ F는 모든 YAML을 무필터 호출하는 방식이 아니다. 시작 때 manif
 E-11은 실제 두 provider 턴 동시성이라 #8124의 활성 턴 1 계약에서는 `BLOCKED_CAPABILITY`;
 E-13은 claude-pipe 전용이라 초기 TUI 프로필에서 gap이다. E-35/36의 Herdr N/A도 coverage 0이다
 (`scripts/e2e/tui_relay/herdr.py:286`). 이 칸들이 남으면 F는 `PARTIAL`, full-live PASS가 아니다.
-fixture E-24/25는 offline 별도 결과, unsupported E-26/27/28과 retired E-32/33/34는 live 성공 수에 넣지 않는다.
+fixture E-24는 offline 별도 결과, unsupported E-26/27/28과 tmux 은퇴분을 포함한 retired 시나리오는 live 성공 수에 넣지 않는다.
 
 기계 판독 정본은 [묶음 manifest](e2e-continuous/bundles.schema1.json)다. 이것은 `NOT_RUN` 계획이며
-YAML hash·39 live 목록·P의 실제 host·controlled ingress provenance·공백·off/null 비용을 함께 고정한다.
+YAML hash·30 live 목록·P의 실제 host·controlled ingress provenance·공백·off/null 비용을 함께 고정한다.
 `python3 -m unittest -v tests.test_e2e_continuous_manifest`는 누락/중복/fixture 혼입·거짓 PASS·
 미실측 비용 0·human 승격·배포 hold 뮤턴트를 거부한다. manifest 자체는 실행/coverage 증거가 아니다.
 
@@ -260,7 +260,7 @@ B 수신 직전 managed active claim/inflight와 durable external holder가 모�
 연결해 확인해야 한다. `native` 라벨만 붙이거나 managed 턴 A를 시작한 것만으로 이 조건을 충족하지 않는다.
 `intake_gate.rs:989`–:1015·:1073의 managed active 큐잉/return과
 `router/message_handler/provider_dispatch/owner_input.rs:200`–:241의 external-holder/`hand_busy`는
-`router/message_handler/intake_turn.rs:1753`–:1768과 다른 경로다.
+`router/message_handler/intake_turn.rs`–:1768과 다른 경로다.
 따라서 B가 실제 pre-submit busy 분기에 도달한 witness를 필수로 저장한다. 선행 상태나 분기 witness가
 없으면 `UNEVALUABLE(precondition)`이며 원증상 RED/GREEN으로 세지 않는다.
 
@@ -282,7 +282,7 @@ trace는 인스턴스의 bounded observation NDJSON에 metadata만 기록하고,
 receipt 없는 host나 provider format은 `BLOCKED_CAPABILITY`다. 10초 경계·같은 시각·A end 직전/직후·
 늦게 도착한 source record를 deterministic replay로 검증한다. native source 순서와 수집 도착 순서를 구분한다.
 수리 전 고정 SHA에서 **위와 같은 선행/분기 witness** 및 :1768의 `hosted_tui_busy_pre_submit`을 함께 관측한다.
-이 조건의 `intake_turn.rs:1753` Herdr 제외→:1768 `defer_before_submit`은 A 종료 뒤 B를 처리해
+이 조건의 `intake_turn.rs` Herdr 제외→:1768 `defer_before_submit`은 A 종료 뒤 B를 처리해
 `submit < A_end` 또는 10초 단언에 RED여야 한다. 수리 후 GREEN과 Herdr 제외를 복구한 뮤턴트 RED도
 동일 witness 조건으로 제출한다. 이미 Herdr를 포함하는 `queued_head_covers`나 managed 대조군의 GREEN만으로
 원증상을 통과시키지 않는다. 결과 순서만 유지돼도 시간 단언이 RED여야 한다.

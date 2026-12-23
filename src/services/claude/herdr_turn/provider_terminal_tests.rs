@@ -239,3 +239,83 @@ fn claude_replay_requires_the_sampled_extent_and_a_live_row_requires_complete_li
     let extended = file.metadata().unwrap().len();
     assert_eq!(closed_turn_read(&mut file, Some(submitted), extended), None);
 }
+
+#[test]
+fn herdr_claude_transcript_only_completion_preserves_text_and_terminal_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("transcript-only.jsonl");
+    let token = herdr_token();
+    let turn = [PROMPT, ASSISTANT, RESULT];
+    let later =
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"outside turn"}]}}"#;
+    let (frames, terminal) = read(
+        &path,
+        &[PROMPT, ASSISTANT, RESULT, later],
+        &token,
+        Duration::from_secs(5),
+    );
+    let terminal = terminal.expect("the complete transcript closes without a hook");
+    assert_eq!(terminal.kind, NativeTerminalKind::Completed);
+    assert_eq!(terminal.result, "answer");
+    assert_eq!(terminal.end, record_end(&turn));
+    let emitted = format!("{frames:?}");
+    assert!(emitted.contains("partial"));
+    assert!(!emitted.contains("outside turn"));
+}
+
+#[test]
+fn native_reader_never_replays_previous_terminal_or_text_on_fresh_or_reused_source() {
+    use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("same-source.jsonl");
+    let earlier = ["user", "assistant", "result"].map(|kind| {
+        let mut row: serde_json::Value = serde_json::from_str(match kind {
+            "user" => PROMPT,
+            "assistant" => ASSISTANT,
+            _ => RESULT,
+        })
+        .unwrap();
+        row["timestamp"] = "2026-01-02T00:00:00Z".into();
+        if kind == "assistant" {
+            row["message"]["content"][0]["text"] = "previous-content".into();
+        }
+        row.to_string()
+    });
+    let previous = earlier.join("\n") + "\n";
+    let at = chrono::DateTime::parse_from_rfc3339("2026-01-02T00:00:01Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    for reused in [false, true] {
+        std::fs::write(&path, &previous).unwrap();
+        let token = herdr_token();
+        if reused {
+            let state = token.herdr_interrupt_state().unwrap();
+            assert!(state.record_turn_start(HerdrTurnStart::at_end_of(
+                "new-owner",
+                &path,
+                Some(at)
+            )));
+        }
+        let mut body = previous.clone();
+        for raw in [PROMPT, ASSISTANT, RESULT] {
+            let mut row: serde_json::Value = serde_json::from_str(raw).unwrap();
+            row["timestamp"] = at.to_rfc3339().into();
+            body.push_str(&row.to_string());
+            body.push('\n');
+        }
+        std::fs::write(&path, &body).unwrap();
+        let start = if reused { 0 } else { previous.len() as u64 };
+        let (send, receive) = mpsc::channel();
+        let terminal =
+            read_to_provider_terminal(path.to_str().unwrap(), start, &send, &token, |_| None)
+                .unwrap()
+                .expect("only the current terminal may close the turn");
+        assert_eq!(terminal.end, body.len() as u64);
+        assert_eq!(terminal.kind, NativeTerminalKind::Completed);
+        let frames: Vec<_> = receive.try_iter().collect();
+        assert!(frames.iter().any(|frame| matches!(frame,
+            StreamMessage::Text { content } if content == "partial")));
+        assert!(!frames.iter().any(|frame| matches!(frame,
+            StreamMessage::Text { content } if content.contains("previous-content"))));
+    }
+}

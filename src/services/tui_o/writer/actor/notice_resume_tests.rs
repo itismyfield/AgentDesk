@@ -61,12 +61,16 @@ fn launch(c: &Case, resume: bool, native: &str) -> PreparedIncarnation {
 }
 
 fn register_current(c: &Case, frame: &str) -> Value {
-    let target =
-        crate::services::claude_tui::owner_input::created_tmux_target("claude", &c.logical)
-            .unwrap();
-    let mut key = registration(&c.path, &c.logical, OWNER_NONCE, 8821, false);
+    use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
+    let SpawnNonceMarker::Known(nonce) = binding_context::observe_spawn_nonce_marker(&c.logical)
+    else {
+        panic!("missing launch nonce");
+    };
+    let context = binding_context::execution_context("claude", &nonce).unwrap();
+    assert_eq!(context.tmux_session, c.logical);
+    let mut key = registration(&c.path, &c.logical, &nonce, 8821, false);
     key["attempt"]["nonce"] = "notice-attempt".into();
-    key["attempt"]["target"] = target;
+    key["attempt"]["target"]["root"] = context.owner_runtime_root.into();
     key["attempt"]["source"]["offset"] = std::fs::metadata(&c.path).unwrap().len().into();
     history::v2::Registry::runtime()
         .unwrap()

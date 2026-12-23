@@ -8,10 +8,9 @@ use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
 use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
     DispatchRoutingState, EngineRuntime, Ordering, PlaceholderState, QueuedPlaceholderState,
-    RestartLifecycle, RuntimeHttpCache, SessionOverrideState, TmuxRelayCoord, TmuxWatcherRegistry,
-    UserId, UserRecord, answer_flush_barrier, delivery_lease_cell, inflight,
-    readopted_mailbox_ledger, shared_state, turn_completion_events, turn_finalizer,
-    turn_view_reconciler,
+    RestartLifecycle, RuntimeHttpCache, SessionOverrideState, TmuxRelayCoord, UserId, UserRecord,
+    answer_flush_barrier, delivery_lease_cell, inflight, shared_state, turn_completion_events,
+    turn_finalizer, turn_view_reconciler,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{
@@ -32,12 +31,6 @@ pub struct SharedData {
     pub settings: tokio::sync::RwLock<DiscordBotSettings>,
     /// Per-channel timestamps of the last Discord API call (for rate limiting)
     pub api_timestamps: dashmap::DashMap<ChannelId, tokio::time::Instant>,
-    /// Active tmux output watchers for terminal→Discord relay.
-    pub tmux_watchers: TmuxWatcherRegistry,
-    /// Per-channel relay coordination state. Unlike `tmux_watchers`, this
-    /// entry is preserved across watcher-handle replacements so an outgoing
-    /// watcher and an incoming watcher share the same emission-slot atomic
-    /// and confirmed-offset watermark. See `TmuxRelayCoord`.
     pub tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
     /// #3038 cluster F — live-placeholder/status-panel state: cleanup tombstones,
     /// edit controller, live-event feed, and live-event/status-panel gates.
@@ -127,7 +120,6 @@ pub struct SharedData {
     pub turn_completion_events:
         tokio::sync::broadcast::Sender<turn_completion_events::TurnCompletionEvent>,
     pub turn_view_reconciler: turn_view_reconciler::TurnViewReconciler,
-    pub readopted_mailbox_ledger: readopted_mailbox_ledger::ReadoptedMailboxLedger, // #4370
     pub router_ports: shared_state::RouterPorts,
     pub runtime_ports: shared_state::RuntimePorts,
 }
@@ -340,15 +332,6 @@ impl SharedData {
             != 0
     }
 
-    /// Record a recovery/reattach watcher spawn and purge the channel footer so the
-    /// dead prior generation's task/subagent slots don't linger as zombies (#3436, #964).
-    pub fn record_tmux_watcher_reconnect(&self, channel_id: ChannelId) {
-        self.tmux_relay_coord(channel_id)
-            .reconnect_count
-            .fetch_add(1, Ordering::AcqRel);
-        self.ui.placeholder_live_events.clear_channel(channel_id);
-    }
-
     pub fn record_channel_speaker(
         &self,
         channel_id: ChannelId,
@@ -414,23 +397,16 @@ pub fn make_shared_data_for_tests_with_ports(
         let mailboxes = ChannelMailboxRegistry::default();
         let settings = tokio::sync::RwLock::new(DiscordBotSettings::default());
         let api_timestamps = dashmap::DashMap::new();
-        let registry =
-            Arc::new(crate::services::discord::health::relay_state::RegistryState::new());
         prepared_bot_state = Some((settings, api_timestamps));
-        (core, mailboxes, registry)
+        (core, mailboxes)
     });
     let (settings, api_timestamps) =
         prepared_bot_state.expect("bootstrap storage initialized once");
-    let tmux_watchers = TmuxWatcherRegistry::from_storage(
-        Arc::clone(&engine_runtime.watcher_registry),
-        Arc::clone(&tmux_relay_coords),
-    );
     Arc::new(SharedData {
         engine: engine_runtime,
         prior_selector_cwds: Default::default(),
         settings,
         api_timestamps,
-        tmux_watchers,
         tmux_relay_coords,
         ui: PlaceholderState {
             placeholder_cleanup: Arc::new(
@@ -454,7 +430,6 @@ pub fn make_shared_data_for_tests_with_ports(
         // preserved — the three members hoisted above the spawn calls are
         // side-effect-free constructors; see run_bot_build_shared_data).
         restart: RestartLifecycle {
-            pending_starts: Default::default(),
             channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
             #[cfg(unix)]
@@ -513,7 +488,6 @@ pub fn make_shared_data_for_tests_with_ports(
         inflight_signals: tokio::sync::broadcast::channel(256).0,
         turn_completion_events: turn_completion_events::turn_completion_event_bus(),
         turn_view_reconciler: turn_view_reconciler::TurnViewReconciler::default(),
-        readopted_mailbox_ledger: readopted_mailbox_ledger::ReadoptedMailboxLedger::default(),
         router_ports,
         runtime_ports,
     })
@@ -571,5 +545,28 @@ impl SharedData {
         let key = turn_finalizer::TurnKey::new(ChannelId::new(channel), message, generation)
             .with_episode_nonce(nonce);
         !matches!(self.native_episode(key).await, Ok(None))
+    }
+
+    pub fn relay_settlement_clear(&self, channel: ChannelId) -> bool {
+        use super::delivery_lease_cell::LeaseSnapshot;
+
+        !self
+            .turn_finalizer
+            .guarded_finish_residues()
+            .contains_key(&channel)
+            && self
+                .tmux_relay_coords
+                .get(&channel)
+                .is_none_or(|coord| matches!(coord.delivery_lease.read(), LeaseSnapshot::Unleased))
+            && self
+                .restart
+                .native_channel_owners
+                .get()
+                .is_none_or(|owners| match owners.opened(channel.get()) {
+                    Some(owner) => owner
+                        .try_lock()
+                        .is_ok_and(|store| !store.settlement().native_retry_pending()),
+                    None => !owners.knows(channel.get()),
+                })
     }
 }

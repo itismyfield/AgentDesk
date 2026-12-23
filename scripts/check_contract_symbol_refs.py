@@ -162,22 +162,16 @@ _PROMISE_HEDGE = re.compile(
 REFERENCE_SOURCE_MODULES: dict[str, tuple[str, ...]] = {
     "inflight/store.rs": ("inflight", "store"),
     "turn_bridge/terminal_delivery.rs": ("turn_bridge", "terminal_delivery"),
-    "tmux_watcher/liveness.rs": ("tmux_watcher", "liveness"),
-    "router/message_handler/watchdog.rs": ("router", "message_handler", "watchdog"),
     "mailbox_finish.rs": ("mailbox_finish",),
     "session_relay_sink.rs": ("session_relay_sink",),
     "formatting.rs": ("formatting",),
-    "outbound/delivery_record.rs": ("outbound", "delivery_record"),
+    "outbound/delivery_record/frontier.rs": ("outbound", "delivery_record", "frontier"),
 }
 
 DEFAULT_REFERENCE_SOURCES: tuple[Path, ...] = tuple(
     DISCORD_ROOT / rel for rel in REFERENCE_SOURCE_MODULES
 )
 
-# Absolute-path prefix that names items from the services root. Stripped so
-# `crate::services::discord::tmux::advance_watcher_confirmed_end` yields the doc
-# anchor `tmux::advance_watcher_confirmed_end`, while service siblings such as
-# `crate::services::provider::CancelToken::turn_nonce` retain `provider::...`.
 SERVICES_PREFIX: tuple[str, ...] = ("crate", "services")
 
 # Distinct-anchor floor (defense in depth). Set comparison already fails if the

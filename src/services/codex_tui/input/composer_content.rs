@@ -81,6 +81,19 @@ impl<'a> Composer<'a> {
     }
 
     #[cfg(unix)]
+    pub(crate) fn guarded_submit_shape(&self) -> Option<(Option<usize>, bool)> {
+        use unicode_width::UnicodeWidthStr;
+
+        let start = self.start()?;
+        if !self.submission_state().ready || self.ready_header() || self.owned_overlay(true) {
+            return None;
+        }
+        let top = self.rows[start].trim();
+        let boxed_width = edge(top).then(|| top.width());
+        Some((boxed_width, self.dismissible_banner()))
+    }
+
+    #[cfg(unix)]
     pub(super) fn compact_ready(&self, entered: bool) -> bool {
         !self.owned_overlay(!entered)
             && !self.ready_header()

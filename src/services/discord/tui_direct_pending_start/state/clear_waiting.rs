@@ -3,8 +3,6 @@ use super::*;
 use poise::serenity_prelude::MessageId;
 use std::collections::BTreeSet;
 
-static CLEARED: LazyLock<Mutex<HashSet<AnchorKey>>> = LazyLock::new(Default::default);
-
 #[cfg(any(test, feature = "test-support"))]
 type BeforeUnlinkHook = Box<dyn FnOnce(&std::path::Path)>;
 #[cfg(any(test, feature = "test-support"))]
@@ -15,30 +13,6 @@ thread_local! {
 #[cfg(test)]
 #[path = "clear_waiting/clear_waiting_tests.rs"]
 mod tests;
-
-pub(super) fn cleared(key: &AnchorKey) -> bool {
-    CLEARED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(key)
-}
-
-pub(in crate::services::discord::tui_direct_pending_start) fn take_retired(
-    record: &TuiDirectPendingStart,
-) -> bool {
-    if cleared(&record.key()) {
-        return true;
-    }
-    let key = record.key();
-    let was_retired = retired().remove(&key);
-    if was_retired {
-        tracing::info!(
-            ?key,
-            "tui_direct_pending_start: retired record's worker exits"
-        );
-    }
-    was_retired
-}
 
 pub fn discard_legacy_waiting(
     provider: &str,
@@ -95,10 +69,6 @@ pub fn discard_legacy_waiting(
         {
             continue;
         }
-        CLEARED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(record.key());
         mark_absent(&record.key());
         super::super::release_prompt_anchor_slot(&record);
         #[cfg(any(test, feature = "test-support"))]

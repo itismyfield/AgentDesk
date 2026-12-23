@@ -5,8 +5,6 @@ use super::*;
 #[serde(default)]
 pub struct RuntimeSettingsConfig {
     #[serde(default, skip_serializing_if = "is_default")]
-    pub execution_identity_mode: ExecutionIdentityMode,
-    #[serde(default, skip_serializing_if = "is_default")]
     pub publication_permit_mode: PublicationPermitMode,
     #[serde(default, skip_serializing_if = "is_default")]
     pub relay_verdict_source: RelayVerdictSource,
@@ -105,93 +103,6 @@ impl RuntimeSettingsConfig {
                 .unwrap_or(200)
                 .clamp(1, 500) as i64,
         )
-    }
-}
-
-/// Rollout stage for the #5071 T3 execution-identity fence.
-///
-/// The read model behind this switch
-/// (`services::discord::execution_identity::SessionIncarnationRef`) only reads
-/// the per-spawn `.spawn_nonce` marker that provider spawns already write; no
-/// mode introduces a durable row, a new marker, or a new file format. T3-A0
-/// landed that model with no destructive consumer; T3-A1 converted the call
-/// sites, so the modes are no longer behaviourally identical — `Enforce` now
-/// refuses at the two automatic watcher-registry CAS removals described on that
-/// variant.
-///
-/// This switch does not restore anything T3-A1 deleted. The two #5067 in-flight
-/// emission fences are gone in every mode; only a revert of that PR brings them
-/// back.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecutionIdentityMode {
-    /// Never consult the spawn nonce for a deny decision and do not count
-    /// observations — and, since #5399, never read the marker either. Both
-    /// reads a fenced call site would make are skipped here: the up-front
-    /// `WatcherIdentityFence` capture and the re-read inside the registry lock.
-    /// So this mode reproduces the pre-A1 destructive outcome at the pre-A1
-    /// marker-file I/O cost, which is none. The pre-existing `(session,
-    /// output_path, cancel pointer)` registry CAS is untouched.
-    #[default]
-    Legacy,
-    /// Legacy behaviour plus captured-vs-current nonce counters and logs, and a
-    /// log whenever the pinned owner channel or output path no longer equals the
-    /// live one. Still never denies.
-    Observe,
-    /// Refuse the two automatic watcher-registry removals T3-A1 converted — the
-    /// relay-recovery dead-frontier cancel and the TUI stale-FOREIGN demote —
-    /// unless every pinned VALUE still equals the live one (owner channel,
-    /// session name, output path, and `Arc::ptr_eq` on the cancel pointer) AND
-    /// the captured `Some(nonce)` equals the marker re-read inside the registry
-    /// lock. Absent and mismatched nonces are both a deny, so on a platform with
-    /// no tmux marker store at all this mode refuses both paths unconditionally.
-    ///
-    /// Equal values are all this establishes. The registry keeps no incarnation
-    /// counter, so this mode cannot tell a row that never moved from one that was
-    /// replaced and then re-admitted with every pinned value restored; see
-    /// `services::discord::tmux_watcher_registry::WatcherIdentityFence` for that
-    /// declared limit.
-    ///
-    /// Nothing else changes: operator/CLI resets, tmux and process kills, and
-    /// every registry removal T3 did not convert are out of scope, and refusing
-    /// is the only thing this mode does.
-    Enforce,
-}
-
-impl ExecutionIdentityMode {
-    /// Both post-`Legacy` modes count the comparison outcome; counting is not a
-    /// decision, so `Enforce` shares the observation path rather than replacing
-    /// it.
-    pub const fn records_identity_observations(self) -> bool {
-        match self {
-            Self::Legacy => false,
-            Self::Observe | Self::Enforce => true,
-        }
-    }
-
-    /// Only `Enforce` may turn a non-matching observation into a refusal, and
-    /// only at the call sites T3-A1 converted. Two consumers read this: the
-    /// nonce deny predicate `destruction_permitted_under_identity` in
-    /// `services::discord::execution_identity` (with a shim of the same name in
-    /// `tmux_watcher_registry` for platforms that host no tmux marker), and the
-    /// pinned-binding conjunct on `tmux_watcher_registry`'s identity-fenced
-    /// registry view.
-    pub const fn denies_on_incarnation_mismatch(self) -> bool {
-        match self {
-            Self::Legacy | Self::Observe => false,
-            Self::Enforce => true,
-        }
-    }
-
-    /// Whether the `.spawn_nonce` marker is worth reading at all: a mode that
-    /// neither counts the comparison nor refuses on it has nothing to do with
-    /// the answer, so #5399 skips the read instead of discarding its result.
-    ///
-    /// Derived from the two predicates above rather than matching `Legacy`, so
-    /// a future mode that starts consuming the comparison keeps its read
-    /// without editing this.
-    pub const fn consults_spawn_nonce(self) -> bool {
-        self.records_identity_observations() || self.denies_on_incarnation_mismatch()
     }
 }
 

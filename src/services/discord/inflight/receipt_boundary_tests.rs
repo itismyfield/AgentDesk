@@ -165,18 +165,53 @@ async fn s3act_b3b_generic_store_cannot_mint_or_raise_receipt_pg() {
     pool.close().await;
 }
 
-fn writer(f: &Fixture, row: &InflightTurnState, op: &str) -> String {
+fn writer(row: &InflightTurnState, op: &str) -> String {
     let id = InflightTurnIdentity::from_state(row);
     match op {
-            "save" => format!("{:?}", save_inflight_state(row)),
-            "create" => format!("{:?}", save_inflight_state_create_new(row)),
-            "if_absent" => format!("{:?}", save_inflight_state_if_absent(row)),
-            "identity_anchor" => format!("{:?}", bind_recovery_anchor_if_matches_identity(&ProviderKind::Claude, CHANNEL, (&id, row.turn_start_offset, row.turn_nonce.as_deref()), row.current_msg_id, Some(row.current_msg_len), 13, 1, None, None)),
-            "identity_rebind" => format!("{:?}", save_store::identity_gate::save_existing_inflight_rebind_adoption_if_matches_identity_in_root(&f.dir, &row, &id, row.turn_start_offset)),
-            "rewind" => format!("{:?}", save_inflight_delivery_rewind_if_matches_identity(&row, row.turn_nonce.as_deref(), StreamRelayAuthority::from_state(row), store::InflightDeliveryRewindReason::TerminalErrorReset)),
-            "clear" => format!("{:?}", clear_inflight_state_if_matches(&ProviderKind::Claude, CHANNEL, row.user_msg_id)),
-            "offset" => format!("{:?}", refresh_inflight_last_offset_if_matches_identity(&ProviderKind::Claude, CHANNEL, &id, row.turn_start_offset, "/tmp/relay", Some(row.current_msg_id), 9, RelayOwnerKind::None)),
-            _ => panic!("unknown writer {op}"),
+        "save" => format!("{:?}", save_inflight_state(row)),
+        "create" => format!("{:?}", save_inflight_state_create_new(row)),
+        "if_absent" => format!("{:?}", save_inflight_state_if_absent(row)),
+        "identity_anchor" => format!(
+            "{:?}",
+            bind_recovery_anchor_if_matches_identity(
+                &ProviderKind::Claude,
+                CHANNEL,
+                (&id, row.turn_start_offset, row.turn_nonce.as_deref()),
+                row.current_msg_id,
+                Some(row.current_msg_len),
+                13,
+                1,
+                None,
+                None
+            )
+        ),
+        "rewind" => format!(
+            "{:?}",
+            save_inflight_delivery_rewind_if_matches_identity(
+                &row,
+                row.turn_nonce.as_deref(),
+                StreamRelayAuthority::from_state(row),
+                store::InflightDeliveryRewindReason::TerminalErrorReset
+            )
+        ),
+        "clear" => format!(
+            "{:?}",
+            clear_inflight_state_if_matches(&ProviderKind::Claude, CHANNEL, row.user_msg_id)
+        ),
+        "offset" => format!(
+            "{:?}",
+            refresh_inflight_last_offset_if_matches_identity(
+                &ProviderKind::Claude,
+                CHANNEL,
+                &id,
+                row.turn_start_offset,
+                "/tmp/relay",
+                Some(row.current_msg_id),
+                9,
+                RelayOwnerKind::None
+            )
+        ),
+        _ => panic!("unknown writer {op}"),
     }
 }
 
@@ -185,16 +220,10 @@ async fn s3act_b3b_writer_matrix_carries_raw_receipt_pg() {
     let f = Fixture::new();
     let (_db, pool) = pg().await;
     for shape in shapes() {
-        for op in [
-            "save",
-            "identity_anchor",
-            "identity_rebind",
-            "rewind",
-            "offset",
-        ] {
+        for op in ["save", "identity_anchor", "rewind", "offset"] {
             f.seed(Some(shape.clone()));
             let row = f.loaded();
-            let result = writer(&f, &row, op);
+            let result = writer(&row, op);
             assert!(
                 matches!(result.as_str(), "Ok(())" | "Ok(true)" | "Saved" | "true"),
                 "{op}: {result}"

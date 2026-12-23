@@ -70,7 +70,7 @@ pub struct TickRuntime<'a> {
     pub watcher_owner_channel_id: &'a mut ChannelId,
     pub watcher_owns_assistant_relay: &'a mut bool,
     pub watcher_relay_available_for_turn: &'a mut bool,
-    pub watcher_delivery_pin: &'a mut Option<WatcherClaimIncarnation>,
+
     pub standby_relay_owns_output: &'a mut bool,
     pub status_panel_msg_id: &'a mut Option<MessageId>,
     pub status_panel_generation: &'a mut u64,
@@ -93,7 +93,6 @@ pub struct TickRuntime<'a> {
 
 // Reconcile detached locals after a guarded save so subsequent phases see the durable winner.
 pub(super) fn reconcile_tick_runtime_from_inflight(
-    shared_owned: &SharedData,
     tick: &mut TickRuntime<'_>,
     current_msg_id_before_save: MessageId,
 ) {
@@ -114,15 +113,12 @@ pub(super) fn reconcile_tick_runtime_from_inflight(
         watcher_owner_channel_id: tick.watcher_owner_channel_id,
         watcher_owns_assistant_relay: tick.watcher_owns_assistant_relay,
         watcher_relay_available_for_turn: tick.watcher_relay_available_for_turn,
-        watcher_delivery_pin: tick.watcher_delivery_pin,
+
         standby_relay_owns_output: tick.standby_relay_owns_output,
         status_panel_msg_id: tick.status_panel_msg_id,
         status_panel_generation: tick.status_panel_generation,
     };
-    super::super::bridge_entry_persist::reconcile_runtime_locals_from_inflight_state(
-        shared_owned,
-        &mut runtime,
-    );
+    super::super::bridge_entry_persist::reconcile_runtime_locals_from_inflight_state(&mut runtime);
     super::super::bridge_entry_persist::clear_last_edit_text_if_current_message_changed(
         current_msg_id_before_save,
         *tick.current_msg_id,
@@ -187,11 +183,7 @@ pub(super) async fn authorize_visible_mutation(
         || (guarded_outcome.is_identity_mismatch_legacy()
             && stream_tick_expected.matches_state(tick.inflight_state))
     {
-        reconcile_tick_runtime_from_inflight(
-            shared_owned.as_ref(),
-            tick,
-            current_msg_id_before_fence,
-        );
+        reconcile_tick_runtime_from_inflight(tick, current_msg_id_before_fence);
     }
     let allowed = match visible_mutation_authority_after_guarded_save(
         guarded_outcome,

@@ -142,19 +142,9 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             super::stop_agent_turn(State(state.clone()), Path(agent.clone())).await;
         let what = format!("other_host={other_host}");
         let cancelled = || token.cancelled.load(std::sync::atomic::Ordering::SeqCst);
-        if other_host {
-            assert_eq!(status, StatusCode::CONFLICT, "{what}: {stop}");
-            assert_eq!(
-                stop["unsupported"], "session_host_not_tmux",
-                "{what}: {stop}"
-            );
-            assert_eq!(row_status(&pool, id).await, "turn_active", "{what}");
-            assert!(!cancelled(), "{what}: the turn runs on");
-        } else {
-            assert_eq!(status, StatusCode::OK, "{what}: {stop}");
-            assert_eq!(row_status(&pool, id).await, "disconnected", "{what}");
-            assert!(cancelled(), "{what}");
-        }
+        assert_eq!(status, StatusCode::CONFLICT, "{what}: {stop}");
+        assert_eq!(row_status(&pool, id).await, "turn_active", "{what}");
+        assert!(!cancelled(), "{what}: an unverified turn keeps the actor");
     }
     db.drop().await;
 }
@@ -244,17 +234,6 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     pg_db.drop().await;
 }
 
-/// Refuses every row so the read stays on heartbeats and never probes or captures tmux.
-fn refuse_host(
-    _: crate::db::dispatched_sessions::hosted_execution::HostedLookup,
-    _: Option<&str>,
-    _: Option<&str>,
-    _: &str,
-    _: &str,
-) -> Option<String> {
-    Some("test host".to_string())
-}
-
 async fn seed_session(
     pool: &sqlx::PgPool,
     key: &str,
@@ -285,10 +264,9 @@ async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Va
     for (key, status, thread, age) in seed {
         seed_session(&pool, key, status, *thread, *age).await;
     }
-    let (status, _) =
-        crate::services::agents::turn::load_agent_turn_status_pg(&pool, "turn-agent", refuse_host)
-            .await
-            .unwrap_or_else(|_| panic!("turn status"));
+    let (status, _) = crate::services::agents::turn::load_agent_turn_status_pg(&pool, "turn-agent")
+        .await
+        .unwrap_or_else(|_| panic!("turn status"));
     pool.close().await;
     pg_db.drop().await;
     serde_json::json!(status)
@@ -378,6 +356,9 @@ async fn concurrent_channel_and_thread_turns_both_listed_pg() {
         .unwrap_or_else(|| panic!("active_sessions missing: {status}"))
         .iter()
         .map(|session| {
+            assert!(session["session_created_at"].is_string(), "{session}");
+            assert_eq!(session["status"], "turn_active");
+            assert_eq!(session["provider"], "claude");
             let field = |name: &str| session[name].as_str().unwrap_or("-");
             (field("session_key"), field("thread_channel_id"))
         })
@@ -427,7 +408,6 @@ async fn turn_status_top_level_fields_unchanged_pg() {
         "recent_output_source": "none",
         "tool_events": [],
         "tool_count": 0,
-        "host_unsupported": "test host",
     });
     for (field, value) in expected.as_object().unwrap() {
         assert_eq!(&working[field], value, "{field}: {working}");

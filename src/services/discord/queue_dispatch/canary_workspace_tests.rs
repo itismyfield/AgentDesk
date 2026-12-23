@@ -82,7 +82,6 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
     let channel = ChannelId::new(CANARY_CHANNEL);
     fixture.shared.core.lock().await.sessions.remove(&channel);
     // An ended canary with no verified history: no pin holds the input, only the workspace check.
-    fixture.fake.mark_missing();
     crate::services::session_backend::remove_process_session(CANARY_TMUX);
     crate::services::tmux_common::cleanup_session_temp_files(CANARY_TMUX);
     std::fs::write(fixture.history(), b"").unwrap();
@@ -124,13 +123,6 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
     assert!(
         !sent.iter().any(|call| call.contains("No active session")),
         "{sent:?}"
-    );
-    assert!(
-        !fixture
-            .fake
-            .take_calls()
-            .iter()
-            .any(|call| call.starts_with("new-session "))
     );
 }
 

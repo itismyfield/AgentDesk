@@ -18,19 +18,8 @@ if ! "$interpreter" -c 'import sys; raise SystemExit(sys.version_info < (3, 11))
   echo "ERROR: exact Rust proof interpreter must be >= 3.11" >&2; exit 87
 fi
 readonly interpreter
-# Windows `fsync_parent_dir` contract: one gate per engine run, so one run per owner. Both owners are
-# required; a failed proof is kept so the other owner and the Windows targets below still run.
 status=0
-readonly worker_recovery="src/server/worker_recovery.rs"
 readonly runtime_store="src/services/discord/runtime_store.rs"
-"$interpreter" "$engine" run --repo-root "$root" --platform windows \
-  --pass-prefix DIR_FSYNC_WINDOWS_TARGET --package agentdesk src/lib.rs \
-  --gate server src/lib.rs server src/server/mod.rs required \
-  --owner worker_recovery server src/server/mod.rs worker_recovery "$worker_recovery" \
-    server::worker_recovery::windows_contract::tests required \
-  --owner-id worker_recovery \
-    server::worker_recovery::windows_contract::tests::first_fatal_exit_persists_ledger_and_exits \
-  || status=$?
 # adk-runtime declares `services::discord` inline, so its gate is the `mod runtime_store;` line itself.
 "$interpreter" "$engine" run --repo-root "$root" --platform windows \
   --pass-prefix DIR_FSYNC_WINDOWS_TARGET --package adk-runtime src/adk_runtime_lib.rs \
@@ -39,7 +28,7 @@ readonly runtime_store="src/services/discord/runtime_store.rs"
     services::discord::runtime_store::windows_contract::tests required \
   --owner-id runtime_store \
     services::discord::runtime_store::windows_contract::tests::windows_parent_dir_sync_succeeds_without_flushing \
-  || { rc=$?; [ "$status" -ne 0 ] || status=$rc; }
+  || status=$?
 # Keep the Windows-only transcript refusal and keyless first registration executable in the PR job.
 # The CLI parse test pins the Windows 1 MiB default main-thread stack contract on Windows debug.
 cargo nextest run --workspace --lib --profile ci --no-tests fail \

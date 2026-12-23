@@ -1,5 +1,6 @@
 //! The gated content write returns before Source and provider completion observation.
 use super::*;
+use crate::services::claude::host_poll_probe;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
 use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
@@ -547,11 +548,49 @@ fn publishes(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn first_model_answer_for_test(
+    path: &Path,
+    session: &str,
+    (start, end, file): (u64, u64, SourceFileIdentity),
+) -> Option<serde_json::Value> {
+    first_model_answer(path, session, (start, end, file))
+}
+
+fn first_model_answer(
+    path: &Path,
+    session: &str,
+    (start, end, expected): (u64, u64, SourceFileIdentity),
+) -> Option<serde_json::Value> {
+    use std::io::{BufRead, Read, Seek};
+
+    let count = end.checked_sub(start)?;
+    if !matches!(expected, SourceFileIdentity::Unix { .. }) {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    if SourceFileIdentity::from_open_file(&file) != expected || file.metadata().ok()?.len() < end {
+        return None;
+    }
+    file.seek(std::io::SeekFrom::Start(start)).ok()?;
+    let bytes = file.take(count.min(2 * 1024 * 1024));
+    std::io::BufReader::new(bytes)
+        .split(b'\n')
+        .find_map(|line| {
+            let record: serde_json::Value = serde_json::from_slice(&line.ok()?).ok()?;
+            (record["type"] == "assistant"
+                && record["sessionId"].as_str() == Some(session)
+                && record["isSidechain"] != true)
+                .then_some(record)
+        })
+}
+
 pub(super) fn observe(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     submitted: Submitted,
     sender: Sender<StreamMessage>,
+    model_seen: Option<impl FnOnce(&str, &serde_json::Value)>,
 ) -> Result<(), String> {
     use crate::services::claude_tui::{readiness, source_verify};
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
@@ -588,24 +627,28 @@ pub(super) fn observe(
                 })
         )
     };
-    let unread = || PromptReadinessSnapshot {
-        prompt_marker_detected: false,
-        tmux_pane_alive: false,
-        capture_available: false,
-        pane_tail: String::new(),
-    };
-    let early = super::super::wait_for_claude_tui_transcript_file_inner(
-        &transcript,
-        start,
-        cancel,
-        logical,
-        super::super::CLAUDE_TUI_TRANSCRIPT_INITIAL_WAIT_TIMEOUT,
-        transcript_ready,
-        || true,
-        unread,
-    )?;
-    if early.is_some() {
-        return Ok(());
+    if !transcript_ready() {
+        let started = Instant::now();
+        let timeout = Duration::from_secs(120);
+        let mut interval = Duration::from_millis(10);
+        loop {
+            if cancel_requested(cancel) {
+                return Ok(());
+            }
+            if transcript_ready() {
+                break;
+            }
+            if started.elapsed() >= timeout {
+                tracing::warn!(logical, transcript_path = %transcript, timeout_secs = timeout.as_secs(),
+                    "claude_tui transcript file did not appear after prompt submission");
+                return Err(format!(
+                    "timeout waiting for claude tui transcript file after {}s; capture_available=false; prompt_marker_detected=false",
+                    timeout.as_secs()
+                ));
+            }
+            std::thread::sleep(interval);
+            interval = Duration::from_millis((interval.as_millis() as u64 * 3 / 2).min(500));
+        }
     }
     if child && !first_record(path, &attached.session_id, None) {
         return Err("child transcript identity unverified".into());
@@ -643,29 +686,25 @@ pub(super) fn observe(
             ));
     }
     let (mut terminal, mut unconfirmed) = (None, false);
-    if early.is_none() {
-        let kind = Some(RuntimeHandoffKind::ClaudeTui);
-        let probe =
-            super::super::host_gate::host_poll_probe(None, ProviderKind::Claude, kind, &transcript);
-        let cancel = turn.cancel.clone();
-        if let Some(token) = cancel.as_ref()
-            && herdr_provider_terminal_only(Some(token)).is_some()
-        {
-            let ended =
-                |at| terminal_replay::ended_tail(&transcript, at, started_at, &attached.target);
-            let read = read_to_provider_terminal(&transcript, start, &sender, token, ended);
-            terminal = read?.map(|terminal| (terminal, token.clone()));
-            unconfirmed = terminal.is_none();
-        } else {
-            read_output_file_until_result_with_harvest(
-                &transcript,
-                start,
-                sender.clone(),
-                cancel,
-                probe,
-            )
-            .map_err(|failure| failure.error)?;
-        }
+    let kind = Some(RuntimeHandoffKind::ClaudeTui);
+    let probe = host_poll_probe(kind, &transcript);
+    let cancel = turn.cancel.clone();
+    if let Some(token) = cancel.as_ref()
+        && herdr_provider_terminal_only(Some(token)).is_some()
+    {
+        let ended = |at| terminal_replay::ended_tail(&transcript, at, started_at, &attached.target);
+        let read = read_to_provider_terminal(&transcript, start, &sender, token, ended);
+        terminal = read?.map(|terminal| (terminal, token.clone()));
+        unconfirmed = terminal.is_none();
+    } else {
+        read_output_file_until_result_with_harvest(
+            &transcript,
+            start,
+            sender.clone(),
+            cancel,
+            probe,
+        )
+        .map_err(|failure| failure.error)?;
     }
     // A read the row pass woke after settling the turn elsewhere binds nothing to its execution.
     let woken = turn
@@ -691,6 +730,31 @@ pub(super) fn observe(
         ));
     }
     if let Some((read, token)) = terminal.take() {
+        if live
+            && read.kind.is_completed()
+            && read.session_id.as_deref() == Some(attached.session_id.as_str())
+            && let Some(model_seen) = model_seen
+            && let Some(selector) = turn.model
+            && let Some(answer) = first_model_answer(
+                path,
+                &attached.session_id,
+                (
+                    read.start,
+                    read.end,
+                    SourceFileIdentity::Unix {
+                        dev: read.file.0,
+                        ino: read.file.1,
+                    },
+                ),
+            )
+        {
+            publishes(logical, &attached.nonce, |_| {
+                if dedupe::herdr_execution_is(logical, &attached.nonce) {
+                    model_seen(selector, &answer);
+                }
+            });
+        }
+
         let _ = sender.send(read.frame(&transcript, logical, &token));
     }
     // A read that ended without this turn's terminal hands no runtime to a watcher to finish.
@@ -720,7 +784,13 @@ pub(super) fn observe_cold_for_tests(
         before: 0,
         started_at: chrono::Utc::now(),
     };
-    observe(turn, &Handle::current(), submitted, sender)
+    observe(
+        turn,
+        &Handle::current(),
+        submitted,
+        sender,
+        None::<fn(&str, &serde_json::Value)>,
+    )
 }
 
 pub(crate) fn held_input_screen(
@@ -814,7 +884,14 @@ pub mod regression_tests {
                 started_at: chrono::Utc::now(),
             };
             let (sender, receiver) = std::sync::mpsc::channel();
-            observe(&turn, &runtime.handle(), submitted, sender).unwrap();
+            observe(
+                &turn,
+                &runtime.handle(),
+                submitted,
+                sender,
+                None::<fn(&str, &serde_json::Value)>,
+            )
+            .unwrap();
             let frames: Vec<_> = receiver.try_iter().collect();
             assert!(
                 !frames

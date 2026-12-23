@@ -78,7 +78,7 @@ pub(super) async fn run_stream_loop(
     #[rustfmt::skip]
     let (mut has_post_tool_text, mut watcher_owns_assistant_relay) = (*state.has_post_tool_text, *state.watcher_owns_assistant_relay);
     let mut watcher_relay_available_for_turn = *state.watcher_relay_available_for_turn;
-    let mut watcher_delivery_pin = state.watcher_delivery_pin.clone();
+
     let mut standby_relay_owns_output = *state.standby_relay_owns_output;
     let mut last_assistant_text_line = state.last_assistant_text_line.take();
     let mut long_running_placeholder_active = state.long_running_placeholder_active.take();
@@ -240,9 +240,6 @@ pub(super) async fn run_stream_loop(
             macro_rules! stamp_runtime {
                 ($message:expr) => {{
                     let message = $message;
-                    if !matches!(message, RuntimeHandoffLoopMessage::OutputOffset { .. }) {
-                        *state.entry_watcher_epoch_current = false;
-                    }
                     let outcome = handle_runtime_handoff_loop_message(
                         message,
                         RuntimeHandoffLoopContext {
@@ -706,7 +703,7 @@ pub(super) async fn run_stream_loop(
                 last_status_panel_text: &mut last_status_panel_text,
                 watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
                 watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
-                watcher_delivery_pin: &mut watcher_delivery_pin,
+
                 standby_relay_owns_output: &mut standby_relay_owns_output,
                 watcher_owner_channel_id: &mut watcher_owner_channel_id,
                 full_response: &mut full_response,
@@ -764,7 +761,7 @@ pub(super) async fn run_stream_loop(
     (*state.any_tool_used, *state.has_post_tool_text) = (any_tool_used, has_post_tool_text);
     *state.watcher_owns_assistant_relay = watcher_owns_assistant_relay;
     *state.watcher_relay_available_for_turn = watcher_relay_available_for_turn;
-    *state.watcher_delivery_pin = watcher_delivery_pin;
+
     *state.standby_relay_owns_output = standby_relay_owns_output;
     *state.last_assistant_text_line = last_assistant_text_line;
     *state.long_running_placeholder_active = long_running_placeholder_active;
@@ -807,7 +804,6 @@ pub(super) async fn run_stream_loop(
     *state.status_panel_generation = status_panel_generation;
 
     settle_and_reconcile_exit_candidate(StreamLoopExitCandidateContext {
-        shared: shared_owned.as_ref(),
         gateway: gateway.as_ref(),
         provider: &provider,
         token_hash: &shared_owned.token_hash,

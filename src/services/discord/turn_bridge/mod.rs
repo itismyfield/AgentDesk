@@ -1,4 +1,4 @@
-mod activity_heartbeat;
+pub(in crate::services::discord) mod activity_heartbeat;
 pub mod before_start_stop;
 pub mod bridge_entry_persist;
 pub mod bridge_latency_spans;
@@ -7,14 +7,12 @@ pub mod chunk_compose;
 mod completion_postlude;
 pub(super) mod context_window;
 pub mod current_message_anchor;
-#[cfg(unix)]
-mod early_tui_completion;
 pub mod finalize_epilogue;
 pub(super) mod guards;
 pub mod headless_delivery;
 pub(super) mod memory_lifecycle;
 pub mod output_lifecycle;
-mod panel_lifecycle;
+pub(in crate::services::discord) mod panel_lifecycle;
 mod post_loop_finalize;
 pub(super) mod recall_feedback;
 pub mod recovery_text;
@@ -83,18 +81,15 @@ pub(super) use activity_heartbeat::maybe_refresh_active_turn_activity_heartbeat;
 use bridge_latency_spans::BridgeLatencySpans;
 pub(super) use cancel_finalize_policy::sync_inflight_restart_mode_from_cancel;
 pub use cancel_finalize_policy::{
-    is_done_setting_terminal_frame, resolve_bridge_owner_channel,
-    should_finalize_cancel_after_recv, should_record_final_turn_transcript,
-    should_suppress_headless_delivery_for_cancel,
+    is_done_setting_terminal_frame, should_finalize_cancel_after_recv,
+    should_record_final_turn_transcript, should_suppress_headless_delivery_for_cancel,
 };
 pub use recovery_text::{
     auto_retry_with_history, release_retry_pending, take_session_retry_context_for_turn_with_audit,
 };
 use single_message_footer::*;
 pub(super) use stale_resume::result_event_has_stale_resume_error;
-pub(in crate::services::discord) use status_panel::{
-    complete_status_panel_v2_with_http, normalize_status_panel_message_id,
-};
+pub(in crate::services::discord) use status_panel::normalize_status_panel_message_id;
 // #3805 P2 (PR-C): the ONE generation staleness rule shared by the sink (here)
 // and the tmux WATCHER completion guard, so both paths supersede a stale
 // status edit by the SAME epoch semantics (parity).
@@ -107,25 +102,21 @@ use bridge_entry_persist::capture_bridge_clear_fence;
 pub(super) use streaming_edit_text::{
     CLAUDE_TUI_FOLLOWUP_REQUEUE_DELIVERY_NOTICE, bridge_claude_tui_followup_requeue_prompt_error,
     bridge_streaming_edit_gate_open, bridge_streaming_rollover_should_skip,
-    bridge_tui_transport_error_should_skip_quiescence, build_turn_bridge_streaming_edit_text,
-    claude_tui_followup_requeue_streaming_aware, claude_tui_followup_same_input_occupies_pane,
+    build_turn_bridge_streaming_edit_text, claude_tui_followup_requeue_streaming_aware,
+    claude_tui_followup_same_input_occupies_pane,
 };
 pub(super) use task_notification_lifecycle::{
     close_all_tracked_background_children, close_next_tracked_background_child,
     merge_task_notification_kind, release_task_notification_kind,
     task_notification_closes_background_child,
 };
-pub(in crate::services::discord) use two_message_panel::two_message_status_edit_generation_is_stale;
 pub(super) use watcher_orphan_cleanup::cleanup_or_preserve_watcher_orphan_spinner;
 
 // Items used by spawn_turn_bridge from submodules
-use super::tmux_watcher_registry::WatcherClaimIncarnation;
 use super::turn_context::BridgeCompletionSignal;
 use super::turn_context::{LIVE_LONG_RUN_HEARTBEAT_INTERVAL, SPINNER};
-use super::watcher_lifecycle_decision::should_resume_watcher_after_turn;
 use crate::db::session_status::{AWAITING_BG, AWAITING_USER, IDLE, TURN_ACTIVE};
 use bridge_entry_persist::bridge_stream_relay_suppressed;
-pub use bridge_entry_persist::spawn_turn_bridge;
 #[cfg(unix)]
 pub(in crate::services::discord) use completion_postlude::native_completion_scope;
 use context_window::{apply_context_token_update, persisted_context_tokens, resolve_done_response};
@@ -149,10 +140,9 @@ use recall_feedback::{
 };
 pub(super) use retry_state::spawn_retry_with_history_with_release;
 use retry_state::{
-    AutoRetry, bridge_confirmed_response_sent_offset_seed,
-    bridge_should_reclaim_relay_from_missing_watcher, clear_local_session_state,
-    reset_session_for_auto_retry, rewind_and_persist_delivery_on_reclaim,
-    sync_response_delivery_state, sync_terminal_error_delivery_state_for_bridge_owner,
+    AutoRetry, bridge_confirmed_response_sent_offset_seed, clear_local_session_state,
+    reset_session_for_auto_retry, sync_response_delivery_state,
+    sync_terminal_error_delivery_state_for_bridge_owner,
 };
 use skill_usage::record_skill_usage_from_tool_use;
 use sqlx::Row;
@@ -167,9 +157,9 @@ use status_panel::{
 };
 use terminal_delivery::{
     BridgeLeaseAcquire, bridge_delivery_lease_for_inflight, bridge_delivery_lease_key_for_inflight,
-    bridge_epilogue_clears_inflight, bridge_epilogue_marks_watcher_delivered,
-    bridge_epilogue_skip_save_is_identity_guarded, empty_sink_commits_fully_consumed_response,
-    empty_sink_preserves_retry, mirror_frozen_prefix_ids, send_ordered_long_terminal_response,
+    bridge_epilogue_clears_inflight, bridge_epilogue_skip_save_is_identity_guarded,
+    empty_sink_commits_fully_consumed_response, empty_sink_preserves_retry,
+    mirror_frozen_prefix_ids, send_ordered_long_terminal_response,
     silent_turn_skip_marks_committed, terminal_delivery_should_send_new_chunks,
     turn_bridge_replace_outcome_committed, warn_preserved_uncommitted as td_warn,
 };
@@ -179,16 +169,14 @@ use turn_analytics::{
     record_turn_bridge_invariant, resolve_exact_completion_usage, total_model_input_tokens,
     turn_duration_ms,
 };
-use watcher_handoff::{live_watcher_registered_for_relay, should_delegate_bridge_relay_to_watcher};
 #[cfg(any(test, feature = "test-support"))]
 pub static BRIDGE_STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-pub fn spawn_turn_bridge_with_pin(
+pub fn spawn_turn_bridge(
     shared_owned: Arc<SharedData>,
     cancel_token: Arc<CancelToken>,
     rx: mpsc::Receiver<StreamMessage>,
     mut bridge: TurnBridgeContext,
-    initial_watcher_delivery_pin: Option<WatcherClaimIncarnation>,
 ) {
     use tracing::Instrument;
     #[cfg(any(test, feature = "test-support"))]
@@ -282,11 +270,11 @@ pub fn spawn_turn_bridge_with_pin(
             );
         }
         let mut watcher_owner_channel_id =
-            resolve_guard_owner_channel(shared_owned.as_ref(), &bridge);
+            resolve_guard_owner_channel(&bridge);
         let mut watcher_owns_assistant_relay =
             matches!(initial_relay_owner_kind, super::inflight::RelayOwnerKind::Watcher);
         let mut watcher_relay_available_for_turn = false;
-        let mut watcher_delivery_pin = initial_watcher_delivery_pin;
+
         // Durable recovery must honor typed non-bridge owners too. `Unknown`
         // is treated like a live external owner so future relay variants do
         // not fail open and duplicate bridge-owned Discord delivery.
@@ -369,7 +357,6 @@ pub fn spawn_turn_bridge_with_pin(
         // bridges and reused watchers lease the same cell.
         let mut new_session_id = bridge.new_session_id.clone();
         let mut new_raw_provider_session_id: Option<String> = None;
-        let defer_watcher_resume = bridge.defer_watcher_resume;
         let is_external_input_tui_direct = bridge.is_external_input_tui_direct;
         let mut inflight_state = bridge.inflight_state.clone();
         inflight_state.set_watcher_owner_channel_id(watcher_owner_channel_id.get());
@@ -389,8 +376,6 @@ pub fn spawn_turn_bridge_with_pin(
         // #5707: observe after own clear; the unbounded prior window can overlap provider work.
         let clear_fence = tokio::sync::OnceCell::new();
         let mut rx = capture_bridge_clear_fence(shared_owned.as_ref(), channel_id, rx, &clear_fence).await;
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        resume_pin_tests::after_bridge_capture(channel_id).await;
         // #3813: observation-only bridge latency spans share `turn_start`.
         let mut bridge_spans = BridgeLatencySpans::starting_at(turn_start);
         // Pin the panel epoch. Panel creation advances it, and completion verifies it.
@@ -426,7 +411,7 @@ pub fn spawn_turn_bridge_with_pin(
                 watcher_owner_channel_id: &mut watcher_owner_channel_id,
                 watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
                 watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
-                watcher_delivery_pin: &mut watcher_delivery_pin,
+
                 standby_relay_owns_output: &mut standby_relay_owns_output,
                 status_panel_msg_id: &mut status_panel_msg_id,
                 status_panel_generation: &mut status_panel_generation,
@@ -437,9 +422,6 @@ pub fn spawn_turn_bridge_with_pin(
         {
             return bridge_entry_persist::unwind_refused_entry(&shared_owned, channel_id, &cancel_token).await;
         }
-        let mut bridge_entry_watcher_owner_epoch_current = inflight_state
-            .effective_relay_owner_kind()
-            == crate::services::discord::inflight::RelayOwnerKind::Watcher;
         let entry_msg_id = inflight_state.current_msg_id;
         let mut expected_current_message = (entry_msg_id, inflight_state.current_msg_len);
         let (mut completion_guard, mut inflight_guard) =
@@ -533,7 +515,7 @@ pub fn spawn_turn_bridge_with_pin(
                 has_post_tool_text: &mut has_post_tool_text,
                 watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
                 watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
-                watcher_delivery_pin: &mut watcher_delivery_pin,
+
                 standby_relay_owns_output: &mut standby_relay_owns_output,
                 last_assistant_text_line: &mut last_assistant_text_line,
                 long_running_placeholder_active: &mut long_running_placeholder_active,
@@ -575,7 +557,6 @@ pub fn spawn_turn_bridge_with_pin(
                 last_status_panel_edit: &mut last_status_panel_edit,
                 bridge_spans: &mut bridge_spans,
                 status_panel_generation: &mut status_panel_generation,
-                entry_watcher_epoch_current: &mut bridge_entry_watcher_owner_epoch_current,
             },
         )
         .await;
@@ -595,7 +576,7 @@ pub fn spawn_turn_bridge_with_pin(
         #[rustfmt::skip]
         let terminal_admitted = stream_loop_output.codex_tui_terminal_range.is_some() || stream_loop_output.herdr_terminal.is_some();
         #[rustfmt::skip]
-        let held = before_start_stop::exit_held(&shared_owned, &*gateway, &cancel_token, &inflight_state, current_msg_id, (cancelled, terminal_admitted, (is_external_input_tui_direct && rx_disconnected) || stream_loop::exit_reconcile::held_before_submit(&bridge.inflight_state, cancelled))).await;
+        let held = before_start_stop::exit_held(&shared_owned, &*gateway, &cancel_token, &inflight_state, current_msg_id, (cancelled, terminal_admitted, is_external_input_tui_direct && rx_disconnected)).await;
         if held {
             // No admitted terminal frame: leave the row (Waiting if held) to recovery or Herdr.
             completion_guard.relinquish_bridge_authority();
@@ -630,7 +611,6 @@ pub fn spawn_turn_bridge_with_pin(
                 standby_relay_owns_output,
                 watcher_owns_assistant_relay,
                 watcher_relay_available_for_turn,
-                bridge_entry_watcher_owner_epoch_current,
                 response_sent_offset,
                 tmux_last_offset,
                 watcher_owner_channel_id,
@@ -668,15 +648,11 @@ pub fn spawn_turn_bridge_with_pin(
             post_loop_finalize_output.bridge_relay_delegated_to_watcher;
         let bridge_output_owner = post_loop_finalize_output.bridge_output_owner;
         let final_session_status = post_loop_finalize_output.final_session_status;
-        let can_chain_locally = post_loop_finalize_output.can_chain_locally;
         let has_queued_turns = post_loop_finalize_output.has_queued_turns;
-        #[cfg(unix)]
-        let bridge_tui_gate_outcome_early =
-            post_loop_finalize_output.bridge_tui_gate_outcome_early;
         let terminal_outcome_delivery_output =
             terminal_outcome_delivery::run_terminal_outcome_delivery(
                 terminal_outcome_delivery::TerminalOutcomeDeliveryContext {
-                    watcher_delivery_pin: watcher_delivery_pin.clone(),
+
                     preloop_receipt_confirmed: post_loop_finalize_output.preloop_receipt_confirmed,
                     entry_was_rowless,
                     channel_id,
@@ -701,8 +677,6 @@ pub fn spawn_turn_bridge_with_pin(
                     session_handshake_seen,
                     turn_start,
                     busy_attempt_cost,
-                    #[cfg(unix)]
-                    bridge_tui_gate_outcome_early,
                     transcript_terminal_error: terminal_outcome_delivery::completion_proof::terminal_error_event(&transcript_events),
                 },
                 terminal_outcome_delivery::TerminalOutcomeDeliveryState {
@@ -722,7 +696,7 @@ pub fn spawn_turn_bridge_with_pin(
                     pending_long_running_open_after_state_save,
                     pending_long_running_retarget_after_state_save,
                     long_running_placeholder_active,
-                    inflight_state: inflight_state.with_live_submission_from(&bridge.inflight_state),
+                    inflight_state,
                     api_friction_reports,
                     last_edit_text,
                     terminal_empty_response_notice,
@@ -801,8 +775,6 @@ pub fn spawn_turn_bridge_with_pin(
                 final_session_status,
                 status_panel_started_at,
                 has_queued_turns,
-                defer_watcher_resume,
-                can_chain_locally,
                 single_message_panel_footer_mode,
                 is_external_input_tui_direct,
                 context_window_tokens,
@@ -812,7 +784,7 @@ pub fn spawn_turn_bridge_with_pin(
                 turn_start,
             },
             completion_postlude::CompletionPostludeState {
-                watcher_delivery_pin,
+
                 full_response,
                 user_text_owned,
                 role_binding,
@@ -836,7 +808,6 @@ pub fn spawn_turn_bridge_with_pin(
                 status_panel_generation,
                 preserve_inflight_for_cleanup_retry,
                 body_held_for_child_writer: terminal_outcome_delivery_output.body_held_for_child_writer,
-                tmux_last_offset,
                 watcher_owner_channel_id,
                 bridge_relay_delegated_to_watcher,
                 is_prompt_too_long,
@@ -880,23 +851,7 @@ pub use terminal_outcome_delivery::custody_test_adapter;
 mod resume_pin_hook_test_support;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod resume_pin_tests {
-    pub mod probes {
-        pub use super::super::resume_pin_hook_test_support::{
-            BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE,
-        };
-    }
-
-    pub use self::probes::{BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE};
-    pub use super::resume_pin_hook_test_support::completion_postlude_fixture;
-    #[cfg(any(test, feature = "test-support"))]
-    pub use super::resume_pin_hook_test_support::resume_incident_watcher;
-    pub(super) use super::resume_pin_hook_test_support::{
-        after_bridge_capture, observe_bridge_completion,
-    };
+    pub use super::resume_pin_hook_test_support::BRIDGE_COMPLETION_PROBE;
+    pub(super) use super::resume_pin_hook_test_support::observe_bridge_completion;
 }
 pub(in crate::services::discord) use terminal_outcome_delivery::resume_foreign_terminal_custody;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use runtime_handoff_loop::stamp_codex_replacement_for_test;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use runtime_handoff_loop::stamp_failed_followup_read_for_test;

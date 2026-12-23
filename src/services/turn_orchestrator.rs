@@ -1183,10 +1183,6 @@ impl ActiveTurnKind {
             ActiveTurnKind::Background | ActiveTurnKind::MonitorAutoTurn
         )
     }
-
-    pub fn is_monitor_auto_turn(self) -> bool {
-        matches!(self, ActiveTurnKind::MonitorAutoTurn)
-    }
 }
 
 /// #3167 BLOCKER-2 safety valve — max consecutive `Background` starts refused

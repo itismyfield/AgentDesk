@@ -101,7 +101,7 @@ pub async fn run_terminal_outcome_delivery(
             &state.provider,
             state.inflight_state.runtime_kind,
             ctx.tui_error_classification,
-        ) || completion_proof::waiting(&state.inflight_state).is_some();
+        );
     let mut body_held_for_child_writer = false;
     let (receipt_disposition, mut preserve_inflight_for_cleanup_retry, mut terminal_outcome) =
         foreign_terminal_handoff::prepare_receipt_disposition(
@@ -119,7 +119,6 @@ pub async fn run_terminal_outcome_delivery(
     let (recovery_retry, rx_disconnected) = (ctx.recovery_retry, ctx.rx_disconnected);
     let tmux_last_offset = ctx.tmux_last_offset;
     let watcher_owner_channel_id = ctx.watcher_owner_channel_id;
-    let bridge_relay_delegated_to_watcher = ctx.bridge_relay_delegated_to_watcher;
     let bridge_output_owner = ctx.bridge_output_owner;
     let can_deliver_directly = state.gateway.can_deliver_directly();
     let single_message_panel_footer_mode = ctx.single_message_panel_footer_mode;
@@ -131,8 +130,6 @@ pub async fn run_terminal_outcome_delivery(
     let session_handshake_seen = ctx.session_handshake_seen;
     let turn_start = ctx.turn_start;
     let busy_attempt_cost = ctx.busy_attempt_cost;
-    #[cfg(unix)]
-    let bridge_tui_gate_outcome_early = ctx.bridge_tui_gate_outcome_early;
 
     let (shared_owned, gateway) = (state.shared_owned, state.gateway);
     let (provider, cancel_token) = (state.provider, state.cancel_token);
@@ -442,12 +439,9 @@ pub async fn run_terminal_outcome_delivery(
         // An empty-response notice or TUI chrome is no answer, so it sends without a claim.
         let answerless =
             o_notice || no_answer(&full_response, response_sent_offset, &delivery_response);
-        let preparation_wait = completion_proof::waiting(&inflight_state).is_some();
-        let body_claim = (!answerless && !preparation_wait)
-            .then(|| bridge_body_claim(channel_id, &inflight_state, direct));
-        if preparation_wait {
-            // The non-turn outbox owns the waiting notice; it commits no answer or footer.
-        } else if o_body_cut.is_err() || silent_turn_handled {
+        let body_claim =
+            (!answerless).then(|| bridge_body_claim(channel_id, &inflight_state, direct));
+        if o_body_cut.is_err() || silent_turn_handled {
             body_held_for_child_writer =
                 o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);
             preserve_inflight_for_cleanup_retry |=
@@ -928,20 +922,14 @@ pub async fn run_terminal_outcome_delivery(
                 turn_id: &turn_id,
                 full_response: &full_response,
                 delivery_response: &delivery_response,
-                transport_error,
                 provider_failure,
                 busy_attempt_cost,
                 claude_tui_followup_pre_submit_requeue_candidate,
                 claude_tui_busy_requeue_pending,
-                tui_error_classification,
-                #[cfg(unix)]
-                bridge_tui_gate_outcome_early,
                 terminal_delivery_committed,
                 already_receipted,
                 terminal_body_visible,
                 preserve_inflight_for_cleanup_retry,
-                bridge_relay_delegated_to_watcher,
-                watcher_delivery_pin: ctx.watcher_delivery_pin.as_ref(),
                 inflight_generation,
             },
             DeliveryEpilogueState {
@@ -962,7 +950,6 @@ pub async fn run_terminal_outcome_delivery(
         && !input_marked
         && completion_proof::ran_to_end(
             &ctx,
-            &inflight_state,
             preserve_inflight_for_cleanup_retry
                 || auto_retry.queued()
                 || busy_requeue_outcome.is_some()
@@ -974,7 +961,7 @@ pub async fn run_terminal_outcome_delivery(
     }
     // A terminal answer without a busy requeue unties the card so no later turn edits it; any
     // spent retries stay with the input.
-    if busy_requeue_outcome.is_none() && completion_proof::waiting(&inflight_state).is_none() {
+    if busy_requeue_outcome.is_none() {
         super::busy_followup_retry_store::release_notice(&provider, channel_id, &inflight_state);
     }
     TerminalOutcomeDeliveryOutput {

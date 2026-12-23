@@ -73,7 +73,7 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
     // An unconfigured channel without a readable row keeps its existing path.
     assert!(matches!(
         for_turn(None, &ProviderKind::Claude, 8, Some(SESSION_KEY)).await,
-        TurnHost::Tmux
+        TurnHost::Refused(HerdrRefusal::HostUnconfigured)
     ));
 }
 
@@ -94,7 +94,11 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
     };
     assert!(matches!(read_row(Some(&pool), None).await, Ok(None)));
     assert!(read_row(None, None).await.is_err());
-    assert!(matches!(judge().await, TurnHost::Tmux), "no sessions row");
+    assert_eq!(
+        refusal(judge().await),
+        HerdrRefusal::HostUnconfigured,
+        "no sessions row"
+    );
     for (raw, expected) in [
         (None, None),
         (recorded(HostedState::Retired), None),
@@ -107,7 +111,7 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
     ] {
         seed(&pool, raw.clone()).await;
         match (judge().await, expected) {
-            (TurnHost::Tmux, None) => {}
+            (TurnHost::Refused(HerdrRefusal::HostUnconfigured), None) => {}
             (TurnHost::Refused(HerdrRefusal::HostedHerdrUnconfigured { state }), Some(want)) => {
                 assert_eq!(state, want, "{raw:?}")
             }
@@ -143,60 +147,59 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
     db.drop().await;
 }
 
-// An unmapped channel's Bound Claude row on this node returns to tmux, as does a retired one
-// whose move back is unfinished; a Pending, another node's or another provider's row refuses.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unmapped_local_claude_row_returns_to_tmux_until_its_move_back_finishes_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+async fn unconfigured_tui_refuses_without_refusing_nonterminal_channel_input_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let _local = force_hosts(Some("test-node"), &[]);
-    let judge = |provider: ProviderKind| {
-        let pool = pool.clone();
-        async move { for_turn(Some(&pool), &provider, CHANNEL, Some(SESSION_KEY)).await }
+    let judge = async |provider: &ProviderKind, mode| {
+        for_key(
+            Some(&pool),
+            provider,
+            CHANNEL,
+            Some(SESSION_KEY),
+            true,
+            mode,
+        )
+        .await
     };
-    let logical = owner(&CHANNEL.to_string()).logical_key;
-    let marker = session_host::session_temp_path(&logical, "host_kind");
-
-    seed(&pool, recorded(HostedState::Bound)).await;
-    assert!(matches!(
-        judge(ProviderKind::Claude).await,
-        TurnHost::Return(_)
-    ));
-    for provider in [ProviderKind::Codex, ProviderKind::Antigravity] {
-        assert!(matches!(
-            refusal(judge(provider).await),
-            HerdrRefusal::HostedHerdrUnconfigured { .. }
-        ));
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        for state in [None, Some(HostedState::Retired)] {
+            seed(&pool, state.and_then(recorded)).await;
+            assert!(matches!(
+                judge(&provider, ExecutionMode::NonTerminal).await,
+                TurnHost::NonTerminal
+            ));
+            assert_eq!(
+                refusal(judge(&provider, ExecutionMode::Interactive).await),
+                HerdrRefusal::HostUnconfigured
+            );
+        }
+        for state in [HostedState::Pending, HostedState::Bound] {
+            seed(&pool, recorded(state)).await;
+            for mode in [ExecutionMode::Interactive, ExecutionMode::NonTerminal] {
+                assert_eq!(
+                    refusal(judge(&provider, mode).await),
+                    HerdrRefusal::HostedHerdrUnconfigured { state: Some(state) },
+                );
+            }
+        }
     }
-    seed(&pool, recorded(HostedState::Pending)).await;
-    assert!(matches!(
-        refusal(judge(ProviderKind::Claude).await),
-        HerdrRefusal::HostedHerdrUnconfigured { .. }
-    ));
-
-    seed(&pool, recorded(HostedState::Retired)).await;
-    std::fs::write(&marker, "herdr").unwrap();
-    assert!(matches!(
-        judge(ProviderKind::Claude).await,
-        TurnHost::Return(_)
-    ));
-    std::fs::write(&marker, "tmux").unwrap();
-    crate::services::tui_prompt_dedupe::install_herdr_execution(&logical, "nonce-1");
-    assert!(matches!(
-        judge(ProviderKind::Claude).await,
-        TurnHost::Return(_)
-    ));
-    crate::services::tui_prompt_dedupe::release_herdr_execution(&logical, "nonce-1");
-    assert!(matches!(judge(ProviderKind::Claude).await, TurnHost::Tmux));
-
-    seed(&pool, recorded(HostedState::Bound)).await;
-    let _elsewhere = force_hosts(Some("another-node"), &[]);
-    assert!(matches!(
-        refusal(judge(ProviderKind::Claude).await),
-        HerdrRefusal::HostedHerdrUnconfigured { .. }
-    ));
+    seed(&pool, None).await;
+    {
+        let _mapped = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
+        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+            assert!(matches!(
+                judge(&provider, ExecutionMode::NonTerminal).await,
+                TurnHost::NonTerminal
+            ));
+        }
+    }
     pool.close().await;
+    assert!(matches!(
+        refusal(judge(&ProviderKind::Claude, ExecutionMode::NonTerminal).await),
+        HerdrRefusal::HostedRowUnreadable { .. },
+    ));
     db.drop().await;
 }
 
@@ -224,7 +227,7 @@ fn turn_host_writer_judgement_matches_the_writer_for_any_live_entry() {
 // A channel no policy routes to Herdr passes without a read, and an unresolved thread is
 // judged instead of passing as tmux.
 #[tokio::test]
-async fn the_first_judgement_passes_only_a_tmux_policy_unread() {
+async fn the_first_judgement_distinguishes_nonherdr_parent_from_unknown_relation() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (parent, child, tmux_child, held) = (8_118_300, 8_118_301, 8_118_302, 8_118_303);
@@ -239,14 +242,25 @@ async fn the_first_judgement_passes_only_a_tmux_policy_unread() {
             keys.fetch_add(1, Ordering::Relaxed);
             Some(SESSION_KEY.to_owned())
         };
-        let refusal = refusal_before_turn(None, &ProviderKind::Claude, channel, key, true).await;
+        let refusal = refusal_before_turn(
+            None,
+            &ProviderKind::Claude,
+            channel,
+            key,
+            true,
+            ExecutionMode::Interactive,
+        )
+        .await;
         (refusal, keys.load(Ordering::Relaxed) - before)
     };
     assert!(matches!(
         judged(tmux_child).await,
-        (Some(HerdrRefusal::HostedRowUnreadable { .. }), 1)
+        (Some(HerdrRefusal::HostUnconfigured), 1)
     ));
-    assert_eq!(judged(8_118_304).await, (None, 0), "a plain channel");
+    assert_eq!(
+        judged(8_118_304).await,
+        (Some(HerdrRefusal::HostUnconfigured), 1)
+    );
     assert!(judged(held).await.0.is_some());
     assert_eq!(judged(child).await.1, 1);
     assert_eq!(judged(parent).await.1, 1);
@@ -264,10 +278,6 @@ async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() 
     let _child = force_relation_for_test(child, Relation::Child { parent });
     assert_eq!(current_execution_cached(child), Execution::Unknown);
     let judge = || for_turn(Some(&pool), &ProviderKind::Claude, child, Some(SESSION_KEY));
-    let _presence = session_host::test_support::InjectedPresenceGuard::set(
-        session_host::HostSessionRef::tmux("AgentDesk-claude-hosted"),
-        session_host::HostPresence::Present,
-    );
     assert!(matches!(
         judge().await,
         TurnHost::Refused(_) | TurnHost::Herdr(_)
@@ -417,7 +427,7 @@ fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     }));
     assert_eq!(recorded_execution(&planned, false), None);
     let refused = |refusal| recorded_execution(&TurnHost::Refused(refusal), true);
-    assert_eq!(recorded_execution(&TurnHost::Tmux, true), None);
+    assert_eq!(recorded_execution(&TurnHost::NonTerminal, true), None);
     for gate in [
         HerdrRefusal::ProviderUnsupported {
             provider: "codex".into(),
@@ -472,15 +482,15 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         for_planned_turn(None, &plan, &agy, channel, Some(SESSION_KEY)).await
     };
     let off = ExecutionPlan::select(false, true, Some(relay(endpoint.clone())));
-    assert!(matches!(judge(off, CHANNEL).await, TurnHost::Tmux));
+    assert!(matches!(judge(off, CHANNEL).await, TurnHost::NonTerminal));
     for channel in [CHANNEL, 8] {
         assert!(matches!(
-            for_turn(None, &agy, channel, Some(SESSION_KEY)).await,
-            TurnHost::Tmux
+            for_turn(None, &agy, channel, None).await,
+            TurnHost::NonTerminal
         ));
         assert!(matches!(
-            for_observation(None, &agy, channel, Some(SESSION_KEY)).await,
-            TurnHost::Tmux
+            for_observation(None, &agy, channel, None).await,
+            TurnHost::NonTerminal
         ));
     }
 
@@ -545,8 +555,16 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     ));
     for (channel, channel_key) in [(CHANNEL, false), (CHANNEL + 3, true)] {
         assert!(matches!(
-            for_key(Some(&pool), &agy, channel, Some(SESSION_KEY), channel_key).await,
-            TurnHost::Tmux
+            for_key(
+                Some(&pool),
+                &agy,
+                channel,
+                Some(SESSION_KEY),
+                channel_key,
+                ExecutionMode::NonTerminal
+            )
+            .await,
+            TurnHost::NonTerminal
         ));
     }
     for legacy in [false, true] {
@@ -605,7 +623,16 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
             "{host:?}"
         );
     }
-    assert!(session_start_is_cold(&pool, &agy, CHANNEL, (Some(SESSION_KEY), None)).await);
+    assert!(
+        session_start_is_cold(
+            &pool,
+            &agy,
+            CHANNEL,
+            Some(SESSION_KEY),
+            ExecutionMode::NonTerminal
+        )
+        .await
+    );
     let _mismatch = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-book")]);
     assert_eq!(
         refusal(judge().await),
@@ -613,6 +640,31 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
             state: Some(HostedState::Bound)
         }
     );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let _local = force_hosts(Some("test-node"), &[]);
+    let provider = ProviderKind::Claude;
+    let key = Some(SESSION_KEY);
+    seed(&pool, None).await;
+    let host = for_key(
+        Some(&pool),
+        &provider,
+        CHANNEL,
+        key,
+        true,
+        ExecutionMode::NonTerminal,
+    )
+    .await;
+    assert!(matches!(host, TurnHost::NonTerminal));
+    assert!(recheck_cold_dispatch(&host, Some(&pool), &provider, CHANNEL, key).await);
+    seed(&pool, recorded(HostedState::Bound)).await;
+    assert!(!recheck_cold_dispatch(&host, Some(&pool), &provider, CHANNEL, key).await);
     pool.close().await;
     db.drop().await;
 }

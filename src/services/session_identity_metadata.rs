@@ -1,7 +1,6 @@
 //! Runtime-scoped metadata for tmux producers, independent of session-name parsing.
 
 use crate::domain::session_identity::managed::ManagedIdentity;
-use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 use sha2::{Digest, Sha256};
 
 pub(crate) fn current_owner_scope() -> Result<String, String> {
@@ -37,16 +36,6 @@ pub fn runtime_identity(session: &str) -> Result<ManagedIdentity, String> {
     })
 }
 
-pub(crate) fn binding_identity(context: &BindingContext) -> Result<ManagedIdentity, String> {
-    let mut identity = runtime_identity(&context.tmux_session)?;
-    identity.provider = Some(context.provider.clone());
-    identity.channel_id = context.channel_id.map(|id| id.to_string());
-    identity.spawn_nonce = Some(context.execution_nonce.clone());
-    // Launch classification stays explicit; channel presence alone also occurs in scheduled work.
-    identity.name_kind = context.launch_mode.clone();
-    Ok(identity)
-}
-
 pub fn provider_identity(
     session: &str,
     provider: &str,
@@ -58,10 +47,4 @@ pub fn provider_identity(
     identity.channel_id = channel.map(|id| id.to_string());
     identity.name_kind = name_kind.into();
     Ok(identity)
-}
-
-impl crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation {
-    pub fn tmux_identity(&self) -> Result<ManagedIdentity, String> {
-        binding_identity(&self.context)
-    }
 }

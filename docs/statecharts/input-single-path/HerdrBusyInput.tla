@@ -2,7 +2,7 @@
 \* Focused host/readiness refinement of InputOwnership.OwnedPaste/F7OwnerWakeHandBusy.
 \* One admitted front, existing owner/lease and persistent input custody are assumed.
 EXTENDS Naturals
-CONSTANTS Policy, Host, OReady, InitialBlock, Clears, RestartAt, ReplacePane, Mutant,
+CONSTANTS Policy, OReady, InitialBlock, Clears, RestartAt, ReplacePane, Mutant,
           Entry, ClearState
 VARIABLE s
 vars == <<s>>
@@ -29,11 +29,11 @@ Init == s = [phase |-> "queued", up |-> TRUE, awake |-> TRUE,
              nonceCurrentPin |-> ~FreshProducer, repeatSeen |-> FALSE,
              pinCount |-> 0, pinIdentity |-> RegisteredIdentity]
 
-HostReady == Host = "tmux" \/ (Policy = "fixed" /\ Mutant # "ExcludeHerdr")
-Eligible == HostReady /\ (Host = "tmux" \/ OReady)
-            /\ (Host = "tmux" \/ Mutant # "WrappedChromeGate")
+HostReady == Policy = "fixed" /\ Mutant # "ExcludeHerdr"
+Eligible == HostReady /\ OReady
+            /\ Mutant # "WrappedChromeGate"
             /\ ~s.blocked /\ s.target = s.generation
-            /\ (Host = "tmux" \/ (s.globalPin /\ s.nonceCurrentPin))
+            /\ s.globalPin /\ s.nonceCurrentPin
 
 \* A launch Stat is unverified. A hook before registration waits for another authentic hook.
 RegisterStat == /\ FreshProducer /\ ~s.registered
@@ -55,7 +55,7 @@ PromoteVerified == /\ FreshProducer /\ ProducerEnabled
 RepeatVerifiedHook == /\ FreshProducer /\ s.verified /\ s.hookSeen /\ ~s.repeatSeen
                       /\ s' = [s EXCEPT !.repeatSeen = TRUE]
 
-\* Common target observation precedes an unrelated legacy tmux diagnostic in early intake.
+\* Common target observation precedes an unrelated diagnostic in early intake.
 ObserveEarly == /\ Entry = "early" /\ s.phase = "queued" /\ ~s.observed
                 /\ Policy = "fixed" /\ Mutant # "DiagnosticFirst"
                 /\ s' = [s EXCEPT !.observed = TRUE]

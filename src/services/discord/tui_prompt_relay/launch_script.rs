@@ -29,16 +29,6 @@ pub(super) fn parse_claude_tui_launch_script(path: &Path) -> Result<ClaudeTuiLau
         .ok_or_else(|| format!("parse Claude TUI launch script {}", path.display()))
 }
 
-/// The launch session of `tmux_session_name` and where its transcript is, whether or not it exists.
-#[cfg(unix)]
-pub(super) fn claude_tui_launch_transcript(
-    tmux_session_name: &str,
-    home: Option<&Path>,
-) -> Option<crate::services::tui_prompt_dedupe::pending::LaunchTranscript> {
-    let launch = claude_tui_launch_info(tmux_session_name)?;
-    transcript_for_launch(&launch, home)
-}
-
 #[cfg(unix)]
 fn claude_tui_launch_info(tmux: &str) -> Option<ClaudeTuiLaunchInfo> {
     let launch_script_path = resolve_session_temp_path(
@@ -68,32 +58,6 @@ fn transcript_for_launch(
     )
 }
 
-#[cfg(unix)]
-fn claude_rehydrate_home() -> Option<PathBuf> {
-    #[cfg(test)]
-    {
-        super::rehydration::claude_pass_tests::claude_home()
-    }
-    #[cfg(not(test))]
-    {
-        None
-    }
-}
-
-#[cfg(unix)]
-pub(super) fn claude_launch_transcript(
-    tmux: &str,
-) -> Option<crate::services::tui_prompt_dedupe::pending::LaunchTranscript> {
-    claude_tui_launch_transcript(tmux, claude_rehydrate_home().as_deref())
-}
-
-#[cfg(unix)]
-pub(super) fn rehydrated_claude_tui_binding_for_tmux_session(
-    tmux: &str,
-) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
-    claude_launch_observation(tmux).0
-}
-
 /// The selector and its immutable context path come from one launch-script read.
 #[cfg(unix)]
 pub(super) fn claude_launch_observation(
@@ -105,7 +69,7 @@ pub(super) fn claude_launch_observation(
     let Some(launch) = claude_tui_launch_info(tmux) else {
         return (None, None);
     };
-    let binding = transcript_for_launch(&launch, claude_rehydrate_home().as_deref())
+    let binding = transcript_for_launch(&launch, None)
         .filter(|launch| launch.transcript.exists())
         .map(|launch| claude_tui_rehydrated_binding(&launch.session_id, &launch.transcript));
     (binding, launch.binding_context_path)

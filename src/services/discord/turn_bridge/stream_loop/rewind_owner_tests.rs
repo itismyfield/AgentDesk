@@ -49,7 +49,6 @@ fn rejected_error_rewind_keeps_a_successor_episode_out_of_the_local_7219() {
         &mut confirmed,
         &mut inflight,
         channel,
-        false,
     );
 
     assert_eq!(inflight.turn_nonce.as_deref(), Some("episode-a"));

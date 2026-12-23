@@ -483,7 +483,7 @@ mod work_dispatch {
         let variant = channel - T2_CHANNEL;
         let executed = matches!(variant, 7 | 8);
         let idle_primary = matches!(variant, 4 | 7..=9);
-        let live_tmux = matches!(variant, 10..=12);
+        let unverified_host = matches!(variant, 10..=12);
         let _switches = if matches!(variant, 10 | 11) {
             rig.bind_legacy(&fixture.pool, &shared.token_hash, &locator)
                 .await
@@ -691,9 +691,9 @@ mod work_dispatch {
                 source.target["host"] = json!("tmux");
             }
         }
-        if live_tmux {
+        if unverified_host {
             source.target["host"] = json!("tmux");
-            source.target["execution_nonce"] = json!("live-tmux");
+            source.target["execution_nonce"] = json!("unverified-execution");
         }
         let message = recent + 1;
         let text = "한국어 원본 입력";
@@ -729,11 +729,8 @@ mod work_dispatch {
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &reservation).await;
-        if live_tmux {
+        if unverified_host {
             use crate::services::tui_input::human_frame::history::v2::Registry;
-            let tmux = crate::services::provider_teardown::test_support::FakeTmux::install(logical);
-            let marker = crate::services::session_host::session_temp_path(logical, "spawn_nonce");
-            std::fs::write(&marker, "live-tmux").unwrap();
             if variant == 11 {
                 drop(shared);
                 let restarted = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 2);
@@ -745,24 +742,11 @@ mod work_dispatch {
                     .channel(channel)
                     .await
                     .unwrap();
-                for nonce in ["live-tmux", ""] {
-                    std::fs::write(&marker, nonce).unwrap();
-                    retry(&restarted).await;
-                    let state = owner.lock().await;
-                    assert!(
-                        matches!(
-                            state.settlement().attempt(&attempt).unwrap().phase,
-                            AttemptPhase::Keyed { .. }
-                        ),
-                        "marker={nonce:?}"
-                    );
-                }
-                std::fs::write(marker, "successor-tmux").unwrap();
                 retry(&restarted).await;
                 let state = owner.lock().await;
                 assert!(matches!(
                     state.settlement().attempt(&attempt).unwrap().phase,
-                    AttemptPhase::Retired { .. }
+                    AttemptPhase::Keyed { .. }
                 ));
                 assert!(!state.settlement().queue_eligible(&attempt));
                 return;
@@ -807,13 +791,6 @@ mod work_dispatch {
                     AttemptPhase::Keyed { .. }
                 ));
             }
-            tmux.mark_dead_pane();
-            retry(&shared).await;
-            let state = owner.lock().await;
-            assert!(matches!(
-                state.settlement().attempt(&attempt).unwrap().phase,
-                AttemptPhase::Retired { .. }
-            ));
             return;
         }
         if variant >= 13 {

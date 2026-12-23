@@ -1,17 +1,13 @@
 //! Pastes one external human input into a running Codex composer with one Enter.
 //! Native steer or queue admission succeeds locally; later receipts identify the receiving turn.
 
-#[cfg(all(test, unix))]
-mod inject_tests;
 mod rollout;
 pub mod screen;
 
 use std::path::Path;
-use std::time::Instant;
 
 use crate::services::claude_tui::busy_inject::frame;
 use crate::services::claude_tui::owner_input;
-use crate::services::session_host::{BusyTarget, SubmitPayload, TmuxHost};
 pub(crate) use rollout::user_input;
 pub use rollout::{
     NativeEnd, TurnVerdict, read_latest_turn, read_native_end, read_turn, read_turn_detail,
@@ -78,35 +74,6 @@ pub trait Ledger {
     fn admitted(&self) {}
 }
 
-/// Tries the composer lock a bounded number of times, then injects under it.
-pub fn inject(
-    pane: &BusyTarget,
-    request: &Request<'_>,
-    ledger: &dyn Ledger,
-    timing: &Timing,
-) -> Outcome {
-    use crate::services::tui_input::busy_inject::tmux_names;
-    let started = Instant::now();
-    let outcome = inject_with(
-        request,
-        timing,
-        tmux_names(request.session, request.nonce),
-        |text| {
-            let held = Instant::now();
-            let outcome = inject_locked(pane, request, text, ledger, timing);
-            tracing::debug!(
-                lock_held_micros = held.elapsed().as_micros() as u64,
-                "Codex composer lock held"
-            );
-            outcome
-        },
-    );
-    tracing::debug!(
-        elapsed_micros = started.elapsed().as_micros() as u64,
-        "Codex composer mutation elapsed"
-    );
-    outcome
-}
 pub(crate) fn inject_with(
     request: &Request<'_>,
     timing: &Timing,
@@ -132,27 +99,11 @@ pub(crate) fn inject_with(
         || super::input::try_with_composer_mutation_lock(request.session, || body(text)),
     )
 }
-struct ComposerProof {
-    identity: (String, u32),
-    geometry: (usize, usize),
-    capture: String,
-}
-
-pub fn owned_composer_capture(pane: &BusyTarget) -> Result<String, Veto> {
-    composer_proof(pane, true).map(|proof| proof.capture)
-}
-
-/// An owner pins identity and rejects copy mode atomically with each payload key.
-pub fn key(
-    pane: &BusyTarget,
-    input: crate::services::session_host::PinnedInput<'_>,
-) -> crate::services::session_host::KeyOutcome {
-    TmuxHost
-        .busy_input(pane, SubmitPayload::Pinned { input, codex: true })
-        .into_key()
-}
 
 pub(crate) fn admit(capture: &str, owned: bool) -> Result<(), Veto> {
+    if crate::services::codex_tui::input::modal::startup_modal(capture).is_some() {
+        return Err(Veto::Modal);
+    }
     let veto = if owned {
         if capture.trim().is_empty() {
             return Err(Veto::PaneUnavailable);
@@ -164,62 +115,6 @@ pub(crate) fn admit(capture: &str, owned: bool) -> Result<(), Veto> {
     veto.map_or(Ok(()), Err)
 }
 
-fn composer_proof(pane: &BusyTarget, owned: bool) -> Result<ComposerProof, Veto> {
-    let query = "#{pane_id}|#{pane_pid}|#{pane_width}|#{pane_height}|#{cursor_x}|#{cursor_y}|#{pane_in_mode}";
-    let before = TmuxHost
-        .busy_property(pane, query)
-        .ok_or(Veto::PaneUnavailable)?;
-    let capture = TmuxHost
-        .busy_capture(pane, None)
-        .ok_or(Veto::PaneUnavailable)?;
-    let after = TmuxHost
-        .busy_property(pane, query)
-        .ok_or(Veto::PaneUnavailable)?;
-    admit(&capture, owned)?;
-    tracing::debug!(
-        native_queue = screen::queued(&capture),
-        "Codex composer admission"
-    );
-    let unread = Veto::PaneUnavailable;
-    let fields: Vec<_> = after.trim().split('|').collect();
-    let [id, pid, width, height, _, _, mode] = fields.as_slice() else {
-        return Err(unread);
-    };
-    let previous: Vec<_> = before.trim().split('|').collect();
-    if previous.len() != 7 {
-        return Err(unread);
-    }
-    if *mode != "0" || previous[6] != "0" {
-        return Err(Veto::Modal);
-    }
-    if previous[..4] != fields[..4] {
-        return Err(unread);
-    }
-    let pid = pid
-        .parse::<u32>()
-        .ok()
-        .filter(|pid| *pid > 0)
-        .ok_or(unread)?;
-    let dimension = |value: &str| {
-        if owned {
-            value.parse::<u32>().ok().map(|count| count as usize)
-        } else {
-            value.parse::<usize>().ok()
-        }
-        .filter(|value| *value > 0)
-        .ok_or(unread)
-    };
-    let (width, height) = (dimension(width)?, dimension(height)?);
-    if id.is_empty() {
-        return Err(unread);
-    }
-    Ok(ComposerProof {
-        identity: (id.to_string(), pid),
-        geometry: (width, height),
-        capture,
-    })
-}
-
 pub(crate) fn turn(request: &Request<'_>) -> Result<(), Veto> {
     if owner_input::active()
         && crate::services::tui_input::human_frame::history::v2::scoped_source()
@@ -228,61 +123,21 @@ pub(crate) fn turn(request: &Request<'_>) -> Result<(), Veto> {
         return Err(Veto::TranscriptUnavailable);
     }
     match read_turn(request.rollout) {
+        Some(TurnVerdict::NotBusy) => Err(Veto::NotBusy),
+        Some(TurnVerdict::KnownModelTurn(turn))
+            if !request.target_turn.trim().is_empty() && turn != request.target_turn =>
+        {
+            Err(Veto::TurnChanged)
+        }
         Some(_) if owner_input::active() => Ok(()),
         Some(TurnVerdict::KnownModelTurn(turn)) if turn == request.target_turn => Ok(()),
         Some(TurnVerdict::KnownModelTurn(_)) => Err(Veto::TurnChanged),
         Some(TurnVerdict::NonSteerable(_)) => Err(Veto::NotSteerable),
-        Some(TurnVerdict::NotBusy) => Err(Veto::NotBusy),
         Some(TurnVerdict::Unknown) => Err(Veto::TurnUnknown),
         None => Err(Veto::TranscriptUnavailable),
     }
 }
 
-fn inject_locked(
-    pane: &BusyTarget,
-    request: &Request<'_>,
-    text: &str,
-    ledger: &dyn Ledger,
-    timing: &Timing,
-) -> Outcome {
-    let buffer = format!("agentdesk-busy-inject-{}", request.nonce);
-    inject_locked_with(
-        request,
-        text,
-        ledger,
-        || composer_proof(pane, owner_input::active()).map(|p| (p.identity, p.geometry)),
-        || TmuxHost.load_busy_text(pane, &buffer, text),
-        || TmuxHost.discard_busy_buffer(pane, &buffer),
-        || {
-            use crate::services::session_host::KeyOutcome as Key;
-            match key(
-                pane,
-                crate::services::session_host::PinnedInput::Paste { buffer: &buffer },
-            ) {
-                Key::Applied => {}
-                #[cfg(unix)]
-                Key::Held if owner_input::active() => {
-                    owner_input::first_key_held("pane_moved");
-                    return Outcome::NotSent(Veto::PaneUnavailable);
-                }
-                _ => return Outcome::Unconfirmed(Unconfirmed::PasteFailed),
-            }
-            std::thread::sleep(timing.settle);
-            if !matches!(
-                key(pane, crate::services::session_host::PinnedInput::Enter),
-                Key::Applied
-            ) {
-                return Outcome::Unconfirmed(Unconfirmed::EnterFailed);
-            }
-            Outcome::Injected
-        },
-    )
-    .map(|offset| {
-        rollout::observe(request, offset, text, timing);
-        Outcome::Injected
-    })
-    .unwrap_or_else(std::convert::identity)
-}
 pub(crate) fn inject_locked_with<P: PartialEq>(
     request: &Request<'_>,
     text: &str,
@@ -388,6 +243,7 @@ pub(crate) fn inject_locked_with<P: PartialEq>(
     }
     Ok(offset)
 }
+
 /// Native completion is receipt evidence; later response aliases cannot mint ownership.
 pub(crate) fn observe_native_record(
     path: &Path,

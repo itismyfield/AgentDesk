@@ -616,22 +616,11 @@ mod tests {
         }
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
-        let [on, off, menu, unconfirmed] = agents.map(|(_, ch, mode)| InjectPane::new(ch, mode));
-        // The A-plan reads the pane once before its paste, so this veto now comes from a menu.
+        let [mut on, mut off, mut menu, mut unconfirmed] =
+            agents.map(|(_, ch, mode)| InjectPane::new(ch, mode));
         menu.menu();
-        unconfirmed.set("fail_paste", "");
         let session_key =
             build_namespaced_session_key(&shared.token_hash, &ProviderKind::Claude, &on.session());
-        sqlx::query(
-            "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id)
-             VALUES ($1, 'claude', 'turn_active', 'discord_channel', $2, $3)",
-        )
-        .bind(&session_key)
-        .bind(&shared.token_hash)
-        .bind(channels[0].to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
 
         // Fail the first pane audit once, then both attempts for the next queued delivery.
         sqlx::raw_sql(
@@ -660,7 +649,14 @@ mod tests {
 
         let input = json!({"text": text, "author_discord_user_id": "200", "source": "imessage"});
         let mut observed = Vec::new();
-        for ((agent, channel, _), pane) in agents.iter().zip([&on, &off, &menu, &unconfirmed]) {
+        let panes = [&mut on, &mut off, &mut menu, &mut unconfirmed];
+        for ((agent, channel, mode), pane) in agents.iter().zip(panes) {
+            if *mode != "off" {
+                pane.bind_hosted(&pool, &shared.token_hash).await;
+            }
+            if *agent == "inject-unconfirmed" {
+                pane.set("fail_paste", "");
+            }
             let request = Request::builder()
                 .method(Method::POST)
                 .uri(format!("/agents/{agent}/turn/deliver"))
@@ -698,23 +694,24 @@ mod tests {
                 turn
             };
             observed.push(format!(
-                "{agent}: {} {} turn={turn} reason={} veto={} detail={} keys={:?} tmux={} queued={queued}",
+                "{agent}: {} {} turn={turn} reason={} veto={} detail={} keys={:?} host={} queued={queued}",
                 status.as_u16(),
                 field("delivery"),
                 field("reason"),
                 field("inject_veto"),
                 field("detail"),
                 pane.keys(),
-                pane.tmux_calls() > 0,
+                pane.host_calls() > 0,
             ));
+            pane.release_host();
         }
         assert_eq!(
             observed,
             [
-                "inject-on: 200 injected turn=null reason=null veto=- detail=- keys=[\"paste-buffer\", \"send-keys\"] tmux=true queued=0",
-                "inject-off: 200 queued turn=discord:6245122:* reason=external_turn_active veto=- detail=- keys=[] tmux=false queued=1",
-                "inject-menu: 200 queued turn=discord:6245123:* reason=handed_back veto=modal detail=- keys=[] tmux=true queued=1",
-                "inject-unconfirmed: 200 unconfirmed turn=null reason=inject_unconfirmed veto=- detail=paste_failed keys=[] tmux=true queued=0",
+                "inject-on: 200 injected turn=null reason=null veto=- detail=- keys=[\"paste-buffer\", \"send-keys\"] host=true queued=0",
+                "inject-off: 200 queued turn=discord:6245122:* reason=external_turn_active veto=- detail=- keys=[] host=false queued=1",
+                "inject-menu: 200 queued turn=discord:6245123:* reason=handed_back veto=modal detail=- keys=[] host=false queued=1",
+                "inject-unconfirmed: 200 unconfirmed turn=null reason=inject_unconfirmed veto=- detail=paste_failed keys=[] host=true queued=0",
             ]
         );
         assert!(on.transcript_recorded_the_paste());

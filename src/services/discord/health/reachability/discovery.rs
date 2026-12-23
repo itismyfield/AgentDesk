@@ -1,9 +1,7 @@
 //! Transcript resolution from the watcher registry's `output_path` (never the inflight row), by
 //! file identity; an unresolved path is `Unknown{TranscriptUnresolved}`, never `Reachable`.
 
-use std::path::{Path, PathBuf};
-
-use super::verdict::ReachabilityUnknownReason;
+use std::path::Path;
 
 /// A transcript file's identity: the file itself, never the path that led to
 /// it (4987 §-1.3 — `transcript_file_id: (dev, ino)`).
@@ -24,13 +22,6 @@ pub(in crate::services::discord) struct TranscriptFileId {
 pub(in crate::services::discord) struct TranscriptStat {
     pub(in crate::services::discord) file_id: TranscriptFileId,
     pub(in crate::services::discord) len: u64,
-}
-
-/// The registry transcript the observation task resolved.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct ResolvedTranscript {
-    pub(in crate::services::discord) path: PathBuf,
-    pub(in crate::services::discord) stat: TranscriptStat,
 }
 
 /// Stat one candidate path, returning `None` for anything that is not an
@@ -67,16 +58,4 @@ pub(in crate::services::discord) fn file_id_of(meta: &std::fs::Metadata) -> Tran
         dev: meta.dev(),
         ino: meta.ino(),
     }
-}
-
-/// Resolve the watcher registry's `output_path`, fail-closed to
-/// `TranscriptUnresolved` when it is not an existing regular file.
-pub(in crate::services::discord) fn resolve_registry_transcript(
-    path: &Path,
-) -> Result<ResolvedTranscript, ReachabilityUnknownReason> {
-    let stat = stat_transcript(path).ok_or(ReachabilityUnknownReason::TranscriptUnresolved)?;
-    Ok(ResolvedTranscript {
-        path: path.to_path_buf(),
-        stat,
-    })
 }

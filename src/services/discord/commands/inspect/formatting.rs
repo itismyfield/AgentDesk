@@ -102,14 +102,11 @@ pub(super) fn adk_session_from_event(event: Option<&LifecycleEventRow>) -> Optio
     })
 }
 
-pub(super) fn tmux_action_label(event: Option<&LifecycleEventRow>) -> String {
+pub(super) fn backend_action_label(event: Option<&LifecycleEventRow>) -> String {
     let Some(event) = event else {
         return "(없음)".to_string();
     };
-    if let Some(value) = json_str(
-        &event.details_json,
-        &["tmux_action", "tmuxAction", "tmux", "backend_action"],
-    ) {
+    if let Some(value) = json_str(&event.details_json, &["backend_action"]) {
         return value.to_string();
     }
     match event.kind.as_str() {

@@ -332,6 +332,12 @@ impl Operation {
 }
 
 impl Receiver {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) async fn wait_for_test(&mut self) -> Option<Envelope> {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        await_within(self.receive.recv(), WAIT_CAP * 6).await
+    }
+
     pub(super) fn pending(&self) -> bool {
         !self.receive.is_empty()
     }

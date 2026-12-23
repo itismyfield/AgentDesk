@@ -3,7 +3,7 @@ title: 응답 직후 새 프롬프트 → 새 턴 헤더 분리 + inflight clean
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-pipe, claude-tui, codex-pipe, codex-tui, claude-herdr, codex-herdr]
+cells: [claude-herdr, codex-herdr]
 isolation: required
 steps:
   - send_prompt: "응답에 정확히 한 줄로 [E2E:E5:TURN-A] 만 출력해줘."

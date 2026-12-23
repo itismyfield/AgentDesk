@@ -1,39 +1,22 @@
 #!/usr/bin/env python3
-"""Judgment-authority source lint (not a type proof) and Rust corpus mutations.
-The retired Python counterpart is not required by either remaining check."""
+"""Judgment-authority source lint (not a type proof)."""
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-OBLIGATION_REL = Path("src/services/discord/health/reachability/obligation.rs")
 TREE_ROOT_FILE = "src/services/discord/health/reachability.rs"
 TREE_DIR = "src/services/discord/health/reachability"
 
-RUST_CORPUS_TEST = (
-    "services::discord::health::reachability::obligation::tests"
-    "::canonical_output_matches_the_golden_corpus_byte_for_byte"
-)
-
-# Each allowlist grants a specific spelling, not blanket permission to consume
-# the tree. The declaration file may only declare the module. The B2c spawn may
-# directly call ledger/observation APIs; verdict consumption remains T4-B6.
 DECLARATION_ONLY_TREE_REFERENCES = {
     "src/services/discord/health.rs",
 }
-OBSERVATION_ONLY_TREE_REFERENCES = {
-    "src/services/discord/runtime_bootstrap/spawns.rs",
-}
-ALLOWED_TREE_REFERENCES = (
-    DECLARATION_ONLY_TREE_REFERENCES | OBSERVATION_ONLY_TREE_REFERENCES
-)
 # Files sanctioned to READ the tree, each landed by a named slice. Unlike the
 # allowances above, these may spell `reachability::` in code — but only as
 # fully-qualified `reachability::divergence::` paths:
@@ -89,13 +72,10 @@ SANCTIONED_TREE_CONSUMERS: set[str] = set()
 #     making the file invisible to this scan — the outcome the tier exists to
 #     prevent.
 #   * `health/mailbox.rs` — carries the published report as a detail field.
-#   * `health/recovery.rs` — #5464 T5 S5's watchdog witness imports the ledger,
-#     discovery identity, and verdict needed to build both axis-B fixtures.
 JUDGMENT_TREE_CONSUMERS = {
     "src/services/discord/health/snapshot.rs",
     "src/services/discord/health/snapshot/relay_probe.rs",
     "src/services/discord/health/mailbox.rs",
-    "src/services/discord/health/recovery.rs",
     "src/services/discord/health/stale_sweep.rs",
 }
 SNAPSHOT_REL = "src/services/discord/health/snapshot.rs"
@@ -106,7 +86,7 @@ SNAPSHOT_OBSERVATION_SITES = {
     "read of the field": re.compile(r"\bself\s*\.\s*reachability_observation\b"),
 }
 DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS = {
-    "src/services/discord/health/recovery.rs": (1, 2),
+    "src/services/discord/health/recovery.rs": (0, 0),
     "src/services/discord/health/recovery/runtime_stop.rs": (0, 0),
     "src/services/discord/health/recovery/runtime_lookup.rs": (0, 0),
     "src/services/discord/health/recovery/channel_runtime.rs": (0, 0),
@@ -146,9 +126,6 @@ TREE_REFERENCE_RE = re.compile(r"\breachability\s*::|\bmod\s+reachability\b")
 # character.
 TREE_NAME_RE = re.compile(r"\breachability\b")
 MODULE_DECLARATION_RE = re.compile(r"\bmod\s+reachability\b")
-OBSERVATION_REFERENCE_RE = re.compile(
-    r"reachability\s*::\s*(?:ledger|observation)\s*::"
-)
 SANCTIONED_REFERENCE_RE = re.compile(r"reachability\s*::\s*divergence\s*::")
 # The submodules #5071 T4-B6 unlocks, on top of `divergence`. `ledger` and
 # `discovery` are absent on purpose: a judgment consumer reads the composed
@@ -227,135 +204,6 @@ def _load_neutralizer():
 neutralize_source = _load_neutralizer()
 
 
-RUST_MUTATIONS: tuple[tuple[str, str, str], ...] = (
-    (
-        "crlf-not-stripped",
-        "if content_end > line_start && bytes[content_end - 1] == b'\\r' {",
-        "if content_end > line_start && bytes[content_end - 1] == b'\\0' {",
-    ),
-    (
-        "harness-control-rung-removed",
-        "        == Some(HARNESS_CONTROL_MODEL)\n"
-        "    {\n"
-        "        return ObligationReason::HarnessControl;\n"
-        "    }\n"
-        "    let timestamp = record",
-        "        == Some(HARNESS_CONTROL_MODEL)\n"
-        "    {\n"
-        "        return ObligationReason::NoAssistantText;\n"
-        "    }\n"
-        "    let timestamp = record",
-    ),
-    (
-        "partial-line-advances-the-cursor",
-        "        // Deliberately NOT past the partial line: the next read frames it whole.\n"
-        "        next_offset: base_offset + line_start as u64,\n"
-        "    }\n"
-        "}",
-        "        // Deliberately NOT past the partial line: the next read frames it whole.\n"
-        "        next_offset: base_offset + bytes.len() as u64,\n"
-        "    }\n"
-        "}",
-    ),
-    (
-        "oversized-boundary-widened",
-        "    if remainder as u64 >= oversized_line_limit {",
-        "    if remainder as u64 > oversized_line_limit {",
-    ),
-    (
-        "blank-line-reason-respelled",
-        'Self::BlankLine => "BLANK_LINE",',
-        'Self::BlankLine => "MALFORMED_JSON",',
-    ),
-    (
-        # The Rust half of the same rung: a `text` that is not a string reads as
-        # absent because `as_str()` yields None. Handing that None a non-blank
-        # default makes an off-schema row an obligation here and nowhere else.
-        # `.unwrap_or_default()` also ends the timestamp expression, so the
-        # anchor carries the two lines above it to stay unique.
-        "wrong-typed-text-defaulted-to-present",
-        "                            .and_then(serde_json::Value::as_str)\n"
-        "                            .unwrap_or_default()\n"
-        "                            .trim()",
-        "                            .and_then(serde_json::Value::as_str)\n"
-        '                            .unwrap_or("?")\n'
-        "                            .trim()",
-    ),
-)
-
-
-def run_rust_mutations(repo_root: Path) -> list[str]:
-    target = repo_root / OBLIGATION_REL
-    original = target.read_text(encoding="utf-8")
-    orphaned = [
-        (name, original.count(after))
-        for name, before, after in RUST_MUTATIONS
-        if original.count(before) == 0 and original.count(after) > 0
-    ]
-    if orphaned:
-        signatures = ", ".join(
-            f"{name!r} (before anchor absent, after text appears {count} time(s))"
-            for name, count in orphaned
-        )
-        return [
-            f"target file {OBLIGATION_REL} contains residual declared rust "
-            f"mutation signature(s): {signatures}. Inspect it with "
-            f"`git diff -- {OBLIGATION_REL}`; restore only the mutated line for "
-            "each detected signature named above to its declared before-anchor text"
-        ]
-
-    survivors: list[str] = []
-    baseline = subprocess.run(
-        ["cargo", "test", "--lib", RUST_CORPUS_TEST, "--", "--exact"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if baseline.returncode != 0:
-        return [
-            "the unmutated Rust corpus test is already red; a mutation runner "
-            f"on a red baseline measures nothing.\n{baseline.stdout[-2000:]}"
-        ]
-    for name, before, after in RUST_MUTATIONS:
-        occurrences = original.count(before)
-        if occurrences != 1:
-            survivors.append(
-                f"rust mutation {name!r} anchors on text appearing "
-                f"{occurrences} time(s); a mutation that cannot be applied "
-                "proves nothing"
-            )
-            continue
-
-        try:
-            target.write_text(original.replace(before, after), encoding="utf-8")
-            result = subprocess.run(
-                ["cargo", "test", "--lib", RUST_CORPUS_TEST, "--", "--exact"],
-                cwd=repo_root,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if result.returncode == 0:
-                survivors.append(
-                    f"rust mutation {name!r} SURVIVED: the corpus still matches "
-                    "with one implementation changed"
-                )
-            elif "error[E" in result.stderr or "error: could not compile" in result.stderr:
-                survivors.append(
-                    f"rust mutation {name!r} broke the BUILD rather than the "
-                    "assertion; #5071 §4.1 does not count a compile failure as "
-                    "behavioural evidence"
-                )
-            print(
-                f"  rust mutation {name}: "
-                + ("SURVIVED" if result.returncode == 0 else "killed")
-            )
-        finally:
-            target.write_text(original, encoding="utf-8")
-    return survivors
-
-
 def tree_files(repo_root: Path) -> list[Path]:
     files: list[Path] = []
     root_file = repo_root / TREE_ROOT_FILE
@@ -409,31 +257,7 @@ def declaration_only_problems(rel: str, cleaned: str) -> list[str]:
             f"{rel}:{line}: this file is allowlisted to DECLARE `mod "
             "reachability`, not to use it. Naming the tree anywhere else here "
             "re-exports it under a name the consumer scan cannot see, and "
-            "#5071 T4-B2a's inactivity is then unenforced. The observation "
-            "task lands its own reader in T4-B2c; widen this gate there, in "
-            "the same change"
-        )
-    return problems
-
-
-def observation_only_problems(rel: str, cleaned: str) -> list[str]:
-    """Permit direct B2c recording calls while rejecting judgment access.
-
-    Every occurrence of the module name must begin a qualified path into the
-    ledger or observation module. This deliberately rejects aliases and
-    re-exports: either could hide a later verdict read from this lexical gate.
-    """
-
-    problems: list[str] = []
-    for match in TREE_NAME_RE.finditer(cleaned):
-        if OBSERVATION_REFERENCE_RE.match(cleaned, match.start()) is not None:
-            continue
-        line = cleaned.count("\n", 0, match.start()) + 1
-        problems.append(
-            f"{rel}:{line}: the T4-B2c wiring may name only direct "
-            "`reachability::ledger::` and `reachability::observation::` paths. "
-            "Aliases, re-exports, and verdict reads can hide judgment authority; "
-            "verdict consumption remains T4-B6 behind `G-T4`"
+            "#5071 T4-B2a's inactivity is then unenforced"
         )
     return problems
 
@@ -756,15 +580,15 @@ def check_no_judgment_authority(repo_root: Path) -> list[str]:
         consumers.add(rel)
         if rel in DECLARATION_ONLY_TREE_REFERENCES:
             problems += declaration_only_problems(rel, cleaned)
-        if rel in OBSERVATION_ONLY_TREE_REFERENCES:
-            problems += observation_only_problems(rel, cleaned)
         if rel in JUDGMENT_TREE_CONSUMERS:
             problems += judgment_read_problems(rel, cleaned)
         elif rel in SANCTIONED_TREE_CONSUMERS:
             problems += qualified_read_only_problems(rel, cleaned)
 
     every_allowance = (
-        ALLOWED_TREE_REFERENCES | SANCTIONED_TREE_CONSUMERS | JUDGMENT_TREE_CONSUMERS
+        DECLARATION_ONLY_TREE_REFERENCES
+        | SANCTIONED_TREE_CONSUMERS
+        | JUDGMENT_TREE_CONSUMERS
     )
     unexpected = sorted(consumers - every_allowance)
     if unexpected:
@@ -772,18 +596,16 @@ def check_no_judgment_authority(repo_root: Path) -> list[str]:
             "the reachability tree grew a consumer: "
             + ", ".join(unexpected)
             + ". Every reader joins its own allowance deliberately, in its own "
-            "reviewed slice: T4-B2c wired the observation task, T4-B4 "
-            "sanctioned the descriptive divergence record, and T4-B6 opened "
-            "the composed verdict to the four files named here"
+            "reviewed slice: T4-B4 sanctioned the descriptive divergence record, "
+            "and T4-B6 opened the composed verdict to the files named here"
         )
     missing = sorted(every_allowance - consumers)
     if missing:
         problems.append(
             "the expected wiring is gone: "
             + ", ".join(missing)
-            + ". If an expected declaration, observation consumer, "
-            "sanctioned read, or judgment consumer was removed, "
-            "remove its allowance here in the same change"
+            + ". If an expected declaration, sanctioned read, or judgment "
+            "consumer was removed, remove its allowance here in the same change"
         )
     problems += snapshot_boundary_problems(repo_root)
     problems += destructive_consumer_problems(repo_root)
@@ -792,36 +614,20 @@ def check_no_judgment_authority(repo_root: Path) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--with-rust",
-        action="store_true",
-        help="also run the Rust half of the mutation runner (needs cargo; slow)",
-    )
     parser.add_argument("--repo-root", default=str(REPO_ROOT))
     args = parser.parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
 
-    problems: list[str] = []
-    problems += check_no_judgment_authority(repo_root)
-    if args.with_rust:
-        problems += run_rust_mutations(repo_root)
-
+    problems = check_no_judgment_authority(repo_root)
     if problems:
         print("reachability judgment-authority gate FAILED:", file=sys.stderr)
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
         return 1
 
-    rust_note = (
-        f"{len(RUST_MUTATIONS)} rust mutations killed"
-        if args.with_rust
-        else f"{len(RUST_MUTATIONS)} rust mutations declared (run --with-rust to "
-        "execute; the Rust side is held in CI by the test-non-pg obligation lane)"
-    )
     print(
-        "reachability judgment-authority OK: "
-        f"{rust_note}; the tree has exactly its declaration, its B2c "
-        f"observation consumer, {len(SANCTIONED_TREE_CONSUMERS)} sanctioned "
+        "reachability judgment-authority OK: the tree has exactly its "
+        f"declaration, {len(SANCTIONED_TREE_CONSUMERS)} sanctioned "
         f"qualified-path reader(s) and {len(JUDGMENT_TREE_CONSUMERS)} T4-B6 "
         "judgment consumer(s), with ledger/discovery reads rejected outside the "
         "tree and no allowed file renaming, re-exporting or publicly "

@@ -2,16 +2,16 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
-use super::gateway::{DiscordGateway, TurnGateway};
+use super::gateway::TurnGateway;
 use super::inflight::InflightTurnState;
 use super::runtime_store::usage_footer;
 use super::turn_finalizer::{LedgerKey, TurnKey};
-use super::{ChannelId, SharedData, serenity};
+use super::{ChannelId, SharedData};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::provider::ProviderKind;
@@ -163,102 +163,6 @@ impl LiveSummary {
             self.show_quota = usage_footer::enabled(pool, self.key.channel_id.get()).await;
         }
     }
-
-    pub(in crate::services::discord) fn watcher(
-        shared: &SharedData,
-        key: Option<TurnKey>,
-        state: Option<&InflightTurnState>,
-        cancelled: bool,
-        outcome: Outcome,
-    ) -> Option<Self> {
-        let (key, state) = (key?, state?);
-        if key.user_msg_id == 0
-            || key.channel_id.get() != state.channel_id
-            || key.user_msg_id != state.effective_finalizer_turn_id()
-            || !key.matches_episode_nonce(state.turn_nonce.as_deref())
-        {
-            return None;
-        }
-        let started = quota::legacy_started(&state.started_at);
-        let ended = started.map(|_| Utc::now());
-        let elapsed_ms = started
-            .zip(ended)
-            .and_then(|(start, end)| elapsed_since(start, end));
-        Some(
-            Self {
-                key,
-                output_claim: BodyClaim::new(key.channel_id.get(), state.runtime_kind),
-                outcome: if cancelled {
-                    Outcome::Cancelled
-                } else {
-                    outcome
-                },
-                elapsed_ms,
-                context_pct: None,
-                started,
-                ended,
-                session_id: state.session_id.clone(),
-                codex_rollout: CodexRollout::capture(state),
-                logical_session: state.tmux_session_name.clone(),
-                show_quota: true,
-            }
-            .with_context(shared),
-        )
-    }
-}
-
-fn elapsed_since(started: DateTime<Utc>, ended: DateTime<Utc>) -> Option<u64> {
-    let elapsed = ended - started;
-    if elapsed < chrono::Duration::zero() {
-        return None;
-    }
-    u64::try_from(elapsed.num_milliseconds()).ok()
-}
-
-/// Facts observed only as the watcher consumes this turn, before a boundary is reinserted.
-#[derive(Clone, Copy, Default)]
-pub struct WatcherOutcome {
-    failed: bool,
-    aborted: bool,
-}
-
-impl WatcherOutcome {
-    pub(in crate::services::discord) fn observe(&mut self, value: &serde_json::Value) {
-        match value["type"].as_str() {
-            Some("assistant") => self.failed = value["isApiErrorMessage"] == true,
-            Some("result") => self.failed |= value["is_error"] == true,
-            Some("user") => {
-                let content = &value["message"]["content"];
-                let interrupted = |text: &str| text.starts_with("[Request interrupted by user");
-                self.aborted |= content.as_str().is_some_and(interrupted)
-                    || content.as_array().is_some_and(|parts| {
-                        parts
-                            .iter()
-                            .any(|part| part["text"].as_str().is_some_and(interrupted))
-                    });
-            }
-            _ => {}
-        }
-    }
-
-    pub(in crate::services::discord) fn native(
-        &mut self,
-        message: &crate::services::agent_protocol::StreamMessage,
-    ) {
-        use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
-        match message {
-            StreamMessage::Error { .. } => self.failed = true,
-            StreamMessage::CodexTuiTerminalDone {
-                kind: NativeTerminalKind::Aborted,
-                ..
-            } => self.aborted = true,
-            _ => {}
-        }
-    }
-
-    pub(in crate::services::discord) fn outcome(self) -> Outcome {
-        outcome(self.aborted, self.failed)
-    }
 }
 
 pub async fn post_live<G: TurnGateway + ?Sized>(
@@ -337,62 +241,6 @@ pub async fn post_live<G: TurnGateway + ?Sized>(
         .finish(summary.key, Instant::now());
 }
 
-/// A summary may outlive the panel await, so retain its actor witness until the send boundary.
-pub(in crate::services::discord) struct WatcherSummary {
-    summary: LiveSummary,
-    actor: Option<std::sync::Weak<crate::services::provider::CancelToken>>,
-}
-
-impl WatcherSummary {
-    pub(in crate::services::discord) fn capture(
-        summary: Option<LiveSummary>,
-        actor: Option<&std::sync::Weak<crate::services::provider::CancelToken>>,
-    ) -> Option<Self> {
-        summary.map(|summary| Self {
-            summary,
-            actor: actor.cloned(),
-        })
-    }
-
-    async fn permits_send(&self, shared: &SharedData) -> bool {
-        let Some(mailbox) = shared.mailbox_peek(self.summary.key.channel_id) else {
-            return true;
-        };
-        let snapshot = mailbox.snapshot().await;
-        if snapshot.cancel_token.is_none() && snapshot.active_user_message_id.is_none() {
-            return true;
-        }
-        self.actor.as_ref().is_some_and(|actor| {
-            snapshot
-                .cancel_token
-                .as_ref()
-                .is_some_and(|active| std::sync::Weak::ptr_eq(actor, &Arc::downgrade(active)))
-                && self
-                    .summary
-                    .key
-                    .matches_episode_nonce(snapshot.active_turn_nonce.as_deref())
-        })
-    }
-}
-
-pub(in crate::services::discord) async fn post_watcher(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    summary: Option<WatcherSummary>,
-) {
-    let Some(mut summary) = summary else { return };
-    summary
-        .summary
-        .load_usage_footer(provider, shared.pg_pool.as_ref())
-        .await;
-    if !summary.permits_send(shared).await {
-        return;
-    }
-    let gateway = DiscordGateway::new(http.clone(), shared.clone(), provider.clone(), None);
-    post_live(&gateway, provider, summary.summary).await;
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use super::*;
@@ -411,7 +259,3 @@ pub mod test_support {
 #[cfg(test)]
 #[path = "turn_end_summary_tests.rs"]
 pub(in crate::services::discord) mod tests;
-
-#[cfg(all(test, unix))]
-#[path = "watcher_summary_authority_tests.rs"]
-mod watcher_authority_tests;

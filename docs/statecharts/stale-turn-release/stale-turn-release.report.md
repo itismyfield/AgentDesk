@@ -42,7 +42,7 @@ The Claude and Codex intake regressions seed an aged inflight row with the execu
 | Queued cancel | `src/services/discord/commands/control.rs:869` routes to the V2 queue cancellation at `src/services/turn_orchestrator/queued_head/v2/control.rs:197`. It acts on queued custody. |
 | User cancel and agent stop | `src/services/discord/commands/stop.rs:116` and `src/services/discord/commands/stop.rs:137` select the live holder. Judged stop starts at `src/services/discord/turn_stop/judged_stop.rs:300`. A preexisting native settlement holds its row through `src/services/discord/turn_finalizer/native_prepare.rs:286`. |
 | Slash and text stop | `src/services/discord/commands/control.rs:771`, `src/services/discord/commands/text_commands.rs:65`, and `src/services/discord/commands/stop.rs:101` reach the judged-stop contract. |
-| Clear | `src/services/discord/commands/control.rs:932` reaches the scoped clear at `src/services/discord/commands/control.rs:625`, with Herdr recovery in `src/services/discord/commands/control/herdr_recovery.rs:22` and released-turn stopping in `src/services/discord/commands/control/clear_teardown.rs:292`. |
+| Clear | `src/services/discord/commands/control.rs` reaches the scoped clear at `src/services/discord/commands/control.rs:625`, with Herdr recovery in `src/services/discord/commands/control/herdr_recovery.rs:22` and released-turn stopping in `src/services/discord/commands/control/clear_teardown.rs:292`. |
 | Terminate and replaced root | `src/services/discord/herdr_terminate/http_force.rs:19` and `src/services/discord/herdr_terminate.rs:368` own explicit termination. The stale-turn path uses only the canonical read in `src/services/discord/herdr_terminate/root_replaced.rs:269`. |
 
 ## Input writers and owners
@@ -58,7 +58,7 @@ The Claude and Codex intake regressions seed an aged inflight row with the execu
 | Host | `InteractiveSessionHost::verify_stale_turn_execution` |
 |---|---|
 | Registered Herdr | `src/services/session_host/herdr_registry.rs:114` asks the target to verify the pinned provider process on the current server after the registry validates the host marker and stored location. |
-| Legacy tmux | `src/services/session_host/tmux_host.rs:203` inherits the conservative default from `src/services/session_host/traits.rs:73`. Legacy stale-turn admission uses its existing gate. |
+| Legacy tmux | [T3 이전 tmux host](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/session_host/tmux_host.rs#L203) inherits the conservative default from `src/services/session_host/traits.rs:73`. Legacy stale-turn admission uses its existing gate. |
 | Process and unconfigured Herdr | `src/services/session_host/process_host.rs:21` and `UnconfiguredHerdrHost` in `src/services/session_host/herdr_host.rs` inherit the same default. |
 
 ## Execution evidence

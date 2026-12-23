@@ -2,14 +2,12 @@
 //! `!restart` and `!stop` work through intake, a removed name only gets an answer, other `!` is chat.
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 
+use super::RelayE2eHarness;
 use super::stop_command_catch_up_e2e::{assert_no_unhandled, hold_a_turn, recent_snowflake_base};
-use super::{RelayE2eHarness, wait_until};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
 
 /// The announce bot, which agent-to-agent sends post as.
 const ANNOUNCE_ID: u64 = 940_487_400_000_021;
@@ -73,7 +71,6 @@ async fn announce_bot_stop_interrupts_the_active_turn() {
 async fn a_clear_stays_a_command_and_never_reaches_chat() {
     let harness = harness_with_announce().await;
     harness.answer_placeholders_immediately();
-    let _tmux = ScriptedTmux::install();
     let clear = recent_snowflake_base() | 1;
     let text = format!("<@{}> !clear", super::discord_mock::BOT_ID);
 
@@ -97,10 +94,9 @@ async fn a_clear_stays_a_command_and_never_reaches_chat() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn announce_bot_restart_restarts_the_session() {
+async fn announce_bot_restart_without_a_verified_terminal_does_not_seed_a_turn() {
     let harness = harness_with_announce().await;
     harness.answer_placeholders_immediately();
-    let _tmux = ScriptedTmux::install();
     let restart = recent_snowflake_base() | 1;
 
     from_announce(&harness, restart, "!restart").await;
@@ -111,23 +107,8 @@ async fn announce_bot_restart_restarts_the_session() {
         Some("♻ 세션 재시작 중...")
     );
     let result = replies.last().expect("a restart result");
-    assert!(
-        result.starts_with("♻ 세션 재시작 요청 결과 (provider=claude)."),
-        "{replies:?}"
-    );
-    assert!(
-        result.contains("인사말 turn이 시작됐습니다."),
-        "{replies:?}"
-    );
-    let seeded = wait_until(Duration::from_secs(15), {
-        let root = harness.root.path().to_path_buf();
-        move || {
-            let inputs = std::fs::read_to_string(root.join(super::PROVIDER_INPUTS_FILE));
-            let seeded = inputs.is_ok_and(|inputs| inputs.contains("세션 재시작 완료"));
-            Box::pin(async move { seeded })
-        }
-    })
-    .await;
-    assert!(seeded, "the restart's seed turn reaches the provider");
+    assert!(result.contains("재시작하지 않았어요"), "{replies:?}");
+    assert!(harness.provider_inputs().is_empty());
+    assert_eq!(harness.provider_starts(), 0);
     assert_no_unhandled(&harness);
 }

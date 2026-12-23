@@ -47,13 +47,6 @@ pub fn footer_mode_enabled(_single_message_panel_enabled: bool) -> bool {
     false
 }
 
-// Separate-panel writes are retired as well; the same legacy removal drops this gate.
-pub(in crate::services::discord) fn separate_status_panel_enabled_for_flags(
-    _single_message_panel_enabled: bool,
-) -> bool {
-    false
-}
-
 pub(in crate::services::discord) fn live_events_dirty_should_force_status_update(
     live_events_dirty: bool,
     single_message_panel_footer_mode: bool,
@@ -630,67 +623,6 @@ pub(in crate::services::discord) fn streaming_footer_text_changed(
     next: &str,
 ) -> bool {
     previous != next && !(footer_mode && same_streaming_footer_except_spinner_tick(previous, next))
-}
-
-pub(in crate::services::discord) fn streaming_footer_only_surface_was_exposed(
-    text: &str,
-    provider: &super::ProviderKind,
-) -> bool {
-    let trimmed = text.trim();
-    !trimmed.is_empty()
-        && text_has_single_message_footer_surface(trimmed)
-        && strip_streaming_footer(text, provider).is_some_and(|cleaned| cleaned.trim().is_empty())
-}
-
-pub(in crate::services::discord) fn strip_placeholder_terminal_status(
-    text: &str,
-    provider: &super::ProviderKind,
-) -> String {
-    let text = strip_streaming_footer(text, provider).unwrap_or_else(|| text.to_string());
-    strip_inprogress_indicators(&text)
-}
-
-fn strip_inprogress_indicators(body: &str) -> String {
-    let mut lines: Vec<&str> = body
-        .lines()
-        .filter(|line| !is_inprogress_indicator_line(line))
-        .collect();
-    while lines.last().is_some_and(|line| line.trim().is_empty()) {
-        lines.pop();
-    }
-    lines.join("\n")
-}
-
-fn is_inprogress_indicator_line(line: &str) -> bool {
-    line.trim_start()
-        .chars()
-        .next()
-        .is_some_and(is_spinner_prefix_char)
-}
-
-fn is_spinner_prefix_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '⠏' | '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇'
-    )
-}
-
-fn text_has_single_message_footer_surface(text: &str) -> bool {
-    text.lines()
-        .filter_map(|line| {
-            let line = strip_subtext_prefix(line.trim());
-            (!line.is_empty()).then_some(line)
-        })
-        .any(|line| {
-            completion_footer_context_line(line)
-                || line == "Tasks"
-                || line == "Subagents"
-                || line.starts_with("└ ")
-                // #4601: the footer's split last-update line identifies the panel surface.
-                || line.starts_with("마지막 업데이트 ")
-                // Legacy pre-#3983 merged header shape.
-                || (line.contains(" — ") && line.contains("(<t:"))
-        })
 }
 
 fn streaming_footer_split(text: &str) -> Option<(&str, &str)> {

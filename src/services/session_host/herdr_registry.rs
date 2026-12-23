@@ -581,8 +581,8 @@ impl HerdrRegistry {
     pub fn retired_probe(
         &self,
         stored: &HostedExecution,
-    ) -> Option<super::herdr_gate::legacy_return::RetiredProbe> {
-        use super::herdr_gate::legacy_return::RetiredProbe;
+    ) -> Option<super::herdr_gate::retired_execution::RetiredProbe> {
+        use super::herdr_gate::retired_execution::RetiredProbe;
         let probe = self.endpoints.iter().find_map(|registered| {
             let transport: Arc<dyn HerdrTransport> = Arc::new(registered.transport.clone());
             RetiredProbe::new(registered.endpoint.clone(), transport, stored)

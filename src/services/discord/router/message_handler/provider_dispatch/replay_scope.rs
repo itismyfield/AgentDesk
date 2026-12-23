@@ -10,15 +10,14 @@ pub(in crate::services::discord::router::message_handler) struct Scope {
 pub(in crate::services::discord::router::message_handler) fn selected(
     provider: &ProviderKind,
     channel: u64,
-    tmux: Option<&str>,
+    logical: Option<&str>,
 ) -> Scope {
-    #[cfg(unix)]
-    let capable = tmux.is_some() && crate::services::claude::is_tmux_available();
-    #[cfg(not(unix))]
-    let capable = false;
+    use crate::services::turn_host::ExecutionMode;
+    let interactive =
+        ExecutionMode::for_request(provider, channel, logical) == ExecutionMode::Interactive;
     let driver = provider_hosting::resolve_provider_session_selection_with_channel(
         provider,
-        capable,
+        interactive,
         Some(channel),
     )
     .driver;
@@ -36,14 +35,10 @@ pub(in crate::services::discord::router::message_handler) fn selected(
             runtime: "owned_direct",
         };
     }
-    let runtime = if tmux.is_none() {
-        "owned_direct"
-    } else if !capable {
-        "process_backend"
-    } else if driver == ProviderSessionDriver::TuiHosting {
-        "tui"
-    } else {
-        "legacy_tmux_wrapper"
+    let runtime = match (interactive, logical) {
+        (true, _) => "tui",
+        (false, Some(_)) => "process_backend",
+        (false, None) => "owned_direct",
     };
     Scope { driver, runtime }
 }

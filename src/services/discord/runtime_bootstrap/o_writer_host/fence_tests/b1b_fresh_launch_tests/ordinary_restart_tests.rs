@@ -21,9 +21,7 @@ impl crate::services::tui_o::alarm::AlarmNotifier for RestartAlarms {
     }
 }
 
-mod boot_gate_alarm_tests;
 mod fresh_process_tests;
-mod fresh_scope_restart_tests;
 
 #[derive(Clone, Copy)]
 enum Pending {
@@ -54,29 +52,11 @@ async fn ordinary_canary_restart_with_not_found_local_retry_registers_live_pg() 
 }
 
 async fn ordinary_restart(pending: Pending) {
-    restart_case(pending, false, None).await;
+    restart_with_binding(pending, fresh_process_tests::BindingBoot::Existing).await;
 }
 
-fn restart_case(
-    pending: Pending,
-    fresh: bool,
-    fault: Option<fresh_scope_restart_tests::Fault>,
-) -> impl std::future::Future<Output = ()> {
-    Box::pin(restart_with_binding(
-        pending,
-        fresh,
-        fault,
-        fresh_process_tests::BindingBoot::Existing,
-    ))
-}
-
-async fn restart_with_binding(
-    pending: Pending,
-    fresh: bool,
-    fault: Option<fresh_scope_restart_tests::Fault>,
-    binding_boot: fresh_process_tests::BindingBoot,
-) {
-    let mut fixture =
+async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_tests::BindingBoot) {
+    let fixture =
         CanaryFixture::build_with_host(0, CodexSourceMode::Verified, Some("b1-absent-test-host"))
             .await;
     let pool: &sqlx::PgPool = fixture.shared.pg_pool.as_ref().unwrap();
@@ -109,7 +89,6 @@ async fn restart_with_binding(
         CANARY_CHANNEL,
         &fixture.old_source,
     ));
-    assert!(dedupe::clear_relaunch::fresh_scope_eligible(CANARY_CHANNEL));
     let bytes = fs::read(&fixture.old_source.path).unwrap();
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, fixture.root.path())
         .unwrap()
@@ -145,12 +124,6 @@ async fn restart_with_binding(
         0,
         "an unrelated GET is not a history read-back"
     );
-    let preserved = if fresh {
-        let install = fresh_scope_restart_tests::install(&mut fixture, &store, &era, &output);
-        Some(Box::pin(install).await)
-    } else {
-        None
-    };
     let key = UnitKey {
         channel_id: CANARY_CHANNEL,
         provider: ShadowProvider::Codex,
@@ -227,9 +200,6 @@ async fn restart_with_binding(
             "attachments":[],"embeds":[],"pinned":false,"type":0
         }));
     }
-    if let Some(fault) = fault {
-        fresh_scope_restart_tests::corrupt(&fixture, fault);
-    }
     let mut prepared = parts_with_rest(
         &fixture.shared,
         &ProviderKind::Codex,
@@ -254,7 +224,7 @@ async fn restart_with_binding(
     assert_eq!(hosts.len(), 1);
     let rehydration = fresh_process_tests::rehydrate(binding_boot, saved_binding);
     let result = std::panic::AssertUnwindSafe(async {
-        if fault.is_some() || matches!(binding_boot, fresh_process_tests::BindingBoot::Missing) {
+        if matches!(binding_boot, fresh_process_tests::BindingBoot::Missing) {
             let paused = matches!(binding_boot, fresh_process_tests::BindingBoot::Missing);
             if paused {
                 tokio::time::pause();
@@ -306,9 +276,6 @@ async fn restart_with_binding(
             readiness.submission(CANARY_CHANNEL).is_some(),
             "ordinary verified canary restart must install Live despite saved delivery work"
         );
-        if fresh {
-            fresh_scope_restart_tests::assert_selection(&fixture);
-        }
         for _ in 0..2000 {
             if readiness.accepts(CANARY_CHANNEL) {
                 break;
@@ -378,7 +345,6 @@ async fn restart_with_binding(
                     &output,
                     sent_serial,
                     &prior_posts,
-                    fresh && matches!(binding_boot, fresh_process_tests::BindingBoot::Rehydrate),
                 )
                 .await;
             }
@@ -421,13 +387,10 @@ async fn restart_with_binding(
         rehydration.await.unwrap();
     }
     hosts.pop().unwrap().stop_and_join().await.unwrap();
-    if let Some(preserved) = preserved {
-        preserved.assert_preserved(&store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap());
-    }
     if let Err(error) = result {
         std::panic::resume_unwind(error);
     }
-    if fault.is_none() && !matches!(binding_boot, fresh_process_tests::BindingBoot::Missing) {
+    if !matches!(binding_boot, fresh_process_tests::BindingBoot::Missing) {
         assert_eq!(
             restart_alarms.0.load(Ordering::SeqCst),
             0,

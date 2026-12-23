@@ -1,9 +1,6 @@
 //! Live turn-authority identity used by Claude compact steering.
 
-use super::inflight::{
-    InflightTurnState, TurnSource, load_inflight_state_read_only,
-    load_inflight_state_read_only_result,
-};
+use super::inflight::{InflightTurnState, TurnSource, load_inflight_state_read_only_result};
 use crate::services::claude_compact_trigger::CompactTurnIdentity;
 use crate::services::provider::ProviderKind;
 
@@ -14,6 +11,7 @@ pub struct ManagedCompactTurnIdentity {
     started_at: String,
     tmux_session_name: String,
     turn_start_offset: Option<u64>,
+    target: Option<(i64, crate::services::session_host::HerdrTarget)>,
 }
 
 /// #4667: turn sources eligible for auto-compact identity capture/injection.
@@ -46,16 +44,59 @@ impl ManagedCompactTurnIdentity {
             started_at: state.started_at.clone(),
             tmux_session_name: tmux_session_name.to_string(),
             turn_start_offset: state.turn_start_offset,
+            target: None,
         })
     }
 
-    pub(in crate::services) fn capture_live(
-        channel_id: u64,
-        tmux_session_name: &str,
+    pub(super) async fn capture_hosted(
+        state: &InflightTurnState,
+        pool: Option<&sqlx::PgPool>,
+        token_hash: &str,
     ) -> Option<Self> {
-        let state = load_inflight_state_read_only(&ProviderKind::Claude, channel_id)?;
-        let identity = Self::capture(&state)?;
-        (identity.tmux_session_name == tmux_session_name.trim()).then_some(identity)
+        use crate::db::dispatched_session_canonical_identity::{
+            CanonicalSessionIdentity, SessionIdentityKind,
+        };
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+        };
+
+        let mut identity = Self::capture(state)?;
+        let pool = pool?;
+        let row_id = state.hosted_record_id?;
+        let nonce = state.hosted_execution_nonce.as_deref()?;
+        let channel = state.channel_id.to_string();
+        let HostedLookup::Found(row) = load_hosted_execution_pg(
+            pool,
+            HostedLookupKey::Canonical {
+                provider: "claude",
+                identity: CanonicalSessionIdentity {
+                    kind: SessionIdentityKind::DiscordChannel,
+                    discord_token_hash: token_hash,
+                    channel_id: &channel,
+                },
+            },
+        )
+        .await
+        else {
+            return None;
+        };
+        if row.session_id() != row_id {
+            return None;
+        }
+        let HostedRecord::Known(record) = row.record else {
+            return None;
+        };
+        if record.state != HostedState::Bound
+            || record.owner.logical_key != identity.tmux_session_name
+            || record.execution_nonce != nonce
+        {
+            return None;
+        }
+        identity.target = Some((
+            row_id,
+            crate::services::session_host::herdr_endpoints().target(&record)?,
+        ));
+        Some(identity)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -66,6 +107,7 @@ impl ManagedCompactTurnIdentity {
             started_at: "2026-07-19 00:00:00".to_string(),
             tmux_session_name: tmux_session_name.to_string(),
             turn_start_offset: Some(42),
+            target: None,
         }
     }
 }
@@ -81,6 +123,12 @@ impl CompactTurnIdentity for ManagedCompactTurnIdentity {
 
     fn pending_turn_matches(&self) -> Result<bool, String> {
         pending_managed_turn_matches(self)
+    }
+
+    fn herdr_target(&self) -> Option<crate::services::claude_tui::host_input::CompactPane> {
+        self.target
+            .as_ref()
+            .map(|(_, target)| crate::services::claude_tui::host_input::CompactPane(target.clone()))
     }
 }
 
@@ -102,6 +150,10 @@ fn managed_turn_matches_state(
         && state.started_at == expected.started_at
         && state.tmux_session_name.as_deref() == Some(expected.tmux_session_name.as_str())
         && state.turn_start_offset == expected.turn_start_offset
+        && expected.target.as_ref().is_none_or(|(id, target)| {
+            state.hosted_record_id == Some(*id)
+                && state.hosted_execution_nonce.as_deref() == Some(target.execution_nonce())
+        })
 }
 
 #[cfg(test)]

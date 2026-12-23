@@ -38,7 +38,6 @@ pub(super) async fn clear_process_reset_pending(
     super::clear_all_fast_mode_reset_markers(shared, channel_id).await;
     super::persist_codex_goals_reset_marker(shared, channel_id, false).await;
     super::release_relaunch_pending(shared, channel_id).await;
-    super::relaunch::forget(channel_id);
 }
 
 #[cfg(unix)]

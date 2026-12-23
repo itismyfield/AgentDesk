@@ -132,7 +132,7 @@ describe("HomePageView stale session cleanup", () => {
       setSessionsMock.mockImplementation((next) => { mockSessions = typeof next === "function" ? next(mockSessions) : next; });
       vi.mocked(reconcileStaleSessionTurn).mockImplementationOnce(async () => {
         if (during) mockSessions = [during];
-        return { ok: true, session_key: "s1", reconciled: true };
+        return { ok: true, session_key: "s1", reconciled: true, reason: "settled" };
       });
       vi.mocked(getDispatchedSessions).mockImplementationOnce(() => refetched ? Promise.resolve([refetched]) : new Promise(() => {}));
       const container = document.createElement("div");
@@ -155,7 +155,7 @@ describe("HomePageView stale session cleanup", () => {
   it("rereads sessions with a new request while an earlier cleanup's reread is still in flight", async () => {
     const actual = await vi.importActual<typeof import("../../api/agentActivity")>("../../api/agentActivity");
     vi.mocked(getDispatchedSessions).mockImplementationOnce(actual.getDispatchedSessions).mockImplementationOnce(actual.getDispatchedSessions);
-    vi.mocked(reconcileStaleSessionTurn).mockResolvedValueOnce({ ok: true, session_key: "s1", reconciled: true }).mockResolvedValueOnce({ ok: true, session_key: "s1", reconciled: true });
+    vi.mocked(reconcileStaleSessionTurn).mockResolvedValueOnce({ ok: true, session_key: "s1", reconciled: true, reason: "settled" }).mockResolvedValueOnce({ ok: true, session_key: "s1", reconciled: true, reason: "settled" });
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
     mockSessions = ["1", "2"].map((id) => ({
       id, session_key: `claude/x/mac:lane-${id}`, name: `lane-${id}`, provider: "claude", status: "turn_active",

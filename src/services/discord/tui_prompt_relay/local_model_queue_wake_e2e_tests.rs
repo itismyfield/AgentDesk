@@ -327,22 +327,33 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
 
     harness.cache_relay_transport();
     let tmux = "AgentDesk-claude-4874-local-model-wake";
-    harness.attach_tmux_watcher(tmux, "claude-queue-wake.jsonl");
-    harness.spawn_relay_worker();
-
-    // Subscribe after draining A's release event so every edge after the local-only observations is
-    // inspected, including promoted B's known two-phase completion lifecycle.
     let mut local_only_completion_rx = harness.subscribe_completions();
     let command_half = "<command-message>x</command-message>\n<command-name>/model</command-name>";
     let stdout_half = "<local-command-stdout>Set model to Fable 5</local-command-stdout>";
-    assert_eq!(
-        harness.observe_tui_prompt(tmux, command_half),
-        crate::services::tui_prompt_dedupe::PromptObservation::PublishedSshDirect
-    );
-    assert_eq!(
-        harness.observe_tui_prompt(tmux, stdout_half),
-        crate::services::tui_prompt_dedupe::PromptObservation::PublishedSshDirect
-    );
+    for (body, event) in [
+        (command_half, "model-command"),
+        (stdout_half, "model-stdout"),
+    ] {
+        let prompt = crate::services::tui_prompt_dedupe::ObservedTuiPrompt {
+            hosted_source: None,
+            provider: "claude".into(),
+            tmux_session_name: tmux.into(),
+            prompt: body.into(),
+            source_event_id: Some(event.into()),
+            observed_at: chrono::Utc::now(),
+            external_input_lease_generation:
+                crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
+            ssh_direct_observation_generation:
+                crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
+            hook_prompt_id: None,
+            row_prompt_id: None,
+            native_turn_id: None,
+            steer_echo: false,
+        };
+        let decision = super::relay_observed_prompt_injected_prompt_decision(body);
+        let kind = decision.local_only_control.unwrap().kind;
+        super::relay_local_only_control(&shared, &prompt, channel_id, kind.as_str()).await;
+    }
 
     // Level-triggered on the counter the mock bumps before it parks, so this
     // holds whether the POST lands before or after the wait begins.
@@ -378,7 +389,11 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
     assert!(!harness.ssh_direct_observation_pending(tmux));
     assert_eq!(harness.prompt_anchor(tmux), None);
     assert!(
-        !harness.synthetic_inflight_matches(tmux, 1),
+        !super::super::inflight::load_inflight_state_read_only(
+            &crate::services::provider::ProviderKind::Claude,
+            channel_id.get(),
+        )
+        .is_some_and(|row| row.turn_source == super::super::inflight::TurnSource::ExternalInput),
         "local-only halves must not create synthetic inflight ownership"
     );
 

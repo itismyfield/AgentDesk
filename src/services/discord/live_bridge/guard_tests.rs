@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use poise::serenity_prelude::ChannelId;
 
-use crate::services::discord::SharedData;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::live_bridge::{
     START_WAIT, is_live, register_or_requeue, register_original, retain_original, slot,
@@ -51,121 +50,12 @@ async fn recovery_first_bounds_original_start_without_provider_execution() {
     );
 }
 
-use crate::services::discord::formatting::ReplaceLongMessageOutcome;
-use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
+use crate::services::discord;
+use crate::services::discord::gateway::TurnGateway;
 use crate::services::discord::turn_bridge::spawn_turn_bridge;
 use crate::services::discord::turn_context::TurnBridgeContext;
-use crate::services::discord::{self as discord, Intervention};
-use crate::services::turn_orchestrator::DispatchLease;
 use poise::serenity_prelude::{MessageId, UserId};
 use std::sync::mpsc;
-
-const BODY: &str = "original reader terminal body";
-const NEXT: &str = "next queued item executed";
-
-struct RecordingGateway {
-    shared: Arc<SharedData>,
-    bodies: std::sync::Mutex<Vec<String>>,
-    dispatched: std::sync::Mutex<Vec<MessageId>>,
-}
-
-impl TurnGateway for RecordingGateway {
-    fn send_message<'a>(
-        &'a self,
-        _channel: ChannelId,
-        content: &'a str,
-    ) -> GatewayFuture<'a, Result<MessageId, String>> {
-        Box::pin(async move {
-            self.bodies.lock().unwrap().push(content.to_owned());
-            Ok(MessageId::new(655_200_900))
-        })
-    }
-    fn edit_message<'a>(
-        &'a self,
-        _channel: ChannelId,
-        _message: MessageId,
-        content: &'a str,
-    ) -> GatewayFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            if content.contains(BODY) {
-                self.bodies.lock().unwrap().push(content.to_owned());
-            }
-            Ok(())
-        })
-    }
-    fn replace_message_with_outcome<'a>(
-        &'a self,
-        _channel: ChannelId,
-        _message: MessageId,
-        content: &'a str,
-    ) -> GatewayFuture<'a, Result<ReplaceLongMessageOutcome, String>> {
-        Box::pin(async move {
-            self.bodies.lock().unwrap().push(content.to_owned());
-            Ok(ReplaceLongMessageOutcome::EditedOriginal)
-        })
-    }
-    fn schedule_retry_with_history<'a>(
-        &'a self,
-        _channel: ChannelId,
-        _message: MessageId,
-        _text: &'a str,
-    ) -> GatewayFuture<'a, ()> {
-        Box::pin(async {})
-    }
-    fn dispatch_queued_turn<'a>(
-        &'a self,
-        channel: ChannelId,
-        intervention: &'a Intervention,
-        _request_owner_name: &'a str,
-        _has_more: bool,
-        _lease: Option<Arc<DispatchLease>>,
-    ) -> GatewayFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            assert!(
-                discord::mailbox_try_start_turn(
-                    &self.shared,
-                    channel,
-                    Arc::new(CancelToken::new()),
-                    intervention.author_id,
-                    intervention.message_id
-                )
-                .await
-            );
-            assert!(
-                self.bodies
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|body| body.contains(BODY)),
-                "next admission and watcher pause must follow confirmed BODY"
-            );
-            self.dispatched
-                .lock()
-                .unwrap()
-                .push(intervention.message_id);
-            self.send_message(channel, NEXT).await?;
-            Ok(())
-        })
-    }
-    fn validate_live_routing<'a>(
-        &'a self,
-        _channel: ChannelId,
-    ) -> GatewayFuture<'a, Result<(), String>> {
-        Box::pin(async { Ok(()) })
-    }
-    fn requester_mention(&self) -> Option<String> {
-        None
-    }
-    fn can_chain_locally(&self) -> bool {
-        false
-    }
-    fn can_deliver_directly(&self) -> bool {
-        true
-    }
-    fn bot_owner_provider(&self) -> Option<ProviderKind> {
-        Some(ProviderKind::Codex)
-    }
-}
 
 fn bridge_context(row: InflightTurnState, gateway: Arc<dyn TurnGateway>) -> TurnBridgeContext {
     TurnBridgeContext {
@@ -232,107 +122,13 @@ async fn confirmed_original_registers_and_blocks_death_while_n1_rejects_syntheti
     let original = register_or_requeue(&shared, &ProviderKind::Codex, &row, &token)
         .await
         .unwrap();
-    discord::inflight::save_inflight_state(&row).unwrap();
-    let recorder = discord::recovery_engine::o_cut_recorder::start(channel.get()).await;
-    let handed_off = discord::tmux_restart_handoff::start_restart_handoff_from_state(
-        channel,
-        &recorder.http,
-        &shared,
-        &ProviderKind::Codex,
-        row.clone(),
-        BODY,
-    )
-    .await;
-    assert!(
-        recorder.calls().is_empty(),
-        "confirmed death must not take over the placeholder"
-    );
-    assert_eq!(
-        discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get())
-            .unwrap()
-            .turn_nonce,
-        row.turn_nonce
-    );
-    assert!(!handed_off);
     assert!(
         original.is_some(),
         "confirmed original execution still registers"
     );
+    assert!(try_recovery(&ProviderKind::Codex, channel.get()).is_err());
     drop(original);
-    discord::inflight::clear_inflight_state(&ProviderKind::Codex, channel.get());
-    assert!(
-        !discord::tmux::tmux_watcher::liveness::reacquire_watcher_inflight_for_active_stream(
-            &ProviderKind::Codex,
-            channel,
-            "fixture",
-            "fixture-output",
-            0,
-            None,
-            None,
-            None
-        )
-    );
-    assert!(discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).is_none());
-}
-
-#[tokio::test]
-async fn actual_dead_original_retains_existing_handoff_and_exact_successor_cleanup_fence() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let channel = ChannelId::new(655_205_001);
-    let shared = discord::make_shared_data_for_tests();
-    let token = Arc::new(CancelToken::new());
-    let row = row(channel.get(), &token);
-    let original = register_original(&ProviderKind::Codex, channel.get(), &token)
-        .await
-        .unwrap();
-    discord::inflight::save_inflight_state(&row).unwrap();
-    let durable =
-        discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).unwrap();
-    drop(original);
-    let recorder = discord::recovery_engine::o_cut_recorder::start(channel.get()).await;
-    assert!(
-        discord::tmux_restart_handoff::start_restart_handoff_from_state(
-            channel,
-            &recorder.http,
-            &shared,
-            &ProviderKind::Codex,
-            durable.clone(),
-            BODY
-        )
-        .await
-    );
-    assert_eq!(
-        recorder.contents(),
-        vec![discord::turn_stop::stale_inflight_message("")],
-        "Codex hands off only the marker, never the saved partial"
-    );
-    assert!(discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).is_none());
-    let successor_token = Arc::new(CancelToken::new());
-    for rebind_origin in [false, true] {
-        let mut successor = row.clone();
-        successor.rebind_origin = rebind_origin;
-        successor.turn_nonce = successor_token.turn_nonce().map(str::to_owned);
-        discord::inflight::save_inflight_state(&successor).unwrap();
-        assert!(
-            !discord::tmux_restart_handoff::start_restart_handoff_from_state(
-                channel,
-                &recorder.http,
-                &shared,
-                &ProviderKind::Codex,
-                durable.clone(),
-                ""
-            )
-            .await
-        );
-        assert_eq!(
-            discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get())
-                .unwrap()
-                .turn_nonce,
-            successor.turn_nonce
-        );
-    }
+    assert!(try_recovery(&ProviderKind::Codex, channel.get()).is_ok());
 }
 
 #[tokio::test(start_paused = true)]
@@ -399,18 +195,6 @@ async fn row_loss_keeps_original_registration_and_blocks_self_heal_until_both_ow
         .await
         .unwrap();
     let bridge = retain_original(&ProviderKind::Codex, channel.get(), &token);
-    assert!(
-        !discord::tmux::tmux_watcher::liveness::reacquire_watcher_inflight_for_active_stream(
-            &ProviderKind::Codex,
-            channel,
-            "fixture",
-            "fixture-output",
-            0,
-            None,
-            None,
-            None
-        )
-    );
     assert!(discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).is_none());
     drop(bridge);
     assert!(
@@ -486,24 +270,6 @@ async fn off_entries_do_not_register_wait_or_block_existing_recovery() {
     let token = Arc::new(CancelToken::new());
     with_fresh_guard_config(async {
         assert_unguarded(&provider, channel, &token).await;
-        let shared = discord::make_shared_data_for_tests();
-        let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
-        assert!(
-            discord::tmux_restart_handoff::start_restart_handoff_from_state(
-                ChannelId::new(channel),
-                &recorder.http,
-                &shared,
-                &provider,
-                row(channel, &token),
-                BODY
-            )
-            .await
-        );
-        assert_eq!(
-            recorder.contents(),
-            vec![discord::turn_stop::stale_inflight_message("")],
-            "Codex hands off only the marker, never the saved partial"
-        );
     })
     .await;
 }

@@ -22,7 +22,9 @@ pub(super) fn v2_record_matches(
     };
     let source = &attempt["source"];
     attempt["provider"] == kind.as_str()
+        && attempt["target"]["host"] == "herdr"
         && attempt["target"]["owner"] == target.session
+        && attempt["target"]["execution_nonce"] == target.herdr.execution_nonce()
         && source["kind"] == "existing"
         && source["session_id"] == session
         && source["transcript"] == target.transcript.display().to_string()
@@ -55,7 +57,7 @@ use std::sync::{Arc, Mutex};
 
 use super::queued_provider::QueuedProvider;
 use super::queued_support::{HEAD_UNKNOWN, RECONCILED};
-use super::{HumanInputRequest, InjectAttempt, SharedData, channel_name, live_tui_session};
+use super::{HumanInputRequest, InjectAttempt, SharedData, live_tui_session};
 use crate::services::claude_tui::busy_inject;
 use crate::services::tui_input::human_frame;
 use crate::services::turn_orchestrator::{
@@ -171,10 +173,16 @@ pub(super) struct Bound {
 async fn bound_transcript(shared: &SharedData, request: &HumanInputRequest) -> Option<Bound> {
     let read = crate::services::discord::inflight::legacy_channel_state;
     let row = read(&request.provider, request.channel_id.get());
-    let named = channel_name(shared, request.channel_id).await;
     let provider = QueuedProvider::select(&request.provider, request.channel_id.get())?;
     let runtime = provider.runtime();
-    let (session, path) = live_tui_session(shared, request, runtime, row.as_ref(), named)?;
+    let (session, path, _) = live_tui_session(
+        shared,
+        request.channel_id,
+        &request.provider,
+        runtime,
+        row.as_ref(),
+    )
+    .await?;
     let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)?;
     let session_id = provider.session(&path, binding.session_id.as_deref())?;
     let file = file_id(&std::fs::metadata(&path).ok()?)?;

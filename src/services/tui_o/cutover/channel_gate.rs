@@ -105,13 +105,6 @@ pub fn peek_o_owns_tui_output_for_channel_quiet(
     .map(|peeked| peeked.owned)
 }
 
-pub fn peek_o_owns_tui_output_for_channel_tmux(
-    channel_id: u64,
-    session: Option<&str>,
-) -> Result<bool, IdentityError> {
-    BodyClaim::tmux(channel_id, session).peek()
-}
-
 /// Where a Legacy body goes, with how the destination's runtime kind is found.
 #[derive(Clone, Copy)]
 pub struct BodyClaim<'a> {

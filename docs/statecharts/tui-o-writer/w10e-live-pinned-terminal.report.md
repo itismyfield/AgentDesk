@@ -60,7 +60,7 @@ uncaptured admitted Codex 답은 legacy 라이브 게시로 간다. 이 행은 C
 | 막힘 | 코드 좌표 | 수리 |
 |---|---|---|
 | Codex idle relay가 보존 행 복구를 부르지 않음 | `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs:115-134` | Claude(`claude_idle_runtime.rs:110`)와 같은 `recover_idle_partial_response` 호출 |
-| 대기 입력 worker가 채널 lock을 쥔 채 앞 턴 정산을 기다림 | `src/services/discord/tui_direct_pending_start.rs:329-330`, `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs`의 `capture_dormant_partial`(`serial.is_none() && !retained`) | 보존된 pinned 행은 채널 lock을 얻지 못해도 복구 |
+| 대기 입력 worker가 채널 lock을 쥔 채 앞 턴 정산을 기다림 | `src/services/discord/tui_direct_pending_start.rs`, `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs`의 `capture_dormant_partial`(`serial.is_none() && !retained`) | 보존된 pinned 행은 채널 lock을 얻지 못해도 복구 |
 | 살아 있는 relay producer, 다른 턴의 external-input lease | `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs`의 `capture_dormant_partial`(`!retained`·`foreign` 분기) | 보존된 pinned 행은 거부하지 않고, 다른 턴의 lease는 덮어쓰지 않음 |
 | pane 입력 준비 판정 | `src/services/discord/recovery_engine/idle_captured_response.rs:70-76` | 보존된 pinned 행은 완료 범위가 고정돼 있어 판정을 건너뜀 |
 
@@ -70,5 +70,5 @@ uncaptured admitted Codex 답은 legacy 라이브 게시로 간다. 이 행은 C
 - `codex_model_turn_queued_eight_ms_after_completion_delivers_both_answers` (기존 시험, 범주 ②): A 완료 8ms 뒤 B가 들어와도 수동 복구 없이 A·B 답이 순서대로 각 anchor에 한 번씩 게시되고 행과 mailbox가 풀린다. 수리 전 30초 동안 A 행 보존, B 대기로 실패했다.
 - `i7651_live_pinned_terminal_keeps_unowned_answer_pg` (범주 ②): 실제 `run_terminal_outcome_delivery`에 소스 범위가 고정된 Codex TUI 짧은·긴 답을 넣고 O 미확정에서 본문 POST·PATCH 0, 행·완료 근거·대기 입력 보존을 단언한다.
 - `discord_retained_recovery_needs_both_mailbox_message_and_turn_nonce` (범주 ②): 고정된 Discord 입력 Codex 행에서 mailbox의 `turn_nonce`가 다르거나 `active_user_message_id`가 다르면 복구가 행·mailbox·게시를 건드리지 않고, 둘 다 같으면 그 턴의 토큰으로 한 번 게시하고 정산한다.
-- `codex_clear_relaunch_tests` (기존 시험, 범주 ②): verified tail이 `source_identity_mismatch`로 잡아 uncaptured로 admitted된 Codex 완료 답이 A1로 라이브 게시되고 Q2가 provider에 닿는다. A1 전에는 `absent_launch_tests.rs:597`, `auxiliary_tests.rs:668`에서 실패했고 A1 뒤 24개 모두 통과했다.
+- `codex_clear_relaunch_tests` (기존 시험, 범주 ②): verified tail이 `source_identity_mismatch`로 잡아 uncaptured로 admitted된 Codex 완료 답이 A1로 라이브 게시되고 Q2가 provider에 닿는다. A1 전에는 [T3 이전 absent launch tests](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests.rs#L597), [T3 이전 auxiliary tests](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs#L668)에서 실패했고 A1 뒤 24개 모두 통과했다.
 - `exact_receipt_rowless_terminal_uncovered_or_stale_still_publishes_5521` (기존 시험, 범주 ②): source file identity가 없는 admitted 행은 main과 같이 legacy 라이브 게시와 commit을 유지한다.

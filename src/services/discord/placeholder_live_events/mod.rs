@@ -118,13 +118,6 @@ use status_panel::{StatusPanelState, panel_now, render_status_panel};
 
 #[cfg(test)]
 mod probe_fixtures_tests;
-#[cfg(test)]
-pub(in crate::services::discord) use probe_fixtures_tests::{
-    multiline_panels_for_probe_tests, rendered_answers_for_probe_tests,
-    rendered_panels_for_probe_tests,
-};
-pub(in crate::services::discord) use task_panel::TaskPanelInfo;
-use task_panel::{TaskPanelSnapshot, clean_task_panel_value};
 
 pub(in crate::services::discord) use recent_events::RecentPlaceholderEvent;
 pub use status_events::{
@@ -240,15 +233,6 @@ impl PlaceholderLiveEvents {
         // age anchors to a stable point set here, not recomputed per render tick.
         self.last_recent_event_unix
             .insert(channel_id, chrono::Utc::now().timestamp());
-    }
-
-    pub(in crate::services::discord) fn push_many<I>(&self, channel_id: ChannelId, events: I)
-    where
-        I: IntoIterator<Item = RecentPlaceholderEvent>,
-    {
-        for event in events {
-            self.push_event(channel_id, event);
-        }
     }
 
     pub(in crate::services::discord) fn render_block(
@@ -477,20 +461,6 @@ impl PlaceholderLiveEvents {
         // subagents/tasks/todos/workflows exactly once, on the transition INTO a
         // new session INSTANCE.
         //
-        // The boundary is keyed on the snapshot's `session_instance_key` — a
-        // STABLE per-INSTANCE marker derived from the tmux `.spawn_nonce` spawn
-        // file (`"{tmux_session_name}#{nonce}"`, where `nonce` is a per-spawn v4
-        // UUID). That marker is written once per spawn and never rewritten by the
-        // live wrapper, so it is invariant across every status tick and every
-        // TURN of one session, and invariant across the `None`→`Some`
-        // provider-session-id assignment that lands mid-turn on
-        // `StreamMessage::Init`. A genuinely new session is a new tmux spawn
-        // (`/clear`, idle-timeout, turn-cap, cancel→respawn, …) which mints a
-        // fresh nonce, so the instance key changes exactly once on the real
-        // boundary. (Earlier rounds keyed on the `.generation` mtime, which a
-        // missing/duplicate mtime could collapse — the nonce is guaranteed
-        // unique per spawn; see `tmux_session_files::session_panel_instance_key`.)
-        //
         // This replaces the earlier per-turn `turn_id` keying, which reset on
         // EVERY turn of a no-provider-id session (each turn carries a new
         // turn_id) and was therefore BLOCKED. Resetting on a CHANGE of the
@@ -555,53 +525,6 @@ impl PlaceholderLiveEvents {
         }
 
         guard.session = snapshot;
-        true
-    }
-
-    pub(in crate::services::discord) fn set_task_panel_info(
-        &self,
-        channel_id: ChannelId,
-        info: TaskPanelInfo<'_>,
-    ) -> bool {
-        let dispatch_id = clean_task_panel_value(info.dispatch_id);
-        if dispatch_id.is_empty() {
-            return self.set_task_panel_snapshot(channel_id, None);
-        }
-        let clean_optional = |value: Option<&str>| {
-            value
-                .map(clean_task_panel_value)
-                .filter(|value| !value.is_empty())
-        };
-        self.set_task_panel_snapshot(
-            channel_id,
-            Some(TaskPanelSnapshot {
-                dispatch_id,
-                card_id: clean_optional(info.card_id),
-                dispatch_type: clean_optional(info.dispatch_type),
-                owner_instance_id: clean_optional(info.owner_instance_id),
-                card_title: clean_optional(info.card_title),
-                dispatch_title: clean_optional(info.dispatch_title),
-                github_issue_number: info.github_issue_number.filter(|n| *n > 0),
-            }),
-        )
-    }
-
-    fn set_task_panel_snapshot(
-        &self,
-        channel_id: ChannelId,
-        snapshot: Option<TaskPanelSnapshot>,
-    ) -> bool {
-        let entry = self
-            .status_by_channel
-            .entry(channel_id)
-            .or_insert_with(|| Mutex::new(StatusPanelState::default()));
-        let mut guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.task == snapshot {
-            return false;
-        }
-        guard.task = snapshot;
         true
     }
 

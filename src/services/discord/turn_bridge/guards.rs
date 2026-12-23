@@ -269,21 +269,14 @@ mod tests {
             BridgeGuardAuthority {
                 channel_id: ChannelId::new(42_590_701),
                 finalizer_turn_id: 77_071,
-                relay_owner: RelayOwnerKind::Watcher,
+                relay_owner: RelayOwnerKind::Unknown,
             }
         );
     }
 }
 
-pub(super) fn resolve_guard_owner_channel(
-    shared_owned: &SharedData,
-    bridge: &TurnBridgeContext,
-) -> ChannelId {
-    resolve_bridge_owner_channel(
-        &shared_owned.tmux_watchers,
-        bridge.inflight_state.tmux_session_name.as_deref(),
-        bridge.channel_id,
-    )
+pub(super) fn resolve_guard_owner_channel(bridge: &TurnBridgeContext) -> ChannelId {
+    ChannelId::new(bridge.inflight_state.delivery_record_owner_channel_id())
 }
 
 impl Drop for InflightCleanupGuard {

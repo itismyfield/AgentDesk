@@ -3,8 +3,12 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
+use super::intent::{Intent, Step, cancel_pending, record, stored};
+use super::{notice, witness};
 use crate::services::discord::SharedData;
-use crate::services::platform::tmux::PaneLiveness;
+use crate::services::discord::queue_io::input_owner::ingress::Intake;
+use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::effort_intent::{PROMPT, Request};
 
 /// Carries the channel's unfinished restart on: cancelled when its old TUI still runs, else its end
 /// is recorded and its continuation admitted under the stored ticket, so a repeat adds nothing.
@@ -21,7 +25,7 @@ pub(in crate::services::discord) async fn resume_owed(
 /// One pass over the owed steps; `true` when it opened the queue front, by settling an unconfirmed
 /// commit or by cancelling the intent.
 async fn resolve(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
-    let (intent, released) = super::tmux::owed(shared, channel).await;
+    let (intent, released) = owed(shared, channel).await;
     if intent.is_none() {
         return released;
     }
@@ -33,7 +37,7 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     let Ok(_transition) = shared.session_transition_locks.acquire(channel).await else {
         return false;
     };
-    let (intent, released) = super::tmux::owed(shared, channel).await;
+    let (intent, released) = owed(shared, channel).await;
     let Some(intent) = intent else {
         return released;
     };
@@ -43,43 +47,22 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         let Some(cut) = &intent.cut else {
             return false;
         };
-        // A Herdr execution ended only once its row is retired; a live or replaced one owes nothing.
-        if let Some(nonce) = &cut.herdr {
-            // The restart still running here decides it; its gate's release wakes the owner again.
-            let gate = crate::services::discord::queue_io::input_owner::restart_gate::inflight;
-            if gate(provider.as_str(), &shared.token_hash, channel.get()) {
-                return false;
-            }
-            match super::herdr::ended(shared, provider, channel, nonce).await {
-                None => return false,
-                Some(false) => {
-                    return super::tmux::cancel(shared, channel, &intent.operation).await;
-                }
-                Some(true) => {}
-            }
+        let Some(nonce) = &cut.herdr else {
+            return false;
+        };
+        let gate = crate::services::discord::queue_io::input_owner::restart_gate::inflight;
+        if gate(provider.as_str(), &shared.token_hash, channel.get()) {
+            return false;
         }
-        let liveness = match &cut.herdr {
-            Some(_) => PaneLiveness::DeadOrAbsent,
-            None => crate::services::tmux_diagnostics::tmux_session_pane_liveness(&cut.tmux),
-        };
-        // A live pane still bound to the process the restart named, or to one it could not name.
-        let same = || {
-            let bound = super::witness::bound(provider, channel.get(), &cut.tmux);
-            let now = bound.ok().flatten().map(|bound| bound.nonce().to_string());
-            cut.bind_nonce.is_none() || now == cut.bind_nonce
-        };
-        match liveness {
-            PaneLiveness::ProbeError => return false,
-            PaneLiveness::Live if same() => {
-                // The old TUI never ended: the cut turn still runs and owes nothing.
-                return super::tmux::cancel(shared, channel, &intent.operation).await;
-            }
-            PaneLiveness::Live | PaneLiveness::DeadOrAbsent => {}
+        match super::herdr::ended(shared, provider, channel, nonce).await {
+            None => return false,
+            Some(false) => return cancel_pending(shared, channel, &intent.operation).await,
+            Some(true) => {}
         }
         super::super::control::consume_reflected(shared, provider, channel).await;
     }
-    let step = super::tmux::advance(shared, provider, channel, &intent.operation).await;
-    if let super::tmux::Step::Unproven(error) | super::tmux::Step::Refused(error) = step {
+    let step = Step::advance(shared, provider, channel, &intent.operation).await;
+    if let Step::Unproven(error) | Step::Refused(error) = step {
         tracing::warn!(channel_id = channel.get(), %error, "owed effort continuation not admitted");
     }
     false
@@ -90,4 +73,130 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
 pub(in crate::services::discord) fn kick(shared: &Arc<SharedData>, channel: ChannelId) {
     let shared = shared.clone();
     tokio::spawn(async move { resume_owed(&shared, channel).await });
+}
+
+pub(super) async fn owed(shared: &Arc<SharedData>, channel: ChannelId) -> (Option<Intent>, bool) {
+    let Some(mailbox) = shared.mailbox_peek(channel) else {
+        return (None, false);
+    };
+    let read = mailbox.v2_request(|slot| match slot.as_mut() {
+        Some(owner) => owner.effort_owed_settled(),
+        None => Ok((None, false)),
+    });
+    read.await.unwrap_or((None, false))
+}
+
+impl Step {
+    pub(super) async fn advance(
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        operation: &str,
+    ) -> Step {
+        let Some(intent) = stored(shared, channel).await else {
+            return Step::Refused("자동 이어하기 기록이 없습니다".into());
+        };
+        if intent.operation != operation {
+            return Step::Refused("다른 재기동이 자동 이어하기를 맡았습니다".into());
+        }
+        if intent.cancelled {
+            return Step::Cancelled;
+        }
+        let Some(episode) = intent.interrupted_episode.clone() else {
+            return Step::Refused("중단한 턴이 없습니다".into());
+        };
+        if !intent.ready {
+            if let Some(cut) = &intent.cut {
+                let at = (channel.get(), cut.tmux.clone(), intent.operation.clone());
+                if let Err(error) = end_record(provider, at).await {
+                    tracing::warn!(channel_id = channel.get(), %error, "effort restart end unproven");
+                    return Step::Unproven(error);
+                }
+            }
+            let request = Request {
+                ready: true,
+                cut: None,
+                ..request_of(&intent)
+            };
+            match record(shared, channel, request).await {
+                Ok(ready) if ready.cancelled => return Step::Cancelled,
+                Ok(_) => {}
+                Err(reason) => return Step::refused(shared, channel, reason).await,
+            }
+        }
+        let told = match shared.pg_pool.as_ref() {
+            Some(pool) => {
+                let staged = notice::interrupted(pool, provider.as_str(), channel.get(), &episode);
+                staged.await.is_ok()
+            }
+            None => false,
+        };
+        match admit(shared, provider, channel, &intent).await {
+            Admission::Accepted => Step::Admitted { told },
+            Admission::Pending => Step::Admitting { told },
+            Admission::Rejected(reason) => Step::refused(shared, channel, reason).await,
+        }
+    }
+
+    async fn refused(shared: &SharedData, channel: ChannelId, reason: String) -> Step {
+        match stored(shared, channel).await {
+            Some(intent) if intent.cancelled => Step::Cancelled,
+            _ => Step::Refused(reason),
+        }
+    }
+}
+fn request_of(intent: &Intent) -> Request {
+    Request {
+        operation: intent.operation.clone(),
+        native_session: intent.native_session.clone(),
+        interrupted_episode: intent.interrupted_episode.clone(),
+        desired_revision: intent.desired_revision,
+        ready: intent.ready,
+        cut: intent.cut.clone(),
+    }
+}
+
+async fn end_record(
+    provider: &ProviderKind,
+    (channel, tmux, operation): (u64, String, String),
+) -> Result<bool, String> {
+    let Some(bound) = witness::bound(provider, channel, &tmux)? else {
+        return Ok(false);
+    };
+    let root = crate::config::runtime_root().ok_or("no runtime root")?;
+    let read = move || witness::record(&root, bound, &operation);
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+enum Admission {
+    Accepted,
+    Pending,
+    Rejected(String),
+}
+
+async fn admit(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    intent: &Intent,
+) -> Admission {
+    if matches!(provider, ProviderKind::Claude) {
+        crate::services::claude_tui::session::expect_owner_first_submit(&intent.native_session);
+    }
+    let start = crate::services::discord::router::message_handler::owner_admit_start;
+    let turn = format!("effort:{}:{}", channel.get(), intent.operation);
+    for wait_ms in [200, 800, 0] {
+        match start(shared, channel, (&turn, PROMPT), intent.context()).await {
+            Some(Intake::Accepted) => return Admission::Accepted,
+            Some(Intake::Pending(_)) if wait_ms > 0 => {
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+            }
+            Some(Intake::Pending(_)) => return Admission::Pending,
+            Some(Intake::Rejected(reason)) => return Admission::Rejected(reason),
+            None => return Admission::Rejected("owner does not take this start".into()),
+        }
+    }
+    Admission::Pending
 }

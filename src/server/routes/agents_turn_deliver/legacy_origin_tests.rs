@@ -61,6 +61,16 @@ impl Fixture {
         }
     }
 
+    async fn pane(&self) -> InjectPane {
+        InjectPane::hosted(
+            self.channel,
+            "external",
+            &self.pool,
+            &self.shared.token_hash,
+        )
+        .await
+    }
+
     fn probe(&self) -> DeliveryProbe {
         DeliveryProbe {
             calls: self.calls.clone(),
@@ -125,7 +135,7 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
     let first_queue = queue_texts(&f.shared, f.channel).await;
     let first_inflight = inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]);
 
-    let pane = InjectPane::new(f.channel, "external");
+    let pane = f.pane().await;
     let ready = f.call(&body).await;
     eprintln!(
         "boot retry first_status={} admission_rows={first_admissions} backend_calls={first_calls} next_status={} next_body={}",
@@ -155,7 +165,7 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_pg() {
     let f = Fixture::create(9_727_409).await;
-    let pane = InjectPane::new(f.channel, "external");
+    let pane = f.pane().await;
     let body = input(Some("legacy-cached-before-readiness"));
     let first = f.call(&body).await;
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
@@ -214,7 +224,7 @@ async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_http_concurrent_same_origin_enters_backend_once_pg() {
     let f = Fixture::create(9_727_402).await;
-    let pane = InjectPane::new(f.channel, "external");
+    let pane = f.pane().await;
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let first_probe = DeliveryProbe {
@@ -245,7 +255,7 @@ async fn legacy_http_concurrent_same_origin_enters_backend_once_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_http_payload_and_provider_conflicts_never_enter_backend_pg() {
     let f = Fixture::create(9_727_403).await;
-    let pane = InjectPane::new(f.channel, "external");
+    let pane = f.pane().await;
     let mut body = input(Some("legacy-conflict"));
     body["channel_id"] = json!(f.channel.to_string());
     assert_eq!(f.call(&body).await.0, StatusCode::OK);
@@ -301,45 +311,24 @@ async fn legacy_http_payload_and_provider_conflicts_never_enter_backend_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_http_true_paste_ambiguity_stays_200_and_never_retries_pg() {
     let f = Fixture::create(9_727_406).await;
-    let pane = InjectPane::new(f.channel, "external");
-    std::fs::copy(pane.path("tmux"), pane.path("tmux-original")).unwrap();
-    let wrapper = format!(
-        r#"#!/bin/sh
-d='{}'
-"$d/tmux-original" "$@"
-rc=$?
-case "$2" in
-paste-buffer) paste=1 ;;
-if-shell) case "$7" in paste-buffer*) paste=1 ;; esac ;;
-esac
-if [ "$rc" = 0 ] && [ "${{paste:-0}}" = 1 ]; then
-  python3 -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "$d/buffer" >> "$d/content-effects"
-  exit 1
-fi
-exit "$rc"
-"#,
-        pane.path("tmux").parent().unwrap().display()
-    );
-    pane.set("tmux", &wrapper);
+    let pane = f.pane().await;
+    pane.lose_paste_answer();
     let body = input(Some("legacy-write-ambiguity"));
     let first = f.call(&body).await;
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     assert_eq!(first.1["delivery"], "unconfirmed", "{}", first.1);
     assert_eq!(first.1["reason"], "inject_unconfirmed");
     assert_eq!(first.1["detail"], "paste_failed");
-    assert!(
-        pane.path("pasted").exists(),
-        "the real shim applied content before losing its answer"
+    assert_eq!(
+        pane.keys(),
+        ["paste-buffer"],
+        "the pane took the content before its answer was lost, and no Enter followed"
     );
-    let effects = pane.read("content-effects").unwrap();
-    assert_eq!(effects.lines().count(), 1);
+    let sent = pane.host_calls();
     assert_eq!(f.call(&body).await, first);
-    assert_eq!(pane.read("content-effects").unwrap(), effects);
+    assert_eq!(pane.host_calls(), sent);
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    assert!(
-        pane.records().is_empty(),
-        "uncertain paste sends no second Enter"
-    );
+    assert!(pane.records().is_empty());
     drop(pane);
     f.close().await;
 }
@@ -354,15 +343,18 @@ async fn restart_child() {
         .unwrap();
     let channel = 9_727_407;
     let registry = Arc::new(HealthRegistry::new());
-    register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
-    let pane = InjectPane::new(channel, "external");
-    let shim = std::env::var("ADK_LEGACY_CHILD_SHIM").unwrap();
-    pane.set("tmux", &std::fs::read_to_string(&shim).unwrap());
-    // The parent's shim records into the parent's transcript, so the child reads that one.
+    let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+    sqlx::query("DELETE FROM sessions WHERE channel_id = $1")
+        .bind(channel.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut pane = InjectPane::new(channel, "external");
     let transcript = pane.path(InjectPane::TRANSCRIPT);
     std::fs::remove_file(&transcript).unwrap();
-    let parent = std::path::Path::new(&shim).with_file_name(InjectPane::TRANSCRIPT);
+    let parent = std::env::var_os("ADK_LEGACY_CHILD_TRANSCRIPT").unwrap();
     std::os::unix::fs::symlink(parent, &transcript).unwrap();
+    pane.bind_hosted(&pool, &shared.token_hash).await;
     let app = router(Some(pool.clone()), Some(registry));
     let origin = std::env::var("ADK_LEGACY_CHILD_ORIGIN").unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -415,7 +407,10 @@ async fn run_child(f: &Fixture, pane: &InjectPane, origin: &str, status: u16, ca
     command
         .args(["--exact", test, "--nocapture", "--test-threads=1"])
         .env("ADK_LEGACY_CHILD_DB", &f.db.database_url)
-        .env("ADK_LEGACY_CHILD_SHIM", pane.path("tmux"))
+        .env(
+            "ADK_LEGACY_CHILD_TRANSCRIPT",
+            pane.path(InjectPane::TRANSCRIPT),
+        )
         .env("ADK_LEGACY_CHILD_ORIGIN", origin)
         .env("ADK_LEGACY_CHILD_STATUS", status.to_string())
         .env("ADK_LEGACY_CHILD_CALLS", calls.to_string());

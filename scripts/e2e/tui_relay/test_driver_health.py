@@ -3135,7 +3135,7 @@ class Issue3797E16QuiescenceRelease(unittest.TestCase):
         self.scenarios_dir = ROOT / "tests" / "e2e" / "tui_relay" / "scenarios"
         self.e16 = next(
             scenario
-            for scenario in driver.load_scenarios(self.scenarios_dir, cell="claude-tui")
+            for scenario in driver.load_scenarios(self.scenarios_dir / "retired", cell="claude-tui")
             if scenario.get("id") == "E-16"
         )
 
@@ -3954,7 +3954,7 @@ class RestartTargetParameterized(_OutcomeFixture, unittest.TestCase):
                                              ("http://127.0.0.1:8797", None, "dev"),
                                              ("http://agentdesk.test", "dev", "dev"),
                                              ("http://agentdesk.test", None, "release")):
-            for scenario_id in ("E-8", "E-9", "E-10", "E-14", "E-61", "E-63"):
+            for scenario_id in ("E-8", "E-9", "E-61", "E-63"):
                 with self.subTest(base_url=base_url, override=override, scenario=scenario_id):
                     restart.reset_mock()
                     self.args.base_url, self.args.restart_target_override = base_url, override

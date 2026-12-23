@@ -674,8 +674,8 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
     let actual = list_dispatched_sessions_pg(&pool, true).await.unwrap();
     assert_same_bytes(&actual, &expected);
     assert!(
-        !tmux.take_calls().is_empty(),
-        "the unmarked local key still probes tmux"
+        tmux.take_calls().is_empty(),
+        "the unmarked local key is read by its heartbeat"
     );
     assert_eq!(session_rows(&pool).await[..4], before);
     pool.close().await;

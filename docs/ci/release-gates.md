@@ -180,7 +180,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 | Lint (main) | `lint`의 `npm run test:policies`, `just fmt-check`, `just lint` | `just check` |
 | Non-lib tests and doctests (main) | `lint`와 병렬로 `ubuntu-24.04` `test_non_lib`에서 `cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres`, `cargo test --doc ClaudeBinary` | `just test-non-pg` |
 | PostgreSQL tests | 같은 `rust_tests` 실행 | PostgreSQL 환경에서 `cargo nextest run --lib --profile ci` |
-| High-risk recovery | 같은 `rust_tests` 실행 | `cargo nextest run --lib --profile ci high_risk_recovery::` |
+| High-risk recovery | 같은 `rust_tests` 실행 | `cargo nextest run --lib --profile ci <선택자>` (`scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절) |
 
 ### 필수 check `CI required`
 
@@ -294,7 +294,7 @@ nextest worker 와 PR `pg15_owner_proof` 는 **각자의 job 에서 `Start Postg
 | Full tests 개별 케이스 red | `<mod>::<test>` (e.g. `pipeline::tests::…`) | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
 | PG tests 개별 케이스 red | `<mod>::…_pg_…` / `postgres_…` | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
 | High-risk recovery job 자체 red (로그에서 test id 추출 실패) | `job::High-risk recovery` (job 이름의 ` (main)` 접미사는 식별자에서 제거) | `_job-level failure; see failing workflow job_` | `agent:project-agentdesk` |
-| High-risk recovery 개별 시나리오 red | `ke_services_test_host::high_risk_recovery::<test>` (및 `scripts/ci/targeted-test-selectors.txt` 의 `High-risk recovery` 선택자 일치 시험) | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
+| High-risk recovery 개별 시나리오 red | `<mod>::<test>` (`scripts/ci/targeted-test-selectors.txt` 의 `High-risk recovery` 선택자 일치 시험) | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
 | 인프라 종료(job-level, test id 추출 실패 + SIGTERM/signal 15/exit 143/cancel, **real-failure 신호 없음**) | 2회까지 flaky skip, 같은 job 3회 연속이면 `infra::job::<name>` | `_job-level failure; see failing workflow job_` (승격 시) | `agent:project-agentdesk` (승격 시) |
 | Job-level red + 공유 술어 `scripts/ci/real-failure-predicate.sh` 의 real-failure 신호 — SIGTERM 노이즈 혼재 여부 무관 | `job::<name>` | `_job-level failure; see failing workflow job_` | `agent:project-agentdesk` |
 

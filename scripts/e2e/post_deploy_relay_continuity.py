@@ -6,7 +6,7 @@ restart-boundary scenarios that prove the operational invariant:
 
 * E-9: output is already streaming, the release boundary runs, and the tail
   marker must still arrive in Discord after restart.
-* E-19: the TUI tmux session identity is unchanged across restart and a
+* E-19: the Herdr pane and execution nonce is unchanged across restart and a
   post-restart prompt still relays to Discord.
 
 Offline modes intentionally avoid Discord credentials so CI can exercise the
@@ -38,7 +38,7 @@ DEFAULT_CONFIG = Path.home() / ".adk" / "release" / "config" / "agentdesk.yaml"
 DEFAULT_SCENARIOS = Path("tests/e2e/tui_relay/scenarios")
 DEFAULT_OUTPUT_ROOT = Path("out/e2e/post_deploy_relay_continuity")
 DEFAULT_BASE_URL = "http://127.0.0.1:8791"
-TUI_CELLS = ("claude-tui", "codex-tui")
+TUI_CELLS = ("claude-herdr", "codex-herdr")
 REQUIRED_SCENARIO_IDS = ("E-9", "E-19")
 DEFAULT_FILTER = ",".join(REQUIRED_SCENARIO_IDS)
 IDLE_RELAY_STALL_STATES = {"", "healthy"}
@@ -70,24 +70,24 @@ def _idle_mailbox(channel_id: str = "222", provider: str = "claude") -> dict[str
     }
 
 
+def _fixture_observation(boot: str) -> dict[str, Any]:
+    return {
+        "validated": True,
+        "row": {"channel": "222", "provider": "claude", "state": "bound",
+                "pane": "provider_running", "pane_id": "pane-1", "nonce": "nonce-1",
+                "launch_evidence": "recorded", "input_hold": None},
+        "server_values": {"boot_incarnation": boot},
+        "herdr": {"input_holds": 0, "reconnect": {
+            "channels": 1, "published": 1, "withheld": 0, "unknown": 0, "pending": 0,
+        }},
+    }
+
+
 _FIXTURE_PASS = {
-    "cell": "claude-tui",
+    "cell": "claude-herdr",
     "channel_id": "222",
-    "tmux": {
-        "before": {
-            "session_name": "AgentDesk-claude-adk-claude-tui-e2e",
-            "pane_ids": ["%1"],
-            "pane_pids": ["12345"],
-            "cwd": "/repo",
-        },
-        "after": {
-            "session_name": "AgentDesk-claude-adk-claude-tui-e2e",
-            "pane_ids": ["%1"],
-            "pane_pids": ["12345"],
-            "cwd": "/repo",
-        },
-    },
-    "watcher": {"reattached": True},
+    "herdr_restart_continuity": {"before": _fixture_observation("boot-1"),
+                                 "after": _fixture_observation("boot-2")},
     "discord": {
         "local_output_after_restart_seen": True,
         "post_restart_marker_seen": True,
@@ -142,7 +142,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--config", default=str(DEFAULT_CONFIG))
     parser.add_argument("--scenarios", default=str(DEFAULT_SCENARIOS))
-    parser.add_argument("--cell", default="claude-tui", choices=TUI_CELLS)
+    parser.add_argument("--cell", default="claude-herdr", choices=TUI_CELLS)
     parser.add_argument(
         "--channel-id",
         default=None,
@@ -150,6 +150,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--output", default=None)
     parser.add_argument("--filter", default=DEFAULT_FILTER)
+    parser.add_argument("--herdr-endpoint", default=os.environ.get("AGENTDESK_E2E_HERDR_ENDPOINT"))
+    parser.add_argument("--herdr-isolated-server", action="store_true")
     parser.add_argument(
         "--queue-runtime-root",
         default=str(Path.home() / ".adk" / "release" / "runtime"),
@@ -248,10 +250,7 @@ def _channel_id_from_config(config: Any, cell: str, path: Path) -> str:
     raise SmokeConfigError(f"{path} agent {agent_id!r} not found")
 
 
-def channel_is_herdr(config_path: Path, cell: str, channel_id: str) -> bool:
-    """Resolve the cell and Herdr mapping from one snapshot; mismatches are unevaluable."""
-    with config_path.expanduser().open(encoding="utf-8") as handle:
-        config = yaml.safe_load(handle)
+def _herdr_endpoint(config: Any, config_path: Path, cell: str, channel_id: str) -> str | None:
     if _channel_id_from_config(config, cell, config_path) != str(channel_id):
         raise SmokeConfigError("cell channel changed during smoke")
     hosts = config.get("session_hosts", {})
@@ -259,7 +258,21 @@ def channel_is_herdr(config_path: Path, cell: str, channel_id: str) -> bool:
     channels = herdr.get("channels", {}) if isinstance(herdr, dict) else None
     if not isinstance(channels, dict):
         raise SmokeConfigError("Herdr channels mapping unreadable")
-    return str(channel_id) in {str(key) for key in channels}
+    matches = [endpoint for key, endpoint in channels.items() if str(key) == str(channel_id)]
+    if not matches:
+        return None
+    if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0].strip():
+        raise SmokeConfigError("Herdr endpoint mapping invalid or ambiguous")
+    return matches[0]
+
+
+def cell_herdr_endpoint(config_path: Path, cell: str, channel_id: str) -> str | None:
+    with config_path.expanduser().open(encoding="utf-8") as handle:
+        return _herdr_endpoint(yaml.safe_load(handle), config_path, cell, channel_id)
+
+
+def channel_is_herdr(config_path: Path, cell: str, channel_id: str) -> bool:
+    return cell_herdr_endpoint(config_path, cell, channel_id) is not None
 
 
 def resolve_channel_id(args: argparse.Namespace) -> str:
@@ -375,6 +388,10 @@ def build_driver_command(
         "--turn-start-timeout-s",
         str(args.turn_start_timeout_s),
     ]
+    if getattr(args, "herdr_endpoint", None):
+        cmd.extend(["--herdr-endpoint", args.herdr_endpoint])
+    if getattr(args, "herdr_isolated_server", False):
+        cmd.append("--herdr-isolated-server")
     return cmd
 
 
@@ -473,7 +490,7 @@ def run_self_check(
             checks,
             "deploy_command_shape",
             True,
-            "custom deploy command; verify it preserves tmux sessions",
+            "custom deploy command; verify it preserves the Herdr pane",
             fatal=False,
         )
     elif args.deploy_command:
@@ -595,23 +612,28 @@ def _mailbox_bad_state_reasons(mailbox: dict[str, Any]) -> list[str]:
     return reasons
 
 
+def _continuity_violations(scope: dict[str, Any], proof: dict[str, Any]) -> list[str]:
+    continuity = proof.get("herdr_restart_continuity")
+    if not isinstance(continuity, dict):
+        return ["Herdr restart continuity evidence missing"]
+    cell = scope.get("cell")
+    channel = scope.get("channel_id")
+    if cell not in TUI_CELLS or not str(channel).isdecimal():
+        return ["Herdr restart continuity target missing"]
+    try:
+        cell_driver.herdr.validate_restart_continuity(
+            continuity.get("before"), continuity.get("after"),
+            channel=channel, provider=_cell_provider(cell),
+        )
+    except (KeyError, TypeError, ValueError, cell_driver.assertions.AssertionError) as error:
+        return [str(error)]
+    return []
+
+
 def validate_fixture_evidence(evidence: dict[str, Any]) -> list[str]:
     violations: list[str] = []
 
-    tmux = evidence.get("tmux") if isinstance(evidence.get("tmux"), dict) else {}
-    if tmux.get("session_preserved") is False:
-        violations.append("tmux session_preserved=false")
-    before = tmux.get("before")
-    after = tmux.get("after")
-    if isinstance(before, dict) and isinstance(after, dict):
-        if before != after:
-            violations.append("tmux identity changed across deploy boundary")
-    elif tmux.get("session_preserved") is not True:
-        violations.append("tmux before/after identity evidence missing")
-
-    watcher = evidence.get("watcher") if isinstance(evidence.get("watcher"), dict) else {}
-    if watcher.get("reattached") is not True:
-        violations.append("watcher reattach evidence missing or false")
+    violations.extend(_continuity_violations(evidence, evidence))
 
     discord = evidence.get("discord") if isinstance(evidence.get("discord"), dict) else {}
     post_marker_seen = discord.get("post_restart_marker_seen") is True
@@ -630,7 +652,7 @@ def validate_fixture_evidence(evidence: dict[str, Any]) -> list[str]:
         violations.append("health_detail.mailboxes missing")
     else:
         target_channel = str(evidence.get("channel_id") or "")
-        target_provider = _cell_provider(str(evidence.get("cell") or "claude-tui"))
+        target_provider = _cell_provider(str(evidence.get("cell") or "claude-herdr"))
         target_seen = False
         for mailbox in mailboxes:
             if not isinstance(mailbox, dict):
@@ -690,8 +712,7 @@ def validate_driver_report(report: dict[str, Any]) -> list[str]:
         relay_count = int(scenario.get("relay_count") or 0)
         if scenario_id == "E-9" and relay_count <= 0:
             violations.append("E-9 did not record any relay messages")
-        if scenario_id == "E-19" and not scenario.get("session_preserved"):
-            violations.append("E-19 missing tmux session preservation evidence")
+        violations.extend(f"{scenario_id}: {error}" for error in _continuity_violations(report, scenario))
     return violations
 
 
@@ -774,7 +795,7 @@ def run_dry_run(args: argparse.Namespace) -> int:
 
 
 def run_live(args: argparse.Namespace) -> int:
-    if not args.confirm_live:
+    if not args.confirm_live or not args.herdr_isolated_server or not args.herdr_endpoint:
         _json_dump(
             {
                 "mode": "live",
@@ -782,7 +803,7 @@ def run_live(args: argparse.Namespace) -> int:
                 "agent_mode_actual": "none",
                 "real_provider_contacted": False,
                 "ok": False,
-                "violations": ["live execution requires --confirm-live"],
+                "violations": ["live execution requires --confirm-live, --herdr-isolated-server and --herdr-endpoint"],
             }
         )
         return 2
@@ -814,6 +835,7 @@ def run_live(args: argparse.Namespace) -> int:
 
     env = dict(os.environ)
     env["AGENTDESK_E2E_ALLOW_DESTRUCTIVE"] = "1"
+    env["AGENTDESK_CONFIG"] = str(Path(args.config).expanduser().resolve())
     if args.deploy_command:
         env["AGENTDESK_POST_DEPLOY_RELAY_DEPLOY_COMMAND"] = str(args.deploy_command)
 

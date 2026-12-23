@@ -403,13 +403,21 @@ print(channel_id)
 PYTHON
 }
 
+post_deploy_smoke_herdr_endpoint() (
+    cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py cell-endpoint --config "$1" --cell "$2" --channel-id "$3"
+)
+
 post_deploy_smoke_run_driver() (
     local scenario="$1" cell="$2" channel_id="$3" output="$4"
     shift 4
     cd "$REPO" || exit 1
-    python3 scripts/e2e/run_tui_relay.py \
+    local config_path endpoint
+    config_path="$(_release_config_path)" || exit 1
+    endpoint="$(post_deploy_smoke_herdr_endpoint "$config_path" "$cell" "$channel_id")" || exit 1
+    AGENTDESK_CONFIG="$config_path" python3 scripts/e2e/run_tui_relay.py \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" \
         --cell "$cell" --channel-id "$channel_id" \
+        --herdr-endpoint "$endpoint" --herdr-status-bin "${REL_BINARY:-agentdesk}" \
         --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
         --filter "$scenario" "$@" \
         --output "$output" --queue-runtime-root "$ADK_REL/runtime" \
@@ -531,11 +539,6 @@ _post_deploy_smoke_check_relay_round_trip() {
            return $? ;;
     esac
     _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" evaluated || return 1
-    if [ "$POST_DEPLOY_SMOKE_RELAY_PATH" = herdr ]; then
-        _post_deploy_smoke_note "relay E-1=not applicable path=herdr: headless turn/start never runs a Herdr-configured channel (executor_not_wired); the cell is idle and its Discord intake is judged by the turn scenarios" || return 1
-        return 0
-    fi
-
     run_id="${POST_DEPLOY_SMOKE_STAMP}-E-1-${POST_DEPLOY_SMOKE_RELAY_CELL}"
     relay_output="$ADK_REL/logs/post-deploy-smoke-relay-${POST_DEPLOY_SMOKE_STAMP}"
     relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-e1.log"
@@ -662,7 +665,11 @@ _post_deploy_smoke_turn_attempt() {
         _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL retry quota gate: $quota (rc=$quota_rc)"
         return 1
     fi
-    idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
+    local config_path endpoint
+    config_path="$(_release_config_path)" || return 1
+    endpoint="$(post_deploy_smoke_herdr_endpoint "$config_path" "$cell" "$channel_id")" || return 1
+    idle=$(cd "$REPO" && AGENTDESK_CONFIG="$config_path" python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
+        --herdr-endpoint "$endpoint" --herdr-status-bin "${REL_BINARY:-agentdesk}" \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
         --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1) || rc=$?
     if [ "$rc" -eq 4 ] || { [ "$rc" -ne 0 ] && [ -n "$suffix" ]; }; then
@@ -686,7 +693,6 @@ _post_deploy_smoke_turn_attempt() {
         return $?
     fi
     "${result[@]}" evaluated || return 1
-    local config_path
     if [ -n "$suffix" ] && ! {
         config_path=$(_release_config_path) && [ -n "$config_path" ] &&
             (cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py cell-path --config "$config_path" --cell "$cell" --channel-id "$channel_id")

@@ -171,10 +171,6 @@ mod renumber;
 #[path = "readers_host_tests.rs"]
 mod readers_host;
 
-#[cfg(unix)]
-#[path = "s2a_actor_tests.rs"]
-mod s2a;
-
 #[tokio::test(start_paused = true)]
 async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store() {
     let (harness, _, source) = switched_over(&row("m0", "before the switch"));

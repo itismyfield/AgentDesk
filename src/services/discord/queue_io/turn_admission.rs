@@ -247,7 +247,7 @@ pub async fn mailbox_recovery_kickoff(
         })
         .await;
     if result.activated_turn() {
-        increment_global_active(shared, "recovery_kickoff");
+        crate::services::discord::bot_runtime::increment_global_active(shared, "recovery_kickoff");
     } else {
         // Only `Activated` gives the caller a slot to drive; the occupant keeps
         // its lease and the recovered inflight row is not adopted.

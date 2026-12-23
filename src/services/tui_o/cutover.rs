@@ -16,7 +16,6 @@ pub use channel_gate::{
     BodyClaim, BodySend, BodySite, BodyTransport, IdentityError, claim_then_send,
     claim_then_send_at, claim_then_send_held_at, legacy_sends_report, o_keeps_body,
     o_owns_tui_output_for_channel_reserving, peek_o_owns_tui_output_for_channel,
-    peek_o_owns_tui_output_for_channel_tmux,
 };
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
@@ -38,20 +37,6 @@ pub fn requires_fresh_session(channel: Option<&str>, previous: Option<&str>) -> 
 
 pub fn boot_snapshot() -> Option<BootChannels> {
     with_boot_channels(|snapshot| snapshot.cloned())
-}
-
-/// Let Claude preserve predecessor evidence for channels reserved for first adoption.
-#[cfg(unix)]
-pub(super) fn install_first_claude_writer_end_policy() {
-    use super::channel_policy::Adoption;
-
-    crate::services::claude::tui_session_launch::first_writer_end::install_selection(|channel| {
-        boot_snapshot()
-            .and_then(|snapshot| snapshot.output_candidate(channel))
-            .is_some_and(|candidate| {
-                candidate.peek() == Adoption::Deferred && candidate.child_surface().is_none()
-            })
-    });
 }
 
 /// Each boot-snapshot channel with its boot kind and, where this node may host it, its adoption;
@@ -286,15 +271,7 @@ fn record_read(
     };
     let kind = snapshot.kind(parent);
     let surface = kind.and_then(|kind| VerifiedSurface::from_discord(read, kind));
-    let hosted = snapshot.resolve_child(channel, parent, surface, fresh);
-    #[cfg(unix)]
-    if hosted && kind == Some(RuntimeHandoffKind::ClaudeTui) {
-        crate::services::claude::tui_session_launch::install_thread_writer_policy(
-            claude_thread::launch_policy,
-            claude_thread::reserve_resume,
-        );
-    }
-    Ok(hosted)
+    Ok(snapshot.resolve_child(channel, parent, surface, fresh))
 }
 
 /// What thread_gc pins for `channel` before its row delete; none unless it is an active child.
@@ -343,58 +320,6 @@ pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_p
     test_override::with_channels(|snapshot| {
         snapshot.map_or(Relation::NotChild, |snapshot| snapshot.relation(channel))
     })
-}
-
-/// Installs the hold before spawning the provider, only for a fresh local Codex turn.
-pub fn admit_codex_first(
-    channel: u64,
-    provider: &crate::services::provider::ProviderKind,
-    session: Option<&str>,
-    prompt: &str,
-    token: &crate::services::provider::CancelToken,
-    tmux: Option<&str>,
-) -> Option<channel_policy::FirstAdmission> {
-    use super::writer::binding::{BindingEvents, ChannelBindingLog};
-    if *provider != crate::services::provider::ProviderKind::Codex || session.is_some() {
-        return None;
-    }
-    token
-        .with_live_admission(|| {
-            test_override::with_channels(|boot| {
-                let boot = boot.filter(|b| {
-                    b.late_adopt_capable()
-                        && b.site(channel) == &Site::Home
-                        && b.kind(channel) == Some(RuntimeHandoffKind::CodexTui)
-                })?;
-                boot.output_candidate(channel)?.admit_first(
-                    channel,
-                    token.turn_nonce()?,
-                    prompt,
-                    tmux?,
-                    || {
-                        ChannelBindingLog::new(channel, super::shadow::ShadowProvider::Codex)
-                            .binding_events_since(channel, 0)
-                            .map(|events| events.last().map_or(0, |event| event.seq))
-                    },
-                )
-            })
-        })
-        .flatten()
-}
-
-pub(crate) fn attach_codex_first(
-    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    prompt: &str,
-    nonce: Option<&str>,
-) {
-    test_override::with_channels(|boot| {
-        if let Some(candidate) = context
-            .channel_id
-            .and_then(|channel| boot?.output_candidate(channel))
-        {
-            candidate.attach_first_execution(context, prompt, nonce);
-        }
-    });
 }
 
 pub fn pause_codex_first(channel: u64) -> Option<channel_policy::FirstPause> {
@@ -713,8 +638,6 @@ pub mod test_override {
     fn force_snapshot(snapshot: BootChannels) -> ChannelsGuard {
         super::super::writer::host::install_fresh_start_checks();
         crate::services::session_host::surface_policy::install_relation(super::relation);
-        #[cfg(unix)]
-        super::install_first_claude_writer_end_policy();
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
         }

@@ -1,6 +1,4 @@
 use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use poise::serenity_prelude::ChannelId;
 
@@ -9,12 +7,7 @@ use super::inflight::{InflightTurnState, RelayOwnerKind};
 use crate::services::discord::health::relay_state::coord::RelayState;
 
 #[cfg(unix)]
-pub struct SettledTerminal {
-    pub session: String,
-    pub file: (u64, u64),
-    pub epoch: (i64, u64),
-    pub range: (u64, u64),
-}
+pub mod watermark;
 
 /// Per-channel coordination for watcher-to-Discord relay emission.
 ///
@@ -24,27 +17,13 @@ pub struct SettledTerminal {
 /// `InflightTurnState::last_watcher_relayed_offset`.
 pub struct TmuxRelayCoord {
     relay: RelayState,
-    #[cfg(unix)]
-    pub settled_terminal: std::sync::Mutex<Option<SettledTerminal>>,
-    /// Cooperative replacement custody stays with the Discord wrapper.
-    #[cfg(unix)]
-    pub(in crate::services::discord) cancel_handoffs:
-        super::tmux::tmux_watcher::cancel_handoff::Store,
 }
 
 impl TmuxRelayCoord {
     pub fn new(channel_id: ChannelId) -> Self {
         let relay_slot = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        #[cfg(unix)]
-        let cancel_handoffs = Default::default();
         let relay = RelayState::new(channel_id, relay_slot);
-        Self {
-            relay,
-            #[cfg(unix)]
-            settled_terminal: Default::default(),
-            #[cfg(unix)]
-            cancel_handoffs,
-        }
+        Self { relay }
     }
 }
 
@@ -54,15 +33,6 @@ impl std::ops::Deref for TmuxRelayCoord {
     fn deref(&self) -> &Self::Target {
         &self.relay
     }
-}
-
-/// Set while the session-bound Discord relay supervisor runs.
-#[cfg(unix)]
-pub static SESSION_BOUND_DISCORD_DELIVERY_ENABLED: AtomicBool = AtomicBool::new(false);
-
-#[cfg(unix)]
-pub fn session_bound_discord_delivery_enabled() -> bool {
-    SESSION_BOUND_DISCORD_DELIVERY_ENABLED.load(Ordering::Acquire)
 }
 
 #[cfg(unix)]
@@ -93,6 +63,7 @@ pub fn session_bound_discord_relay_can_own_terminal_delivery(
 mod tests {
     use super::*;
     use crate::services::discord::health::relay_state::coord::RelayState;
+
     use std::sync::atomic::Ordering;
 
     #[test]
@@ -153,38 +124,5 @@ mod tests {
         let other = shared.tmux_relay_coord(ChannelId::new(819_203));
         assert!(!Arc::ptr_eq(&state.delivery_lease, &other.delivery_lease));
         assert_eq!(other.relay_slot.load(Ordering::Acquire), 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn repeated_lookup_preserves_the_custody_store_and_delivery_lease() {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = ChannelId::new(819_204);
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        shared.tmux_watchers.insert(
-            channel,
-            crate::services::discord::TmuxWatcherHandle {
-                tmux_session_name: format!("relay-state-{}", uuid::Uuid::new_v4()),
-                output_path: String::new(),
-                paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                resume_offset: Arc::new(std::sync::Mutex::new(None)),
-                cancel: Arc::clone(&cancel),
-                pause_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
-            },
-        );
-        let original = shared.tmux_relay_coords.get(&channel).unwrap().clone();
-        assert!(original.delivery_lease.watcher_reservation_matches(&cancel));
-        let store = original.cancel_handoffs.clone();
-        let lease = Arc::clone(&original.delivery_lease);
-        let slot = Arc::clone(&original.relay_slot);
-        drop(original);
-        let successor = shared.tmux_relay_coord(channel);
-        assert!(Arc::ptr_eq(&store, &successor.cancel_handoffs));
-        assert!(Arc::ptr_eq(&lease, &successor.delivery_lease));
-        assert!(Arc::ptr_eq(&slot, &successor.relay_slot));
-        let other = shared.tmux_relay_coord(ChannelId::new(819_205));
-        assert!(!Arc::ptr_eq(&store, &other.cancel_handoffs));
     }
 }

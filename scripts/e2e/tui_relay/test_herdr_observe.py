@@ -567,7 +567,7 @@ class HerdrTextClear(unittest.TestCase):
                  {"send_discord_prompt": "!clear"}, {"wait_for_raw_discord_text": CLEARED, "timeout_s": 20},
                  {"send_discord_prompt": "Reply with [E2E:AFTER]"}, {"wait_for_discord_text": "[E2E:AFTER]"}]
         self.client.fetch_messages.side_effect = [*before, *fetches] + [list(fetches[-1])] * 20 if fetches else [*before] + [[]] * 20
-        scenario = dict(id="E-50", agent_mode="real_live", coverage_class="live", steps=steps, assertions=[])
+        scenario = dict(id="clear-ack-fixture", agent_mode="real_live", coverage_class="live", steps=steps, assertions=[])
         with redirect_stdout(io.StringIO()):
             return driver.run_scenario(scenario, args=self.args, client=self.client, run_id="test")
 
@@ -768,7 +768,7 @@ class RestartObserveOnly(unittest.TestCase):
         self.mark = Path(self.temp) / "mark.json"
         self.lease_dir = Path(self.temp) / "leases"
         self.lease_dir.mkdir()
-        self.lease_file = self.lease_dir / "agentdesk-e2e-relay.claude-tui.lease"
+        self.lease_file = self.lease_dir / "agentdesk-e2e-relay.claude-herdr.lease"
         self.enterContext(patch.object(driver.lease, "DEFAULT_LEASE_DIR", self.lease_dir))
         self.args = arguments("--herdr-restart-observe-only", "mark", "--herdr-restart-mark", str(self.mark), "--output", self.temp)
         self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("offline only")))

@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::inflight::InflightTurnState;
+use crate::services::discord::outbound::o_delivery_manifest as manifest;
+use crate::services::provider::ProviderKind;
 use crate::services::tui_o::{
     ownership::OwnershipGate,
     shadow::{
@@ -13,20 +15,13 @@ use crate::services::tui_o::{
         pieces::UnitDeriver,
     },
 };
+use poise::serenity_prelude as serenity;
 use serde_json::json;
 use std::sync::{
-    Mutex, OnceLock,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::Duration;
-
-tokio::task_local! {
-    pub static TERMINAL_READBACK_CHECKED: tokio::sync::mpsc::UnboundedSender<Instant>;
-}
-
-pub(super) fn notify_terminal_readback_checked(deadline: Instant) {
-    let _ = TERMINAL_READBACK_CHECKED.try_with(|checked| checked.send(deadline));
-}
 
 pub struct Port {
     pub messages: Mutex<Vec<SeenMessage>>,
@@ -227,24 +222,6 @@ impl Fixture {
             None,
             Some((prefix, true)),
             (0, false, false, PostEvidence::Legacy),
-        )
-        .await
-    }
-
-    pub async fn continued_frame(channel: u64, large: bool, duration: bool) -> Self {
-        Self::new_scoped(
-            channel,
-            ProviderKind::Claude,
-            &["background task finished. ", "monitor followup"],
-            0,
-            None,
-            Some((4096, true)),
-            (
-                if large { 2_426_345 } else { 0 },
-                true,
-                duration,
-                PostEvidence::Legacy,
-            ),
         )
         .await
     }
@@ -648,7 +625,6 @@ async fn i7441b_local_native_receipts_require_whole_episode_and_exact_payload() 
                 plan.body.len() - 4,
                 Instant::now() + std::time::Duration::from_secs(10),
                 fixture_local(&f).as_ref(),
-                &mut Verification::default(),
             )
             .await
             .is_some()
@@ -686,7 +662,6 @@ async fn i7441b_multichunk_tail_proof_does_not_require_consumed_prefix() {
             sent,
             Instant::now() + std::time::Duration::from_secs(10),
             fixture_local(&f).as_ref(),
-            &mut Verification::default(),
         )
         .await
         .is_some()
@@ -783,7 +758,6 @@ async fn i7441b_mixed_local_and_pg_receipts_cover_all_pieces_pg() {
         .await
         .is_some()
     );
-    crate::services::discord::tmux::tmux_watcher::o_evidence_tests::assert_receipted_fixture_suppressed(&f,&pool).await;
     sqlx::query("DELETE FROM o_piece_receipts")
         .execute(&pool)
         .await
@@ -801,203 +775,6 @@ async fn i7441b_mixed_local_and_pg_receipts_cover_all_pieces_pg() {
     );
     pool.close().await;
     db.drop().await;
-}
-
-#[cfg(test)]
-mod closed_episode {
-    use super::*;
-
-    fn closed_ending() -> serde_json::Value {
-        let mut rows = Vec::new();
-        {
-            for input in ["F1", "F2", "F3"] {
-                rows.push(json!({"type":"user","uuid":input,"sessionId":"native-session","message":{"content":input}}));
-            }
-        }
-        rows.push(json!({"type":"assistant","uuid":"closing","apiBlockIndex":0,"message":{"id":"closed-reply","content":[{"type":"text","text":""}],"stop_reason":"end_turn"}}));
-        rows.push(json!({"type":"system","subtype":"turn_duration","durationMs":1200}));
-        serde_json::Value::Array(rows)
-    }
-
-    fn closed_plan(f: &Fixture) -> Option<Manifest> {
-        manifest::build_closed_episode(
-            &f.root,
-            manifest::Query {
-                provider: &ProviderKind::Claude,
-                channel: f.row.channel_id,
-                path: &f.source.path,
-                file: (f.source.dev, f.source.ino),
-                range: (f.row.turn_start_offset.unwrap(), f.row.last_offset),
-            },
-            Instant::now() + std::time::Duration::from_secs(10),
-        )
-    }
-
-    #[tokio::test]
-    async fn closed_manifest_accepts_merged_inputs_and_empty_body_without_discord() {
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(root.path());
-        for (channel, bodies) in [(928410, &["reply"][..]), (928411, &[][..])] {
-            let f = Fixture::new_scoped(
-                channel,
-                ProviderKind::Claude,
-                bodies,
-                0,
-                Some(closed_ending()),
-                None,
-                (0, false, false, PostEvidence::Exact),
-            )
-            .await;
-            let plan = closed_plan(&f).expect("one completed merged episode");
-            assert!(plan.completed);
-            assert_eq!(plan.pieces.is_empty(), bodies.is_empty());
-            assert_eq!(
-                range_receipts(
-                    &f.root,
-                    channel,
-                    None,
-                    42,
-                    &plan,
-                    Instant::now() + std::time::Duration::from_secs(10),
-                )
-                .await,
-                Some(true)
-            );
-            assert_eq!(f.port.reads.load(Ordering::SeqCst), 0);
-        }
-    }
-
-    #[tokio::test]
-    async fn closed_manifest_waits_for_writer_drain_when_tool_image_is_present() {
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(root.path());
-        for (channel, image) in [(928413, false), (928414, true)] {
-            let mut ending = closed_ending();
-            let result = if image {
-                json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}})
-            } else {
-                json!({"type":"text","text":"tool result"})
-            };
-            let rows = ending.as_array_mut().unwrap();
-            rows.insert(3, json!({"type":"assistant","uuid":"tool","apiBlockIndex":0,
-                "message":{"id":"tool","stop_reason":"tool_use","content":[{"type":"tool_use","id":"call","name":"snapshot","input":{}}]}}));
-            rows.insert(
-                4,
-                json!({"type":"user","uuid":"tool-result","sessionId":"native-session",
-                    "message":{"content":[{"type":"tool_result","tool_use_id":"call","content":[result]}]}}),
-            );
-            let f = Fixture::new_scoped(
-                channel,
-                ProviderKind::Claude,
-                &[],
-                0,
-                Some(ending),
-                None,
-                (0, false, false, PostEvidence::Exact),
-            )
-            .await;
-            assert_eq!(closed_plan(&f).is_none(), image);
-            assert_eq!(f.port.reads.load(Ordering::SeqCst), 0);
-        }
-    }
-
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn closed_merged_range_needs_all_local_and_pg_receipts_without_http_pg() {
-        use crate::services::discord::krx_tui_o_test_host::repost_probe::{Fake, run};
-        use crate::services::tui_o::repost::{
-            identity::IDENTITY_VERSION,
-            io::probe::matcher::ObservedMessage,
-            o_piece_delivery::{self as db, NewDelivery},
-            runner::Runner,
-        };
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(root.path());
-        tokio::time::resume();
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "closed_mixed",
-            "mixed O receipts",
-        )
-        .await;
-        let pool = db.connect_and_migrate().await;
-        tokio::time::pause();
-        let f = Fixture::new_scoped(
-            928412,
-            ProviderKind::Claude,
-            &["local prefix.", "PG tail"],
-            2,
-            Some(closed_ending()),
-            None,
-            (0, false, false, PostEvidence::Exact),
-        )
-        .await;
-        tokio::time::resume();
-        let plan = closed_plan(&f).expect("closed range");
-        let piece = &plan.pieces[1];
-        let key = PieceKey::new(piece.key.clone(), piece.index).unwrap();
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        assert!(matches!(
-            delivery_evidence::local(&f.root, f.row.channel_id, &local_keys(&plan), deadline)
-                .unwrap()
-                .latest_piece(&piece.key, piece.index)
-                .unwrap()
-                .1
-                .outcome,
-            Some(PieceOutcome::Unresolved(_))
-        ));
-        let reads = f.port.reads.load(Ordering::SeqCst);
-        assert_eq!(
-            range_receipts(&f.root, f.row.channel_id, Some(&pool), 42, &plan, deadline).await,
-            Some(false)
-        );
-        assert_eq!(f.port.reads.load(Ordering::SeqCst), reads);
-        db::admit(
-            &pool,
-            &NewDelivery::uncertain_for_test(
-                key,
-                piece.payload.clone(),
-                IDENTITY_VERSION,
-                snowflake(500),
-                42,
-                1,
-                "fixture".into(),
-            ),
-        )
-        .await
-        .unwrap();
-        let proof = snowflake(380);
-        let observed = |id, content: String| ObservedMessage {
-            id,
-            channel_id: f.row.channel_id,
-            author_id: 42,
-            content,
-            rich_embeds: 0,
-            footers: Vec::new(),
-            nonce: None,
-        };
-        let message = f.port.messages.lock().unwrap()[1].clone();
-        let reader = Fake::with([
-            observed(proof, "proof".into()),
-            observed(message.id, message.content),
-        ]);
-        let mut runner = Runner::new(pool.clone(), 42, run("mixed"));
-        runner
-            .tick_for_test(
-                f.row.channel_id,
-                &reader,
-                &[proof],
-                Instant::now() - std::time::Duration::from_secs(60),
-            )
-            .await
-            .unwrap();
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        assert_eq!(
-            range_receipts(&f.root, f.row.channel_id, Some(&pool), 42, &plan, deadline).await,
-            Some(true)
-        );
-        assert_eq!(f.port.reads.load(Ordering::SeqCst), reads);
-        pool.close().await;
-        db.drop().await;
-    }
 }
 
 #[cfg(test)]
@@ -1139,26 +916,6 @@ async fn i8529_trimmed_post_response_confirms_split_pieces() {
         episode(&f.root, None, &*f.port, &plan, deadline)
             .await
             .is_some()
-    );
-    let (http, _http) = f.http().await;
-    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    assert!(
-        tail(
-            &http,
-            &shared,
-            Frame {
-                provider: &ProviderKind::Claude,
-                channel: ChannelId::new(f.row.channel_id),
-                path: &f.source.path,
-                file: (f.source.dev, f.source.ino),
-                range: (0, f.row.last_offset),
-                body: &f.body,
-                sent: first.body_end,
-            },
-            deadline,
-        )
-        .await
-        .is_some()
     );
     assert_eq!(f.port.reads.load(Ordering::SeqCst), 0);
     assert_eq!(f.get_calls.load(Ordering::SeqCst), 0);
@@ -1320,7 +1077,6 @@ async fn i7441c3_streaming_reader_legacy_limits_and_latest_attempt() {
             0,
             Instant::now() + std::time::Duration::from_secs(1),
             Some(&local),
-            &mut Verification::default(),
         )
         .await
         .is_none()
@@ -1374,107 +1130,6 @@ async fn i7441c3_streaming_reader_append_snapshot_and_replacement() {
     );
 }
 
-#[cfg(test)]
-#[tokio::test(flavor = "current_thread")]
-async fn i7441r_oversized_or_malformed_source_records_fail_closed() {
-    use std::io::Write;
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    for (index, extra) in [
-        format!(
-            "{}\n",
-            json!({"type":"system","subtype":"metadata","padding":"x".repeat(2 * 1024 * 1024)})
-        ),
-        "{broken json}\n".into(),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let f = Fixture::continued_frame(744520 + index as u64, true, false).await;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&f.source.path)
-            .unwrap()
-            .write_all(extra.as_bytes())
-            .unwrap();
-        let plan = manifest::build_terminal(
-            &f.root,
-            manifest::Query {
-                provider: &ProviderKind::Claude,
-                channel: f.row.channel_id,
-                path: &f.source.path,
-                file: (f.source.dev, f.source.ino),
-                range: (
-                    f.row.turn_start_offset.unwrap(),
-                    f.row.last_offset + extra.len() as u64,
-                ),
-            },
-            Instant::now() + std::time::Duration::from_secs(1),
-        );
-        assert!(
-            plan.is_none(),
-            "invalid source record cannot prove delivery"
-        );
-    }
-}
-
-/// A body re-read proves only the bytes and file it began with: a truncate or a path swap mid-read
-/// leaves no proof even when the records read so far composed the body.
-#[cfg(test)]
-#[test]
-fn body_reread_rejects_a_file_changed_mid_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("turn.jsonl");
-    let written = chrono::Utc::now().to_rfc3339();
-    let answer = json!({"type":"assistant","uuid":"a","apiBlockIndex":0,"timestamp":written,
-        "message":{"id":"a","role":"assistant","content":[{"type":"text","text":"[E2E:E1:OK]"}]}});
-    let ended = json!({"type":"system","subtype":"turn_duration","timestamp":written});
-    let records = format!("{answer}\n{ended}\n");
-    let first = answer.to_string().len() as u64 + 1;
-    for change in ["none", "truncate", "replace"] {
-        for producer in [
-            manifest::BodyProducer::Watcher,
-            manifest::BodyProducer::Bridge,
-        ] {
-            std::fs::write(&path, &records).unwrap();
-            let file = crate::services::tui_o::shadow::capture::file_identity(
-                &std::fs::metadata(&path).unwrap(),
-            );
-            let (hook_path, replacement) = (path.clone(), records.clone());
-            manifest::AFTER_BODY_RECORD.with(|hook| {
-                *hook.borrow_mut() = Some(Box::new(move || match change {
-                    "truncate" => std::fs::File::options()
-                        .write(true)
-                        .open(&hook_path)
-                        .unwrap()
-                        .set_len(first)
-                        .unwrap(),
-                    "replace" => {
-                        let other = hook_path.with_extension("swap");
-                        std::fs::write(&other, &replacement).unwrap();
-                        std::fs::rename(&other, &hook_path).unwrap();
-                    }
-                    _ => {}
-                }));
-            });
-            let read = manifest::body_written(
-                manifest::Query {
-                    provider: &ProviderKind::Claude,
-                    channel: 1,
-                    path: &path,
-                    file,
-                    range: (0, records.len() as u64),
-                },
-                "[E2E:E1:OK]",
-                producer,
-                Instant::now() + std::time::Duration::from_secs(1),
-            );
-            manifest::AFTER_BODY_RECORD.with(|hook| hook.borrow_mut().take());
-            assert_eq!(read.is_some(), change == "none", "{change} {producer:?}");
-        }
-    }
-}
-
 /// A reboot renumbers the transcript volume's dev while the writer keeps the source it stored, so
 /// the terminal manifest finds that source by path and inode; a file replaced at the path is not it.
 #[cfg(unix)]
@@ -1500,7 +1155,7 @@ async fn renumbered_source_keeps_its_terminal_manifest_but_a_replacement_does_no
     let cursor =
         delivery_evidence::source(&f.root, f.row.channel_id, &f.source.path, renumbered).unwrap();
     assert_eq!(cursor.source, f.source);
-    let plan = manifest::build_terminal(&f.root, query(renumbered), deadline).unwrap();
+    let plan = manifest::build(&f.root, query(renumbered), deadline).unwrap();
     assert_eq!((plan.source, plan.body), (f.source.clone(), f.body.clone()));
 
     let _old_inode = std::fs::File::open(&f.source.path).unwrap();
@@ -1512,7 +1167,7 @@ async fn renumbered_source_keeps_its_terminal_manifest_but_a_replacement_does_no
     assert!(
         delivery_evidence::source(&f.root, f.row.channel_id, &f.source.path, replaced).is_none()
     );
-    assert!(manifest::build_terminal(&f.root, query(replaced), deadline).is_none());
+    assert!(manifest::build(&f.root, query(replaced), deadline).is_none());
 }
 
 /// Like the writer, the observer never guesses between two stored variants of one file, even when

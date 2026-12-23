@@ -101,8 +101,6 @@ grandfathered_baseline_paths = [
   # from `grandfathered` and the frozen baseline below (win-locked: a
   # re-expanded session_runtime cannot be re-grandfathered).
   "src/services/discord/settings.rs",
-  "src/services/discord/tmux.rs",
-  "src/services/discord/tmux_watcher.rs",
   # tui_prompt_relay.rs dropped below the prod-giant threshold in #3833 after
   # external-input ownership, synthetic-start, and Claude idle relay glue moved
   # into `tui_prompt_relay/` child modules. Removed from the promoted entry list
@@ -268,15 +266,6 @@ decompose_issue = "#4710"
 
 # Planning metadata is advisory: shrink records owner/deadline/issue, while
 # keep records owner/reason. The generator warns about missing or stale fields.
-
-[[entry]]
-# #3721 first-batch promotion: largest relay hotfile by prod LoC, raw ratchet
-# pressure, and recent touch count; decompose watcher loop orchestration in
-# narrow behavior-preserving slices.
-file = "src/services/discord/tmux_watcher.rs"
-owner = "discord-relay"
-deadline = "2026-10-31"
-decompose_issue = "#4229"
 
 [[entry]]
 # #3834 r2: restart-path scan moved out of the recovery_engine root, but the

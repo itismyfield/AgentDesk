@@ -35,7 +35,7 @@ and locks the exact identity, alias, or canonical row at
 | POST variant | Selection | PG entry point |
 | --- | --- | --- |
 | Ordinary | Canonical identity fields present and no `expected_turn_nonce`. | `src/services/dispatched_sessions/hook.rs:111` → `src/db/dispatched_sessions/canonical_identity.rs:194` |
-| Legacy | Identity fields omitted and no `expected_turn_nonce`. | `src/services/dispatched_sessions/hook.rs:111` → `src/db/dispatched_sessions/canonical_identity.rs:194` → `:349`. The direct DB compatibility wrapper at `src/db/dispatched_sessions.rs:1385` also enters at `:349` in `canonical_identity.rs`. |
+| Legacy | Identity fields omitted and no `expected_turn_nonce`. | `src/services/dispatched_sessions/hook.rs:111` → `src/db/dispatched_sessions/canonical_identity.rs:194` → `:349`. The direct DB compatibility wrapper at `src/db/dispatched_sessions.rs` also enters at `:349` in `canonical_identity.rs`. |
 | Nonce-fenced completion | `expected_turn_nonce` supplied, with canonical identity fields optional. Accepted statuses are `idle`, `awaiting_bg`, and `awaiting_user`. | `src/services/dispatched_sessions/hook.rs:104` → `src/db/dispatched_sessions/canonical_identity.rs:207` → `src/db/dispatched_sessions/hook_update.rs:78` and `:179`. |
 
 The category ① PG regression at

@@ -30,8 +30,6 @@
 
 use super::formatting::ReplaceLongMessageOutcome;
 
-pub(super) const WATCHER_FULL_SEND_REWIND_ATTEMPT_CAP: u8 = 3;
-
 /// Variant discriminant of the `Result<ReplaceLongMessageOutcome, _>` the
 /// surfaces match on. Lets the pure policy decide disposition from the variant
 /// alone, while the call sites keep destructuring the payload fields they log.
@@ -123,12 +121,6 @@ pub fn strip_watcher_send_failure_class_marker(message: &str) -> &str {
             _ => return unmarked,
         }
     }
-}
-
-pub(in crate::services::discord) fn watcher_send_failure_message_has_class_marker(
-    message: &str,
-) -> bool {
-    parse_watcher_send_failure_class_marker(message).is_some()
 }
 
 /// Pure status classifier for watcher terminal send failures. Retry is allowed
@@ -253,34 +245,6 @@ pub fn classify_watcher_send_failure(
     classify_watcher_send_failure_message(&error.to_string())
 }
 
-pub(super) fn watcher_send_failure_retry_plan(
-    class: WatcherSendFailureClass,
-) -> WatcherTerminalRelayPlan {
-    match class {
-        WatcherSendFailureClass::Transient => watcher_full_send_failure_retry_plan(),
-        WatcherSendFailureClass::Permanent | WatcherSendFailureClass::RollbackIncomplete => {
-            WatcherTerminalRelayPlan {
-                relay_ok: false,
-                retry_offset: false,
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WatcherRewindAttemptDisposition {
-    Retry,
-    GiveUp,
-}
-
-pub(super) fn watcher_rewind_attempt_disposition(attempts: u8) -> WatcherRewindAttemptDisposition {
-    if attempts <= WATCHER_FULL_SEND_REWIND_ATTEMPT_CAP {
-        WatcherRewindAttemptDisposition::Retry
-    } else {
-        WatcherRewindAttemptDisposition::GiveUp
-    }
-}
-
 /// The watcher's base post-edit disposition for each outcome of
 /// `replace_long_message_raw_with_outcome`. Committed edit/fallback outcomes do
 /// not retry; uncommitted failures still need concrete error classification
@@ -315,21 +279,6 @@ pub(super) fn watcher_terminal_relay_plan(kind: ReplaceOutcomeKind) -> WatcherTe
 /// (standby's bool return, the watcher's `relay_ok`).
 pub fn relay_outcome_is_committed(kind: ReplaceOutcomeKind) -> bool {
     watcher_terminal_relay_plan(kind).relay_ok
-}
-
-/// The watcher's plan for the `PartialContinuationFailure` arm specifically —
-/// the 5th of 5 failure representations (relay_ok=false, retry offset). A thin
-/// alias so the deeply-nested watcher arm can read the plan in one short line.
-pub(super) fn watcher_partial_continuation_retry_plan() -> WatcherTerminalRelayPlan {
-    watcher_terminal_relay_plan(ReplaceOutcomeKind::PartialContinuationFailure)
-}
-
-/// The watcher's plan for failed full-send paths where no body is confirmed
-/// delivered by the caller's rollback-safe send surface. TransportError by
-/// itself is ambiguous; use [`watcher_send_failure_retry_plan`] after
-/// classification for real send errors.
-pub(super) fn watcher_full_send_failure_retry_plan() -> WatcherTerminalRelayPlan {
-    watcher_terminal_relay_plan(ReplaceOutcomeKind::TransportError)
 }
 
 /// #2757 disposition for the `SentFallbackAfterEditFailure` arm shared by
@@ -374,12 +323,11 @@ mod a0_replace_outcome_policy_tests {
     //!     dropping the delivered status flips the High-2 assertions.
     use super::super::formatting::ReplaceLongMessageOutcome;
     use super::{
-        EditFailFallbackDisposition, ReplaceOutcomeKind, WatcherRewindAttemptDisposition,
-        WatcherSendFailureClass, classify_watcher_send_failure_message,
-        classify_watcher_send_failure_status, edit_fail_fallback_disposition,
-        relay_outcome_is_committed, strip_watcher_send_failure_class_marker,
-        watcher_rewind_attempt_disposition, watcher_send_failure_classified_message,
-        watcher_send_failure_retry_plan, watcher_terminal_relay_plan,
+        EditFailFallbackDisposition, ReplaceOutcomeKind, WatcherSendFailureClass,
+        classify_watcher_send_failure_message, classify_watcher_send_failure_status,
+        edit_fail_fallback_disposition, relay_outcome_is_committed,
+        strip_watcher_send_failure_class_marker, watcher_send_failure_classified_message,
+        watcher_terminal_relay_plan,
     };
 
     fn partial_continuation() -> ReplaceLongMessageOutcome {
@@ -613,39 +561,6 @@ mod a0_replace_outcome_policy_tests {
         assert_eq!(
             classify_watcher_send_failure_message("discord http 502 bad gateway"),
             WatcherSendFailureClass::Transient
-        );
-    }
-
-    #[test]
-    fn watcher_send_failure_plan_rewinds_only_transient_4154() {
-        let transient = watcher_send_failure_retry_plan(WatcherSendFailureClass::Transient);
-        assert!(!transient.relay_ok);
-        assert!(transient.retry_offset);
-
-        for class in [
-            WatcherSendFailureClass::Permanent,
-            WatcherSendFailureClass::RollbackIncomplete,
-        ] {
-            let plan = watcher_send_failure_retry_plan(class);
-            assert!(!plan.relay_ok);
-            assert!(
-                !plan.retry_offset,
-                "{class:?} must fall through without rewind"
-            );
-        }
-    }
-
-    #[test]
-    fn watcher_rewind_attempt_cap_gives_up_after_three_4154() {
-        for attempts in [1, 2, 3] {
-            assert_eq!(
-                watcher_rewind_attempt_disposition(attempts),
-                WatcherRewindAttemptDisposition::Retry
-            );
-        }
-        assert_eq!(
-            watcher_rewind_attempt_disposition(4),
-            WatcherRewindAttemptDisposition::GiveUp
         );
     }
 

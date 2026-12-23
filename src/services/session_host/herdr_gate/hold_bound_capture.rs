@@ -9,8 +9,8 @@ use crate::services::{
     agent_protocol::RuntimeHandoffKind,
     claude_tui::activity,
     codex_tui::readiness,
-    platform::tmux::PaneLiveness,
     provider::ProviderKind,
+    session_host::HostLiveness,
     tui_prompt_dedupe::{
         TuiRuntimeBinding, binding_context, binding_events::SourceId,
         runtime_binding_for_tmux_session,
@@ -384,7 +384,7 @@ impl HerdrTarget {
             }
             (ProviderKind::Codex, RuntimeHandoffKind::CodexTui) => {
                 let pane = readiness::Pane {
-                    liveness: PaneLiveness::Live,
+                    liveness: HostLiveness::Live,
                     nonce: Some(self.execution_nonce().to_owned()),
                     floor: Some(context.created_at),
                     source: path.into(),

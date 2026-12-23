@@ -1,48 +1,7 @@
 use super::*;
 use crate::services::discord::recovery_engine::relay_output_replacements::relay_output_replacements;
 
-pub(super) struct LegacySessionRelayConsumer(pub(super) Arc<SessionBoundDiscordRelaySink>);
-
-#[async_trait::async_trait]
-impl RelaySink for LegacySessionRelayConsumer {
-    async fn deliver(&self, frame: &StreamFrame) -> Result<RelaySinkOutcome, RelaySinkError> {
-        self.0.deliver(frame).await
-    }
-}
-
-pub(crate) async fn run_session_bound_discord_relay_supervisor(
-    health_registry: Option<Arc<HealthRegistry>>,
-    shutdown: Arc<AtomicBool>,
-) {
-    let Some(health_registry) = health_registry else {
-        tracing::warn!(
-            "session-bound Discord relay sink unavailable: missing HealthRegistry; using metrics-only sink"
-        );
-        crate::services::cluster::registry_adapter_sink::run_with_registry_adapter_sink(shutdown)
-            .await;
-        return;
-    };
-
-    SESSION_BOUND_DISCORD_DELIVERY_ENABLED.store(true, Ordering::Release);
-    let sink = Arc::new(SessionBoundDiscordRelaySink::new(health_registry));
-    let idle_sink = sink.clone();
-    let idle_shutdown = shutdown.clone();
-    super::task_supervisor::spawn_observed(
-        "session_bound_idle_jsonl_relay",
-        async move {
-            run_idle_jsonl_relay_loop(idle_shutdown, idle_sink).await;
-        }
-        .instrument(tracing::info_span!("session_bound_idle_jsonl_relay")),
-    );
-    run_watcher_supervisor_loop(
-        SupervisorConfig::default(),
-        Arc::new(LegacySessionRelayConsumer(sink)),
-        shutdown,
-    )
-    .await;
-    SESSION_BOUND_DISCORD_DELIVERY_ENABLED.store(false, Ordering::Release);
-}
-
+#[cfg(test)]
 pub(super) async fn run_idle_jsonl_relay_loop(
     shutdown: Arc<AtomicBool>,
     sink: Arc<SessionBoundDiscordRelaySink>,
@@ -50,6 +9,7 @@ pub(super) async fn run_idle_jsonl_relay_loop(
     run_idle_jsonl_relay_loop_with_clock(shutdown, sink, || chrono::Utc::now().timestamp()).await;
 }
 
+#[cfg(test)]
 pub(super) async fn run_idle_jsonl_relay_loop_with_clock(
     shutdown: Arc<AtomicBool>,
     sink: Arc<SessionBoundDiscordRelaySink>,

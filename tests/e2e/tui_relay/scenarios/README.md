@@ -8,18 +8,15 @@ directory. Reclassifying live scenarios as fixtures is separate work.
 
 ## Classification and CI evidence
 
-The current inventory is **45 active YAML files: 40 live, 2 fixture, 3 unsupported**.
+The current inventory is **35 active YAML files: 31 live, 1 fixture, 3 unsupported**.
 The [original audit in #6026](https://github.com/itismyfield/AgentDesk/issues/6026)
-counted 35 files, including 30 live specifications; those counts are historical.
-The six live specifications added since (`E-37`, `E-50`–`E-54`), retirement of
-`E-32`–`E-34`, and additions of `E-60`–`E-62`, `E-63`–`E-64`, `E-68` and `E-8322` account for the difference. Retired
-manual specifications are archived in `retired/` and excluded from the active
-top-level scan; fixture and known-gap counts are unchanged.
+predates this inventory. Manual specifications for removed runtimes belong in
+[retired/](retired/README.md), which is excluded from the active scan.
 
 | `coverage_class` | Meaning | CI execution |
 | --- | --- | --- |
 | `live` | A specification requiring live runtime/provider boundaries; all current rows declare `agent_mode: real_live`. An operator must select and run it with the required environment. | The census inventories and excludes these rows; it does not execute their steps. |
-| `fixture` | Deterministic local replay without Discord, tmux, dcserver or provider contact. `E-24` and `E-25` cover parser/finalization behavior. | The census replays these two fixtures through production parsers. A fixture PASS cannot satisfy live relay acceptance. |
+| `fixture` | Deterministic local replay without Discord, tmux, dcserver or provider contact. `E-24` covers task notification parsing. | The census replays it through the production Claude parser. A fixture PASS cannot satisfy live relay acceptance. |
 | `unsupported-known-gap` | An unimplemented boundary with acceptance criteria and a machine-readable `skip_reason` (`E-26`, `E-27`, `E-28`). | Inventoried and excluded, never counted as passing live coverage. |
 
 `agent_mode` describes provider contact (`none`, `controlled`, `real_live`);
@@ -31,12 +28,10 @@ The `rust_tests` workers run
 `services::discord::tui_prompt_relay::tests::scenario_census_e2e` in the single nextest run, and
 `rust_build` requires it on that run's list
 ([`.github/workflows/ci-pr.yml:898`](../../../../.github/workflows/ci-pr.yml#L898)).
-Its independent pins remain `CENSUS_FIXTURE=2`, `CENSUS_LIVE=40`, and
+Its independent pins are `CENSUS_FIXTURE=1`, `CENSUS_LIVE=31`, and
 `CENSUS_UNSUPPORTED=3`
-([`scenario_census_e2e.rs:30`](../../../../src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs#L30)).
-Only `fixture` rows are runnable there: `is_runnable` (`:106`) selects inputs for
-`runnable_scenarios_replay_their_declared_markers_through_production_parsers`
-(`:314`). Python harness unit tests are wired under the
+([`scenario_census_e2e.rs`](../../../../src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs)).
+Only the `fixture` row is replayed. Python harness unit tests are wired under the
 `TUI relay e2e harness unit tests (#5065/#5997)` guard in
 [`scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh`](../../../../scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh);
 mocked/local checks do not execute the live specifications.
@@ -91,16 +86,10 @@ provider, host or output-profile differences. References contribute zero to
 claim satisfying the exact row combination and every required assertion can
 fill a feature cell.
 
-The initial declared coverage therefore remains **4 cells**, all common
-message delivery claims from `E-50`/`E-51`. References from `E-18`, `E-19`,
-`E-30`, `E-37`, `E-50`, `E-51` and `E-54` document existing partial contracts;
-they do not fill reset/clear acknowledgement and identity, human cancellation
-preservation, Herdr identity checks that are N/A, or actual effort/model
-application. Reaction, busy injection and thread host/output requirements stay
-pending. The runner operations `reaction_history`, `busy_injection_within`,
-`thread_session_started` and `session_host` (driver guide) are attached to `E-63`
-and `E-14`, but no claim uses them, so those rows still list pending assertions. These counts are generated from the inputs and are not live PASS
-counts.
+References document partial contracts, not live PASS counts. E-9/E-19 require
+the same observed Herdr pane and execution nonce across a confirmed dcserver
+restart. Reaction, busy injection and thread host/output claims require separate
+witnesses; retired tmux checks do not prove those Herdr contracts.
 
 The separate S0 catalog is absent from this main baseline. This change does
 not create a handwritten substitute for that catalog. When it lands, refresh

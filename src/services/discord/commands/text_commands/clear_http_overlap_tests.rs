@@ -401,6 +401,7 @@ mod channel_clear_api {
     use crate::services::discord::herdr_terminate::test_turn;
     use crate::services::discord::host_defer_gate::tests::map_channel;
     use crate::services::discord::shared_state::test_rest;
+    use crate::services::provider_hosting::ForcedHosting;
 
     const CHANNEL: u64 = 8_979_001;
     const AUTH: &str = "i8979-channel-clear";
@@ -427,6 +428,7 @@ mod channel_clear_api {
     #[tokio::test]
     async fn http_clear_runs_the_text_clear_path_on_running_and_idle_channels_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
+        let _hosting = ForcedHosting::non_terminal("claude");
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =

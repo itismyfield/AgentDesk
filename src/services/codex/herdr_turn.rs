@@ -38,7 +38,7 @@ use crate::services::claude::herdr_turn::{
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
-use crate::services::codex_tui::host_input::{InputRun, LEGACY_INPUT, PlanRun, run_herdr};
+use crate::services::codex_tui::host_input::{InputRun, LEGACY_INPUT, PlanRun, run_guarded_herdr};
 use crate::services::codex_tui::input::{
     PROMPT_READY_CANCELLED_ERROR, pane_looks_ready_for_codex_prompt,
     pane_shows_codex_interactive_modal, plan_prompt_submit, with_composer_mutation_lock,
@@ -328,9 +328,6 @@ fn fresh_launch(
     };
     let prepare = |prepared: &PreparedIncarnation, observed: Option<&HostedRecord>, previous| {
         if turn.bootstrap {
-            crate::services::tui_prompt_dedupe::clear_relaunch::herdr_bootstrap::vacant_recheck(
-                logical,
-            )?;
             let channel = crate::services::codex_tui::canary::CANARY_CHANNEL;
             if let Some(refusal) = super::fresh_start::writer_refusal(channel) {
                 return Err(format!("herdr bootstrap: {refusal}"));
@@ -457,7 +454,7 @@ fn pane_command(
     evidence::write_snapshot(
         settings.logical,
         &settings.snapshot,
-        Some(&context.execution_nonce),
+        &context.execution_nonce,
     )?;
     Ok(command)
 }
@@ -576,16 +573,22 @@ fn composer_ready(
     target: &HerdrTarget,
     cancel: Option<&CancelToken>,
     wait: Duration,
+    working_dir: &str,
 ) -> Result<String, String> {
     use std::ops::ControlFlow;
     composer::wait_for(cancel, wait, || match target.capture(-80) {
-        Some(screen) if pane_looks_ready_for_codex_prompt(&screen) => {
-            ControlFlow::Break(Ok(screen))
+        Some(screen) => {
+            if let Some(error) = startup_prompt_error(&screen, working_dir) {
+                ControlFlow::Break(Err(error))
+            } else if pane_looks_ready_for_codex_prompt(&screen) {
+                ControlFlow::Break(Ok(screen))
+            } else if pane_shows_codex_interactive_modal(&screen) {
+                ControlFlow::Break(Err("herdr turn: a codex modal holds the composer".into()))
+            } else {
+                ControlFlow::Continue(())
+            }
         }
-        Some(screen) if pane_shows_codex_interactive_modal(&screen) => {
-            ControlFlow::Break(Err("herdr turn: a codex modal holds the composer".into()))
-        }
-        _ => ControlFlow::Continue(()),
+        None => ControlFlow::Continue(()),
     })
     .unwrap_or_else(|stop| {
         Err(match stop {
@@ -597,6 +600,13 @@ fn composer_ready(
     })
 }
 
+fn startup_prompt_error(screen: &str, working_dir: &str) -> Option<String> {
+    let (reason, remedy) = crate::services::codex_tui::input::modal::startup_modal(screen)?;
+    Some(format!(
+        "Codex startup blocked by {reason} dialog in {working_dir}. {remedy}"
+    ))
+}
+
 fn owned_hold(reason: &'static str) -> SubmissionError {
     crate::services::claude_tui::owner_input::vetoed(reason);
     SubmissionError::Legacy(format!("herdr turn: {reason}"))
@@ -605,6 +615,7 @@ fn owned_hold(reason: &'static str) -> SubmissionError {
 fn owned_composer(
     target: &HerdrTarget,
     cancel: Option<&CancelToken>,
+    working_dir: &str,
 ) -> Result<(), SubmissionError> {
     if cancel_requested(cancel) {
         return Err(owned_hold("cancelled"));
@@ -612,6 +623,10 @@ fn owned_composer(
     let capture = target
         .capture_ansi(-80)
         .ok_or_else(|| owned_hold("capture_unavailable"))?;
+    if let Some(error) = startup_prompt_error(&capture, working_dir) {
+        crate::services::claude_tui::owner_input::vetoed("startup_modal");
+        return Err(SubmissionError::Legacy(error));
+    }
     owned_admission(&capture)
 }
 
@@ -675,13 +690,44 @@ pub fn record_launch_for_test(
     mut options: CodexLaunchOptions,
 ) -> Result<(), String> {
     options.reasoning_effort = super::effort::resolve(options.reasoning_effort.as_deref(), None);
-    evidence::write(logical, &options, Some(nonce))
+    evidence::write_snapshot(
+        logical,
+        &evidence::LaunchOptionsSnapshot::of(&options),
+        nonce,
+    )
 }
 
 /// The launch-options check of a later prompt, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn options_kept_for_test(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<(), String> {
     TurnSettings::new(turn).kept(nonce)
+}
+
+#[cfg(all(test, unix))]
+pub(super) mod verified_support {
+    use super::*;
+    pub(in crate::services::codex) fn verified_composer_for_test(
+        target: &HerdrTarget,
+        wait: Duration,
+    ) -> Result<String, String> {
+        composer_ready(target, None, wait, ".")
+    }
+
+    pub(in crate::services::codex) fn verified_read_for_test(
+        turn: &CodexHerdrTurn<'_>,
+        target: &HerdrTarget,
+        path: &Path,
+        sender: Sender<StreamMessage>,
+    ) -> Result<(), String> {
+        read_reply(
+            turn,
+            target,
+            path,
+            0,
+            "81280700-0000-0000-0000-000000000001".into(),
+            sender,
+        )
+    }
 }
 
 fn warn_release(logical: &str, released: HoldRelease) {
@@ -709,19 +755,6 @@ pub fn owned_first_prompt_for_tests(
 ) -> Result<(), String> {
     let hook = crate::services::claude_tui::owner_input::launch_hook().ok_or("no owner hook")?;
     first_input::submit_owned(turn, hook, lineage, record).map(drop)
-}
-
-/// A test's prepared Codex tmux argv create handed to the owner hook on this thread; it lives here
-/// because the tmux launch module is private to Codex.
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn owned_spawn_for_tests(
-    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    at: (&str, &str),
-    prompt: &str,
-    command: String,
-) -> Result<std::process::Output, String> {
-    let hook = crate::services::claude_tui::owner_input::launch_hook().ok_or("no owner hook")?;
-    super::tui_session_launch::first_input::spawn_owned(hook, context, at, prompt, command)
 }
 
 /// The first prompt of execution `nonce`: one gated write on a ready composer, then its own hook
@@ -801,7 +834,12 @@ fn followup(
     };
     let hook = crate::services::claude_tui::owner_input::launch_hook();
     if hook.is_none() {
-        composer_ready(target, turn.cancel.as_deref(), COMPOSER_READY_WAIT)?;
+        composer_ready(
+            target,
+            turn.cancel.as_deref(),
+            COMPOSER_READY_WAIT,
+            turn.working_dir,
+        )?;
     }
     let meta = std::fs::metadata(&path).map_err(|_| refused(PromptRefused::NoSource))?;
     let before = Arc::new(AtomicU64::new(meta.len()));
@@ -827,6 +865,7 @@ fn followup(
                 before.clone(),
             );
             let cancel = turn.cancel.clone();
+            let working_dir = turn.working_dir.to_owned();
             hook(
                 Lineage::Existing,
                 attempt,
@@ -834,7 +873,7 @@ fn followup(
                 Some(format!("{socket}#{pane}")),
                 Box::new(clear_epoch::scoped_effect(move |frame| {
                     let written = with_composer_mutation_lock(&logical, || {
-                        owned_composer(&target, cancel.as_deref())?;
+                        owned_composer(&target, cancel.as_deref(), &working_dir)?;
                         if crate::services::tui_input::human_frame::history::v2::scoped_source()
                             .is_some_and(|source| source.is_err())
                         {
@@ -962,7 +1001,7 @@ fn write_guarded(
                     };
                 }
             };
-            let result = run_herdr(target, plan, cancel);
+            let result = run_guarded_herdr(target, plan, cancel);
             drop(permit);
             result
         },

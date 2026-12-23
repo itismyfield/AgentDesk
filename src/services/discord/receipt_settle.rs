@@ -37,18 +37,6 @@ pub(in crate::services::discord) fn body_outcome(body: &str) -> TerminalOutcome 
     }
 }
 
-/// How a watcher-committed terminal ended.
-pub(in crate::services::discord) fn watcher_outcome(
-    stopped: bool,
-    has_answer: bool,
-) -> TerminalOutcome {
-    match (stopped, has_answer) {
-        (true, _) => TerminalOutcome::Cancelled,
-        (false, true) => TerminalOutcome::Completed,
-        (false, false) => TerminalOutcome::Empty,
-    }
-}
-
 pub(in crate::services::discord) async fn legacy_receipt_allowed(
     provider: &ProviderKind,
     token: &str,
@@ -289,20 +277,6 @@ pub async fn carry_retry_origins(pool: Option<&PgPool>, state: &InflightTurnStat
     if let Err(error) = crate::db::turns::carry_turn_origins(pool, &receipt).await {
         tracing::warn!(%error, turn_id, "retry origins not carried; cleanup will fail them");
     }
-}
-
-/// Whether a same-id retry carries this execution's origins and so owns its terminal.
-pub(in crate::services::discord) async fn retry_owns(
-    pool: Option<&PgPool>,
-    state: &InflightTurnState,
-) -> bool {
-    let Some(pool) = pool.filter(|_| !state.input_origin_ids.is_empty()) else {
-        return false;
-    };
-    let (turn_id, _) = execution_key(state);
-    crate::db::turns::turn_origins_carried(pool, &turn_id, &state.input_origin_ids)
-        .await
-        .unwrap_or(false)
 }
 
 /// A same-id retry that will never run fails the execution whose origins it carries.
@@ -618,42 +592,6 @@ pub async fn stopped(
         let outcome = TerminalOutcome::Cancelled;
         record(shared.pg_pool.as_ref(), &row, outcome, Utc::now()).await;
     }
-}
-
-/// A dead pane ends the pinned turn its row still names: cancelled when the death followed a
-/// stop, else failed. `stopped` is the watcher's own death judgment, which consumed the stop.
-pub(in crate::services::discord) async fn pane_dead(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-    pinned: Option<&InflightTurnIdentity>,
-    stopped: Option<bool>,
-) -> bool {
-    let Some(row) = inflight::load_inflight_state_read_only(provider, channel_id.get()) else {
-        return true;
-    };
-    let pinned_row = pinned.is_some_and(|identity| identity.matches_state(&row))
-        && row.tmux_session_name.as_deref() == Some(tmux_session_name);
-    // A planned restart or rebind keeps its row through the clear, so it ends nothing here.
-    if !pinned_row || row.restart_mode.is_some() || row.rebind_origin {
-        return true;
-    }
-    #[cfg(unix)]
-    let stopped = stopped.unwrap_or_else(|| {
-        let start = row.turn_start_offset.unwrap_or(0);
-        super::tmux::recent_turn_stop_for_watcher_range(channel_id, tmux_session_name, start)
-            .is_some()
-    });
-    // No tmux stop record exists off unix, so a death without the watcher's judgment failed.
-    #[cfg(not(unix))]
-    let stopped = stopped.unwrap_or(false);
-    let outcome = if stopped {
-        TerminalOutcome::Cancelled
-    } else {
-        TerminalOutcome::Failed
-    };
-    record_or_stamp(shared.pg_pool.as_ref(), &row, outcome).await
 }
 
 /// A refused bridge entry fails its execution only when the row is still solely this turn's; a

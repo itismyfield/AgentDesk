@@ -38,8 +38,10 @@ fn standard_tier_and_banner_fixtures_use_synthetic_author_id() {
 #[test]
 fn standard_tier_status_row_under_dim_composer_is_input_ready() {
     for pane in [DELETES_TAIL, WORKED_TAIL] {
-        let (ready, _) = submission::prompt_readiness_from_ansi_pane(pane);
-        assert!(ready, "{pane}");
+        assert!(
+            pane_looks_ready_for_codex_prompt(&strip_ansi_escape_sequences(pane)),
+            "{pane}"
+        );
         assert!(submission_readiness_from_ansi_pane(pane).0, "{pane}");
     }
 }
@@ -241,7 +243,7 @@ fn launch_and_submission_use_their_own_evidence_on_the_same_capture() {
         ),
     ] {
         assert_eq!(
-            submission::prompt_readiness_from_ansi_pane(&capture).0,
+            pane_looks_ready_for_codex_prompt(&strip_ansi_escape_sequences(&capture)),
             launch,
             "{capture}"
         );

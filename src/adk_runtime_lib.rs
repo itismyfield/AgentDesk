@@ -120,7 +120,6 @@ pub mod services {
     pub mod monitoring_store;
     pub mod observability;
     pub mod org_catalog;
-    pub mod pane_readiness;
     pub mod platform;
     pub mod process;
     pub mod process_boot;
@@ -132,7 +131,6 @@ pub mod services {
     #[allow(dead_code)]
     pub mod provider_hosting;
     pub mod provider_output_guard;
-    pub mod provider_teardown;
     pub mod provider_usage;
     pub mod release_source;
     pub mod remote_agent_mailbox;
@@ -150,7 +148,7 @@ pub mod services {
     #[allow(dead_code)]
     pub mod termination_audit;
     pub mod tmux_common;
-    pub mod tmux_diagnostics;
+
     #[allow(dead_code)]
     pub mod tui_input;
     #[allow(dead_code)]
@@ -180,7 +178,6 @@ pub mod services {
     pub mod turn_summary_line;
 
     pub mod discord {
-        pub mod codex_absence;
         pub mod org_schema;
         pub mod replay_policy;
         pub mod response_sanitizer;
@@ -200,7 +197,5 @@ pub mod services {
     }
 }
 
-#[cfg(test)]
-use crate::config::test_env::panic_probe as test_env_panic_probe;
 #[cfg(any(test, feature = "test-support"))]
 use adk_test_support::test_support;

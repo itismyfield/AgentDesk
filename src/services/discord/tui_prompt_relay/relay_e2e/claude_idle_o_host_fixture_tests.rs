@@ -1,9 +1,7 @@
 //! Isolated idle discovery, production HTTP transport and durable writer fixture.
-use crate::services::discord::SharedData;
 use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::discord::tui_prompt_relay::relay_e2e::{AbortOnDrop, discord_mock};
 use crate::services::provider::ProviderKind;
-use crate::services::provider_teardown::test_support::FakeTmux;
 use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -42,7 +40,6 @@ pub(crate) struct Pane {
     pub(crate) a: String,
     pub(crate) b: String,
     pub(crate) path: PathBuf,
-    pub(crate) shared: Arc<SharedData>,
     _home: crate::config::TestEnvVarGuard,
 }
 
@@ -82,12 +79,6 @@ impl Pane {
             crate::services::claude_tui::transcript_tail::claude_transcript_path(&cwd, &a, None)
                 .unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // Mirror the host evidence published by the production tmux launch.
-        session_host::record_tmux_host_marker(&tmux);
-        assert_eq!(
-            session_host::read_host_kind_marker(&tmux),
-            session_host::HostKindMarker::Known(session_host::HostKind::Tmux)
-        );
         let context = BindingContext {
             schema: 1,
             provider: "claude".into(),
@@ -142,17 +133,12 @@ impl Pane {
                 "claude", &tmux, channel, binding
             ));
         }
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        shared
-            .tmux_watchers
-            .restore_owner_channel_for_tmux_session(&tmux, ChannelId::new(channel));
         Self {
             tmux,
             channel: ChannelId::new(channel),
             a,
             b,
             path,
-            shared,
             _home: home_env,
         }
     }
@@ -175,12 +161,6 @@ impl Pane {
             17,
         )
     }
-    pub(crate) async fn idle(&self) {
-        crate::services::discord::tui_prompt_relay::claude_idle_runtime::relay_idle_claude_bindings(
-            &self.shared,
-        )
-        .await;
-    }
 }
 
 pub(crate) struct Fixture {
@@ -190,7 +170,6 @@ pub(crate) struct Fixture {
     pub io: Arc<HttpIo>,
     pub gate: Arc<OwnershipGate>,
     pub mock: discord_mock::DiscordMockState,
-    _tmux: FakeTmux,
     _server: AbortOnDrop<()>,
     _bindings: BindingRoot,
 }
@@ -244,7 +223,6 @@ impl Fixture {
             format!("scope-source-{}", discord_mock::CHANNEL_ID),
             pending,
         );
-        let tmux = FakeTmux::install(&pane.tmux);
         let mock = discord_mock::DiscordMockState::new();
         mock.park_first_placeholder
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -269,7 +247,6 @@ impl Fixture {
             }),
             gate: Arc::new(OwnershipGate::default()),
             mock,
-            _tmux: tmux,
             _server: AbortOnDrop(Some(server)),
             _bindings: bindings,
         }
@@ -341,13 +318,28 @@ impl Fixture {
             .unwrap();
         engine
     }
-    pub async fn discover(&self, bytes: &str) {
+    pub fn publish_provisional(&self, bytes: &str) {
         crate::services::discord::inflight::save_inflight_state(&self.pane.row()).unwrap();
-        std::fs::write(self.pane.b_path(), bytes).unwrap();
-        modified(&self.pane.path, 1200);
-        self.pane.idle().await;
-        append(&self.pane.b_path(), "{\"type\":\"mode\"}\n");
-        tokio::join!(self.pane.idle(), self.pane.idle());
+        let path = self.pane.b_path();
+        std::fs::write(&path, bytes).unwrap();
+        let mut binding =
+            crate::services::discord::tui_prompt_relay::launch_script::claude_tui_rehydrated_binding(
+                &self.pane.b, &path,
+            );
+        binding.last_offset = bytes.len() as u64;
+        assert!(dedupe::register_rehydrated_tmux_runtime_binding(
+            "claude",
+            &self.pane.tmux,
+            self.pane.channel.get(),
+            binding.clone(),
+        ));
+        append(&path, "{\"type\":\"mode\"}\n");
+        assert!(dedupe::register_rehydrated_tmux_runtime_binding(
+            "claude",
+            &self.pane.tmux,
+            self.pane.channel.get(),
+            binding,
+        ));
     }
     pub fn assert_posted(&self, session: &str, bytes: &str) {
         use crate::services::tui_o::shadow::CapturedRecord;

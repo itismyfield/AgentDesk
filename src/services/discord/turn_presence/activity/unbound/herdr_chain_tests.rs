@@ -88,11 +88,9 @@ async fn restarted(
         true => restart_pass(&rig, herdr).await,
         false => ReconnectCounts::default(),
     };
-    assert!(
-        rig.shared
-            .tmux_watchers
-            .channel_binding(&rig.channel)
-            .is_none()
+    assert_eq!(
+        crate::services::tui_prompt_dedupe::herdr_claim_admission(&name, true).is_ok(),
+        reconnect,
     );
     let (reason, taken) = settle_and_take(&rig, (reconnect, closed)).await;
     (counts, reason, taken)

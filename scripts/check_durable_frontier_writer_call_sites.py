@@ -15,7 +15,7 @@ WHAT IS PINNED. Three stores write the relay's delivery frontier:
 
   store 1  durable delivery record  src/services/discord/outbound/delivery_record.rs
   store 2  completed-turn ledger    src/services/discord/outbound/completed_turn_ledger.rs
-  store 3  in-memory watermark      src/services/discord/tmux.rs
+  store 3  in-memory watermark      src/services/discord/outbound/delivery_record/frontier.rs
 
 `EXPECTED_CALL_SITES` below names every public write API of stores 1 and 2 that
 reaches a durable write helper, the one private shadow-mirror funnel body they
@@ -62,19 +62,6 @@ test module:
     `obj.reset_confirmed_frontier(..)` is counted even when `obj` is a trait
     object; the lexical match cannot prove that the receiver has the pinned
     type.
-  * NAME COLLISION -- PRESENT IN THIS TREE, NOT HYPOTHETICAL. Two distinct
-    functions are both named `record_watcher_terminal_delivery`: the durable
-    funnel at `outbound/delivery_record.rs:2520` and a local wrapper at
-    `tmux_watcher/terminal_long_chunks.rs:168`. The two production sites this
-    map pins for that file are one call to each (`dr::…` at :124, bare at
-    :222). The integer is therefore a count of the SPELLING, not of calls to
-    one function. It is still the right pin here because the wrapper's only
-    job is to reach the funnel, but a future collision under a pinned name
-    would be counted the same way and the map would not say so.
-    `EXPECTED_DEFINITION_FILE_COUNTS` below closes that hole: every pinned
-    spelling whose production `fn` definitions occupy two or more files must
-    have an exact per-file definition map. The current collision is
-    `2 = leaf 1 + wrapper 1`.
   * SPELLING COUPLING. Because the completion criterion is a literal grep, the
     whole contract is bound to the spelling. Renaming a symbol does not weaken
     the gate silently -- the count drops to 0 and it fails -- but any route that
@@ -184,18 +171,14 @@ except ModuleNotFoundError:  # imported from a repo-root unittest
 EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
     # -- store 1: durable delivery record ------------------------------------
     "write_delivered_frontier": {},
-    "commit_ordered_jsonl_range": {
-        "src/services/discord/session_relay_sink.rs": 1,
-    },
+    "commit_ordered_jsonl_range": {},
     "reanchor_current_generation_frontier": {
         "src/services/discord/tui_prompt_relay/claude_idle_runtime.rs": 1,
     },
     "record_watcher_owner_channel_context": {
         "src/services/discord/inflight/model.rs": 1,
     },
-    "record_delivered_content_fingerprint": {
-        "src/services/discord/session_relay_sink.rs": 1,
-    },
+    "record_delivered_content_fingerprint": {},
     # -- store 1: the shadow-mirror funnel and its three entry points ---------
     # 4 -> 3 in the T6 unrecorded dead-code sweep slice 1: the unwired
     # `shadow_mirror_same_channel_frontier_with_body` entry point (zero
@@ -217,7 +200,7 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
         "src/services/discord/turn_bridge/terminal_controller_cutover.rs": 2,
     },
     "record_watcher_terminal_delivery": {
-        "src/services/discord/tmux_watcher/terminal_long_chunks.rs": 2,
+        "src/services/discord/outbound/delivery_record/terminal_long_chunks.rs": 1,
     },
     "record_recovery_terminal_delivery": {},
     # -- store 1: write APIs with no production caller, pinned at zero -------
@@ -239,26 +222,9 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
     "delete_record": {},
     "shadow_mirror_same_channel_frontier_with_body": {},
     # -- store 1 + store 3: the fresh-sink family's mutation funnel -----------
-    # These three are not writers themselves; they are the fresh-sink family's
-    # only route into `WatcherDeliveryMutation::{advance, persist}`
-    # (tmux_watcher/terminal_long_chunks.rs:97 and :111), whose bodies call
-    # `advance_watcher_confirmed_end_for_generation` and
-    # `dr::record_watcher_terminal_delivery` -- both pinned above. They are
-    # pinned separately because the funnel bottom cannot distinguish a new
-    # fresh-sink entry point from an existing one, and S7's whole subject is
-    # which paths reach the funnel.
-    "begin_sink_delivery_mutation": {
-        "src/services/discord/session_relay_sink/delivery_frontier.rs": 1,
-        "src/services/discord/session_relay_sink/short_controller.rs": 1,
-    },
-    "persist_sink_delivery": {
-        "src/services/discord/session_relay_sink/delivery_frontier.rs": 1,
-        "src/services/discord/session_relay_sink/short_controller.rs": 1,
-    },
-    "finish_sink_delivery": {
-        "src/services/discord/session_relay_sink.rs": 3,
-        "src/services/discord/session_relay_sink/task_notification_context.rs": 1,
-    },
+    "begin_sink_delivery_mutation": {},
+    "persist_sink_delivery": {},
+    "finish_sink_delivery": {},
     # -- store 2: completed-turn ledger --------------------------------------
     # The unknown-generation branch lacks a pinned episode.
     "append_completed_turn": {
@@ -275,25 +241,15 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
         "src/services/discord/queue_io/turn_admission.rs": 1,
     },
     # -- store 3: in-memory watermark CAS ------------------------------------
-    # delivery_commit.rs: the fenced terminal advance and the O-delegated idle advance.
-    "advance_watcher_confirmed_end": {
-        "src/services/discord/session_relay_sink.rs": 1,
-        "src/services/discord/session_relay_sink/delivery_commit.rs": 2,
-        "src/services/discord/tmux.rs": 1,
-        "src/services/discord/tmux_watcher.rs": 1,
-        "src/services/discord/tmux_watcher/no_result_exits.rs": 1,
-        "src/services/discord/tmux_watcher/terminal_preflight.rs": 1,
-    },
+    "advance_watcher_confirmed_end": {},
     "advance_watcher_confirmed_end_for_generation": {
-        "src/services/discord/tmux_watcher/terminal_long_chunks.rs": 1,
+        "src/services/discord/outbound/delivery_record/terminal_long_chunks.rs": 1,
     },
     # -- S8-1b: previously unpinned pinned-source and bridge writers ---------
     "record_current_pinned_delivery": {
-        "src/services/discord/session_relay_sink/delivery_frontier.rs": 1,
         "src/services/discord/turn_bridge/terminal_delivery.rs": 1,
     },
     "record_pinned_delivery_metadata": {
-        "src/services/discord/session_relay_sink/delivery_frontier.rs": 1,
         "src/services/discord/turn_bridge/terminal_delivery.rs": 1,
     },
     # terminal_delivery retains its separately pinned function-value binding.
@@ -306,25 +262,20 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
         "src/services/discord/turn_bridge/terminal_controller_cutover.rs": 1,
     },
     # Qualified key: this is a receiver-including TmuxRelayCoord method.
-    "TmuxRelayCoord::reset_confirmed_frontier": {
-    },
+    "TmuxRelayCoord::reset_confirmed_frontier": {},
     "TmuxRelayCoord::reset_confirmed_frontier_with_generation": {
-        "src/services/discord/tmux_session_files.rs": 2,
+        "src/services/discord/relay_coord/watermark.rs": 2,
         "src/services/discord/relay_health/frontier.rs": 1,
     },
     "TmuxRelayCoord::advance_untyped_frontier": {
+        "src/services/discord/outbound/delivery_record/frontier.rs": 1,
         "src/services/discord/relay_health/frontier.rs": 1,
-        "src/services/discord/tmux.rs": 1,
         "src/services/discord/turn_bridge/terminal_delivery.rs": 1,
     },
 }
 
 # Collision pin: two or more production definition files require exact counts.
 EXPECTED_DEFINITION_FILE_COUNTS: dict[str, dict[str, int]] = {
-    "record_watcher_terminal_delivery": {
-        "src/services/discord/outbound/delivery_record.rs": 1,
-        "src/services/discord/tmux_watcher/terminal_long_chunks.rs": 1,
-    },
     "TmuxRelayCoord::reset_confirmed_frontier_with_generation": {
         "src/services/discord/relay_health/frontier.rs": 1,
         "src/services/discord/health/relay_state.rs": 1,

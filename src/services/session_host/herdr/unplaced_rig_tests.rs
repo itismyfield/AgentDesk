@@ -1384,9 +1384,6 @@ fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
         HostedCasOutcome, HostedLookupKey, bind_pg, load_hosted_execution_pg,
     };
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::session_host::{
-        HostKind, HostPresence, HostSessionRef, test_support::InjectedPresenceGuard,
-    };
     use crate::services::tui_o::cutover;
     use crate::services::turn_host::{TurnHost, for_turn};
 
@@ -1433,13 +1430,6 @@ fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
     .unwrap();
     assert!(cutover::record_thread_child(&guild_thread, false));
     let boot = cutover::boot_snapshot().unwrap();
-    let _presence = InjectedPresenceGuard::set(
-        HostSessionRef {
-            kind: HostKind::Tmux,
-            name: KEY,
-        },
-        HostPresence::Missing,
-    );
     let (store, era) = crate::services::herdr_launch::o_store_for_test(rig._root.path(), &[parent]);
     store
         .open_channel(&era, parent)

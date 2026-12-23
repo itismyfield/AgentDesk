@@ -44,7 +44,7 @@ Refs #9123 S1. 구현 기준은 `d38351eb8e6f64451ef26e90251143669459ada8`이다
 
 | 진입점 | 호출 경로 |
 |---|---|
-| 생산자 | `src/services/discord/commands/effort_restart/tmux.rs:342` → `src/services/discord/commands/effort_restart/witness.rs:67` → `src/services/tui_o/writer/input_facts.rs:420` |
+| 생산자 | [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/effort_restart/tmux.rs#L342) → `src/services/discord/commands/effort_restart/witness.rs:67` → `src/services/tui_o/writer/input_facts.rs:420` |
 | 일반·관찰 reader | `src/services/discord/turn_presence/activity/effort_restart.rs:55` → `src/services/tui_o/writer/input_facts.rs:476,802` → `src/services/tui_o/shadow/capture.rs:385` 또는 `src/services/tui_o/shadow/capture/observation.rs:54` |
 | live | `src/services/tui_o/writer/actor.rs:703` → `src/services/tui_o/writer/rotation/claude_boundary.rs:279` → `src/services/tui_o/writer/rotation/retained_capture.rs:7,138`. FD가 없는 기존 해제 분기도 32에서 먼저 처리 |
 | 부팅·park 해제 | `src/services/tui_o/writer/actor/publishing.rs:205` → `src/services/tui_o/writer/rotation/replay_order.rs:21` → `src/services/tui_o/writer/rotation/readers.rs:143,166` → `src/services/tui_o/writer/rotation/missing_park.rs:6,31` |

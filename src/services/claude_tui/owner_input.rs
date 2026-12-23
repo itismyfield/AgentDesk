@@ -1,10 +1,6 @@
 //! Only a live owner scope adds payload commits; legacy writers keep their transport unchanged.
 use super::{guarded_outcome, submission_fence};
-#[cfg(unix)]
-mod cold_pane;
 use crate::services::tui_input::target_epoch::PaneEpoch;
-#[cfg(unix)]
-pub(crate) use cold_pane::with_first_prompt;
 use std::{
     cell::RefCell,
     sync::{
@@ -20,7 +16,6 @@ pub type Approve = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 #[cfg(unix)]
 pub(crate) type PreparationWatch = Box<dyn FnMut() -> super::busy_inject::Screen + Send>;
 struct Scope {
-    pub provider: String,
     target: serde_json::Value,
     channel: u64,
     commit: Commit,
@@ -30,7 +25,6 @@ struct Scope {
     allowed: AtomicBool,
     known_before: AtomicBool,
     keyed: AtomicBool,
-    cold_pane_held: AtomicBool,
     /// A stop took the writer token's first-key gate, so no earlier refusal asks for a resend.
     stopped: AtomicBool,
     /// A Herdr user stop closed the input before it began.
@@ -39,8 +33,6 @@ struct Scope {
     /// A Herdr owner's physical writer `socket_path#pane_id`; `target.owner` stays the logical
     /// session history names.
     writer: Mutex<Option<String>>,
-    #[cfg(unix)]
-    epoch: Mutex<Option<crate::services::tui_input::target_epoch::LiveEpoch>>,
     refused: Mutex<Option<submission_fence::PreSubmitPersistenceRefused>>,
     #[cfg(unix)]
     preparation_watch: Mutex<Option<PreparationWatch>>,
@@ -81,18 +73,6 @@ pub fn original_identity() -> Option<(u64, u64)> {
     ))
 }
 
-pub(crate) fn epoch() -> Option<PaneEpoch> {
-    #[cfg(unix)]
-    return current().and_then(|s| {
-        s.epoch
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|e| e.record())
-    });
-    #[cfg(not(unix))]
-    None
-}
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadyRefusal {
     /// tmux did not report the physical pane identity.
@@ -112,11 +92,7 @@ pub fn ready_payload() -> Result<(), ReadyRefusal> {
         .and_then(|()| scope.ready());
     if let Err(refusal) = &result {
         let reason = match refusal {
-            ReadyRefusal::PaneUnobserved => {
-                #[cfg(unix)]
-                cold_pane::first_key_unobserved(&scope);
-                "pane identity unavailable"
-            }
+            ReadyRefusal::PaneUnobserved => "pane identity unavailable",
             ReadyRefusal::Target(reason) | ReadyRefusal::Lease(reason) => reason,
         };
         scope.refuse(format!("owner_refused: {reason}"));
@@ -128,7 +104,7 @@ pub fn start_payload() -> Result<(), String> {
     let Some(scope) = current() else {
         return Ok(());
     };
-    let result = (scope.commit)(epoch());
+    let result = (scope.commit)(None);
     scope.gate_result(result)
 }
 
@@ -148,21 +124,6 @@ pub fn stop_took_gate() {
     if let Some(scope) = current() {
         scope.stopped.store(true, Ordering::SeqCst);
     }
-}
-
-/// The text never became a tmux buffer, so no key followed.
-pub(crate) fn load_failed() {
-    if let Some(scope) = current() {
-        scope.refuse("load_failed".into());
-    }
-}
-
-/// Whether this scope's leaf was refused because its text never became a tmux buffer.
-pub(crate) fn buffer_failed() -> bool {
-    current().is_some_and(|scope| {
-        let refused = scope.refused.lock().unwrap_or_else(|e| e.into_inner());
-        refused.as_ref().is_some_and(|r| r.reason == "load_failed")
-    })
 }
 
 /// The leaf's typed veto came before any key; a key already sent keeps it from proving unsent,
@@ -195,12 +156,7 @@ pub(crate) fn hold_content(host: &str, physical: &str, key: &str) -> Option<Resu
             "owner on {} cannot write {key}",
             scope.target["host"]
         ))
-    } else if host == "tmux" && scope.target["owner"] != physical {
-        Err(format!(
-            "owner {} cannot write {key}",
-            scope.target["owner"]
-        ))
-    } else if host == "herdr" && !scope.holds_writer(physical) {
+    } else if host != "herdr" || !scope.holds_writer(physical) {
         Err(format!(
             "owner writer {:?} cannot write {key}",
             scope.writer()
@@ -231,68 +187,10 @@ pub fn bind_writer(physical: &str) -> Result<(), String> {
     }
 }
 
-/// The pinned pane id and the identity condition the tmux server checks atomically around an
-/// owner paste or Enter; `None` leaves the command as main runs it.
-pub(crate) fn pinned() -> Result<Option<(String, String)>, String> {
-    let Some(scope) = current() else {
-        return Ok(None);
-    };
-    if scope.target["host"] != "tmux" {
-        return Ok(None);
-    }
-    let owner = scope.target["owner"].as_str().ok_or("missing owner")?;
-    let pane = epoch().ok_or("epoch not observed")?.physical[3].clone();
-    Ok(Some((pane, condition(owner, "1")?)))
-}
 pub fn payload<R>(send: impl FnOnce() -> Result<R, String>) -> Result<R, String> {
     before_payload()?;
     keyed();
     send()
-}
-#[cfg(unix)]
-pub fn observe_pin(
-    session: &str,
-    pin: &crate::services::tui_input::submission_tmux::guarded::PaneIdentity,
-) -> Result<(), String> {
-    let Some(scope) = current() else {
-        return Ok(());
-    };
-    if scope.target["owner"] != session {
-        return Err("foreign pane owner".into());
-    }
-    let live = crate::services::tui_input::target_epoch::LiveEpoch::observe(
-        &scope.provider,
-        &scope.target,
-        pin,
-    )?;
-    let record = live.record();
-    let mut epoch = scope.epoch.lock().unwrap_or_else(|e| e.into_inner());
-    if epoch.as_ref().is_some_and(|old| old.record() != record) {
-        return Err("epoch changed during effect".into());
-    }
-    (scope.pin)(Some(record.clone()), pin_key(&record)?)?;
-    *epoch = Some(live);
-    Ok(())
-}
-pub(crate) fn condition(session: &str, previous: &str) -> Result<String, String> {
-    let Some(scope) = current() else {
-        return Ok(previous.into());
-    };
-    #[cfg(unix)]
-    {
-        scope
-            .epoch
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .ok_or("epoch not observed")?
-            .condition(session, previous)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (scope, session);
-        Err("live epoch unsupported".into())
-    }
 }
 impl submission_fence::SubmissionFence for Scope {
     fn before_first_payload(&self) -> Result<(), submission_fence::PreSubmitPersistenceRefused> {
@@ -304,41 +202,6 @@ impl submission_fence::SubmissionFence for Scope {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    fn idle_stash_context(&self) -> Option<submission_fence::IdleStashContext> {
-        Some(submission_fence::IdleStashContext {
-            channel: self.channel,
-            target: self.target["owner"].as_str()?.into(),
-            available: self.target["host"] == "tmux",
-        })
-    }
-    fn idle_stash_admits(&self, target: &str) -> bool {
-        if self.target["owner"] != target {
-            return false;
-        }
-        #[cfg(unix)]
-        if epoch().is_none() {
-            let Some(pin) =
-                crate::services::tui_input::submission_tmux::guarded::PaneIdentity::observe(target)
-            else {
-                return false;
-            };
-            if observe_pin(target, &pin).is_err() {
-                return false;
-            }
-        }
-        epoch().is_some()
-    }
-    fn claim_idle_stash(
-        &self,
-        target: &str,
-    ) -> Result<(), submission_fence::PreSubmitPersistenceRefused> {
-        if self.target["owner"] != target {
-            return Err(submission_fence::PreSubmitPersistenceRefused {
-                reason: "foreign stash target".into(),
-            });
-        }
-        self.before_first_payload()
-    }
 }
 impl guarded_outcome::Owner for Scope {
     fn started(&self) {}
@@ -347,7 +210,7 @@ impl guarded_outcome::Owner for Scope {
         if hold.may_requeue() {
             self.known_before.store(true, Ordering::SeqCst);
         }
-        let value = serde_json::json!({"target":hold.target,"reason":hold.reason,"phase":format!("{:?}",hold.phase),"detail":hold.detail,"epoch":epoch()});
+        let value = serde_json::json!({"target":hold.target,"reason":hold.reason,"phase":format!("{:?}",hold.phase),"detail":hold.detail});
         if let Err(reason) = (self.hold)(value) {
             *self.refused.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(submission_fence::PreSubmitPersistenceRefused { reason });
@@ -387,37 +250,7 @@ pub type LaunchHook = Box<
         CreatedSubmit,
     ) -> Result<(), String>,
 >;
-#[cfg(unix)]
-mod owned_launch {
-    use super::*;
 
-    /// A driver's first prompt either failed before the owner took it, as any launch failure, or was
-    /// settled by the owner, which leaves no observer, resend or teardown to the driver.
-    #[derive(Debug)]
-    pub enum OwnedLaunch {
-        Before(guarded_outcome::SubmissionError),
-        Settled(String),
-    }
-}
-
-#[cfg(unix)]
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use owned_launch::OwnedLaunch;
-#[cfg(unix)]
-#[cfg(any(test, feature = "test-support"))]
-pub use owned_launch::OwnedLaunch;
-#[cfg(unix)]
-impl From<guarded_outcome::SubmissionError> for OwnedLaunch {
-    fn from(error: guarded_outcome::SubmissionError) -> Self {
-        Self::Before(error)
-    }
-}
-#[cfg(unix)]
-impl From<String> for OwnedLaunch {
-    fn from(error: String) -> Self {
-        Self::Before(error.into())
-    }
-}
 #[cfg(unix)]
 thread_local! { static LAUNCH: RefCell<Option<LaunchHook>> = const { RefCell::new(None) }; }
 
@@ -437,24 +270,6 @@ pub(crate) fn launch_refuses_live() -> Result<(), String> {
     }
 }
 
-/// The created tmux execution's target, read from its spawn marker and binding context as the
-/// owner's live epoch reads them.
-#[cfg(unix)]
-pub fn created_tmux_target(provider: &str, session: &str) -> Result<serde_json::Value, String> {
-    use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
-    let SpawnNonceMarker::Known(nonce) = binding_context::observe_spawn_nonce_marker(session)
-    else {
-        return Err("created session has no known spawn nonce".into());
-    };
-    let context = binding_context::execution_context(provider, &nonce)?;
-    if context.tmux_session != session {
-        return Err("created session names another execution".into());
-    }
-    Ok(serde_json::json!({"host":"tmux","owner":session,
-        "root":context.owner_runtime_root,"execution_nonce":nonce}))
-}
-
-/// Hands this thread's next created first prompt to `hook` until the guard drops.
 #[cfg(unix)]
 pub fn install_launch(hook: LaunchHook) -> LaunchGuard {
     LAUNCH.with(|slot| *slot.borrow_mut() = Some(hook));
@@ -523,7 +338,7 @@ pub fn capture_scope<R>(
 
 #[cfg(unix)]
 pub fn capture_owner_scope<R>(
-    provider: String,
+    _provider: String,
     target: serde_json::Value,
     channel: u64,
     (commit, approve): (Commit, Approve),
@@ -538,7 +353,6 @@ pub fn capture_owner_scope<R>(
         }
     }
     let scope = Arc::new(Scope {
-        provider,
         target,
         channel,
         commit,
@@ -548,29 +362,14 @@ pub fn capture_owner_scope<R>(
         allowed: AtomicBool::new(false),
         known_before: AtomicBool::new(false),
         keyed: AtomicBool::new(false),
-        cold_pane_held: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
         herdr_stop: AtomicBool::new(false),
         holder: Default::default(),
         writer: Mutex::new(None),
-        epoch: Mutex::new(None),
         refused: Mutex::new(None),
         preparation_watch: Mutex::new(None),
     });
     let _restore = Restore(CURRENT.with(|v| v.replace(Some(scope.clone()))));
-    if scope.target["host"] == "tmux"
-        && let Some(session) = scope.target["owner"].as_str()
-    {
-        let key = crate::services::tui_input::writer_lease::key("tmux", session);
-        let _ = scope.holder.hold(&key);
-    }
-    if scope.target["host"] == "tmux"
-        && let Some(session) = scope.target["owner"].as_str()
-        && let Some(pin) =
-            crate::services::tui_input::submission_tmux::guarded::PaneIdentity::observe(session)
-    {
-        let _ = observe_pin(session, &pin);
-    }
     let result = submission_fence::with_scope(Some(scope.clone()), || {
         guarded_outcome::with_owner(Some(scope.clone()), run)
     });
@@ -591,7 +390,6 @@ pub fn capture_owner_scope<R>(
                 .take()
                 .map(|probe| (scope.channel, probe)),
             attempt,
-            cold_pane_held: scope.cold_pane_held.load(Ordering::SeqCst),
             herdr_stop: scope.herdr_stop.load(Ordering::SeqCst),
             reason: scope
                 .refused
@@ -616,26 +414,6 @@ pub fn with_scope<R>(
     run: impl FnOnce() -> R,
 ) -> R {
     capture_scope(provider, target, channel, commit, pin, hold, run).0
-}
-
-pub(crate) fn argv_payload<R>(
-    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    send: impl FnOnce() -> Result<R, String>,
-) -> Result<R, String> {
-    crate::services::tui_input::writer_lease::admits("tmux", &context.tmux_session)?;
-    if let Some(scope) = current() {
-        if context.provider != "codex"
-            || scope.provider != "codex"
-            || scope.target["host"] != "tmux"
-            || scope.target["execution_nonce"] != context.execution_nonce
-            || scope.target["owner"] != context.tmux_session
-            || scope.target["root"] != context.owner_runtime_root
-        {
-            return Err("foreign argv execution".into());
-        }
-        scope.gate_result((scope.commit)(None))?;
-    }
-    send()
 }
 
 impl Scope {
@@ -666,68 +444,31 @@ impl Scope {
         writer.get_or_insert_with(|| physical.into()) == physical
     }
     fn ready(&self) -> Result<(), ReadyRefusal> {
-        if self.target["host"] != "tmux" {
-            // Before any content names its pane, the owner pins its own target, never all Herdr.
-            let physical = self.writer().unwrap_or_else(|| {
-                let (root, owner) = (&self.target["root"], &self.target["owner"]);
-                format!(
-                    "{}#{}",
-                    root.as_str().unwrap_or(""),
-                    owner.as_str().unwrap_or("")
-                )
-            });
-            return (self.pin)(None, format!("herdr:{physical}")).map_err(ReadyRefusal::Lease);
+        if self.target["host"] != "herdr" {
+            return Err(ReadyRefusal::Target("owner is not Herdr".into()));
         }
-        #[cfg(unix)]
-        {
-            let owner = self.target["owner"].as_str().unwrap_or_default();
-            let observed =
-                crate::services::tui_input::submission_tmux::guarded::PaneIdentity::observe(owner)
-                    .ok_or(ReadyRefusal::PaneUnobserved)?;
-            let live = crate::services::tui_input::target_epoch::LiveEpoch::observe(
-                &self.provider,
-                &self.target,
-                &observed,
+        let physical = self.writer().unwrap_or_else(|| {
+            let (root, owner) = (&self.target["root"], &self.target["owner"]);
+            format!(
+                "{}#{}",
+                root.as_str().unwrap_or(""),
+                owner.as_str().unwrap_or("")
             )
-            .map_err(ReadyRefusal::Target)?
-            .record();
-            if epoch().as_ref() != Some(&live) {
-                return Err(ReadyRefusal::Target("pinned pane identity changed".into()));
-            }
-            let key = pin_key(&live).map_err(ReadyRefusal::Lease)?;
-            (self.pin)(Some(live), key).map_err(ReadyRefusal::Lease)
-        }
-        #[cfg(not(unix))]
-        Err(ReadyRefusal::Target("live epoch unsupported".into()))
+        });
+        (self.pin)(None, format!("herdr:{physical}")).map_err(ReadyRefusal::Lease)
     }
-}
-#[cfg(unix)]
-fn pin_key(record: &PaneEpoch) -> Result<String, String> {
-    serde_json::to_string(&(
-        &record.host,
-        &record.endpoint,
-        &record.physical[0],
-        &record.physical[3],
-        &record.physical[4],
-    ))
-    .map_err(|e| e.to_string())
 }
 pub struct NotSentProof {
     #[cfg(unix)]
     preparation_watch: Option<(u64, PreparationWatch)>,
     attempt: serde_json::Value,
     channel: u64,
-    cold_pane_held: bool,
     herdr_stop: bool,
     reason: String,
 }
 impl NotSentProof {
     pub fn channel(&self) -> u64 {
         self.channel
-    }
-
-    pub fn cold_pane_held(&self) -> bool {
-        self.cold_pane_held
     }
 
     pub fn reason(&self) -> &str {

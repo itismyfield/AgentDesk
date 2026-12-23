@@ -8,18 +8,17 @@ use std::sync::{Arc, Mutex};
 use super::StreamingTurn;
 use crate::services::claude::herdr_turn::retry_probe::{self, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
-use crate::services::claude_tui::host_input::BusyOperation;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
 use crate::services::claude_tui::{busy_inject, owner_input as scope};
 use crate::services::codex_tui::input::submission::owned_prompt_frame as codex_herdr_frame;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::queue_io::decision_drain;
-use crate::services::discord::queue_io::input_owner::claude_handoff::{self, bound_herdr};
+use crate::services::discord::queue_io::input_owner::claude_handoff::bound_herdr;
 use crate::services::discord::queue_io::input_owner::drive::{
     Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
 use crate::services::discord::queue_io::input_owner::effect::{
-    self, BusyClaude, BusyCodex, BusyCodexHerdr, Clock, CodexInput, PreparedPayload,
+    self, BusyClaude, BusyCodexHerdr, Clock, CodexInput, PreparedPayload,
 };
 use crate::services::discord::queue_io::input_owner::origin::{Execution, InputOrigin};
 use crate::services::discord::queue_io::input_owner::refusal::{
@@ -28,7 +27,6 @@ use crate::services::discord::queue_io::input_owner::refusal::{
 use crate::services::discord::queue_io::input_owner::{
     delay_notice, held_watch, ingress, pump, restart_seed, start, target,
 };
-use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::HerdrTarget;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
@@ -41,7 +39,6 @@ use native_input::submit;
 
 mod busy_source;
 mod busy_turn;
-mod cold_retry;
 pub(super) mod held_effects;
 #[path = "../intake_turn/owned_busy.rs"]
 pub(in crate::services::discord) mod owned_busy;
@@ -57,14 +54,11 @@ pub(super) struct Registration {
     attempt: serde_json::Value,
     sources: Vec<String>,
     transcript: PathBuf,
-    /// The tmux program the busy pane is written through.
-    program: PathBuf,
     /// A Herdr pane's gate and its physical writer `socket_path#pane_id`.
     herdr: Option<(HerdrTarget, String)>,
     author: String,
     name: String,
     clock: Clock,
-    timing: &'static busy_inject::Timing,
     /// The provider's observer of the AI turn an idle submit starts; returns once that turn ends.
     until_done: Option<UntilDone>,
     /// Only a successfully settled write may attach its native input to this birth episode.
@@ -94,30 +88,16 @@ impl Registration {
     fn read_as(
         mailbox: ChannelMailboxHandle,
         (provider, origin, busy): (&str, InputOrigin, bool),
-        (host, session, live): (&TurnHost, &str, Option<(&str, Option<&str>)>),
+        (host, _session, live): (&TurnHost, &str, Option<(&str, Option<&str>)>),
         original: &PendingQueueItem,
-        (until_done, read): (Option<UntilDone>, Option<bool>),
+        (until_done, _read): (Option<UntilDone>, Option<bool>),
     ) -> Result<Self, Failure> {
         let herdr = match host {
             TurnHost::Herdr(plan) => bound_herdr(plan),
             _ => None,
         };
         // A pane kept after its process exited is no live execution; an unknown answer refuses.
-        let alive = match (host, read) {
-            (TurnHost::Tmux, Some(alive)) => alive,
-            (TurnHost::Tmux, None) => match crate::services::platform::tmux::pane_liveness(session)
-            {
-                PaneLiveness::Live => !other_account(provider, session),
-                PaneLiveness::DeadOrAbsent => false,
-                PaneLiveness::ProbeError => {
-                    return Err(Failure::veto(NoKey::new(
-                        Cause::PaneUnavailable,
-                        "pane_unobserved",
-                    )));
-                }
-            },
-            _ => herdr.is_some(),
-        };
+        let alive = herdr.is_some();
         let phase = match (alive, busy) {
             (false, _) => target::Phase::Absent,
             (true, true) => target::Phase::Busy,
@@ -127,7 +107,7 @@ impl Registration {
         let target = match (&herdr, phase) {
             (_, target::Phase::Absent) => Value::Null,
             (Some((_, _, target)), _) => target.clone(),
-            (None, _) => scope::created_tmux_target(provider, session)?,
+            (None, _) => return Err(unobserved()),
         };
         let source = match live.filter(|_| phase != target::Phase::Absent) {
             Some((path, Some(session_id))) => {
@@ -153,12 +133,10 @@ impl Registration {
                 "target":target,"source":source}),
             sources,
             transcript: live.map_or_else(PathBuf::new, |(path, _)| path.into()),
-            program: "tmux".into(),
             herdr: herdr.map(|(pane, writer, _)| (pane, writer)),
             author: original.author_id.to_string(),
             name: format!("discord:{}", original.author_id),
             clock: std::sync::Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
-            timing: &busy_inject::TIMING,
             until_done,
             native_pin_submitted: None,
             observation: None,
@@ -167,19 +145,6 @@ impl Registration {
     }
 }
 
-/// A tmux pane under another account than its channel's: no execution of this channel, so its
-/// driver replaces it as the live path does, and nothing is written into it.
-fn other_account(provider: &str, session: &str) -> bool {
-    let Some(kind) = ProviderKind::from_str(provider) else {
-        return false;
-    };
-    let overlay = crate::services::discord::org_schema::overlay_from_tmux_session(kind, session);
-    let matches = crate::services::tmux_common::tmux_session_auth_profile_matches;
-    overlay.is_ok_and(|overlay| !matches(session, &overlay.profile_id))
-}
-
-/// The channel's owner drive: a front goes into the turn that runs, else to `idle`, the start of
-/// a turn that claims it.
 pub(in crate::services::discord) fn owner_drive(
     (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),
     (provider, channel): (ProviderKind, u64),
@@ -274,16 +239,7 @@ pub(in crate::services::discord) fn owner_drive(
                 .await?;
             let origin = InputOrigin::from_context(kept.as_ref());
             let synthetic = !channel_input(origin, kept.as_ref());
-            let start = match &kept {
-                Some(context) if synthetic => claude_handoff::Start::Kept(context),
-                context => claude_handoff::Start::Person(
-                    context
-                        .as_ref()
-                        .filter(|value| value["origin"] == "headless"),
-                ),
-            };
             let shared = runtime.as_ref();
-            // A handoff's own hold and the first start after it settle below like any other result.
             let handoff = match origin {
                 _ if !synthetic
                     && shared.is_some_and(|data| {
@@ -295,11 +251,7 @@ pub(in crate::services::discord) fn owner_drive(
                         "restart_recovery",
                     )))
                 }
-                InputOrigin::EffortContinue => Ok(false),
-                _ => {
-                    claude_handoff::prepare(shared, &mailbox, &provider, channel, &front, start)
-                        .await
-                }
+                _ => Ok(()),
             };
             let handed = |front| {
                 decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, |front| {
@@ -308,7 +260,6 @@ pub(in crate::services::discord) fn owner_drive(
             };
             let result = match handoff {
                 Err(error) => Err(error),
-                Ok(true) if !synthetic => handed(front).await,
                 Ok(_) => match mailbox.has_active_turn().await {
                     Ok(active) => {
                         if active {
@@ -411,10 +362,7 @@ pub(in crate::services::discord) fn owner_drive(
         settled
     });
     #[cfg(any(test, feature = "test-support"))]
-    let settled = owned_busy::observe_settlement(
-        channel,
-        root_recovery_probe::observe_settlement(channel, settled),
-    );
+    let settled = owned_busy::observe_settlement(channel, settled);
     Drive {
         mailbox,
         channel,
@@ -568,10 +516,6 @@ async fn hand_running(
         Some(row) => busy_source::live_source(&provider, &host, &session, row),
         None => match &host {
             TurnHost::Herdr(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
-            TurnHost::Tmux => {
-                crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)
-                    .map(|bound| (bound.output_path, bound.session_id))
-            }
             _ => return Err(unobserved()),
         },
     };
@@ -827,7 +771,6 @@ pub(in crate::services::discord) struct OwnerTurn {
 #[derive(Clone, Copy, Default)]
 pub(in crate::services::discord) struct LateRead {
     own_turn: bool,
-    clear_binding: bool,
     expired_start: bool,
 }
 
@@ -855,10 +798,6 @@ impl OwnerTurn {
     pub(in crate::services::discord) fn missing_workspace(&self) {
         *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(StartRefusal::MissingWorkspace);
-    }
-
-    pub(in crate::services::discord) fn read_late(&mut self, clear_binding: bool) {
-        self.late.clear_binding = clear_binding;
     }
 
     pub(in crate::services::discord) fn guard_expired_start(&mut self) {
@@ -907,57 +846,6 @@ impl OwnerTurn {
             Err(error) => Err(error.into()),
         };
         let _ = self.settled.send(result);
-    }
-
-    /// A pane running a turn AgentDesk did not start takes the claimed front now, through the busy
-    /// entry; the row the input produces decides who answers, and the drive hears its settlement.
-    pub(in crate::services::discord) async fn into_busy_pane(
-        self,
-        (pool, provider): (Option<sqlx::PgPool>, ProviderKind),
-        (channel, session, key): (u64, String, Option<String>),
-        (transcript, session_id): (String, Option<String>),
-    ) {
-        let OwnerTurn {
-            mailbox,
-            runtime,
-            claim,
-            settled,
-            origin,
-            ..
-        } = self;
-        let for_turn = crate::services::turn_host::for_turn;
-        let host = for_turn(pool.as_ref(), &provider, channel, key.as_deref()).await;
-        let live = Some((transcript.as_str(), session_id.as_deref()));
-        let kind = (provider.as_str(), origin, true);
-        let at = (&host, session.as_str(), live);
-        let observed =
-            Registration::observed(mailbox, kind, at, &claim.front().1, None).and_then(|owner| {
-                (owner.phase == target::Phase::Busy)
-                    .then_some(owner)
-                    .ok_or_else(unobserved)
-            });
-        let owner = match observed {
-            Ok(owner) => owner,
-            Err(error) => {
-                if let Some(shared) = runtime.as_ref() {
-                    let originals: Vec<_> = std::iter::once(claim.front().1.clone())
-                        .chain(claim.followers().iter().cloned())
-                        .collect();
-                    super::super::busy_retry::note_busy_result(
-                        shared,
-                        &provider,
-                        ChannelId::new(channel),
-                        &originals,
-                        &[],
-                        &Err(error.clone()),
-                    )
-                    .await;
-                }
-                return drop(settled.send(Err(error)));
-            }
-        };
-        let at = (channel, session, host);
-        let _ = paste_busy((pool, provider, runtime), at, claim, owner, (settled, None)).await;
     }
 }
 
@@ -1046,6 +934,17 @@ pub(super) use pending_attached::admits as admits_lineage;
 mod preclaim_wait;
 #[path = "owner_input_start_wait.rs"]
 mod start_wait;
+
+#[cfg(test)]
+impl super::OwnerTurn {
+    pub(super) async fn recover_dead_for_test(
+        shared: &Shared,
+        channel: ChannelId,
+        context: &serde_json::Value,
+    ) {
+        let _ = start_wait::recover_dead(shared, channel, context, &Default::default()).await;
+    }
+}
 
 /// An idle channel's front: the owner claims it, then a queued start presenting that claim runs
 /// it; the drive hears the input's settlement, never the AI turn's.
@@ -1333,7 +1232,6 @@ pub(super) fn execute_owned(
     sender: std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
     owner: OwnerTurn,
 ) -> Attempt {
-    use crate::services::platform::tmux::pane_liveness;
     let restart = owner.restart_operation().map(str::to_owned);
     let OwnerTurn {
         mailbox,
@@ -1349,54 +1247,34 @@ pub(super) fn execute_owned(
         shared: turn.shared.or(runtime.as_ref()),
         ..turn
     };
-    if late.expired_start && !super::permits_cold_dispatch(turn.host, turn.tmux_session_name) {
+    if late.expired_start
+        && !super::cold_dispatch_is_current(
+            turn.host,
+            turn.pool,
+            turn.provider,
+            turn.channel_id,
+            turn.session_key,
+        )
+    {
         let error = Failure::before_key("expired_session_host_changed");
         let _ = settled.send(Err(error.clone()));
         return Err(error);
     }
     let session = turn.tmux_session_name.unwrap_or_default();
-    let may_join = !late.own_turn && !late.clear_binding && !turn.force_fresh;
-    if late.clear_binding
-        && !late.expired_start
-        && let Some(tmux) = turn.tmux_session_name
-    {
-        crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(tmux);
-    }
     let registered = owned_busy::late(
         &turn,
         (origin, late.own_turn),
         &mailbox,
         claim.front(),
         || {
-            let live = matches!(turn.host, TurnHost::Tmux)
-                && pane_liveness(session) == PaneLiveness::Live
-                && !other_account(turn.provider.as_str(), session);
-            let running = (live && may_join)
-                .then(|| running_transcript(&turn, session))
-                .flatten();
-            match &running {
-                Some((transcript, native)) => {
-                    let kind = (turn.provider.as_str(), origin, true);
-                    let at = (
-                        turn.host,
-                        session,
-                        Some((transcript.as_str(), native.as_deref())),
-                    );
-                    Registration::observed(mailbox.clone(), kind, at, &claim.front().1, None).map(
-                        |mut owner| {
-                            owner.until_done = busy_observer(&turn, &sender, &mut owner);
-                            owner
-                        },
-                    )
-                }
-                None => {
-                    let observer = live.then(|| observer(&turn, &sender)).flatten();
-                    let kind = (turn.provider.as_str(), origin, false);
-                    let at = (turn.host, session, None);
-                    let front = &claim.front().1;
-                    Registration::observed(mailbox.clone(), kind, at, front, observer)
-                }
-            }
+            let kind = (turn.provider.as_str(), origin, false);
+            Registration::observed(
+                mailbox.clone(),
+                kind,
+                (turn.host, session, None),
+                &claim.front().1,
+                None,
+            )
         },
     );
     // Only the greeting of an explicit restart carries its operation to a Codex launch.
@@ -1411,84 +1289,6 @@ pub(super) fn execute_owned(
             let _ = settled.send(Err(error.clone()));
             Err(error)
         }
-    }
-}
-
-fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<(String, Option<String>)> {
-    (*turn.provider == ProviderKind::Claude).then_some(())?;
-    let dir = Some(turn.working_dir).filter(|dir| !dir.is_empty());
-    let resolve = super::super::tui_followup::claude_followup_transcript;
-    if let Some(path) = resolve(dir, turn.session_id, Some(session))
-        && crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&path).is_busy()
-    {
-        return Some((
-            path.display().to_string(),
-            turn.session_id.map(str::to_owned),
-        ));
-    }
-    let (path, native) = crate::services::claude_tui::readiness::running_turn(session)?;
-    Some((path.display().to_string(), Some(native)))
-}
-
-/// The reader of a busy paste's answer, from the row its attempt takes to that turn's end.
-fn busy_observer(
-    turn: &StreamingTurn<'_>,
-    sender: &std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
-    owner: &mut Registration,
-) -> Option<UntilDone> {
-    let nonce = owner.attempt["nonce"].as_str()?;
-    let frame = busy_inject::frame("discord", &owner.author, &owner.name, nonce, turn.prompt);
-    let at = (
-        turn.tmux_session_name?,
-        nonce,
-        frame.as_str(),
-        turn.channel_id,
-    );
-    let cancel = std::sync::Arc::clone(&turn.cancel);
-    let submitted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    owner.native_pin_submitted = Some(submitted.clone());
-    let proof = crate::services::discord::inflight::BusyNativeInput::capture(
-        at.0,
-        nonce,
-        &frame,
-        &owner.transcript,
-        &owner.attempt["source"],
-        submitted,
-        cancel.clone(),
-    );
-    let on_native_user = Box::new(move |offset| {
-        if let Some(proof) = proof {
-            proof.adopt(offset);
-        }
-    });
-    let observe = crate::services::claude_tui::hosting::busy_owner_observer;
-    observe(
-        at,
-        &owner.transcript,
-        sender.clone(),
-        cancel,
-        on_native_user,
-    )
-}
-
-/// The provider's own observer of the AI turn an idle submit starts, set up before that submit.
-fn observer(
-    turn: &StreamingTurn<'_>,
-    sender: &std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
-) -> Option<UntilDone> {
-    let at = (turn.tmux_session_name?, turn.prompt, turn.channel_id);
-    let session = (turn.session_id, std::path::Path::new(turn.working_dir));
-    let (sender, cancel) = (sender.clone(), std::sync::Arc::clone(&turn.cancel));
-    match turn.provider {
-        ProviderKind::Claude => {
-            use crate::services::claude_tui::hosting::owner_observer;
-            owner_observer(at, session, sender, cancel)
-        }
-        ProviderKind::Codex => {
-            use crate::services::codex_tui::warm_followup::owner_observer;
-            owner_observer(at, session, sender, cancel)
-        }
-        _ => None,
     }
 }
 
@@ -1597,7 +1397,7 @@ pub(super) fn execute_front<'a>(
         crate::services::discord::inflight::row_removed::watch(turn.provider, turn.channel_id);
     let context = turn.clone();
     let inside = failure.guard_reply(reply.clone(), turn.cancel.clone());
-    let (result, pending) = match cold_retry::take(&turn, &sender, claim, owner, inside) {
+    let (result, pending) = match take_owned(&turn, Some(claim), owner, inside) {
         Some(Taken::Done(result)) => (result, None),
         Some(Taken::Launch(launch)) => launch.finish(|| drive(turn, sender)),
         None => (Err(Failure::before_key("not_owned")), None),
@@ -1614,14 +1414,9 @@ fn take_owned(
     reply: Reply,
 ) -> Option<Taken> {
     let host = match turn.host {
-        TurnHost::StreamJson => return None,
-        TurnHost::Tmux => "tmux",
+        TurnHost::NonTerminal | TurnHost::StreamJson => return None,
         TurnHost::Herdr(_) => "herdr",
         TurnHost::Refused(refusal) => return Some(Taken::Done(Err(refusal.to_string().into()))),
-        // `execute` brings a returning session back first; one still returning is never written.
-        TurnHost::Return(_) => {
-            return Some(Taken::Done(Err(Failure::before_key("host_returning"))));
-        }
     };
     let route = target::route(
         registration.execution,
@@ -1649,7 +1444,7 @@ fn take_owned(
     }
     // An idle pane runs a new turn, so it holds the node's execution capacity until that AI turn
     // ends; a busy pane writes into the turn that already holds it.
-    let idle = matches!(route, target::Route::ClaudeIdle | target::Route::CodexIdle);
+    let idle = matches!(route, target::Route::HerdrIdle);
     // An idle submit starts an AI turn only its provider's observer reads, so none is sent without it.
     let until_done = match (idle, registration.until_done.take()) {
         (true, None) => {
@@ -1661,7 +1456,7 @@ fn take_owned(
         (_, until_done) => until_done,
     };
     let capacity = match route {
-        target::Route::ClaudeIdle | target::Route::CodexIdle => {
+        target::Route::HerdrIdle => {
             let cancel = std::sync::Arc::clone(&turn.cancel);
             let (pool, provider) = (turn.pool, turn.provider.as_str());
             match crate::services::cluster::execution_capacity::acquire(
@@ -1681,14 +1476,13 @@ fn take_owned(
         }
         _ => None,
     };
-    let declared = until_done.is_some();
     // Only adapters that consume the first-key gate can supply its stopped-before-key proof.
-    let gate = matches!(route, target::Route::ClaudeIdle | target::Route::ClaudeBusy)
-        .then(|| turn.cancel.native_stop.receipt_sink());
+    let gate =
+        matches!(route, target::Route::ClaudeBusy).then(|| turn.cancel.native_stop.receipt_sink());
     let native_pin_submitted = registration.native_pin_submitted.clone();
     let busy = matches!(
         route,
-        target::Route::ClaudeBusy | target::Route::CodexBusy | target::Route::CodexHerdrBusy
+        target::Route::ClaudeBusy | target::Route::CodexHerdrBusy
     );
     if busy {
         crate::logging::intake_timing::note_busy();
@@ -1703,7 +1497,7 @@ fn take_owned(
         .unwrap_or_default();
     let fallback = registration.sources.clone();
     let owned_person = front.is_some() && registration.origin.is_person();
-    let result = run(turn, (route, declared), registration, front);
+    let result = run(turn, route, registration, front);
     if busy
         && let Some(shared) = turn.shared
         && !(owned_person && result.as_ref().is_err_and(owned_busy::transient_refusal))
@@ -1789,10 +1583,9 @@ fn created(
     })
 }
 
-/// Writes the prepared input on `route`; `declared` says a reader set up before the write answers it.
 fn run(
     turn: &StreamingTurn<'_>,
-    (route, declared): (target::Route, bool),
+    route: target::Route,
     r: Registration,
     front: Option<FrontClaim>,
 ) -> Attempt {
@@ -1801,22 +1594,6 @@ fn run(
         turn.tmux_session_name
             .ok_or_else(|| Failure::before_key("owner input without a pane"))
     };
-    let pane = |program| {
-        busy_inject::BusyTarget::with_program(session()?, program).map_err(Failure::before_key)
-    };
-    if route == target::Route::ClaudeBusy
-        && matches!(turn.host, TurnHost::Tmux)
-        && let Some(claim) = &front
-    {
-        let original = claim.front().clone();
-        tokio::runtime::Handle::current()
-            .block_on(r.mailbox.v2_request(move |slot| {
-                slot.as_mut()
-                    .ok_or("V2 not adopted")?
-                    .end_episode_for_turn(&original)
-            }))
-            .map_err(Failure::before_key)?;
-    }
     let (frame, leaf) = match route {
         // The busy frame carries main's header, so the prepared bytes are the ones pasted.
         target::Route::ClaudeBusy => (
@@ -1828,23 +1605,11 @@ fn run(
                     r.mailbox.clone(),
                     front.as_ref().map(FrontClaim::front),
                 ),
-                operation: match r.observation {
-                    Some(observation) => Ok(observation.prepare_busy(
-                        r.program,
-                        r.timing,
-                        declared,
-                        turn.cancel.clone(),
-                    )),
-                    None => BusyOperation::for_session(
-                        session()?,
-                        r.herdr,
-                        r.program,
-                        r.timing,
-                        declared,
-                        turn.cancel.clone(),
-                    ),
-                }
-                .map_err(Failure::before_key)?,
+                operation: r
+                    .observation
+                    .as_ref()
+                    .ok_or_else(unobserved)?
+                    .prepare_busy(),
                 session: session()?.into(),
                 transcript: r.transcript,
                 channel: turn.channel_id,
@@ -1856,22 +1621,9 @@ fn run(
             }
             .leaf(),
         ),
-        target::Route::ClaudeIdle => (
-            turn.prompt.into(),
-            effect::idle_claude(
-                pane(r.program)?,
-                session()?.into(),
-                turn.channel_id,
-                turn.cancel.clone(),
-            ),
-        ),
-        target::Route::CodexIdle => (
-            codex_herdr_frame(turn.prompt).map_err(Failure::invalid_prompt)?,
-            effect::idle_codex(pane(r.program)?, session()?.into(), turn.channel_id),
-        ),
-        target::Route::CodexBusy | target::Route::CodexHerdrBusy => {
+        target::Route::CodexHerdrBusy => {
             // A readable rollout supplies a diagnostic turn, not permission to deliver.
-            use crate::services::codex_tui::busy_inject::{TIMING, TurnVerdict, read_turn};
+            use crate::services::codex_tui::busy_inject::{TurnVerdict, read_turn};
             let target_turn = match read_turn(&r.transcript) {
                 Some(TurnVerdict::KnownModelTurn(turn)) => turn,
                 Some(_) => String::new(),
@@ -1895,21 +1647,15 @@ fn run(
                 nonce,
                 text: turn.prompt.into(),
             };
-            let leaf = match (route, r.herdr) {
-                (target::Route::CodexBusy, _) => BusyCodex {
-                    pane: pane(r.program)?,
-                    timing: &TIMING,
-                    input,
-                }
-                .leaf(),
-                (_, Some((target, writer))) => BusyCodexHerdr {
-                    target,
-                    writer,
-                    input,
-                }
-                .leaf(),
-                (_, None) => return Err(Failure::before_key("owner Herdr input without a pane")),
+            let Some((target, writer)) = r.herdr else {
+                return Err(Failure::before_key("owner Herdr input without a pane"));
             };
+            let leaf = BusyCodexHerdr {
+                target,
+                writer,
+                input,
+            }
+            .leaf();
             (frame, leaf)
         }
         // Every other create or idle pane belongs to a driver that does not hand it over yet.
@@ -1925,9 +1671,6 @@ fn run(
     submit((&r.mailbox, r.clock), front, prepared, leaf, r.native)
 }
 
-#[cfg(test)]
-#[path = "owner_input_codex_tests.rs"]
-mod codex_tests;
 #[cfg(test)]
 #[path = "owner_input_tests.rs"]
 pub(super) mod tests;

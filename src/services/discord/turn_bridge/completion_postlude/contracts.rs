@@ -13,8 +13,6 @@ pub(in crate::services::discord::turn_bridge) struct CompletionPostludeContext {
     pub(in crate::services::discord::turn_bridge) final_session_status: &'static str,
     pub(in crate::services::discord::turn_bridge) status_panel_started_at: i64,
     pub(in crate::services::discord::turn_bridge) has_queued_turns: bool,
-    pub(in crate::services::discord::turn_bridge) defer_watcher_resume: bool,
-    pub(in crate::services::discord::turn_bridge) can_chain_locally: bool,
     pub(in crate::services::discord::turn_bridge) single_message_panel_footer_mode: bool,
     pub(in crate::services::discord::turn_bridge) is_external_input_tui_direct: bool,
     pub(in crate::services::discord::turn_bridge) context_window_tokens: u64,
@@ -26,8 +24,6 @@ pub(in crate::services::discord::turn_bridge) struct CompletionPostludeContext {
 }
 
 pub(in crate::services::discord::turn_bridge) struct CompletionPostludeState {
-    pub(in crate::services::discord::turn_bridge) watcher_delivery_pin:
-        Option<WatcherClaimIncarnation>,
     pub(in crate::services::discord::turn_bridge) full_response: String,
     pub(in crate::services::discord::turn_bridge) user_text_owned: String,
     pub(in crate::services::discord::turn_bridge) role_binding: Option<RoleBinding>,
@@ -51,7 +47,6 @@ pub(in crate::services::discord::turn_bridge) struct CompletionPostludeState {
     pub(in crate::services::discord::turn_bridge) status_panel_generation: u64,
     pub(in crate::services::discord::turn_bridge) preserve_inflight_for_cleanup_retry: bool,
     pub(in crate::services::discord::turn_bridge) body_held_for_child_writer: bool,
-    pub(in crate::services::discord::turn_bridge) tmux_last_offset: Option<u64>,
     pub(in crate::services::discord::turn_bridge) watcher_owner_channel_id: ChannelId,
     pub(in crate::services::discord::turn_bridge) bridge_relay_delegated_to_watcher: bool,
     pub(in crate::services::discord::turn_bridge) is_prompt_too_long: bool,

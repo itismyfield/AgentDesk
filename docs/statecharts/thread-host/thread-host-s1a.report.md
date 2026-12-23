@@ -37,7 +37,7 @@ Entries come from the design's entry table and nowhere else.
 |---|---|
 | `JournalKept` | A journal is dropped only on a channel whose policy is tmux |
 | `ConsumersAgree` | A reader answers what the turn host judged at the moment it read |
-| `NoUnknownAsTmux` | With nothing judged, a Bound Herdr thread is never read as tmux |
+| `NoUnknownAsUnconfigured` | With nothing judged, a Bound Herdr thread is never read as tmux |
 | `BootStartResolves` (liveness) | An own boot Herdr channel with no execution starts its next input |
 | `BoundThreadSeenAfterRestart` | A Bound Herdr thread is always read as Herdr (known gap, below) |
 
@@ -47,7 +47,7 @@ TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`, 11 configs, none skipped.
 
 | Config | Expected | Broken rules |
 |---|---|---|
-| `ThreadHostS1aBeforeAll` | RED | `JournalKept`, `ConsumersAgree`, `NoUnknownAsTmux` |
+| `ThreadHostS1aBeforeAll` | RED | `JournalKept`, `ConsumersAgree`, `NoUnknownAsUnconfigured` |
 | `ThreadHostS1aRev3All` | RED | `BootStartResolves` |
 | `ThreadHostS1aAfterAll` | GREEN | none |
 | `ThreadHostS1aBeforeJournal` | RED | `JournalKept` |
@@ -55,7 +55,7 @@ TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`, 11 configs, none skipped.
 | `ThreadHostS1aBeforeBoot` | GREEN (control) | none |
 | `ThreadHostS1aRev3Boot` | RED | `BootStartResolves` |
 | `ThreadHostS1aAfterBoot` | GREEN | none |
-| `ThreadHostS1aBeforeBusy` | RED | `ConsumersAgree`, `NoUnknownAsTmux` |
+| `ThreadHostS1aBeforeBusy` | RED | `ConsumersAgree`, `NoUnknownAsUnconfigured` |
 | `ThreadHostS1aAfterBusy` | GREEN | none |
 | `ThreadHostS1aAfterRestartGap` | RED (known gap) | `BoundThreadSeenAfterRestart` |
 

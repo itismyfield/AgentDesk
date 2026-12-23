@@ -297,12 +297,10 @@ pub(super) async fn channel_entries<'s>(
             };
             #[cfg(unix)]
             let reachability = relay_verdict.report();
-            // Only a legacy relay-stall candidate needs a live pane observation.
             let can_be_desynced = session.desynced;
             if can_be_desynced
                 && !binding_stall::o_owns(channel.get())
                 && let Some(name) = relay_health.tmux_session.as_deref()
-                && crate::services::discord::host_liveness::local_tmux(name, None)
                 && Instant::now() < deadline
             {
                 relay_health.tmux_alive = timeout_at(
@@ -370,6 +368,8 @@ pub(super) async fn relay_thread_proof_for_channel(
     current_channel_has_live_evidence: bool,
     deadline: Option<Instant>,
 ) -> (RelayThreadProofSnapshot, Option<MailboxObservationFailure>) {
+    use crate::services::session_host::thread_host::{Execution, current_execution_cached};
+
     let (thread_channel_id, parent_channel_id) = super::thread_pair(shared, channel_id);
 
     let mut unanswered = None;
@@ -383,7 +383,10 @@ pub(super) async fn relay_thread_proof_for_channel(
             match thread_mailbox {
                 Ok(thread_mailbox) => {
                     thread_mailbox.cancel_token.is_some()
-                        || shared.tmux_watchers.contains_key(&thread_channel)
+                        || matches!(
+                            current_execution_cached(thread_channel.get()),
+                            Execution::Herdr(_)
+                        )
                 }
                 // An unanswered read proves nothing either way, so it cannot make the proof stale.
                 Err(failure) => {

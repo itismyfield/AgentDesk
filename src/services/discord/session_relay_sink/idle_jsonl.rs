@@ -208,19 +208,20 @@ pub(super) async fn idle_jsonl_prepare_dedup_shared(
         .await
         .or(health_registry.shared_for_provider(&matched.provider).await);
     if let Some(shared) = shared_for_dedup.as_ref() {
-        super::super::tmux::reset_stale_relay_watermark_if_output_regressed(
+        super::super::relay_coord::watermark::reset_stale_relay_watermark_if_output_regressed(
             shared.as_ref(),
             channel,
             tmux_session_name,
             len,
             "idle_jsonl_relay",
         );
-        let generation_reset = super::super::tmux::reset_relay_watermark_on_generation_change(
-            shared.as_ref(),
-            channel,
-            tmux_session_name,
-            "idle_jsonl_relay",
-        );
+        let generation_reset =
+            super::super::relay_coord::watermark::reset_relay_watermark_on_generation_change(
+                shared.as_ref(),
+                channel,
+                tmux_session_name,
+                "idle_jsonl_relay",
+            );
         idle_jsonl_clear_session_init_on_generation_reset(
             session_init_seen,
             tmux_session_name,

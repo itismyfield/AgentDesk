@@ -5,15 +5,6 @@ impl InflightTurnState {
         self.born_generation != 0 && self.born_generation == generation
     }
 
-    pub fn restamp_external_turn_lease(
-        &mut self,
-        lease: &crate::services::tui_prompt_dedupe::ExternalInputRelayLease,
-    ) {
-        self.session_key = lease.session_key.clone();
-        self.runtime_kind = lease.runtime_kind;
-        self.external_turn_id = lease.turn_id.clone();
-    }
-
     pub fn set_relay_owner_kind(&mut self, kind: RelayOwnerKind) {
         self.relay_owner_kind = kind;
         self.watcher_owns_live_relay = matches!(kind, RelayOwnerKind::Watcher);

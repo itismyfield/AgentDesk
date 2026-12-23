@@ -289,10 +289,15 @@ class DocTouchRulesTest(unittest.TestCase):
         )
         self.assertEqual(findings, [])
 
-    def test_tmux_source_change_requires_change_surfaces_touch(self) -> None:
-        findings = CHECKER.check_doc_touch_rules({"src/services/discord/tmux.rs"})
-        self.assertEqual(len(findings), 1)
-        self.assertEqual(findings[0].path, "docs/agent-maintenance/change-surfaces.md")
+    def test_herdr_execution_change_requires_change_surfaces_touch(self) -> None:
+        for path in (
+            "src/services/discord/recovery_engine/herdr_reader.rs",
+            "src/services/discord/herdr_terminate.rs",
+        ):
+            with self.subTest(path=path):
+                findings = CHECKER.check_doc_touch_rules({path})
+                self.assertEqual(len(findings), 1)
+                self.assertEqual(findings[0].path, "docs/agent-maintenance/change-surfaces.md")
 
     def test_multinode_source_change_requires_multinode_doc_touch(self) -> None:
         findings = CHECKER.check_doc_touch_rules({"src/server/worker_registry.rs"})

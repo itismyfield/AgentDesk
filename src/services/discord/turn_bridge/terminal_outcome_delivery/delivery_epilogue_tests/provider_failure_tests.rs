@@ -127,7 +127,7 @@ async fn provider_failure_notice_replace_failure_is_not_a_delivery() {
 #[tokio::test]
 async fn i9075_terminal_outcome_delivery_tmux_quota_is_owned_by_o() {
     use crate::services::agent_protocol::{RuntimeHandoffKind::CodexTui, StreamMessage};
-    use crate::services::codex_tui::rollout_tail::tail_warm_followup_rollout_for_tmux;
+    use crate::services::codex_tui::rollout_tail::replay_rollout_file;
 
     let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
     let _o = test_override::force_channels(&[(DRIVER_CHANNEL_ID, CodexTui)]);
@@ -158,17 +158,7 @@ async fn i9075_terminal_outcome_delivery_tmux_quota_is_owned_by_o() {
     )
     .unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
-    let tail = tail_warm_followup_rollout_for_tmux(
-        &path,
-        0,
-        "quota-session",
-        tx,
-        Some(state.cancel_token.clone()),
-        || true,
-        DRIVER_TMUX_SESSION,
-        &state.user_text_owned,
-    )
-    .unwrap();
+    let tail = replay_rollout_file(&path, 0, &tx).unwrap();
     let (message, range, _, _) = row
         .admit_tui_terminal_frame(
             &mut baseline,

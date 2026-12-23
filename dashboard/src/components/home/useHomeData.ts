@@ -152,37 +152,23 @@ export function reconcileStaleSessionTurn(sessionKey: string): Promise<Reconcile
   );
 }
 
-const killTmuxSchema = z.object({
-  ok: z.boolean().optional(),
-  tmux_killed: z.boolean().optional(),
-  tmux_was_alive: z.boolean().nullable().optional(),
+const idleCleanupSchema = z.object({
+  hosted_terminated: z.boolean().optional(),
   session_row_disconnected: z.boolean().optional(),
   preserved_reason: z.string().optional(),
-  reason: z.string().optional(),
 });
 
-export type KillTmuxSessionResponse = z.infer<typeof killTmuxSchema>;
-
-/** Disconnects an idle session whose tmux is gone (or kills an idle tmux first), preserving resume selectors. */
 export async function cleanupStaleIdleSession(
   sessionKey: string,
 ): Promise<{ disconnected: boolean; reason?: string }> {
   if (!sessionKey.trim()) throw new Error("Session key unavailable");
-  const path = `/api/sessions/${encodeURIComponent(sessionKey)}/kill-tmux`;
-  const opts = {
-    method: "POST",
-    body: JSON.stringify({ reason: "manual: dashboard stale session cleanup" }),
-    maxRetries: 0,
-    suppressErrorToast: true,
-  };
-  let res = await request(path, opts, killTmuxSchema);
-  if (res.ok && res.tmux_killed && !res.session_row_disconnected) {
-    res = await request(path, opts, killTmuxSchema);
-  }
-  return {
-    disconnected: Boolean(res.session_row_disconnected),
-    reason: res.preserved_reason ?? res.reason,
-  };
+  const res = await request(
+    `/api/sessions/${encodeURIComponent(sessionKey)}/idle-cleanup`,
+    { method: "POST", body: JSON.stringify({}), maxRetries: 0, suppressErrorToast: true },
+    idleCleanupSchema,
+  );
+  return { disconnected: res.hosted_terminated === true && res.session_row_disconnected === true,
+    reason: res.preserved_reason };
 }
 
 export { stopAgentTurn, type StopAgentTurnResponse } from "../../api/agentActivity";

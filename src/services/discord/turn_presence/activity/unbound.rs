@@ -8,13 +8,11 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::discord::adk_session;
 use crate::services::discord::inflight::marker_witness;
-use crate::services::platform::tmux::session_inventory::Inventory;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
 use crate::services::session_host::HostKindMarker;
 use crate::services::session_host::{
-    HostKind, HostWitness, SessionTargetEvidence, SessionTargetEvidenceSource, SessionTargetInput,
-    TargetHost, resolve_session_target, session_record_witness,
+    HostKind, HostWitness, SessionTargetEvidence, session_record_witness,
 };
 use crate::services::tui_o::{
     shadow::ShadowProvider,
@@ -116,9 +114,6 @@ pub fn observe_candidates(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
-    LocalInventory,
-    LocalNameless,
-    LocalNamelessChild,
     HistoricalInventory,
     /// A Herdr channel's disconnected Legacy history: only its own candidates can be its tmux.
     HerdrHistorical,
@@ -146,12 +141,6 @@ struct HostReads<'a> {
     legacy_absence: bool,
     evidence: Result<SessionTargetEvidence, String>,
     marker: HostKindMarker,
-}
-struct Evidence(SessionTargetEvidence);
-impl SessionTargetEvidenceSource for Evidence {
-    fn read_evidence(&self, _: &SessionTargetInput) -> SessionTargetEvidence {
-        self.0.clone()
-    }
 }
 fn host_scope(reads: HostReads<'_>) -> HostScope {
     let (channel, provider, name) = (reads.channel, reads.provider.clone(), reads.name.to_owned());
@@ -275,18 +264,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
             _ => hold("hosted_active_or_unknown"),
         };
     }
-    if matches!(reads.exact, HostedLookup::Missing) && clean {
-        return Scope::LocalInventory;
-    }
-    let resolved = resolve_session_target(SessionTargetInput::SessionKey(key), &Evidence(evidence));
-    match resolved.host {
-        TargetHost::Known {
-            kind: HostKind::Tmux,
-            name,
-            ..
-        } if name == reads.name => Scope::LocalInventory,
-        _ => hold("host_unresolved"),
-    }
+    hold("host_unconfigured")
 }
 
 /// Whether `owner` names this channel's session `name` on this node, under a runtime root.
@@ -336,10 +314,8 @@ fn herdr_record_at(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Absence {
-    LocalInventory,
     HerdrFirstCreate,
     HerdrRetired,
-    HerdrHistorical,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -349,7 +325,6 @@ pub enum Verdict {
 pub fn decide_unbound(
     candidates: Result<Candidates, String>,
     scope: HostScope,
-    inventory: &Inventory,
     owners: &BTreeMap<String, Option<u64>>,
 ) -> Verdict {
     let Ok(candidates) = candidates else {
@@ -382,87 +357,24 @@ pub fn decide_unbound(
     if candidates.current.is_none()
         && !matches!(
             scope.result,
-            Scope::LocalInventory
-                | Scope::LocalNameless
-                | Scope::LocalNamelessChild
-                | Scope::HistoricalInventory
-                | Scope::Hold(_)
+            Scope::HistoricalInventory | Scope::HerdrFirstCreate | Scope::Hold(_)
         )
     {
         return Verdict::Hold("hosted_candidate_unresolved");
     }
-    if matches!(
-        scope.result,
-        Scope::LocalNameless | Scope::LocalNamelessChild
-    ) && candidates.current.is_some()
-    {
-        return Verdict::Hold("nameless_with_current");
-    }
-    let hosted = match scope.result {
-        Scope::Hold(reason) => return Verdict::Hold(reason),
-        Scope::HerdrFirstCreate => Some(Absence::HerdrFirstCreate),
-        Scope::HerdrRetired => Some(Absence::HerdrRetired),
-        Scope::HerdrHistorical => Some(Absence::HerdrHistorical),
-        Scope::LocalInventory
-        | Scope::LocalNameless
-        | Scope::LocalNamelessChild
-        | Scope::HistoricalInventory => None,
-    };
-    let names = match inventory {
-        Inventory::Sessions(names) => names.as_slice(),
-        Inventory::Empty(_) => &[],
-        Inventory::ProbeFailed(_) => {
-            let trace = candidates.names.iter().any(|c| {
-                matches!(c.origin, Origin::Binding(_))
-                    || owners.get(&c.name).is_some_and(Option::is_some)
-            });
-            // A Legacy history may still run its own candidate in tmux; only a listing shows it gone.
-            return match (hosted, trace) {
-                (Some(absence), false) if absence != Absence::HerdrHistorical => {
-                    Verdict::Absent(absence)
-                }
-                _ => Verdict::Hold("probe_failed"),
-            };
-        }
-    };
-    if names.iter().any(|name| {
-        candidates.names.iter().any(|c| c.name == *name)
-            || owners.get(name) == Some(&Some(candidates.channel))
-    }) {
-        return Verdict::Hold("watcher_unbound");
-    }
-    // A Legacy history may still run the tmux an earlier binding of this channel named.
-    if hosted == Some(Absence::HerdrHistorical)
-        && names
-            .iter()
-            .any(|name| candidates.bound_history.contains(name))
-    {
-        return Verdict::Hold("owner_unresolved");
-    }
-    if let Some(absence) = hosted {
-        return Verdict::Absent(absence);
-    }
-    // Only a name in AgentDesk's tmux namespace can be this channel's session under a name its
-    // own evidence lacks; a session it names or owns already held above.
-    let namespace = format!(
-        "{}-",
-        crate::domain::provider::naming::tmux_session_prefix()
-    );
-    if names.iter().any(|name| {
-        name.starts_with(&namespace)
-            && !matches!(owners.get(name), Some(Some(owner)) if *owner != candidates.channel)
+    if candidates.names.iter().any(|candidate| {
+        owners
+            .get(&candidate.name)
+            .is_some_and(|owner| *owner == Some(candidates.channel))
     }) {
         return Verdict::Hold("owner_unresolved");
     }
-    if candidates.current.is_none()
-        && !matches!(scope.result, Scope::HistoricalInventory)
-        && !(candidates.names.is_empty()
-            && (matches!(scope.result, Scope::LocalNamelessChild)
-                || matches!(scope.result, Scope::LocalNameless) && names.is_empty()))
-    {
-        return Verdict::Hold("candidate_unresolved");
+    match scope.result {
+        Scope::Hold(reason) => Verdict::Hold(reason),
+        Scope::HerdrFirstCreate => Verdict::Absent(Absence::HerdrFirstCreate),
+        Scope::HerdrRetired => Verdict::Absent(Absence::HerdrRetired),
+        Scope::HerdrHistorical | Scope::HistoricalInventory => Verdict::Hold("host_unresolved"),
     }
-    Verdict::Absent(Absence::LocalInventory)
 }
 
 // Keep the existing read-only resolver adapter and its witnesses in one module.
@@ -553,7 +465,6 @@ mod tests;
 
 mod binding_metadata;
 pub mod cross_runtime_owners;
-pub mod exact_bound;
 pub mod herdr_bound;
 pub(super) mod hold_leaf;
 pub mod live;

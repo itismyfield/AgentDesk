@@ -18,7 +18,7 @@ session-lifecycle/HerdrHandoffHeldInProgressRefusedHeld1.cfg	HerdrHandoffHeld	Bo
 session-lifecycle/HerdrHandoffHeldLookupCap.cfg	HerdrHandoffHeld	-	-
 session-lifecycle/HerdrHandoffHeldLookupForever.cfg	HerdrHandoffHeld	LookupStops	-
 session-lifecycle/HerdrHandoffHeldNoCount.cfg	HerdrHandoffHeld	BoundedHolds	FrontProgress
-session-lifecycle/HerdrHandoffHeldNoRelease.cfg	HerdrHandoffHeld	EndedLeftDelivers	-
+session-lifecycle/HerdrHandoffHeldNoRelease.cfg	HerdrHandoffHeld	EndedLeftFailsClosed	-
 session-lifecycle/HerdrHandoffHeldOtherTarget.cfg	HerdrHandoffHeld	-	-
 session-lifecycle/HerdrHandoffHeldOtherTargetClose.cfg	HerdrHandoffHeld	-	-
 session-lifecycle/HerdrHandoffHeldOtherTargetHeld2.cfg	HerdrHandoffHeld	-	FrontProgress

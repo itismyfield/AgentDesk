@@ -162,7 +162,7 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
     let logical = owner.logical_key.as_str();
     let (verdict, row_nonce, agent, _) = reconcile(pool, owner, reader).await;
     match verdict {
-        HostReconcile::Legacy => return HerdrSourceAttach::NotHerdr,
+        HostReconcile::NotHosted => return HerdrSourceAttach::NotHerdr,
         HostReconcile::Pending(HerdrExecutionMatch::Match)
             if row_nonce.as_deref() == Some(nonce) => {}
         verdict => {
@@ -249,7 +249,7 @@ pub(in crate::services::discord) async fn attach_launched_codex_herdr_source(
     let logical = owner.logical_key.as_str();
     let (verdict, row_nonce, agent, _) = reconcile(pool, owner, reader).await;
     let bound = match verdict {
-        HostReconcile::Legacy => return HerdrSourceAttach::NotHerdr,
+        HostReconcile::NotHosted => return HerdrSourceAttach::NotHerdr,
         _ if row_nonce.as_deref() != Some(nonce) => None,
         HostReconcile::Pending(HerdrExecutionMatch::Match) => Some(false),
         HostReconcile::Herdr(HerdrExecutionMatch::Match) => Some(true),

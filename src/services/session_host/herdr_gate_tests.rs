@@ -25,8 +25,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::{
     host_input, host_input::HostCapture, host_input::InputRefusal, host_input::InputRun,
-    host_input::InputTarget, host_input::LegacyTmuxGate, host_input::StopCause,
-    host_input::classify, host_input::run_plan,
+    host_input::InputTarget, host_input::StopCause, host_input::classify, host_input::run_plan,
 };
 use crate::services::herdr_admission::{self, Admission};
 use crate::services::provider::session_probe::SessionLiveness;
@@ -359,16 +358,22 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
         let target = InputTarget::from_hosted_target_for_test(&resolved, &stored);
         assert_eq!(target, InputTarget::Refused(refusal), "{stored:?}");
         let plan = [TuiInputAction::Escape, TuiInputAction::Enter];
-        let guard = host_input::SpyGuard::install(Default::default());
-        let ran = run_plan(&target, &LegacyTmuxGate, &plan, None);
-        assert!(guard.calls().is_empty());
+        let gate = crate::services::session_host::herdr_endpoints()
+            .target(&bound)
+            .expect("fixture target");
+        let ran = run_plan(&target, &gate, &plan, None);
         assert_eq!(ran, InputRun::Refused(refusal));
     }
     // A Herdr pane that reads missing is never handed to recreation.
     let target = InputTarget::from_hosted_target_for_test(&resolved(PANE), &bound);
     assert!(matches!(target, InputTarget::Herdr(_)));
     let outcome = classify(&target, SessionLiveness::Missing, &HostCapture::Unavailable);
-    assert!(!outcome.allows_recreate_for_test(), "{outcome:?}");
+    assert!(matches!(
+        outcome,
+        host_input::HostInputOutcome::Refused(InputRefusal::Herdr(
+            HerdrGateRefusal::PaneUnverified { transient: false }
+        ))
+    ));
     drop(forced);
     assert_eq!(
         InputTarget::from_hosted_target_for_test(&resolved(PANE), &bound),
@@ -417,13 +422,13 @@ fn terminate(target: &InputTarget) -> HerdrTerminateResult {
 }
 
 #[test]
-fn operator_warrant_cannot_cross_to_a_tmux_host() {
-    use crate::services::session_host::{HostRefusal, TmuxHost};
+fn operator_warrant_cannot_cross_to_a_process_host() {
+    use crate::services::session_host::{HostRefusal, host_for};
     use crate::services::termination_audit::host_terminate::{
         HostTerminateEffect, HostTerminateWarrant, terminate_hosted_session,
     };
 
-    if run_terminate_child("operator_warrant_cannot_cross_to_a_tmux_host") {
+    if run_terminate_child("operator_warrant_cannot_cross_to_a_process_host") {
         return;
     }
     let rig = rig();
@@ -432,7 +437,7 @@ fn operator_warrant_cannot_cross_to_a_tmux_host() {
     let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
     let operator = OperatorTerminateWarrant::issue(herdr(&target).clone());
     let warrant = HostTerminateWarrant::from_operator_for_test(operator);
-    let result = terminate_hosted_session(&TmuxHost, warrant);
+    let result = terminate_hosted_session(host_for(HostKind::Process), warrant);
     assert!(
         matches!(
             result,

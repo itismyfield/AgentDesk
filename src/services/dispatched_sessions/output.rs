@@ -67,21 +67,11 @@ mod tests {
     }
 }
 
-/// Why a session may not be read by its tmux name; the owner runtime supplies it.
-pub(crate) type SessionKeyRefusal = for<'a> fn(
-    &'a sqlx::PgPool,
-    Option<&'a ProviderKind>,
-    Option<u64>,
-    &'a str,
-    &'a str,
-) -> futures::future::BoxFuture<'a, Option<String>>;
-
 pub async fn session_output<R>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(id): Path<i64>,
     Query(params): Query<SessionOutputQuery>,
-    refusal: SessionKeyRefusal,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let requested_lines = params.lines.unwrap_or(SESSION_OUTPUT_DEFAULT_LINES);
     let effective_lines = requested_lines.max(1).min(SESSION_OUTPUT_MAX_LINES);
@@ -134,14 +124,12 @@ pub async fn session_output<R>(
             .map(|value| value.as_millis() as i64)
             .unwrap_or(0)
     };
-    let reply = |tmux_name: Option<String>, capture: Capture, captured_at_ms: i64| {
+    let reply = |capture: Capture, captured_at_ms: i64| {
         (
             StatusCode::OK,
             Json(json!({
                 "session_id": id,
                 "session_key": session_key,
-                "tmux_name": tmux_name,
-                "tmux_alive": capture.backend == "tmux" && capture.alive,
                 "backend": capture.backend,
                 "alive": capture.alive,
                 "available": capture.available,
@@ -166,52 +154,12 @@ pub async fn session_output<R>(
     };
     let captured_at_ms = capture_clock();
     match capture_hosted(pool, key, effective_lines).await {
-        Ok(Some(capture)) => return reply(None, capture, captured_at_ms),
-        Ok(None) => {} // A legacy row still uses the existing by-name guard.
-        Err(reason) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({"error": reason, "session_id": id, "session_key": session_key})),
-            );
-        }
-    }
-
-    let tmux_name = match tmux_name_from_session_key(&session_key) {
-        Some(name) => name,
-        _ => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": format!(
-                        "session #{id} session_key does not follow legacy host:tmux or namespaced provider/token/host:tmux format"
-                    ),
-                    "session_id": id,
-                    "session_key": session_key,
-                })),
-            );
-        }
-    };
-
-    // Refused before any capture by name: another host's output is not this tmux pane.
-    let provider_kind = provider.as_deref().and_then(ProviderKind::from_str);
-    if let Some(reason) =
-        refusal(pool, provider_kind.as_ref(), None, &session_key, &tmux_name).await
-    {
-        return (
+        Ok(capture) => reply(capture.unwrap_or_else(unattached), captured_at_ms),
+        Err(reason) => (
             StatusCode::CONFLICT,
-            Json(json!({
-                "error": reason,
-                "unsupported": "session_host_not_tmux",
-                "session_id": id,
-                "session_key": session_key,
-                "tmux_name": tmux_name,
-            })),
-        );
+            Json(json!({"error": reason, "session_id": id, "session_key": session_key})),
+        ),
     }
-
-    let captured_at_ms = capture_clock();
-    let capture = unattached();
-    reply(Some(tmux_name), capture, captured_at_ms)
 }
 
 async fn capture_hosted(

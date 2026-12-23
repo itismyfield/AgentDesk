@@ -27,11 +27,11 @@ this run exists yet. Before this change a queued input stayed held until a perso
 | First observation with no entry (daemon restart, lost hook) | `readiness/mod.rs:138` | an entry behind a recovery floor at the daemon's start |
 | Herdr launch or handoff from tmux, fresh or resumed | `claude/herdr_turn/handoff.rs:49 launched_source` → `discord/tui_prompt_relay/herdr_source.rs:154` (binding at `:187`) | runtime binding after the launch's own `SessionStart` |
 | Herdr reattach after a daemon restart | `discord/tui_prompt_relay/herdr_source.rs:274`, then `claude/herdr_turn.rs:285 bound_source` | runtime binding only; no start, so the recovery floor applies |
-| tmux launch | `claude.rs:2002` | runtime binding |
+| tmux launch | `claude.rs` | runtime binding |
 | End of a Herdr turn | `claude/herdr_turn/first_input.rs:242` | runtime binding at the turn's end |
 | Source selection | `readiness/source.rs:23 Source::current` | reads marker nonce, context, `starts`, binding, entries |
 | Judge | `readiness/mod.rs:84 observe`, resumed start at `:221`; `readiness/evidence.rs:58 quiet_from` | proof only |
-| End of a readiness budget | `readiness/mod.rs:249 watched`, `:263 unproven`; Herdr `claude/herdr_turn/composer.rs:164`, tmux `claude_tui/input.rs:391` | none: says whether a later look can still clear the wait |
+| End of a readiness budget | `readiness/mod.rs:249 watched`, `:263 unproven`; Herdr `claude/herdr_turn/composer.rs:164`, tmux `claude_tui/input.rs` (pre-T3 line 391) | none: says whether a later look can still clear the wait |
 
 ## Before and after
 

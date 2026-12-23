@@ -105,3 +105,86 @@ fn codex_herdr_prepare_rejects_resume_before_launch_effects() {
         );
     }
 }
+
+#[test]
+fn native_herdr_launch_does_not_promote_the_retired_tmux_canary_or_reparse_its_snapshot() {
+    use crate::config::TestEnvVarGuard as Guard;
+    use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
+    use crate::services::codex_tui::session::source_observation::{
+        CodexSourceMode, SOURCE_MODE_TEST,
+    };
+    use crate::services::tui_prompt_dedupe::binding_context::{self, PreparedIncarnation};
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Restore(Option<CodexSourceMode>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SOURCE_MODE_TEST.set(self.0);
+        }
+    }
+
+    let _mode = Restore(SOURCE_MODE_TEST.get());
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let (root, _env) = binding_context::tests::fixture_after_shared_test_env_lock();
+    let _endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
+        "http://127.0.0.1:9".into(),
+    );
+    let stub = root.path().join("test-provider");
+    std::fs::write(&stub, "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.157.1';;\nresume) echo '--no-daemon --dangerously-bypass-hook-trust';;\n*) exit 88;;\nesac\n").unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _binary = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &stub);
+    let _hooks = Guard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
+        std::ffi::OsStr::new("1"),
+    );
+    let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
+        ProviderKind::Codex,
+    );
+    let options = CodexLaunchOptions::new("").with_cwd(root.path().to_str());
+    for (mode, expected) in [
+        (CodexSourceMode::Verified, "legacy"),
+        (CodexSourceMode::Shadow, "shadow"),
+    ] {
+        for (logical, channel) in [
+            (CANARY_TMUX, CANARY_CHANNEL),
+            ("ordinary-herdr-native", CANARY_CHANNEL + 1),
+        ] {
+            SOURCE_MODE_TEST.set(Some(mode));
+            let admitted = codex_herdr_launch_admissible().unwrap();
+            assert_eq!(admitted.policy, expected);
+            let prepared = PreparedIncarnation::prepare_at(
+                "codex",
+                logical,
+                Some(channel),
+                None,
+                false,
+                Some(root.path().join("sessions")),
+            )
+            .unwrap();
+            let before = std::fs::read(&prepared.path).unwrap();
+            SOURCE_MODE_TEST.set(Some(CodexSourceMode::Invalid));
+            assert!(matches!(
+                codex_herdr_launch_admissible(),
+                Err(CodexHerdrLaunchRefused::SourceModeInvalid(
+                    "SourceModeInvalid"
+                ))
+            ));
+            prepare_codex_herdr_launch(&prepared, &admitted, &options, &overlay, root.path())
+                .unwrap();
+            let script = std::fs::read_to_string(session_temp_path(logical, "sh")).unwrap();
+            assert!(script.contains(&format!(
+                "export AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE={}\n",
+                shell_escape(expected)
+            )));
+            assert_eq!(std::fs::read(&prepared.path).unwrap(), before);
+            assert_eq!(
+                binding_context::execution_context("codex", &prepared.context.execution_nonce)
+                    .unwrap(),
+                prepared.context,
+            );
+        }
+    }
+}

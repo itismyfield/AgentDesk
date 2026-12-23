@@ -20,12 +20,6 @@ pub(crate) fn require_managed_with_program(
     managed_identity_with_program(session, program, budget).map(|_| ())
 }
 
-/// The creation-time identity of a session this runtime scope owns; anything else is refused.
-pub(crate) fn managed_identity(session: &str) -> Result<ManagedIdentity, String> {
-    validate_target(session).map_err(|e| e.to_string())?;
-    managed_identity_with_program(session, Path::new("tmux"), Duration::from_secs(3))
-}
-
 fn managed_identity_with_program(
     session: &str,
     program: &Path,

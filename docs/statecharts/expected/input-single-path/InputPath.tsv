@@ -87,8 +87,6 @@ input-single-path/InputPathReadyResumeRestartDurableTurn.cfg	InputPath	-	-
 input-single-path/InputPathReadyResumeRestartDurableTurnNoQuiet.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives,ReadyResumedIdleEventuallyReceives
 input-single-path/InputPathReadyResumeRestartGap.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyResumedIdleEventuallyReceives
 input-single-path/InputPathReadyResumeRestartPerson.cfg	InputPath	-	-
-input-single-path/InputPathReadyResumeRestartTmux.cfg	InputPath	-	-
-input-single-path/InputPathReadyResumeRestartTmuxBefore.cfg	InputPath	-	ReadyPendingEventuallyExecutes,ReadyRestartedIdleEventuallyReceives,ReadyResumedIdleEventuallyReceives
 input-single-path/InputPathReadySharedExpiryAfter.cfg	InputPath	-	-
 input-single-path/InputPathReadySharedExpiryBefore.cfg	InputPath	-	ReadySharedExpiryReleasesFront
 input-single-path/InputPathReadySuppressedCompact.cfg	InputPath	-	-

@@ -2,9 +2,8 @@ pub mod checkpoint;
 pub mod source_observation;
 
 use crate::services::session_host::{
-    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, current_tmux_owner_marker,
-    legacy_tmp_session_path, resolve_session_temp_path, session_temp_path,
-    with_tmux_source_authority,
+    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, legacy_tmp_session_path,
+    resolve_session_temp_path, session_temp_path, with_tmux_source_authority,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -279,86 +278,13 @@ pub fn install_codex_tui_runtime_binding(
     rollout_start_offset: Option<u64>,
     binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
 ) {
-    install_binding(tmux_session_name, rollout_start_offset, binding, false);
-}
-
-/// The launch path, whose first binding of an execution takes its cause from the launch context.
-/// Returns false when a hook already moved the pane past this tail's source.
-/// A cwd discovery is only a hint; the launch's current context and pinned source authorize it.
-pub fn publish_discovered_launch(
-    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    path: &Path,
-) -> Result<(), String> {
-    use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context as bc};
-    with_tmux_source_authority(&context.tmux_session, |authority| {
-        let current = bc::execution_context("codex", &context.execution_nonce)?;
-        if &current != context
-            || context.provider != "codex"
-            || context.launch_mode != "fresh"
-            || context.expected_native_session_id.is_some()
-            || context.first_prompt_digest.is_none()
-            || context.owner_runtime_root != current_tmux_owner_marker()
-            || bc::observe_spawn_nonce_marker(authority.session())
-                != bc::SpawnNonceMarker::Known(context.execution_nonce.clone())
-            || context.channel_id.is_none()
-            || dedupe::owner_channel_for_tmux_session(authority.session()) != context.channel_id
-        {
-            return Err("Codex discovery no longer names the current fresh execution".into());
-        }
-        let id = super::rollout_index::read_rollout_session_meta(path)
-            .and_then(|meta| meta.id)
-            .ok_or("Codex discovered rollout has no native session")?;
-        let source = source_observation::verify_codex_hook_source(
-            context
-                .provider_root
-                .as_deref()
-                .ok_or("Codex launch has no pinned sessions root")?,
-            &source_observation::CodexHookSourceClaim {
-                session_id: &id,
-                transcript_path: Some(path),
-                expected_source: source_observation::CodexRolloutSource::Cli,
-            },
-        )
-        .map_err(|error| format!("Codex discovery source rejected: {error:?}"))?;
-        if source.created_at.is_none_or(|at| at < context.created_at) {
-            return Err("Codex discovered source predates its fresh execution".into());
-        }
-        let binding = dedupe::TuiRuntimeBinding::codex(
-            &source.rollout_path,
-            Some(source.session_id),
-            0,
-            (None, None),
-        );
-        if !install_binding_under_source_authority(authority, Some(0), binding, true, true) {
-            return Err("Codex discovery publication was refused".into());
-        }
-        Ok(())
-    })
-}
-
-pub fn install_launched_codex_tui_runtime_binding(
-    tmux_session_name: &str,
-    rollout_start_offset: Option<u64>,
-    binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-) -> bool {
-    install_binding(tmux_session_name, rollout_start_offset, binding, true)
-}
-
-fn install_binding(
-    tmux_session_name: &str,
-    rollout_start_offset: Option<u64>,
-    binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    launched: bool,
-) -> bool {
     with_tmux_source_authority(tmux_session_name, |authority| {
-        install_binding_under_source_authority(
+        install_codex_tui_runtime_binding_under_source_authority(
             authority,
             rollout_start_offset,
             binding,
-            launched,
-            false,
         )
-    })
+    });
 }
 
 pub fn install_codex_tui_runtime_binding_under_source_authority(

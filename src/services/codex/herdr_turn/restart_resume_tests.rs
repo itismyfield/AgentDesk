@@ -310,6 +310,31 @@ mod greeting {
         (source, line)
     }
 
+    #[test]
+    fn fresh_start_selects_its_hook_source_not_a_newer_direct_rollout() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let runtime = crate::config::runtime_root().unwrap();
+        let _bindings = BindingRoot::enter(&runtime);
+        let nonce = "223344556677889900aabbccddeeff11";
+        let (source, _) = record_source(&runtime, nonce, None, |_| None);
+        let other_id = uuid::Uuid::new_v4().to_string();
+        let other = source
+            .path
+            .with_file_name(format!("rollout-{other_id}.jsonl"));
+        let now = chrono::Utc::now() + chrono::Duration::seconds(1);
+        let header = serde_json::json!({
+            "type":"session_meta", "timestamp":now, "payload":{
+                "id":other_id,"timestamp":now,"source":"cli","cwd":"/tmp","originator":"codex_cli_rs"
+            }
+        });
+        std::fs::write(&other, format!("{header}\n")).unwrap();
+        assert_ne!(source.path, other);
+        let current = verified_start(CHANNEL, &owner().logical_key, nonce).unwrap();
+        assert_eq!(current, (source, 0));
+        assert!(verified_start(CHANNEL, &owner().logical_key, ENDED_NONCE).is_err());
+        assert!(verified_start(CHANNEL, "foreign-logical-key", nonce).is_err());
+    }
+
     fn launch(row: &HostedRecord, greeting: bool) -> HerdrLaunch {
         launch_owing(row, greeting, None).unwrap()
     }

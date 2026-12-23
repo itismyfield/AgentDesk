@@ -140,7 +140,7 @@ fn backlog(fixture: &Fixture, count: usize) -> (Vec<SourceId>, chrono::DateTime<
 const MEMORY_PANE: &str = "AgentDesk-codex-observation-memory";
 const CONFIG_PANE: &str = "AgentDesk-codex-observation-config";
 
-fn mapped_live_panes(fixture: &Fixture) {
+fn map_unrelated_logical_names(fixture: &Fixture) {
     use std::io::Write;
     let root = crate::config::runtime_root().unwrap();
     let mut config = std::fs::OpenOptions::new()
@@ -169,10 +169,6 @@ fn mapped_live_panes(fixture: &Fixture) {
             "no durable file for {pane}"
         );
     }
-    std::fs::write(fixture.bin.path().join("tmux"), format!(
-        "#!/bin/sh\n[ \"$1\" = -u ] && shift\ncase \"$1\" in list-sessions) printf '%s\\n' '{}' '{}' '{}' '{}' ;; esac\nexit 0\n",
-        panes[0], panes[1], panes[2], panes[3]
-    )).unwrap();
 }
 
 async fn assert_sweep(fixture: &Fixture, shared: Arc<SharedData>, count: usize, configured: bool) {
@@ -257,9 +253,9 @@ async fn assert_sweep(fixture: &Fixture, shared: Arc<SharedData>, count: usize, 
 }
 
 #[test]
-fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect() {
-    run_sweep(true, WAIT_CAP, |runtime| {
-        let fixture = Fixture::new(false);
+fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect_pg() {
+    run_sweep(false, WAIT_CAP * 3, |runtime| {
+        let fixture = Fixture::new();
         let mut old = fixture.context.clone();
         old.execution_nonce = "b".repeat(32);
         old.created_at -= chrono::TimeDelta::seconds(1);
@@ -270,12 +266,21 @@ fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect(
             legacy.as_object_mut().unwrap().remove(field);
         }
         std::fs::write(&pending.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        let shared = fixture.shared(None);
+        let hosted = runtime.block_on(fixture.connect_test_pool_hosted());
         let prepared = runtime
-            .block_on(prepare(&HealthRegistry::new(), shared.clone(), CHANNEL))
+            .block_on(prepare(
+                &HealthRegistry::new(),
+                hosted.shared.clone(),
+                CHANNEL,
+            ))
             .expect("an older unbound resume is superseded by the current pane marker");
         let observed = fixture.observe(&prepared).unwrap();
-        let host = census::host_inventory(None, &prepared.tmux).unwrap();
+        let host = census::host_inventory(
+            session_host::herdr_endpoints(),
+            Some(PHYSICAL),
+            &prepared.tmux,
+        )
+        .unwrap();
         let marker = session_host::session_temp_path(&prepared.tmux, "spawn_nonce");
         for value in [None, Some(old.execution_nonce.as_str()), Some("")] {
             match value {
@@ -283,14 +288,8 @@ fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect(
                 Some(value) => std::fs::write(&marker, value).unwrap(),
             }
             assert_eq!(
-                census::read(
-                    &shared,
-                    &observed.target,
-                    &fixture.context,
-                    &observed.events,
-                    &host
-                )
-                .unwrap_err(),
+                census::read(&observed.target, &fixture.context, &observed.events, &host)
+                    .unwrap_err(),
                 "prepared or unaccounted launch context"
             );
         }
@@ -299,135 +298,151 @@ fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect(
         equal.created_at = fixture.context.created_at;
         std::fs::write(&pending.path, serde_json::to_vec(&equal).unwrap()).unwrap();
         assert_eq!(
-            census::read(
-                &shared,
-                &observed.target,
-                &fixture.context,
-                &observed.events,
-                &host
-            )
-            .unwrap_err(),
+            census::read(&observed.target, &fixture.context, &observed.events, &host).unwrap_err(),
             "prepared or unaccounted launch context"
         );
         std::fs::write(&pending.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        runtime.block_on(assert_sweep(&fixture, shared, 2, false));
+        runtime.block_on(async {
+            sweep_with_quiet(&fixture, hosted.shared.clone(), 2, false).await;
+            hosted.finish().await;
+        });
     });
+}
+
+async fn sweep_with_quiet(
+    fixture: &Fixture,
+    shared: Arc<SharedData>,
+    count: usize,
+    configured: bool,
+) {
+    let (entered_quiet, mut quiet) = tokio::sync::mpsc::unbounded_channel();
+    tokio::join!(
+        async {
+            let _quiet = transition_hooks::on_quiet(move || entered_quiet.send(()).unwrap());
+            assert_sweep(fixture, shared, count, configured).await;
+        },
+        async {
+            while await_within(quiet.recv(), WAIT_CAP).await.is_some() {
+                tokio::time::pause();
+                tokio::time::advance(RETIRE_QUIET).await;
+                tokio::time::resume();
+            }
+        }
+    );
 }
 
 #[test]
 fn pg_codex_native_configured_herdr_sweep_retires_aged_backlog() {
     run_sweep(false, WAIT_CAP * 3, |runtime| {
-        let fixture = Fixture::new(true);
-        let _node = crate::config::session_hosts::force_for_test(
-            Some("test-node"),
-            &[(CHANNEL, "test-node")],
-        );
-        let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
-        rig.show_panes(&["w1-1"]);
-        let _registry = rig.registry_as_on_this_thread(
-            "test-node",
-            "test-node-endpoint",
-            rig.socket(),
-            "agentdesk",
-        );
+        let fixture = Fixture::new();
         runtime.block_on(async {
-            let db=crate::db::test_postgres_db::TestPostgresDb::create().await;
-            let pool=db.connect_and_migrate().await;
-            let shared=fixture.shared(Some(pool.clone()));
-            let mut owner=crate::db::dispatched_sessions::hosted_execution::test_support::owner(&CHANNEL.to_string());
-            owner.provider="codex".into();owner.discord_token_hash=shared.token_hash.clone();owner.logical_key=fixture.context.tmux_session.clone();owner.runtime_root=fixture.context.owner_runtime_root.clone();
-            let mut record=crate::db::dispatched_sessions::hosted_execution::test_support::record(&owner,&fixture.context.execution_nonce,crate::db::dispatched_sessions::hosted_execution::HostedState::Bound);
-            let location=record.location.as_mut().unwrap();location.pane_id="w1-1".into();location.endpoint_config_key="test-node-endpoint".into();location.socket_addr=rig.socket().display().to_string();
-            record.expected.as_mut().unwrap().binding_provider="codex".into();
-            let key=format!("codex/{}/test-node:{}",shared.token_hash,fixture.context.tmux_session);
-            sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)").bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(serde_json::to_value(record).unwrap()).execute(&pool).await.unwrap();
-            let (entered_quiet, mut quiet) = tokio::sync::mpsc::unbounded_channel();
-            tokio::join!(
-                async {
-                    let _quiet = transition_hooks::on_quiet(move || entered_quiet.send(()).unwrap());
-                    assert_sweep(&fixture, shared, 2, true).await;
-                },
-                async {
-                    // The sweep is waiting for the actor at this point, outside PG and Herdr I/O.
-                    while await_within(quiet.recv(), WAIT_CAP).await.is_some() {
-                        tokio::time::pause();
-                        tokio::time::advance(RETIRE_QUIET).await;
-                        tokio::time::resume();
-                    }
-                },
+            let hosted = fixture.connect_test_pool_hosted().await;
+            sweep_with_quiet(&fixture, hosted.shared.clone(), 2, true).await;
+            assert!(
+                hosted.rig.sends().is_empty(),
+                "retention never sends terminal input"
             );
-            pool.close().await;drop(db);
+            hosted.finish().await;
         });
-        assert!(
-            rig.sends().is_empty(),
-            "retention never sends terminal input"
-        );
     });
 }
 
 #[test]
-fn codex_twenty_reader_backlog_retires_after_complete_retention_evidence() {
-    run_sweep(true, WAIT_CAP, |runtime| {
-        let fixture = Fixture::new(false);
-        mapped_live_panes(&fixture);
+fn codex_twenty_reader_backlog_retires_after_complete_retention_evidence_pg() {
+    run_sweep(false, WAIT_CAP * 3, |runtime| {
+        let fixture = Fixture::new();
+        map_unrelated_logical_names(&fixture);
         runtime.block_on(async {
+            let hosted = fixture.connect_test_pool_hosted().await;
             let started = tokio::time::Instant::now();
-            assert_sweep(&fixture, fixture.shared(None), 19, false).await;
+            sweep_with_quiet(&fixture, hosted.shared.clone(), 19, false).await;
             assert!(started.elapsed() >= RETIRE_QUIET * 38);
+            assert!(hosted.rig.sends().is_empty());
+            hosted.finish().await;
         });
     });
 }
 
 #[test]
-fn codex_twenty_readers_survive_watcher_and_pane_census_skips() {
+fn codex_twenty_readers_survive_missing_owner_and_extra_pane_census_pg() {
     for (old, elapsed) in [(2, 60), (2, 3600), (2, 7200), (19, 60)] {
-        for component in ["watcher_binding", "pane_census"] {
-            let fixture = Fixture::new(false);
+        for component in ["hosted_execution", "host_inventory"] {
+            let fixture = Fixture::new();
             let (sources, _) = backlog(&fixture, old);
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
-                .start_paused(true)
                 .build()
                 .unwrap();
             runtime.block_on(async {
-            let shared = if component == "watcher_binding" {
-                crate::services::discord::make_shared_data_for_tests_with_storage(None)
-            } else {
-                let tmux = fixture.bin.path().join("tmux");
-                std::fs::write(tmux, format!(
-                    "#!/bin/sh\n[ \"$1\" = -u ] && shift\ncase \"$1\" in list-sessions) printf '%s\\n' '{}' 'AgentDesk-unassigned-observation-test' ;; esac\nexit 0\n",
-                    fixture.context.tmux_session
-                )).unwrap();
-                fixture.shared(None)
-            };
-            shared.settings.write().await.allowed_channel_ids = vec![CHANNEL];
-            let registry = HealthRegistry::new();
-            registry.register("codex".into(), shared).await;
-            let (_, cursors, reading, health) = with_ready_codex_backlog(
-                sources, fixture.context.tmux_session.clone(), false,
-                std::time::Duration::from_secs(elapsed) + WAIT_CAP,
-                |ready, _| async move {
-                    assert_eq!(test_support::codex_sweep_for_test(&registry, &ready, CHANNEL).await.unwrap_err(), "no Codex Inspect was sent");
-                    tokio::time::advance(std::time::Duration::from_secs(elapsed)).await;
-                    assert_eq!(test_support::codex_sweep_for_test(&registry, &ready, CHANNEL).await.unwrap_err(), "no Codex Inspect was sent");
-                    assert_eq!(test_support::codex_skips_for_test(), std::collections::BTreeMap::from([
-                        (format!("codex_context_unavailable:{component}"), 1)
-                    ]));
+                let hosted = fixture.connect_test_pool_hosted().await;
+                if component == "hosted_execution" {
+                    dedupe::withhold_herdr_execution(
+                        &fixture.context.tmux_session,
+                        Some(&fixture.context.execution_nonce),
+                    );
+                } else {
+                    hosted.rig.show_panes(&[PHYSICAL, "w1-2"]);
                 }
-            ).await;
-            // The writer count stays low while a separate reason exposes retained reader pressure.
-            assert_eq!(reading, Some(1), "component={component}");
-            assert_eq!(health.current_at(std::time::Instant::now()).contains(&format!("tui_o:reader_retention_stalled:{CHANNEL}")), old > 3 || elapsed >= 7200, "component={component}, old={old}, elapsed={elapsed}");
-            assert_eq!(cursors.len(), old + 1);
-            assert!(cursors.iter().all(|cursor| !cursor.retired && cursor.transition_cleanup.is_none()), "component={component}");
-        });
+                let registry = HealthRegistry::new();
+                registry
+                    .register("codex".into(), hosted.shared.clone())
+                    .await;
+                let (_, cursors, reading, health) = with_ready_codex_backlog(
+                    sources,
+                    fixture.context.tmux_session.clone(),
+                    false,
+                    WAIT_CAP * 3,
+                    |ready, _| async move {
+                        assert_eq!(
+                            test_support::codex_sweep_for_test(&registry, &ready, CHANNEL)
+                                .await
+                                .unwrap_err(),
+                            "no Codex Inspect was sent"
+                        );
+                        tokio::time::pause();
+                        tokio::time::advance(std::time::Duration::from_secs(elapsed)).await;
+                        tokio::time::resume();
+                        assert_eq!(
+                            test_support::codex_sweep_for_test(&registry, &ready, CHANNEL)
+                                .await
+                                .unwrap_err(),
+                            "no Codex Inspect was sent"
+                        );
+                        assert_eq!(
+                            test_support::codex_skips_for_test(),
+                            std::collections::BTreeMap::from([(
+                                format!("codex_context_unavailable:{component}"),
+                                1
+                            )])
+                        );
+                    },
+                )
+                .await;
+                assert_eq!(reading, Some(1), "component={component}");
+                assert_eq!(
+                    health
+                        .current_at(std::time::Instant::now())
+                        .contains(&format!("tui_o:reader_retention_stalled:{CHANNEL}")),
+                    old > 3 || elapsed >= 7200,
+                    "component={component}, old={old}, elapsed={elapsed}"
+                );
+                assert_eq!(cursors.len(), old + 1);
+                assert!(
+                    cursors
+                        .iter()
+                        .all(|cursor| !cursor.retired && cursor.transition_cleanup.is_none()),
+                    "component={component}"
+                );
+                assert!(hosted.rig.sends().is_empty());
+                hosted.finish().await;
+            });
         }
     }
 }
 
 async fn unproven_canary(young: bool, regrow: bool, configured: bool) {
     let stable_age = std::time::Duration::from_secs(24 * 60 * 60);
-    let fixture = Fixture::new(false);
+    let fixture = Fixture::new();
     let (sources, _) = backlog(&fixture, 4);
     let now = std::time::SystemTime::now();
     for (index, source) in sources[..4].iter().enumerate() {
@@ -505,7 +520,7 @@ fn herdr_two_smoke_sources_retire_after_herdr_silence_and_clear_health() {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let fixture = Fixture::new(false);
+            let fixture = Fixture::new();
             let (sources, _) = backlog(&fixture, 2);
             for source in &sources[..2] {
                 let file = std::fs::File::options()

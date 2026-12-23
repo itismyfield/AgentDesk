@@ -8,14 +8,16 @@ mod binding_access;
 mod codex_cursor;
 pub use codex_cursor::exports::*;
 mod codex_policy;
+pub(crate) use codex_policy::herdr_bootstrap_pin;
 pub use codex_policy::{
-    clear_relaunch, codex_verified_channel_delivery_allowed, codex_verified_channel_requires_proof,
-    codex_verified_events_allowed, codex_verified_hold_detail, codex_verified_hold_reason,
-    codex_verified_input_blocked, codex_verified_o_source_allowed, codex_verified_requires_proof,
-    codex_verified_requires_proof_under_source_authority, codex_verified_source_allowed,
-    codex_verified_source_allowed_under_source_authority,
+    codex_verified_channel_delivery_allowed, codex_verified_channel_requires_proof,
+    codex_verified_events_allowed, codex_verified_input_blocked, codex_verified_o_source_allowed,
+    codex_verified_requires_proof, codex_verified_requires_proof_under_source_authority,
+    codex_verified_source_allowed, codex_verified_source_allowed_under_source_authority,
 };
 mod codex_hook;
+#[cfg(unix)]
+pub use binding_access::evict_tmux_mirror_if_current_under_source_authority;
 pub use binding_access::register_provider_session;
 use binding_access::same_runtime_source;
 pub use binding_access::{
@@ -23,18 +25,13 @@ pub use binding_access::{
     runtime_binding_for_tmux_session, runtime_binding_for_tmux_session_under_source_authority,
     runtime_bindings_for_kind, runtime_observation_under_source_authority,
 };
-#[cfg(unix)]
-pub use binding_access::{
-    evict_previous_tmux_mirror_under_source_authority,
-    evict_tmux_mirror_if_current_under_source_authority,
-};
 pub mod codex_verified;
 #[cfg(test)]
 pub(crate) use codex_hook::SHADOW_IO_CALLS;
 pub use codex_hook::{
     codex_tail_source_retired, codex_tui_binding_is_subagent, observe_codex_herdr_hook,
-    observe_codex_hook, observe_codex_shadow, publish_unless_codex_tail_retired,
-    register_codex_herdr_placeholder, register_launched_tmux_runtime_binding,
+    observe_codex_hook, observe_codex_shadow, register_codex_herdr_placeholder,
+    register_launched_tmux_runtime_binding,
     register_launched_tmux_runtime_binding_under_source_authority,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -43,9 +40,8 @@ pub use codex_verified::{
     set_permission_for_tests as set_codex_delivery_permission_for_tests,
 };
 pub use codex_verified::{
-    channel_allowed_under_source_authority as codex_verified_channel_allowed_under_source_authority,
-    codex_verified_discovered_channel, observe_verified_codex_hook,
-    recover_discovered_codex_binding, recover_discovered_codex_binding_under_source_authority,
+    observe_verified_codex_hook, recover_discovered_codex_binding,
+    recover_discovered_codex_binding_under_source_authority,
     resolve_registered_claims as resolve_codex_claims,
 };
 pub mod pane_registration;

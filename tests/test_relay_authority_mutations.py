@@ -25,20 +25,14 @@ CONTRACT_MANIFEST = Path("scripts/relay_authority_contract_targets.json")
 TERMINAL_HANDOFF = Path("src/services/discord/session_relay_sink/terminal_handoff.rs")
 SESSION_RELAY_SINK = Path("src/services/discord/session_relay_sink.rs")
 # Both S4 fence rows live in the engine-owned registry module.
-WATCHER_FENCES = Path("src/services/discord/health/relay_state.rs")
-DESTRUCTIVE_CANCEL_GATE = Path("src/services/discord/destructive_cancel_gate.rs")
 # Every file the script mutates; it backs up and hash-verifies all of them on
 # every row, so the fixture tree has to carry the whole set.
 MUTATION_FILES = (
     TERMINAL_HANDOFF,
     SESSION_RELAY_SINK,
-    WATCHER_FENCES,
-    DESTRUCTIVE_CANCEL_GATE,
 )
-# #5071 relay-tail S4 raised this from four and its r2 repair added S4-m7; the
-# declared condition-3 floor stays four.
-MUTATION_COUNT = 7
-MUTATION_NAMES = ("M10", "M6", "M8", "anchor-drop", "S4-m5", "S4-m6", "S4-m7")
+MUTATION_COUNT = 4
+MUTATION_NAMES = ("M10", "M6", "M8", "anchor-drop")
 PR_WORKFLOW = Path(".github/workflows/ci-pr.yml")
 NIGHTLY_WORKFLOW = Path(".github/workflows/ci-nightly.yml")
 MUTATION_JOB = "relay_authority_mutations"
@@ -48,17 +42,11 @@ FILTER_ID = "filter"
 FILTER_NAME = "relay_authority_mutation_sources"
 WIRING_ID = "mutation_wiring"
 WIRING_SCRIPT = "scripts/relay_mutation_wiring_digest.py"
-# The file that DEFINES each row's judging test. Six of the seven rows are
-# judged from a file they do not mutate, so #5997's CI filter has to select
-# these as well: a diff that only weakens a judge must still run the gate.
 JUDGE_FILES = {
     "M10": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
     "M6": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
     "M8": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
     "anchor-drop": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
-    "S4-m5": "src/services/discord/tui_direct_pending_start/tests.rs",
-    "S4-m6": "src/services/discord/destructive_cancel_gate.rs",
-    "S4-m7": "src/services/discord/tmux_watcher_registry_restore_tests.rs",
 }
 # The gate's own wiring: editing either can change what the step proves. ci-pr.yml
 # itself is judged by the digest step, which compares only the relay jobs' resolved YAML.
@@ -517,9 +505,9 @@ exit 101
         self.assertEqual(
             [line.rsplit(" --logfile ", 1)[0] for line in lines if line.startswith("ARGV ")],
             [
-                f"ARGV test --offline --lib {target}{' -p adk-discord' if name in ('S4-m5', 'S4-m6') else ''}"
+                f"ARGV test --offline --lib {target}"
                 " -- --exact --test-threads=1 --no-capture"
-                for name, target in zip(MUTATION_NAMES, targets, strict=True)
+                for target in targets
             ],
         )
 
@@ -534,8 +522,15 @@ exit 101
         root = self.copy_fixture()
         cargo = root / "fake-bin/cargo"
         cargo.parent.mkdir()
+        path = root / MUTATION_SCRIPT
+        script = path.read_text(encoding="utf-8")
+        prefix, anchor = script.split('  anchor-drop "$SESSION_RELAY_SINK"', 1)
+        target = "relay_deliver_preserves_tail_anchor_and_observes_persisted_proof'\n"
+        self.assertEqual(anchor.count(target), 1)
+        path.write_text(prefix + '  anchor-drop "$SESSION_RELAY_SINK"' +
+                        anchor.replace(target, target.rstrip() + " adk-discord\n"), encoding="utf-8")
         shard = {
-            "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": str(MUTATION_NAMES.index("S4-m6")),
+            "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": str(MUTATION_NAMES.index("anchor-drop")),
             "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": str(MUTATION_COUNT),
         }
         for log, code, rc in (
@@ -557,7 +552,7 @@ exit 101
                 cargo.chmod(0o755)
                 result = self.run_script_with_fake_cargo(root, cargo, extra_env=shard)
                 self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
-                self.assertEqual("MUTATION_RESULT mutation=S4-m6 status=KILLED" in result.stdout, rc == 0)
+                self.assertEqual("MUTATION_RESULT mutation=anchor-drop status=KILLED" in result.stdout, rc == 0)
 
     def test_cache_proof_still_trips_on_a_cached_tree(self) -> None:
         root = self.copy_fixture()
@@ -706,7 +701,7 @@ exit 101
                         "", script, count=1, flags=re.M | re.S,
                     )
                     self.assertEqual(replacements, 1)
-                    error = "ERROR mutation row count=6 expected=7"
+                    error = "ERROR mutation row count=3 expected=4"
                 else:
                     old = '\n  M6 "$TERMINAL_HANDOFF"'
                     self.assertEqual(script.count(old), 1)
@@ -744,16 +739,16 @@ exit 101
     def test_survivor_in_one_shard_fails_that_shard(self) -> None:
         root = self.copy_fixture()
         runner = self.write_runner(
-            root, 'if [[ "$1" == "S4-m5" ]]; then\n' + SURVIVED_RUNNER + "fi\n" + KILLED_RUNNER,
+            root, 'if [[ "$1" == "anchor-drop" ]]; then\n' + SURVIVED_RUNNER + "fi\n" + KILLED_RUNNER,
         )
         result = self.run_script(root, runner, {
             "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": "1",
-            "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": "3",
+            "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": "2",
         })
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("MUTATION_SHARD index=1 total=3 count=2 ids=M6,S4-m5", result.stdout)
+        self.assertIn("MUTATION_SHARD index=1 total=2 count=2 ids=M6,anchor-drop", result.stdout)
         self.assertIn("MUTATION_RESULT mutation=M6 status=KILLED", result.stdout)
-        self.assertIn("MUTATION_RESULT mutation=S4-m5 status=SURVIVED", result.stderr)
+        self.assertIn("MUTATION_RESULT mutation=anchor-drop status=SURVIVED", result.stderr)
         self.assertNotIn("MUTATION_SUMMARY", result.stdout)
         self.assert_sources_restored(self, root)
 
@@ -919,18 +914,8 @@ class MutationPathFilterContractTests(unittest.TestCase):
         self.assertNotIn(PR_WORKFLOW.as_posix(), self.patterns)
 
     def test_the_fixture_owners_are_read_off_the_judges_not_restated(self) -> None:
-        """The equality above is only a real comparison while this derivation
-        finds something: a regex that matched nothing would make the fixture
-        group vanish from both sides at once. These three are the demonstrated
-        channels -- `delivery_orchestration_tests.rs` builds the M6/M8/M10
-        verdicts from `terminal_frame_offset` in a file it never mutates,
-        S4-m5's judge takes its post-gate hook out of `tui_direct_pending_start.rs` the
-        same way, and S4-m7's judge takes `TerminalDeliveryFence` out of
-        `tmux_watcher_registry.rs`."""
         owners = judge_fixture_owners()
         self.assertIn("src/services/discord/session_relay_sink/tests.rs", owners)
-        self.assertIn("src/services/discord/tui_direct_pending_start.rs", owners)
-        self.assertIn("src/services/discord/tmux_watcher_registry.rs", owners)
         self.assertTrue(owners.issubset(set(self.patterns)), sorted(owners))
 
     def test_the_judges_this_fixture_copies_are_the_manifest_judges(self) -> None:
@@ -951,7 +936,7 @@ class MutationPathFilterContractTests(unittest.TestCase):
 
     def test_each_row_is_judged_from_a_file_the_filter_selects(self) -> None:
         """The mutated file and the file defining the test that grades it are
-        different for six of the seven rows; both have to select the lane."""
+        different for all four rows; both have to select the lane."""
         manifest = json.loads((REPO_ROOT / CONTRACT_MANIFEST).read_text(encoding="utf-8"))
         for row in manifest["condition3_mutations"]:
             with self.subTest(mutation=row["name"]):

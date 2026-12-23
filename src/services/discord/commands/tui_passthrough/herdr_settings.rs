@@ -62,9 +62,9 @@ pub(in crate::services::discord::commands) async fn dormant(
     ) {
         (HostedLookup::Missing, _) => true,
         (HostedLookup::Found(row), Some(pool)) if matches!(row.record, HostedRecord::Known(_)) => {
-            let key = (row.session_key(), None);
-            crate::services::turn_host::session_start_is_cold(pool, &provider, channel.get(), key)
-                .await
+            use crate::services::turn_host::{ExecutionMode, session_start_is_cold};
+            let (key, mode) = (row.session_key(), ExecutionMode::Interactive);
+            session_start_is_cold(pool, &provider, channel.get(), key, mode).await
         }
         _ => false,
     }

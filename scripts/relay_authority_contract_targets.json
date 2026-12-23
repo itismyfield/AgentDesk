@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "condition3_mutations_present": true,
-  "condition3_mutations_comment": "The fixed mutation rows scripts/run_relay_authority_mutations.sh runs, in order. check_relay_authority_contract.py --check-manifest requires the script MUTATION_FILES to equal these files and the PR path filter to select every file and judge (the file defining the target test); tests/test_relay_authority_mutations.py runs the script and compares the MUTATION_RESULT names, mutated files and named targets against this list. The declared floor stays four; S4-m5/S4-m6 are the #5071 relay-tail S4 destructive-fence rows and S4-m7 is its r2 repair row, which reopens the fence's judge/commit window instead of neutering the verdict.",
+  "condition3_mutations_comment": "The fixed mutation rows scripts/run_relay_authority_mutations.sh runs, in order. check_relay_authority_contract.py --check-manifest requires the script MUTATION_FILES to equal these files and the PR path filter to select every file and judge (the file defining the target test); tests/test_relay_authority_mutations.py runs the script and compares the MUTATION_RESULT names, mutated files and named targets against this list. The four remaining independent shell mutations are required. The watcher registry, foreign demotion, and destructive reprobe actions no longer exist; their old mutants cannot grade the current receipt path.",
   "condition3_mutations": [
     {
       "name": "M10",
@@ -26,24 +26,6 @@
       "file": "src/services/discord/session_relay_sink.rs",
       "target": "services::discord::session_relay_sink::delivery_orchestration_tests::relay_deliver_preserves_tail_anchor_and_observes_persisted_proof",
       "judge": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs"
-    },
-    {
-      "name": "S4-m5",
-      "file": "src/services/discord/health/relay_state.rs",
-      "target": "services::discord::tui_direct_pending_start::tests::stale_foreign_demote_refuses_only_a_live_identity_matched_delivery_lease",
-      "judge": "src/services/discord/tui_direct_pending_start/tests.rs"
-    },
-    {
-      "name": "S4-m6",
-      "file": "src/services/discord/destructive_cancel_gate.rs",
-      "target": "services::discord::destructive_cancel_gate::tests::terminal_envelope_does_not_outrank_relay_frontier_progress_on_reprobe",
-      "judge": "src/services/discord/destructive_cancel_gate.rs"
-    },
-    {
-      "name": "S4-m7",
-      "file": "src/services/discord/health/relay_state.rs",
-      "target": "services::discord::tmux_watcher_registry_restore_tests::delivery_fence_judgment_and_destruction_are_atomic_against_a_racing_acquire",
-      "judge": "src/services/discord/tmux_watcher_registry_restore_tests.rs"
     }
   ],
   "authority_surface_comment": "Relay authority paths, each with the guards that protect it: a fixed mutation row, a named target lane run on every PR, a production entry test, or a known gap citing its issue. check_relay_authority_contract.py --check-manifest requires every path to exist, every guard to resolve (row file, active lane, a lib test the linux build compiles, #issue), and every mutation row and active lane to be declared. Authority cannot be decided from a path pattern, so new authority files are added here by review.",
@@ -67,10 +49,11 @@
     },
     {
       "path": "src/services/discord/session_relay_sink.rs",
-      "decides": "the tail anchor a relay delivery persists",
+      "decides": "the persisted tail anchor and that a captured terminal replays once after writer restart",
       "guards": [
         "mutation_row:anchor-drop",
-        "named_target:t1-sink-terminal-handoff"
+        "named_target:t1-sink-terminal-handoff",
+        "named_target:t5-native-recovered-terminal-once"
       ]
     },
     {
@@ -78,57 +61,6 @@
       "decides": "whether the session-bound sink may own terminal delivery and the delivery lease it holds",
       "guards": [
         "named_target:t1-sink-terminal-handoff"
-      ]
-    },
-    {
-      "path": "src/services/discord/health/relay_state.rs",
-      "decides": "the destructive watcher fence against a live delivery lease",
-      "guards": [
-        "mutation_row:S4-m5",
-        "mutation_row:S4-m7"
-      ]
-    },
-    {
-      "path": "src/services/discord/destructive_cancel_gate.rs",
-      "decides": "whether a terminal envelope may outrank relay frontier progress on cancel",
-      "guards": [
-        "mutation_row:S4-m6"
-      ]
-    },
-    {
-      "path": "src/services/discord/tui_direct_pending_start.rs",
-      "decides": "the delivery lease fence for stale foreign watcher recovery",
-      "guards": [
-        "named_target:t4-foreign-recovery-delivery-fence"
-      ]
-    },
-    {
-      "path": "src/services/discord/tmux_watcher/rowless_delivery_authority.rs",
-      "decides": "whether a rowless soft terminal owes output (ledger frontier) and has a live delivery holder (lease)",
-      "guards": [
-        "named_target:t5-c1-rowless-terminal-ledger-and-lease"
-      ],
-      "note": "Not a fixed mutation row: this named target runs on every PR and kills by behaviour the ledger_owes_output polarity flip, Leased->Unleased, and dropping either the frontier or the lease lookup."
-    },
-    {
-      "path": "src/services/discord/tmux_watcher/terminal_relay_plan.rs",
-      "decides": "the soft-terminal direct-send plan built from the rowless authority",
-      "guards": [
-        "named_target:t5-c1-rowless-terminal-ledger-and-lease"
-      ]
-    },
-    {
-      "path": "src/services/discord/tmux_watcher/turn_identity/soft_terminal_authority.rs",
-      "decides": "which turn identity a soft terminal frame belongs to",
-      "guards": [
-        "named_target:t5-c1-rowless-terminal-ledger-and-lease"
-      ]
-    },
-    {
-      "path": "src/services/discord/tmux_watcher/streaming_status_tick.rs",
-      "decides": "that a recovered native preview terminal stays one visible copy",
-      "guards": [
-        "named_target:t5-native-recovered-preview-terminal"
       ]
     },
     {
@@ -173,17 +105,18 @@
     },
     {
       "path": "src/services/discord/tui_prompt_relay/synthetic_start.rs",
-      "decides": "whether a finished synthetic owner is reclaimed when a new TUI-direct turn claims the channel",
+      "decides": "which exact dormant allocation may enter the actor handoff",
       "guards": [
-        "entry_test:services::discord::tui_prompt_relay::synthetic_start::stale_reclaim::claim_entry_tests::stale_synthetic_owner_finalized_row_reclaims_for_new_turn"
+        "named_target:t5-dormant-exact-episode"
       ]
     },
     {
-      "path": "src/services/discord/tui_prompt_relay/synthetic_start/stale_reclaim.rs",
-      "decides": "which stale synthetic mailbox owner may be released",
+      "path": "src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs",
+      "decides": "whether a dormant row can reclaim its matching actor without touching a foreign owner or replacement source",
       "guards": [
-        "entry_test:services::discord::tui_prompt_relay::synthetic_start::stale_reclaim::claim_entry_tests::stale_synthetic_owner_finalized_row_reclaims_for_new_turn"
-      ]
+        "named_target:t5-dormant-exact-episode"
+      ],
+      "note": "The named witness rejects foreign episode and source changes without mutating the row or mailbox, then accepts the exact episode once. It is not a destructive re-probe or live progress test."
     },
     {
       "path": "src/services/discord/turn_finalizer/episode.rs",
@@ -218,12 +151,26 @@
       "note": "Route tests reach the repair handler but none seeds a queue, so the queue gate is unproven; the queue-preservation test lands with the #5996 repair rewrite."
     },
     {
-      "path": "src/services/discord/tmux_watcher.rs",
-      "decides": "that the root watcher loop consults cancel_yields_before_delivery before delivering",
+      "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/rowless_receipt.rs",
+      "decides": "whether the exact receipt makes rowless terminal publication redundant",
       "guards": [
-        "known_gap:#4229"
+        "named_target:t5-c1-rowless-terminal-receipt"
       ],
-      "note": "No test drives the root watcher loop, so only the predicate body is tested; covering the wiring waits for the loop decomposition."
+      "note": "The named tests exercise exact receipt dominance, opposite stale and uncovered cases, partial acknowledgement recovery, and I/O refusal. The old managed watcher ledger and lease probe was removed with its callers."
+    },
+    {
+      "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue.rs",
+      "decides": "whether an unmatched or failed receipt still blocks or requires publication",
+      "guards": [
+        "named_target:t5-c1-rowless-terminal-receipt"
+      ]
+    },
+    {
+      "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs",
+      "decides": "whether foreign terminal custody can acknowledge covered output and retry a partially acknowledged copy",
+      "guards": [
+        "named_target:t5-c1-rowless-terminal-receipt"
+      ]
     }
   ],
   "lanes": [
@@ -270,21 +217,6 @@
       "reason": "No T3 contract target exists yet: durable turn_nonce values are persisted, but the execution registry and contract/registry admission wiring that T3 will add do not exist."
     },
     {
-      "name": "t4-foreign-recovery-delivery-fence",
-      "boundary": "T4",
-      "status": "active",
-      "module": "services::discord::tui_direct_pending_start::tests",
-      "command": [
-        "cargo",
-        "test",
-        "--lib",
-        "--package=adk-discord",
-        "services::discord::tui_direct_pending_start::tests::stale_foreign_demote_refuses_only_a_live_identity_matched_delivery_lease"
-      ],
-      "minimum": 1,
-      "derivation": "S4-m5 selects the live, expired and foreign delivery lease cases in the active stale watcher recovery test."
-    },
-    {
       "name": "t5-s4-missing-row-cohort-lifecycle",
       "boundary": "T5",
       "status": "active",
@@ -320,7 +252,9 @@
       "status": "active",
       "module": "services::discord::turn_bridge::bridge_entry_persist::tests",
       "command": [
-        "cargo", "test", "--lib",
+        "cargo",
+        "test",
+        "--lib",
         "--package=adk-discord",
         "services::discord::turn_bridge::bridge_entry_persist::tests::entry_gate_matrix_over_outcome_and_anchor"
       ],
@@ -333,7 +267,9 @@
       "status": "active",
       "module": "services::discord::turn_bridge::bridge_entry_persist::tests",
       "command": [
-        "cargo", "test", "--lib",
+        "cargo",
+        "test",
+        "--lib",
         "--package=adk-discord",
         "services::discord::turn_bridge::bridge_entry_persist::tests::an_enforced_rowless_turn_without_an_anchor_sends_no_placeholder"
       ],
@@ -346,7 +282,9 @@
       "status": "active",
       "module": "services::discord::turn_bridge::bridge_entry_persist::tests",
       "command": [
-        "cargo", "test", "--lib",
+        "cargo",
+        "test",
+        "--lib",
         "--package=adk-discord",
         "services::discord::turn_bridge::bridge_entry_persist::tests::a_rowless_entry_patch_keeps_its_pre_persist_detached_locals"
       ],
@@ -354,38 +292,54 @@
       "derivation": "Existing #5902 test at 2554366addb110455b86e651e4e39ef702cd8ac0 exercises the real guarded store under an isolated temporary runtime root and checks Missing does not reconcile away the detached response. One named-test floor; CI owns actual enumeration and execution."
     },
     {
-      "name": "t5-c1-rowless-terminal-ledger-and-lease",
+      "name": "t5-c1-rowless-terminal-receipt",
       "boundary": "T5",
       "status": "active",
-      "module": "services::discord::tmux::tmux_watcher::terminal_relay_plan::soft_terminal_direct_send_authority_tests",
-      "command": [
-        "cargo", "test", "--lib",
-        "--package=adk-discord",
-        "services::discord::tmux::tmux_watcher::terminal_relay_plan::soft_terminal_direct_send_authority_tests"
-      ],
-      "minimum": 15,
-      "derivation": "#5881's final merge report at 49e44d44b869e597efac1075104bf99b953afe9b measured this existing module as 15 passed, including the real ledger/lease reader, Unknown frontier, Committed-vs-Leased, and the five exact-episode vetoes. That prior report motivates the floor; this candidate must independently enumerate and execute it in CI. Candidacy is not an exact terminal receipt or live end-to-end delivery guarantee."
-    },
-    {
-      "name": "t5-native-recovered-preview-terminal",
-      "boundary": "T5",
-      "status": "active",
-      "module": "services::discord::dl_tmux_watcher_test_host::native_collector_tests",
+      "module": "services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests",
       "command": [
         "cargo",
         "test",
         "--lib",
-        "services::discord::dl_tmux_watcher_test_host::native_collector_tests::recovered_native_preview_terminal"
+        "--package=adk-discord",
+        "services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::exact_receipt_rowless_terminal"
+      ],
+      "minimum": 4,
+      "derivation": "Four #5521 witnesses cover matching receipt dominance, stale and uncovered controls, partial acknowledgement retry, and receipt I/O failure. The retired watcher C1 tests do not count toward this new lane; CI must enumerate and execute it."
+    },
+    {
+      "name": "t5-native-recovered-terminal-once",
+      "boundary": "T5",
+      "status": "active",
+      "module": "services::discord::session_relay_sink::delivery_orchestration_tests::o_delivery_e2e_tests",
+      "command": [
+        "cargo",
+        "test",
+        "--lib",
+        "services::discord::session_relay_sink::delivery_orchestration_tests::o_delivery_e2e_tests::rowless_terminal_captured_before_writer_restart_is_delivered_once"
       ],
       "minimum": 1,
-      "derivation": "Bounded #5071 joined native collector regression prefix: recovered preview delivery, exact terminal receipt and visible-copy ownership. The floor includes recovered_native_preview_terminal_has_one_visible_copy; opposite controls share the same prefix. CI must enumerate and execute the tests; this registration does not claim local Cargo or live acceptance."
+      "derivation": "A captured rowless terminal survives writer restart and posts exactly once through the native sink. The prior preview watcher no longer exists. The named test count is source-derived; CI owns execution."
+    },
+    {
+      "name": "t5-dormant-exact-episode",
+      "boundary": "T5",
+      "status": "active",
+      "module": "services::discord::tui_prompt_relay::tests::fenced_admission_tests",
+      "command": [
+        "cargo",
+        "test",
+        "--lib",
+        "services::discord::tui_prompt_relay::tests::fenced_admission_tests::only_the_exact_dormant_episode_can_reacquire_its_existing_actor_slot"
+      ],
+      "minimum": 1,
+      "derivation": "The source-registered witness rejects foreign episode, replacement transcript and held transition gate without mutating the row or mailbox. An exact dormant claim takes one slot and duplicate attempts leave the row unchanged. Does not prove the retired destructive re-probe or live progress. CI must enumerate and execute it."
     },
     {
       "name": "t5-structural-signal-authority-teardown",
       "boundary": "T5",
       "status": "gap",
       "module": "services::discord::inflight",
-      "reason": "Active T5 targets cover S4 lifecycle preservation, #5902 S7a's entry matrix/anchor/detached state, and #5881 C1's rowless terminal candidacy. Full T5 remains incomplete: entry-to-terminal/receipt/next-turn integration, synthetic claim handoff, remaining suppression paths and live acceptance are not established by registering these tests. Keep rollback closure and T6 authorization separate."
+      "reason": "Active T5 targets cover S4 lifecycle preservation, #5902 S7a's entry matrix/anchor/detached state, and #5521 exact receipt enforcement and rowless terminal replay. Full T5 remains incomplete: entry-to-terminal/receipt/next-turn integration, synthetic claim handoff, remaining suppression paths and live acceptance are not established by registering these tests. Keep rollback closure and T6 authorization separate."
     },
     {
       "name": "relay-e2e-local-model-queue-wake",
@@ -414,7 +368,7 @@
         "services::discord::tui_prompt_relay::tests::scenario_census_e2e"
       ],
       "minimum": 4,
-      "derivation": "Four tests: the class census, the per-file exclusion reasons, the production replay of the runnable scenarios through session_backend::process_stream_line and the tmux watcher process_watcher_lines (native RolloutRecordDecoder), and the E-25 task_complete body relay-exactly-once test. The floor is the count declared before each mutation run; a run that selects fewer is a failure, not a pass."
+      "derivation": "Four tests: the class census, the per-file exclusion reasons, the production replay of the runnable scenarios through session_backend::process_stream_line, and the E-25 task_complete body relayed exactly once through codex_tui::rollout_tail::replay_rollout_file. The floor is the count declared before each mutation run; a run that selects fewer is a failure, not a pass."
     }
   ]
 }

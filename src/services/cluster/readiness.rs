@@ -706,11 +706,9 @@ fn collect_with(
     let auxiliary = limit.min(start + budgets.auxiliary);
     let (tx, aux) = mpsc::channel();
     collect_tools(config, tx.clone());
-    collect_repositories(config, auxiliary, tx.clone());
-    collect_backends(tx);
+    collect_repositories(config, auxiliary, tx);
     let mut tools = BTreeMap::new();
     let mut repositories = BTreeMap::new();
-    let mut backends = vec!["process".into()];
     while let Ok(item) = aux.recv_timeout(auxiliary.saturating_duration_since(Instant::now())) {
         if Instant::now() >= auxiliary {
             break;
@@ -722,7 +720,6 @@ fn collect_with(
             Auxiliary::Repository(id, ready) => {
                 repositories.insert(id, ready);
             }
-            Auxiliary::Tmux => backends.push("tmux".into()),
         }
     }
     drop(aux);
@@ -749,7 +746,7 @@ fn collect_with(
         providers,
         tools,
         repositories,
-        backends,
+        backends: vec!["process".into()],
         disk_free_bytes: crate::services::disk_monitor::probe(&root).map(|p| p.free_bytes),
     })
 }
@@ -757,13 +754,12 @@ fn collect_with(
 enum Auxiliary {
     Tool(String, bool),
     Repository(String, bool),
-    Tmux,
 }
 
 fn collect_tools(config: &Config, tx: mpsc::Sender<Auxiliary>) {
     let configured = config.cluster.capabilities.get("tools").cloned();
     thread::spawn(move || {
-        let mut tool_names = vec!["git", "tmux"];
+        let mut tool_names = vec!["git"];
         if let Some(configured) = configured.as_ref().and_then(Value::as_array) {
             tool_names.extend(configured.iter().filter_map(Value::as_str).take(32));
         }
@@ -807,14 +803,6 @@ fn collect_repositories(config: &Config, deadline: Instant, tx: mpsc::Sender<Aux
             }
         });
     }
-}
-
-fn collect_backends(tx: mpsc::Sender<Auxiliary>) {
-    thread::spawn(move || {
-        if cfg!(unix) && platform::tmux::is_available() {
-            let _ = tx.send(Auxiliary::Tmux);
-        }
-    });
 }
 
 fn capture_keychain(mut command: std::process::Command) -> Result<Option<Vec<u8>>, ()> {

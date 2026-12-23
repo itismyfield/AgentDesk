@@ -2,7 +2,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind, StreamMessage};
 use crate::services::codex_tui::rollout_tail::{
     RolloutTailOptions,
-    following_source::{TailClock, tests::tail_with_clock},
+    following_source::{TailClock, tail_with_clock},
 };
 use crate::services::provider::{CancelToken, ProviderKind, ReadOutputResult};
 use serde_json::json;
@@ -233,6 +233,33 @@ fn a_herdr_reply_never_takes_another_turns_fallback_body() {
     assert_eq!(terminal_frames(&frames), ["native:Completed:own partial"]);
 }
 
+#[test]
+fn herdr_terminal_body_applies_mirror_superset_and_append_once() {
+    let root = tempfile::tempdir().unwrap();
+    for (case, fallback, expected) in [
+        ("mirror", "partial", "partial"),
+        ("superset", "complete partial", "complete partial"),
+        ("divergent", "final answer", "partial\n\nfinal answer"),
+    ] {
+        let terminal = record(json!({"type": "event_msg", "payload": {
+            "type": "task_complete", "turn_id": "t1", "last_agent_message": fallback
+        }}));
+        let path = root.path().join(format!("{case}.jsonl"));
+        let rollout = running_turn() + &terminal + &terminal;
+        std::fs::write(&path, &rollout).unwrap();
+        let token = herdr_token(false);
+        let (result, frames) = read_rollout(&path, &token, true, |_, _| true);
+        assert!(
+            matches!(result, ReadOutputResult::Completed { .. }),
+            "{case}"
+        );
+        let (kind, offset, body, _) = terminal_proof(&frames);
+        assert_eq!(kind, NativeTerminalKind::Completed, "{case}");
+        assert_eq!(offset as usize, rollout.len() - terminal.len(), "{case}");
+        assert_eq!(body, expected, "{case}");
+    }
+}
+
 fn quota(turn: Option<&str>, message: &str) -> String {
     record(json!({
         "type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn,
@@ -331,7 +358,12 @@ fn managed_codex_error_uses_bound_turn_and_stops_before_next_turn() {
     let prompt = "[User: test (ID: 42)] run one turn";
     let lock = dedupe::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let reservation = dedupe::reserve_discord_handoff("codex", logical, prompt);
-    let options = || super::super::discord_handoff_tail_options(logical, Some(prompt));
+    let options = || RolloutTailOptions {
+        tmux_session_name: Some(logical.into()),
+        discord_origin_prompt: Some(prompt.into()),
+        terminal_range_eligible: true,
+        ..Default::default()
+    };
     let completed = NativeTerminalKind::Completed;
     let error = CodexTurnError {
         message: "quota".into(),

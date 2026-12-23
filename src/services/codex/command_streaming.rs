@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::codex_absence::InflightObs;
 
 pub struct CommandStreamingRequest<'a> {
     pub prompt: &'a str,
@@ -10,7 +9,6 @@ pub struct CommandStreamingRequest<'a> {
     pub allowed_tools: Option<&'a [String]>,
     pub cancel_token: Option<std::sync::Arc<CancelToken>>,
     pub tmux_session_name: Option<&'a str>,
-    pub teardown: Option<&'a TeardownClearance>,
     pub report_channel_id: Option<u64>,
     pub report_provider: Option<ProviderKind>,
     pub model: Option<&'a str>,
@@ -18,14 +16,12 @@ pub struct CommandStreamingRequest<'a> {
     pub effort: Option<&'a str>,
     pub goals_enabled: Option<bool>,
     pub compact_token_limit: Option<u64>,
-    pub force_fresh_provider_session: bool,
 }
 
-pub fn execute_command_streaming_observed(
+pub fn execute_command_streaming_request(
     request: CommandStreamingRequest<'_>,
-    observation: Option<&InflightObs>,
 ) -> Result<(), String> {
-    with_dispatch_attempt(request, |request| execute_observed(request, observation))
+    with_dispatch_attempt(request, execute_direct)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -51,10 +47,7 @@ fn with_dispatch_attempt<'a>(
     result
 }
 
-fn execute_observed(
-    request: CommandStreamingRequest<'_>,
-    observation: Option<&InflightObs>,
-) -> Result<(), String> {
+fn execute_direct(request: CommandStreamingRequest<'_>) -> Result<(), String> {
     let CommandStreamingRequest {
         prompt,
         session_id,
@@ -64,7 +57,6 @@ fn execute_observed(
         allowed_tools,
         cancel_token,
         tmux_session_name,
-        teardown,
         report_channel_id,
         report_provider,
         model,
@@ -72,89 +64,26 @@ fn execute_observed(
         effort,
         goals_enabled,
         compact_token_limit,
-        force_fresh_provider_session,
     } = request;
-    #[cfg(unix)]
-    let entrypoint_supports_tui_hosting =
-        tmux_session_name.is_some() && claude::is_tmux_available();
-    #[cfg(not(unix))]
-    let entrypoint_supports_tui_hosting = false;
-    #[cfg(not(unix))]
-    let _ = (observation, teardown);
-    let session_selection =
-        crate::services::provider_hosting::resolve_provider_session_selection_with_channel(
-            &ProviderKind::Codex,
-            entrypoint_supports_tui_hosting,
-            report_channel_id,
-        );
-    session_selection.log_start("codex.execute_command_streaming");
+    if tmux_session_name.is_some() {
+        return Err("Codex interactive turns require a configured Herdr host".into());
+    }
+    crate::services::provider_hosting::resolve_provider_session_selection_with_channel(
+        &ProviderKind::Codex,
+        false,
+        report_channel_id,
+    )
+    .log_start("codex.execute_command_streaming");
 
     let readonly_mode = is_readonly_tool_policy(allowed_tools);
     let developer_instructions = compose_codex_developer_instructions(system_prompt, allowed_tools);
-    let prompt = prompt.to_owned();
-
-    if let Some(tmux_name) = tmux_session_name {
-        #[cfg(unix)]
-        if entrypoint_supports_tui_hosting
-            && session_selection.driver
-                == crate::services::provider_hosting::ProviderSessionDriver::TuiHosting
-        {
-            log_codex_runtime_kind(
-                "codex.execute_command_streaming",
-                CodexRuntimeKind::DirectTui,
-            );
-            if observation.is_none() && teardown.is_none() {
-                return execute_streaming_local_tui_tmux(
-                    &prompt,
-                    session_id,
-                    model,
-                    fast_mode_enabled,
-                    effort,
-                    goals_enabled,
-                    working_dir,
-                    sender,
-                    cancel_token,
-                    tmux_name,
-                    report_channel_id,
-                    report_provider,
-                    developer_instructions.as_deref(),
-                    readonly_mode,
-                    compact_token_limit,
-                    force_fresh_provider_session,
-                );
-            }
-            return absence_launch::execute_observed(
-                absence_launch::LocalTuiTurn {
-                    prompt: &prompt,
-                    session_id,
-                    model,
-                    fast_mode_enabled,
-                    effort,
-                    goals_enabled,
-                    working_dir,
-                    sender,
-                    cancel_token,
-                    tmux_session_name: tmux_name,
-                    report_channel_id,
-                    report_provider,
-                    developer_instructions: developer_instructions.as_deref(),
-                    readonly_mode,
-                    compact_token_limit,
-                    force_fresh_provider_session,
-                },
-                observation,
-                teardown,
-            );
-        }
-        return Err(session_selection.managed_refusal(tmux_name));
-    }
 
     log_codex_runtime_kind(
         "codex.execute_command_streaming",
         CodexRuntimeKind::DirectHeadless,
     );
     execute_streaming_direct(
-        &prompt,
+        prompt,
         session_id,
         model,
         fast_mode_enabled,

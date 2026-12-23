@@ -140,9 +140,18 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
     check(&shared, serenity::ChannelId::new(8109101), &home);
 }
 
+fn on_herdr(channel: serenity::ChannelId) -> impl Sized {
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    (
+        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]),
+        crate::services::turn_host::force_codex_switch_for_test(Some(true)),
+    )
+}
+
 #[test]
 fn capability_false_or_unknown_has_zero_save_stop() {
     fixture(|shared, channel, home| {
+        let _herdr = on_herdr(channel);
         runtime().block_on(async {
             for (provider, model) in [
                 (ProviderKind::Claude, "claude-opus-4-8"),
@@ -230,6 +239,7 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
 #[test]
 fn codex_effort_persists_and_restores_on_its_channel() {
     fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
         codex_channel(channel, LUNA, "low");
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
@@ -457,6 +467,7 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
 #[test]
 fn effort_rechecks_the_role_after_waiting_for_settings() {
     fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
         runtime().block_on(async {
             let org = crate::services::discord::runtime_store::org_schema_path_for_root(
                 &crate::config::runtime_root().unwrap(),
@@ -517,6 +528,7 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
 #[test]
 fn a_launch_drops_a_saved_level_the_current_model_lacks() {
     fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
         runtime().block_on(async {
             let codex = ProviderKind::Codex;
             let model = |slug: &str| {

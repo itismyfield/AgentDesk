@@ -1,14 +1,11 @@
 -------------------------- MODULE CodexReadiness --------------------------
 \* Codex ready / busy / end / stop judgment (#8082 design d3, Enter gap from the 0.169.0 capture).
 \* Production code baseline 082c77aa4e06b81c76b614f55b8fed73ce01923f.
-\* "before" is the code as it is: tmux waits on the pane and replaces it after a timeout,
-\* Herdr waits on the pane and refuses. "after" reads the bound rollout, the hooks and the process.
 \* One Codex pane, N queued inputs, at most one person turn typed straight into the TUI.
 EXTENDS Naturals, FiniteSets
 CONSTANTS
     N,            \* queued inputs
     Mode,         \* judgment variant, see Modes
-    Host,         \* "tmux" | "herdr"
     Screen,       \* "ok" | "unread": a narrow pane or a new status line is unread for good
     Loss,         \* which end signal of the first ended turn never arrives
     Compress,     \* the idle rollout may be archived to .zst
@@ -19,7 +16,6 @@ CONSTANTS
     Silent,       \* a running turn that writes nothing to the rollout: "none" | "tool" | "model"
     Stops,        \* /stop requests on an owned running turn
     HerdrReplace, \* Herdr can end and relaunch a pane and observe its children (#8128 B2a/B2b)
-    Config,       \* tmux warm reuse becomes ineligible: launch options, binding or runtime kind changed
     Blocked,      \* UserPromptSubmit hooks that are followed by no turn
     EnterGap      \* what follows a person's Enter first: "hook" (0.157.1) | "silent" | "record"
 VARIABLE r
@@ -27,20 +23,20 @@ VARIABLE r
 Ids == 1..N
 Modes == {"before", "after", "after-latch", "after-no-proc", "after-no-revalidate",
           "after-no-fallback", "after-no-floor", "after-no-child", "after-stop-screen",
-          "after-timeout-replace", "after-reclaim-open", "after-no-ups",
-          "after-guard-all", "after-ups-until-end", "after-held-unknown", "after-held-keep-busy"}
+          "after-reclaim-open", "after-no-ups",
+          "after-ups-until-end", "after-held-unknown", "after-held-keep-busy"}
 After == Mode # "before"
 HeldOwner == Mode \in {"after-held-unknown", "after-held-keep-busy"}
 MaxInc == 5
 
 BaseInitial ==
-    [mode |-> Mode, host |-> Host, screen |-> Screen,  \* constants, kept for the chart labels
+    [mode |-> Mode, screen |-> Screen,  \* constants, kept for the chart labels
      inc |-> 1, phase |-> "Booting", started |-> FALSE,
      turn |-> 0, seen |-> 0, rec |-> "none", pending |-> FALSE, late |-> FALSE, file |-> "plain",
      latch |-> FALSE, hook |-> FALSE, ups |-> FALSE, owner |-> 0,
      q |-> [i \in Ids |-> "queued"], effects |-> [i \in Ids |-> 0],
-     head |-> 0, wait |-> 0, proofInc |-> 0, proofSeen |-> 0,
-     mismatch |-> FALSE, config |-> Config, blocked |-> Blocked,
+     head |-> 0, proofInc |-> 0, proofSeen |-> 0,
+     blocked |-> Blocked,
      lossLeft |-> IF Loss = "none" THEN 0 ELSE 1,
      person |-> Person, exits |-> Exits, restarts |-> Restarts,
      compress |-> IF Compress THEN 1 ELSE 0,
@@ -66,7 +62,7 @@ Level ==
 \* The lenient reader of the Discord intake pre-check (tui_turn_state.rs observe_codex_jsonl_turn_state).
 \* It reads turn_aborted and every event it does not know as Streaming (tui_turn_state.rs:731~:735).
 LenientBusy == r.file = "plain" /\ r.rec \in {"started", "legacy-started", "unknown"}
-\* herdr process_info / tmux pane liveness names this incarnation's provider process;
+\* Herdr process_info names this incarnation's provider process;
 \* "started" is that reading, not a SessionStart hook.
 Alive == r.phase \in {"Idle", "Running"}
 ProcOK == Mode = "after-no-proc" \/ (Alive /\ r.started)
@@ -95,15 +91,6 @@ Natives == {i \in Ids : r.q[i] = "native"}
 NewTurn(i) ==
     [r EXCEPT !.phase = "Running", !.turn = @ + 1, !.seen = r.turn + 1, !.rec = "started",
               !.pending = FALSE, !.late = FALSE, !.hook = FALSE, !.ups = FALSE, !.owner = i]
-\* tmux relaunches with the prompt in the argv: the new incarnation runs input i as its first turn.
-ArgvLaunch(i) ==
-    [NewTurn(i) EXCEPT !.inc = @ + 1, !.started = TRUE, !.file = "plain", !.head = 0, !.wait = 0,
-                       !.effects[i] = @ + 1, !.mismatch = FALSE,
-                       !.q = [j \in Ids |-> IF j = i THEN "sent"
-                                            ELSE IF j = r.owner /\ r.q[j] = "sent" THEN "done"
-                                            ELSE r.q[j]],
-                       !.badKill = @ \/ r.phase = "Running"]
-
 \* ---- provider ----
 \* The provider process becomes the pane's foreground execution and its composer takes keys.
 \* Codex reports SessionStart only with the first prompt, so no hook marks this step.
@@ -137,10 +124,6 @@ RecordStart ==
 PersonBlocked ==
     /\ r.blocked > 0 /\ r.phase = "Idle" /\ ~r.late
     /\ r' = [r EXCEPT !.blocked = @ - 1, !.ups = UpsOn]
-\* The operator changes the launch options, or the binding no longer matches: warm reuse is refused.
-ConfigChange ==
-    /\ r.config > 0 /\ Host = "tmux" /\ r.head = 0 /\ r.wait = 0
-    /\ r' = [r EXCEPT !.config = @ - 1, !.mismatch = TRUE]
 \* The turn ends in the TUI. Its terminal record is late, lost, or unnamed; its Stop hook may be lost.
 Finish ==
     /\ r.phase = "Running" /\ ~r.pending
@@ -162,7 +145,7 @@ WriteLate ==
                      !.latch = TRUE, !.ups = FALSE]
 \* Codex CLI archives an old idle rollout; by then the hook evidence has expired.
 CompressRollout ==
-    /\ r.compress > 0 /\ r.phase = "Idle" /\ ~r.late /\ r.file = "plain" /\ r.head = 0 /\ r.wait = 0
+    /\ r.compress > 0 /\ r.phase = "Idle" /\ ~r.late /\ r.file = "plain" /\ r.head = 0
     /\ r' = [r EXCEPT !.compress = @ - 1, !.file = "zst", !.hook = FALSE]
 Exit ==
     /\ r.exits > 0 /\ Alive /\ Natives = {} /\ r.stop # "asked"
@@ -173,38 +156,12 @@ Exit ==
 Restart ==
     /\ r.restarts > 0
     /\ r' = [r EXCEPT !.restarts = @ - 1, !.latch = FALSE, !.hook = FALSE, !.ups = FALSE,
-                     !.head = 0, !.wait = 0]
-\* tmux, as it is: the intake pre-check lets a follow-up into the 45 s pane wait unless the
-\* rollout reads busy (intake_turn.rs:1549, warm_followup.rs:542).
-Admit ==
-    /\ Mode = "before" /\ Host = "tmux" /\ r.wait = 0 /\ r.head = 0 /\ Alive /\ ~LenientBusy
-    /\ ~r.mismatch
-    /\ \E i \in First : r' = [r EXCEPT !.wait = i]
-\* tmux, as it is: the wait timed out on a pane that never read ready, so the pane is replaced and
-\* the prompt goes in the new argv (absence_launch.rs:273). Nothing asks whether a turn runs.
-\* "after-timeout-replace" keeps that replacement under the new judgment.
-TimeoutReplace ==
-    /\ Host = "tmux" /\ Alive /\ Natives = {} /\ r.inc < MaxInc /\ r.stop # "asked"
-    /\ \/ Mode = "before" /\ r.wait # 0 /\ ~ScreenIdle /\ r' = ArgvLaunch(r.wait)
-       \/ Mode = "after-timeout-replace" /\ r.head = 0 /\ ~Ready
-          /\ \E i \in First : r' = ArgvLaunch(i)
-\* tmux, a warm fallback that is not about readiness (warm_followup.rs:92~:98). The Discord intake
-\* pre-check queues the input while it reads busy; otherwise the pane is replaced, before and after.
-\* The pre-check and the replacement are one step here; the gap between them is not modelled.
-\* "after-guard-all" asks for Gone or stage 4 on every reason (the d2 wording), so an idle pane
-\* with changed options is never replaced.
-ConfigReplace ==
-    /\ Host = "tmux" /\ r.mismatch /\ r.head = 0 /\ r.wait = 0 /\ Alive /\ Natives = {}
-    /\ r.inc < MaxInc /\ r.stop # "asked"
-    /\ \/ Mode = "before" /\ ~LenientBusy
-       \/ After /\ Mode # "after-guard-all" /\ ~BusyVerdict
-    /\ \E i \in First : r' = ArgvLaunch(i)
+                     !.head = 0]
 Prepare ==
-    /\ r.head = 0 /\ ~r.mismatch
+    /\ r.head = 0
     /\ \E i \in First :
         /\ Ready
-        /\ ~(Mode = "before" /\ Host = "tmux") \/ r.wait = i
-        /\ r' = [r EXCEPT !.head = i, !.wait = 0, !.proofInc = r.inc, !.proofSeen = r.seen]
+        /\ r' = [r EXCEPT !.head = i, !.proofInc = r.inc, !.proofSeen = r.seen]
 \* Under the composer lock the proof is read again right before the first key.
 Submit ==
     /\ r.head # 0
@@ -220,7 +177,7 @@ Submit ==
 \* The unchanged busy entry: one paste and Enter with a nonce receipt, steering or starting a turn.
 \* It reads the rollout's open turn; the new judgment sends an input here only without a Stop hook.
 BusyDeliver ==
-    /\ BusyRoute /\ r.head = 0 /\ r.wait = 0 /\ Alive /\ r.started
+    /\ BusyRoute /\ r.head = 0 /\ Alive /\ r.started
     /\ r.file = "plain" /\ r.rec = "started" /\ (Mode = "before" \/ ~r.hook)
     /\ \E i \in First :
         r' = IF r.phase = "Running"
@@ -239,7 +196,7 @@ UpsExpire ==
 \* Stage 4 opens on an unreadable source only; "after-reclaim-open" also opens it on an open turn.
 Stuck ==
     /\ After /\ Mode # "after-no-fallback" /\ Alive /\ r.started /\ ~r.hook
-    /\ Host = "tmux" \/ HerdrReplace
+    /\ HerdrReplace
     /\ QuietObserved /\ (Mode = "after-no-child" \/ NoChildObserved)
     /\ \/ Level = "Unknown" /\ ~r.ups
        \/ Mode = "after-reclaim-open" /\ Level = "Open" /\ ~BusyRoute
@@ -248,11 +205,10 @@ Relaunch ==
     /\ r.inc < MaxInc /\ r.head = 0 /\ Natives = {}
     /\ r.phase = "Exited" \/ Stuck
     /\ \E i \in First :
-        r' = IF Host = "tmux" THEN ArgvLaunch(i)
-             ELSE [r EXCEPT !.inc = @ + 1, !.phase = "Booting", !.started = FALSE,
+        r' = [r EXCEPT !.inc = @ + 1, !.phase = "Booting", !.started = FALSE,
                             !.rec = IF Mode = "after-no-floor" THEN @ ELSE "none",
                             !.pending = FALSE, !.late = FALSE, !.file = "plain",
-                            !.hook = FALSE, !.ups = FALSE, !.owner = 0, !.wait = 0, !.mismatch = FALSE,
+                            !.hook = FALSE, !.ups = FALSE, !.owner = 0,
                             !.badKill = @ \/ r.phase = "Running",
                             !.q = [j \in Ids |-> IF j = r.owner /\ r.q[j] = "sent"
                                                  THEN "done" ELSE r.q[j]]]
@@ -279,23 +235,22 @@ StopJudge ==
 \* Nothing happens; a stuck input is caught by the delivery property, not by a deadlock.
 Wait == UNCHANGED r
 Next == Boot \/ PersonEnter \/ RecordStart \/ PersonBlocked \/ Finish \/ WriteLate \/ CompressRollout
-        \/ Exit \/ Restart \/ ConfigChange \/ Admit \/ TimeoutReplace \/ ConfigReplace \/ Prepare
+        \/ Exit \/ Restart \/ Prepare
         \/ Submit \/ BusyDeliver \/ UpsExpire \/ Relaunch \/ StopAsk \/ StopJudge \/ Wait
 Spec == Init /\ [][Next]_r
         /\ WF_r(Boot) /\ WF_r(RecordStart) /\ WF_r(Finish) /\ WF_r(WriteLate)
-        /\ WF_r(Admit) /\ WF_r(TimeoutReplace) /\ WF_r(Prepare) /\ WF_r(Submit)
+        /\ WF_r(Prepare) /\ WF_r(Submit)
         /\ WF_r(BusyDeliver) /\ WF_r(Relaunch) /\ WF_r(StopJudge)
-        /\ WF_r(ConfigReplace) /\ WF_r(UpsExpire)
+        /\ WF_r(UpsExpire)
 
 \* ---- rules ----
 CodexTypeOK ==
-    /\ Mode \in Modes /\ Host \in {"tmux", "herdr"} /\ Screen \in {"ok", "unread"}
+    /\ Mode \in Modes /\ Screen \in {"ok", "unread"}
     /\ Loss \in {"none", "record", "hook", "both", "unnamed", "unnamed-both"}
     /\ Silent \in {"none", "tool", "model"} /\ EnterGap \in {"hook", "silent", "record"}
-    /\ Host = "herdr" => Config = 0
     /\ r.phase \in {"Booting", "Idle", "Running", "Exited"}
     /\ r.rec \in {"none", "started", "ended", "unknown", "legacy-started", "legacy-ended"}
-    /\ r.inc \in 1..MaxInc /\ r.head \in 0..N /\ r.wait \in 0..N
+    /\ r.inc \in 1..MaxInc /\ r.head \in 0..N
     /\ \A i \in Ids : r.q[i] \in {"queued", "sent", "native", "done"}
 \* No Idle-route key reaches a running turn.
 CodexNoEarlyInput == ~r.badEarly

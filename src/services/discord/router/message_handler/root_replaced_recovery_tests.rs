@@ -13,8 +13,6 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 struct IntakeGate {
     _live: crate::config_live_reload::TestLiveGuard,
-    trace: crate::services::platform::tmux::session_inventory::test_support::ChannelProbeTrace,
-    _namespace: crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace,
     _confirmed: crate::services::tui_o::turn_mode::TestConfirmation,
 }
 
@@ -24,15 +22,6 @@ impl IntakeGate {
         let root = crate::config::runtime_root().unwrap();
         let gate = Self {
             _live: crate::config_live_reload::test_live_guard_after_shared_test_env_lock(),
-            trace:
-                crate::services::platform::tmux::session_inventory::test_support::ChannelProbeTrace::new(
-                    CHANNEL,
-                ),
-            _namespace:
-                crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace::new(
-                    CHANNEL,
-                    root.join("rr-private-tmux.sock"),
-                ),
             _confirmed: crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL),
         };
         let name = case.fx.logical().strip_prefix("AgentDesk-claude-").unwrap();
@@ -351,7 +340,7 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
 #[test]
 fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_pg() {
     let case = Case::launched("rr01");
-    let intake = IntakeGate::configure(&case);
+    let intake_guard = IntakeGate::configure(&case);
     let queued = queued_input();
     let channel = ChannelId::new(CHANNEL);
     let provider = ProviderKind::Claude;
@@ -490,10 +479,6 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
         assert!(snapshot.intervention_queue.is_empty());
         taken
     });
-    assert!(
-        intake.trace.calls() > 0,
-        "the real absence inventory gate ran"
-    );
     let (on_disk, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
         &provider,
         &case.shared.token_hash,
@@ -545,6 +530,7 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
         format!("\u{1b}[200~{}\u{1b}[201~", dequeued.text)
     );
     assert_eq!(case.fx.rig.sends()[3]["keys"], json!(["enter"]));
+    drop(intake_guard);
 }
 
 #[path = "root_replaced_recovery_tests"]

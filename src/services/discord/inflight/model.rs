@@ -143,9 +143,6 @@ pub struct InflightTurnState {
     /// Busy inputs handed into this native turn; old rows carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_stop_busy_children: Option<super::native_stop_pin::NativeBusyChildren>,
-    /// Input capability of the live attempt that installed the boundary; never persisted.
-    #[serde(skip)]
-    managed_submission_capability: Option<super::managed_submission::ManagedSubmission>,
     /// Queue-merge source identity for the durable retry budget and notice.
     #[serde(default)]
     pub busy_followup_retry_user_msg_id: u64,
@@ -349,14 +346,6 @@ pub struct InflightTurnState {
     /// Persisted so that replacement watcher instances can skip already-delivered output.
     #[serde(default)]
     pub last_watcher_relayed_offset: Option<u64>,
-    /// `.generation` marker file mtime (nanos since epoch) snapshotted at
-    /// the same moment as `last_watcher_relayed_offset`. Persisted so that
-    /// a replacement watcher (post dcserver restart) can tell whether a
-    /// shorter-than-restored-offset jsonl is the same wrapper after a
-    /// `truncate_jsonl_head_safe` rotation (mtime unchanged → pin to
-    /// EOF) or a fresh wrapper after cancel→respawn (mtime changed →
-    /// reset to 0). See `tmux::watermark_after_output_regression`
-    /// (#1270). `None` for offsets persisted before this field existed.
     #[serde(default)]
     pub last_watcher_relayed_generation_mtime_ns: Option<i64>,
     /// Lifecycle-aware restart/handoff mode for recovery semantics.
@@ -455,7 +444,6 @@ pub struct InflightTurnState {
     ///
     /// The ROW-ABSENT reclaim (Path B) still does not consult this field — there is
     /// no row left to read — and uses the in-memory
-    /// `SharedData::readopted_mailbox_ledger` instead. This field is the
     /// present-row companion signal.
     ///
     /// Additive `#[serde(default)]` field — legacy rows deserialize as `false`
@@ -624,8 +612,8 @@ mod turn_source_tests {
     }
 
     #[test]
-    fn relay_owner_kind_uses_legacy_bool_when_typed_field_absent() {
-        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
+    fn retired_watcher_wire_values_keep_their_fields_but_grant_no_live_authority() {
+        let mut state: InflightTurnState = serde_json::from_value(serde_json::json!({
             "version": 8,
             "provider": "codex",
             "channel_id": 42,
@@ -650,7 +638,14 @@ mod turn_source_tests {
         .expect("legacy bool-only row should deserialize");
 
         assert_eq!(state.relay_owner_kind, RelayOwnerKind::None);
-        assert_eq!(state.effective_relay_owner_kind(), RelayOwnerKind::Watcher);
+        assert_eq!(state.effective_relay_owner_kind(), RelayOwnerKind::Unknown);
+        state.relay_owner_kind = RelayOwnerKind::Watcher;
+        state.watcher_owns_live_relay = false;
+        assert_eq!(state.effective_relay_owner_kind(), RelayOwnerKind::Unknown);
+        let wire = serde_json::to_value(&state).unwrap();
+        assert_eq!(wire["relay_owner_kind"], "watcher");
+        assert_eq!(wire["watcher_owns_live_relay"], false);
+        assert_eq!(wire["tmux_session_name"], "AgentDesk-codex-adk-cdx");
     }
 
     #[test]
@@ -838,19 +833,6 @@ impl InflightTurnState {
         self.intake_outbox_id
     }
 
-    pub(in crate::services::discord) fn bind_managed_submission(
-        &mut self,
-        submission: super::managed_submission::ManagedSubmission,
-    ) {
-        self.managed_submission_capability = Some(submission);
-    }
-
-    pub(in crate::services::discord) fn managed_submission_capability(
-        &self,
-    ) -> Option<&super::managed_submission::ManagedSubmission> {
-        self.managed_submission_capability.as_ref()
-    }
-
     /// Keep the immutable intake row association across a same-turn durable refresh.
     pub(in crate::services::discord) fn preserve_intake_outbox_identity_from(
         &mut self,
@@ -915,45 +897,10 @@ impl InflightTurnState {
 
     pub fn effective_relay_owner_kind(&self) -> RelayOwnerKind {
         match self.relay_owner_kind {
-            RelayOwnerKind::None if self.watcher_owns_live_relay => RelayOwnerKind::Watcher,
+            RelayOwnerKind::Watcher => RelayOwnerKind::Unknown,
+            RelayOwnerKind::None if self.watcher_owns_live_relay => RelayOwnerKind::Unknown,
             kind => kind,
         }
-    }
-
-    /// #4400 (b): is this row the orphaned headless synthetic shape that the
-    /// #3107 watcher self-heal (`reacquire_watcher_inflight_for_active_stream`)
-    /// re-mints after a stall-watchdog force-clean deleted the real row?
-    ///
-    /// Zero ids (`user_msg_id == 0 && request_owner_user_id == 0`) exclude both
-    /// real user turns AND the #4018 TUI-direct synthetic relay owner
-    /// (`request_owner_user_id == 1`), so adopting this shape can never steal a
-    /// live turn (invariant I2). Watcher ownership plus non-blank restore
-    /// anchors (tmux session + output path) are the self-heal birth stamps;
-    /// rebind-origin rows keep their own #3581 replace/reap lifecycle and a
-    /// terminal-committed row keeps the committed-cleanup path authoritative.
-    ///
-    /// Single source of truth shared by the rebind preflight classifier
-    /// (`recovery_engine::phase_policy::can_adopt_orphaned_synthetic_watcher_row`),
-    /// the adoption-save identity gate
-    /// (`save_existing_inflight_rebind_adoption_impl_in_root`), and the
-    /// adopted-transcript offset preservation check
-    /// (`claude_tui_force_initial_offset_for_adopted_transcript`) — the three
-    /// layers must not drift or the adoption either 409s (classifier), 500s
-    /// (identity gate), or drops the dead-window backlog (offset rebase).
-    pub(in crate::services::discord) fn is_adoptable_orphaned_synthetic_watcher_row(&self) -> bool {
-        !self.rebind_origin
-            && self.user_msg_id == 0
-            && self.request_owner_user_id == 0
-            && !self.terminal_delivery_committed
-            && self.effective_relay_owner_kind() == RelayOwnerKind::Watcher
-            && self
-                .tmux_session_name
-                .as_deref()
-                .is_some_and(|name| !name.trim().is_empty())
-            && self
-                .output_path
-                .as_deref()
-                .is_some_and(|path| !path.trim().is_empty())
     }
 
     pub fn set_watcher_owner_channel_id(&mut self, owner_channel_id: u64) -> bool {
@@ -1071,7 +1018,6 @@ impl InflightTurnState {
             managed_submission: None,
             native_stop_user_pin: None,
             native_stop_busy_children: None,
-            managed_submission_capability: None,
             busy_followup_retry_user_msg_id: user_msg_id,
             finalizer_turn_id,
             status_message_id: None,

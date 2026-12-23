@@ -2,7 +2,8 @@
 pub(super) mod completion;
 use super::{evidence, source::Source};
 use crate::services::claude_tui::{composer_lock, host_input, input};
-use std::sync::{Arc, LazyLock};
+use host_input::CompactPane;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,14 +17,18 @@ pub enum Outcome {
 
 pub(crate) struct Pending {
     source: Source,
+    target: CompactPane,
     file: Option<(u64, u64)>,
     start: Option<chrono::DateTime<chrono::Utc>>,
     finished: bool,
     submitted: Option<super::Reservation>,
 }
 impl Pending {
-    pub(crate) fn capture(session: &str) -> Option<Self> {
+    pub(crate) fn capture(session: &str, target: CompactPane) -> Option<Self> {
         let source = Source::current(session, None)?;
+        if source.nonce.as_deref() != Some(target.0.execution_nonce()) {
+            return None;
+        }
         let file = evidence::Stamp::read(&source.path).map(|stamp| stamp.file);
         let start = source.nonce.as_ref().and_then(|nonce| {
             super::ledger()
@@ -33,6 +38,7 @@ impl Pending {
         });
         Some(Self {
             source,
+            target,
             file,
             start,
             finished: false,
@@ -44,7 +50,6 @@ impl Pending {
         self.submitted.is_some()
     }
 
-    /// The caller holds the composer lock and has rechecked generation, occupancy and authority.
     pub(crate) fn poll(
         &mut self,
         _permit: composer_lock::ComposerPermit<'_>,
@@ -99,7 +104,6 @@ impl Pending {
             self.submitted = None;
             return Outcome::Completed;
         }
-        // A resume start's proof stands on no terminal of this run, so the compact waits.
         let proof = super::observe(session, Some(&self.source.path)).filter(|proof| {
             !proof.resumed
                 && evidence::read(&self.source.path).is_some_and(|tail| {
@@ -107,10 +111,24 @@ impl Pending {
                 })
         });
         let controls_clear = || {
-            host_input::capture_legacy(session)
+            self.target
+                .0
+                .capture_checked(-80)
+                .ok()
                 .is_some_and(|capture| !super::idle::focus_modal(&capture))
         };
-        if !controls_clear() {
+        let editable =
+            self.target
+                .0
+                .capture_checked(-80)
+                .ok()
+                .is_some_and(|capture| {
+                    !super::idle::focus_modal(&capture)
+                        && input::final_prompt_ready(
+                            &input::prompt_readiness_snapshot_from_capture(Some(&capture), true),
+                        )
+                });
+        if !editable {
             return Outcome::Pending;
         }
         let reservation = proof.and_then(super::reserve);
@@ -123,8 +141,19 @@ impl Pending {
             }
             return Outcome::Pending;
         }
-        match host_input::run_legacy(
-            session,
+        let host = host_input::InputTarget::Herdr(self.target.0.clone());
+        let current = || {
+            reservation
+                .as_ref()
+                .is_some_and(|reserved| reserved.current())
+        };
+        let gate = host_input::CurrentPane {
+            pane: &self.target.0,
+            current: &current,
+        };
+        match host_input::run_plan(
+            &host,
+            &gate,
             &[input::TuiInputAction::Literal("/compact".into())],
             None,
         ) {
@@ -149,7 +178,7 @@ impl Pending {
         {
             return Outcome::Ambiguous;
         }
-        if host_input::run_legacy(session, &[input::TuiInputAction::Enter], None)
+        if host_input::run_plan(&host, &gate, &[input::TuiInputAction::Enter], None)
             != host_input::InputRun::Applied
         {
             return Outcome::Ambiguous;
@@ -161,28 +190,17 @@ impl Pending {
     }
 }
 
-static WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
-/// Wakes after the later hook ledger guard has dropped, without reservation self-wakes.
-pub(super) struct HookWake;
-impl Drop for HookWake {
-    fn drop(&mut self) {
-        WAKE.notify_waiters();
-    }
-}
-
 pub(crate) fn spawn(
     session: &str,
+    target: CompactPane,
     poll: impl Fn(&mut Pending) -> Option<Outcome> + Send + Sync + 'static,
 ) -> bool {
-    let Some(mut pending) = Pending::capture(session) else {
+    let Some(mut pending) = Pending::capture(session, target) else {
         return false;
     };
     let poll = Arc::new(poll);
     tokio::spawn(async move {
         loop {
-            let notified = WAKE.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
             let callback = Arc::clone(&poll);
             let Ok((returned, outcome)) = tokio::task::spawn_blocking(move || {
                 let outcome = callback(&mut pending);
@@ -196,11 +214,17 @@ pub(crate) fn spawn(
             if !matches!(outcome, Some(Outcome::Pending | Outcome::Submitted)) {
                 return;
             }
-            tokio::select! {
-                _ = notified => {}
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
-            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     });
     true
+}
+
+pub trait CompactTurnIdentity: Send + Sync + 'static {
+    fn channel_id(&self) -> u64;
+    fn tmux_session_name(&self) -> &str;
+    fn pending_turn_matches(&self) -> Result<bool, String>;
+    fn herdr_target(&self) -> Option<CompactPane> {
+        None
+    }
 }

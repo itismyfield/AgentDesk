@@ -32,7 +32,7 @@ vars == <<sel, site, root, exec, bound, store, adopt, oStart, turn, waitMark,
 \*   store    adoption.rs:414-439 (init, damaged or era-only, none)
 \*   adopt    adoption.rs:16-28; Refused is the stage-1 refusal state
 \*   custody  o_writer_host.rs:306-339, deferred.rs:89-92 (all kinds block alike)
-\*   attempts inflight.rs:341-344, recovery_paths/shared.rs:156-171 (tmux absent)
+\*   attempts inflight.rs:341-344, recovery_paths/shared.rs:156-171 (execution absent)
 
 Booted == Fix = "main" \/ sel \in {"default", "defaultOff"}
 Selected == sel \in {"default", "lateOff"}
@@ -206,7 +206,7 @@ W30NextInput == /\ rowCleared /\ ~otherCustody /\ ~dispatchSettled
                                 rowCleared, attempts, restarts, recovered, rejected,
                                 commitWithOther, hturn, hp, agy>>
 
-\* The watcher's dispatch finalizer (tmux_watcher.rs:2351-2392); stage 1 waits for evidence.
+\* The dispatch finalizer; stage 1 waits for evidence.
 WatcherDispatch ==
     /\ Booted /\ turn \in {"held", "done"} /\ ~dispatchSettled
     /\ (Fix = "main" \/ Mut = "watcherNoGuard" \/ Evidence)

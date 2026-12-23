@@ -16,10 +16,10 @@ pub(super) mod exports {
     };
     #[cfg(unix)]
     pub use super::{
-        codex_parked_owner_source, codex_restore_checkpoint, codex_restore_observed_end,
-        codex_restore_parked_owners, codex_restore_scan_floor, codex_restore_source_current,
-        complete_codex_parked_owner, finish_codex_restore, link_codex_parked_owner,
-        prepare_codex_restore, record_codex_unknown_span, settle_codex_parked_delivery,
+        codex_parked_owner_source, codex_restore_observed_end, codex_restore_parked_owners,
+        codex_restore_scan_floor, codex_restore_source_current, complete_codex_parked_owner,
+        finish_codex_restore, link_codex_parked_owner, prepare_codex_restore,
+        record_codex_unknown_span, settle_codex_parked_delivery,
     };
     #[cfg(all(any(test, feature = "test-support"), unix))]
     pub use super::{codex_restore_observation_for_tests, codex_restore_settled_for_tests};
@@ -356,7 +356,7 @@ fn persist_checkpoint(
     temp.as_file().sync_all()?;
     temp.persist(&path).map_err(|error| error.error)?;
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    crate::services::codex::actual_submit_tests::source_io::advance(
+    crate::services::codex::source_io::advance(
         Path::new(&binding.output_path),
         "durable_cursor_commit",
         previous_offset,
@@ -475,7 +475,7 @@ fn advance_cursor(
         entry.value = binding;
         entry.recorded_at = Instant::now();
         #[cfg(all(any(test, feature = "test-support"), unix))]
-        crate::services::codex::actual_submit_tests::source_io::advance(
+        crate::services::codex::source_io::advance(
             Path::new(output_path),
             "runtime_cursor_commit",
             start,
@@ -495,14 +495,6 @@ pub fn codex_restore_scan_floor(tmux: &str, path: &Path) -> Option<(u64, bool)> 
     let scope = state.codex_restore_by_tmux.get(tmux)?;
     (scope.source.matches_path(path) && scope.source.check(tmux).is_ok())
         .then_some((scope.input_start, scope.held.is_some()))
-}
-
-#[cfg(unix)]
-pub fn codex_restore_checkpoint(tmux: &str, path: &Path) -> Option<u64> {
-    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    let scope = state.codex_restore_by_tmux.get(tmux)?;
-    (scope.source.matches_path(path) && scope.source.check(tmux).is_ok())
-        .then_some(scope.source.complete_end)
 }
 
 #[cfg(unix)]

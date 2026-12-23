@@ -174,35 +174,6 @@ fn configured_launch_profile(
     Ok((profile, recovery_pinned))
 }
 
-/// The account a launch for the channel and agent would take, read without the fallback router a
-/// launch updates; `None` when a fallback policy may choose another account at launch.
-pub fn configured_launch_overlay(
-    provider: ProviderKind,
-    channel_id: u64,
-    agent_id: Option<&str>,
-) -> Result<Option<crate::services::provider_auth_profile::ProviderAuthOverlay>, String> {
-    use crate::services::provider_auth_profile::resolve;
-    let schema = load_org_schema_for_auth()?;
-    let catalog = schema
-        .as_ref()
-        .map(|schema| schema.profiles.clone())
-        .unwrap_or_default();
-    let (profile, pinned) =
-        configured_launch_profile(schema.as_ref(), &provider, Some(channel_id), agent_id)?;
-    let fallback = schema
-        .as_ref()
-        .and_then(|schema| schema.fallback_policies.get(provider.as_str()))
-        .is_some_and(|policy| policy.enabled);
-    if fallback
-        && !pinned
-        && crate::services::provider_auth_profile::extra_account_login_supported(&provider)
-    {
-        return Ok(None);
-    }
-    let overlay = resolve(provider, profile.as_deref(), None, &catalog);
-    overlay.map(Some).map_err(|error| error.to_string())
-}
-
 /// The configured launch account before fallback routing, validated so a typo never picks an account,
 /// plus the channel and policy fallback routing would apply to it.
 type LaunchParts = (

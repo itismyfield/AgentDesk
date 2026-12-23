@@ -12,9 +12,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(unix)]
 pub(crate) use crate::services::discord::router::message_handler::HeadlessHost;
 
-pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
-    TestOverrideGuard, age_file, fingerprint,
-};
+pub(in crate::services::discord) use crate::services::discord::test_fixtures::fingerprint;
 
 /// Fingerprints of every file under `dir`, keyed by path.
 pub(in crate::services::discord) fn tree_fingerprint(
@@ -162,85 +160,6 @@ pub(in crate::services::discord) fn queued(message_id: u64) -> Intervention {
     }
 }
 
-#[cfg(unix)]
-pub(in crate::services::discord) struct MissingSessionTmux {
-    binary: std::path::PathBuf,
-    socket: std::path::PathBuf,
-    _env: [crate::config::TestEnvVarGuard; 3],
-    _root: tempfile::TempDir,
-}
-
-#[cfg(unix)]
-impl MissingSessionTmux {
-    pub(in crate::services::discord) fn new_after_shared_test_env_lock() -> Self {
-        crate::config::test_env_lock::assert_shared_test_env_lock_held();
-        use crate::config::TestEnvVarGuard as Guard;
-        use std::os::unix::fs::PermissionsExt;
-
-        let root = tempfile::Builder::new()
-            .prefix("adk-missing-")
-            .tempdir_in("/tmp")
-            .expect("short private tmux root");
-        let socket_dir = root
-            .path()
-            .join(format!("tmux-{}", unsafe { libc::getuid() }));
-        std::fs::create_dir(&socket_dir).expect("private tmux socket directory");
-        std::fs::set_permissions(&socket_dir, std::fs::Permissions::from_mode(0o700))
-            .expect("private socket permissions");
-        let env = [
-            Guard::capture_after_shared_test_env_lock("TMUX"),
-            Guard::capture_after_shared_test_env_lock("TMUX_PANE"),
-            Guard::set_path_after_shared_test_env_lock("TMUX_TMPDIR", root.path()),
-        ];
-        unsafe {
-            std::env::remove_var("TMUX");
-            std::env::remove_var("TMUX_PANE");
-        }
-        let command = crate::services::platform::binary_resolver::runtime_command("tmux")
-            .expect("real tmux is required by the measured-missing fixture");
-        let fixture = Self {
-            binary: std::path::PathBuf::from(command.get_program()),
-            socket: socket_dir.join("default"),
-            _env: env,
-            _root: root,
-        };
-        let started = fixture
-            .command()
-            .args([
-                "new-session",
-                "-d",
-                "-s",
-                "fixture-keeper",
-                "exec sleep 600",
-            ])
-            .output()
-            .expect("start private tmux server");
-        assert!(
-            started.status.success(),
-            "private tmux keeper must start: {}",
-            String::from_utf8_lossy(&started.stderr)
-        );
-        fixture
-    }
-
-    fn command(&self) -> std::process::Command {
-        let mut command = std::process::Command::new(&self.binary);
-        command
-            .args(["-f", "/dev/null", "-S"])
-            .arg(&self.socket)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE");
-        command
-    }
-}
-
-#[cfg(unix)]
-impl Drop for MissingSessionTmux {
-    fn drop(&mut self) {
-        let _ = self.command().arg("kill-server").output();
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(in crate::services::discord) enum FollowUp {
     FinishOwned,
@@ -338,4 +257,32 @@ pub(super) async fn seed_runtime_session(shared: &Arc<SharedData>, channel: Chan
             born_generation: crate::services::discord::runtime_store::process_generation(),
         },
     );
+}
+
+pub struct TestOverrideGuard<T: Copy + 'static> {
+    cell: &'static std::sync::Mutex<Option<T>>,
+    previous: Option<T>,
+}
+
+impl<T: Copy + 'static> TestOverrideGuard<T> {
+    pub fn current(cell: &std::sync::Mutex<Option<T>>) -> Option<T> {
+        *cell.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub fn replace(cell: &'static std::sync::Mutex<Option<T>>, value: T) -> Self {
+        let previous = cell
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .replace(value);
+        Self { cell, previous }
+    }
+}
+
+impl<T: Copy + 'static> Drop for TestOverrideGuard<T> {
+    fn drop(&mut self) {
+        *self
+            .cell
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = self.previous.take();
+    }
 }

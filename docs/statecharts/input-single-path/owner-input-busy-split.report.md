@@ -36,7 +36,7 @@
 | `DriveCurrent`의 token 분기 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:249-296` | `has_active_turn`이면 `hand_busy`, 아니면 `hand_idle` |
 | Idle 화면의 `Hold`(Current) | `owner_input.rs:407-460`, `…/intake_turn/owned_busy.rs:10,33-96` | `busy_source_unavailable`·`busy_turn_unobserved` |
 | `Paste`의 token | `owner_input.rs:943` `start_idle`(토큰 없음), `owner_input.rs:463-471`(토큰 있음 → busy child) | 토큰은 장부만 고르고 보류를 만들지 않는다 |
-| `AEnds`의 `TerminalOk = FALSE` | `tmux_watcher/turn_identity/soft_terminal_authority.rs:160-187`, `turn_finalizer/reconcile.rs:329-358` | #8432 |
+| `AEnds`의 `TerminalOk = FALSE` | [T3 이전 soft terminal authority](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_identity/soft_terminal_authority.rs#L160-L187), `turn_finalizer/reconcile.rs` | #8432 |
 | `Scenario = "external"` | `src/services/discord/inflight/model/turn_kinds.rs:30-34`(ExternalInput), #8328 본문 | AgentDesk가 시작하지 않은 턴. anchor도 토큰도 없음 |
 | `TuiAbsorb` | 0단계 Claude S1(O)·S5D, `src/services/tui_o/writer/input_facts/native.rs:20-60` | 도구 경계에서 진행 중 턴에 흡수 |
 | `PasteCodex`·`Reflect`·`KeyCodex` | i8328tab1 실측(idle Tab 6/6, 바쁨 Tab 15/15, 경계 8/8, 붙여넣은 직후 Tab 0/3), Codex CLI 0.172.0 바이너리 문구 "Paste detection", "Queue the draft while a task is running" | 항상 Tab 절차 |
@@ -45,7 +45,7 @@
 | `leases`, `Acquire`, `Overwrites` | `migrations/postgres/0126_execution_capacity.sql:2-8`(PK instance·provider·channel), `src/services/cluster/execution_capacity/store.rs:3-49`(일반 INSERT, nonce로 renew), `src/services/cluster/execution_capacity.rs:123-202`(renew 실패 → provider 취소), `owner_input.rs:1493-1515`(Idle 경로만 획득, busy는 "이미 잡은 턴에 씀") | 채널 실행 lease |
 | `RequireTranscriptBeforePaste` | `src/services/claude_tui/busy_inject.rs`의 `inject_locked`(transcript metadata를 못 읽으면 `TranscriptUnavailable`), `owner_input.rs:114-137,1275-1280`(V2 `pre_source`) | 새 세션에는 transcript가 없다 |
 | `AcceptedStillExpires` | `src/services/turn_orchestrator/queued_head/v2/attempt.rs:107,161`(`confirmation_deadline_ms` 30초) | 수락 뒤 기한 |
-| `blocker` | `queue_io/input_owner/ingress.rs:99-115,192-198`, `claude_tui/composer_lock.rs:116`, [설계 당시 Codex `delivery_veto`](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/codex_tui/busy_inject/screen.rs#L75-L99), [설계 당시 Claude `idle_stash_stopped`](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/claude_tui/input/preparation_hold.rs#L100-L119), `owner_input.rs:1752` | 초안·모달(Tab 뜻 미확인 화면 포함)·세션 없음·첨부·composer 미준비·복구 전 |
+| `blocker` | `queue_io/input_owner/ingress.rs:99-115,192-198`, `claude_tui/composer_lock.rs` (T3 이전 116행), [설계 당시 Codex `delivery_veto`](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/codex_tui/busy_inject/screen.rs#L75-L99), [설계 당시 Claude `idle_stash_stopped`](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/claude_tui/input/preparation_hold.rs#L100-L119), `owner_input.rs` | 초안·모달(Tab 뜻 미확인 화면 포함)·세션 없음·첨부·composer 미준비·복구 전 |
 
 변수:
 - B의 상태: `a`, `screen`, `token`, `b`, `keys`, `aReplies`/`bReplies`, `wake`, `blocker`

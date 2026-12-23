@@ -6,7 +6,7 @@ use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::{busy_inject, owner_input};
 use crate::services::codex_tui::busy_inject as codex_inject;
 use crate::services::discord::queue_io::human_input::CodexLedger;
-use crate::services::session_host::{HerdrTarget, TmuxHost};
+use crate::services::session_host::HerdrTarget;
 
 /// One input as main's Codex busy transaction takes it, whichever host the pane runs on.
 pub struct CodexInput {
@@ -76,28 +76,6 @@ impl CodexInput {
     }
 }
 
-pub struct BusyCodex {
-    pub pane: busy_inject::BusyTarget,
-    pub timing: &'static codex_inject::Timing,
-    pub input: CodexInput,
-}
-
-impl BusyCodex {
-    pub fn leaf(self) -> Leaf {
-        Box::new(move |frame| {
-            if let Some(refused) = self.input.frame_refused(&frame) {
-                return Ok(refused);
-            }
-            let (pane, timing) = (&self.pane, self.timing);
-            let probe = composer(self.pane.clone());
-            Ok(self.input.run(
-                |request, ledger| codex_inject::inject(pane, request, ledger, timing),
-                probe,
-            ))
-        })
-    }
-}
-
 /// A busy Codex pane on Herdr: the owner's adapter on the execution's gate, held to the physical
 /// pane its execution runs on.
 pub struct BusyCodexHerdr {
@@ -132,91 +110,6 @@ impl BusyCodexHerdr {
                 .run(|request, ledger| busy(&self.target, request, ledger), probe))
         })
     }
-}
-
-/// The owner's own read of a Codex composer: ready once a capture admits a paste.
-fn composer(pane: busy_inject::BusyTarget) -> impl FnMut() -> Screen + Send + 'static {
-    move || match codex_inject::owned_composer_capture(&pane) {
-        Ok(_) => Screen::Ready,
-        Err(codex_inject::Veto::PaneUnavailable) => busy_inject::lost(&pane),
-        Err(_) => Screen::Blocked,
-    }
-}
-
-/// An idle Codex tmux pane: one pre-key read of the composer, then the owner's pinned paste, settle
-/// and Enter; nothing is read after a key, and a paste of unknown effect is never resent.
-pub fn idle_codex(pane: busy_inject::BusyTarget, session: String, channel: u64) -> Leaf {
-    use crate::services::codex_tui::input::{
-        admit_owned_codex_prompt, try_with_composer_mutation_lock,
-    };
-    use crate::services::session_host::KeyOutcome as Key;
-    use codex_inject::Veto;
-    Box::new(move |frame| {
-        let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
-        let vetoed = |veto: Veto| refuse_veto(veto, pre_key_hold);
-        let send = || {
-            match admit_owned_codex_prompt(&session, &frame) {
-                Ok(_) => {}
-                Err(Ok(Veto::Modal)) => {
-                    super::super::held_watch::arm(channel, Box::new(composer(pane.clone())));
-                    return vetoed(Veto::Modal);
-                }
-                Err(Ok(veto)) => return vetoed(veto),
-                Err(Err(prompt)) => {
-                    let reason = if pre_key_hold {
-                        format!("invalid_prompt: {prompt}")
-                    } else {
-                        prompt
-                    };
-                    let cause = if pre_key_hold {
-                        Cause::InvalidPrompt
-                    } else {
-                        Cause::Other
-                    };
-                    return refused(NoKey::new(cause, reason), Wait::Never, pre_key_hold);
-                }
-            };
-            let buffer = format!("agentdesk-owner-idle-{session}");
-            if !TmuxHost.load_busy_text(&pane, &buffer, &frame) {
-                super::arm_cause(channel, pane.clone(), super::loads(pane.clone()));
-                return vetoed(Veto::LoadFailed);
-            }
-            if owner_input::ready_payload().is_err() || owner_input::start_payload().is_err() {
-                TmuxHost.discard_busy_buffer(&pane, &buffer);
-                return refused(
-                    NoKey::new(Cause::OwnerRefused, "owner_refused"),
-                    Wait::Never,
-                    pre_key_hold,
-                );
-            }
-            owner_input::keyed();
-            match codex_inject::key(
-                &pane,
-                crate::services::session_host::PinnedInput::Paste { buffer: &buffer },
-            ) {
-                Key::Applied => {}
-                Key::Held => {
-                    owner_input::first_key_held("pane_moved");
-                    return Completion::NotSent(NoKey::new(Cause::PaneMoved, "pane_moved"));
-                }
-                Key::Failed => return Completion::WriteUncertain("paste_failed".into()),
-            }
-            std::thread::sleep(codex_inject::TIMING.settle);
-            match codex_inject::key(&pane, crate::services::session_host::PinnedInput::Enter) {
-                Key::Applied => Completion::Submitted,
-                _ => Completion::WriteUncertain("enter_failed".into()),
-            }
-        };
-        Ok(
-            try_with_composer_mutation_lock(&session, send).unwrap_or_else(|| {
-                let held = session.clone();
-                super::arm_cause(channel, pane.clone(), move || {
-                    try_with_composer_mutation_lock(&held, || ()).is_some()
-                });
-                vetoed(Veto::LockContended)
-            }),
-        )
-    })
 }
 
 fn refuse_veto(veto: codex_inject::Veto, pre_key_hold: bool) -> Completion {

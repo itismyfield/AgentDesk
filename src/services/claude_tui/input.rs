@@ -1,16 +1,8 @@
 use std::time::Duration;
 
-#[cfg(any(test, feature = "test-support"))]
-pub use super::guarded_outcome::{send_fresh_prompt, send_warm_followup};
-use super::{
-    guarded_outcome::{self, SubmissionError},
-    host_input,
-};
-
 #[cfg(unix)]
 pub mod compact;
 mod preparation_hold;
-pub mod submission;
 mod user_receipt;
 #[cfg(unix)]
 pub use preparation_hold::EffectPhase;
@@ -18,27 +10,23 @@ pub use preparation_hold::PreparationHold;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use user_receipt::native_read_byte_total;
 pub use user_receipt::revalidate_native_pin;
-pub use user_receipt::{PaneIdentity, UserReceipt};
+pub use user_receipt::{ReceiptSourceIdentity, UserReceipt};
 
-#[path = "input/startup_dialog.rs"]
-mod draft_hold;
-pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
-
-use crate::services::provider::{CancelToken, cancel_requested};
-pub(crate) use crate::services::tui_input::prompt_plan::validate_prompt_text;
 pub use crate::services::tui_input::prompt_plan::{
     PromptReadinessSnapshot, TuiInputAction, plan_prompt_submit,
 };
 
 pub(crate) const PASTE_STEP: &str = "paste-buffer";
 
-const PROMPT_READY_CAPTURE_SCROLLBACK: i32 = -80;
+pub(super) const POST_LITERAL_SETTLE: Duration = Duration::from_millis(200);
+pub(super) const POST_PASTE_BUFFER_SETTLE: Duration = Duration::from_millis(200);
+
 const PROMPT_READY_DEBUG_TAIL_LINES: usize =
     crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES;
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
 const PROMPT_READY_TIMEOUT_ERROR_PREFIX: &str = "timeout waiting for claude tui";
-pub const PROMPT_READY_CANCELLED_ERROR: &str = host_input::LegacyInput::Claude.cancelled();
+pub const PROMPT_READY_CANCELLED_ERROR: &str = super::host_input::LegacyInput::Claude.cancelled();
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptReadinessKind {
     FreshTurn,
@@ -78,10 +66,6 @@ fn fresh_prompt_ready_timeout() -> Duration {
 }
 
 impl PromptReadinessKind {
-    fn is_followup(self) -> bool {
-        matches!(self, Self::ProvenWarmFollowup | Self::Followup)
-    }
-
     fn timeout(self) -> Duration {
         match self {
             Self::FreshTurn => fresh_prompt_ready_timeout(),
@@ -90,26 +74,10 @@ impl PromptReadinessKind {
             }
         }
     }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::FreshTurn => "fresh",
-            Self::Followup | Self::ProvenWarmFollowup | Self::LocalControl => "follow-up",
-        }
-    }
 }
 
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
     error.starts_with(PROMPT_READY_TIMEOUT_ERROR_PREFIX)
-}
-
-pub fn is_prompt_ready_cancelled_error(error: &str) -> bool {
-    error == PROMPT_READY_CANCELLED_ERROR
-}
-
-pub fn prompt_readiness_snapshot(session_name: &str) -> PromptReadinessSnapshot {
-    let (pane, alive) = host_input::observe_legacy(session_name, PROMPT_READY_CAPTURE_SCROLLBACK);
-    prompt_readiness_snapshot_from_capture(pane.as_deref(), alive)
 }
 
 pub fn prompt_readiness_snapshot_from_capture(
@@ -128,45 +96,6 @@ pub fn prompt_readiness_snapshot_from_capture(
     })
 }
 
-pub fn send_prompt_with_readiness(
-    session_name: &str,
-    prompt: &str,
-    readiness: PromptReadinessKind,
-    cancel_token: Option<&CancelToken>,
-) -> Result<(), SubmissionError> {
-    submission::send(session_name, prompt, readiness, cancel_token)
-}
-
-/// #2730: settle delay between a PasteBuffer action and any follow-up
-/// (typically `Enter`). Claude TUI 2.1.x parses bracketed-paste sequences
-/// byte-by-byte from the pane; without a brief settle window the Enter sent
-/// immediately after `tmux paste-buffer -p -r` can race the paste-end marker.
-/// When that happens Claude TUI commits the pre-paste input state (often a
-/// single-space placeholder) as a standalone user turn, then submits the
-/// actual paste content as a separate turn — which the Anthropic API rejects
-/// with `400 messages: text content blocks must contain non-whitespace text`
-/// because one of the blocks is whitespace-only. A short post-paste settle
-/// eliminates the race in practice; the cost is one settle per multi-line
-/// turn.
-pub(super) const POST_PASTE_BUFFER_SETTLE: Duration = Duration::from_millis(200);
-
-/// #3880 (A1): settle delay between the last single-line `Literal` and the
-/// `Enter` that submits it. A single-line prompt plans as `Literal…(Enter)` with
-/// NO `PasteBuffer`, so — unlike the multi-line paste path that already settles
-/// `POST_PASTE_BUFFER_SETTLE` — the Enter previously fired with a 0 ms gap. On a
-/// cold / `/clear` composer that is still re-mounting, that Enter races the
-/// composer remount and is swallowed, leaving the typed text as a stranded
-/// draft (the submit never lands → 120s transcript timeout → tmux kill). A short
-/// settle before the Enter closes the race; the cost is one settle per
-/// single-line submit. Mirrors POST_PASTE_BUFFER_SETTLE in spirit and duration.
-pub(super) const POST_LITERAL_SETTLE: Duration = Duration::from_millis(200);
-
-/// #3880 (A1): true when `current` is a `Literal` that is immediately followed
-/// by `Enter` — the exact single-line submit transition that needs the
-/// POST_LITERAL_SETTLE window. Consecutive `Literal` chunks (a long single line
-/// split for `send-keys`) do NOT settle between themselves; only the final
-/// `Literal → Enter` boundary does. Pure and lookahead-only so the settle wiring
-/// is unit-testable without a live tmux pane.
 pub(super) fn literal_action_needs_post_settle(
     current: &TuiInputAction,
     next: Option<&TuiInputAction>,
@@ -174,79 +103,6 @@ pub(super) fn literal_action_needs_post_settle(
     matches!(
         (current, next),
         (TuiInputAction::Literal(_), Some(TuiInputAction::Enter))
-    )
-}
-
-fn run_actions(
-    session_name: &str,
-    actions: &[TuiInputAction],
-    cancel_token: Option<&CancelToken>,
-) -> Result<(), String> {
-    host_input::run_legacy(session_name, actions, cancel_token).into_legacy()
-}
-
-fn check_prompt_cancel(cancel_token: Option<&CancelToken>) -> Result<(), String> {
-    if cancel_requested(cancel_token) {
-        Err(PROMPT_READY_CANCELLED_ERROR.to_string())
-    } else {
-        Ok(())
-    }
-}
-
-pub fn wait_for_prompt_ready(
-    session_name: &str,
-    readiness: PromptReadinessKind,
-    cancel_token: Option<&CancelToken>,
-) -> Result<(), String> {
-    check_prompt_cancel(cancel_token)?;
-    if readiness.is_followup() {
-        if let Some(refused) = super::submission_fence::refusal() {
-            return Err(refused.to_string());
-        }
-        return Ok(());
-    }
-    if !host_input::legacy_pane_alive(session_name) {
-        return Err("claude tui session died before prompt input was ready".into());
-    }
-    match super::readiness::prepare(
-        session_name,
-        None,
-        cancel_token,
-        readiness.timeout(),
-        readiness,
-    ) {
-        Ok(_) => Ok(()),
-        Err(stop)
-            if !is_prompt_ready_timeout_error(&stop.error)
-                || readiness == PromptReadinessKind::LocalControl =>
-        {
-            Err(stop.error)
-        }
-        Err(stop) => {
-            if !host_input::legacy_pane_alive(session_name) {
-                return Err("claude tui session died before prompt input was ready".into());
-            }
-            super::readiness::watch_current(session_name, false);
-            Err(SubmissionError::Held(PreparationHold::evidence_pending(
-                session_name,
-                format!("{}; readiness={}", stop.error, readiness.label()),
-                stop.unproven,
-            ))
-            .into_legacy())
-        }
-    }
-}
-
-pub fn send_warm_followup_owned(
-    session_name: &str,
-    prompt: &str,
-    cancel_token: Option<&CancelToken>,
-) -> Result<(), SubmissionError> {
-    submission::send(
-        session_name,
-        prompt,
-        PromptReadinessKind::ProvenWarmFollowup,
-        cancel_token,
     )
 }
 

@@ -187,6 +187,7 @@ REPORT_RECORD_KEYS: tuple[str, ...] = (
     "durable_record_probe",
     "dirty_active_residue",
     "restart_incarnations",
+    "herdr_restart_continuity",
     "prompt_sends",
     "midturn_kill",
     "interrupted_tool_result",
@@ -2283,6 +2284,18 @@ def durable_probe_safety_gate(
     return {"status": "idle", "dirty_active_residue": False}
 
 
+def _persisted_queue_violations(provider: str, channel_id: str, persisted_queues: Any) -> list[str]:
+    held = persisted_queues.get(provider) if isinstance(persisted_queues, dict) else None
+    verdict = held.get(str(channel_id), False) if isinstance(held, dict) else None
+    if verdict is True:
+        return [f"persisted_queues {provider}:{channel_id} holds_input=true"]
+    if verdict is not False:
+        raise HarnessEvidenceError(
+            f"{provider}:{channel_id} /api/health/detail persisted_queues verdict unavailable"
+        )
+    return []
+
+
 def _runtime_queue_violations(
     *, runtime_root: Path, provider: str, channel_id: str, mailboxes: list[dict[str, Any]],
     persisted_queues: Any,
@@ -2302,14 +2315,7 @@ def _runtime_queue_violations(
                 f"{_mailbox_label(mailbox)} /api/health/detail queue_holds_input unavailable"
             )
     if not mailboxes:
-        held = persisted_queues.get(provider) if isinstance(persisted_queues, dict) else None
-        verdict = held.get(str(channel_id), False) if isinstance(held, dict) else None
-        if verdict is True:
-            violations.append(f"persisted_queues {provider}:{channel_id} holds_input=true")
-        elif verdict is not False:
-            raise HarnessEvidenceError(
-                f"{provider}:{channel_id} /api/health/detail persisted_queues verdict unavailable"
-            )
+        violations.extend(_persisted_queue_violations(provider, channel_id, persisted_queues))
 
     provider_dir = runtime_root / "discord_queued_placeholders" / provider
     try:
@@ -5037,7 +5043,7 @@ def main() -> int:
 
     previous_alarm = _arm_phase_deadline(args.phase_deadline_s, phase_scenario_id) if args.phase_deadline_s else None
     try:
-        with lease.acquire(lease_token, cell=cell.replace("-herdr", "-tui")) if not args.dry_run else _null_lease(run_id):
+        with lease.acquire(lease_token, cell=cell) if not args.dry_run else _null_lease(run_id):
             for scenario in scenarios:
                 active_scenario, partial_result_sink = scenario, {}
                 print(f"[e2e] running {scenario.get('id')} cell={cell}")

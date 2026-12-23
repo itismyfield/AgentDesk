@@ -3,12 +3,9 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
-use sqlx::PgPool;
 
-use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::ChannelTeardown;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeTurnStopResult {
@@ -134,32 +131,11 @@ pub trait TurnStopPort: Send + Sync {
         stop_source: &'static str,
     ) -> BoxFuture<'a, &'static str>;
 
-    fn resolve_tmux_session_for_cancel<'a>(
-        &'a self,
-        provider_name: &'a str,
-        channel_id: ChannelId,
-    ) -> BoxFuture<'a, Option<String>>;
-
     fn snapshot_pending_queue_state<'a>(
         &'a self,
         provider_name: &'a str,
         channel_id: ChannelId,
     ) -> BoxFuture<'a, Option<Self::Snapshot>>;
-
-    fn guard_tmux_name<'a>(
-        &'a self,
-        provider: &'a ProviderKind,
-        channel_id: ChannelId,
-    ) -> BoxFuture<'a, Result<(Option<String>, bool), String>>;
-
-    fn runtime_teardown<'a>(
-        &'a self,
-        provider: &'a ProviderKind,
-        channel_id: ChannelId,
-        tmux_name: &'a str,
-        explicit_key: Option<&'a str>,
-        caller: &'a str,
-    ) -> BoxFuture<'a, (ChannelTeardown, Option<Arc<Self::Shared>>)>;
 
     fn nameless_runtime_teardown<'a>(
         &'a self,
@@ -174,23 +150,6 @@ pub trait TurnStopPort: Send + Sync {
         channel_id: ChannelId,
         approved: Option<&'a str>,
     ) -> BoxFuture<'a, bool>;
-
-    fn row_gate<'a>(
-        pool: &'a PgPool,
-        stored_provider: Option<&'a str>,
-        channel_id: u64,
-        session_key: &'a str,
-        tmux_name: &'a str,
-        caller: &'a str,
-    ) -> BoxFuture<'a, (ChannelTeardown, HostedLookup)>;
-
-    fn backfill_inflight_after_guard(provider: &ProviderKind, channel_id: ChannelId);
-
-    fn record_stop_tombstone<'a>(
-        channel_id: ChannelId,
-        tmux_session_name: Option<&'a str>,
-        reason: &'a str,
-    ) -> BoxFuture<'a, ()>;
 
     fn clear_inflight_by_channel(provider: &ProviderKind, channel_id: ChannelId) -> bool;
 }
@@ -241,39 +200,12 @@ impl<T: TurnStopPort> TurnStopPort for Arc<T> {
         (**self).stop_runtime_turn_preserving_watcher(provider, channel, tmux, stop_source)
     }
 
-    fn resolve_tmux_session_for_cancel<'a>(
-        &'a self,
-        provider_name: &'a str,
-        channel_id: ChannelId,
-    ) -> BoxFuture<'a, Option<String>> {
-        (**self).resolve_tmux_session_for_cancel(provider_name, channel_id)
-    }
-
     fn snapshot_pending_queue_state<'a>(
         &'a self,
         provider_name: &'a str,
         channel_id: ChannelId,
     ) -> BoxFuture<'a, Option<Self::Snapshot>> {
         (**self).snapshot_pending_queue_state(provider_name, channel_id)
-    }
-
-    fn guard_tmux_name<'a>(
-        &'a self,
-        provider: &'a ProviderKind,
-        channel_id: ChannelId,
-    ) -> BoxFuture<'a, Result<(Option<String>, bool), String>> {
-        (**self).guard_tmux_name(provider, channel_id)
-    }
-
-    fn runtime_teardown<'a>(
-        &'a self,
-        provider: &'a ProviderKind,
-        channel_id: ChannelId,
-        tmux_name: &'a str,
-        explicit_key: Option<&'a str>,
-        caller: &'a str,
-    ) -> BoxFuture<'a, (ChannelTeardown, Option<Arc<Self::Shared>>)> {
-        (**self).runtime_teardown(provider, channel_id, tmux_name, explicit_key, caller)
     }
 
     fn nameless_runtime_teardown<'a>(
@@ -292,36 +224,6 @@ impl<T: TurnStopPort> TurnStopPort for Arc<T> {
         approved: Option<&'a str>,
     ) -> BoxFuture<'a, bool> {
         <T as TurnStopPort>::runtime_target_holds(shared, provider, channel_id, approved)
-    }
-
-    fn row_gate<'a>(
-        pool: &'a PgPool,
-        stored_provider: Option<&'a str>,
-        channel_id: u64,
-        session_key: &'a str,
-        tmux_name: &'a str,
-        caller: &'a str,
-    ) -> BoxFuture<'a, (ChannelTeardown, HostedLookup)> {
-        <T as TurnStopPort>::row_gate(
-            pool,
-            stored_provider,
-            channel_id,
-            session_key,
-            tmux_name,
-            caller,
-        )
-    }
-
-    fn backfill_inflight_after_guard(provider: &ProviderKind, channel_id: ChannelId) {
-        <T as TurnStopPort>::backfill_inflight_after_guard(provider, channel_id)
-    }
-
-    fn record_stop_tombstone<'a>(
-        channel_id: ChannelId,
-        tmux_session_name: Option<&'a str>,
-        reason: &'a str,
-    ) -> BoxFuture<'a, ()> {
-        <T as TurnStopPort>::record_stop_tombstone(channel_id, tmux_session_name, reason)
     }
 
     fn clear_inflight_by_channel(provider: &ProviderKind, channel_id: ChannelId) -> bool {

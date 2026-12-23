@@ -1,115 +1,18 @@
-//! Codex TUI input handling: prompt delivery + readiness detection.
-//!
-//! Issue: #2171 — Implement Codex TUI input readiness detector.
-//!
-//! ## Why a Codex-specific module?
-//!
-//! The legacy hosting paths reuse `claude_tui::input` markers
-//! (`Ready for input (type message + Enter)` banner and the lone `❯`
-//! glyph) to decide when a tmux-hosted TUI is ready to accept a new
-//! prompt. Codex TUI does not draw either of those — its bottom
-//! composer is a rounded input box with the cursor block (`▌`) inside
-//! the box, framed by Unicode box-drawing edges and surrounded by
-//! footer hint lines (`Esc to interrupt`, `Ctrl+J newline`, etc.).
-//! Re-using the Claude marker produces false negatives (we never see
-//! `❯`, so we never inject) and false positives (model output may
-//! contain a `❯` glyph and trip the detector mid-turn).
-//!
-//! ## Signal source (priority order)
-//!
-//! The wait path combines rollout envelopes, provider hook events, and pane
-//! verification:
-//!
-//! 1. **Rollout composer-ready fast path.** `codex_tui::rollout_tail`
-//!    synthesizes an `event_msg/composer_ready` envelope after observing the
-//!    Codex rollout terminal signal for the tmux session. This is the primary
-//!    readiness signal because it comes from the JSONL turn lifecycle rather
-//!    than brittle pane scraping.
-//!
-//! 2. **Provider hook Stop/SubagentStop fast path.** Codex hook events wake
-//!    the same prompt-ready notify used by Claude. The hook only shortens the
-//!    wait; we still take a post-event pane snapshot before returning ready.
-//!
-//! 3. **Bottom-anchored composer frame.** The Codex TUI
-//!    composer renders at the *bottom* of the pane. We require that
-//!    a composer-edge line (mostly Unicode box-drawing chars) appear
-//!    AND that a footer-hint line (`Esc to interrupt`, `Ctrl+J newline`,
-//!    pane bottom. Bottom-anchoring kills the false positive where a
-//!    model-rendered table several screens up still has glyphs in
-//!    the scan tail.
-//!
-//! 4. **Compact prompt marker.** After context compaction or hook-review
-//!    prompts, Codex may draw the prompt as `› ...` plus a model/status
-//!    footer instead of the rounded box. That compact marker is treated as
-//!    ready only when it is bottom-anchored and paired with the status line
-//!    beneath it.
-//!
-//! 5. **Adjacency.** The footer hint and the composer edge must
-//!    other. A copied UI frame in assistant prose will not satisfy
-//!    this because it lacks the live footer underneath, and a real
-//!    footer never lives more than a few rows below the composer.
-//!
-//! 6. **Live pane fallback gate.** When no rollout composer-ready envelope
-//!    is available, a dead pane cannot be ready; the capture fallback fails
-//!    fast with a structured error instead of waiting out the full timeout,
-//!    so the caller can decide to recreate the session.
-//!
-//! ## Cancellation contract
-//!
-//! [`wait_until_codex_tui_input_ready`] accepts an optional
-//! [`CancelToken`]. The wait checks the token before each capture
-//! and after each sleep so a `/stop` arriving while the TUI is hung
-//! (live pane, never-arriving composer) crosses the boundary inside
-//! ~one wait-interval rather than waiting out the 45s/120s budget.
-//! Prompt delivery also checks the same token between tmux input
-//! actions, so a long literal prompt split into multiple chunks can
-//! be interrupted before the next chunk is sent.
-//! Cancellation returns a distinct
-//! [`PROMPT_READY_CANCELLED_ERROR`] string so the caller can release
-//! the turn without recreating the session — this matches the cancel
-//! boundary contract in PR #2284 where user-cancel beats deadline.
-//!
-//! ## Timeout / fail-safe
-//!
-//! Fresh launches get a longer budget than follow-ups, matching the
-//! Claude TUI split. The timeout returns a structured error prefixed
-//! with [`PROMPT_READY_TIMEOUT_ERROR_PREFIX`] so callers can decide
-//! whether to recreate the session or surface a user-visible error
-//! — same contract as `claude_tui::input::is_prompt_ready_timeout_error`.
-//! Combined with the Codex TUI cancel boundary (PR #2284), a hung TUI
-//! has three independent escape hatches: cancel (above), this
-//! readiness timeout (caller recreates), and the rollout deadline
-//! (caller emits `Done`).
-
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
-
 use super::host_input;
-pub(crate) use super::host_input::submit_codex_followup_prompt;
-use crate::services::provider::{CancelToken, cancel_requested};
-use crate::services::session_host::HostKey;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 pub use crate::services::tui_input::prompt_plan::{
     PromptReadinessSnapshot, TuiInputAction, plan_prompt_submit,
 };
-use tokio::runtime::{Handle, RuntimeFlavor};
-use tokio::sync::Notify;
 
 #[cfg(unix)]
 pub mod compact;
 pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
-use submission::{SnapshotKind, snapshot_with_pane};
-pub use submission::{
-    owned_prompt_plan, prompt_submission_fits_pane, submission_readiness_from_ansi_pane,
-};
+pub use submission::{owned_prompt_plan, submission_readiness_from_ansi_pane};
 mod composer_status;
 mod herdr_cancel;
-pub(super) mod modal;
-pub use herdr_cancel::herdr_turn_in_progress;
-mod inline_banner;
+pub(crate) mod modal;
 use composer_content::Composer;
 pub use composer_content::{
     BoxedComposerEvidence, boxed_composer_evidence, submission_busy_in_pane,
@@ -118,666 +21,15 @@ pub use composer_content::{
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 pub(crate) use composer_lock::with_composer_mutation_lock;
+pub use herdr_cancel::herdr_turn_in_progress;
 pub(crate) use modal::pane_shows_codex_interactive_modal;
 
-const PROMPT_SUBMIT_INITIAL_SETTLE: Duration = Duration::from_millis(150);
-const PROMPT_SUBMIT_RECHECK_SETTLE: Duration = Duration::from_millis(250);
-const PROMPT_READY_CAPTURE_SCROLLBACK: i32 = -80;
 const PROMPT_READY_DEBUG_TAIL_LINES: usize = 24;
 const PROMPT_READY_DEBUG_TAIL_BYTES: usize = 4096;
-
-pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
-pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
-const FRESH_PROMPT_READY_EVENT_BUDGET: Duration = Duration::from_millis(1500);
-const FOLLOWUP_PROMPT_READY_EVENT_BUDGET: Duration = Duration::from_millis(1500);
-/// Post-turn handoff probe budget. Sized to fit inside the turn-bridge
-/// `terminal_control_drain_until` window (250ms) so any
-/// `StreamMessage::RuntimeReady` / failure `Done` we emit after this
-/// probe still reaches the bridge before it finalises the inflight on
-/// the rollout-tail `Done`. See #2325 / Codex review.
-pub const POST_TURN_HANDOFF_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
-const POST_TURN_HANDOFF_EVENT_BUDGET: Duration = Duration::from_millis(150);
-const PROMPT_READY_POST_EVENT_SETTLE: Duration = Duration::from_millis(25);
-const PROMPT_READY_TIMEOUT_ERROR_PREFIX: &str = "timeout waiting for codex tui";
-const PROMPT_READY_SESSION_DEAD_ERROR: &str =
-    "codex tui session died before prompt input was ready";
 pub const PROMPT_READY_CANCELLED_ERROR: &str = host_input::LEGACY_INPUT.cancelled();
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptReadinessKind {
-    // #3034: constructed only by tests now (the fresh-turn send path was
-    // retired); kept for taxonomy completeness — `timeout`/`label` match it.
-    #[allow(dead_code)]
-    FreshTurn,
-    Followup,
-    /// Bounded post-turn probe used by the Codex TUI launch frame to
-    /// gate the `RuntimeReady` handoff on a live composer without
-    /// racing the turn-bridge drain window. See [`POST_TURN_HANDOFF_PROBE_TIMEOUT`].
-    PostTurnHandoff,
-}
-
-fn followup_prompt_ready_timeout() -> Duration {
-    crate::config_live_reload::followup_prompt_ready_timeout(FOLLOWUP_PROMPT_READY_TIMEOUT)
-}
-
-impl PromptReadinessKind {
-    fn timeout(self) -> Duration {
-        match self {
-            Self::FreshTurn => FRESH_PROMPT_READY_TIMEOUT,
-            Self::Followup => followup_prompt_ready_timeout(),
-            Self::PostTurnHandoff => POST_TURN_HANDOFF_PROBE_TIMEOUT,
-        }
-    }
-
-    fn event_budget(self) -> Duration {
-        match self {
-            Self::FreshTurn => FRESH_PROMPT_READY_EVENT_BUDGET,
-            Self::Followup => FOLLOWUP_PROMPT_READY_EVENT_BUDGET,
-            Self::PostTurnHandoff => POST_TURN_HANDOFF_EVENT_BUDGET,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::FreshTurn => "fresh",
-            Self::Followup => "follow-up",
-            Self::PostTurnHandoff => "post-turn-handoff",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RolloutReadySnapshotDecision {
-    Accept,
-    Ignore,
-    SessionDead,
-}
-
-/// What the rollout judgment says of a waiting input; `Unproven` leaves the pane read to decide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SourceReady {
-    Ready,
-    NotReady,
-    Gone,
-    Unproven,
-}
-
-fn source_ready(session_name: &str, snapshot: &PromptReadinessSnapshot) -> SourceReady {
-    use super::readiness::Verdict;
-    let verdict = super::readiness::judge(session_name);
-    let judged = match &verdict {
-        Verdict::Idle(_) => SourceReady::Ready,
-        Verdict::Busy(_) => SourceReady::NotReady,
-        Verdict::Gone => SourceReady::Gone,
-        Verdict::Unknown(_) => SourceReady::Unproven,
-    };
-    note_ready_disagreement(
-        session_name,
-        &verdict,
-        judged,
-        snapshot.prompt_marker_detected,
-    );
-    judged
-}
-
-/// Logs a rollout judgment that the pane read contradicts; it reads nothing and decides nothing.
-fn note_ready_disagreement(
-    session_name: &str,
-    verdict: &super::readiness::Verdict,
-    judged: SourceReady,
-    screen_ready: bool,
-) {
-    static LAST: Mutex<Option<(String, &'static str, bool)>> = Mutex::new(None);
-    if judged == SourceReady::Unproven || (judged == SourceReady::Ready) == screen_ready {
-        return;
-    }
-    let seen = (session_name.to_string(), verdict.label(), screen_ready);
-    let mut last = LAST.lock().unwrap_or_else(|poison| poison.into_inner());
-    if last.as_ref() != Some(&seen) {
-        tracing::info!(
-            tmux_session_name = session_name,
-            codex_ready_verdict = verdict.label(),
-            turn_id = verdict.turn(),
-            screen_ready,
-            "codex_ready_disagreement"
-        );
-        *last = Some(seen);
-    }
-}
-
-/// A readiness wait's answer for one pane read: the rollout judgment when it proves anything,
-/// the pane read otherwise.
-fn wait_ready(session_name: &str, snapshot: &PromptReadinessSnapshot) -> bool {
-    match source_ready(session_name, snapshot) {
-        SourceReady::Ready => true,
-        SourceReady::NotReady | SourceReady::Gone => false,
-        SourceReady::Unproven => snapshot.prompt_marker_detected,
-    }
-}
-
-/// The rollout ready latch only wakes a wait: the judgment decides, and the pane read decides
-/// only where the judgment proves nothing.
-fn decide_latched_ready(
-    session_name: &str,
-    snapshot: &PromptReadinessSnapshot,
-) -> RolloutReadySnapshotDecision {
-    match source_ready(session_name, snapshot) {
-        SourceReady::Ready => RolloutReadySnapshotDecision::Accept,
-        SourceReady::NotReady => RolloutReadySnapshotDecision::Ignore,
-        SourceReady::Gone => RolloutReadySnapshotDecision::SessionDead,
-        SourceReady::Unproven => decide_rollout_ready_snapshot(
-            snapshot,
-            super::warm_followup::codex_tui_warm_followup_enabled(),
-        ),
-    }
-}
-
-fn decide_rollout_ready_snapshot(
-    snapshot: &PromptReadinessSnapshot,
-    warm_followup_enabled: bool,
-) -> RolloutReadySnapshotDecision {
-    if snapshot.capture_available && !snapshot.tmux_pane_alive {
-        return RolloutReadySnapshotDecision::SessionDead;
-    }
-    if warm_followup_enabled && snapshot.capture_available && !snapshot.prompt_marker_detected {
-        return RolloutReadySnapshotDecision::Ignore;
-    }
-    RolloutReadySnapshotDecision::Accept
-}
-
-/// Outcome of the provider hook-event fast path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HookFastPathOutcome {
-    /// Rollout tail observed an explicit/synthetic composer-ready envelope for
-    /// this tmux session. This is accepted without pane-capture corroboration.
-    RolloutComposerReady,
-    /// Prompt marker was already visible in the subscribe-before-snapshot check.
-    PreSnapshotReady,
-    /// Pane disappeared before a prompt-ready event could help.
-    PreSnapshotSessionDead,
-    /// The caller cancelled while the hook fast path was waiting.
-    Cancelled,
-    /// Stop/SubagentStop arrived inside the hook budget.
-    Ready,
-    /// No hook arrived inside the hook budget; fall back to pane polling.
-    Pending,
-}
-
-struct RolloutComposerReadyState {
-    notify: Arc<Notify>,
-    ready_sessions: Mutex<HashSet<String>>,
-}
-
-static ROLLOUT_COMPOSER_READY_STATE: OnceLock<RolloutComposerReadyState> = OnceLock::new();
-
-fn rollout_composer_ready_state() -> &'static RolloutComposerReadyState {
-    ROLLOUT_COMPOSER_READY_STATE.get_or_init(|| RolloutComposerReadyState {
-        notify: Arc::new(Notify::new()),
-        ready_sessions: Mutex::new(HashSet::new()),
-    })
-}
-
-pub fn record_rollout_composer_ready(session_name: &str) {
-    if session_name.trim().is_empty() {
-        return;
-    }
-    let state = rollout_composer_ready_state();
-    state
-        .ready_sessions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(session_name.to_string());
-    state.notify.notify_waiters();
-}
-
-fn rollout_composer_ready_observed(session_name: &str) -> bool {
-    rollout_composer_ready_state()
-        .ready_sessions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(session_name)
-}
-
-fn take_rollout_composer_ready(session_name: &str) -> bool {
-    rollout_composer_ready_state()
-        .ready_sessions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(session_name)
-}
-
-fn observe_rollout_composer_ready_for_prompt_wait(session_name: &str) -> bool {
-    if super::warm_followup::codex_tui_warm_followup_enabled() {
-        take_rollout_composer_ready(session_name)
-    } else {
-        // Kill-switch parity: preserve the pre-#4411 non-consuming readiness
-        // observation together with the legacy cleanup/relaunch path.
-        rollout_composer_ready_observed(session_name)
-    }
-}
-
-fn rollout_composer_ready_notify() -> Arc<Notify> {
-    rollout_composer_ready_state().notify.clone()
-}
-
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
-    error.starts_with(PROMPT_READY_TIMEOUT_ERROR_PREFIX)
-}
-
-pub fn is_session_dead_error(error: &str) -> bool {
-    error == PROMPT_READY_SESSION_DEAD_ERROR
-}
-
-pub fn is_prompt_ready_cancelled_error(error: &str) -> bool {
-    error == PROMPT_READY_CANCELLED_ERROR
-}
-
-/// Capture the current pane and classify whether the Codex composer
-/// is visible. Returned regardless of timing so callers can log the
-/// state at decision points.
-pub fn prompt_readiness_snapshot(session_name: &str) -> PromptReadinessSnapshot {
-    snapshot_with_pane(session_name, SnapshotKind::Readiness).0
-}
-
-/// Block until the Codex TUI composer is visible or `timeout` elapses.
-/// Returns `Ok(())` on success, a session-dead error if the tmux pane
-/// disappears, a cancelled error if `cancel_token` flips, or a timeout
-/// error prefixed with [`PROMPT_READY_TIMEOUT_ERROR_PREFIX`].
-///
-/// Cancellation is checked before each pane capture and after each
-/// sleep so a `/stop` arriving while the TUI is hung (live pane,
-/// never-arriving composer) crosses the boundary inside ~one
-/// wait-interval.
-///
-/// #2399 HIGH 1 — hard deadline contract:
-///
-/// The loop computes an absolute `deadline = start + timeout`, checks it
-/// before each capture, and only ever sleeps for `min(wait_interval,
-/// deadline - now)`. Without this, the legacy loop could capture at
-/// `start + 100ms`, see the composer not ready, and then sleep the full
-/// `wait_interval` (up to 1s) before re-checking — overshooting the
-/// caller's budget by up to ~1s. For `PromptReadinessKind::PostTurnHandoff`
-/// (200ms budget that must fit inside the bridge's 250ms terminal drain,
-/// see codex.rs) that overshoot meant the `RuntimeReady` / failure `Done`
-/// was emitted AFTER the bridge had already finalised the inflight.
-pub fn wait_until_codex_tui_input_ready(
-    session_name: &str,
-    readiness: PromptReadinessKind,
-    cancel_token: Option<&Arc<CancelToken>>,
-) -> Result<(), String> {
-    let timeout = readiness.timeout();
-    let start = Instant::now();
-    let deadline = start + timeout;
-    let mut wait_interval = Duration::from_millis(100);
-    let token_ref = cancel_token.map(Arc::as_ref);
-    // Cancel-takes-precedence helper: any error path must consult the
-    // token first so a /stop arriving during the capture or between
-    // checks gets reported as cancellation, not timeout/session-dead.
-    // This matches the cancel-boundary contract in PR #2284 (user
-    // cancel > deadline > session death).
-    let cancel_check = || -> Option<String> {
-        if cancel_requested(token_ref) {
-            Some(PROMPT_READY_CANCELLED_ERROR.to_string())
-        } else {
-            None
-        }
-    };
-
-    // Emit the typed timeout error string. Threaded in two places (pre-
-    // capture deadline check and post-capture deadline check) so the
-    // formatting stays identical and a future copy refactor only has to
-    // touch one spot.
-    let timeout_error = |snapshot: &PromptReadinessSnapshot| -> String {
-        log_prompt_ready_timeout(session_name, readiness, timeout, snapshot);
-        format!(
-            "{PROMPT_READY_TIMEOUT_ERROR_PREFIX} {} prompt input readiness after {}s; reason=composer_not_detected; previous_tui_turn_still_running=true; capture_available={}",
-            readiness.label(),
-            timeout.as_secs(),
-            snapshot.capture_available
-        )
-    };
-
-    let notify = crate::services::claude_tui::hook_server::prompt_ready_notify();
-    let (fast_path, post_event_snapshot) = run_prompt_ready_fast_path(
-        notify,
-        session_name.to_string(),
-        readiness.event_budget(),
-        deadline,
-        cancel_token.cloned(),
-    );
-
-    match fast_path {
-        HookFastPathOutcome::RolloutComposerReady => {
-            if let Some(err) = cancel_check() {
-                return Err(err);
-            }
-            if Instant::now() >= deadline {
-                let snapshot = prompt_readiness_snapshot(session_name);
-                return Err(timeout_error(&snapshot));
-            }
-            let snapshot = prompt_readiness_snapshot(session_name);
-            match decide_latched_ready(session_name, &snapshot) {
-                RolloutReadySnapshotDecision::SessionDead => {
-                    return Err(PROMPT_READY_SESSION_DEAD_ERROR.to_string());
-                }
-                RolloutReadySnapshotDecision::Ignore => tracing::warn!(
-                    tmux_session_name = session_name,
-                    readiness = readiness.label(),
-                    pane_tail = %snapshot.pane_tail,
-                    "codex_tui rollout composer_ready ignored because the captured pane is not input-ready"
-                ),
-                RolloutReadySnapshotDecision::Accept => {
-                    tracing::debug!(
-                        tmux_session_name = session_name,
-                        readiness = readiness.label(),
-                        elapsed_ms = start.elapsed().as_millis() as u64,
-                        "codex_tui prompt ready via rollout composer_ready envelope"
-                    );
-                    return Ok(());
-                }
-            }
-        }
-        HookFastPathOutcome::PreSnapshotReady => {
-            if let Some(err) = cancel_check() {
-                return Err(err);
-            }
-            if Instant::now() >= deadline {
-                let snapshot = prompt_readiness_snapshot(session_name);
-                return Err(timeout_error(&snapshot));
-            }
-            tracing::debug!(
-                tmux_session_name = session_name,
-                readiness = readiness.label(),
-                elapsed_ms = start.elapsed().as_millis() as u64,
-                "codex_tui prompt ready on pre-snapshot (no event wait needed)"
-            );
-            return Ok(());
-        }
-        HookFastPathOutcome::PreSnapshotSessionDead => {
-            if let Some(err) = cancel_check() {
-                return Err(err);
-            }
-            if Instant::now() >= deadline {
-                let snapshot = prompt_readiness_snapshot(session_name);
-                return Err(timeout_error(&snapshot));
-            }
-            return Err(PROMPT_READY_SESSION_DEAD_ERROR.to_string());
-        }
-        HookFastPathOutcome::Cancelled => return Err(PROMPT_READY_CANCELLED_ERROR.to_string()),
-        HookFastPathOutcome::Ready | HookFastPathOutcome::Pending => {}
-    }
-
-    if let Some(err) = cancel_check() {
-        return Err(err);
-    }
-    if let Some(snapshot) = post_event_snapshot {
-        if wait_ready(session_name, &snapshot) {
-            if let Some(err) = cancel_check() {
-                return Err(err);
-            }
-            if Instant::now() >= deadline {
-                return Err(timeout_error(&snapshot));
-            }
-            tracing::debug!(
-                tmux_session_name = session_name,
-                readiness = readiness.label(),
-                hook_event_fast_path_hit = matches!(fast_path, HookFastPathOutcome::Ready),
-                elapsed_ms = start.elapsed().as_millis() as u64,
-                "codex_tui prompt ready via hook event fast path"
-            );
-            return Ok(());
-        }
-        if !snapshot.tmux_pane_alive {
-            if let Some(err) = cancel_check() {
-                return Err(err);
-            }
-            if Instant::now() >= deadline {
-                return Err(timeout_error(&snapshot));
-            }
-            return Err(PROMPT_READY_SESSION_DEAD_ERROR.to_string());
-        }
-    }
-
-    if !matches!(fast_path, HookFastPathOutcome::Ready) {
-        tracing::warn!(
-            tmux_session_name = session_name,
-            readiness = readiness.label(),
-            event_budget_ms = readiness.event_budget().as_millis() as u64,
-            "codex_tui hook didn't fire within budget, falling back to pane-scrape polling"
-        );
-    }
-
-    loop {
-        if let Some(err) = cancel_check() {
-            return Err(err);
-        }
-        if observe_rollout_composer_ready_for_prompt_wait(session_name) {
-            let snapshot = prompt_readiness_snapshot(session_name);
-            match decide_latched_ready(session_name, &snapshot) {
-                RolloutReadySnapshotDecision::SessionDead => {
-                    return Err(PROMPT_READY_SESSION_DEAD_ERROR.to_string());
-                }
-                RolloutReadySnapshotDecision::Ignore => tracing::warn!(
-                    tmux_session_name = session_name,
-                    readiness = readiness.label(),
-                    pane_tail = %snapshot.pane_tail,
-                    "codex_tui fallback rollout composer_ready ignored because the captured pane is not input-ready"
-                ),
-                RolloutReadySnapshotDecision::Accept => {
-                    tracing::debug!(
-                        tmux_session_name = session_name,
-                        readiness = readiness.label(),
-                        elapsed_ms = start.elapsed().as_millis() as u64,
-                        "codex_tui prompt ready via rollout composer_ready envelope during fallback loop"
-                    );
-                    return Ok(());
-                }
-            }
-        }
-        // #2399 HIGH 1: deadline check BEFORE the capture so an
-        // already-elapsed budget cannot waste another ~tmux capture-pane
-        // round trip on its way out.
-        if Instant::now() >= deadline {
-            let snapshot = prompt_readiness_snapshot(session_name);
-            if let Some(err) = cancel_check() {
-                return Err(err);
-            }
-            return Err(timeout_error(&snapshot));
-        }
-        let snapshot = prompt_readiness_snapshot(session_name);
-        if let Some(err) = cancel_check() {
-            return Err(err);
-        }
-        // Codex review HIGH on PR #2457: deadline check must run BEFORE
-        // marker detection so a snapshot that arrives post-deadline is
-        // converted to timeout instead of silently emitting RuntimeReady
-        // past the bridge's 250ms drain window. The previous order
-        // (marker check first → deadline check after) let a slow tmux
-        // capture-pane succeed minutes late.
-        if Instant::now() >= deadline {
-            return Err(timeout_error(&snapshot));
-        }
-        if wait_ready(session_name, &snapshot) {
-            return Ok(());
-        }
-        if !snapshot.tmux_pane_alive {
-            if let Some(err) = cancel_check() {
-                return Err(err);
-            }
-            return Err(PROMPT_READY_SESSION_DEAD_ERROR.to_string());
-        }
-        // #2399 HIGH 1: cap the sleep to the remaining budget so the
-        // backoff never overshoots `deadline`. `saturating_sub` returns
-        // zero past the deadline, which means the next loop iteration
-        // observes the timeout immediately.
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let sleep_for = std::cmp::min(wait_interval, remaining);
-        if sleep_for.is_zero() {
-            return Err(timeout_error(&snapshot));
-        }
-        std::thread::sleep(sleep_for);
-        if let Some(err) = cancel_check() {
-            return Err(err);
-        }
-        wait_interval = std::cmp::min(wait_interval * 2, Duration::from_millis(1000));
-    }
-}
-
-/// Subscribe-before-snapshot fast path backed by provider hook Stop/SubagentStop
-/// events. The post-event snapshot still verifies the Codex composer marker, so
-/// a hook from another provider/session can only shorten the wait when this
-/// tmux pane is actually ready.
-fn run_prompt_ready_fast_path(
-    notify: Arc<Notify>,
-    session_name: String,
-    budget: Duration,
-    deadline: Instant,
-    cancel_token: Option<Arc<CancelToken>>,
-) -> (HookFastPathOutcome, Option<PromptReadinessSnapshot>) {
-    let fut = async move {
-        let rollout_ready_notify = rollout_composer_ready_notify();
-        let rollout_ready_notified = rollout_ready_notify.notified();
-        tokio::pin!(rollout_ready_notified);
-        rollout_ready_notified.as_mut().enable();
-
-        let notified = notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-
-        if cancel_requested(cancel_token.as_deref()) {
-            return (HookFastPathOutcome::Cancelled, None);
-        }
-        if observe_rollout_composer_ready_for_prompt_wait(&session_name) {
-            return (HookFastPathOutcome::RolloutComposerReady, None);
-        }
-        let pre_snapshot = prompt_readiness_snapshot(&session_name);
-        if cancel_requested(cancel_token.as_deref()) {
-            return (HookFastPathOutcome::Cancelled, None);
-        }
-        if wait_ready(&session_name, &pre_snapshot) {
-            return (HookFastPathOutcome::PreSnapshotReady, None);
-        }
-        if !pre_snapshot.tmux_pane_alive {
-            return (HookFastPathOutcome::PreSnapshotSessionDead, None);
-        }
-        // Keep the hook fast path inside the same absolute deadline enforced
-        // by the pane-polling path. This is especially important for the
-        // 200ms post-turn handoff probe that must fit inside the bridge drain.
-        let wait_budget = std::cmp::min(budget, deadline.saturating_duration_since(Instant::now()));
-        if wait_budget.is_zero() {
-            return (HookFastPathOutcome::Pending, Some(pre_snapshot));
-        }
-
-        let cancel_wait = async {
-            loop {
-                if cancel_requested(cancel_token.as_deref()) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        };
-        tokio::pin!(cancel_wait);
-
-        let fast_path = tokio::select! {
-            _ = &mut rollout_ready_notified => {
-                if observe_rollout_composer_ready_for_prompt_wait(&session_name) {
-                    HookFastPathOutcome::RolloutComposerReady
-                } else {
-                    HookFastPathOutcome::Pending
-                }
-            },
-            _ = &mut notified => HookFastPathOutcome::Ready,
-            _ = tokio::time::sleep(wait_budget) => HookFastPathOutcome::Pending,
-            _ = &mut cancel_wait => HookFastPathOutcome::Cancelled,
-        };
-
-        if matches!(
-            fast_path,
-            HookFastPathOutcome::Cancelled | HookFastPathOutcome::RolloutComposerReady
-        ) {
-            return (fast_path, None);
-        }
-        if matches!(fast_path, HookFastPathOutcome::Ready) {
-            tokio::time::sleep(PROMPT_READY_POST_EVENT_SETTLE).await;
-        }
-        if cancel_requested(cancel_token.as_deref()) {
-            return (HookFastPathOutcome::Cancelled, None);
-        }
-        let post_event_snapshot = prompt_readiness_snapshot(&session_name);
-        (fast_path, Some(post_event_snapshot))
-    };
-
-    drive_fast_path_future(fut)
-}
-
-/// Run an async hook fast-path future to completion using the caller's runtime
-/// when possible, falling back to a dedicated current-thread runtime otherwise.
-fn drive_fast_path_future<F, T>(fut: F) -> T
-where
-    F: std::future::Future<Output = T> + Send + 'static,
-    T: Send + 'static + FastPathFallback,
-{
-    match Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| handle.block_on(fut))
-        }
-        _ => wait_on_dedicated_thread(fut),
-    }
-}
-
-fn wait_on_dedicated_thread<F, T>(fut: F) -> T
-where
-    F: std::future::Future<Output = T> + Send + 'static,
-    T: Send + 'static + FastPathFallback,
-{
-    match std::thread::Builder::new()
-        .name("codex-tui-prompt-ready".to_string())
-        .spawn(move || {
-            match tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-            {
-                Ok(rt) => rt.block_on(fut),
-                Err(error) => {
-                    tracing::warn!(
-                        error = %error,
-                        "failed to build local runtime for codex prompt readiness fast path; falling back to polling"
-                    );
-                    T::fallback()
-                }
-            }
-        }) {
-        Ok(handle) => handle.join().unwrap_or_else(|panic| {
-            tracing::warn!(
-                "codex prompt readiness fast-path worker panicked: {:?}; falling back to polling",
-                panic
-            );
-            T::fallback()
-        }),
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                "failed to spawn codex prompt readiness fast-path worker; falling back to polling"
-            );
-            T::fallback()
-        }
-    }
-}
-
-trait FastPathFallback {
-    fn fallback() -> Self;
-}
-
-impl FastPathFallback for (HookFastPathOutcome, Option<PromptReadinessSnapshot>) {
-    fn fallback() -> Self {
-        (HookFastPathOutcome::Pending, None)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PromptSubmitConfirmation {
-    Submitted,
-    Unconfirmed,
+    error.starts_with("timeout waiting for codex tui")
 }
 
 #[derive(Debug)]
@@ -799,179 +51,9 @@ pub enum CodexFollowupPromptSubmitOutcome {
     },
 }
 
-fn classify_prompt_submit_confirmation(
-    first: &PromptReadinessSnapshot,
-    second: &PromptReadinessSnapshot,
-) -> PromptSubmitConfirmation {
-    if first.live_capture() || second.live_capture() {
-        PromptSubmitConfirmation::Submitted
-    } else {
-        PromptSubmitConfirmation::Unconfirmed
-    }
-}
-
-#[cfg(test)]
-fn snapshot_allows_warm_followup_submit(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.live_marker()
-        && !modal::CODEX_STARTUP_UPDATE_MODAL_MARKERS
-            .iter()
-            .any(|marker| snapshot.pane_tail.to_ascii_lowercase().contains(marker))
-}
-
-/// Submit one Discord follow-up to an already-live Codex composer.
-///
-/// The Enter key is sent at most once. A possible delivery error never causes
-/// The submit plan of `prompt` and the pane bytes of the one snapshot taken before the prompt's
-/// keys; only `dismiss` lets it clear an action banner first. The caller holds the composer lock.
-pub(crate) fn admit_codex_prompt_under_lock(
-    session_name: &str,
-    prompt: &str,
-    dismiss: bool,
-) -> Result<(Vec<TuiInputAction>, Option<String>), String> {
-    let actions = plan_prompt_submit(prompt)?;
-    if crate::services::claude_tui::owner_input::active() {
-        let admitted = admit_owned_codex_prompt(session_name, prompt);
-        return admitted
-            .map(|(plan, capture)| (plan, Some(capture)))
-            .map_err(|refused| refused.map_or_else(|prompt| prompt, |veto| format!("{veto:?}")));
-    }
-    // The warm-flow post-wait probe cannot make the send atomic with tmux.
-    let (mut final_snapshot, mut before) =
-        snapshot_with_pane(session_name, SnapshotKind::Submission);
-    if dismiss
-        && final_snapshot.live_marker()
-        && Composer::parse(&final_snapshot.pane_tail).dismissible_banner()
-    {
-        let _ = inline_banner::dismiss_action_banner_once(session_name);
-        (final_snapshot, before) = snapshot_with_pane(session_name, SnapshotKind::Submission);
-    }
-    if !final_snapshot.live_marker()
-        || Composer::parse(&final_snapshot.pane_tail).dismissible_banner()
-    {
-        return Err("Codex TUI warm follow-up final pane snapshot rejected submit".to_string());
-    }
-    Ok((actions, before))
-}
-
-/// The owner's admission of `prompt`: its plan and one composer capture, refused before any key
-/// by a typed pane veto, or by the prompt itself as `Err(Err(_))`.
-pub fn admit_owned_codex_prompt(
-    session_name: &str,
-    prompt: &str,
-) -> Result<(Vec<TuiInputAction>, String), Result<super::busy_inject::Veto, String>> {
-    use super::busy_inject::Veto;
-    plan_prompt_submit(prompt).map_err(Err)?;
-    let command = crate::services::platform::binary_resolver::runtime_command("tmux")
-        .map_err(|_| Ok(Veto::PaneUnavailable))?;
-    let pane = crate::services::session_host::BusyTarget::with_program(
-        session_name,
-        command.get_program().into(),
-    )
-    .map_err(|_| Ok(Veto::PaneUnavailable))?;
-    let capture = super::busy_inject::owned_composer_capture(&pane).map_err(Ok)?;
-    Ok((owned_prompt_plan(prompt).map_err(Err)?, capture))
-}
-
-pub(super) fn submit_codex_followup_prompt_under_lock(
-    session_name: &str,
-    prompt: &str,
-    cancel_token: Option<&CancelToken>,
-    effect: Option<&super::host_input::VerifiedEffect<'_>>,
-) -> CodexFollowupPromptSubmitOutcome {
-    let (actions, before) = match admit_codex_prompt_under_lock(session_name, prompt, true) {
-        Ok(admitted) => admitted,
-        Err(error) => return CodexFollowupPromptSubmitOutcome::NotSubmitted { error },
-    };
-    let submit = match effect {
-        Some(effect) => host_input::run_prompt_submission_guarded(
-            session_name,
-            &actions,
-            before.as_deref(),
-            cancel_token,
-            Some(effect),
-        ),
-        None => host_input::run_prompt_submission_legacy(
-            session_name,
-            &actions,
-            before.as_deref(),
-            cancel_token,
-        ),
-    };
-    if !submit.composer_mutated
-        && !submit.enter_attempted
-        && matches!(
-            &submit.run,
-            host_input::InputRun::Refused(host_input::InputRefusal::Composer(
-                crate::services::tui_input::submission::Refusal::UnpredictableRender
-            ))
-        )
-    {
-        return CodexFollowupPromptSubmitOutcome::NotSubmitted {
-            error: "Codex TUI prompt cannot be rendered predictably before submission".to_string(),
-        };
-    }
-    if submit.run.gate_refusal().is_some()
-        || (matches!(submit.run, host_input::InputRun::Indeterminate { .. })
-            && submit.composer_mutated
-            && !submit.enter_attempted)
-    {
-        return CodexFollowupPromptSubmitOutcome::Refused { run: submit.run };
-    }
-    let action_result = host_input::LEGACY_INPUT.result(submit.run.clone());
-    if action_result
-        .as_ref()
-        .err()
-        .is_some_and(|error| is_prompt_ready_cancelled_error(error))
-    {
-        return CodexFollowupPromptSubmitOutcome::Cancelled;
-    }
-    if let Err(error) = action_result.as_ref()
-        && !submit.enter_attempted
-    {
-        return CodexFollowupPromptSubmitOutcome::NotSubmitted {
-            error: error.clone(),
-        };
-    }
-
-    std::thread::sleep(PROMPT_SUBMIT_INITIAL_SETTLE);
-    if cancel_requested(cancel_token) {
-        return CodexFollowupPromptSubmitOutcome::Cancelled;
-    }
-    let first = snapshot_with_pane(session_name, SnapshotKind::AfterEnter).0;
-    let needs_recheck = !first.live_capture();
-    let second = if needs_recheck {
-        std::thread::sleep(PROMPT_SUBMIT_RECHECK_SETTLE);
-        if cancel_requested(cancel_token) {
-            return CodexFollowupPromptSubmitOutcome::Cancelled;
-        }
-        snapshot_with_pane(session_name, SnapshotKind::AfterEnter).0
-    } else {
-        first.clone()
-    };
-
-    match (
-        action_result,
-        classify_prompt_submit_confirmation(&first, &second),
-    ) {
-        (Ok(()), PromptSubmitConfirmation::Submitted) => {
-            CodexFollowupPromptSubmitOutcome::Submitted
-        }
-        (action_result, confirmation) => CodexFollowupPromptSubmitOutcome::Unconfirmed {
-            error: action_result.err().unwrap_or_else(|| {
-                format!("codex tui prompt submit confirmation was {confirmation:?}")
-            }),
-            snapshot: second,
-        },
-    }
-}
-
 pub fn pane_looks_ready_for_codex_prompt(pane: &str) -> bool {
     Composer::parse(pane).prompt_ready()
 }
-
-const CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS: std::time::Duration = std::time::Duration::from_secs(90);
-const CODEX_ACTIVE_TURN_CAPTURE_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexPaneBusySignal {
@@ -979,128 +61,6 @@ pub enum CodexPaneBusySignal {
     Idle,
     Expired,
     Unavailable,
-}
-
-#[derive(Debug)]
-pub(crate) struct CodexPaneBusySignalTracker {
-    last_marker: Option<String>,
-    last_marker_changed_at: Option<std::time::Instant>,
-    freshness: std::time::Duration,
-}
-
-impl Default for CodexPaneBusySignalTracker {
-    fn default() -> Self {
-        Self::with_freshness(CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS)
-    }
-}
-
-impl CodexPaneBusySignalTracker {
-    pub(crate) fn with_freshness(freshness: std::time::Duration) -> Self {
-        Self {
-            last_marker: None,
-            last_marker_changed_at: None,
-            freshness,
-        }
-    }
-
-    pub(crate) fn probe_tmux(&mut self, session_name: &str) -> CodexPaneBusySignal {
-        let Some(pane) =
-            host_input::capture_bounded(session_name, -80, CODEX_ACTIVE_TURN_CAPTURE_TIMEOUT)
-        else {
-            return CodexPaneBusySignal::Unavailable;
-        };
-        self.observe_capture_at(&pane, std::time::Instant::now())
-    }
-
-    pub(crate) fn observe_capture_at(
-        &mut self,
-        pane: &str,
-        observed_at: std::time::Instant,
-    ) -> CodexPaneBusySignal {
-        let Some(marker) = Composer::parse(pane).active_marker() else {
-            self.last_marker = None;
-            self.last_marker_changed_at = None;
-            return CodexPaneBusySignal::Idle;
-        };
-        let marker = normalize_codex_active_turn_marker(marker);
-
-        if self.last_marker.as_deref() != Some(marker.as_str()) {
-            self.last_marker = Some(marker);
-            self.last_marker_changed_at = Some(observed_at);
-            return CodexPaneBusySignal::Fresh;
-        }
-
-        if self
-            .last_marker_changed_at
-            .is_some_and(|changed_at| observed_at.duration_since(changed_at) <= self.freshness)
-        {
-            CodexPaneBusySignal::Fresh
-        } else {
-            CodexPaneBusySignal::Expired
-        }
-    }
-}
-
-fn normalize_codex_active_turn_marker(marker: &str) -> String {
-    let Some(open_paren) = marker.find('(') else {
-        return marker.to_string();
-    };
-    let elapsed_start = open_paren + 1;
-    let Some(separator_offset) = marker[elapsed_start..].find('•') else {
-        return marker.to_string();
-    };
-    let elapsed_end = elapsed_start + separator_offset;
-    let elapsed = marker[elapsed_start..elapsed_end].trim();
-    if !codex_elapsed_time_component(elapsed) {
-        return marker.to_string();
-    }
-
-    format!(
-        "{}(<elapsed> {}",
-        &marker[..open_paren],
-        &marker[elapsed_end..]
-    )
-}
-
-fn codex_elapsed_time_component(candidate: &str) -> bool {
-    let mut rest = candidate;
-    let mut components = 0;
-    for suffix in ['h', 'm', 's'] {
-        let digits = rest.chars().take_while(|ch| ch.is_ascii_digit()).count();
-        if digits == 0 {
-            continue;
-        }
-        let (number, after_number) = rest.split_at(digits);
-        let Some(after_suffix) = after_number.strip_prefix(suffix) else {
-            continue;
-        };
-        if number.parse::<u64>().is_err() {
-            return false;
-        }
-        components += 1;
-        rest = after_suffix.trim_start();
-    }
-    components > 0 && rest.is_empty()
-}
-
-fn log_prompt_ready_timeout(
-    session_name: &str,
-    readiness: PromptReadinessKind,
-    timeout: Duration,
-    snapshot: &PromptReadinessSnapshot,
-) {
-    tracing::debug!(
-        tmux_session_name = session_name,
-        readiness = readiness.label(),
-        timeout_secs = timeout.as_secs(),
-        composer_marker_detected = snapshot.prompt_marker_detected,
-        previous_tui_turn_still_running =
-            snapshot.tmux_pane_alive && !snapshot.prompt_marker_detected,
-        tmux_pane_alive = snapshot.tmux_pane_alive,
-        capture_available = snapshot.capture_available,
-        pane_tail = %snapshot.pane_tail,
-        "codex_tui prompt readiness timed out"
-    );
 }
 
 fn prompt_ready_debug_tail(pane: &str) -> String {
@@ -1112,26 +72,106 @@ fn prompt_ready_debug_tail(pane: &str) -> String {
 mod tests {
     use super::*;
     use crate::services::tui_input::prompt_plan::DEFAULT_LITERAL_CHUNK_CHARS;
-    mod startup_update_tests;
+    const CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS: std::time::Duration =
+        std::time::Duration::from_secs(90);
 
-    fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
-        submission::prompt_readiness_from_ansi_pane(pane).0
+    #[derive(Debug)]
+    pub(crate) struct CodexPaneBusySignalTracker {
+        last_marker: Option<String>,
+        last_marker_changed_at: Option<std::time::Instant>,
+        freshness: std::time::Duration,
     }
 
-    #[test]
-    fn followup_timeout_falls_back_to_default_without_live_config() {
-        // current() is None in unit tests -> 45s default holds; the other arms
-        // (FreshTurn 120s, PostTurnHandoff 200ms) must be unchanged.
-        assert_eq!(
-            followup_prompt_ready_timeout(),
-            FOLLOWUP_PROMPT_READY_TIMEOUT
-        );
-        assert_eq!(PromptReadinessKind::Followup.timeout().as_secs(), 45);
-        assert_eq!(PromptReadinessKind::FreshTurn.timeout().as_secs(), 120);
-        assert_eq!(
-            PromptReadinessKind::PostTurnHandoff.timeout().as_millis(),
-            200
-        );
+    impl Default for CodexPaneBusySignalTracker {
+        fn default() -> Self {
+            Self::with_freshness(CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS)
+        }
+    }
+
+    impl CodexPaneBusySignalTracker {
+        pub(crate) fn with_freshness(freshness: std::time::Duration) -> Self {
+            Self {
+                last_marker: None,
+                last_marker_changed_at: None,
+                freshness,
+            }
+        }
+
+        pub(crate) fn observe_capture_at(
+            &mut self,
+            pane: &str,
+            observed_at: std::time::Instant,
+        ) -> CodexPaneBusySignal {
+            let Some(marker) = Composer::parse(pane).active_marker() else {
+                self.last_marker = None;
+                self.last_marker_changed_at = None;
+                return CodexPaneBusySignal::Idle;
+            };
+            let marker = normalize_codex_active_turn_marker(marker);
+
+            if self.last_marker.as_deref() != Some(marker.as_str()) {
+                self.last_marker = Some(marker);
+                self.last_marker_changed_at = Some(observed_at);
+                return CodexPaneBusySignal::Fresh;
+            }
+
+            if self
+                .last_marker_changed_at
+                .is_some_and(|changed_at| observed_at.duration_since(changed_at) <= self.freshness)
+            {
+                CodexPaneBusySignal::Fresh
+            } else {
+                CodexPaneBusySignal::Expired
+            }
+        }
+    }
+
+    fn normalize_codex_active_turn_marker(marker: &str) -> String {
+        let Some(open_paren) = marker.find('(') else {
+            return marker.to_string();
+        };
+        let elapsed_start = open_paren + 1;
+        let Some(separator_offset) = marker[elapsed_start..].find('•') else {
+            return marker.to_string();
+        };
+        let elapsed_end = elapsed_start + separator_offset;
+        let elapsed = marker[elapsed_start..elapsed_end].trim();
+        if !codex_elapsed_time_component(elapsed) {
+            return marker.to_string();
+        }
+
+        format!(
+            "{}(<elapsed> {}",
+            &marker[..open_paren],
+            &marker[elapsed_end..]
+        )
+    }
+
+    fn codex_elapsed_time_component(candidate: &str) -> bool {
+        let mut rest = candidate;
+        let mut components = 0;
+        for suffix in ['h', 'm', 's'] {
+            let digits = rest.chars().take_while(|ch| ch.is_ascii_digit()).count();
+            if digits == 0 {
+                continue;
+            }
+            let (number, after_number) = rest.split_at(digits);
+            let Some(after_suffix) = after_number.strip_prefix(suffix) else {
+                continue;
+            };
+            if number.parse::<u64>().is_err() {
+                return false;
+            }
+            components += 1;
+            rest = after_suffix.trim_start();
+        }
+        components > 0 && rest.is_empty()
+    }
+
+    fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
+        pane_looks_ready_for_codex_prompt(
+            &crate::services::tui_input::ansi::strip_ansi_escape_sequences(pane),
+        )
     }
 
     // ------------------------------------------------------------------
@@ -1166,92 +206,6 @@ mod tests {
             }
         }
         assert_eq!(reassembled, prompt);
-    }
-
-    #[test]
-    fn run_actions_stops_between_literal_chunks_when_token_flips() {
-        let token = Arc::new(CancelToken::new());
-        let guard = host_input::spy::SpyGuard::install(host_input::spy::SpyState {
-            cancel_after_send: Some((0, token.clone())),
-            ..host_input::spy::SpyState::default()
-        });
-        let run = host_input::run_plan(
-            &host_input::InputTarget::legacy_tmux("agentdesk-codex-tui-input-test"),
-            &host_input::LegacyTmuxGate,
-            &[
-                TuiInputAction::Literal("first".to_string()),
-                TuiInputAction::Literal("second".to_string()),
-                TuiInputAction::Enter,
-            ],
-            Some(&token),
-            host_input::Protocol::Codex,
-        );
-        assert_eq!(run.run, host_input::InputRun::Cancelled { confirmed: 1 });
-        assert!(run.composer_mutated && !run.enter_attempted);
-        let error = host_input::LEGACY_INPUT
-            .result(run.run)
-            .expect_err("cancelled token must stop before next literal chunk");
-        assert_eq!(error, PROMPT_READY_CANCELLED_ERROR);
-        assert_eq!(guard.calls(), ["literal:first"]);
-    }
-
-    #[test]
-    fn idle_submission_keeps_busy_and_modal_checks_before_enter() {
-        use super::host_input::spy::{SpyGuard, SpyState};
-        use crate::services::claude_tui::host_input::{InputRun, StopCause};
-        let ready = "╭────────────────────╮\n│ ▌                  │\n╰────────────────────╯\n  Esc to interrupt   Ctrl+J newline   ⏎ send";
-        let own = "╭────────────────────╮\n│ hello ▌            │\n╰────────────────────╯\n  Esc to interrupt   Ctrl+J newline   ⏎ send";
-        for after in [
-            Some(format!("Sign in\n{own}")),
-            Some(format!("Approval required: Allow command `foo`\n{own}")),
-            Some(format!("Do you trust this folder?\n{own}")),
-            Some(format!("• Working (1s • esc to interrupt)\n{own}")),
-            None,
-        ] {
-            let spy = SpyGuard::install(SpyState {
-                captures: [Some(ready.to_string()), after, Some(ready.to_string())].into(),
-                ..SpyState::default()
-            });
-            let outcome = submit_codex_followup_prompt("idle-submit-veto", "hello", None);
-            let CodexFollowupPromptSubmitOutcome::Refused { run } = outcome else {
-                panic!("{outcome:?}");
-            };
-            let InputRun::Indeterminate {
-                confirmed: 1,
-                cause: StopCause::Refused(reason),
-            } = &run
-            else {
-                panic!("{run:?}");
-            };
-            assert!(
-                !spy.calls()
-                    .iter()
-                    .any(|c| c.starts_with("keys:") || c.starts_with("kill"))
-            );
-            let error = host_input::LEGACY_INPUT.refusal(&run);
-            assert_eq!(
-                error,
-                format!("codex tui input held after mutation: {run:?}")
-            );
-            assert_eq!(
-                run.clone().into_legacy(),
-                Err(format!(
-                    "claude tui input refused before mutation: {reason:?}"
-                ))
-            );
-            assert!(!is_prompt_ready_timeout_error(&error));
-            assert!(!crate::services::claude_tui::input::is_prompt_ready_timeout_error(&error));
-        }
-        let spy = SpyGuard::install(SpyState {
-            captures: [own, own, ready].map(|s| Some(s.to_string())).into(),
-            assert_composer_lock: Some("idle-submit-own".into()),
-            ..SpyState::default()
-        });
-        assert!(matches!(
-            submit_codex_followup_prompt("idle-submit-own", "hello", None),
-            CodexFollowupPromptSubmitOutcome::Submitted
-        ));
-        assert_eq!(spy.calls().iter().filter(|c| *c == "keys:Enter").count(), 1);
     }
 
     // ------------------------------------------------------------------
@@ -1336,31 +290,13 @@ The documentation example ends with:
     #[test]
     fn current_codex_idle_pane_accepts_dim_text() {
         let pane = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
-        let (marker, _) = submission::prompt_readiness_from_ansi_pane(pane);
 
-        assert!(marker);
         assert!(pane_looks_ready_for_codex_prompt_with_ansi(pane));
     }
 
     // ------------------------------------------------------------------
     // Timeout policy
     // ------------------------------------------------------------------
-
-    #[test]
-    fn post_turn_handoff_probe_fits_inside_bridge_drain_window() {
-        // #2325 round-3: the post-turn probe must fit inside the
-        // turn-bridge `terminal_control_drain_until` window (250ms)
-        // so any RuntimeReady / failure Done emitted after the probe
-        // still reaches the bridge before it finalises the inflight.
-        // If this assertion fails, the post-turn handoff race
-        // documented in `execute_streaming_local_tui_tmux` will
-        // silently drop frames — keep the probe strictly under
-        // 250ms or revisit the bridge drain window first.
-        assert!(
-            PromptReadinessKind::PostTurnHandoff.timeout() < Duration::from_millis(250),
-            "post-turn handoff probe must stay strictly under the 250ms bridge drain window"
-        );
-    }
 
     // ------------------------------------------------------------------
     // Cancellation contract (no tmux required — uses dead session name
@@ -1394,69 +330,4 @@ test result: ok. 5 passed\n\
 finalising response";
         assert!(!pane_looks_ready_for_codex_prompt(pane));
     }
-
-    #[test]
-    fn wait_reports_cancel_not_session_dead_when_token_is_set_before_first_probe() {
-        // Same dead-session setup as above but stressing the priority
-        // contract: a /stop arriving before the first probe MUST be
-        // reported as cancelled, not as session-dead, so callers do
-        // not recreate a tmux session for a user-cancelled turn.
-        let token = Arc::new(CancelToken::new());
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let error = wait_until_codex_tui_input_ready(
-            "agentdesk-codex-tui-input-test-cancel-beats-session-dead",
-            PromptReadinessKind::Followup,
-            Some(&token),
-        )
-        .expect_err("cancelled wait must return Err");
-        assert!(
-            is_prompt_ready_cancelled_error(&error),
-            "cancel must beat session-dead and timeout, got: {error}"
-        );
-        assert!(!is_session_dead_error(&error));
-        assert!(!is_prompt_ready_timeout_error(&error));
-    }
-
-    // ------------------------------------------------------------------
-    // Debug tail
-    // ------------------------------------------------------------------
-
-    // ------------------------------------------------------------------
-    // #2399 HIGH 1: post-turn handoff probe hard deadline
-    // ------------------------------------------------------------------
-
-    /// The live pane never shows a composer. After the 150ms hook wait, a
-    /// full 100ms polling backoff would overrun the bridge's 250ms drain.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn post_turn_handoff_wait_returns_within_one_budget_overshoot() {
-        use super::host_input::spy::{SpyGuard, SpyState};
-        let spy = SpyGuard::install(SpyState::default());
-        let session = format!(
-            "agentdesk-codex-tui-deadline-{}",
-            uuid::Uuid::new_v4().simple()
-        );
-        let started = Instant::now();
-        let result =
-            wait_until_codex_tui_input_ready(&session, PromptReadinessKind::PostTurnHandoff, None);
-        let elapsed = started.elapsed();
-        let error = result.expect_err("a live pane without a composer must not be ready");
-        assert!(
-            is_prompt_ready_timeout_error(&error),
-            "a live, not-ready pane must time out, not report session-dead: {error}"
-        );
-        assert!(
-            spy.calls().iter().filter(|c| c.as_str() == "alive").count() >= 4,
-            "expected pre-hook, post-hook, fallback, and timeout captures"
-        );
-        assert!(
-            elapsed < Duration::from_millis(250),
-            "post-turn handoff must return within the bridge drain window; took {elapsed:?}"
-        );
-    }
-}
-
-pub(super) fn with_submission_lock<T>(session: &str, effect: impl FnOnce() -> T) -> T {
-    with_composer_mutation_lock(session, effect)
 }

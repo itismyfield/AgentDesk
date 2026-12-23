@@ -192,19 +192,8 @@ fn artifact_active(
         active |= process_alive;
     }
 
-    #[cfg(unix)]
-    if let Some(tmux_session) = artifact.tmux_session.as_deref() {
-        let refusal = crate::services::session_host::operation_policy::marker_refusal;
-        if let Some(reason) = refusal(tmux_session) {
-            evidence.insert("tmux_live_pane".to_string(), "host_unsupported".to_string());
-            evidence.insert("tmux_host".to_string(), reason);
-            return active.then_some(true);
-        }
-        let tmux_alive =
-            crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session);
-        evidence.insert("tmux_live_pane".to_string(), tmux_alive.to_string());
-        active |= tmux_alive;
+    if artifact.tmux_session.is_some() && !active {
+        return None;
     }
-
     Some(active)
 }

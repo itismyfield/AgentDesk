@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import sys
 import tempfile
 import unittest
@@ -28,7 +29,7 @@ agents:
       codex: {id: "555"}
 """
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "agentdesk.yaml"
+            path = Path(tmp) / "fixture.yaml"
             path.write_text(yaml, encoding="utf-8")
 
             self.assertEqual(
@@ -58,7 +59,7 @@ agents:
 
     def test_strict_self_check_requires_restart_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Path(tmp) / "agentdesk.yaml"
+            config = Path(tmp) / "fixture.yaml"
             config.write_text(
                 """
 agents:
@@ -124,6 +125,24 @@ class FixtureValidation(unittest.TestCase):
 
         self.assertEqual(smoke.validate_fixture_evidence(evidence), [])
 
+    def test_restart_evidence_refuses_missing_or_changed_pane_and_nonce(self):
+        for field, value in (("pane_id", None), ("pane_id", "replacement"),
+                             ("nonce", ""), ("nonce", "another-execution")):
+            with self.subTest(field=field, value=value):
+                evidence = smoke._load_fixture("pass")
+                evidence["herdr_restart_continuity"]["after"]["row"][field] = value
+                self.assertTrue(smoke.validate_fixture_evidence(evidence))
+
+    def test_restart_evidence_refuses_unpublished_or_unchanged_boot(self):
+        for field, value in (("published", 0), ("pending", 1), ("unknown", 1), ("withheld", 1)):
+            with self.subTest(field=field):
+                evidence = smoke._load_fixture("pass")
+                evidence["herdr_restart_continuity"]["after"]["herdr"]["reconnect"][field] = value
+                self.assertTrue(smoke.validate_fixture_evidence(evidence))
+        evidence = smoke._load_fixture("pass")
+        evidence["herdr_restart_continuity"]["after"]["server_values"]["boot_incarnation"] = "boot-1"
+        self.assertIn("dcserver boot incarnation unchanged", smoke.validate_fixture_evidence(evidence))
+
     def test_relay_missing_fixture_distinguishes_local_output_from_discord_gap(self):
         evidence = smoke._load_fixture("relay-missing")  # noqa: SLF001
 
@@ -156,7 +175,7 @@ class FixtureValidation(unittest.TestCase):
 class DriverReportValidation(unittest.TestCase):
     def test_driver_report_requires_e9_and_e19_evidence(self):
         report = {
-            "cell": "claude-tui",
+            "cell": "claude-herdr",
             "channel_id": "222",
             "real_provider_contacted": True,
             "totals": {"pass": 2, "fail": 0, "skipped": 0},
@@ -168,6 +187,7 @@ class DriverReportValidation(unittest.TestCase):
                     "status": "pass",
                     "relay_count": 2,
                     "post_scenario_idle": {"status": "idle"},
+                    "herdr_restart_continuity": copy.deepcopy(smoke._FIXTURE_PASS["herdr_restart_continuity"]),
                 },
                 {
                     "id": "E-19",
@@ -175,9 +195,7 @@ class DriverReportValidation(unittest.TestCase):
                     "real_provider_contacted": True,
                     "status": "pass",
                     "post_scenario_idle": {"status": "idle"},
-                    "session_preserved": {
-                        "before_restart": {"session_name": "AgentDesk-claude"}
-                    },
+                    "herdr_restart_continuity": copy.deepcopy(smoke._FIXTURE_PASS["herdr_restart_continuity"]),
                 },
             ],
         }
@@ -209,7 +227,7 @@ class DriverReportValidation(unittest.TestCase):
 
         violations = smoke.validate_driver_report(report)
 
-        self.assertIn("E-19 missing tmux session preservation evidence", violations)
+        self.assertIn("E-19: Herdr restart continuity evidence missing", violations)
 
 
 if __name__ == "__main__":
