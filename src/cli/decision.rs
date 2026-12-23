@@ -144,13 +144,7 @@ fn owned<T>(
 }
 
 fn read_body(path: &str) -> Result<Value, String> {
-    let text = match path {
-        "-" => std::io::read_to_string(std::io::stdin()),
-        path => std::fs::read_to_string(path),
-    };
-    let text = text.map_err(|error| format!("decision ask: cannot read {path}: {error}"))?;
-    let mut body: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("decision ask: {path} is not JSON: {error}"))?;
+    let mut body = super::utils::read_json(path, "decision ask")?;
     crate::services::discord::decisions::images::upload(&mut body, std::path::Path::new("."))?;
     Ok(body)
 }

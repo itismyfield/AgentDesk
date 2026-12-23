@@ -66,6 +66,19 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
 }
 
 #[tokio::test]
+async fn a_named_resource_is_taken_only_while_it_has_a_limit_pg() {
+    let mut lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    let uid = lab.add("code", "a", &[]).await.unwrap().uid;
+    let land = lab.plan(uid).await.1[0].id;
+    let seats = std::mem::take(&mut lab.seats);
+    assert!(lab.take(land).await.unwrap().is_empty());
+    lab.seats = seats;
+    assert!(lab.take(land).await.unwrap()[0].resource_held);
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
     let lab = Lab::new().await;
     lab.project("code", "batched").await;
@@ -257,5 +270,24 @@ async fn a_reservation_survives_an_added_parameter_choice_pg() {
     updated["params"]["urgent"] = json!([true, false]);
     *tool = serde_json::from_value(updated).unwrap();
     lab.take(reserved.id).await.unwrap();
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_run_taken_just_before_its_withdrawal_goes_on_pg() {
+    let lab = Lab::new().await;
+    lab.project("film", "video").await;
+    let uid = lab.add("film", "ep", &[]).await.unwrap().uid;
+    let reserved = lab.plan(uid).await.1.remove(0).id;
+    lab.take(reserved).await.unwrap();
+    let withdraw = |open: &mut Open| {
+        let ended = open.case.end(reserved, Outcome::NotStarted, "등록 변경");
+        Ok(ended?)
+    };
+    let changed = change(&lab.pool, &lab.workspaces, uid, false, ME, withdraw).await;
+    assert!(!changed.unwrap().0);
+    assert!(lab.plan(uid).await.1.is_empty());
+    let run = get(&lab.pool, reserved).await.unwrap();
+    assert_eq!((run.state, run.outcome), (State::Consumed, None));
     lab.close().await;
 }

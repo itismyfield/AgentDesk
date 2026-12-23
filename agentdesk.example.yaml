@@ -434,5 +434,5 @@ projects:
   max_agent_runs: 8
   paused_providers: []
   resources: {}
-  judge_eval: {min_samples: 15, min_agreement: 0.8}
+  judge_eval: {min_samples: 15, min_agreement: 0.8, max_false_pass: 0.2}
 workspaces: {}

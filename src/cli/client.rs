@@ -3,7 +3,7 @@
 use crate::config;
 use serde_json::Value;
 
-mod transport;
+pub(super) mod transport;
 pub(crate) use transport::get_json_at;
 use transport::request_json;
 pub(crate) use transport::{LOCAL_POST_READ, get_local_with, post_local_with};
