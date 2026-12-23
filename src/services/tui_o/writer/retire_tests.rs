@@ -1320,6 +1320,10 @@ fn notice_key(id: &str) -> UnitKey {
 }
 
 fn unpublished(source: &SourceId, id: &str, text: &str) -> LedgerEntry {
+    recorded(source, id, text, Some(notice_key(id)))
+}
+
+fn recorded(source: &SourceId, id: &str, text: &str, unit_key: Option<UnitKey>) -> LedgerEntry {
     use crate::services::tui_o::shadow::SourceRange;
     use crate::services::tui_o::store::ledger::input_notices::{NoticeEntry, NoticeEvidence};
 
@@ -1333,7 +1337,7 @@ fn unpublished(source: &SourceId, id: &str, text: &str) -> LedgerEntry {
         raw_record: line[..line.len() - 1].to_vec(),
         prompt: Some(text.into()),
         prompt_sha256: Some(hex::encode(Sha256::digest(text))),
-        unit_key: Some(notice_key(id)),
+        unit_key,
         payload: None,
         origin: None,
     });
@@ -1433,24 +1437,12 @@ async fn left_unposted() -> (Harness, PathBuf, [SourceId; 2], Arc<FakeBindings>)
 
 #[tokio::test(start_paused = true)]
 async fn an_answer_an_ended_session_left_unposted_is_not_posted_after_seven_days() {
-    for (days, grown, waiting) in [
-        (6, false, false),
-        (8, false, false),
-        (8, true, false),
-        (8, false, true),
-    ] {
-        let case = format!("days={days} grown={grown} waiting={waiting}");
+    for (days, grown) in [(6, false), (8, false), (8, true)] {
+        let case = format!("days={days} grown={grown}");
         let (harness, a_path, [a, b], bindings) = left_unposted().await;
         age_segments(&harness, &a, days);
         if grown {
             append(&a_path, &row("tail", "tail answer"));
-        }
-        if waiting {
-            let target = BindingTarget::Pending {
-                payload_session_id: "s3".into(),
-                payload_transcript_path: a_path.with_file_name("c.jsonl"),
-            };
-            bindings.commit(bound(3, Some(&b), target, BindingCause::Clear, None));
         }
         let sources = [&a, &b];
         let [retained, _] =
@@ -1465,8 +1457,134 @@ async fn an_answer_an_ended_session_left_unposted_is_not_posted_after_seven_days
             assert_eq!(posts, ["latest answer"], "{case}");
             assert_eq!(closed.as_deref(), Some(EXPIRED), "{case}");
         }
-        if days == 8 && !grown && !waiting {
+        if days == 8 && !grown {
             assert_eq!(retained, 0, "{case}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_binding_must_not_expire_a_resumed_source() {
+    let (harness, _, [a, b], bindings) = left_unposted().await;
+    age_segments(&harness, &a, 8);
+    let (mut sources, mut writer, mut deriver, _owed) =
+        reader_engine(&harness, bindings.clone(), None);
+    let now = std::time::SystemTime::now();
+    let expired = sources.expire_turns(&mut deriver, writer.store(), now);
+    assert!(expired.contains(&a), "[setup] b is the latest source");
+
+    bindings.commit(rotate(3, &b, &a, BindingCause::Resume));
+    assert!(!sources.retention_caught_up());
+    let expired = sources.expire_turns(&mut deriver, writer.store(), now);
+    assert!(!expired.contains(&a), "the log already names a again");
+
+    sources.follow(&mut writer).unwrap();
+    assert!(sources.retention_caught_up());
+    let expired = sources.expire_turns(&mut deriver, writer.store(), now);
+    assert!(!expired.contains(&a), "a is the latest source");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_answer_waits_for_an_unapplied_binding_then_posts_or_expires() {
+    use crate::services::tui_o::store::ledger::LocalRetryMark;
+    use crate::services::tui_o::writer::progress::Publisher;
+
+    let later = Utc::now() + chrono::TimeDelta::minutes(5);
+    for (returned, refused) in [(true, false), (false, false), (true, true), (false, true)] {
+        let case = format!("returned={returned} refused={refused}");
+        let (harness, a_path, [a, b], bindings) = left_unposted().await;
+        if refused {
+            let mut store = harness.channel();
+            let (serial, anchor_id) = (store.ledger().next_serial(), store.ledger().anchor());
+            let prepared = LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
+                reply_to: None,
+                notice_origin: None,
+                nonce: None,
+                local_retry: Some(LocalRetryMark::Budget),
+                serial,
+                unit_key: unit("old:0"),
+                piece_index: 0,
+                payload: "old answer".into(),
+                anchor_id,
+                epoch: 1,
+            };
+            store.append_ledger(prepared).unwrap();
+            store
+                .append_ledger(LedgerEntry::NotFound { serial })
+                .unwrap();
+        }
+        age_segments(&harness, &a, 8);
+        let mut actor = resume_gc_actor(&harness, &bindings);
+        let (_, c) = transcript(&a_path, "c.jsonl", "s3", b"");
+        bindings.commit(if returned {
+            rotate(3, &b, &a, BindingCause::Resume)
+        } else {
+            rotate(3, &b, &c, BindingCause::Clear)
+        });
+        let progress = Publisher::new(CHANNEL);
+        let now = std::time::SystemTime::now();
+        actor.expire_sources_for_test(now).await;
+        let writer = actor.writer_mut_for_test();
+        writer.retry_local_for_test(later).await;
+        actor.deliver_owed_for_test(&progress).await;
+        assert_eq!(harness.port.posts(), ["latest answer"], "{case}");
+        assert_eq!(closed_as(&harness, &unit("old:0")), None, "{case}");
+
+        let provider = ShadowProvider::Claude;
+        actor.refresh_for_test(provider).await.unwrap();
+        actor.read_sources_for_test();
+        actor.expire_sources_for_test(now).await;
+        let writer = actor.writer_mut_for_test();
+        writer.retry_local_for_test(later).await;
+        actor.deliver_owed_for_test(&progress).await;
+        assert!(!actor.writer_for_test().is_stopped(), "{case}");
+        let closed = closed_as(&harness, &unit("old:0"));
+        if returned {
+            let both = ["latest answer", "old answer"];
+            assert_eq!(harness.port.posts(), both, "{case}");
+            assert_eq!(closed, None, "{case}");
+        } else {
+            assert_eq!(harness.port.posts(), ["latest answer"], "{case}");
+            assert_eq!(closed.as_deref(), Some(EXPIRED), "{case}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_answer_waits_until_a_pending_binding_names_its_source() {
+    for returned in [true, false] {
+        let (harness, a_path, [a, b], bindings) = left_unposted().await;
+        age_segments(&harness, &a, 8);
+        let (_, c) = transcript(&a_path, "c.jsonl", "s3", b"");
+        let named = if returned { &a } else { &c };
+        let target = BindingTarget::Pending {
+            payload_session_id: named.session_id.clone(),
+            payload_transcript_path: named.path.clone(),
+        };
+        bindings.commit(bound(3, Some(&b), target, BindingCause::Resume, None));
+        let provider = ShadowProvider::Claude;
+        let (stop, task) = spawn_with(harness.writer(), provider, bindings.clone());
+        polls(14).await;
+        let closed = closed_as(&harness, &unit("old:0"));
+        assert_eq!(harness.port.posts(), ["latest answer"], "{returned}");
+        assert_eq!(closed, None, "returned={returned}");
+
+        let resolved = BindingRecord::Resolved {
+            resolves_seq: 3,
+            source: named.clone(),
+        };
+        bindings.commit(event(4, resolved, Utc::now()));
+        polls(14).await;
+        halt(stop, task).await;
+        let closed = closed_as(&harness, &unit("old:0"));
+        if returned {
+            let both = ["latest answer", "old answer"];
+            assert_eq!(harness.port.posts(), both);
+            assert_eq!(closed, None);
+        } else {
+            assert_eq!(harness.port.posts(), ["latest answer"]);
+            assert_eq!(closed.as_deref(), Some(EXPIRED));
         }
     }
 }
@@ -1599,8 +1717,7 @@ async fn an_idle_writer_closes_an_open_turn_at_the_seven_day_threshold() {
     halt(stop, task).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_younger_ended_source_and_the_latest_source_lose_nothing_to_expiry() {
+async fn three_sessions() -> (Harness, PathBuf, [SourceId; 3], Arc<FakeBindings>) {
     let provider = ShadowProvider::Claude;
     let (harness, a_path, a, bindings) = started(b"");
     let (stop, task) = spawn_with(harness.writer(), provider, bindings.clone());
@@ -1614,6 +1731,13 @@ async fn a_younger_ended_source_and_the_latest_source_lose_nothing_to_expiry() {
     polls(14).await;
     halt(stop, task).await;
     assert_eq!([&a, &b].map(|source| retired(&harness, source)), [true; 2]);
+    (harness, c_path, [a, b, c], bindings)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_younger_ended_source_and_the_latest_source_lose_nothing_to_expiry() {
+    let provider = ShadowProvider::Claude;
+    let (harness, c_path, [a, b, c], bindings) = three_sessions().await;
     let mut writer = harness.writer();
     for (source, id, text) in [
         (&a, "a-typed", "a input"),
@@ -1644,4 +1768,38 @@ async fn a_younger_ended_source_and_the_latest_source_lose_nothing_to_expiry() {
     polls(3).await;
     assert_eq!(harness.port.posts(), ["c answer"]);
     halt(stop, task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_partial_notice_releases_its_source() {
+    let provider = ShadowProvider::Claude;
+    let (harness, _, [a, b, c], bindings) = three_sessions().await;
+    let mut writer = harness.writer();
+    for (source, id, text) in [
+        (&a, "a-typed", "a input"),
+        (&b, "b-typed", "b input"),
+        (&c, "c-typed", "c input"),
+    ] {
+        let partial = recorded(source, id, text, None);
+        writer.record_for_test(partial).unwrap();
+    }
+    drop(writer);
+    for (source, days) in [(&a, 8), (&b, 6), (&c, 8)] {
+        age_segments(&harness, source, days);
+    }
+    let [a_left, b_left] = reopened_with(&harness, provider, &bindings, [&a, &b]).await;
+    let c_left = harness.channel().retained_segments(&c);
+    assert_eq!([a_left, b_left, c_left], [0, 1, 1]);
+    assert_eq!(harness.alarms.taken(), []);
+
+    let mut writer = harness.writer();
+    let keyed = unpublished(&a, "a-typed", "a input");
+    writer.record_for_test(keyed).unwrap();
+    assert_eq!(writer.store().ledger().violation(), None);
+    drop(writer);
+    let closed = closed_as(&harness, &notice_key("a-typed"));
+    assert_eq!(closed.as_deref(), Some(EXPIRED));
+    let left = reopened_with(&harness, provider, &bindings, [&a, &b]).await;
+    assert_eq!(left, [0, 1]);
+    assert!(harness.port.posts().is_empty());
 }
