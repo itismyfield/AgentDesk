@@ -11,8 +11,9 @@ const actions = {
   Lose: "Discord drops the request",
   Confirm: "one exact match in history",
   CleanPass: "a full history pass finds nothing",
-  Repost: "return to Prepared once",
-  Restart: "process restart forgets the passes",
+  Repost: "save Prepared and the spent mark together",
+  RepostNotSaved: "journal write fails; nothing is spent",
+  Restart: "process restart forgets only the passes",
   Follow: "the next card or piece posts",
 };
 

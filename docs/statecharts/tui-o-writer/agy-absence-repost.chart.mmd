@@ -31,17 +31,14 @@ stateDiagram-v2
   s2 --> s5: a full history pass finds nothing
   s3 --> s4: one exact match in history
   s4 --> s7: the next card or piece posts
-  s5 --> s2: process restart forgets the passes
+  s5 --> s2: process restart forgets only the passes
   s5 --> s6: a full history pass finds nothing
-  s6 --> s2: process restart forgets the passes
-  s6 --> s8: return to Prepared once
+  s6 --> s2: process restart forgets only the passes or journal write fails#59; nothing is spent
+  s6 --> s8: save Prepared and the spent mark together
   s8 --> s9: save the history floor and POST
   s9 --> s10: Discord drops the request
   s9 --> s11: Discord keeps the message
-  s9 --> s1: process restart forgets the passes
-  s10 --> s2: process restart forgets the passes
   s11 --> s12: one exact match in history
-  s11 --> s3: process restart forgets the passes
   s12 --> s13: the next card or piece posts
   class s0 blue
   class s1 orange
