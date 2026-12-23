@@ -35,7 +35,9 @@ SKILL_RULES = (
 )
 SKILL_PATTERNS = tuple((label, re.compile(pattern, re.IGNORECASE)) for label, pattern in SKILL_RULES)
 
-TREES = ("src", "crates", "scripts", "dashboard", "policies", "routines", "docs/e2e-continuous")
+TREES = ("src", "crates", "scripts", "dashboard", "policies", "routines", "tests", "docs")
+NON_UTF8_SAMPLES = frozenset(("tests/fixtures/relay_obligation/malformed_and_nonobject.jsonl",
+                               "tests/fixtures/relay_obligation/partial_line_multibyte.jsonl"))
 SINGLE_FILES = ("Makefile", "agentdesk.example.yaml")
 BINARY_SUFFIXES = frozenset((".gif", ".ico", ".jpg", ".jpeg", ".png", ".woff", ".woff2", ".ttf", ".webp"))
 USER_HOME = re.compile(r"(?:file://|(?<![\w./-]))(?:/(?:Users|home)/|/?[A-Z]:[\\/]+Users[\\/]+|/mnt/[a-z]/Users/)([\w][\w.-]*)", re.I)
@@ -60,6 +62,7 @@ REPO_DEFAULT = re.compile(r"--repo\b|github\.com|(?:repo|repository).{0,25}(?:=|
 VAULT_REFERENCE = re.compile(r"\bop://[\w.-]+/[\w.-]+/", re.I)
 LITERAL_CREDENTIAL = re.compile(r"\b(?:gh[pousr]_|github_pat_|sk-)[A-Za-z0-9_-]{16,}\b|\b(?:tskey-[A-Za-z0-9_-]{10,}|(?:AIza|mfa\.)[A-Za-z0-9_-]{30,})\b", re.I)
 PIN_LEDGER = re.compile(r"scripts/test_only_module_skip_pin\.d/(?:mac-book-7353|mac-mini-(?:6871|7272|7339|7353|8127|8464)|win-wsl-8705)-[a-z0-9_]+\.txt")
+PUBLIC_PIN_LINK = re.compile(r"https://github\.com/itismyfield/AgentDesk/blob/[a-f0-9]{40}/" + PIN_LEDGER.pattern)
 FIXTURE_HOME_NAMES = frozenset(("alice", "config.toml", "elsewhere", "fake", "fakeuser", "operator", "private", "remote", "space_head", "u", "x", "xdg"))
 FIXTURE_HOST_NAMES = frozenset(("mac-book", "mac-book-endpoint", "mac-book-release", "mac-mini", "mac-mini-endpoint", "mac-mini-release", "macbook", "win-desktop", "win-wsl"))
 FIXTURE_NETWORK_HOSTS = frozenset((
@@ -124,7 +127,7 @@ def portable_rules(path: str, line: str, fixture: bool) -> set[str]:
         hits.add("private-home")
     replay_artifact = path.startswith("docs/e2e-continuous/s0-replay.")
     host_context = replay_artifact or HOST_CONTEXT.search(line) or NETWORK_DEFAULT.search(line)
-    aliases = HOST_ALIAS.finditer(line) if host_context else ()
+    aliases = HOST_ALIAS.finditer(PUBLIC_PIN_LINK.sub("", line) if path.startswith("docs/") else line) if host_context else ()
     if replay_artifact and re.search(r"(?<![\w.-])discord_[a-f0-9]{16}(?![\w.-])", line, re.I):
         hits.add("private-bot-hash-dir")
     if any(not fixture or match[0].lower() not in FIXTURE_HOST_NAMES for match in aliases):
@@ -192,7 +195,7 @@ def scan_portable(root: Path, paths: list[Path], private_terms: tuple) -> int:
         if relative.suffix.lower() in BINARY_SUFFIXES:
             continue
         try:
-            content = path.read_text(encoding="utf-8")
+            content = path.read_text(encoding="utf-8", errors="surrogateescape" if rel in NON_UTF8_SAMPLES else "strict")
             if "\0" in content:
                 raise ValueError("not text")
         except (OSError, UnicodeError, ValueError):

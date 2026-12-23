@@ -849,8 +849,7 @@ else:
         self.assertIn(str(runtime.resolve()), rendered)
         self.assertIn("<key>AGENTDESK_DCSERVER_LABEL</key>", rendered)
         self.assertNotIn("port: 8791", config.read_text())
-        self.assertNotIn("/Users/itismyfield", rendered)
-        self.assertNotIn("/Users/kunkun", rendered)
+        self.assertNotRegex(rendered, r"/Users/[^/]+/")
         self.assertEqual(Path(env["FIXTURE_RELEASE_LOG"]).read_text().splitlines(), [
             "https://api.github.com/repos/example/AgentDesk/releases/latest",
             "fetch refs/heads/main",
