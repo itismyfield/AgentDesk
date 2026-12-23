@@ -164,6 +164,28 @@ async fn a_stage_handed_over_before_its_turn_begins_is_left_to_the_new_owner_pg(
 }
 
 #[tokio::test]
+async fn an_item_cancelled_before_its_turn_begins_starts_no_turn_pg() {
+    let mut world = World::open().await;
+    world.held.send_replace(true);
+    let server = world.serve(SOON);
+    world.project("code", thread()).await;
+    world.add("code", "fix", "초안").await;
+    let ready = |runs: &Value| {
+        let run = &runs[0];
+        run["state"] == "consumed" && !run["evidence"]["thread_id"].is_null()
+    };
+    world.until("/project-runs", "runs", ready).await;
+    let cancel = json!({"action": "cancel", "reason": "취소"});
+    let path = "/projects/code/items/fix/actions";
+    world.site.done("POST", path, cancel).await;
+    world.held.send_replace(false);
+    let ended = |runs: &Value| runs[0]["outcome"] == "cancelled";
+    world.until("/project-runs", "runs", ended).await;
+    assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_restart_never_starts_the_same_run_twice_pg() {
     let mut world = World::open().await;
     world.flag("land-fix.hold");
@@ -369,6 +391,39 @@ async fn an_issue_closed_by_a_merge_or_by_its_own_tool_cancels_nothing_pg() {
 }
 
 #[tokio::test]
+async fn an_issue_a_person_closes_stops_during_a_check_and_during_a_long_wait_pg() {
+    let world = World::open().await;
+    world.flag("check-issue-7.hold");
+    world.project("code", headless()).await;
+    world.sync("OPEN", "", "").await;
+    let server = world.serve(SOON);
+    world.called("check-issue-7", 1).await;
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    let ended = |runs: &Value| runs[0]["outcome"] == "cancelled";
+    let checks = "/project-runs?stage=check";
+    world.until(checks, "runs", ended).await;
+    assert!(world.calls("land-issue-7").is_empty());
+
+    world.lift("check-issue-7.hold");
+    let mut later = pending(json!({"deploy": 7}));
+    later["check_after_s"] = json!(3600);
+    world.answers("land-issue-7", &later);
+    world.sync("OPEN", "ReopenedEvent", "").await;
+    let rests = |runs: &Value| !runs[0]["check_after"].is_null();
+    world.until("/project-runs?stage=land", "runs", rests).await;
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    let steps = world.trace("code", "issue-7", "cancelled").await;
+    let whole = [
+        "make passed",
+        "check cancelled",
+        "check passed",
+        "land cancelled",
+    ];
+    assert_eq!(steps, whole);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_moved_item_takes_its_issue_to_the_new_parent_pg() {
     let mut world = World::open().await;
     for id in ["code", "tools"] {
@@ -434,6 +489,33 @@ async fn a_lane_session_is_followed_until_it_reports_pg() {
     for id in ["first", "second"] {
         assert_eq!(world.steps("code", id).await, PASSED);
     }
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_moved_run_keeps_the_tools_of_the_workspace_it_began_in_pg() {
+    let split = |source: &mut Value| {
+        let mut far = source["workspaces"]["lab"].clone();
+        far["tools_dir"] = json!("/nonexistent/far");
+        source["workspaces"]["far"] = far;
+    };
+    let world = World::with(split).await;
+    let server = world.serve(SOON);
+    world.answers("lane-first", &pending(json!({"session": "first"})));
+    world.project("code", headless()).await;
+    let far = |body: &mut Value| body["project"]["workspace_id"] = json!("far");
+    world.shaped("tools", headless(), far).await;
+    world.add("code", "first", "초안").await;
+    let started = |runs: &Value| runs[0]["state"] == "started";
+    world.until("/project-runs", "runs", started).await;
+    let path = "/projects/code/items/first";
+    let revision = world.site.get(path).await["item"]["revision"].take();
+    let to = json!({"to_project": "tools", "expected_revision": revision, "reason": "옮긴다"});
+    world.site.done("POST", &format!("{path}/move"), to).await;
+    let calls = world.calls("lane-first").len();
+    world.reached("lane-first", calls + 2).await;
+    world.lift("lane-first.answer");
+    assert_eq!(world.steps("tools", "first").await, PASSED);
     world.close(server).await;
 }
 

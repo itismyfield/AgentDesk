@@ -180,6 +180,34 @@ async fn a_judge_of_drafts_reads_and_answers_by_draft_even_when_one_is_left_pg()
 }
 
 #[tokio::test]
+async fn a_person_decides_a_stage_the_coordinator_started_pg() {
+    let world = World::open().await;
+    let server = world.serve(FALLBACK);
+    let by_a_person = |body: &mut Value| {
+        body["pipeline"]["stages"][1] = json!({
+            "id": "check", "name": "고르기", "judges": "make", "run": {"decision": {
+                "ask": "이대로 갈까요?", "options": [
+                    {"key": "yes", "label": "좋다", "result": "pass"},
+                    {"key": "again", "label": "다시", "result": "fail"}]}}});
+    };
+    world.shaped("code", headless(), by_a_person).await;
+    let owner = "/projects/code/stages/check/owner";
+    let own = json!({"owner": "coord", "reason": "이관"});
+    world.site.done("PUT", owner, own).await;
+    world.add("code", "fix", "초안").await;
+    let ready = |next: &Value| next[0]["stage_id"] == "check";
+    let next = "/projects/code/next?owner=coord";
+    world.until(next, "next", ready).await;
+    let start = json!({"stage": "check"});
+    let runs = "/projects/code/items/fix/runs";
+    world.site.done("POST", runs, start).await;
+    let question = world.question("code", "fix").await;
+    world.decide(&question, Some("yes")).await;
+    assert_eq!(world.steps("code", "fix").await, PASSED);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_question_that_cannot_be_posted_is_tried_again_less_and_less_often_pg() {
     let world = World::open().await;
     let server = world.serve(SOON);
@@ -800,6 +828,12 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     let listed = |evals: &Value| evals.as_array().unwrap().len() == 4;
     let result = world.until(evals, "evals", listed).await[3]["payload"].take();
     assert_eq!(result["candidate"]["level"], "top");
+    let mut plain = asked(vec![sample("제목", "fail")]);
+    plain["samples"][0]["item"]["level"] = json!("top");
+    world.site.done("POST", evals, plain).await;
+    let listed = |evals: &Value| evals.as_array().unwrap().len() == 5;
+    let result = world.until(evals, "evals", listed).await[4]["payload"].take();
+    assert_eq!(result["candidate"]["level"], Value::Null);
     let fix = world.status("code", "fix", "done").await;
     let would = world.site.get("/projects/code/shadow").await["events"].take();
     let would = would.as_array().unwrap().iter();
@@ -808,6 +842,51 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     let runs = world.site.get("/project-runs?stage=land").await;
     assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
     world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_issue_is_a_good_sample_only_after_a_quiet_week_pg() {
+    let world = World::open().await;
+    let judged = |body: &mut Value| {
+        body["pipeline"]["roles"]["reviewer"] = json!([headless()]);
+        body["pipeline"]["stages"][1] = json!({
+            "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
+            "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"}});
+    };
+    world.shaped("code", thread(), judged).await;
+    let (now, long_ago) = (Utc::now(), Utc::now() - TimeDelta::days(8));
+    let (issue, none) = (json!(7), Value::Null);
+    for (status, issue, proof) in [
+        (
+            422,
+            &issue,
+            json!({"closed_at": now, "reopened": true, "follow_ups": ["#8"], "judged_by": ""}),
+        ),
+        (422, &issue, json!({"judged_by": "user"})),
+        (
+            422,
+            &issue,
+            json!({"closed_at": long_ago, "follow_ups": ["#8"]}),
+        ),
+        (422, &none, json!({"judged_by": " "})),
+        (422, &none, json!({"judged_by": "user", "reopened": true})),
+        (201, &issue, json!({"closed_at": long_ago})),
+        (201, &none, json!({"judged_by": "user"})),
+    ] {
+        let sample = json!({
+            "item": {"title": "초안", "repo": "owner/repo", "issue_number": issue,
+                     "acceptance": [{"id": "done", "text": "된다"}]},
+            "reports": {"make": {"status": "ok", "outputs": {"doc": {"text": "초안"}}}},
+            "expected": "pass", "proof": proof});
+        let asked = json!({"stage": "check", "candidate": headless(), "samples": [sample]});
+        let reply = world.site.send("POST", "/projects/code/evals", asked).await;
+        let said = reply.json();
+        assert_eq!(reply.status.as_u16(), status, "{issue} {proof}: {said}");
+        if status == 422 {
+            reply.refused(status, "sample_invalid");
+        }
+    }
+    world.site.close().await;
 }
 
 #[tokio::test]
@@ -862,6 +941,20 @@ async fn an_agent_stores_a_file_and_asks_first_from_the_command_line_pg() {
         (status, &refused["context"]["reason"]),
         (422, &json!("stage_not_waiting"))
     );
+    let stop = json!({"mode": "finish", "reason": "점검"});
+    let stopped = world.site.done("POST", "/projects/code/stop", stop).await;
+    assert_eq!(stopped["project"]["control"], "stopped");
+    let (status, refused) = world.cli(&ask("make")).await;
+    assert_eq!(world.site.get("/project-runs").await["runs"], json!([]));
+    assert_eq!(
+        (status, &refused["context"]["reason"]),
+        (409, &json!("stage_not_ready"))
+    );
+    let resume = json!({"reason": "끝"});
+    world
+        .site
+        .done("POST", "/projects/code/resume", resume)
+        .await;
     let (status, asked) = world.cli(&ask("make")).await;
     assert_eq!(status, 200, "{asked}");
     let server = world.serve(FALLBACK);
