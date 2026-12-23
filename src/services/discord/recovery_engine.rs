@@ -23,5 +23,4 @@ pub mod o_cut_recorder;
 pub mod relay_output_replacements;
 pub use self::jsonl_extract::{
     extract_response_from_output_pub, extract_response_from_output_range,
-    success_result_end_offset_after_offset,
 };

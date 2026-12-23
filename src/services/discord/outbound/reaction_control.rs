@@ -62,18 +62,6 @@ pub async fn ensure_queue_reaction_or_fallback_http(
     delivered
 }
 
-pub async fn send_reaction_control_reply(
-    ctx: &serenity::Context,
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    message_id: serenity::MessageId,
-    reason: ReactionControlReplyReason,
-    content: &str,
-) {
-    send_reaction_control_reply_http(&ctx.http, channel_id, shared, message_id, reason, content)
-        .await;
-}
-
 pub(in crate::services::discord) async fn send_reaction_control_reply_http(
     http: &Arc<serenity::http::Http>,
     channel_id: serenity::ChannelId,
