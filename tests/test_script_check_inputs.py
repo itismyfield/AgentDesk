@@ -150,6 +150,14 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 "Lib test build and clippy swap + memory probe contract",
             ".github/actions/nested/action.yml":
                 "GitHub Actions are pinned to commit SHAs",
+            "src/services/claude_tui/input.rs":
+                "Claude login binding tests",
+            ".github/dependabot.yml":
+                "External toolchain draft/approval/smoke tests (#4555)",
+            ".github/PULL_REQUEST_TEMPLATE.md":
+                "Comment-only change checker self-tests",
+            ".github/actions/sccache-or-nothing/action.yml":
+                "Script checks input selection contract",
         }
         for path, title in cases.items():
             with self.subTest(path=path):

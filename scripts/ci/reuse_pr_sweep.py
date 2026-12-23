@@ -26,7 +26,7 @@ MAX_EXPANDED_BYTES = 4 * MAX_ZIP_BYTES
 MISS = (ValueError, KeyError, TypeError, AttributeError, OSError, BadZipFile,
         subprocess.SubprocessError, nextest.PlanError)
 COMMON_JOBS = {"Rust tests build and plan", "Rust tests evidence", "fake_e2e / Fake Discord and Herdr"}
-SCRIPT_SUFFIXES = ("", " (guards)", " (census)", " (contracts)", " (contracts2)", " (contracts3)", " (e2e)")
+SCRIPT_SUFFIXES = ("", " (windows)", " (guards)", " (census)", " (contracts)", " (contracts2)", " (contracts3)", " (e2e)")
 PR_JOBS = COMMON_JOBS | {
     "Rust tests base comparison", "Non-lib tests", "Lint runner", "CI required",
     *(f"Script checks runner{suffix}" for suffix in SCRIPT_SUFFIXES),
@@ -55,7 +55,8 @@ def git(*args):
 
 
 def api_bytes(repo, endpoint):
-    return subprocess.check_output(["gh", "api", f"repos/{repo}/{endpoint}"], timeout=15)
+    flags = ["--allow-escape-sequences"] if endpoint.endswith("/logs") else []
+    return subprocess.check_output(["gh", "api", *flags, f"repos/{repo}/{endpoint}"], timeout=15)
 
 
 def api(repo, endpoint):
@@ -92,6 +93,16 @@ def verify_jobs(repo, run, plan):
     required = PR_JOBS if run["path"] == PR_WORKFLOW else MAIN_JOBS
     workers = {f"Rust tests (worker {worker['index']})" for worker in plan["workers"]}
     require(all(names[name] == 1 for name in required | workers), "required sweep jobs did not all succeed")
+    if run["path"] == PR_WORKFLOW:
+        seen = set()
+        for job in completed:
+            if job["name"].startswith("Script checks runner"):
+                require(valid_id(job["id"]) and job["id"] not in seen, "invalid script job id")
+                seen.add(job["id"])
+                log = api_bytes(repo, f"actions/jobs/{job['id']}/logs")
+                rows = [line for line in log.splitlines() if b"BASE_FAIL_WAIVERS" in line]
+                require(len(rows) == 1 and re.fullmatch(rb"(?:[0-9T:.+-]+Z )?BASE_FAIL_WAIVERS: 0", rows[0]),
+                        "missing or nonzero script waiver count")
     evidence = next(job for job in completed if job["name"] == "Rust tests evidence")
     steps = {step["name"]: step["conclusion"] for step in evidence["steps"]}
     require(steps.get("Audit worker results") == steps.get("Confirm reusable sweep publication") == "success",

@@ -247,8 +247,11 @@ class SweepReuse(Fixture):
                     "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
         names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
                  "Non-lib tests", "Lint runner", "CI required", "fake_e2e / Fake Discord and Herdr", "Script checks runner",
-                 *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2", "contracts3", "e2e"))]
-        self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
+                 *(f"Script checks runner ({shard})" for shard in ("windows", "guards", "census", "contracts", "contracts2", "contracts3", "e2e"))]
+        self.jobs = [{"id": i, "name": name, "status": "completed", "conclusion": "success"}
+                     for i, name in enumerate(names, 1)]
+        self.logs = {f"actions/jobs/{job['id']}/logs": b"2026-12-01T12:34:56.0000000Z BASE_FAIL_WAIVERS: 0\n"
+                     for job in self.jobs if job["name"].startswith("Script checks runner")}
         self.audit_job = self.jobs[2]
         self.audit_job["steps"] = [
             {"name": "Audit worker results", "conclusion": "success"},
@@ -310,7 +313,7 @@ class SweepReuse(Fixture):
 
         def github_bytes(repo, endpoint):
             self.assertEqual(repo, self.REPO)
-            zips = {"actions/artifacts/8/zip": data}
+            zips = {"actions/artifacts/8/zip": data, **self.logs}
             if rerun_during_verification and "/attempts/" in endpoint:
                 github["actions/runs/7"] = {**self.run, "run_attempt": self.run["run_attempt"] + 1}
             return zips[endpoint] if endpoint in zips else json.dumps(github[endpoint]).encode()
