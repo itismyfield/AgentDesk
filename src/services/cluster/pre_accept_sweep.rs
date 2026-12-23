@@ -7,12 +7,10 @@ use crate::domain::cluster_policy::ExecutionRequirements;
 
 pub async fn sweep_failed_pre_accept_once(
     pool: &PgPool,
-    local_leader: &str,
     max_attempts_per_message: u32,
     worker_lease_ttl_secs: u64,
     retry_authorization_secs: Option<u64>,
 ) -> Result<FailedPreAcceptSweepOutcome, sqlx::Error> {
-    let _ = local_leader;
     let tx = pool.begin().await?;
     let (tx, outcome) = match prepare_locked(
         tx,

@@ -88,17 +88,8 @@ pub async fn activation_rows(
     channel_id: &str,
     local_instance: &str,
 ) -> Result<ActivationRows, sqlx::Error> {
-    let open_intake: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
-        "SELECT COUNT(*) FROM intake_outbox
-          WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})"
-    )))
-    .bind(channel_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(ActivationRows {
-        open_intake,
-        foreign_sessions: count_foreign_sessions(pool, channel_id, local_instance).await?,
-    })
+    let mut connection = pool.acquire().await?;
+    read_activation_rows(&mut connection, channel_id, local_instance, None).await
 }
 
 /// A prelaunch read skips an unclaimed Claude input row for this instance no other owner stamped:

@@ -37,7 +37,7 @@ async fn attachment_route_requires_consumer_and_preserves_bytes_through_retry_pg
         &identity,
     )
     .unwrap();
-    let refs = vec![store::put(&pool, &bundle).await.unwrap()];
+    let refs = vec![store::put_checked(&pool, &bundle).await.unwrap()];
     ctx.attachment_refs = &refs;
     assert!(
         matches!(
@@ -80,7 +80,7 @@ async fn attachment_route_requires_consumer_and_preserves_bytes_through_retry_pg
             .await
             .unwrap()
     );
-    let retry = sweep_failed_pre_accept_once(&pool, "leader-1", 4, 60, None)
+    let retry = sweep_failed_pre_accept_once(&pool, 4, 60, None)
         .await
         .unwrap();
     assert!(matches!(retry, FailedPreAcceptSweepOutcome::Retried { .. }));

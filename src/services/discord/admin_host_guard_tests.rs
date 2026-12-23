@@ -831,7 +831,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
         entries: vec![entry],
     };
     let bundle = validate_attachment_bundle_v1(bundle, &identity).unwrap();
-    let refs = vec![store::put(&pool, &bundle).await.unwrap()];
+    let refs = vec![store::put_checked(&pool, &bundle).await.unwrap()];
     let refs = serde_json::to_value(refs).unwrap();
     let payload = crate::db::intake_outbox::InsertPendingPayload {
         target_instance_id: "worker-1".into(),
