@@ -628,13 +628,22 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
     // The staged pre-key hold policy times a front's wait from its grant; off, no clock is read.
     let episode = staged(drive).then(|| wall_ms(drive.channel));
     let recheck = pass == Pass::Recheck;
+    let running = drive.mailbox.has_active_turn().await.unwrap_or(true);
     let granted = drive
         .mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            let front = owner.front();
+            let mut front = owner.front();
             if (stalled || recheck) && owner.front_outstanding() {
                 return Ok(None);
+            }
+            if running
+                && let Some(waiting) = front.as_ref().filter(|_| owner.front_waits_for_turn())
+            {
+                if !owner.prefer_person(waiting)? {
+                    return Ok(None);
+                }
+                front = owner.front();
             }
             // A front in an armed retry wait waits for its due or a read of its cause.
             if let Some(front) = &front

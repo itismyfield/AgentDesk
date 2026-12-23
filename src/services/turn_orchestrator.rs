@@ -452,9 +452,19 @@ pub struct EnqueueInterventionResult {
 }
 
 /// A legacy first match or a user's selection, whose primary must name one original.
+#[derive(Clone, Debug)]
 pub enum QueuedCancelTarget {
     FirstMatch(MessageId),
     SingleSelection(MessageId),
+    Origin(String),
+}
+
+tokio::task_local! {
+    pub static FENCED_EXECUTION: MessageId;
+}
+
+pub fn fenced_execution() -> Option<MessageId> {
+    FENCED_EXECUTION.try_with(|id| *id).ok()
 }
 
 impl From<MessageId> for QueuedCancelTarget {
@@ -463,6 +473,7 @@ impl From<MessageId> for QueuedCancelTarget {
     }
 }
 
+#[derive(Default)]
 pub struct CancelQueuedMessageResult {
     pub removed: Option<Intervention>,
     pub queue_exit_events: Vec<QueueExitEvent>,
@@ -717,13 +728,8 @@ impl ChannelMailboxHandle {
         target: impl Into<QueuedCancelTarget>,
         persistence: QueuePersistenceContext,
     ) -> CancelQueuedMessageResult {
-        let (message_id, reject_ambiguous) = match target.into() {
-            QueuedCancelTarget::FirstMatch(id) => (id, false),
-            QueuedCancelTarget::SingleSelection(id) => (id, true),
-        };
         self.request(|reply| ChannelMailboxMsg::CancelQueuedPrimaryMessage {
-            message_id,
-            reject_ambiguous,
+            target: target.into(),
             persistence,
             reply,
         })
@@ -1030,8 +1036,7 @@ enum ChannelMailboxMsg {
         reply: oneshot::Sender<bool>,
     },
     CancelQueuedPrimaryMessage {
-        message_id: MessageId,
-        reject_ambiguous: bool,
+        target: QueuedCancelTarget,
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<CancelQueuedMessageResult>,
     },
@@ -1957,17 +1962,21 @@ fn input_mailbox_step(
             let _ = reply.send(authorized);
         }
         ChannelMailboxMsg::CancelQueuedPrimaryMessage {
-            message_id,
+            target,
             persistence,
             reply,
-            ..
         } => {
             state.last_persistence = Some(persistence.clone());
             let previous_queue = state.intervention_queue.clone();
-            let mut cancel_result = cancel_soft_intervention_by_primary_message_id(
-                &mut state.intervention_queue,
-                message_id,
-            );
+            let mut cancel_result = match target {
+                QueuedCancelTarget::FirstMatch(id) | QueuedCancelTarget::SingleSelection(id) => {
+                    cancel_soft_intervention_by_primary_message_id(
+                        &mut state.intervention_queue,
+                        id,
+                    )
+                }
+                QueuedCancelTarget::Origin(_) => CancelQueuedMessageResult::default(),
+            };
             if cancel_result.removed.is_some() || !cancel_result.queue_exit_events.is_empty() {
                 if let Err(error) = persist_queue_or_restore(
                     &mut state,
