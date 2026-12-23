@@ -21,6 +21,7 @@ use crate::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
 
 mod closed;
+pub use closed::ReplayEvidence;
 pub(crate) use closed::{Closed, ClosedEntry};
 pub(crate) mod cold_source;
 pub(crate) mod effort_restart;

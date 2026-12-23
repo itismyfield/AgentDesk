@@ -141,9 +141,7 @@ impl Owner {
 
     /// The waiting depth: committed items less the front an attempt already carries.
     pub(crate) fn waiting(&self) -> usize {
-        let head = self.snapshot.head_injection.as_ref();
-        let carried = head.map_or(0, |head| head.members().count());
-        self.snapshot.items.len().saturating_sub(carried)
+        (self.snapshot.items.len()).saturating_sub(control::attempted(self))
     }
 }
 

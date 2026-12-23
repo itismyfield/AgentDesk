@@ -156,6 +156,59 @@ fn health_mailbox_omits_retired_stall_shadow_verdict() {
 }
 
 #[test]
+fn health_detail_names_the_reserved_front_and_not_the_input_before_it() {
+    use poise::serenity_prelude::MessageId;
+    use serde_json::json;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let registry = HealthRegistry::new();
+    main_runtime().block_on(async {
+        let shared = provider(&registry, "claude").await;
+        let channel = channel(6_871_360_000, 1);
+        let claude = ProviderKind::Claude;
+        let persistence = discord::queue_dispatch::persistence_context(&shared, &claude, channel);
+        let handle = shared.mailboxes.handle(channel);
+        handle
+            .v2_ensure_channel(&persistence, channel)
+            .await
+            .unwrap();
+        let queued = handle.v2_request(move |slot| {
+            for id in [11, 12] {
+                let item = json!({"author_id":7,"message_id":id,"channel_id":channel.get(),
+                    "queued_generation":5,"text":"waiting"});
+                let item = serde_json::from_value(item).unwrap();
+                assert!(slot.as_mut().unwrap().enqueue(&item)?);
+            }
+            Ok(())
+        });
+        queued.await.unwrap();
+        let front = |json: &Value| {
+            let entry = mailbox(json, "claude", channel).unwrap();
+            (entry["front_wait"].clone(), entry["queue_depth"].clone())
+        };
+        let (before, _) = detail(&registry).await;
+        let first = json!({"message_id":11,"queued_generation":5,"state":null});
+        assert_eq!(front(&before), (first, json!(2)));
+
+        let cancelled = handle.cancel_queued_primary_message(MessageId::new(11), persistence);
+        assert!(cancelled.await.removed.is_some());
+        let reserved = handle.v2_request(|slot| {
+            let attempt = json!({"nonce":"stuck","provider":"claude",
+                "target":{"host":"herdr","owner":"front-wait","root":"/test","execution_nonce":"e"},
+                "source":{"kind":"pre_source"}});
+            let payload = json!({"frame":"waiting","digest":"","attribution":{},"followers":[]});
+            let attempt = serde_json::from_value(attempt).unwrap();
+            let payload = serde_json::from_value(payload).unwrap();
+            slot.as_mut().unwrap().reserve(attempt, payload).map(drop)
+        });
+        reserved.await.unwrap();
+        let (stuck, _) = detail(&registry).await;
+        let second = json!({"message_id":12,"queued_generation":5,"state":"HeadInjection"});
+        assert_eq!(front(&stuck), (second, json!(1)));
+    });
+}
+
+#[test]
 fn health_detail_reports_persisted_queue_holds_input() {
     use crate::services::turn_orchestrator::pending_queue_file_path;
     use serde_json::json;
