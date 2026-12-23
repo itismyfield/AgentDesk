@@ -5,8 +5,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwn
 use serde_json::Value;
 
 use super::{
-    Campaign, CampaignError, CampaignStatus, Node, NodeInput, NodePhase, NodeStatus, deploy_checks,
-    stale::StaleNode,
+    Campaign, CampaignError, CampaignStatus, Node, NodeInput, NodePhase, NodeStatus, WaitKind,
+    deploy_checks,
+    stale::{StaleNode, StaleReason},
 };
 use crate::utils::dag;
 
@@ -150,6 +151,15 @@ pub struct StallEntry<'a> {
     rank: Rank,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct GateEntry<'a> {
+    node_id: &'a str,
+    required_inputs: &'a [String],
+    satisfied_inputs: Vec<&'a str>,
+    awaiting_human: bool,
+}
+
 fn held(node: &Node) -> bool {
     node.input.wait.is_some()
         || node.input.post_merge_hold.is_some()
@@ -157,14 +167,9 @@ fn held(node: &Node) -> bool {
         || deploy_checks::dependency_held(node)
 }
 
-pub fn project<'a>(
-    campaign: &'a Campaign,
-    stale: &'a [StaleNode],
-) -> (Vec<LaunchEntry<'a>>, Vec<StallEntry<'a>>) {
-    if campaign.status != CampaignStatus::Active {
-        return (Vec::new(), Vec::new());
-    }
-    let completed: HashSet<_> = campaign
+/// The nodes that release their dependents: finished, with nothing left to settle.
+fn completed_ids(campaign: &Campaign) -> HashSet<&str> {
+    campaign
         .nodes
         .iter()
         .filter(|node| {
@@ -174,7 +179,45 @@ pub fn project<'a>(
             ) && !held(node)
         })
         .map(|node| node.input.id.as_str())
-        .collect();
+        .collect()
+}
+
+/// The inputs of every node that depends on others or waits for a person.
+pub fn gates<'a>(campaign: &'a Campaign, stale: &[StaleNode]) -> Vec<GateEntry<'a>> {
+    let completed = completed_ids(campaign);
+    let decided = |id: &str| {
+        stale.iter().any(|entry| {
+            entry.node_id == id
+                && (entry.reasons.contains(&StaleReason::WaitSatisfied)
+                    || entry.reasons.contains(&StaleReason::WaitRejected))
+        })
+    };
+    let gate = |node: &'a Node| {
+        let input = &node.input;
+        let awaiting_human = campaign.status == CampaignStatus::Active
+            && input.status == NodeStatus::Blocked
+            && (input.wait.as_ref())
+                .is_some_and(|wait| matches!(wait.kind, WaitKind::Human | WaitKind::Decision))
+            && !decided(&input.id);
+        let inputs = input.dependencies.iter().map(String::as_str);
+        (awaiting_human || !input.dependencies.is_empty()).then(|| GateEntry {
+            node_id: &input.id,
+            required_inputs: &input.dependencies,
+            satisfied_inputs: inputs.filter(|id| completed.contains(id)).collect(),
+            awaiting_human,
+        })
+    };
+    campaign.nodes.iter().filter_map(gate).collect()
+}
+
+pub fn project<'a>(
+    campaign: &'a Campaign,
+    stale: &'a [StaleNode],
+) -> (Vec<LaunchEntry<'a>>, Vec<StallEntry<'a>>) {
+    if campaign.status != CampaignStatus::Active {
+        return (Vec::new(), Vec::new());
+    }
+    let completed = completed_ids(campaign);
     let by_id: HashMap<_, _> = campaign
         .nodes
         .iter()
