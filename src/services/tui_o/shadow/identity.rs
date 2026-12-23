@@ -316,7 +316,7 @@ fn codex(record: &Value, identity_version: u32) -> Vec<RecordFact> {
                     let content = if identity_version < super::CODEX_ASYNC_MESSAGE_VERSION {
                         UnitContent::Excluded("pre_v14_codex_async_message")
                     } else {
-                        payload(&text)
+                        UnitContent::Payload(text)
                     };
                     RecordFact::Unit(id.to_owned(), UnitKind::Body, content)
                 }
