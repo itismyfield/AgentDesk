@@ -117,6 +117,16 @@ pub fn worker_required(provider: &str) -> bool {
     })
 }
 
+pub fn agy_parent(channel: u64) -> Option<u64> {
+    super::with_boot_channels(|boot| {
+        Some(
+            boot.filter(|b| b.agy_acp_enabled())?
+                .agy_target(channel)?
+                .logical_channel(),
+        )
+    })
+}
+
 pub fn unread_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     remote_writer(provider, channel).filter(|_| routed_home(provider, channel).is_none())
 }
@@ -126,10 +136,13 @@ pub(super) fn remote_in(
     provider: &str,
     channel: u64,
 ) -> Option<RemoteWriter> {
-    if snapshot.kind(channel)? != provider_kind(provider)? {
+    let agy = provider == crate::services::provider::ProviderKind::Antigravity.as_str()
+        && snapshot.agy_acp_enabled()
+        && snapshot.kind(channel).is_none();
+    if !agy && snapshot.kind(channel)? != provider_kind(provider)? {
         return None;
     }
-    if let Some(view) = snapshot.execution(channel) {
+    if !agy && let Some(view) = snapshot.execution(channel) {
         return Some(RemoteWriter {
             owner: view.remote_owner?.0,
             detail: view.permit.err()?,
