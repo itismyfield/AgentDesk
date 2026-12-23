@@ -1,5 +1,3 @@
-//! Routes O writer alarms to health reasons and the operator channel, never to the failing channel.
-
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -18,7 +16,6 @@ mod sink;
 pub(crate) const NOT_FOUND_THRESHOLD: usize = 3;
 pub(crate) const NOT_FOUND_WINDOW: Duration = Duration::from_secs(3600);
 
-/// Outbox source label and reason prefix for operator-channel alarm messages.
 pub(crate) const ALARM_SOURCE: &str = "tui_o_alarm";
 pub(crate) const ALARM_REASON_CODE: &str = "tui_o.writer_alarm";
 const ENQUEUE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -27,7 +24,6 @@ const ENQUEUE_ATTEMPT_CAP: u32 = 12;
 /// Two hourly sweep opportunities before a below-limit backlog is considered stuck.
 const READER_RETENTION_GRACE: Duration = Duration::from_secs(2 * 3600);
 
-/// Sends one alarm line to the operator channel.
 pub trait AlarmNotifier: Send + Sync {
     fn notify(&self, alert_channel: u64, alarm: AlarmNotification, attempt: NotificationAttempt);
 }
@@ -249,6 +245,27 @@ fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
     })
 }
 
+fn stalls_output(alarm: &WriterAlarm) -> bool {
+    matches!(
+        alarm,
+        WriterAlarm::Blocked { .. }
+            | WriterAlarm::PausedNoGateway
+            | WriterAlarm::SchemaBlocked { .. }
+            | WriterAlarm::LedgerViolation { .. }
+            | WriterAlarm::Halted { .. }
+            | WriterAlarm::HaltedMissingSource { .. }
+            | WriterAlarm::Unresolved { .. }
+            | WriterAlarm::SpoolFull
+            | WriterAlarm::BindingGap { .. }
+            | WriterAlarm::BindingLogUnavailable { .. }
+            | WriterAlarm::BindingPending { .. }
+            | WriterAlarm::RotationStalled { .. }
+            | WriterAlarm::SelectionMissing
+            | WriterAlarm::BindingMissing
+            | WriterAlarm::WaitingTooLong { .. }
+    )
+}
+
 const AGY_POST: &str = "agy_delivery_unconfirmed_post";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -331,17 +348,18 @@ impl AlarmRouter {
                 tracing::warn!(channel, kind, ?alarm, "[tui_o] writer alarm");
             }
         }
-        let (Some(alert_channel), Some(notifier)) = (self.alert_channel, &self.notifier) else {
+        let Some(notifier) = &self.notifier else {
             return;
         };
-        if alert_channel == channel {
-            tracing::warn!(
-                channel,
-                kind,
-                "[tui_o] alert channel is the failing channel; not sent"
-            );
-            return;
-        }
+        let alert_channel = match self.alert_channel {
+            Some(target) if target == channel => {
+                tracing::warn!(channel, kind, "[tui_o] alert channel is the failing channel; not sent");
+                return;
+            }
+            Some(target) => target,
+            None if channel != 0 && stalls_output(alarm) => channel,
+            None => return,
+        };
         // Growth of a source with a cleanup history is told apart from earlier growth here.
         let incident = incident.or_else(|| match alarm {
             WriterAlarm::RetiredSourceGrew {
@@ -357,10 +375,15 @@ impl AlarmRouter {
         else {
             return;
         };
-        let guidance = if matches!(alarm, WriterAlarm::ReaderRetentionStalled { .. }) {
-            "; check retention sweep skips and cleanup evidence"
+        let text = if self.alert_channel.is_some() {
+            let guidance = if matches!(alarm, WriterAlarm::ReaderRetentionStalled { .. }) {
+                "; check retention sweep skips and cleanup evidence"
+            } else {
+                ""
+            };
+            format!("[tui_o] {kind} on channel {channel}: {alarm:?}{guidance}")
         } else {
-            ""
+            "이 채널의 응답 전달이 지연되고 있습니다. 관리자에게 알려 주세요.".to_owned()
         };
         notifier.notify(
             alert_channel,
@@ -368,7 +391,7 @@ impl AlarmRouter {
                 channel,
                 kind,
                 incident,
-                text: format!("[tui_o] {kind} on channel {channel}: {alarm:?}{guidance}"),
+                text,
             },
             attempt,
         );
@@ -646,7 +669,11 @@ mod tests {
         };
         alarms.raise(FAILING, ledger());
         let line = "이 채널의 응답 전달이 지연되고 있습니다. 관리자에게 알려 주세요.".to_owned();
-        assert_eq!(sent(&recorder), [(FAILING, line.clone()), (FAILING + 1, line.clone()), (FAILING, line)]);
+        let mut notices = sent(&recorder).into_iter();
+        for channel in [FAILING, FAILING + 1, FAILING] {
+            assert_eq!(notices.next(), Some((channel, line.clone())));
+        }
+        assert!(notices.next().is_none());
 
         let (operator, recorder, _) = router(Some(ALERT));
         operator.raise(ALERT, ledger());
@@ -693,7 +720,7 @@ mod tests {
             nonce: uuid::Uuid::new_v4(),
             ..key
         };
-        let no_alert = AlarmRouter::new(None, None, health.clone());
+        let no_alert = AlarmRouter::new(None, Some(recorder.clone()), health.clone());
         post.serial = 1 << 62;
         post.is_card = true;
         no_alert.agy_post(successor, &post);
