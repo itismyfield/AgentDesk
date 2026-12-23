@@ -270,15 +270,15 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
     if claude_login is not None:
         write_private_json(root, provider_home(root, "claude").relative_to(root) / ".claude.json",
                            {"hasCompletedOnboarding": True, "theme": "dark",
-                            "projects": {str(root / "workspaces/claude"): {"hasTrustDialogAccepted": True}}})
+                            "projects": {str(root / "home/workspaces/claude"): {"hasTrustDialogAccepted": True}}})
         write_private_json(root, provider_home(root, "claude").relative_to(root) / "settings.json",
                            {"skipDangerousModePermissionPrompt": True})
     for relative in HOST_DIRS:
         (root / relative).mkdir(mode=0o700)
     write_private_text(root, HERDR_HOME / HERDR_CONFIG_FILE, HERDR_CONFIG)
     for provider in profile_spec(profile)["providers"]:
-        if not (root / "workspaces" / provider).exists():
-            (root / "workspaces" / provider).mkdir(mode=0o700)
+        if not (root / "home/workspaces" / provider).exists():
+            (root / "home/workspaces" / provider).mkdir(mode=0o700)
         write_private_text(root, f"config/agents/{provider}.md", "Isolated test agent.\n")
     config = build_config(root, profile, manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
     if config["routines"]["enabled"]:

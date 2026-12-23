@@ -89,6 +89,18 @@ pub struct AgentHandoffBody {
     pub delegation: Option<bool>,
     #[serde(default)]
     pub parent_turn_id: Option<String>,
+    #[serde(default)]
+    pub report_by: Option<crate::services::agents::delegation::ReportBy>,
+    #[serde(default)]
+    pub message_kind: Option<crate::domain::agent_handoff::HandoffMessageKind>,
+    #[serde(default)]
+    pub interrupt_policy: Option<crate::domain::agent_handoff::InterruptPolicy>,
+    #[serde(default)]
+    pub requester_channel_id: Option<String>,
+    #[serde(default)]
+    pub next_check_at: Option<String>,
+    #[serde(default)]
+    pub supersedes_origin_id: Option<String>,
 }
 
 fn resolve_channel_identifier(value: &str) -> Option<u64> {
@@ -800,13 +812,65 @@ pub async fn agent_handoff(
         }
     };
 
-    use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
+    use crate::services::agents::delegation::{
+        DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin, keep_accept_card,
+        require_superseded_stopped,
+    };
     let delegation_error =
         |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
+    let supersedes = body.supersedes_origin_id.as_deref();
+    let terms = DelegationTerms::from_request(
+        body.delegation == Some(true),
+        &body.from_agent_id,
+        body.report_by,
+        body.next_check_at.as_deref(),
+        supersedes,
+    )
+    .map_err(|error| (400, error));
+    let admitted = match terms {
+        Ok(terms) => require_superseded_stopped(pool, &body.from_agent_id, supersedes)
+            .await
+            .map(|()| terms),
+        Err(refusal) => Err(refusal),
+    };
+    let terms = match admitted {
+        Ok(terms) => terms,
+        Err((status, error)) => {
+            super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+            return delegation_error(status, error);
+        }
+    };
+    let reply_to = match body.requester_channel_id.as_deref().map(str::trim) {
+        None => None,
+        Some(_) if body.delegation != Some(true) => {
+            return delegation_error(StatusCode::BAD_REQUEST, "delegation_required");
+        }
+        Some(raw) => {
+            let from = body.from_agent_id.trim();
+            let resolve = super::agents_turn_target::resolve_agent_turn_target;
+            match resolve(pool, Some(registry), from, None, Some(raw)).await {
+                Ok(target) => Some((target.channel_id, target.provider)),
+                Err(refused) => return refused,
+            }
+        }
+    };
+    let metadata = match body.interrupt_policy {
+        Some(policy) => match policy.place(body.metadata) {
+            Ok(metadata) => Some(metadata),
+            Err(error) => return delegation_error(StatusCode::BAD_REQUEST, error),
+        },
+        None => body.metadata,
+    };
+    let prompt = match body.message_kind {
+        Some(kind) => kind.quoted(body.prompt),
+        None => body.prompt,
+    };
     let HandoffOrigin {
         requester_bindings,
         metadata,
         delegation,
+        accept_card_message_id,
         mut route,
     } = match handoff_origin(
         pool,
@@ -814,7 +878,8 @@ pub async fn agent_handoff(
         &to_agent_id,
         body.delegation == Some(true),
         body.origin_id.as_deref(),
-        body.metadata,
+        metadata,
+        reply_to,
     )
     .await
     {
@@ -839,23 +904,29 @@ pub async fn agent_handoff(
         pool,
         &body.from_agent_id,
         &to_agent_id,
-        &body.prompt,
+        &prompt,
         channel_kind,
         body.prefix.unwrap_or(true),
         body.expect_reply,
         body.source,
         metadata,
-        parent_turn_id.as_deref(),
+        &terms.with_parent(parent_turn_id.as_deref()),
         route.as_mut(),
     )
     .await;
+    let never_started = (started.as_ref().err())
+        .is_some_and(|error| error.status() != StatusCode::SERVICE_UNAVAILABLE);
+    if let (true, None, Some(delegation)) = (never_started, &route, &delegation)
+        && let Err(error) = forget_next_check(pool, &delegation.origin).await
+    {
+        tracing::warn!(%error, "refused delegation keeps its next check");
+    }
     if let Some(route) = route {
         // An unavailable start may have reached the owner before its response was lost.
-        let keep_route = started
-            .as_ref()
-            .err()
-            .is_none_or(|error| error.status() == StatusCode::SERVICE_UNAVAILABLE);
-        if settle_delegation_route(route, keep_route).await.is_err() {
+        if settle_delegation_route(route, !never_started)
+            .await
+            .is_err()
+        {
             return delegation_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "delegation_route_unavailable",
@@ -874,10 +945,20 @@ pub async fn agent_handoff(
             let mut value = response.to_value();
             if let Some(delegation) = delegation {
                 use crate::services::discord::delegation_card::post_accept_card;
-                let card = post_accept_card(registry, &delegation, response.channel_id_num).await;
+                let card = match accept_card_message_id {
+                    Some(message_id) => Ok(message_id),
+                    None => post_accept_card(registry, &delegation, response.channel_id_num)
+                        .await
+                        .map(|message_id| message_id.to_string()),
+                };
+                if let Ok(message_id) = &card
+                    && let Err(error) = keep_accept_card(pool, &delegation.origin, message_id).await
+                {
+                    tracing::warn!(%error, "a retried handoff may repeat its accept card");
+                }
                 value["origin_id"] = json!(delegation.origin.id());
                 value["accept_card"] = match card {
-                    Ok(message_id) => json!({"message_id": message_id.to_string()}),
+                    Ok(message_id) => json!({"message_id": message_id}),
                     Err(error) => json!({"error": error}),
                 };
             }

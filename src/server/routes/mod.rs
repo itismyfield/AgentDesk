@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod agent_input_tests;
+mod agent_telemetry;
 pub mod agents;
 mod agents_crud;
 mod agents_input_result;
