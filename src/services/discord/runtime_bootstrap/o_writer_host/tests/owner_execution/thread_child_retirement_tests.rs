@@ -336,6 +336,7 @@ async fn retired_routine_thread_is_not_rewatched_on_reboot_and_resumes_its_reply
 
 async fn routine_gc_reply(restart: bool) {
     use crate::db::dispatched_sessions::load_provider_session_ids_pg;
+    use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
     use crate::services::cluster::intake_worker::{
         TickOutcome, run_intake_worker_tick, test_executor,
     };
@@ -343,9 +344,9 @@ async fn routine_gc_reply(restart: bool) {
     use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
     const SID: &str = "84840000-0000-4000-8000-000000000001";
     let root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
     let (parent, child) = (73_369_661, 733_696_620_000_001_u64);
+    let fixture = Fixture::new(&parent.to_string()).await;
+    let pool = fixture.pool.clone();
     booted(root.path(), parent, child);
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
     let api = discord_mock::DiscordMockState::new();
@@ -359,10 +360,6 @@ async fn routine_gc_reply(restart: bool) {
     assert!(hosted(&shared, child).await);
     let key = format!("test-host:AgentDesk-claude-routine-t{child}");
     stale_thread_row(&pool, &key, child).await;
-    sqlx::query("INSERT INTO agents (id,name) VALUES ('custody-agent','fixture')")
-        .execute(&pool)
-        .await
-        .unwrap();
     sqlx::query("UPDATE sessions SET agent_id='custody-agent', claude_session_id=$2, raw_provider_session_id=$2 WHERE session_key=$1")
         .bind(&key).bind(SID).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO routines (id,agent_id,script_ref,name) VALUES ('routine','custody-agent','script','test')").execute(&pool).await.unwrap();
@@ -424,9 +421,7 @@ async fn routine_gc_reply(restart: bool) {
             .as_deref(),
         Some(SID)
     );
-    let reply = execution::tests::admission(&pool, "claude", child, "mac-a").await;
-    sqlx::query("UPDATE intake_outbox SET routing_plan=jsonb_set(COALESCE(routing_plan,'{}'::jsonb),'{home_proof}',$2) WHERE id=$1")
-        .bind(reply).bind(json!({"o_home":"mac-a","policy_channel":parent.to_string()})).execute(&pool).await.unwrap();
+    let reply = execution::tests::thread_admission(&fixture, child, "mac-a").await;
     assert!(matches!(
         for_input_placement("claude", child).await,
         IntakeRoute::Hold(_)
@@ -466,5 +461,5 @@ async fn routine_gc_reply(restart: bool) {
     assert_eq!(resumed.claude_session_id.as_deref(), Some(SID));
     assert_eq!(resumed.raw_provider_session_id.as_deref(), Some(SID));
     drop(restart);
-    pool.close().await;
+    fixture.finish().await;
 }
