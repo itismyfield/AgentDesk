@@ -81,7 +81,13 @@ impl SnapshotV2 {
                 Some(reason.to_owned()),
             );
             self.remember_routine_withdrawal(bind.receipt.clone(), rejection);
-            self.owe(original.message_id, origins, TerminalOutcome::Failed, now);
+            self.owe(
+                original.message_id,
+                origins,
+                TerminalOutcome::Failed,
+                now,
+                None,
+            );
             return true;
         }
         automatic_headless_receipt(context)
@@ -454,14 +460,15 @@ impl Owner {
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
-        next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
+        let reason = format!("readiness_cap: {}", expected.cause);
+        next.owe_queued_with_reason(0..unit.len(), TerminalOutcome::Failed, now, Some(&reason));
         for (index, original) in unit.iter().enumerate() {
             let member = refused::refused_member(original);
             let receipt_owed = queued_executions(&next, index, &member)
                 .any(|(_, context)| context.is_some_and(automatic_headless_receipt));
             next.retained_inputs.push(RetainedInput::unattempted(
                 original,
-                format!("readiness_cap: {}", expected.cause),
+                reason.clone(),
                 None,
                 receipt_owed,
             ));
