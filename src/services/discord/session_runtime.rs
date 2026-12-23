@@ -80,25 +80,7 @@ pub async fn rebind_channel_session(
     session_id: &str,
 ) -> (Option<String>, Option<String>) {
     let mut data = shared.core.lock().await;
-    let session = data
-        .sessions
-        .entry(channel_id)
-        .or_insert_with(|| DiscordSession {
-            session_id: None,
-            memento_context_loaded: false,
-            selector_generation: 0,
-            memento_reflected: false,
-            current_path: None,
-            history: Vec::new(),
-            pending_uploads: Vec::new(),
-            cleared: false,
-            channel_id: Some(channel_id.get()),
-            channel_name: None,
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: runtime_store::process_generation(),
-        });
+    let session = data.session_entry(channel_id);
     let previous_path = session.current_path.clone();
     let previous_session_id = session.session_id.clone();
     session.channel_id = Some(channel_id.get());
@@ -453,7 +435,8 @@ pub async fn bootstrap_thread_session(
         parent_path,
         deadline,
     )
-    .await;
+    .await
+    .map(|(tree, _)| tree);
     lookup.finish(if restored_worktree.is_some() {
         "found"
     } else {
@@ -522,19 +505,10 @@ async fn apply_thread_bootstrap(
         .unwrap_or_else(|error| Err(format!("worktree task failed: {error}")));
         git.defer(if created.is_ok() { "created" } else { "failed" });
         match created {
-            Ok((wt_path, branch)) => {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] 🌿 Thread worktree created: {} (branch: {})",
-                    wt_path,
-                    branch
-                );
-                session.worktree = Some(WorktreeInfo {
-                    original_path: parent_path.to_string(),
-                    worktree_path: wt_path.clone(),
-                    branch_name: branch,
-                });
-                wt_path
+            Ok(tree) => {
+                let path = tree.worktree_path.clone();
+                session.worktree = Some(tree);
+                path
             }
             Err(e) => {
                 let ts = chrono::Local::now().format("%H:%M:%S");
@@ -761,7 +735,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_a,
             None,
         )
-        .await;
+        .await
+        .map(|restored| restored.path);
         assert_eq!(
             owner.as_deref(),
             Some(owner_cwd),
@@ -778,7 +753,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_b,
             None,
         )
-        .await;
+        .await
+        .map(|restored| restored.path);
         assert_eq!(
             cross, None,
             "a different channel sharing the same session_key must NOT resolve \
@@ -817,7 +793,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_id,
             None,
         )
-        .await;
+        .await
+        .map(|restored| restored.path);
         assert_eq!(
             resolved.as_deref(),
             Some(cwd),
@@ -861,7 +838,8 @@ mod worktree_reuse_channel_isolation_tests {
             requester_channel,
             None,
         )
-        .await;
+        .await
+        .map(|restored| restored.path);
         assert_eq!(
             resolved, None,
             "a single row with a different non-null channel_id must not be \

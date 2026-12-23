@@ -436,6 +436,11 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
             let shared = resume_runtime.as_ref().ok_or_else(refusal)?;
             let provider = provider.clone().ok_or_else(refusal)?;
             let transition = _transition_guard.ok_or_else(refusal)?;
+            let lifecycle_path = if provider == ProviderKind::Antigravity {
+                "recorded-acp-rebound"
+            } else {
+                "herdr-retired"
+            };
             let request = HostedResumeRequest {
                 row_id,
                 key: session_key.to_owned(),
@@ -455,7 +460,7 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
                 previous_session_id: current_session_id,
                 previous_cwd: current_cwd,
                 tmux_killed: false,
-                lifecycle_path: "herdr-retired",
+                lifecycle_path,
                 runtime_binding_clear: ResumeRuntimeBindingClearOutcome::AlreadyAbsent {
                     tmux_session: tmux_name.to_owned(),
                 },

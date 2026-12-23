@@ -98,12 +98,7 @@ impl RelayLaunch {
             args: provider.args.clone(),
             cwd: provider.cwd.clone(),
             env: resolved_env(provider),
-            unset_env: provider
-                .unset_env
-                .iter()
-                .cloned()
-                .chain(HERDR_PANE_ENV.map(str::to_owned))
-                .collect(),
+            unset_env: resolved_unset_env(provider),
         };
         let mut file = OpenOptions::new()
             .write(true)
@@ -184,6 +179,14 @@ impl RelayLaunch {
         .then_some(spec))
     }
 
+    pub fn owned_cwd(
+        owner: (&str, &str, &str),
+        source: Option<&str>,
+        channel: &str,
+    ) -> io::Result<Option<PathBuf>> {
+        Ok(Self::owned_spec(owner, source, channel)?.map(|spec| spec.cwd))
+    }
+
     pub fn reopen(
         root: &Path,
         plan: RecordedStdio,
@@ -201,21 +204,33 @@ impl RelayLaunch {
         }
         let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
         let header = super::Prefix::header(&dir, id)?;
-        if header != spec.header
-            || spec.dir != dir
-            || spec.cwd != provider.cwd
-            || spec.program != provider.program
-            || spec.args != provider.args
-            || spec.env != resolved_env(provider)
-            || !spec.unset_env.iter().map(String::as_str).eq(provider
-                .unset_env
-                .iter()
-                .map(String::as_str)
-                .chain(HERDR_PANE_ENV))
-            || header.destination.to_string() != plan.owner.channel_id
-            || header.owner_node.as_deref() != Some(plan.owner.owner_node.as_str())
-            || header.execution_nonce != plan.execution_nonce
-        {
+        let owner = &plan.owner;
+        let changed: Vec<_> = [
+            ("header", header != spec.header),
+            ("dir", spec.dir != dir),
+            ("cwd", spec.cwd != provider.cwd),
+            ("program", spec.program != provider.program),
+            ("args", spec.args != provider.args),
+            ("env", spec.env != resolved_env(provider)),
+            ("unset_env", spec.unset_env != resolved_unset_env(provider)),
+            (
+                "channel_id",
+                header.destination.to_string() != owner.channel_id,
+            ),
+            (
+                "owner_node",
+                header.owner_node.as_ref() != Some(&owner.owner_node),
+            ),
+            (
+                "execution_nonce",
+                header.execution_nonce != plan.execution_nonce,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(field, differs)| differs.then_some(field))
+        .collect();
+        if !changed.is_empty() {
+            tracing::warn!(channel_id = %owner.channel_id, ?changed, "agy recorded launch mismatch");
             return Err(invalid("relay source differs from the launch"));
         }
         Ok(Self {
@@ -298,6 +313,14 @@ impl RelayLaunch {
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "relay attach timed out"))?
     }
+}
+
+fn resolved_unset_env(p: &Launch) -> Vec<String> {
+    p.unset_env
+        .iter()
+        .cloned()
+        .chain(HERDR_PANE_ENV.map(str::to_owned))
+        .collect()
 }
 
 fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
@@ -586,7 +609,12 @@ mod recorded_tests {
             args: provider.args.clone(),
             cwd: provider.cwd.clone(),
             env: resolved_env(&provider),
-            unset_env: provider.unset_env.iter().cloned().chain(HERDR_PANE_ENV.map(str::to_owned)).collect(),
+            unset_env: provider
+                .unset_env
+                .iter()
+                .cloned()
+                .chain(HERDR_PANE_ENV.map(str::to_owned))
+                .collect(),
         };
         serde_json::to_writer(
             OpenOptions::new()

@@ -614,10 +614,11 @@ pub(super) use feature_settings::{
 };
 
 pub(super) fn should_force_provider_worktree_isolation(
-    non_main_provider_channel: bool,
-    isolate_override: Option<bool>,
+    channel: ChannelId,
+    name: Option<&str>,
 ) -> bool {
-    isolate_override.unwrap_or(non_main_provider_channel)
+    super::super::super::agentdesk_config::resolve_worktree_isolation_policy(channel, name)
+        .is_some_and(|p| p.isolate_override.unwrap_or(p.non_main_provider_channel))
 }
 
 #[derive(Debug, Default)]
@@ -626,16 +627,22 @@ pub(super) struct ProviderWorktreeIsolationOutcome {
     stale_session_id: Option<String>,
 }
 
-fn reconstruct_unowned_managed_worktree(
-    session: &mut DiscordSession,
-    conflict: Option<&str>,
-    canonical: &str,
+fn worktree_in_use(
+    sessions: &std::collections::HashMap<ChannelId, DiscordSession>,
+    channel: ChannelId,
+    path: &str,
 ) -> bool {
-    if conflict.is_some() {
-        return false;
-    }
-    reconstruct_managed_worktree_metadata(session, canonical);
-    session.worktree.is_some()
+    let Ok(path) = std::fs::canonicalize(path) else {
+        return true;
+    };
+    sessions.iter().any(|(id, session)| {
+        *id != channel
+            && session
+                .current_path
+                .iter()
+                .chain(session.worktree.iter().map(|tree| &tree.worktree_path))
+                .any(|other| std::fs::canonicalize(other).is_ok_and(|p| p == path))
+    })
 }
 
 pub(super) async fn ensure_provider_worktree_isolation(
@@ -655,16 +662,15 @@ pub(super) async fn ensure_provider_worktree_isolation(
         }
         return ProviderWorktreeIsolationOutcome::default();
     }
-    let Some(policy) = super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
-        channel_id,
-        channel_name,
-    ) else {
-        return ProviderWorktreeIsolationOutcome::default();
-    };
-    if !should_force_provider_worktree_isolation(
-        policy.non_main_provider_channel,
-        policy.isolate_override,
-    ) {
+    let stored_name = shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get(&channel_id)
+        .and_then(|session| session.channel_name.clone());
+    let channel_name = stored_name.as_deref().or(channel_name);
+    if !should_force_provider_worktree_isolation(channel_id, channel_name) {
         return ProviderWorktreeIsolationOutcome::default();
     }
 
@@ -677,95 +683,78 @@ pub(super) async fn ensure_provider_worktree_isolation(
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| current_path.clone());
 
-    let (already_isolated, reconstructed, session_channel_name, conflict) = {
+    let conflict = {
         let mut data = shared.core.lock().await;
         let conflict = detect_worktree_conflict(&data.sessions, &canonical, channel_id);
-        let already_isolated = data
-            .sessions
-            .get(&channel_id)
-            .and_then(|session| session.worktree.as_ref())
-            .is_some();
-        let reconstructed = data.sessions.get_mut(&channel_id).is_some_and(|session| {
-            reconstruct_unowned_managed_worktree(session, conflict.as_deref(), &canonical)
-        });
-        let session_channel_name = data
-            .sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.clone());
-        (
-            already_isolated,
-            reconstructed,
-            session_channel_name,
-            conflict,
-        )
+        let unclaimed =
+            conflict.is_none() && !worktree_in_use(&data.sessions, channel_id, &canonical);
+        if let Some(session) = data.sessions.get_mut(&channel_id) {
+            if unclaimed {
+                reconstruct_managed_worktree_metadata(session, &canonical);
+            }
+            if session.worktree.is_some() {
+                return ProviderWorktreeIsolationOutcome::default();
+            }
+        }
+        conflict
     };
-    if already_isolated || (conflict.is_none() && reconstructed) {
-        return ProviderWorktreeIsolationOutcome::default();
-    }
 
-    let worktree_channel_name = session_channel_name
-        .as_deref()
-        .or(channel_name)
-        .unwrap_or("unknown");
-    if conflict.is_none()
-        && let Some(worktree) = resolve_reusable_worktree(
-            shared.pg_pool.as_ref(),
-            &shared.token_hash,
-            provider,
-            worktree_channel_name,
-            channel_id.get(),
-            &canonical,
-            crate::utils::bridge_deadline::current(),
-        )
-        .await
+    let worktree_channel_name = channel_name.unwrap_or("unknown");
+    if let Some((worktree, scoped)) = resolve_reusable_worktree(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        provider,
+        worktree_channel_name,
+        channel_id.get(),
+        &canonical,
+        crate::utils::bridge_deadline::current(),
+    )
+    .await
     {
         let mut data = shared.core.lock().await;
-        if detect_worktree_conflict(&data.sessions, &canonical, channel_id).is_none() {
-            if let Some(session) = data.sessions.get_mut(&channel_id)
-                && session.worktree.is_none()
-                && session.current_path.as_deref() == Some(current_path.as_str())
+        let usable = (scoped
+            || conflict.is_none()
+                && detect_worktree_conflict(&data.sessions, &canonical, channel_id).is_none())
+            && !worktree_in_use(&data.sessions, channel_id, &worktree.worktree_path);
+        if let Some(session) = data.sessions.get_mut(&channel_id) {
+            if session.worktree.is_some()
+                || session.current_path.as_deref() != Some(current_path.as_str())
             {
+                if let Some(latest) = &session.current_path {
+                    current_path.clone_from(latest);
+                }
+                return ProviderWorktreeIsolationOutcome::default();
+            }
+            if usable {
                 current_path.clone_from(&worktree.worktree_path);
                 session.current_path = Some(current_path.clone());
                 session.worktree = Some(worktree);
+                return ProviderWorktreeIsolationOutcome::default();
             }
-            return ProviderWorktreeIsolationOutcome::default();
         }
     }
-    let Ok((worktree_path, branch_name)) =
-        create_git_worktree(&canonical, worktree_channel_name, provider.as_str())
+    let Ok(worktree) = create_git_worktree(&canonical, worktree_channel_name, provider.as_str())
     else {
         return ProviderWorktreeIsolationOutcome::default();
     };
-
-    let mut stale_session_id = None;
-    {
-        let mut data = shared.core.lock().await;
-        if let Some(session) = data.sessions.get_mut(&channel_id) {
-            stale_session_id = session.session_id.clone();
-            session.clear_provider_session();
-            session.current_path = Some(worktree_path.clone());
-            session.worktree = Some(WorktreeInfo {
-                original_path: canonical.clone(),
-                worktree_path: worktree_path.clone(),
-                branch_name: branch_name.clone(),
-            });
-        }
-    }
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    if let Some(conflict) = conflict {
-        tracing::info!(
-            "  [{ts}] 🌿 Provider-channel worktree isolation (also conflicted with {conflict}): {} → {}",
-            canonical,
-            worktree_path
-        );
-    } else {
-        tracing::info!(
-            "  [{ts}] 🌿 Provider-channel worktree isolation: {} → {}",
-            canonical,
-            worktree_path
-        );
-    }
+    let worktree_path = worktree.worktree_path.clone();
+    let stale_session_id = shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&channel_id)
+        .and_then(|s| {
+            let id = s.session_id.take();
+            s.clear_provider_session();
+            s.current_path = Some(worktree_path.clone());
+            s.worktree = Some(worktree);
+            id
+        });
+    tracing::info!(
+        ?conflict,
+        "Provider-channel worktree isolation: {canonical} → {worktree_path}"
+    );
     if let Some(key) = build_adk_session_key(shared, channel_id, provider, None).await {
         persist_session_cwd_to_db(
             shared,

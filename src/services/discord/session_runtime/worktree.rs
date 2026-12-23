@@ -13,26 +13,19 @@ pub fn detect_worktree_conflict(
     my_channel: ChannelId,
 ) -> Option<String> {
     let norm = path.trim_end_matches('/');
-    for (cid, session) in sessions {
-        if *cid == my_channel {
-            continue;
-        }
-        let other_path = if let Some(ref wt) = session.worktree {
-            &wt.original_path
-        } else {
-            match &session.current_path {
-                Some(p) => p.as_str(),
-                None => continue,
-            }
-        };
-        if other_path.trim_end_matches('/') == norm {
-            return session
+    sessions.iter().find_map(|(id, session)| {
+        let other = session
+            .worktree
+            .as_ref()
+            .map(|tree| tree.original_path.as_str())
+            .or(session.current_path.as_deref());
+        (*id != my_channel && other.is_some_and(|p| p.trim_end_matches('/') == norm)).then(|| {
+            session
                 .channel_name
                 .clone()
-                .or_else(|| Some(cid.get().to_string()));
-        }
-    }
-    None
+                .unwrap_or_else(|| id.get().to_string())
+        })
+    })
 }
 
 /// Create a git worktree for the given repo path.
@@ -41,7 +34,7 @@ pub fn create_git_worktree(
     repo_path: &str,
     channel_name: &str,
     provider: &str,
-) -> Result<(String, String), String> {
+) -> Result<WorktreeInfo, String> {
     if GitCommand::new()
         .repo(repo_path)
         .args(["rev-parse", "--is-inside-work-tree"])
@@ -86,7 +79,11 @@ pub fn create_git_worktree(
         wt_path,
         branch
     );
-    Ok((wt_path, branch))
+    Ok(WorktreeInfo {
+        original_path: repo_path.to_owned(),
+        worktree_path: wt_path,
+        branch_name: branch,
+    })
 }
 
 fn git_upstream_base_ref(repo_path: &str) -> String {
@@ -139,10 +136,6 @@ fn git_command_output(repo_path: &str, args: &[&str]) -> Result<std::process::Ou
 
 fn git_command_stdout(repo_path: &str, args: &[&str]) -> Result<String, String> {
     let output = git_command_output(repo_path, args)?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("git {:?} failed: {stderr}", args));
-    }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
@@ -159,21 +152,9 @@ fn git_command_stdout(repo_path: &str, args: &[&str]) -> Result<String, String> 
 /// where comparing against the main checkout would otherwise reject a valid
 /// restored thread worktree.
 pub(super) fn restored_worktree_belongs_to_parent(parent_path: &str, worktree_path: &str) -> bool {
-    if !std::path::Path::new(worktree_path).is_dir() {
-        return false;
-    }
-    if !is_linked_worktree(worktree_path) {
-        return false;
-    }
-    let worktree_repo = match git_common_dir(worktree_path) {
-        Some(dir) => dir,
-        None => return false,
-    };
-    let parent_repo = match git_common_dir(parent_path) {
-        Some(dir) => dir,
-        None => return false,
-    };
-    paths_equal(&worktree_repo, &parent_repo)
+    linked_common_dir(worktree_path)
+        .zip(git_common_dir(parent_path))
+        .is_some_and(|(tree, parent)| paths_equal(&tree, &parent))
 }
 
 /// True when `path` lives under the AgentDesk-managed worktrees root, i.e. it is
@@ -196,19 +177,11 @@ pub(super) fn is_managed_worktree_path(path: &str) -> bool {
 /// checkout. A linked worktree's per-worktree git dir
 /// (`<repo>/.git/worktrees/<name>`) differs from the shared common dir
 /// (`<repo>/.git`), whereas they are identical for the main checkout.
-fn is_linked_worktree(path: &str) -> bool {
-    let git_dir = git_command_stdout(path, &["rev-parse", "--path-format=absolute", "--git-dir"])
+fn linked_common_dir(path: &str) -> Option<std::path::PathBuf> {
+    let private = git_command_stdout(path, &["rev-parse", "--path-format=absolute", "--git-dir"])
         .ok()
-        .filter(|dir| !dir.is_empty());
-    let common_dir = git_common_dir(path);
-    match (git_dir, common_dir) {
-        (Some(git_dir), Some(common_dir)) => {
-            let git_dir = std::path::PathBuf::from(git_dir);
-            let git_dir = git_dir.canonicalize().unwrap_or(git_dir);
-            !paths_equal(&git_dir, &common_dir)
-        }
-        _ => false,
-    }
+        .filter(|dir| !dir.is_empty())?;
+    git_common_dir(path).filter(|common| !paths_equal(std::path::Path::new(&private), common))
 }
 
 /// Resolve the absolute git common dir (the shared repository `.git` directory)
@@ -288,7 +261,7 @@ pub async fn resolve_reusable_worktree(
     channel_id: u64,
     parent_path: &str,
     deadline: Option<std::time::Instant>,
-) -> Option<WorktreeInfo> {
+) -> Option<(WorktreeInfo, bool)> {
     let restored = restore_thread_worktree_path_from_db(
         pg_pool,
         token_hash,
@@ -297,14 +270,22 @@ pub async fn resolve_reusable_worktree(
         channel_id,
         deadline,
     )
-    .await
-    .filter(|path| is_managed_worktree_path(path))
-    .filter(|path| restored_worktree_belongs_to_parent(parent_path, path))?;
-    restored_worktree_info(parent_path, &restored)
+    .await?;
+    let path = restored.path.as_str();
+    if !is_managed_worktree_path(path) || !restored_worktree_belongs_to_parent(parent_path, path) {
+        return None;
+    }
+    Some((
+        restored_worktree_info(parent_path, path)?,
+        restored.channel_scoped,
+    ))
 }
 
 pub fn reconstruct_managed_worktree_metadata(session: &mut DiscordSession, path: &str) {
-    if session.worktree.is_some() || !is_managed_worktree_path(path) || !is_linked_worktree(path) {
+    if session.worktree.is_some()
+        || !is_managed_worktree_path(path)
+        || linked_common_dir(path).is_none()
+    {
         return;
     }
     // Skip reconstruction when no branch can be recovered (detached HEAD); see

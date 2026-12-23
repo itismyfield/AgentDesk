@@ -414,12 +414,11 @@ pub(crate) use session_runtime::resume_launch_state_for_tests;
 pub(crate) use tui_prompt_relay::rehydration::rehydrate_codex_tui_binding_for_tests;
 
 use session_runtime::{
-    DiscordSession, RuntimeChannelBindingStatus, WorktreeInfo, auto_restore_session,
-    auto_restore_session_force, bootstrap_thread_session, create_git_worktree,
-    detect_worktree_conflict, provider_handles_channel, rebind_channel_session,
-    resolve_channel_category, resolve_is_dm_channel, resolve_reusable_worktree,
-    resolve_runtime_channel_binding_status, resolve_thread_parent, synthetic_thread_channel_name,
-    validate_live_channel_routing,
+    DiscordSession, RuntimeChannelBindingStatus, auto_restore_session, auto_restore_session_force,
+    bootstrap_thread_session, create_git_worktree, detect_worktree_conflict,
+    provider_handles_channel, rebind_channel_session, resolve_channel_category,
+    resolve_is_dm_channel, resolve_reusable_worktree, resolve_runtime_channel_binding_status,
+    resolve_thread_parent, synthetic_thread_channel_name, validate_live_channel_routing,
 };
 
 use adk_discord::services::discord::bot_settings_state;

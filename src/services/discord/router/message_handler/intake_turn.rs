@@ -233,18 +233,7 @@ pub(super) async fn handle_text_message(
                                 let conflict =
                                     detect_worktree_conflict(&data.sessions, &canonical, channel_id);
                                 drop(data);
-                                let provider_isolation_policy =
-                                    super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
-                                        channel_id,
-                                        ch_name.as_deref(),
-                                    );
-                                let provider_isolation_required =
-                                    provider_isolation_policy.as_ref().is_some_and(|policy| {
-                                        should_force_provider_worktree_isolation(
-                                            policy.non_main_provider_channel,
-                                            policy.isolate_override,
-                                        )
-                                    });
+                                let provider_isolation_required = should_force_provider_worktree_isolation(channel_id, ch_name.as_deref());
                                 let needs_worktree =
                                     is_thread || conflict.is_some() || provider_isolation_required;
                                 let mut fresh_worktree = false;
@@ -275,7 +264,7 @@ pub(super) async fn handle_text_message(
                                         &canonical,
                                         restore_deadline,
                                     ).await;
-                                    if let Some(wt) = reused {
+                                    if let Some((wt, _)) = reused {
                                         let ts = chrono::Local::now().format("%H:%M:%S");
                                         tracing::info!(
                                             "  [{ts}] ↻ Auto-start worktree reused ({reason}): {ch} → {} (branch: {})",
@@ -287,22 +276,9 @@ pub(super) async fn handle_text_message(
                                         if let Some(info) = load_session_runtime_state(&mut shared.core.lock().await.sessions, channel_id) {
                                             break 'auto_start (info.0, info.1, info.2, false);
                                         }
-                                        match create_git_worktree(&canonical, ch, provider.as_str()) {
-                                            Ok((wt_path, branch)) => {
-                                                fresh_worktree = true;
-                                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                                tracing::info!(
-                                                    "  [{ts}] 🌿 Auto-start worktree ({reason}): {ch} → {}",
-                                                    wt_path
-                                                );
-                                                Some(WorktreeInfo {
-                                                    original_path: canonical.clone(),
-                                                    worktree_path: wt_path,
-                                                    branch_name: branch,
-                                                })
-                                            }
-                                            Err(_) => None,
-                                        }
+                                        let created = create_git_worktree(&canonical, ch, provider.as_str()).ok();
+                                        fresh_worktree = created.is_some();
+                                        created
                                     }
                                 } else {
                                     None
@@ -432,18 +408,12 @@ pub(super) async fn handle_text_message(
         let agy_dispatch = agy_dispatch(&provider);
 
         {
-            let channel_name_for_isolation = {
-                let data = shared.core.lock().await;
-                data.sessions
-                    .get(&channel_id)
-                    .and_then(|session| session.channel_name.clone())
-            };
             let isolation_outcome = ensure_provider_worktree_isolation(
                 shared,
                 channel_id,
                 &mut current_path,
                 &provider,
-                channel_name_for_isolation.as_deref(),
+                None,
             )
             .await;
             reset_provider_session_after_worktree_isolation(

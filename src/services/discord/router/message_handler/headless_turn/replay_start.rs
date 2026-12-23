@@ -365,19 +365,12 @@ impl Request<'_> {
         session_strategy_reason: &mut &'static str,
     ) {
         if !retrying() {
-            let channel_name_for_isolation = {
-                let data = self.shared.core.lock().await;
-                data.sessions
-                    .get(&self.channel)
-                    .and_then(|session| session.channel_name.clone())
-                    .or_else(|| self.channel_hint.map(str::to_owned))
-            };
             let isolation_outcome = ensure_provider_worktree_isolation(
                 self.shared,
                 self.channel,
                 current_path,
                 self.provider,
-                channel_name_for_isolation.as_deref(),
+                self.channel_hint,
             )
             .await;
             reset_provider_session_after_worktree_isolation(

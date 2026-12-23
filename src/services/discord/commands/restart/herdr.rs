@@ -508,11 +508,14 @@ async fn resume_inner(
             target.record.state,
             HostedState::Bound | HostedState::Retired
         )
-        || !target.record.location.as_ref().is_some_and(|location| {
-            location.host == "herdr"
-                && location.execution_node == request.execution_node
-                && location.endpoint_config_key == request.endpoint_key
-        })
+        || !target.record.location.as_ref().map_or(
+            *provider == ProviderKind::Antigravity,
+            |location| {
+                location.host == "herdr"
+                    && location.execution_node == request.execution_node
+                    && location.endpoint_config_key == request.endpoint_key
+            },
+        )
     {
         return Err(resume_refusal());
     }
@@ -524,6 +527,9 @@ async fn resume_inner(
     )
     .await
     .map_err(resume_close_error)?;
+    if *provider == ProviderKind::Antigravity {
+        return resume_recorded_agy(&shared, &target, &request, &epoch).await;
+    }
     let logical = target.record.owner.logical_key.clone();
     let expected_logical = logical.clone();
     let host_clear = tokio::task::spawn_blocking(move || {
@@ -612,6 +618,75 @@ async fn resume_inner(
     .map_err(resume_close_error)?;
     drop(gate);
     applied.0
+}
+
+async fn resume_recorded_agy(
+    shared: &SharedData,
+    target: &Target,
+    request: &HostedResumeRequest,
+    epoch: &Epoch,
+) -> Result<HostedResumeResult, HostedResumeError> {
+    use crate::services::agy_acp::relay::launch::RelayLaunch;
+    use crate::services::tui_o::writer::agy_delivery;
+    let channel = request.channel;
+    let record = &target.record;
+    let owner = &record.owner;
+    if agy_delivery::custody_open(channel.get())
+        || crate::services::agy_acp::recorded_steering::active(channel.get()).is_some()
+    {
+        return Err(resume_refusal());
+    }
+    let native = agy_delivery::recorded_resume_selector(
+        &target.pool,
+        (
+            std::path::Path::new(&owner.runtime_root),
+            &shared.token_hash,
+        ),
+        (channel.get(), Some(&request.key)),
+    )
+    .await
+    .ok_or_else(resume_refusal)?;
+    let path = RelayLaunch::owned_cwd(
+        (
+            &owner.runtime_root,
+            &record.execution_nonce,
+            &owner.owner_node,
+        ),
+        record.source_ref.initial_source.as_deref(),
+        &owner.channel_id,
+    )
+    .map_err(|_| resume_refusal())?
+    .ok_or_else(resume_refusal)?;
+    let cwd = path
+        .to_str()
+        .filter(|_| path.is_absolute() && path.is_dir())
+        .ok_or_else(resume_refusal)?;
+    let requested = request
+        .requested_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if requested.is_some_and(|id| id != native)
+        || request
+            .requested_cwd
+            .as_deref()
+            .is_some_and(|path| path != cwd)
+        || !epoch.unchanged()
+    {
+        return Err(resume_refusal());
+    }
+    let saved = sqlx::query(
+        "UPDATE sessions s SET cwd=$2 WHERE id=$1 AND raw_provider_session_id=$3 AND hosted_execution=$4 AND provider='antigravity' AND identity_kind='discord_channel' AND discord_token_hash=$5 AND channel_id=$6 AND instance_id=$7 AND status IN ('idle','disconnected') AND active_dispatch_id IS NULL AND active_turn_nonce IS NULL AND NOT EXISTS (SELECT 1 FROM sessions t WHERE t.id<>s.id AND t.provider=s.provider AND (t.claude_session_id=$3 OR t.raw_provider_session_id=$3))",
+    ).bind(request.row_id).bind(cwd).bind(&native).bind(sqlx::types::Json(record)).bind(&owner.discord_token_hash).bind(&owner.channel_id).bind(&owner.owner_node).execute(&target.pool).await.map_err(|error| HostedResumeError::Database(error.to_string()))?;
+    if saved.rows_affected() != 1 || !epoch.unchanged() {
+        return Err(resume_refusal());
+    }
+    crate::services::discord::rebind_channel_session(shared, channel, cwd, &native).await;
+    Ok(HostedResumeResult {
+        cwd: cwd.to_owned(),
+        native,
+        auto_selected: requested.is_none(),
+    })
 }
 
 async fn prepare_resume_target(
