@@ -15,7 +15,6 @@ impl<B: BindingEvents> Sources<B> {
 
     pub(in crate::services::tui_o::writer) fn retention_caught_up(&self) -> bool {
         !self.log_alarmed
-            && self.native.as_ref().is_none_or(|n| !n.in_progress)
             && self
                 .checkpoint
                 .is_some_and(|seq| seq >= self.view_tail && seq >= *self.notice.borrow())
@@ -66,6 +65,7 @@ impl<B: BindingEvents> Sources<B> {
             }
             let archive = caught_up
                 && historical
+                && self.native.as_ref().is_none_or(|n| n.settled(source))
                 && (cursor.retired || expiry.is_some_and(|at| at <= now))
                 && (cursor.retired || !deriver.has_unsealed())
                 && reader.is_none_or(|r| {
