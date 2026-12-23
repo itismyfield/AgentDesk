@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/agent_recovery/handoff.rs src/services/provider_cli/registry.rs -->
 <!-- doc-path-refs: removed policies/lib/timeouts-helpers.js src/dispatch/dispatch_channel.rs src/services/auto_queue/runtime.rs src/services/discord/tmux_lifecycle.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery.rs src/services/discord/relay_recovery/decision.rs -->
 <!-- S1 delta: session environment marker supersedes r2 option/created-session cleanup; historical probe transcripts below are unchanged. -->

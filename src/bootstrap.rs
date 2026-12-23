@@ -33,7 +33,6 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
             loaded.existed,
             false,
         )
-        .map_err(|error| anyhow::anyhow!("Failed to audit runtime config: {error}"))?
         .config
     } else {
         loaded.config

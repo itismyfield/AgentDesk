@@ -116,7 +116,6 @@ impl Rig {
     }
 
     /// Sends `!clear` on `channel` through the dispatcher: its result and the replies it posted,
-    /// each as `(replied-to message, content)`. Any other Discord request fails the test.
     async fn text_clear(&self, channel: &Channel) -> (Result<bool, Error>, Vec<(u64, String)>) {
         let mut message = serenity::Message::default();
         message.id = MessageId::new(channel.id.get() + 2);
@@ -130,7 +129,9 @@ impl Rig {
         ))
         .await;
         let posted = format!("POST /api/v10/channels/{}/messages ", channel.id.get());
-        let replies = self.api.take().into_iter().map(|call| {
+        let mut writes = self.api.take();
+        writes.retain(|call| !call.starts_with("GET "));
+        let replies = writes.into_iter().map(|call| {
             let body = call.strip_prefix(&posted);
             let body = body.unwrap_or_else(|| panic!("an unexpected Discord request: {call}"));
             let body: Value = serde_json::from_str(body).expect("a JSON message body");

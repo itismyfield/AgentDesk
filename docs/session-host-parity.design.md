@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/tests/host_deferred.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs -->

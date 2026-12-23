@@ -74,7 +74,6 @@ pub(super) struct StreamingTurn<'a> {
     pub native_fast_mode: Option<bool>,
     /// The channel's requested reasoning effort for the provider launch.
     pub effort: Option<&'a str>,
-    pub codex_goals: Option<bool>,
     pub compact_percent: Option<u64>,
     pub compact_lower_bound_tokens: u64,
     pub compact_token_limit: Option<u64>,
@@ -373,7 +372,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 model: turn.model,
                 effort: turn.effort,
                 fast_mode_enabled: turn.native_fast_mode,
-                goals_enabled: turn.codex_goals,
                 compact_token_limit: turn.compact_token_limit,
             })
         }
@@ -497,7 +495,6 @@ mod herdr {
                 model: turn.model,
                 effort: turn.effort,
                 fast_mode: turn.native_fast_mode,
-                goals: turn.codex_goals,
                 compact_token_limit: turn.compact_token_limit,
                 cancel: Some(Arc::clone(&turn.cancel)),
                 bootstrap: plan.bootstrap,

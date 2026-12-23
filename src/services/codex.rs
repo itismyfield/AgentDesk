@@ -96,7 +96,6 @@ pub struct CodexLaunchOptions {
     pub(crate) compact_token_limit: Option<u64>,
     pub(crate) readonly_mode: bool,
     pub(crate) fast_mode_enabled: Option<bool>,
-    pub(crate) goals_enabled: Option<bool>,
     pub(crate) cwd: Option<String>,
     pub(crate) add_dirs: Vec<String>,
 }
@@ -108,14 +107,12 @@ impl CodexLaunchOptions {
         effort: Option<&str>,
         compact_token_limit: Option<u64>,
         fast_mode: Option<bool>,
-        goals: Option<bool>,
         working_dir: &str,
     ) -> Self {
         self.with_model(model)
             .with_reasoning_effort(effort::resolve(effort, None).as_deref())
             .with_compact_token_limit(compact_token_limit)
             .with_fast_mode_enabled(fast_mode)
-            .with_goals_enabled(goals)
             .with_cwd(Some(working_dir))
     }
 }
@@ -161,11 +158,6 @@ impl CodexLaunchOptions {
 
     pub fn with_fast_mode_enabled(mut self, value: Option<bool>) -> Self {
         self.fast_mode_enabled = value;
-        self
-    }
-
-    pub fn with_goals_enabled(mut self, value: Option<bool>) -> Self {
-        self.goals_enabled = value;
         self
     }
 
@@ -338,7 +330,6 @@ fn append_codex_common_launch_args(args: &mut Vec<String>, options: &CodexLaunch
         args.push(model.to_string());
     }
     append_feature_override_args(args, "fast_mode", options.fast_mode_enabled);
-    append_feature_override_args(args, "goals", options.goals_enabled);
     if let Some(cwd) = options.cwd.as_deref() {
         args.push("-C".to_string());
         args.push(cwd.to_string());
@@ -640,7 +631,6 @@ pub fn execute_command_streaming(
     report_provider: Option<ProviderKind>,
     model: Option<&str>,
     fast_mode_enabled: Option<bool>,
-    goals_enabled: Option<bool>,
     compact_token_limit: Option<u64>,
 ) -> Result<(), String> {
     execute_command_streaming_request(CommandStreamingRequest {
@@ -657,7 +647,6 @@ pub fn execute_command_streaming(
         model,
         fast_mode_enabled,
         effort: None,
-        goals_enabled,
         compact_token_limit,
     })
 }
@@ -683,7 +672,6 @@ fn execute_streaming_direct(
     model: Option<&str>,
     fast_mode_enabled: Option<bool>,
     effort: Option<&str>,
-    goals_enabled: Option<bool>,
     working_dir: &str,
     sender: Sender<StreamMessage>,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
@@ -709,7 +697,6 @@ fn execute_streaming_direct(
             .with_compact_token_limit(compact_token_limit)
             .with_readonly_mode(readonly_mode)
             .with_fast_mode_enabled(fast_mode_enabled)
-            .with_goals_enabled(goals_enabled)
             .with_cwd(Some(working_dir)),
     );
 
@@ -1057,15 +1044,13 @@ mod tui_hosting_tests {
         model_reasoning_effort: Option<&str>,
         readonly_mode: bool,
         fast_mode_enabled: Option<bool>,
-        goals_enabled: Option<bool>,
     ) -> Vec<String> {
         let options = CodexLaunchOptions::new(prompt)
             .with_resume_session_id(resume_session_id)
             .with_model(model)
             .with_reasoning_effort(model_reasoning_effort)
             .with_readonly_mode(readonly_mode)
-            .with_fast_mode_enabled(fast_mode_enabled)
-            .with_goals_enabled(goals_enabled);
+            .with_fast_mode_enabled(fast_mode_enabled);
         build_codex_tui_args(&options)
     }
 
@@ -1078,7 +1063,6 @@ mod tui_hosting_tests {
             Some("high"),
             false,
             Some(true),
-            None,
         );
 
         assert_eq!(args.first().map(String::as_str), Some("resume"));
@@ -1100,7 +1084,6 @@ mod tui_hosting_tests {
             Some("high"),
             false,
             Some(true),
-            None,
         );
 
         assert!(!args.iter().any(|arg| arg == "resume"));
@@ -1116,7 +1099,6 @@ mod tui_hosting_tests {
             Some("gpt-5-codex"),
             None,
             false,
-            None,
             None,
         );
 
@@ -1153,7 +1135,6 @@ mod tui_hosting_tests {
             None,
             false,
             None,
-            None,
         );
 
         append_codex_config_overrides(&mut args, vec!["features.hooks=true".to_string()]);
@@ -1188,7 +1169,6 @@ mod tui_hosting_tests {
             None,
             Some("adk-codex-managed-refusal"),
             Some(584_534),
-            None,
             None,
             None,
             None,
@@ -1355,7 +1335,6 @@ mod verified_admission_tests {
             model: None,
             effort: None,
             fast_mode: None,
-            goals: None,
             compact_token_limit: None,
             cancel: Some(cancel),
             bootstrap: false,

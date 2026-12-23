@@ -373,7 +373,6 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
                     key,
                     provider.clone(),
                     crate::services::discord::inflight::RelayOwnerKind::None,
-                    None,
                     crate::services::discord::turn_finalizer::CompletionAdmissionPlan::Immediate,
                 ),
             )]);

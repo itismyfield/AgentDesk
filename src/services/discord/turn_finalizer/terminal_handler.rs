@@ -245,7 +245,7 @@ impl LedgerEntry {
     /// finalizes right away, so it never needs the watcher far-backstop.
     fn orphan(key: TurnKey, provider: ProviderKind) -> Self {
         let immediate = CompletionAdmissionPlan::Immediate;
-        Self::registered(key, provider, RelayOwnerKind::None, None, immediate)
+        Self::registered(key, provider, RelayOwnerKind::None, immediate)
     }
 }
 

@@ -30,13 +30,12 @@ mod services {
             pub resolved_path: Option<String>,
         }
         pub fn apply_binary_resolution(_: &mut Command, _: &BinaryResolution) {}
-        pub fn augment_exec_path(_: &mut Command, _: &Path) {}
         pub mod binary_resolver {
             pub fn resolve_claude_binary_sealed(
                 _: crate::services::claude_command::ClaudeSeal,
             ) -> super::BinaryResolution {
                 super::BinaryResolution {
-                    resolved_path: None,
+                    resolved_path: std::env::args().nth(1),
                 }
             }
         }
@@ -76,9 +75,10 @@ fn main() {
     assert_eq!(key.as_deref(), Some("fixture-probe-sentinel"));
     assert_eq!(fallback.as_deref(), Some("fixture-fallback-sentinel"));
     let stub = std::env::args().nth(1).unwrap();
+    let (claude, resolution) = services::claude_command::ClaudeBinary::resolve().unwrap();
     for mut command in [
         services::platform::runtime_path::runtime_command(&stub).unwrap(),
-        services::claude_command::ClaudeCommandBuilder::for_version_smoke(&stub, &stub)
+        services::claude_command::ClaudeCommandBuilder::for_agents(&claude, &resolution)
             .into_command()
             .unwrap(),
     ] {

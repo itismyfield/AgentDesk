@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
 <!-- doc-path-refs: removed policies/timeouts.js src/dispatch/dispatch_context.rs src/server/routes/auto_queue.rs src/server/routes/kanban.rs src/services/auto_queue/activate_command.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/cleanup_tasks.rs src/services/auto_queue/control_routes.rs src/services/auto_queue/runtime.rs src/services/discord/prompt_builder/dispatch_contract.rs -->
