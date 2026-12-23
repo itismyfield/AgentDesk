@@ -213,7 +213,7 @@ pub struct ChannelWriter<P, L, A> {
     store: ChannelStore,
     pub(super) retry_cycle: Option<super::local_retry::RetryCycle>,
     pub(super) gate: Arc<OwnershipGate>,
-    pub(super) port: Arc<P>,
+    port: Arc<P>,
     lease: L,
     alarms: A,
     stopped: Option<StopCause>,

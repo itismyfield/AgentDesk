@@ -26,7 +26,9 @@ pub(super) struct Translations {
 
 impl Translations {
     pub(super) fn start(&mut self, candidates: Vec<ThoughtPiece>) {
-        let Some(endpoint) = candidates.first().and_then(|_| configured_endpoint()) else {
+        let Some(endpoint) = candidates.first().and_then(|_| {
+            configured_endpoint(crate::config_live_reload::thinking_translate_endpoint())
+        }) else {
             return;
         };
         for (ordinal, piece, source) in candidates {

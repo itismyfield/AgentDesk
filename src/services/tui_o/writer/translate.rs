@@ -38,9 +38,19 @@ pub(super) fn warn_failure(provider: &'static str, reason: &'static str) {
     );
 }
 
-pub(super) fn configured_endpoint() -> Option<Url> {
-    let config = crate::config_live_reload::current()?;
-    completion_url(config.agy_acp.thinking_translate_endpoint.as_deref()?)
+type Edit = ((u64, u64), (String, String), u64);
+
+#[derive(Default)]
+pub(super) struct Thoughts {
+    pub(super) pending: Vec<(crate::services::tui_o::shadow::UnitKey, u32, String)>,
+    pub(super) edits: Option<(
+        tokio::sync::mpsc::UnboundedSender<Edit>,
+        tokio::sync::mpsc::UnboundedReceiver<Edit>,
+    )>,
+}
+
+pub(super) fn configured_endpoint(raw: Option<String>) -> Option<Url> {
+    completion_url(raw.as_deref()?)
 }
 
 fn completion_url(value: &str) -> Option<Url> {

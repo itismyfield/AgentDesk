@@ -628,9 +628,22 @@ impl UnitDeriver {
             }
         }
         if !self.child
-            && let Some(summary) = &mut self.summary
+            && let Some(run) = self
+                .summary
+                .as_mut()
+                .and_then(TurnSummaryRun::current_thoughts)
         {
-            summary.observe_thoughts(&value, &out);
+            let labelled = self.provider == ShadowProvider::Codex && value["type"] == "response_item" && value["payload"]["role"] == "assistant" && value["payload"]["phase"] == "commentary" && out.iter().any(|x| matches!(x, Derived::Piece(p) if p.index == 0 && p.payload.starts_with(crate::services::tui_o::shadow::THINKING_LABEL)));
+            for item in &out {
+                if let Derived::Piece(p) = item
+                    && p.unit_key.kind == UnitKind::Body
+                    && (labelled || matches!(p.reply, Some(ReplyRef::Thinking(..))))
+                    && super::translate::needs_translation(&p.payload)
+                {
+                    run.pending
+                        .push((p.unit_key.clone(), p.index, p.payload.clone()));
+                }
+            }
         }
         if let Some(origin) = &self.output_origin {
             for item in &mut out {

@@ -322,12 +322,9 @@ mod public_translations {
         for piece in &work {
             assert_eq!(writer.deliver(piece).await, Step::Done);
         }
-        derive
-            .summary
-            .as_mut()
-            .unwrap()
-            .translate_thoughts(writer)
-            .await;
+        for thoughts in derive.summary.as_mut().unwrap().thoughts() {
+            writer.advance_thoughts(thoughts).await;
+        }
         work
     }
 
@@ -365,12 +362,9 @@ mod public_translations {
             release.send(Ok(Json(json!({"content":KO})))).unwrap();
             poll_within(
                 async || {
-                    derive
-                        .summary
-                        .as_mut()
-                        .unwrap()
-                        .translate_thoughts(&mut writer)
-                        .await;
+                    for thoughts in derive.summary.as_mut().unwrap().thoughts() {
+                        writer.advance_thoughts(thoughts).await;
+                    }
                     (!h.port.edits.lock().unwrap().is_empty())
                         .then_some(())
                         .ok_or_else(|| "no edit".into())
@@ -478,12 +472,9 @@ mod public_translations {
                     let _ = reply.send(Ok(Json(json!({"content":KO}))));
                 }
                 tokio::task::yield_now().await;
-                derive
-                    .summary
-                    .as_mut()
-                    .unwrap()
-                    .translate_thoughts(&mut writer)
-                    .await;
+                for thoughts in derive.summary.as_mut().unwrap().thoughts() {
+                    writer.advance_thoughts(thoughts).await;
+                }
                 assert!(requests.try_recv().is_err());
                 assert!(h.port.edits.lock().unwrap().is_empty());
                 assert_eq!(h.port.posts()[0], format!("{THINKING_LABEL}{EN}"));

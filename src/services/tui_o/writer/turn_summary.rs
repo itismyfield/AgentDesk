@@ -20,7 +20,7 @@ use crate::services::turn_summary_line::{
     Footer, Model, Outcome, claude_failure, codex_terminal_notice, quota, recovery, render,
 };
 
-mod thoughts;
+use super::translate::Thoughts;
 
 pub const TURN_SUMMARY_OPEN: &str = "turn_summary_open";
 
@@ -45,7 +45,7 @@ pub(super) struct TurnSummaryRun {
 }
 
 struct Turn {
-    thoughts: thoughts::Thoughts,
+    thoughts: Thoughts,
     source: Option<PathBuf>,
     codex_source: Option<SourceId>,
     id: Option<String>,
@@ -105,6 +105,20 @@ fn codex_footer_root(
 }
 
 impl TurnSummaryRun {
+    pub(super) fn current_thoughts(&mut self) -> Option<&mut Thoughts> {
+        self.open
+            .as_mut()
+            .filter(|t| t.eligible && t.source == self.current_source)
+            .map(|t| &mut t.thoughts)
+    }
+
+    pub(super) fn thoughts(&mut self) -> impl Iterator<Item = &mut Thoughts> {
+        self.open
+            .iter_mut()
+            .chain(self.parked.values_mut())
+            .map(|turn| &mut turn.thoughts)
+    }
+
     pub(super) fn new(channel: u64, provider: ShadowProvider, inputs: SummaryInputs) -> Self {
         Self {
             inputs,

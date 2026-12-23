@@ -324,7 +324,9 @@ where
             && sources_resumed
             && let Some(summary) = &mut actor.deriver.summary
         {
-            summary.translate_thoughts(&mut actor.writer).await;
+            for thoughts in summary.thoughts() {
+                actor.writer.advance_thoughts(thoughts).await;
+            }
         }
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();

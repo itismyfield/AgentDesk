@@ -1,3 +1,4 @@
+use super::super::translate::{self, Thoughts};
 use super::*;
 use crate::services::tui_o::store::ledger::{
     PostConfirmation,
@@ -110,5 +111,69 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
         }
         true
+    }
+
+    pub(in super::super) async fn advance_thoughts(&mut self, thoughts: &mut Thoughts) {
+        if thoughts.pending.is_empty()
+            && thoughts.edits.as_ref().is_none_or(|(_, rx)| rx.is_empty())
+            || !self.delivery_allowed(true)
+        {
+            return;
+        }
+        let channel = self.channel();
+        thoughts.pending.retain_mut(|(key, index, source)| {
+            let ledger = self.store().ledger();
+            if ledger.excluded(key).is_some() {
+                return false;
+            }
+            let Some((serial, p)) = ledger.latest_piece(key, *index) else {
+                return true;
+            };
+            let Some(PieceOutcome::Posted(id)) = p.outcome else {
+                return true;
+            };
+            let Some(epoch) = self.gate.current().epoch() else {
+                return true;
+            };
+            let Some(endpoint) = translate::configured_endpoint(
+                crate::config_live_reload::thinking_translate_endpoint(),
+            ) else {
+                return false;
+            };
+            let tx = thoughts
+                .edits
+                .get_or_insert_with(tokio::sync::mpsc::unbounded_channel)
+                .0
+                .clone();
+            let port = self.port.clone();
+            let original = std::mem::take(source);
+            let provider = if key.provider == ShadowProvider::Claude {
+                "claude"
+            } else {
+                "codex"
+            };
+            tokio::spawn(async move {
+                let translate = async {
+                    if !confirm::same_post(port.as_ref(), channel, id, &original).await {
+                        return None;
+                    }
+                    translate::translate_thought(provider, endpoint, &original).await
+                };
+                if let Some(translated) =
+                    tokio::select! { _ = tx.closed() => None, result = translate => result }
+                    && tx
+                        .send(((serial, id), (translated, original), epoch))
+                        .is_ok()
+                {
+                    crate::services::tui_o::store::wake::wake(channel);
+                }
+            });
+            false
+        });
+        if let Some((_, rx)) = &mut thoughts.edits {
+            while let Ok((target, contents, epoch)) = rx.try_recv() {
+                self.edit_posted(target, contents, Some(epoch)).await;
+            }
+        }
     }
 }
