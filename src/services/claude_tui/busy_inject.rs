@@ -37,8 +37,7 @@ impl Policy {
         screen_proven: false,
     };
 }
-pub use receipt::exact as exact_receipt;
-pub(crate) use receipt::pasted_inner;
+pub use receipt::{exact as exact_receipt, pasted_inner};
 #[cfg(test)]
 mod receipt_interleave_tests;
 pub(crate) mod screen;

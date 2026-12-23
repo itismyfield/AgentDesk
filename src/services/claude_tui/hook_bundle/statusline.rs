@@ -19,32 +19,62 @@ try:
 except Exception:
     pass
 
-temporary = None
+def atomic_json(path, data):
+    descriptor, temporary = tempfile.mkstemp(prefix='.statusline-', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            json.dump(data, stream)
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+cache = output = None
 try:
     value = json.loads(raw)
     session = value.get('session_id')
     if isinstance(session, str) and session:
-        directory = sys.argv[1]
-        os.makedirs(directory, mode=0o700, exist_ok=True)
-        target = os.path.join(directory, hashlib.sha256(session.encode()).hexdigest() + '.json')
-        descriptor, temporary = tempfile.mkstemp(prefix='.statusline-', suffix='.tmp', dir=directory)
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
-            json.dump({'session_id': session, 'rate_limits': value.get('rate_limits'),
-                       'model': value.get('model'), 'effort': value.get('effort'),
-                       'fast_mode': value.get('fast_mode'), 'written_at': time.time()}, stream)
-        os.replace(temporary, target)
-        temporary = None
+        directory = pathlib.Path(sys.argv[1])
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = directory / (hashlib.sha256(session.encode()).hexdigest() + '.json')
+        atomic_json(target, {'session_id': session, 'rate_limits': value.get('rate_limits'),
+                             'model': value.get('model'), 'effort': value.get('effort'),
+                             'fast_mode': value.get('fast_mode'), 'written_at': time.time()})
+        if original is not None:
+            value.pop('written_at', None)
+            value.pop('timestamp', None)
+            if isinstance(value.get('cost'), dict):
+                value['cost'].pop('total_duration_ms', None)
+            display = [original, config_dir, os.getcwd(), os.getenv('COLUMNS'), os.getenv('LINES'), value]
+            key = hashlib.sha256(json.dumps(display, sort_keys=True).encode()).hexdigest()
+            lock = target.with_suffix('.lock').open('a+b')
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            now = time.time()
+            cache = target.with_suffix('.display')
+            with cache.open(encoding='utf-8') as stream:
+                previous, at, rc, encoded = json.load(stream)
+            if previous == key and 0 <= now - at < 60 and type(rc) is int:
+                output = bytes.fromhex(encoded)
 except Exception:
     pass
-finally:
-    if temporary is not None:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
 
 if original is not None:
-    sys.exit(subprocess.run(original, shell=True, input=raw).returncode)
+    if cache is None:
+        sys.exit(subprocess.run(original, shell=True, input=raw).returncode)
+    if output is None:
+        result = subprocess.run(original, shell=True, input=raw, stdout=subprocess.PIPE)
+        output, rc = result.stdout, result.returncode
+        try:
+            atomic_json(cache, [key, now, rc, output.hex()])
+        except OSError:
+            pass
+    sys.stdout.buffer.write(output)
+    sys.exit(rc)
 "#;
 
 pub fn record_dir() -> PathBuf {
