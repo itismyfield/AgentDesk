@@ -493,3 +493,63 @@ async fn expired_spool_waits_for_initial_and_changed_native_observations() {
         halt(stop, task).await;
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_full_spool_collects_the_ended_source_so_the_next_answer_posts() {
+    use std::time::Duration;
+
+    let (h, path, old) = switched_over(b"");
+    h.gate.acquired();
+    let end = format!(
+        "{}\n",
+        serde_json::json!({"type":"system","subtype":"stop_hook_summary",
+        "timestamp":Utc::now().to_rfc3339()})
+    );
+    append(
+        &path,
+        &[row("old", &"o".repeat(4096)), end.as_bytes().to_vec()].concat(),
+    );
+    let mut writer = h.writer();
+    let bindings = startup_log(&mut writer);
+    let (stop, task) = spawn_with(writer, ShadowProvider::Claude, bindings.clone());
+    polls(6).await;
+    halt(stop, task).await;
+    let old_posts = h.port.posts();
+    assert_eq!(old_posts.concat().matches('o').count(), 4096);
+    assert_eq!(h.channel().retained_segments(&old), 1);
+
+    let next_path = path.with_file_name("next.jsonl");
+    std::fs::write(
+        &next_path,
+        [row("next", "next answer"), end.into_bytes()].concat(),
+    )
+    .unwrap();
+    let next = source_id_for("s2", &next_path).unwrap();
+    bindings.commit(bound(
+        2,
+        Some(&old),
+        BindingTarget::Source(next.clone()),
+        BindingCause::Clear,
+        Some(&old),
+    ));
+    let mut writer = h.writer();
+    writer.store().set_retired(&old, true).unwrap();
+    let cap = writer.store().spool_bytes();
+    writer.store().set_limits_for_test(u64::MAX, cap);
+    let port = Arc::new(Unregistered::default());
+    let (stop, task) = spawn_bound(writer, bindings, &port);
+    polls(6).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    polls(6).await;
+
+    assert_eq!(h.alarms.taken(), [WriterAlarm::SpoolFull]);
+    assert!(!task.is_finished());
+    assert!(port.snapshots.load(Ordering::SeqCst) > 0);
+    assert_eq!(h.channel().retained_segments(&old), 0);
+    assert_eq!(h.channel().retained_segments(&next), 1);
+    assert_eq!(
+        h.port.posts(),
+        [old_posts, vec!["next answer".into()]].concat()
+    );
+    halt(stop, task).await;
+}
