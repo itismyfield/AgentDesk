@@ -118,9 +118,10 @@ impl EarlierExecution for LegacyTmux<'_> {
         let session = self.0;
         let capture = || capture_legacy(session);
         let plan = exit_plan();
-        let run = super::herdr_turn::composer::when_ready_to_exit(capture, None, || {
-            run_legacy(session, &plan, None)
-        });
+        let run =
+            super::herdr_turn::composer::when_ready_to_exit(session, None, capture, None, || {
+                run_legacy(session, &plan, None)
+            });
         exit_sent(run)
     }
 }

@@ -108,12 +108,14 @@ fn observe(
             .ok_or("missing provider")?,
     )?;
     if let ShadowProvider::Codex = shadow {
-        use crate::services::codex_tui::busy_inject::{NativeEnd, read_latest_turn};
         let path = &binding.source.path;
-        let Some(turn) = read_latest_turn(path)
-            .filter(|r| r.end == NativeEnd::Open)
-            .and_then(|r| r.turn)
-        else {
+        #[cfg(unix)]
+        let turn = super::codex_stop_verdict::legacy_open_turn(&session, path)?;
+        #[cfg(not(unix))]
+        let turn = crate::services::codex_tui::busy_inject::read_latest_turn(path)
+            .filter(|read| read.end == crate::services::codex_tui::busy_inject::NativeEnd::Open)
+            .and_then(|read| read.turn);
+        let Some(turn) = turn else {
             return Ok(None);
         };
         let owns = crate::services::tui_input::human_frame::history::codex_received_in(

@@ -5,23 +5,20 @@ const STREAMING_FOOTER: &str =
     include_str!("../../../../tests/fixtures/tui_input/claude-2.1.311-c2-busy.txt");
 
 #[test]
-fn claude_tui_token_stop_spares_a_modal_before_the_first_reply() {
+fn claude_tui_token_stop_spares_a_submitted_turn_even_under_a_busy_footer() {
     let fx = Fixture::new();
-    let modal = format!("  1. Allow once\n  2. Deny\n{STREAMING_FOOTER}");
-    run(async {
-        for (name, pane) in [("modal", &modal)] {
-            let session = format!("AgentDesk-claude-token-veto-{name}");
-            let (token, path) = generating_turn(&fx, &session);
-            let user =
-                serde_json::json!({"type": "user", "message": {"role": "user", "content": "go"}});
-            std::fs::write(&path, format!("{user}\n")).unwrap();
-            fx.pane(pane);
-            let stop =
-                interrupt_claude_turn_session_preserving(&token, Some(session.clone()), "!stop");
-            assert!(!stop.await.sent_keys, "{name}");
-            crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&session);
-        }
-    });
+    let session = "AgentDesk-claude-token-submitted";
+    let (token, path) = generating_turn(&fx, session);
+    let user = serde_json::json!({"type":"user","message":{"role":"user","content":"go"}});
+    std::fs::write(&path, format!("{user}\n")).unwrap();
+    fx.pane(STREAMING_FOOTER);
+    let stop = run(interrupt_claude_turn_session_preserving(
+        &token,
+        Some(session.into()),
+        "!stop",
+    ));
+    assert!(!stop.sent_keys);
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(session);
 }
 
 fn with_bound_turn(
@@ -124,8 +121,7 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
         writeln!(transcript, "{}", serde_json::json!({"type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[]}})).unwrap();
         fx.pane(STREAMING_FOOTER);
         run(async {
-            for (replaced, unread, sent) in [(0, true, false), (0, false, true), (1, false, false)]
-            {
+            for (replaced, unread, sent) in [(0, true, true), (0, false, true), (1, false, false)] {
                 fx.reject_capture(unread);
                 let mut source = owned.clone();
                 source.source.ino += replaced;
@@ -146,7 +142,7 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
 }
 
 #[test]
-fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
+fn claude_stop_streaming_outlives_the_tool_lease_but_not_turn_end() {
     use super::super::claude_stop_foreground::ForegroundEvidence;
     use crate::services::claude_tui::activity::{self, Foreground};
     use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
@@ -164,7 +160,6 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         activity::deliver_hook_for_tests(session, PreToolUse, Some("fg"));
         activity::advance_clock_for_tests(session, chrono::Duration::seconds(31));
         let screen = "⏺ Bash(sleep 90)\n  ⎿  Running\n─\n❯\n─";
-        assert!(!claude_tui_stop_pane_evidence(screen).1);
         assert_eq!(activity::observe(session).foreground, Foreground::Unknown);
         assert_eq!(
             activity::observe_for_stop(session).foreground,
@@ -177,12 +172,9 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         let observe =
             |nonce| ForegroundEvidence::observe(session, path.to_str().unwrap(), Some(nonce), None);
         let evidence = observe(nonce);
-        assert_eq!(evidence.phase(Some(screen)), ActiveGeneration);
+        assert_eq!(evidence.phase(), ActiveGeneration);
         assert!(evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
-        assert_eq!(observe("replacement").phase(Some(screen)), Ambiguous);
-        assert_eq!(evidence.phase(None), Ambiguous);
-        assert_eq!(evidence.phase(Some("─\n❯ my draft\n─")), ActiveGeneration);
-        assert_eq!(evidence.phase(Some("1. Allow once\n2. Deny")), Ambiguous);
+        assert_eq!(observe("replacement").phase(), Ambiguous);
         fx.pane(screen);
         run(async {
             let stop = interrupt_owned_claude_session(
@@ -209,7 +201,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         )
         .unwrap();
         assert_eq!(observe_claude_jsonl_turn_state(path), TuiTurnState::Idle);
-        assert_eq!(observe(nonce).phase(Some("─\n❯\n─")), PromptReady);
+        assert_eq!(observe(nonce).phase(), PromptReady);
         assert!(!evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
     });
 }

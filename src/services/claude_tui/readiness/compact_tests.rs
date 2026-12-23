@@ -63,6 +63,24 @@ fn compact_completion_reads_past_idle_metadata_after_its_output() {
 }
 
 #[test]
+fn compact_does_not_submit_a_replaced_composer_after_literal() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.assistant("done");
+    r.terminal();
+    let tmux = pane();
+    fs::write(
+        tmux.directory().join("control"),
+        view("/compact foreign draft", false),
+    )
+    .unwrap();
+    let mut pending = Pending::capture(&r.session).unwrap();
+    assert_eq!(poll(&mut pending, &r.session), Outcome::Ambiguous);
+    assert_eq!(poll(&mut pending, &r.session), Outcome::Obsolete);
+    assert_eq!(tmux.sends(), ["/compact"]);
+}
+
+#[test]
 fn compact_completed_prefix_cannot_hide_a_new_native_turn_or_require_its_submit_hook() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();

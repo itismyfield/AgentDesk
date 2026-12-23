@@ -2,12 +2,13 @@ use super::*;
 use crate::services::provider::cancel_token_cleanup::executor::{
     CleanupOutcome, CleanupRequest, TmuxCleanupIntent,
 };
-use crate::services::session_host::{self, HostKind, HostSessionRef, host_for};
+use crate::services::session_host::{
+    self, HostKind, HostSessionRef, InteractiveSessionHost, host_for,
+};
 
 pub mod claude_stop_delivery;
 mod claude_stop_foreground;
 pub mod claude_stop_identity;
-pub mod claude_stop_pane;
 mod native_stop;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod native_stop_probe_test_support;
@@ -18,6 +19,8 @@ pub mod codex_stop_delivery;
 pub mod codex_stop_delivery_hook_test_support;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod codex_stop_delivery_test_support;
+#[cfg(unix)]
+mod codex_stop_verdict;
 mod interrupt_policy;
 pub mod judged_stop;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -181,7 +184,17 @@ async fn interrupt_on(
     } else {
         let session_for_send = tmux_session_name.to_string();
         let keys = plan.keys.to_vec();
+        let codex_observed = owned && *provider == ProviderKind::Codex;
         let send_result = tokio::task::spawn_blocking(move || {
+            if codex_observed
+                && session_host::TmuxHost
+                    .capture_screen(HostSessionRef::tmux(&session_for_send), -160)
+                    .is_ok_and(|screen| {
+                        crate::services::codex_tui::input::herdr_stop_modal(&screen)
+                    })
+            {
+                return Err("Codex modal owns composer input".to_string());
+            }
             if open.is_some_and(|check| !check()) {
                 return Err("observed turn changed".to_string());
             }

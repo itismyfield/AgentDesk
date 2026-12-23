@@ -1,0 +1,161 @@
+use std::io::{BufRead, Seek};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use super::codex_stop_delivery::HerdrNotSent;
+use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+
+#[derive(Clone, Debug)]
+pub(super) struct CodexStopTurnIdentity {
+    path: PathBuf,
+    file: (u64, u64),
+    started_at: u64,
+    turn_id: String,
+    pub(super) started_time: Option<chrono::DateTime<chrono::Utc>>,
+    activity: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl CodexStopTurnIdentity {
+    pub(super) fn observe(path: &Path) -> Result<Option<Self>, ()> {
+        match Self::scan(path, true) {
+            Some(None) => Self::scan(path, false).ok_or(()),
+            scanned => scanned.ok_or(()),
+        }
+    }
+
+    fn scan(path: &Path, tail: bool) -> Option<Option<Self>> {
+        let mut file = std::fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        let identity = (meta.dev(), meta.ino());
+        let start = match tail {
+            true => meta.len().saturating_sub(256 * 1024),
+            false => 0,
+        };
+        file.seek(std::io::SeekFrom::Start(start)).ok()?;
+        let mut reader = std::io::BufReader::new(file);
+        let (mut line, mut offset, mut active) = (String::new(), start, None::<Self>);
+        if start > 0 {
+            offset += reader.read_line(&mut line).ok()? as u64;
+        }
+        loop {
+            line.clear();
+            let position = offset;
+            let read = reader.read_line(&mut line).ok()?;
+            if read == 0 {
+                return Some(active);
+            }
+            offset += read as u64;
+            if !line.ends_with('\n') {
+                return None;
+            }
+            let record: serde_json::Value = serde_json::from_str(&line).ok()?;
+            let at = record["timestamp"].as_str().and_then(|at| at.parse().ok());
+            if let Some(turn) = active.as_mut()
+                && crate::services::codex_tui::busy_inject::records_activity(&record, &turn.turn_id)
+                && let Some(at) = at
+            {
+                turn.activity = Some(turn.activity.map_or(at, |previous| previous.max(at)));
+            }
+            if record["type"].as_str() != Some("event_msg") {
+                continue;
+            }
+            let payload = &record["payload"];
+            match payload["type"].as_str() {
+                Some("task_started") => {
+                    let id = payload["turn_id"].as_str().filter(|id| !id.is_empty())?;
+                    active = Some(Self {
+                        path: path.to_owned(),
+                        file: identity,
+                        started_at: position,
+                        turn_id: id.to_owned(),
+                        started_time: at,
+                        activity: None,
+                    });
+                }
+                Some("task_complete" | "turn_aborted") => {
+                    if payload["turn_id"].as_str().is_none()
+                        || active.as_ref().is_some_and(|turn| {
+                            payload["turn_id"].as_str() == Some(turn.turn_id.as_str())
+                        })
+                    {
+                        active = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn same_turn(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.file == other.file
+            && self.started_at == other.started_at
+            && self.turn_id == other.turn_id
+            && self.started_time == other.started_time
+    }
+
+    pub(super) fn current(&self) -> Result<Self, HerdrNotSent> {
+        match Self::observe(&self.path) {
+            Ok(Some(now)) if self.same_turn(&now) => Ok(now),
+            Ok(None) => Err(HerdrNotSent::Idle),
+            Ok(Some(_)) => Err(HerdrNotSent::Identity),
+            Err(()) => Err(HerdrNotSent::Unobserved),
+        }
+    }
+
+    pub(super) fn stopped(&self, nonce: &str) -> bool {
+        crate::services::codex_tui::readiness::stop_hook_matches(
+            &self.path,
+            nonce,
+            &self.turn_id,
+            self.activity,
+        )
+    }
+
+    pub(super) fn recheck(&self, nonce: &str) -> Result<(), HerdrNotSent> {
+        if self.current()?.stopped(nonce) {
+            Err(HerdrNotSent::Unobserved)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn is_own(
+        &self,
+        start: &HerdrTurnStart,
+        seen: Option<&str>,
+    ) -> Result<(), HerdrNotSent> {
+        use crate::services::provider::cancel_token_claude_interrupt::OwnTurnRead;
+        if self.path != start.source
+            || start.file.is_some_and(|file| file != self.file)
+            || self.started_at < start.offset
+        {
+            return Err(HerdrNotSent::Identity);
+        }
+        let own = start.codex_own_turn().map_err(|read| match read {
+            OwnTurnRead::Foreign => HerdrNotSent::Identity,
+            OwnTurnRead::Unreadable | OwnTurnRead::NotYet => HerdrNotSent::Unobserved,
+        })?;
+        let rewritten = seen.is_some_and(|seen| seen != own.turn_id);
+        if own.started_at != self.started_at || own.turn_id != self.turn_id || rewritten {
+            return Err(HerdrNotSent::Identity);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn legacy_open_turn(session: &str, path: &Path) -> Result<Option<String>, String> {
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        SpawnNonceMarker, observe_spawn_nonce_marker,
+    };
+    let Some(turn) =
+        CodexStopTurnIdentity::observe(path).map_err(|_| "Codex rollout unreadable")?
+    else {
+        return Ok(None);
+    };
+    match observe_spawn_nonce_marker(session) {
+        SpawnNonceMarker::Known(nonce) if turn.stopped(&nonce) => Ok(None),
+        SpawnNonceMarker::Unreadable => Err("Codex execution unreadable".into()),
+        _ => Ok(Some(turn.turn_id)),
+    }
+}

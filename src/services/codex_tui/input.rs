@@ -108,7 +108,7 @@ pub use submission::{
 mod composer_status;
 mod herdr_cancel;
 pub(super) mod modal;
-pub use herdr_cancel::herdr_turn_in_progress;
+pub use herdr_cancel::herdr_stop_modal;
 mod inline_banner;
 use composer_content::Composer;
 pub use composer_content::{submission_busy_in_pane, submission_modal_in_pane};

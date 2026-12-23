@@ -435,13 +435,13 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
             "\n\n",
             "\n\nDo you want to proceed?\n  Enter to confirm · Esc to cancel\n",
         ),
-        shown.replace(
-            "(shift+tab to cycle)",
-            "(shift+tab to cycle) · esc to interrupt",
-        ),
+        shown.clone(),
     ];
     for (nonce, capture) in ["modal", "running"].into_iter().zip(blocked) {
         let fake = start(nonce, FRAME, vec![Some(capture)], vec![]);
+        if nonce == "running" {
+            std::fs::write(&path, user_record("another active turn")).unwrap();
+        }
         assert_eq!(
             resolve("hold-session", nonce, &fake),
             undelivered,

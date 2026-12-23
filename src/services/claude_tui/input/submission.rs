@@ -163,6 +163,13 @@ fn run(
         }
         let reservation = if request.warm {
             readiness::reserve_followup(session, None)
+        } else if request.control.is_some() {
+            if !host_input::capture_legacy(session)
+                .is_some_and(|screen| readiness::control_composer_clear(&screen))
+            {
+                return refused(Refusal::NotReady);
+            }
+            readiness::observe_restored(session, None).and_then(readiness::reserve)
         } else {
             readiness::observe(session, None).and_then(readiness::reserve)
         };

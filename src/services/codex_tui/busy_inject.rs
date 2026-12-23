@@ -15,7 +15,7 @@ use crate::services::session_host::{BusyTarget, SubmitPayload, TmuxHost};
 pub(crate) use rollout::user_input;
 pub use rollout::{
     NativeEnd, TurnVerdict, read_latest_turn, read_native_end, read_turn, read_turn_detail,
-    submitted,
+    records_activity, submitted,
 };
 
 /// Why nothing reached the pane; the caller may queue the input instead.

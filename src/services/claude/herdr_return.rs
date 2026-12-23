@@ -175,7 +175,11 @@ impl EarlierExecution for HerdrPane<'_> {
             return ExitSend::Untouched("not on a registered endpoint".into());
         };
         let plan = session_handoff::exit_plan();
-        session_handoff::exit_sent(super::herdr_turn::composer::run_exit(target, &plan))
+        session_handoff::exit_sent(super::herdr_turn::composer::run_exit(
+            &self.record.owner.logical_key,
+            target,
+            &plan,
+        ))
     }
 }
 

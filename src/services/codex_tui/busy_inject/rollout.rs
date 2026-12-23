@@ -348,6 +348,47 @@ fn inspect_reverse(
     }
 }
 
+pub fn records_activity(record: &Value, turn: &str) -> bool {
+    let Some(payload) = record.get("payload") else {
+        return false;
+    };
+    if crate::services::agent_protocol::codex_payload_turn_id(payload)
+        .is_some_and(|named| named != turn)
+        || payload
+            .pointer("/internal_chat_message_metadata_passthrough/turn_id")
+            .and_then(Value::as_str)
+            .filter(|named| !named.is_empty())
+            .is_some_and(|named| named != turn)
+        || payload["synthetic"].as_bool() == Some(true)
+    {
+        return false;
+    }
+    match (text(record, "type"), text(payload, "type")) {
+        (Some("response_item" | "turn_context" | "compacted"), _) => true,
+        (
+            Some("event_msg"),
+            Some(
+                "agent_message"
+                | "agent_reasoning"
+                | "agent_reasoning_raw_content"
+                | "user_message"
+                | "item_started"
+                | "item_completed"
+                | "exec_command_begin"
+                | "exec_command_end"
+                | "exec_command_output_delta"
+                | "mcp_tool_call_begin"
+                | "mcp_tool_call_end"
+                | "patch_apply_begin"
+                | "patch_apply_end"
+                | "web_search_begin"
+                | "web_search_end",
+            ),
+        ) => true,
+        _ => false,
+    }
+}
+
 fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
     let Some(payload) = record.get("payload") else {
         return;
@@ -355,22 +396,16 @@ fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
     let turn_id = crate::services::agent_protocol::codex_payload_turn_id(payload);
     let at = text(record, "timestamp");
     if let Some(open) = open.as_mut()
-        && !matches!(
-            (text(record, "type"), text(payload, "type")),
-            (
-                Some("event_msg"),
-                Some(
-                    "task_started"
-                        | "task_complete"
-                        | "turn_aborted"
-                        | "token_count"
-                        | "thread_settings_applied"
-                )
-            )
-        )
-        && at.is_some()
+        && records_activity(record, &open.turn)
+        && let Some(at) = at
+        && let Ok(time) = at.parse::<chrono::DateTime<chrono::Utc>>()
+        && open
+            .activity_at
+            .as_deref()
+            .and_then(|previous| previous.parse::<chrono::DateTime<chrono::Utc>>().ok())
+            .is_none_or(|previous| time > previous)
     {
-        open.activity_at = at.map(str::to_string);
+        open.activity_at = Some(at.to_owned());
     }
     match (text(record, "type"), text(payload, "type")) {
         (Some("event_msg"), Some("task_started")) => {

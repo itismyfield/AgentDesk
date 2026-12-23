@@ -242,3 +242,56 @@ fn n2a_foreign_provider_binding_is_host_refused_without_io() {
         "::n2a_foreign_provider_binding_is_host_refused_without_io"
     ));
 }
+
+#[test]
+fn codex_observed_session_stop_rechecks_the_execution_and_hook_before_escape() {
+    use crate::services::codex_tui::readiness::stop_hook_for_tests;
+    use crate::services::discord::turn_stop::judged_stop::begin_user_stop;
+
+    let fx = Fixture::new();
+    let root = tempfile::tempdir().unwrap();
+    let _binding_root = TestBindingRoot::enter(Some(root.path()));
+    run(async {
+        for mode in 0..4 {
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let provider = ProviderKind::Codex;
+            let channel = ChannelId::new(discord_mock::CHANNEL_ID + 712 + mode);
+            let session = format!("codex-observed-stop-{mode}");
+            let path = root.path().join(format!("{session}.jsonl"));
+            let start = json!({"type":"event_msg","timestamp":chrono::Utc::now(),"payload":{"type":"task_started","turn_id":"a"}});
+            let meta = json!({"type":"session_meta","payload":{"id":"parent","cwd":root.path(),"source":"cli","originator":"codex-tui"}});
+            std::fs::write(&path, format!("{meta}\n{start}\n")).unwrap();
+            bind_owner_only(&shared, &provider, channel, &session, &path, 1);
+            let marker = crate::services::session_host::session_temp_path(&session, "spawn_nonce");
+            std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+            std::fs::write(&marker, "session-stop-test").unwrap();
+            let _confirmed = TestConfirmation::new(channel.get());
+            if mode == 1 {
+                stop_hook_for_tests(&path, "session-stop-test", "a", chrono::Utc::now());
+            } else if mode == 0 {
+                stop_hook_for_tests(&path, "another-execution", "a", chrono::Utc::now());
+            }
+            let judged = begin_user_stop(&shared, &provider, channel, true, "!stop").await;
+            if mode == 1 {
+                assert!(matches!(judged, CommandStop::NoActiveTurn));
+            } else {
+                let CommandStop::Session(judged) = judged else {
+                    panic!("expected observed stop for {mode}");
+                };
+                if mode == 2 {
+                    stop_hook_for_tests(&path, "session-stop-test", "a", chrono::Utc::now());
+                }
+                if mode == 3 {
+                    std::fs::write(&marker, "another-execution").unwrap();
+                }
+                assert_eq!(judged.interrupt("!stop").await.sent_keys, mode == 0);
+            }
+            let sends = fx
+                .take_calls()
+                .into_iter()
+                .filter(|call| call.starts_with("send-keys "))
+                .count();
+            assert_eq!(sends, usize::from(mode == 0));
+        }
+    });
+}
