@@ -456,29 +456,45 @@ fn turn_end() -> Vec<u8> {
     )
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_late_codex_error_posts_from_an_ended_source_whose_turn_was_still_open() {
+fn codex_error_rows() -> Vec<Vec<u8>> {
     let fixture =
         include_str!("../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
-    let rows: Vec<_> = fixture
+    fixture
         .lines()
         .map(|line| {
             let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
             row["timestamp"] = Utc::now().to_rfc3339().into();
             codex_line(row)
         })
-        .collect();
+        .collect()
+}
+
+async fn collected_open_codex_turn(
+    start: &[u8],
+) -> (Harness, PathBuf, SourceId, PathBuf, Arc<FakeBindings>) {
     let (harness, a_path, a, bindings) = started(b"");
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings.clone());
-    append(&a_path, &rows[0]);
+    append(&a_path, start);
     polls(3).await;
     let meta = serde_json::json!({"type": "event_msg", "payload": {"type": "token_count"}});
-    let (_, b) = transcript(&a_path, "b.jsonl", "s2", &codex_line(meta));
+    let (b_path, b) = transcript(&a_path, "b.jsonl", "s2", &codex_line(meta));
     bindings.commit(rotate(2, &a, &b, BindingCause::Clear));
     polls(14).await;
     halt(stop, task).await;
     assert!(retired(&harness, &a), "[setup] ended");
+    assert_eq!(
+        harness.channel().retained_segments(&a),
+        0,
+        "[i10217:open-turn] collected before late growth"
+    );
+    assert!(harness.port.posts().is_empty());
+    (harness, a_path, a, b_path, bindings)
+}
 
+#[tokio::test(start_paused = true)]
+async fn a_late_codex_error_posts_from_an_ended_source_whose_turn_was_still_open() {
+    let rows = codex_error_rows();
+    let (harness, a_path, a, _, bindings) = collected_open_codex_turn(&rows[0]).await;
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings);
     polls(3).await;
     append(&a_path, &rows[2]);
@@ -490,6 +506,95 @@ async fn a_late_codex_error_posts_from_an_ended_source_whose_turn_was_still_open
     halt(stop, task).await;
     assert_eq!(harness.port.posts(), posts, "[i10217:open-turn] once");
     assert_eq!(harness.channel().retained_segments(&a), 0, "turn closed");
+}
+
+async fn replay_late_codex_error_after_collection(raw_missing: bool) {
+    let rows = codex_error_rows();
+    let (harness, a_path, a, b_path, bindings) = collected_open_codex_turn(&rows[0]).await;
+    let mut store = harness.channel();
+    let cursor = store.cursor(&a).unwrap().clone();
+    assert_eq!(cursor.captured_through, rows[0].len() as u64);
+    append(&a_path, &rows[2]);
+    let mut capture =
+        SourceCapture::reopen(a.clone(), cursor.captured_through, &cursor.prefix_hash).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("missing late terminal batch")
+    };
+    assert_eq!(batch.records.len(), 1);
+    assert_eq!(batch.records[0].start, cursor.captured_through);
+    assert_eq!(batch.records[0].line, rows[2][..rows[2].len() - 1]);
+    store.set_retired(&a, false).unwrap();
+    store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+    assert_eq!(store.retained_segments(&a), 1);
+    assert_eq!(
+        store.cursor(&a).unwrap().captured_through,
+        (rows[0].len() + rows[2].len()) as u64
+    );
+    drop((store, capture));
+    assert!(
+        harness.port.posts().is_empty(),
+        "[setup] crashed before delivery"
+    );
+    if raw_missing {
+        std::fs::remove_file(&a_path).unwrap();
+    }
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings.clone());
+    polls(4).await;
+    let restored = harness.port.posts();
+    if raw_missing {
+        assert!(restored.is_empty(), "[i10217:missing-prefix] {restored:?}");
+    } else {
+        assert_eq!(restored.len(), 1, "[i10217:crash-replay] {restored:?}");
+        assert!(restored[0].contains("Codex 계정 사용량 한도"));
+    }
+    let independent = codex_line(serde_json::json!({"type": "response_item",
+        "timestamp": Utc::now().to_rfc3339(), "payload": {
+            "type": "message", "role": "assistant", "id": "msg_independent",
+            "content": [{"type": "output_text", "text": "independent answer"}]}}));
+    append(&b_path, &independent);
+    polls(4).await;
+    let mut expected = restored;
+    expected.push("independent answer".into());
+    assert_eq!(harness.port.posts(), expected, "[i10217:independent]");
+    polls(14).await;
+    halt(stop, task).await;
+    assert_eq!(harness.port.posts(), expected, "[i10217:once]");
+    let logged = std::fs::read_to_string(log.path()).unwrap();
+    let skipped = logged
+        .lines()
+        .filter(|line| {
+            line.contains("[tui_o] collected turn prefix missing; late row skipped")
+        })
+        .count();
+    assert_eq!(
+        skipped,
+        usize::from(raw_missing),
+        "[i10217:skip-log] {logged}"
+    );
+    if !raw_missing {
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings);
+        polls(4).await;
+        halt(stop, task).await;
+        assert_eq!(harness.port.posts(), expected, "[i10217:second-restart]");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_codex_error_spooled_after_collection_survives_a_crash() {
+    replay_late_codex_error_after_collection(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_codex_error_with_a_missing_collected_prefix_skips_only_that_row() {
+    replay_late_codex_error_after_collection(true).await;
 }
 
 #[tokio::test(start_paused = true)]
