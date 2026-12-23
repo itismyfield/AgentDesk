@@ -526,7 +526,6 @@ fn write_startup_doctor_artifact(
             fix: true,
             json: true,
             allow_restart: false,
-            repair_sqlite_cache: false,
             allow_remote: false,
             profile: None,
             run_context: super::contract::RunContext::StartupOnce,
