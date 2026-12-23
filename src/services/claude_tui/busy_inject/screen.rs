@@ -116,10 +116,8 @@ impl Layout {
         } else {
             MIN_BORDER
         };
-        let bottom = (prompt + 1..rows.len()).find(|&i| {
-            let border = self.line(rows[i].as_ref()).trim_end();
-            border.chars().count() >= min && border.chars().all(|c| c == '─')
-        })?;
+        let bottom =
+            (prompt + 1..rows.len()).find(|&i| ruler(self.line(rows[i].as_ref()), '─', min))?;
         Some((prompt, bottom))
     }
 
@@ -133,6 +131,11 @@ impl Layout {
         rest.strip_prefix([' ', '\u{00a0}'])
             .or_else(|| (rest.is_empty() || self == Self::Submission).then_some(rest))
     }
+}
+
+fn ruler(line: &str, glyph: char, min: usize) -> bool {
+    let line = line.trim_end();
+    line.len() >= min * glyph.len_utf8() && line.chars().all(|c| c == glyph)
 }
 
 fn box_bounds(rows: &[impl AsRef<str>]) -> Option<(usize, usize)> {
@@ -239,21 +242,17 @@ fn overlay(capture: &str) -> Option<&'static str> {
     capture.find('▔')?;
     let plain = strip_ansi_escape_sequences(capture);
     let rows: Vec<_> = plain.lines().collect();
-    let bar = rows
-        .iter()
-        .map(|line| line.trim_end())
-        .any(|line| line.len() >= MIN_BORDER * '▔'.len_utf8() && line.chars().all(|c| c == '▔'));
-    (bar && box_bounds(&rows).is_none()).then_some("▔")
+    let bar = rows.iter().rposition(|line| ruler(line, '▔', MIN_BORDER))?;
+    box_bounds(&rows)
+        .is_none_or(|(_, bottom)| bottom < bar)
+        .then_some("▔")
 }
 
 pub(crate) fn controls(capture: &str) -> Controls {
-    read_controls(bottom_rows(capture).map(str::trim), overlay(capture))
+    read_controls(capture, bottom_rows(capture).map(str::trim))
 }
 
-fn read_controls<'a>(
-    lines: impl Iterator<Item = &'a str>,
-    overlay: Option<&'static str>,
-) -> Controls {
+fn read_controls<'a>(capture: &str, lines: impl Iterator<Item = &'a str>) -> Controls {
     let (mut effort, mut adjust, mut confirm, mut allow, mut deny) =
         (false, false, None, false, false);
     for line in lines {
@@ -270,15 +269,12 @@ fn read_controls<'a>(
         allow |= lower.contains("allow");
         deny |= lower.contains("deny") || lower.contains("reject");
     }
-    let effort_selector = effort && adjust;
+    let effort = (effort && adjust).then_some("Effort");
+    let overlay = overlay(capture);
     let permission = (allow && deny).then_some("Allow");
-    let matched_line = effort_selector
-        .then_some("Effort")
-        .or(confirm)
-        .or(permission)
-        .or(overlay);
+    let matched_line = effort.or(confirm).or(permission).or(overlay);
     Controls {
-        selector: effort_selector || overlay.is_some(),
+        selector: effort.is_some() || overlay.is_some(),
         modal: matched_line.is_some(),
         matched_line,
     }
@@ -430,7 +426,7 @@ impl ModalScan {
                 panel.push(line);
             }
         }
-        read_controls(panel.into_iter().rev(), overlay(capture))
+        read_controls(capture, panel.into_iter().rev())
     }
 }
 
