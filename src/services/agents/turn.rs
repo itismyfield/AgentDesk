@@ -135,6 +135,7 @@ impl AgentTurnSessionRow {
         self,
         resolver: &mut SessionActivityResolver,
         probe_local: bool,
+        busy: Option<bool>,
     ) -> AgentTurnSession {
         let session_key =
             (!self.session_key.trim().is_empty()).then_some(self.session_key.as_str());
@@ -143,13 +144,14 @@ impl AgentTurnSessionRow {
         } else {
             SessionActivityResolver::resolve_db_only
         };
-        let effective = resolve(
+        let mut effective = resolve(
             resolver,
             session_key,
             self.raw_status.as_deref(),
             self.active_dispatch_id.as_deref(),
             self.last_heartbeat.as_deref(),
         );
+        effective.apply_presence(self.raw_status.as_deref(), busy);
         AgentTurnSession {
             session_key: self.session_key,
             provider: self.provider,
@@ -197,7 +199,7 @@ fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnS
 fn resolve_agent_turn_sessions(rows: Vec<AgentTurnSessionRow>) -> Vec<AgentTurnSession> {
     let mut resolver = SessionActivityResolver::new();
     rows.into_iter()
-        .map(|row| row.resolve(&mut resolver, true))
+        .map(|row| row.resolve(&mut resolver, true, None))
         .collect()
 }
 
@@ -264,6 +266,7 @@ pub async fn load_agent_turn_status_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
     refusal: SnapshotRefusal,
+    turn_busy: fn(Option<&str>) -> Option<bool>,
 ) -> Result<(AgentTurnStatus, AgentChannelBindings), AgentQueryLookupError> {
     let started = Instant::now();
     let bindings = load_agent_channel_bindings_pg(pool, agent_id)
@@ -314,7 +317,12 @@ pub async fn load_agent_turn_status_pg(
         } else if index == 0 {
             first_needs_check = true;
         }
-        let mut session = row.resolve(&mut resolver, probe_local);
+        let busy = turn_busy(
+            row.thread_channel_id
+                .as_deref()
+                .or(raw.try_get("channel_id").ok()),
+        );
+        let mut session = row.resolve(&mut resolver, probe_local, busy);
         if selected.is_none() && session.is_working {
             if !probe_local {
                 session.host_unsupported = check(
