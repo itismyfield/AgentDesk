@@ -214,12 +214,14 @@ pub(super) async fn translate_thought(endpoint: Url, source: &str) -> Option<Str
     validate_translation(source, text)
 }
 
+type Outcome = (usize, usize, Option<String>);
+
 pub(super) struct Translations {
-    tx: tokio::sync::mpsc::UnboundedSender<ThoughtPiece>,
-    rx: tokio::sync::mpsc::UnboundedReceiver<ThoughtPiece>,
+    tx: tokio::sync::mpsc::UnboundedSender<Outcome>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<Outcome>,
     jobs: tokio::task::JoinSet<()>,
     requested: std::collections::HashSet<(usize, usize)>,
-    buffered: Option<ThoughtPiece>,
+    buffered: Option<Outcome>,
 }
 
 impl Translations {
@@ -249,9 +251,8 @@ impl Translations {
             let tx = self.tx.clone();
             let endpoint = endpoint.clone();
             self.jobs.spawn(async move {
-                if let Some(result) = translate_thought(endpoint, &source).await {
-                    let _ = tx.send((ordinal, piece, result));
-                }
+                let result = translate_thought(endpoint, &source).await;
+                let _ = tx.send((ordinal, piece, result));
             });
         }
     }
@@ -265,7 +266,15 @@ impl Translations {
     }
 
     pub(super) fn next_ready(&mut self) -> Option<ThoughtPiece> {
-        self.buffered.take().or_else(|| self.rx.try_recv().ok())
+        while let Some((ordinal, piece, result)) =
+            self.buffered.take().or_else(|| self.rx.try_recv().ok())
+        {
+            self.requested.remove(&(ordinal, piece));
+            if let Some(text) = result {
+                return Some((ordinal, piece, text));
+            }
+        }
+        None
     }
 }
 
@@ -372,7 +381,7 @@ pub(super) mod tests {
             crate::test_support::wait::WAIT_CAP,
         )
         .await;
-        assert_eq!(requests.buffered.take(), Some((0, 0, KOREAN.to_owned())));
+        assert_eq!(requests.next_ready(), Some((0, 0, KOREAN.to_owned())));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         server.abort();
     }
