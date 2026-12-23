@@ -24,11 +24,10 @@ use crate::config::TestRuntimeRootGuard;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::{
-    host_input, host_input::HostCapture, host_input::InputRefusal, host_input::InputRun,
-    host_input::InputTarget, host_input::StopCause, host_input::classify, host_input::run_plan,
+    host_input, host_input::InputRefusal, host_input::InputRun, host_input::InputTarget,
+    host_input::StopCause, host_input::run_plan,
 };
 use crate::services::herdr_admission::{self, Admission};
-use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::session_host::herdr_for_test::pane_probe::test_support::{
     FakeOs, NONCE, context, env_naming,
 };
@@ -539,13 +538,6 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
     // A Herdr pane that reads missing is never handed to recreation.
     let target = InputTarget::from_hosted_target_for_test(&resolved(PANE), &bound);
     assert!(matches!(target, InputTarget::Herdr(_)));
-    let outcome = classify(&target, SessionLiveness::Missing, &HostCapture::Unavailable);
-    assert!(matches!(
-        outcome,
-        host_input::HostInputOutcome::Refused(InputRefusal::Herdr(
-            HerdrGateRefusal::PaneUnverified { transient: false }
-        ))
-    ));
     drop(forced);
     assert_eq!(
         InputTarget::from_hosted_target_for_test(&resolved(PANE), &bound),

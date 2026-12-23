@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub static AFTER_IDENTITY: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+pub static AFTER_CODEX_PIN: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 pub static AFTER_SEND: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 
 pub(super) fn take_after_send() -> Option<Box<dyn FnOnce() + Send>> {

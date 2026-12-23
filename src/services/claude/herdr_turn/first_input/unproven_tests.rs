@@ -372,7 +372,7 @@ fn a_dialog_over_a_running_turn_wakes_on_dismissal_without_a_terminal() {
     held_front_wakes_once_cleared(false);
 }
 
-const DIALOG: &str = " Bash command · from the adk-lane agent\n Recapture shots\n │ node capture.mjs\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agen…";
+const DIALOG: &str = "Effort   low ─ [high]\n←/→ to adjust · Enter to confirm";
 
 fn held_front_wakes_once_cleared(proven: bool) {
     use crate::services::discord::owner_drive_for_test as drive;

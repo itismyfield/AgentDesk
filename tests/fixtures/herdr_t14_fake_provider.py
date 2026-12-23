@@ -312,6 +312,8 @@ def create():
 DIALOG = ("Approval required\r\n› 1. Yes\r\n  2. No\r\n\r\n  gpt-5.5 · Fast off · Context 100% left"
           if PROVIDER == "codex" else "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel")
 
+EFFORT = "  Effort   low ─ medium ─ [high] ─ xhigh ─ max\r\n\r\n  ←/→ to adjust · Enter to confirm · Esc to cancel"
+
 def read_frame(raw):
     bracket = False
     while True:
@@ -509,8 +511,10 @@ def run(events):
                 append(source, row)
         elif kind == "stream":
             append(source, stamped(stream_row(event["stream"])))
-            os.write(1, ("\x1b[2J\x1b[H" + event["stream"] + ("\r\n" + DIALOG if event.get("modal") else "")).encode())
-            if event.get("modal"):
+            modal = event.get("modal")
+            screen = EFFORT if modal == "effort" else DIALOG
+            os.write(1, ("\x1b[2J\x1b[H" + event["stream"] + ("\r\n" + screen if modal else "")).encode())
+            if modal:
                 atomic(CASE / "blocked.json", {"turn": turn})
             atomic(CASE / "streaming.json", {"turn": turn})
         elif kind == "join":

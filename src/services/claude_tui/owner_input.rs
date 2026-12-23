@@ -1,20 +1,49 @@
 //! Only a live owner scope adds payload commits; legacy writers keep their transport unchanged.
-use super::{guarded_outcome, submission_fence};
+use super::{busy_inject::screen::Screen, guarded_outcome, submission_fence};
 use crate::services::tui_input::target_epoch::PaneEpoch;
 use std::{
     cell::RefCell,
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
 
+pub(crate) fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Screen> {
+    use crate::services::claude_tui::{
+        busy_inject::screen::ModalScan, dialog::session_dialog_kind,
+        startup_dialog::startup_dialog_at_bottom,
+    };
+    use crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES as SCAN_LINES;
+    use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
+    let pane = pane?;
+    let plain = strip_ansi_escape_sequences(pane);
+    let root = crate::config::runtime_root();
+    let (branch, matched_line) =
+        if session_dialog_kind(root.as_deref(), session, path, &plain).is_some() {
+            ("session_dialog_kind", "Session paused")
+        } else if let Some(line) = startup_dialog_at_bottom(&plain, SCAN_LINES) {
+            ("startup_dialog_at_bottom", line)
+        } else {
+            let controls = ModalScan::Submit.measured_controls(pane);
+            if !controls.selector {
+                return None;
+            }
+            ("measured_controls", controls.matched_line?)
+        };
+    Some(Screen::Modal {
+        branch,
+        matched_line,
+    })
+}
+
 pub type Commit = Arc<dyn Fn(Option<PaneEpoch>) -> Result<(), String> + Send + Sync>;
 pub type Pin = Arc<dyn Fn(Option<PaneEpoch>, String) -> Result<(), String> + Send + Sync>;
 pub type Hold = Arc<dyn Fn(serde_json::Value) -> Result<(), String> + Send + Sync>;
 pub type Approve = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 #[cfg(unix)]
-pub(crate) type PreparationWatch = Box<dyn FnMut() -> super::busy_inject::Screen + Send>;
+pub(crate) type PreparationWatch = Box<dyn FnMut() -> Screen + Send>;
 struct Scope {
     target: serde_json::Value,
     channel: u64,

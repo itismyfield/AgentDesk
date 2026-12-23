@@ -204,7 +204,7 @@ fn run(case: Case) {
         .unwrap();
     rig.answer(
         "pane.read",
-        capture("Bash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel"),
+        capture("Effort   low ─ [high]\n←/→ to adjust · Enter to confirm"),
     );
     let writer = format!("{}#{PANE}", rig.socket().display());
     let watched_path = source.path.clone();
