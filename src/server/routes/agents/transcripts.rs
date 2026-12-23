@@ -11,7 +11,8 @@ use axum::{
 use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 
-use super::super::{AppState, etag, respond::require_db_pool};
+use super::super::{etag, respond::require_db_pool};
+use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
 use crate::services::agents::{query::agent_exists_pg, serialization::AgentTranscriptsResponse};
 
@@ -23,7 +24,7 @@ pub struct TranscriptQuery {
     events: Option<String>,
 }
 
-async fn agent_pool<'a>(state: &'a AppState, id: &str) -> AppResult<&'a sqlx::PgPool> {
+async fn agent_pool<'a, R>(state: &'a AppState<R>, id: &str) -> AppResult<&'a sqlx::PgPool> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     match agent_exists_pg(pool, id).await {
         Ok(true) => Ok(pool),
@@ -46,8 +47,8 @@ fn revalidated_json(headers: &HeaderMap, value: &impl Serialize) -> AppResult<Re
     Ok(response)
 }
 
-fn complete_channel_metadata(
-    state: &AppState,
+fn complete_channel_metadata<R>(
+    state: &AppState<R>,
     id: &str,
     channels: &mut [TranscriptChannelSummary],
 ) {
@@ -62,8 +63,8 @@ fn complete_channel_metadata(
                 .and_then(|number| known_thread_parent(ChannelId::new(number)))
                 .map(|parent| parent.to_string());
         }
-        if channel.parent_channel_id.is_none() {
-            let name = agent.and_then(|agent| {
+        if channel.parent_channel_id.is_none()
+            && let Some(name) = agent.and_then(|agent| {
                 agent.channels.iter().find_map(|(_, binding)| {
                     if binding.channel_id().as_deref() == Some(channel.channel_id.as_str()) {
                         binding.channel_name()
@@ -71,16 +72,15 @@ fn complete_channel_metadata(
                         None
                     }
                 })
-            });
-            if name.is_some() {
-                channel.name = name;
-            }
+            })
+        {
+            channel.name = Some(name);
         }
     }
 }
 
 pub async fn agent_transcripts(
-    State(state): State<AppState>,
+    State(state): State<AppState<impl Send + Sync + 'static>>,
     Path(id): Path<String>,
     Query(params): Query<TranscriptQuery>,
     headers: HeaderMap,
@@ -138,7 +138,7 @@ pub async fn agent_transcripts(
 }
 
 pub async fn agent_transcript_detail(
-    State(state): State<AppState>,
+    State(state): State<AppState<impl Send + Sync + 'static>>,
     Path((id, turn_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
