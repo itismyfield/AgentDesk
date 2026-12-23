@@ -34,6 +34,7 @@ impl TurnGateway for CapturingGateway {
         &'a self,
         channel_id: ChannelId,
         _content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         self.observe(channel_id, SinkOp::Post, _content);
         self.sends
@@ -49,6 +50,7 @@ impl TurnGateway for CapturingGateway {
         channel_id: ChannelId,
         _message_id: MessageId,
         content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<(), String>> {
         self.observe(channel_id, SinkOp::Patch, content);
         if let Some((provider, channel)) = &self.clear_row_on_edit {

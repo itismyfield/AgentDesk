@@ -65,7 +65,7 @@ pub(crate) async fn apply_placeholder_suppression(
                     )
                     .await;
                 } else {
-                    edit_preserve_placeholder(
+                    edit_placeholder_with_operation(
                         http,
                         channel_id,
                         shared,
@@ -73,6 +73,7 @@ pub(crate) async fn apply_placeholder_suppression(
                         tmux_session_name,
                         msg_id,
                         &cleaned_body,
+                        PlaceholderCleanupOperation::EditPreserve,
                         origin.log_scope(),
                     )
                     .await;
@@ -108,7 +109,7 @@ pub(crate) async fn apply_placeholder_suppression(
         }
         PlaceholderSuppressDecision::Edit(content) => {
             if let Some(msg_id) = placeholder_msg_id {
-                let outcome = edit_terminal_placeholder(
+                let outcome = edit_placeholder_with_operation(
                     http,
                     channel_id,
                     shared,
@@ -116,6 +117,7 @@ pub(crate) async fn apply_placeholder_suppression(
                     tmux_session_name,
                     msg_id,
                     &content,
+                    PlaceholderCleanupOperation::EditTerminal,
                     origin.log_scope(),
                 )
                 .await;
@@ -364,7 +366,7 @@ async fn delete_placeholder_unless_delivered(
                 response_sent_offset = response_sent_offset,
                 "  [{ts}] 👁 preserved exposed placeholder with stripped streaming chrome during guarded cleanup for {tmux_session_name}"
             );
-            let outcome = edit_preserve_placeholder(
+            let outcome = edit_placeholder_with_operation(
                 http,
                 channel_id,
                 shared,
@@ -372,6 +374,7 @@ async fn delete_placeholder_unless_delivered(
                 tmux_session_name,
                 message_id,
                 &cleaned_body,
+                PlaceholderCleanupOperation::EditPreserve,
                 source,
             )
             .await;
@@ -493,56 +496,6 @@ async fn delete_placeholder_with_operation(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn edit_terminal_placeholder(
-    http: &Arc<serenity::Http>,
-    channel_id: ChannelId,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    tmux_session_name: &str,
-    message_id: MessageId,
-    content: &str,
-    source: &'static str,
-) -> PlaceholderCleanupOutcome {
-    edit_placeholder_with_operation(
-        http,
-        channel_id,
-        shared,
-        provider,
-        tmux_session_name,
-        message_id,
-        content,
-        PlaceholderCleanupOperation::EditTerminal,
-        source,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn edit_preserve_placeholder(
-    http: &Arc<serenity::Http>,
-    channel_id: ChannelId,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    tmux_session_name: &str,
-    message_id: MessageId,
-    content: &str,
-    source: &'static str,
-) -> PlaceholderCleanupOutcome {
-    edit_placeholder_with_operation(
-        http,
-        channel_id,
-        shared,
-        provider,
-        tmux_session_name,
-        message_id,
-        content,
-        PlaceholderCleanupOperation::EditPreserve,
-        source,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn edit_placeholder_with_operation(
     http: &Arc<serenity::Http>,
     channel_id: ChannelId,
@@ -555,11 +508,18 @@ async fn edit_placeholder_with_operation(
     source: &'static str,
 ) -> PlaceholderCleanupOutcome {
     rate_limit_wait(shared, channel_id).await;
-    let outcome =
-        match discord::http::edit_channel_message(http, channel_id, message_id, content).await {
-            Ok(_) => PlaceholderCleanupOutcome::Succeeded,
-            Err(error) => PlaceholderCleanupOutcome::failed(error.to_string()),
-        };
+    let outcome = match discord::http::edit_channel_message(
+        http,
+        channel_id,
+        message_id,
+        content,
+        operation == PlaceholderCleanupOperation::EditPreserve,
+    )
+    .await
+    {
+        Ok(_) => PlaceholderCleanupOutcome::Succeeded,
+        Err(error) => PlaceholderCleanupOutcome::failed(error.to_string()),
+    };
     record_placeholder_cleanup(
         shared,
         provider,

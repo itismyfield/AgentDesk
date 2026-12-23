@@ -794,6 +794,7 @@ impl crate::services::discord::gateway::TurnGateway for RelayContractFakeGateway
         &'a self,
         channel_id: ChannelId,
         content: &'a str,
+        _: bool,
     ) -> crate::services::discord::gateway::GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async move {
             if let Some(check) = self.check.get() {
@@ -813,6 +814,7 @@ impl crate::services::discord::gateway::TurnGateway for RelayContractFakeGateway
         _channel_id: ChannelId,
         _message_id: MessageId,
         _content: &'a str,
+        _: bool,
     ) -> crate::services::discord::gateway::GatewayFuture<'a, Result<(), String>> {
         panic!("relay contract fake does not use edit_message")
     }

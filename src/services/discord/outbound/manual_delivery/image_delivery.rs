@@ -59,16 +59,16 @@ impl SerenityManualOutboundClient {
         attachment: OutboxAttachment<'_>,
         nonce: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        let channel = parse_channel_id(channel)?;
         // Serenity owns the upload buffer; this copy occurs after the claim transaction.
         let file = serenity::CreateAttachment::bytes(attachment.data.to_vec(), attachment.filename);
-        self.post_attachment(
+        self.post(
             channel,
             CreateMessage::new()
                 .content(content)
                 .add_file(file)
                 .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
                 .enforce_nonce(true),
+            false,
         )
         .await
     }

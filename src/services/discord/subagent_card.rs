@@ -123,8 +123,11 @@ impl Relay {
                             .content(chunk)
                             .nonce(serenity::Nonce::String(nonce))
                             .enforce_nonce(true);
-                        let sent =
-                            super::http::dispatch_channel_message(http, channel, message).await?;
+                        let agent = tool.is_none().then_some(channel);
+                        let sent = super::http::dispatch_channel_message_with_policy(
+                            http, channel, message, false, agent,
+                        )
+                        .await?;
                         self.sent += 1;
                         if let (Some(tool), Some(line)) = (tool, chunk.strip_suffix('·')) {
                             self.tools.insert(tool.clone(), (sent.id, line.to_owned()));
@@ -137,7 +140,7 @@ impl Relay {
                         };
                         line.push(if *failed { '✗' } else { '✓' });
                         if let Err(error) =
-                            super::http::edit_channel_message(http, channel, id, &line).await
+                            super::http::edit_channel_message(http, channel, id, &line, false).await
                         {
                             tracing::warn!(%error, %id, "background subagent tool edit failed");
                         }

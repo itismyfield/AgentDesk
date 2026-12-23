@@ -152,11 +152,12 @@ async fn deliver_channel_message(
     channel_id: u64,
     message: &str,
 ) -> Result<(), String> {
-    let client = HttpOutboundClient::new(
+    let mut client = HttpOutboundClient::new(
         adk_runtime::services::discord_http::build_discord_reqwest_client(),
         token.to_string(),
         adk_runtime::services::discord_http::discord_api_base_url(),
     );
+    client.agent_channel = Some(ChannelId::new(channel_id));
     let outbound_msg = DiscordOutboundMessage::new(
         format!("discord-io:no-idempotency:{channel_id}"),
         "discord-io:no-idempotency",

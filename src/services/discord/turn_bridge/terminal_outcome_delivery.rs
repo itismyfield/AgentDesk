@@ -482,6 +482,7 @@ pub async fn run_terminal_outcome_delivery(
                             channel_id,
                             current_msg_id,
                             notice,
+                            false,
                         ))
                         .await
                         .is_ok()

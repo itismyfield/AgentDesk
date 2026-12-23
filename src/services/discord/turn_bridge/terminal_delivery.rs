@@ -835,6 +835,7 @@ mod tests {
             &'a self,
             _channel_id: ChannelId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async { Err("single-message send must not be used".to_string()) })
         }
@@ -870,6 +871,7 @@ mod tests {
             _channel_id: ChannelId,
             _message_id: MessageId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async { Ok(()) })
         }

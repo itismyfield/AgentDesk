@@ -223,18 +223,12 @@ pub async fn read_thread_parent(
     http: &poise::serenity_prelude::Http,
     thread: poise::serenity_prelude::ChannelId,
 ) -> Result<Option<poise::serenity_prelude::ChannelId>, poise::serenity_prelude::Error> {
-    use poise::serenity_prelude::{Channel, ChannelType};
+    use adk_runtime::services::session_host::surface_policy::VerifiedSurface;
+    use poise::serenity_prelude::{Channel, ChannelId};
     match thread.to_channel(http).await? {
-        Channel::Guild(channel)
-            if channel.id == thread
-                && matches!(
-                    channel.kind,
-                    ChannelType::PublicThread
-                        | ChannelType::PrivateThread
-                        | ChannelType::NewsThread
-                ) =>
-        {
-            Ok(channel.parent_id.filter(|parent| *parent != thread))
+        Channel::Guild(channel) if channel.id == thread => {
+            crate::services::channel_roles::config_projection::remember_channel_identity(&channel);
+            Ok(VerifiedSurface::checked_parent(&channel).map(ChannelId::new))
         }
         _ => Ok(None),
     }

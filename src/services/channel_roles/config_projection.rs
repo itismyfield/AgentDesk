@@ -1,4 +1,7 @@
-use poise::serenity_prelude::ChannelId;
+use dashmap::DashMap;
+use poise::serenity_prelude::ChannelType::{NewsThread, PrivateThread, PublicThread, Unknown};
+use poise::serenity_prelude::{ChannelId, GuildChannel};
+use std::sync::LazyLock;
 
 use super::{RoleProjection, resolve_agent_memory_settings, resolve_memory_settings};
 use crate::config::{AgentChannel, Config};
@@ -6,6 +9,7 @@ use crate::services::org_catalog::{
     AgentDef, ChannelBinding, OrgSchema, configured_auth_profile, provider_primary_profile,
 };
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::surface_policy::{Relation, VerifiedSurface, relation};
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
 pub fn default_prompt_path(role_id: &str) -> Option<String> {
@@ -87,6 +91,66 @@ pub fn channel_a2ui_enabled(channel_id: ChannelId, channel_name: Option<&str>) -
         Some((_, _, AgentChannel::Detailed(channel))) => channel.a2ui_enabled,
         _ => false,
     }
+}
+
+#[derive(Default)]
+struct ChannelIdentity {
+    parent: Option<u64>,
+    name: Option<String>,
+}
+
+static CHANNEL_IDENTITIES: LazyLock<DashMap<u64, ChannelIdentity>> =
+    LazyLock::new(Default::default);
+
+pub fn remember_thread_parent(thread: ChannelId, parent: ChannelId) {
+    CHANNEL_IDENTITIES.entry(thread.get()).or_default().parent = Some(parent.get());
+}
+
+pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
+    CHANNEL_IDENTITIES.get(&thread.get())?.parent
+}
+
+pub fn remember_channel_identity(channel: &GuildChannel) {
+    if let Some(parent) = VerifiedSurface::checked_parent(channel) {
+        remember_thread_parent(channel.id, ChannelId::new(parent));
+    } else if !matches!(
+        channel.kind,
+        PublicThread | PrivateThread | NewsThread | Unknown(_)
+    ) {
+        if crate::config::snapshot().is_some_and(|config| {
+            find_channel_binding(&config, channel.id, Some(&channel.name))
+                .is_some_and(|(_, _, binding)| binding.channel_id().is_none())
+        }) {
+            CHANNEL_IDENTITIES.entry(channel.id.get()).or_default().name =
+                Some(channel.name.clone());
+        } else {
+            CHANNEL_IDENTITIES
+                .remove_if(&channel.id.get(), |_, identity| identity.parent.is_none());
+        }
+    }
+}
+
+pub fn channel_link_previews_enabled(channel_id: ChannelId) -> bool {
+    let Some(config) = crate::config::snapshot()
+        .filter(|config| config.agents.iter().any(|agent| agent.link_previews))
+    else {
+        return false;
+    };
+    let known_parent = known_thread_parent(channel_id);
+    let logical = match relation(channel_id.get()) {
+        Relation::Child { parent } if known_parent.is_none_or(|known| known == parent) => parent,
+        Relation::NotChild => known_parent.unwrap_or(channel_id.get()),
+        _ => return false,
+    };
+    let identity = CHANNEL_IDENTITIES.get(&logical);
+    find_channel_binding(
+        &config,
+        ChannelId::new(logical),
+        identity
+            .as_ref()
+            .and_then(|identity| identity.name.as_deref()),
+    )
+    .is_some_and(|(agent, _, _)| agent.link_previews)
 }
 
 pub fn binding_provider(
@@ -247,4 +311,81 @@ pub(crate) fn org_workspace(channel_id: ChannelId, channel_name: Option<&str>) -
         .or(agent_def.workspace.as_deref())?;
 
     Some(expand_tilde(ws))
+}
+
+#[cfg(test)]
+mod link_previews_tests {
+    use super::*;
+    use crate::config::snapshot_reader_support::{Fixture, isolated};
+    use crate::services::session_host::surface_policy::force_relation_for_test;
+
+    #[test]
+    fn preview_identity_and_parent_are_resolved_again_on_live_reload() {
+        isolated(|| {
+            let fixture = Fixture::new();
+            let initial = r#"
+agents:
+  - id: preview
+    name: Preview
+    provider: claude
+    channels:
+      claude: {id: '2401'}
+      codex: preview-alias
+  - id: default
+    name: Default
+    provider: claude
+    channels:
+      claude: {id: '2402'}
+"#;
+            let enabled =
+                initial.replace("name: Preview", "name: Preview\n    link_previews: true");
+            let disabled = enabled.replace("true", "false");
+            fixture.install(initial, &enabled);
+            let enabled_parent = ChannelId::new(2401);
+            let disabled_parent = ChannelId::new(2402);
+            let alias = ChannelId::new(2403);
+            let child = ChannelId::new(2404);
+            let default_child = ChannelId::new(2405);
+            let unresolved = ChannelId::new(2406);
+            let cold_child = ChannelId::new(2407);
+            let record_name = |id: ChannelId, name: &str| {
+                remember_channel_identity(
+                    &serde_json::from_value(serde_json::json!({
+                        "id": id.to_string(), "type": 0, "name": name,
+                    }))
+                    .unwrap(),
+                );
+            };
+            record_name(alias, "preview-alias");
+            for (id, parent) in [(child, alias), (default_child, disabled_parent)] {
+                remember_channel_identity(&serde_json::from_value(serde_json::json!({
+                    "id": id.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "preview-alias",
+                })).unwrap());
+            }
+            let _held = force_relation_for_test(unresolved.get(), Relation::Unresolved);
+            let _recovered = force_relation_for_test(
+                cold_child.get(),
+                Relation::Child {
+                    parent: enabled_parent.get(),
+                },
+            );
+            let assert_enabled = |expected| {
+                for id in [enabled_parent, alias, child, cold_child] {
+                    assert_eq!(channel_link_previews_enabled(id), expected, "channel {id}");
+                }
+            };
+            assert_enabled(false);
+            fixture.reload();
+            assert_enabled(true);
+            for id in [disabled_parent, default_child, unresolved] {
+                assert!(!channel_link_previews_enabled(id), "channel {id}");
+            }
+            record_name(alias, "renamed");
+            assert!(!channel_link_previews_enabled(child));
+            record_name(alias, "preview-alias");
+            fixture.write(&disabled);
+            fixture.reload();
+            assert_enabled(false);
+        });
+    }
 }

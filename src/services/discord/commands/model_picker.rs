@@ -100,7 +100,7 @@ async fn create_model_picker_forum_post(
             &ctx.http,
             serenity::CreateForumPost::new(
                 format!("Model Picker • {}", provider.display_name()),
-                crate::services::discord::http::text_message().content(format!(
+                crate::services::discord::http::text_message(None).content(format!(
                     "Interactive model picker for <#{}>",
                     target_channel_id.get()
                 )),

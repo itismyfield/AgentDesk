@@ -130,7 +130,8 @@ impl HealthRegistry {
             );
         }
         let posted =
-            crate::services::discord::http::send_channel_message(http, channel_id, &notice).await;
+            crate::services::discord::http::send_channel_message(http, channel_id, &notice, false)
+                .await;
         if let Err(error) = &posted {
             tracing::warn!(channel_id = channel_id.get(), %error, "clear notice not posted");
         }

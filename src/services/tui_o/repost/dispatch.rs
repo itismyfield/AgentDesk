@@ -187,6 +187,7 @@ pub async fn start<W: RepostWriter>(
     }
     let channel = permit.key().unit().channel_id;
     let mut envelope = RepostEnvelope::additional(channel, permit.payload.clone(), ids);
+    envelope.body = permit.key().unit().kind == crate::services::tui_o::shadow::UnitKind::Body;
     envelope.output_origin = writer.output_origin(permit.key());
     envelope.reply_to = writer.reply_to(permit.key());
     let gate = writer.gate();
