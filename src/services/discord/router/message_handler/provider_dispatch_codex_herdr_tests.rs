@@ -489,7 +489,8 @@ impl Fixture {
         let (strict, attempts) = (self.strict.load(Ordering::SeqCst), &self.attempts);
         let bootstrap = self.bootstrap.load(Ordering::SeqCst);
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        let (model, effort, fast_mode, goals, compact_token_limit) = match ports.boot.shared {
+        let (model, effort, fast_mode, allowed_tools, compact_token_limit) = match ports.boot.shared
+        {
             Some(shared) => rt.block_on(followup::settings(shared)),
             None => Default::default(),
         };
@@ -513,11 +514,10 @@ impl Fixture {
                     prompt: "질문",
                     working_dir: cwd.to_str().unwrap(),
                     system_prompt: None,
-                    allowed_tools: &[],
+                    allowed_tools: &allowed_tools,
                     model: model.as_deref(),
                     effort: effort.as_deref(),
                     fast_mode,
-                    goals,
                     compact_token_limit,
                     cancel: Some(token),
                     bootstrap,
