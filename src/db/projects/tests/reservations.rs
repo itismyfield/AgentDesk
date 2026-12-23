@@ -245,3 +245,22 @@ async fn a_tool_whose_folder_moved_is_not_started_from_an_old_reservation_pg() {
     assert_eq!(reason(&refused), "tool_changed");
     lab.close().await;
 }
+
+#[tokio::test]
+async fn a_run_taken_just_before_its_withdrawal_goes_on_pg() {
+    let lab = Lab::new().await;
+    lab.project("film", "video").await;
+    let uid = lab.add("film", "ep", &[]).await.unwrap().uid;
+    let reserved = lab.plan(uid).await.1.remove(0).id;
+    lab.take(reserved).await.unwrap();
+    let withdraw = |open: &mut Open| {
+        let ended = open.case.end(reserved, Outcome::NotStarted, "등록 변경");
+        Ok(ended?)
+    };
+    let changed = change(&lab.pool, &lab.workspaces, uid, false, ME, withdraw).await;
+    assert!(!changed.unwrap().0);
+    assert!(lab.plan(uid).await.1.is_empty());
+    let run = get(&lab.pool, reserved).await.unwrap();
+    assert_eq!((run.state, run.outcome), (State::Consumed, None));
+    lab.close().await;
+}

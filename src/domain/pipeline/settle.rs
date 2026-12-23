@@ -221,7 +221,7 @@ impl Case {
     pub fn end(&mut self, id: Uuid, outcome: Outcome, reason: &str) -> Result<bool, Refusal> {
         let index = self.index(id)?;
         let run = &mut self.runs[index];
-        let open = run.open();
+        let open = run.open() && (outcome != Outcome::NotStarted || run.state == State::Reserved);
         if open {
             run.evidence["error"] = json!(reason);
             let skip = run.kind == Kind::Skip && outcome == Outcome::Errored;
