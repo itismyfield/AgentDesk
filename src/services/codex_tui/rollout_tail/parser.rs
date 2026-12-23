@@ -98,6 +98,10 @@ impl RolloutRecordDecoder {
         let started = self.0.started_turn.as_ref().and_then(Option::as_deref);
         same_codex_turn(started, self.0.latest_turn.as_deref())
     }
+
+    pub fn names_started_turn(&self, payload: &Value) -> bool {
+        started_turn_named_by(&self.0, payload)
+    }
 }
 
 pub(super) fn task_complete_fallback_supersedes_final_text(

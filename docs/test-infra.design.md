@@ -587,16 +587,14 @@ Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나,
 | `startup` | 실행 직후 사건 목록. 없으면 `["create", {"hook":"SessionStart"}]` |
 | `steps` | Discord 표식별 `{"answer", "events"}`. `events`가 없으면 `user`·UserPromptSubmit·`answer`·Stop·`ready` |
 | `inputs` | Discord 입력 시각표. `at_ms`는 직전 입력 뒤 밀리초, `redeliver`는 같은 이벤트 재전송, `after_text`는 그 답이 보인 뒤 보낸다는 뜻 |
-| `observed_binding` | 운영 `binding_events`의 `[대상 종류, cause, hook_event]` 열. 시험이 재생 결과와 앞부분을 대조한다. 기록에 hook_event가 없는 행은 대상 종류와 cause만 맞춘다 |
+| `observed_binding` | 운영 `binding_events`의 `[대상 종류, cause, hook_event]` 열. 사고 당시의 기록이며 재생 중 서버 로그를 읽지 않는다 |
 | `source` | provider, 기록 당시 CLI 버전, 사고 설명과 시각 구간 |
 
 사건의 `at_ms`는 누적 밀리초이며 앞 사건과의 차이가 최소 실행 간격이다.
-12-20 사고 재생에서는 SessionStart를 보낸 뒤 `binding_events`의 Pending을 확인한다.
-Claude가 처음 시작할 때 Pending 다음이 Resolved라면 `create` 시각에는 빈 파일을 공개하지 않는다. 첫 입력을 받은 뒤 첫 행을 쓰면서 transcript를 만든다.
-입력을 연결할 때 빈 파일이 이미 있으면 서버는 세션을 연결된 상태로 판단해 첫 사용자 행에서 SessionStart를 검증하는 단계를 건너뛸 수 있다.
-첫 사용자 행을 쓴 뒤 Resolved와 Source(session_start)를 확인하고 첫 UserPromptSubmit을 보낸다. 그 다음에는 Source(user_prompt_submit)을 확인한다.
-SessionStart 요청은 첫 입력을 허용하므로 먼저 보내고, HTTP 전달 완료 기록은 Resolved까지 보류한다. 1초 지연 시험에서는 이 보류 없이 전송만 늦춘다.
-각 행이 10초 안에 나타나지 않으면 로그 이름과 행 번호, 기대한 값을 남기고 실패한다.
+12-20 사고 재생에서는 SessionStart 전달을 마치고 첫 입력을 받는다. 지연 시험에서는 전송을 1초 늦춘다.
+Claude는 시작 훅이 transcript보다 앞선 사고를 재생할 때 빈 파일을 공개하지 않고 첫 입력으로 첫 행을 쓴다.
+첫 입력 시점에는 transcript가 없고 후속 입력은 같은 세션과 같은 transcript를 사용해야 한다.
+두 입력의 답변이 각각 한 번 보이고 두 턴이 완료되며 미처리 입력이 남지 않는지 확인한다.
 `create`(transcript 파일 생성), `hook`(`detached`면 별도 스레드에서 전달),
 `user`, `absorbed`, `tool`, `stream`(`modal`), `join`, `wait`(파일, `modal`), `record`, `answer`, `dialog`,
 `mark`, `move`, `withhold`, `ready`, `background`가 있다. agy는 `hold_tool`, `thought`, `release_after_thought`도 지원한다.

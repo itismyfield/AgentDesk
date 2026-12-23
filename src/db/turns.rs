@@ -351,6 +351,7 @@ pub struct OriginReceipt {
     pub turn_id: String,
     pub channel_id: String,
     pub terminal_outcome: String,
+    pub retained_reason: Option<String>,
     pub terminal_confirmed_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -382,11 +383,11 @@ async fn origin_receipt(
     require_matching_scope: bool,
 ) -> Result<Option<OriginReceipt>> {
     sqlx::query_as(
-        "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at FROM (
-            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 0 AS tier
+        "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM (
+            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 0 AS tier
             FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
             UNION ALL
-            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 1 AS tier
+            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
          WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR channel_id = ANY($3))
