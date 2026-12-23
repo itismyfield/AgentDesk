@@ -110,7 +110,7 @@ impl Active {
         let open = self.open.lock().await;
         let gate = ownership::gate("antigravity");
         if !*open
-            || !super::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+            || !super::super::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
             || gate.current().epoch() != Some(self.gateway)
             || cancel_requested(self.cancel.as_deref())
         {

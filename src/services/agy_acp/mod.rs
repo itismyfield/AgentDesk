@@ -1,11 +1,14 @@
 #[cfg(unix)]
+mod actor {
+    pub mod recorded_steering;
+}
+#[cfg(unix)]
+pub use actor::recorded_steering;
+#[cfg(unix)]
 mod child;
 mod child_record;
 #[cfg(unix)]
 mod idle;
-#[cfg(unix)]
-#[path = "actor/recorded_steering.rs"]
-pub mod recorded_steering;
 pub mod retention;
 #[cfg(unix)]
 pub use idle::{IdleRelay, poll_idle_relay};
