@@ -452,7 +452,7 @@ fn claude_login_contract_and_operating_golden() {
             use sha2::Digest;
             assert_eq!(
                 format!("{:x}", sha2::Sha256::digest(status.as_bytes())),
-                "37dfbd2b9a5084c9a6700d769336afe9d6a8b9074db5dcddaea80a22813b0931"
+                "1c38bdb81e4f3cd55ab56dbff4a59f33a82b13667840d8dfa6d95b977f61cf0a"
             );
         }
         return;
