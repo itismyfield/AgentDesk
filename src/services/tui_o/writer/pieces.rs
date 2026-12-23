@@ -14,7 +14,7 @@ pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::tui_o::shadow::identity::{
-    RecordFact, UnitContent, classify_with_version, codex_announced_body,
+    RecordFact, UnitContent, classify_with_version, codex_announced_body, codex_async_key,
 };
 use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
@@ -824,7 +824,14 @@ impl UnitDeriver {
             SealOutcome::First => {}
             SealOutcome::Repeat => return Vec::new(),
             // A later result for the same call keeps the first seal.
-            SealOutcome::Conflict if unit_key.kind == UnitKind::ToolResult => return Vec::new(),
+            SealOutcome::Conflict
+                if unit_key.kind == UnitKind::ToolResult
+                    || (self.provider == ShadowProvider::Codex
+                        && unit_key.kind == UnitKind::Body
+                        && codex_async_key(&unit_key.native_key)) =>
+            {
+                return Vec::new();
+            }
             SealOutcome::Conflict => {
                 let reason = format!("sealed unit {} reappeared changed", unit_key.native_key);
                 return vec![Derived::Blocked { reason }];

@@ -62,7 +62,7 @@ pub fn classify_with_version(
 ) -> Vec<RecordFact> {
     match provider {
         ShadowProvider::Claude => claude(record, identity_version),
-        ShadowProvider::Codex => codex(record),
+        ShadowProvider::Codex => codex(record, identity_version),
         // The agy format yields a body only after the committed prefix is verified.
         ShadowProvider::Antigravity => Vec::new(),
     }
@@ -294,7 +294,7 @@ fn claude_tool_result(item: &Value) -> RecordFact {
     RecordFact::Unit(id.to_owned(), UnitKind::ToolResult, content)
 }
 
-fn codex(record: &Value) -> Vec<RecordFact> {
+fn codex(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     if envelope_is_turn_end_terminator(&CodexKind, record) {
         return vec![RecordFact::Idle(None)];
     }
@@ -311,7 +311,17 @@ fn codex(record: &Value) -> Vec<RecordFact> {
             .get("item")
             .filter(|item| str_at(item, "type") == Some("AgentMessage"))
             .and_then(|item| str_at(item, "id"))
-            .map(|id| RecordFact::Announced(id.to_owned(), UnitKind::Body)),
+            .map(|id| match codex_async_body(record) {
+                Some(text) => {
+                    let content = if identity_version < super::CODEX_ASYNC_MESSAGE_VERSION {
+                        UnitContent::Excluded("pre_v14_codex_async_message")
+                    } else {
+                        UnitContent::Payload(text)
+                    };
+                    RecordFact::Unit(id.to_owned(), UnitKind::Body, content)
+                }
+                None => RecordFact::Announced(id.to_owned(), UnitKind::Body),
+            }),
         _ => None,
     };
     fact.into_iter().collect()
@@ -356,6 +366,19 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
         Some(id) => RecordFact::Unit(id.to_owned(), kind, content),
         None => blocked(&format!("response_item {item_type} without payload.id")),
     })
+}
+
+pub(crate) fn codex_async_key(native_key: &str) -> bool {
+    native_key.starts_with("call_")
+}
+
+fn codex_async_body(record: &Value) -> Option<String> {
+    let item = record.pointer("/payload/item")?;
+    (str_at(item, "delivery") == Some("async")
+        && item.get("questions").is_none()
+        && str_at(item, "id").is_some_and(codex_async_key))
+    .then(|| codex_announced_body(record))
+    .flatten()
 }
 
 pub(crate) fn codex_announced_body(record: &Value) -> Option<String> {
