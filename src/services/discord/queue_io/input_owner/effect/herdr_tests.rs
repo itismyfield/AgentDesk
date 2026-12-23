@@ -50,6 +50,7 @@ fn bound(rig: &HerdrRig, channel: u64, logical: &str, nonce: &str) -> HostedExec
         runtime_root: "/adk/runtime".into(),
     };
     HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: nonce.into(),

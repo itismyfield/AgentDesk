@@ -1,13 +1,11 @@
 # Discord command policy
 
-Slash commands carry a risk tier, checked before the handler runs. This is
-separate from the intake authentication/admission checks, which still apply.
+The help menu lists the risk tiers below. Commands check authorization; `/allowall` also checks that the caller is the bot owner.
 
 | Risk | Permission contract |
 | --- | --- |
 | ReadOnly | Existing authorized users |
 | Mutating | Existing authorized users; not globally owner-only |
-| ShellOrToolGrant | Bot owner and the explicit-enable setting (no command uses this tier today) |
 | CredentialSystem | Bot owner; no additional explicit-enable requirement |
 
 ## Agent text commands

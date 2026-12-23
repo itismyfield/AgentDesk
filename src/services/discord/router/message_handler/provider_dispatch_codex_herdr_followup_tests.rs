@@ -521,7 +521,7 @@ fn retire_exited(fx: &Fixture) {
         };
         let target = session_host::herdr_endpoints().target(record).unwrap();
         assert_eq!(
-            execution_end(target, record.clone()).await,
+            execution_end(target, (**record).clone()).await,
             ExecutionEnd::Ended
         );
         retire_confirmed(&fx.pool, &row, record).await.unwrap();

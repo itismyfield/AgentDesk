@@ -477,9 +477,9 @@ U 결정(코드 근거, w1 그대로):
 |---|---|---|---|---|
 | A1a | HTTP Cancel(보존) | `queue_api.rs:209` → `judged_stop.rs:59-69` | 합류 장부 입력은 토큰의 busy child라 함께 멈춘다. 토큰 없는 `Ok(None)` + `awaiting_echo`면 Claude `owned_input_stop`(`judged_stop.rs`). (S2 Codex: Esc 1회. 대기열이 있을 때 Esc가 "중단 후 즉시 전송"이라 Tab 대기 B가 곧바로 시작하므로 알림에 남긴다.) drain은 H11 뒤 | S1-C |
 | A1b | Cancel(force) | `queue/http_force.rs:53` | `awaiting_echo` HostTerminated 정산. (S2: 후속 입력 lease 정리) | S1-C |
-| A1c | `/cancel-queued` | `commands/control.rs:772` | 유지 | – |
+| A1c | `/cancel-queued` | `commands/control.rs`의 `cmd_cancel_queued` | 유지 | – |
 | A2 | Herdr Terminate | `herdr_terminate.rs:151,514`, `retired_wake.rs:47` | 전이 잠금을 키까지 쥐므로 `herdr_terminate.rs:514` 재확인이 본다. `awaiting_echo` 정산. 이미 게시된 답의 anchor는 그대로 | S1-C |
-| A3 | clear | `commands/control.rs:548,835`, V2 `clear.rs:17,154`, `session_idle_cleanup.rs:87,180` | `protected`(`v2/clear.rs:39-43`)에 귀속 대기 id 포함. clear 뒤 새 source id에는 옛 결합이 이어지지 않는다(§8). composer 미준비는 Hc | S1-C |
+| A3 | clear | `commands/control.rs`의 `cmd_clear`·`clear_channel_session_state_with_audit`, V2 `clear.rs:17,154`, `session_idle_cleanup.rs:87,180` | `protected`(`v2/clear.rs:39-43`)에 귀속 대기 id 포함. clear 뒤 새 source id에는 옛 결합이 이어지지 않는다(§8). composer 미준비는 Hc | S1-C |
 | A4a | `/stop`·`!stop` | `commands/control.rs:674`, `judged_stop.rs:352,449-458` | busy child를 inject로 옮겨 native stop 확인 유지. 흡수 전 Esc 회수(`Withdraw`)는 미전송 종료 + 재전송 요청 | S1-D |
 | A4b | agent/Herdr stop | `agents_stop.rs:45`, `codex_stop_delivery.rs:251,417,772` | Codex Tab 입력이 연 턴의 stop을 `anchor_bindings`·`awaiting_echo` 근거로 허용(지금은 later native turn이라 409) | S2 |
 | A5a | stale release | [stale_turn.rs · L219](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/router/intake_gate/stale_turn.rs#L219), [stale_turn.rs · L286](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/router/intake_gate/stale_turn.rs#L286) | 고아 행 해제 유지, 입력 결정권은 뺌 ◆ | S1-E |

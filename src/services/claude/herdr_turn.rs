@@ -700,7 +700,7 @@ pub(crate) fn load_execution_for_nonce(
     match runtime.block_on(load(pool, owner)) {
         HostedLookup::Found(found) => match found.record {
             HostedRecord::Known(record) if record.execution_nonce == nonce && accept(&record) => {
-                Ok(record)
+                Ok(*record)
             }
             other => Err(format!("herdr turn: row moved on: {other:?}")),
         },

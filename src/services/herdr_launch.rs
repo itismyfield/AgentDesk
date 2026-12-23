@@ -896,7 +896,7 @@ async fn retire_own_pending_as(
                 && record.execution_nonce == nonce
                 && record.location.as_ref() == placed
                 && record.expected.is_none()
-                && expected_pending.is_none_or(|expected| expected == record) =>
+                && expected_pending.is_none_or(|expected| *expected == **record) =>
         {
             if require_relay_inactive && owner.provider == "antigravity" {
                 #[cfg(unix)]
@@ -1112,7 +1112,7 @@ pub async fn parent_execution(
         {
             Ok(None)
         }
-        HostedState::Bound if record.expected.is_some() => Ok(Some(record)),
+        HostedState::Bound if record.expected.is_some() => Ok(Some(*record)),
         _ => Err("parent execution not verified".into()),
     }
 }
@@ -1337,7 +1337,7 @@ impl ChildLaunchPlan {
             HostedRecord::Known(record)
                 if record.state == HostedState::Retired
                     && record.owner == *owner
-                    && unsent.as_ref().is_none_or(|proof| &proof.record == record) => {}
+                    && unsent.as_ref().is_none_or(|proof| proof.record == **record) => {}
             _ => return Err("child predecessor is not eligible".into()),
         }
         let permit = if ready(channel, writer_kind(&owner.provider)) {

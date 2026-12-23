@@ -723,7 +723,7 @@ pub(crate) async fn launch(
 pub(crate) async fn stored(pool: &PgPool, key: &str) -> HostedExecution {
     match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
         HostedLookup::Found(row) => match row.record {
-            HostedRecord::Known(record) => record,
+            HostedRecord::Known(record) => *record,
             other => panic!("{other:?}"),
         },
         other => panic!("{other:?}"),

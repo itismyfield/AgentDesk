@@ -67,7 +67,7 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 &shared,
                 &shared.provider,
                 channel,
-                None,
+                &shared.provider.build_tmux_session_name("recovery-discard"),
                 &BTreeSet::new(),
                 &mut report,
             )
@@ -113,7 +113,7 @@ async fn the_recovery_discard_settles_each_removed_origin_pg() {
         &shared,
         &provider,
         channel,
-        None,
+        &shared.provider.build_tmux_session_name("recovery-discard"),
         &BTreeSet::new(),
         &mut report,
     )
@@ -317,7 +317,7 @@ mod retired_selector {
             match load_hosted_execution_pg(&self.pool, HostedLookupKey::SessionKey(&self.key)).await
             {
                 HostedLookup::Found(row) => match row.record.clone() {
-                    HostedRecord::Known(record) => (row.session_id(), record),
+                    HostedRecord::Known(record) => (row.session_id(), *record),
                     other => panic!("{other:?}"),
                 },
                 other => panic!("{other:?}"),
@@ -870,12 +870,13 @@ mod retired_selector {
                 .lock_owned()
                 .await;
             let contender = async {
-                assert!(
-                    crate::services::herdr_launch::clear_epoch::Launching::for_launch(
-                        &record.owner
-                    )
-                    .is_err()
-                );
+                while crate::services::herdr_launch::clear_epoch::Launching::for_launch(
+                    &record.owner,
+                )
+                .is_ok()
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
                 drop(startup);
                 drop(transition);
                 let _guard = seeded

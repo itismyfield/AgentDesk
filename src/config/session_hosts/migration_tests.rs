@@ -153,7 +153,7 @@ fn located(state: HostedState) -> HostedRecord {
             pane_id: "pane-1".into(),
         },
     );
-    HostedRecord::Known(value)
+    HostedRecord::Known(Box::new(value))
 }
 
 fn row(record: HostedRecord) -> MigrationRow {
@@ -177,7 +177,7 @@ async fn migration_live_row_variants_refuse_moves_and_legacy_or_retired_allow_th
     for (name, value, refuses) in [
         (
             "pending without location",
-            HostedRecord::Known(record(&owner("41"), "n", HostedState::Pending)),
+            HostedRecord::Known(Box::new(record(&owner("41"), "n", HostedState::Pending))),
             true,
         ),
         ("pending with location", located(HostedState::Pending), true),
@@ -313,7 +313,11 @@ async fn migration_approves_matching_remote_mirror_mapping() {
         (
             "unknown row location",
             mirror,
-            HostedRecord::Known(record(&owner("41"), "unlocated", HostedState::Pending)),
+            HostedRecord::Known(Box::new(record(
+                &owner("41"),
+                "unlocated",
+                HostedState::Pending,
+            ))),
             Some(ROW_BLOCKER),
         ),
         (

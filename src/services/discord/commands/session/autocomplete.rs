@@ -2,6 +2,7 @@ use poise::serenity_prelude::CreateAutocompleteResponse;
 
 use super::super::super::Context;
 use super::super::autocomplete::{authorized, complete, query_deadline};
+use super::resume_key::resume_key;
 use crate::db::dispatched_sessions::{
     load_live_bound_session_ids_pg, load_session_rebind_context_pg,
 };
@@ -20,14 +21,7 @@ pub(super) async fn autocomplete_session(
         let Some(pool) = shared.pg_pool.as_ref() else {
             return Vec::new();
         };
-        let Some(key) = crate::services::discord::adk_session::build_adk_session_key(
-            shared,
-            ctx.channel_id(),
-            &ctx.data().provider,
-            None,
-        )
-        .await
-        else {
+        let Some(key) = resume_key(shared, ctx.channel_id(), &ctx.data().provider).await else {
             return Vec::new();
         };
         let Ok(Some(context)) = load_session_rebind_context_pg(pool, &key).await else {

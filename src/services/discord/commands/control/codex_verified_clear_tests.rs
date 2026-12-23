@@ -139,14 +139,13 @@ fn codex_verified_managed_reset_refuses_history_reset_and_recreation() {
     runtime().block_on(async {
         let shared = fixture.shared().await;
         let http = Arc::new(serenity::Http::new(""));
-        for (reset, history) in [(true, false), (false, true), (true, true)] {
+        for reset in [true, false] {
             let result = reset_channel_provider_state(
                 &http,
                 &shared,
                 &ProviderKind::Codex,
                 fixture.channel(),
                 reset,
-                history,
                 None,
             )
             .await;

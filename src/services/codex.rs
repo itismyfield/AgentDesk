@@ -1368,7 +1368,7 @@ mod verified_admission_tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://fixture:fixture@127.0.0.1:1/refused")
             .unwrap();
-        let row = HostedRecord::Known(idle.row.clone());
+        let row = HostedRecord::Known(Box::new(idle.row.clone()));
         let before = std::fs::read(&idle.context).unwrap();
         let calls = rig.requests().len();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -1484,7 +1484,7 @@ mod verified_admission_tests {
             let before = std::fs::read(&idle.context).unwrap();
             let rollout = std::fs::read(&idle.rollout).unwrap();
             let token = Arc::new(CancelToken::new());
-            let row = HostedRecord::Known(idle.row.clone());
+            let row = HostedRecord::Known(Box::new(idle.row.clone()));
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://fixture:fixture@127.0.0.1:1/refused")
                 .unwrap();

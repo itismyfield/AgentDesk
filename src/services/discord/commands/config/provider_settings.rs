@@ -2,6 +2,8 @@ use super::*;
 use std::future::Future;
 use std::io;
 
+use super::super::session_owner::{check_settings_row_owner, reject_foreign_owner};
+
 // Discord thread parents are immutable; retain only this lookup hint, never ownership.
 static FEATURE_PARENTS: std::sync::LazyLock<
     dashmap::DashMap<serenity::ChannelId, serenity::ChannelId>,
@@ -91,7 +93,7 @@ impl ProviderSettingsExt for SharedData {
         let host = super::super::super::admin_host_guard::host_decision_of;
         match host(self, provider, channel_id.get()).await {
             HostDecision::Herdr { execution_node, .. } => {
-                reject_foreign_owner(&local, &[execution_node])?;
+                reject_foreign_owner(&local, &[execution_node], "설정을 변경하세요")?;
             }
             HostDecision::Unconfigured | HostDecision::Hold(HoldReason::RelationUnresolved) => {}
             HostDecision::Hold(reason) => {
@@ -100,64 +102,16 @@ impl ProviderSettingsExt for SharedData {
                 )));
             }
         }
-        if let Some(pool) = self.pg_pool.as_ref() {
-            use crate::services::cluster::intake_router_hook::{
-                SessionOwnerResolution, resolve_session_owner,
-            };
-            let owner = resolve_session_owner(
-                pool,
-                provider.as_str(),
-                &channel_id.get().to_string(),
-                &local,
-                crate::config::runtime_config()
-                    .cluster
-                    .lease_ttl_secs
-                    .max(1),
-                false,
-            )
-            .await
-            .map_err(io::Error::other)?;
-            match owner {
-                SessionOwnerResolution::NoOwner | SessionOwnerResolution::LiveLocal { .. } => {}
-                SessionOwnerResolution::LiveForeign { instance_id, .. }
-                | SessionOwnerResolution::LiveForeignIncompatible { instance_id, .. } => {
-                    reject_foreign_owner(&local, &[instance_id])?;
-                }
-                SessionOwnerResolution::ConflictingLiveOwners { instance_ids } => {
-                    return Err(io::Error::other(format!(
-                        "여러 노드(`{}`)의 활성 소유 기록이 충돌하여 설정 변경을 거절합니다.",
-                        instance_ids.join("`, `")
-                    )));
-                }
-                SessionOwnerResolution::StaleOwners { instance_ids } => {
-                    return Err(io::Error::other(format!(
-                        "정리되지 않은 소유 기록(노드 `{}`)이 남아 있어 설정 변경을 거절합니다.",
-                        instance_ids.join("`, `")
-                    )));
-                }
-            }
-            let owners: Vec<String> = sqlx::query_scalar(
-                "SELECT owner_instance_id FROM intake_session_owners
-                 WHERE raw_channel_id = $1 AND provider = $2 AND status = 'active'",
-            )
-            .bind(channel_id.get().to_string())
-            .bind(provider.as_str())
-            .fetch_all(pool)
-            .await
-            .map_err(io::Error::other)?;
-            reject_foreign_owner(&local, &owners)?;
-        }
-        Ok(())
+        check_settings_row_owner(self, provider, channel_id, &local).await
     }
 }
 
-fn reject_foreign_owner(local: &str, owners: &[String]) -> io::Result<()> {
-    if let Some(owner) = owners.iter().find(|owner| owner.trim() != local) {
-        return Err(io::Error::other(format!(
-            "노드 `{owner}` 소유 채널입니다. 소유 노드에서 설정을 변경하세요."
-        )));
-    }
-    Ok(())
+pub(super) fn tui_driver(provider: &ProviderKind, channel: serenity::ChannelId) -> bool {
+    use crate::services::provider_hosting::{
+        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
+    };
+    resolve_provider_session_selection_with_channel(provider, true, Some(channel.get())).driver
+        == ProviderSessionDriver::TuiHosting
 }
 
 pub(in crate::services::discord) fn herdr_codex(
@@ -165,15 +119,10 @@ pub(in crate::services::discord) fn herdr_codex(
     channel: serenity::ChannelId,
     herdr: bool,
 ) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
     matches!(provider, ProviderKind::Codex)
         && herdr
         && crate::services::turn_host::herdr_turn_switched_on_for(provider)
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
+        && tui_driver(provider, channel)
 }
 
 pub(in crate::services::discord::commands) fn herdr_claude_tui(
@@ -181,14 +130,7 @@ pub(in crate::services::discord::commands) fn herdr_claude_tui(
     channel: serenity::ChannelId,
     herdr: bool,
 ) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    matches!(provider, ProviderKind::Claude)
-        && herdr
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
+    matches!(provider, ProviderKind::Claude) && herdr && tui_driver(provider, channel)
 }
 
 pub(in crate::services::discord) async fn update_channel_model_override(
@@ -212,15 +154,11 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         return Ok(false);
     }
     let role = shared.dispatch.role_overrides.entry(channel_id);
-    let dispatch_role = match &role {
-        dashmap::mapref::entry::Entry::Occupied(entry) => Some(*entry.get()),
-        dashmap::mapref::entry::Entry::Vacant(_) => None,
-    };
     let model = super::effort::model_for_write(
         provider,
         channel_id,
         channel_name.as_deref(),
-        dispatch_role,
+        &role,
         next_override.as_deref(),
     );
     let next = (model.as_deref(), cwd.as_deref());

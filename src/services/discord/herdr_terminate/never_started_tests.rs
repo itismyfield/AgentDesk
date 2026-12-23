@@ -259,7 +259,7 @@ fn launch_unproven(
 
 #[test]
 fn placed_unproven_pending_recovery_pg() {
-    use crate::services::discord::commands::control::clear_channel_session_state_with_session_key;
+    use crate::services::discord::commands::control::clear_channel_session_state;
     use std::os::unix::fs::PermissionsExt;
     let Some((rig, _)) = rig_child("never_started_tests::placed_unproven_pending_recovery_pg")
     else {
@@ -349,13 +349,18 @@ fn placed_unproven_pending_recovery_pg() {
                 let http = context.http.clone();
                 crate::services::discord::ready_gateway_for_test(&node.shared, context);
                 if clear {
-                    let report = clear_channel_session_state_with_session_key(
+                    crate::services::discord::host_defer_gate::tests::map_channel(
+                        &node.shared,
+                        channel(),
+                        "act",
+                    )
+                    .await;
+                    let report = clear_channel_session_state(
                         &http,
                         &node.shared,
                         &ProviderKind::Claude,
                         channel(),
                         "!clear",
-                        Some(&node.key),
                     )
                     .await
                     .unwrap();
@@ -564,7 +569,7 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
 
 #[test]
 fn codex_placed_pending_clear_requires_the_original_pane_pg() {
-    use crate::services::discord::commands::control::clear_channel_session_state_with_session_key;
+    use crate::services::discord::commands::control::clear_channel_session_state;
     let Some((rig, runtime)) =
         rig_child("never_started_tests::codex_placed_pending_clear_requires_the_original_pane_pg")
     else {
@@ -595,18 +600,23 @@ fn codex_placed_pending_clear_requires_the_original_pane_pg() {
         let context = discord_mock::serenity_context(proxy, gateway).await;
         let http = context.http.clone();
         crate::services::discord::ready_gateway_for_test(&node.shared, context);
+        crate::services::discord::host_defer_gate::tests::map_channel(
+            &node.shared,
+            channel(),
+            "act",
+        )
+        .await;
         for (token, state) in [
             ("00000000000000000000000000000000", Pending),
             (nonce, Retired),
         ] {
             rig.show_placed(logical, nonce, Some(token), false);
-            let report = clear_channel_session_state_with_session_key(
+            let report = clear_channel_session_state(
                 &http,
                 &node.shared,
                 &ProviderKind::Codex,
                 channel(),
                 "!clear",
-                Some(&node.key),
             )
             .await
             .unwrap();
