@@ -336,6 +336,7 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     let confirmed = body["terminal"]["confirmed_at"].as_str().unwrap();
     let confirmed = chrono::DateTime::parse_from_rfc3339(confirmed).unwrap();
     assert_eq!(confirmed, at);
+    check_retained_cap(&app, &pool, &handle, channel).await;
 
     pool.close().await;
     let (status, body) = local_get(&app, uri).await;
@@ -347,6 +348,55 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
         )
     );
     db.drop().await;
+}
+
+#[cfg(unix)]
+async fn check_retained_cap(
+    app: &Router,
+    pool: &sqlx::PgPool,
+    handle: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    channel: u64,
+) {
+    use crate::db::turns::TerminalOutcome;
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    use crate::services::queue::settle_v2_drops;
+    use poise::serenity_prelude::ChannelId;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let id = 8_000_000_000_000_340_602_u64;
+    let original = serde_json::from_value(json!({"author_id":1,"message_id":id,"source_message_ids":[id],
+        "channel_id":channel,"queued_generation":6,"text":"waiting"})).unwrap();
+    let origin = "G-retained";
+    let context = json!({"origin":"headless","source":"wake-watch","metadata":{"human_input":{"origin_id":origin}}});
+    handle.v2_admit_ticket_with_context(original, "cap".into(), context).await.unwrap();
+    let started = (chrono::Utc::now() - chrono::Duration::days(91)).timestamp_millis() as u64;
+    handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        let front = owner.front().ok_or("no front")?;
+        let hold = owner.hold_readiness(&front, "missing_launch", started)?;
+        assert_eq!(hold.due_at_ms, started + 600_000);
+        owner.tick(hold.due_at_ms)
+    }).await.unwrap();
+    let uri = "/agents/owed-agent/input-result?origin_id=G-retained";
+    let expected = json!({"ok":true,"contract":"input-result-v1","origin_id":origin,
+        "agent_id":"owed-agent","channel_id":channel.to_string(),"consumption":"retained",
+        "retained_reason":"readiness_cap: missing_launch","execution_id":null,"turn_id":null,"terminal":null});
+    assert_eq!(local_get(app, uri).await, (StatusCode::OK, expected.clone()));
+    settle_v2_drops(Some(pool), handle, "claude", ChannelId::new(channel)).await;
+    assert!(handle.v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops().is_empty())).await.unwrap());
+    assert_eq!(local_get(app, uri).await, (StatusCode::OK, expected.clone()));
+    crate::services::maintenance::jobs::db_retention::db_retention_job(pool, false).await.unwrap();
+    let archived: String = sqlx::query_scalar("SELECT retained_reason FROM turns_archive WHERE turn_id=$1")
+        .bind(format!("discord:{channel}:{id}")).fetch_one(pool).await.unwrap();
+    assert_eq!(archived, expected["retained_reason"].as_str().unwrap());
+    assert_eq!(local_get(app, uri).await, (StatusCode::OK, expected));
+    let execution = format!("discord:{channel}:7");
+    commit_receipt(pool, &execution, &channel.to_string(), "claude", "G-executed", TerminalOutcome::Failed, Some("owed-agent")).await;
+    let (status, failure) = local_get(app, "/agents/owed-agent/input-result?origin_id=G-executed").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(failure["consumption"], "consumed");
+    assert_eq!(failure["execution_id"], execution);
+    assert_eq!(failure["terminal"]["outcome"], "failed");
+    assert!(failure.get("retained_reason").is_none());
 }
 
 /// The body the agy headless codec reports as its terminal `Done`, from a real stream.

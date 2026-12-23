@@ -108,6 +108,13 @@ async fn result_body(
             execution_id,
         } => (channel_id.to_string(), execution_id, Value::Null),
         InputResult::Terminal(receipt) => {
+            if let Some(reason) = receipt.retained_reason.as_deref() {
+                return Ok(json!({
+                    "ok": true, "contract": CONTRACT, "origin_id": origin_id, "agent_id": agent_id,
+                    "channel_id": receipt.channel_id, "consumption": "retained", "retained_reason": reason,
+                    "execution_id": null, "turn_id": null, "terminal": null,
+                }));
+            }
             let details = terminal_details(pool, &receipt, agent_id).await?;
             let answer = details.answer.as_ref();
             (

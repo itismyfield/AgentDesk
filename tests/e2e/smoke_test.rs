@@ -1602,6 +1602,11 @@ mod fake_discord {
         .await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_thread_new_session_twice_pg() {
+        await_within(Scenario::agy_thread_http_clear_twice(), WAIT_CAP).await;
+    }
+
     async fn native_delivery_retires_held_input(provider: &'static str) {
         use crate::discord_mock::CHANNEL_ID;
         use adk_runtime::utils::discord::discord_token_hash;
