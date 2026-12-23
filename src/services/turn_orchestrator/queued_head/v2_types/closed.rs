@@ -123,3 +123,9 @@ impl Closed {
         });
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayEvidence {
+    pub(crate) held: std::collections::BTreeSet<u64>,
+    pub(crate) settled: std::collections::BTreeSet<u64>,
+}
