@@ -57,23 +57,16 @@ impl Owner {
         attempt: Option<&AttemptIdentity>,
     ) -> Option<Result<(), String>> {
         let mut next = self.snapshot.clone();
-        let (mut known, mut pending) = (false, false);
-        for entry in next
+        let entry = next
             .closed
             .refusals_mut()
             .filter(|r| &r.input.identity == identity && r.input.attempt.as_ref() == attempt)
-        {
-            known = true;
-            if !entry.notice.enqueued {
-                entry.notice.enqueued = true;
-                pending = true;
-                break;
-            }
+            .min_by_key(|r| r.notice.enqueued)?;
+        if entry.notice.enqueued {
+            return Some(Ok(()));
         }
-        if pending {
-            return Some(self.commit(next));
-        }
-        known.then_some(Ok(()))
+        entry.notice.enqueued = true;
+        Some(self.commit(next))
     }
 }
 

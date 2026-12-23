@@ -138,21 +138,16 @@ impl Owner {
     }
     pub fn attemptless_notice_enqueued(&mut self, identity: QueueIdentity) -> Result<(), String> {
         let mut next = self.snapshot.clone();
-        let mut known = false;
-        for retained in &mut next.retained_inputs {
-            if retained.input.identity == identity && retained.input.attempt.is_none() {
-                known = true;
-                if !retained.notice.enqueued {
-                    retained.notice.enqueued = true;
-                    return self.commit(next);
-                }
-            }
+        let kept = (next.retained_inputs.iter_mut())
+            .filter(|r| r.input.identity == identity && r.input.attempt.is_none())
+            .min_by_key(|r| r.notice.enqueued);
+        let known = kept.is_some();
+        if let Some(retained) = kept.filter(|r| !r.notice.enqueued) {
+            retained.notice.enqueued = true;
+            return self.commit(next);
         }
-        match self.refusal_told(&identity, None) {
-            Some(told) => told,
-            None if known => Ok(()),
-            None => Err("stale attemptless notice".into()),
-        }
+        let told = self.refusal_told(&identity, None);
+        told.unwrap_or_else(|| known.then_some(()).ok_or("stale attemptless notice".into()))
     }
 }
 
