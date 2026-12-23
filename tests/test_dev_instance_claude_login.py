@@ -93,6 +93,9 @@ class ClaudeLoginTests(TestCase):
     def test_log_capture_without_opt_in_does_not_read_or_create_any_file(self):
         from scripts.dev_instance import driver
         manifest = self.fixture.prepare()
+        root = Path(manifest['root'])
+        source = root/'logs/dcserver.stdout.log'
+        source.write_text('private diagnostic')
         before = self._prepare_golden(manifest)
         with patch.object(driver, '_open_parent', side_effect=AssertionError('must not read')):
             self.assertIsNone(driver.preserve_instance_log(manifest))
@@ -149,7 +152,14 @@ class ClaudeLoginTests(TestCase):
 
     def test_no_opt_in_preserves_original_prepare_files_and_environment_golden(self):
         manifest = self.fixture.prepare()
-        self.assertFalse(list(Path(manifest['root']).rglob('.claude.json')))
+        root = Path(manifest['root'])
+        profile = root/'home/.adk/profiles/claude/test-claude'
+        self.assertFalse(list(root.rglob('.claude.json')))
+        self.assertFalse(list(profile.iterdir()))
+        self.assertFalse(list((root/'credential').iterdir()))
+        env = child_environment(manifest, {})
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(profile))
+        self.assertNotIn('AGENTDESK_CLAUDE_PATH', env)
         self.assertEqual(self._prepare_golden(manifest), NO_OPT_IN_PREPARE_SHA256)
 
     def test_opt_in_binds_manifest_receipt_and_only_claude_catalog(self):
