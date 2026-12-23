@@ -9,9 +9,10 @@
 > preserve limits, reference handling, length-error summary fallback, and
 > enforced create nonces. Durable owner and receipt guards are unchanged.
 > Long manual messages still use the outer reservation to resume confirmed
-> chunks or upload the original text/image attachment. Discord terminal
-> rejections return 422; transient responses and uncertain receipts remain
-> retryable (500).
+> chunks or upload the original text/image attachment. The outbox receives
+> terminal Discord rejections as 422 and transient or uncertain outcomes as
+> 500. The separate HTTP status adapter for `/api/discord/send` can still
+> map an internal 422 to 500.
 >
 > 2026-12-17 (manual: #8813 removed DM delivery from the API, CLI and outbound transport.)
 > Stall alerts still mention the owner in the original channel or thread.
