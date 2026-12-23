@@ -95,7 +95,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | native preserve-stop | `discord/turn_stop/native_stop.rs:55-92`, `:195-281`, `codex_stop_delivery.rs:416` | source incarnation과 turn nonce를 함께 유지. buffered output이 있다고 legacy completion으로 강제 정리하지 않음 |
 | clear commit/retire | `discord/commands/control.rs:510-564`, `control/clear_teardown.rs:61-132`, `runtime_binding/codex_policy/clear_relaunch.rs:83-113`, `:205` | 기존 clear boundary/retirement commit 뒤 이전 prefix·baseline을 폐기; confirmed end가 없으면 retirement 권한 확대 금지 |
 | Terminate / teardown | `provider_teardown.rs:40-82`, `session_resume.rs` (`perform_resume_rebind`, `clear_resume_runtime_binding`), `discord/commands/control/clear_teardown.rs:139-201`, `discord/herdr_terminate.rs:223`, `:401` (HTTP 진입은 `src/server/routes/herdr_terminate.rs:40`) | 기존 clearance/execution exclusion만 사용. takeover용 오류가 새로운 kill/delete 허가가 되지 않음 |
-| writer cleanup transition | `tui_o/writer/transition_port.rs:115-179`, `tui_o/store/spool/transition.rs:1`, `writer/rotation/codex_end.rs:22-103` | candidate source가 current execution과 겹치면 막는 기존 판단 유지. Codex native end만 확인하며 Claude clear end를 첫 턴 E 권한으로 확대하지 않음 |
+| Codex 실행 종료 확인 | `writer/rotation/codex_end.rs:20-103` | 봉인된 종료 증거는 기록된 이전 source와 후속 source 사이의 전환에만 적용. Codex native end만 확인하며 Claude clear end를 첫 턴 E 권한으로 확대하지 않음 |
 | next input / turn mode | `tui_o/cutover/intake_route.rs:117-122`, `cutover.rs:81-120`, `channel_policy/adoption.rs:196-238` | commit만으로 두 번째 입력을 자동 해제하지 않음. native first-turn confirmation이 기존 hold 해제 조건 |
 | headless/process/remote | `tui_o/cutover/channel_gate.rs:186-208`, `writer/late_adopt/codex.rs:86` | fresh local Codex 범위 밖. 기존 원격/다른 provider 입력·body gate 변경 없음 |
 

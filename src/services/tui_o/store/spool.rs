@@ -64,6 +64,7 @@ impl From<&InitSource> for Cursor {
     }
 }
 
+mod collection;
 mod replay;
 mod retention;
 pub(super) use replay::rekey_segment_header;
@@ -984,8 +985,6 @@ impl ChannelStore {
         })
     }
 }
-
-mod transition;
 
 #[cfg(all(test, unix))]
 #[path = "spool_transition_tests.rs"]
