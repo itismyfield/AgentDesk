@@ -12,25 +12,31 @@ use axum::extract::{FromRequestParts, Path, Query};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::{Extension, Json};
+use poise::serenity_prelude::{self as serenity, ChannelId};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres};
 
+use adk_discord::services::discord::session_runtime::timed_channel_read;
+
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
 use super::respond::{Reply, ok, strict_body};
+use crate::app_state::AppState;
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::{
-    self, Cause, Project, ProjectError, ProjectInput, StopMode, control, events, invalid, missing,
-    pipelines,
+    self, Cause, Project, ProjectError, ProjectInput, StopMode, conflict, control, evals, events,
+    invalid, missing, pipelines,
 };
 use crate::domain::pipeline::{Catalog, Owner};
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,
 };
 
 pub type Body<T> = Result<Json<T>, JsonRejection>;
+type Bots = Option<Arc<dyn RoutineBotHttpPort>>;
 
 #[derive(Clone)]
 pub struct Site {
@@ -38,17 +44,18 @@ pub struct Site {
     config: Arc<Config>,
     dashboard: DashboardState,
     node: String,
+    bots: Bots,
 }
 
-impl Site {
-    pub fn new(pool: Option<PgPool>, config: Arc<Config>, node: Option<String>) -> Self {
-        let dashboard = DashboardState::new(pool.clone(), config.discord.owner_id);
-        let node = node.unwrap_or_default();
+impl<R: RoutineBotHttpPort + 'static> From<&AppState<R>> for Site {
+    fn from(state: &AppState<R>) -> Self {
+        let (pool, config) = (state.pg_pool.clone(), state.config.clone());
         Self {
+            dashboard: DashboardState::new(pool.clone(), config.discord.owner_id),
+            node: state.cluster_instance_id.clone().unwrap_or_default(),
+            bots: state.health_registry.clone().map(|bots| bots as _),
             pool,
             config,
-            dashboard,
-            node,
         }
     }
 }
@@ -56,6 +63,7 @@ impl Site {
 pub struct Scope {
     pool: PgPool,
     config: Arc<Config>,
+    bots: Bots,
 }
 
 impl FromRequestParts<Site> for Scope {
@@ -65,7 +73,8 @@ impl FromRequestParts<Site> for Scope {
         let pool = site.pool.clone();
         let pool = pool.ok_or_else(|| AppError::database("postgres pool unavailable"))?;
         let config = crate::config::snapshot().unwrap_or_else(|| site.config.clone());
-        Ok(Self { pool, config })
+        let bots = site.bots.clone();
+        Ok(Self { pool, config, bots })
     }
 }
 
@@ -156,11 +165,33 @@ impl Scope {
         let agent = agent.unwrap_or(&self.workspace(workspace)?.decision_agent);
         let channels = self.channels(agent).await?;
         let route = channels.map(|by| by.route(agent, &ProviderChoice::default()));
-        let channel = route.and_then(Result::ok).map(|route| route.channel);
-        if channel.is_some_and(|channel| channel_snowflake(&channel).is_some()) {
+        let route = route.and_then(Result::ok);
+        let route = route.and_then(|by| Some((by.provider, channel_snowflake(&by.channel)?)));
+        let found = match (&route, &self.bots) {
+            (Some((provider, channel)), Some(bots)) => {
+                let target = bots.input_target(provider.as_str(), *channel, false).await;
+                let unknown = |by| conflict("decision_target_unknown", format!("{by}"));
+                let target = target.map_err(|by| error(unknown(by)))?;
+                let (http, channel) = (&target.owner_http, ChannelId::new(*channel));
+                match timed_channel_read(http, channel, "decision_target").await {
+                    Ok(read) => read.guild().is_some_and(|by| by.parent_id.is_some()),
+                    Err(serenity::Error::Http(gone))
+                        if gone.status_code() == Some(StatusCode::NOT_FOUND) =>
+                    {
+                        false
+                    }
+                    Err(by) => return Err(error(unknown(by.into()))),
+                }
+            }
+            (route, _) => route.is_some(),
+        };
+        if found {
             return Ok(());
         }
-        let refused = invalid("decision_target_missing", "결정을 올릴 채널이 없습니다.");
+        let refused = invalid(
+            "decision_target_missing",
+            "결정을 올릴 채널과 그 채널의 카테고리가 있어야 합니다.",
+        );
         Err(error(refused.with_context("decision_agent", agent)))
     }
 }
@@ -350,6 +381,10 @@ pub async fn own(
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
     let to = (&*stage, body.owner);
+    if body.owner == Owner::Server {
+        let proven = evals::proven(&scope.pool, &scope.config.projects.judge_eval, &id, &stage);
+        proven.await.map_err(error)?;
+    }
     let workspaces = &scope.config.workspaces;
     let project = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await;
     Ok(ok(json!({"project": project.map_err(error)?})))

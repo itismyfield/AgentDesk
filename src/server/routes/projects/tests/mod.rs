@@ -1,4 +1,6 @@
+use std::fs::File;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -9,8 +11,16 @@ use tower::ServiceExt;
 use super::super::{AppState, domains};
 use super::error;
 use crate::config::{Config, set_agentdesk_root_for_test};
-use crate::db::projects::{conflict, invalid, missing, runs};
+use crate::db::projects::{conflict, invalid, missing};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::project_engine::retention::sweep;
+
+#[cfg(unix)]
+mod loops;
+#[cfg(unix)]
+mod waits;
+#[cfg(unix)]
+mod world;
 
 const TOKEN: &str = "projects-test-token";
 const FIXTURE: &str = include_str!("../../../../../tests/fixtures/pipeline/store.yaml");
@@ -19,6 +29,7 @@ struct Site {
     db: TestPostgresDb,
     pool: sqlx::PgPool,
     config: Arc<Config>,
+    state: AppState,
     app: Router,
 }
 
@@ -47,18 +58,25 @@ fn pipeline(name: &str) -> Value {
 
 impl Site {
     async fn open() -> Self {
+        Self::of(&serde_yaml::from_str(FIXTURE).unwrap()).await
+    }
+
+    async fn of(source: &Value) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::query(
             "INSERT INTO agents (id, name, provider, discord_channel_id)
-             VALUES ('lab-agent', 'Lab', 'claude', '4242'), ('mute', 'Mute', 'claude', NULL)",
+             VALUES ('lab-agent', 'Lab', 'claude', '4242'), ('mute', 'Mute', 'claude', NULL),
+                    ('loose', 'Loose', 'claude', '4343')",
         )
         .execute(&pool)
         .await
         .unwrap();
-        let source: Value = serde_yaml::from_str(FIXTURE).unwrap();
         let mut config = Config::default();
         config.server.auth_token = Some(TOKEN.into());
+        if let Some(port) = source["server"]["port"].as_u64() {
+            config.server.port = port as u16;
+        }
         config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
         config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
         let config = Arc::new(config);
@@ -71,11 +89,14 @@ impl Site {
             health_registry: None,
             cluster_instance_id: Some("here".into()),
         };
-        let app = domains::admin::router(state.clone()).with_state(state);
+        let app = domains::admin::router(state.clone())
+            .merge(domains::runtime::project_runs(state.clone()))
+            .with_state(state.clone());
         Self {
             db,
             pool,
             config,
+            state,
             app,
         }
     }
@@ -292,10 +313,12 @@ async fn an_item_goes_from_creation_to_done_over_http_pg() {
     let next = site.get("/projects/code/next?owner=coord").await;
     assert_eq!(next["next"][0]["stage_id"], "land");
     assert_eq!(site.get("/project-runs").await["runs"], json!([]));
-    let uid = ready["item"]["uid"].as_str().unwrap().parse().unwrap();
-    let workspaces = &site.config.workspaces;
-    let run = runs::claim(&site.pool, workspaces, uid, ("land", ""), "coord").await;
-    let run = run.unwrap().id;
+    let start = format!("{items}/fix/runs");
+    let start = async |stage: &str| site.send("POST", &start, json!({"stage": stage})).await;
+    start("none").await.refused(409, "stage_owned_by_server");
+    let claimed = start("land").await.json()["run"]["id"].take();
+    assert_eq!(start("land").await.json()["run"]["id"], claimed);
+    let run = claimed.as_str().unwrap();
     let path = format!("/project-runs/{run}/result");
     let report = json!({"report": {"status": "ok", "outputs": {"pr": 7}}});
     let odd = json!({"report": {"status": "ok", "outputs": {}}});
@@ -372,5 +395,71 @@ async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
         .raw(Method::GET, "/project-artifacts/x", false, Body::empty())
         .await;
     missing.refused(404, "artifact_missing");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn only_old_files_that_nothing_points_at_are_removed_pg() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = set_agentdesk_root_for_test(root.path());
+    let site = Site::open().await;
+    let mut files = pipeline("batched");
+    files["stages"][0]["outputs"] = json!({"pr": "file"});
+    let project = json!({"id": "doc", "workspace_id": "lab", "name": "문서", "status": "active"});
+    let body = json!({"project": project, "pipeline": files});
+    site.done("POST", "/projects", body).await;
+    let mut kept = Vec::new();
+    for name in ["made", "given", "pinned", "loose", "fresh"] {
+        let path = format!("/project-artifacts?name={name}");
+        let stored = site.raw(Method::PUT, &path, true, Body::from(name)).await;
+        let hash = stored.json()["artifact"]["hash"].take();
+        let file = hash.as_str().unwrap().trim_start_matches("sha256:");
+        kept.push((hash.clone(), root.path().join("artifacts").join(file)));
+    }
+    let owner = json!({"owner": "coord", "reason": "이관"});
+    site.done("PUT", "/projects/doc/stages/land/owner", owner)
+        .await;
+    let item = json!({
+        "id": "fix", "title": "고침", "priority": "1", "input": {"picture": kept[2].0},
+        "acceptance": [{"id": "done", "text": "된다"}]});
+    site.done("POST", "/projects/doc/items", item).await;
+    let start = json!({"stage": "land"});
+    let run = site
+        .done("POST", "/projects/doc/items/fix/runs", start)
+        .await;
+    let changed = json!({"expected_revision": 1, "input": {"picture": kept[1].0}});
+    site.done("PATCH", "/projects/doc/items/fix", changed).await;
+    let path = format!(
+        "/project-runs/{}/result",
+        run["run"]["id"].as_str().unwrap()
+    );
+    let report = json!({"report": {"status": "ok", "outputs": {"pr": kept[0].0}}});
+    site.done("POST", &path, report).await;
+    let logs = root.path().join("project-runs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let logs = ["old.log", "new.log"].map(|name| logs.join(name));
+    for log in &logs {
+        std::fs::write(log, "").unwrap();
+    }
+    let old = SystemTime::now() - Duration::from_secs(15 * 86_400);
+    let files = kept.iter().map(|(_, file)| file);
+    for file in files.clone().take(4).chain(&logs[..1]) {
+        let file = File::options().write(true).open(file).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    sqlx::query(
+        "UPDATE artifacts SET created_at = NOW() - INTERVAL '15 days' WHERE name <> 'fresh'",
+    )
+    .execute(&site.pool)
+    .await
+    .unwrap();
+    sweep(site.pool.clone()).await.unwrap();
+    let known: Vec<String> = sqlx::query_scalar("SELECT name FROM artifacts ORDER BY name")
+        .fetch_all(&site.pool)
+        .await
+        .unwrap();
+    assert_eq!(known, ["fresh", "given", "made", "pinned"]);
+    let left: Vec<_> = files.chain(&logs).map(|file| file.exists()).collect();
+    assert_eq!(left, [true, true, true, false, true, false, true]);
     site.close().await;
 }
