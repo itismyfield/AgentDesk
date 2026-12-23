@@ -1007,7 +1007,7 @@ mod tests {
         assert_eq!(persisted.watcher_owner_channel_id, Some(channel_id + 1));
         assert_eq!(
             persisted.effective_relay_owner_kind(),
-            RelayOwnerKind::Watcher
+            RelayOwnerKind::Unknown
         );
         assert_eq!(persisted.runtime_kind, Some(RuntimeHandoffKind::CodexTui));
         assert_eq!(

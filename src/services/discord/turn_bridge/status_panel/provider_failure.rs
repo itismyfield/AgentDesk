@@ -45,7 +45,7 @@ pub(super) async fn end_status_panel<G: TurnGateway + ?Sized>(
     };
     let text = failed_panel_text(started_at_unix);
     if *last_status_panel_text != text {
-        let surface = StatusPanelSurface::Gateway(shared, gateway);
+        let surface = StatusPanelSurface(shared, gateway);
         match surface.edit(channel_id, panel_id, &text).await {
             Ok(()) => {}
             Err(error) if status_panel_message_missing_error(&error) => return true,

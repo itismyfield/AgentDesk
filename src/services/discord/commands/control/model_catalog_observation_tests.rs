@@ -1,6 +1,11 @@
-use super::*;
+use std::path::Path;
+
+use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::commands::model_ui::build_model_picker_option_specs;
+use crate::services::discord::model_catalog::record_current_claude_model_answer;
 use crate::services::discord::model_catalog::with_test_claude_catalog_sources;
+use crate::services::discord::{ChannelId, SharedData, make_shared_data_for_tests};
+use crate::services::provider::ProviderKind;
 
 const SESSION: &str = "80360000-0000-4000-8000-000000000001";
 const MODEL: &str = "claude-fable-5-2";
@@ -16,16 +21,25 @@ fn options() -> Vec<crate::services::discord::commands::model_ui::ModelPickerOpt
     )
 }
 
-async fn observe(root: &Path, selector: &str, model: &str, error: bool, session: &str) {
-    let records = root.join("records");
-    std::fs::create_dir_all(&records).unwrap();
-    let record =
-        crate::services::claude_tui::hook_bundle::statusline::record_path(&records, SESSION);
-    std::fs::write(
-        record,
-        serde_json::json!({"session_id": SESSION, "written_at": 2.0}).to_string(),
-    )
-    .unwrap();
+const CHANNEL: u64 = 8_036_001;
+
+fn observe(root: &Path, selector: &str, model: &str, error: bool, session: &str) {
+    let shared = make_shared_data_for_tests();
+    shared
+        .overrides
+        .model_overrides
+        .insert(ChannelId::new(CHANNEL), selector.into());
+    apply(&shared, root, selector, model, error, session);
+}
+
+fn apply(
+    shared: &SharedData,
+    root: &Path,
+    selector: &str,
+    model: &str,
+    error: bool,
+    session: &str,
+) {
     let old = format!(
         "{}\n",
         serde_json::json!({"type":"assistant", "sessionId":SESSION,
@@ -37,36 +51,30 @@ async fn observe(root: &Path, selector: &str, model: &str, error: bool, session:
         "isApiErrorMessage":error, "message":{"model":model}});
     let transcript = root.join("transcript.jsonl");
     std::fs::write(&transcript, format!("{old}{foreign}\n{answer}\n")).unwrap();
-    let confirm = Confirm {
-        session: SESSION.to_string(),
-        requested_fast: None,
-        at: 1.0,
-        model: Some(ModelCheck {
-            requested: Some(selector.to_string()),
-            effort: None,
-            transcript: Some(transcript),
-            offset: old.len() as u64,
-        }),
-    };
-    let waits = Waits {
-        record: Duration::ZERO,
-        settle: Duration::ZERO,
-        poll: Duration::ZERO,
-        answer: Duration::ZERO,
-    };
-    confirm_notice(
-        &confirm,
-        &records,
-        || async { Some(SESSION.to_string()) },
-        &waits,
-    )
-    .await;
+    let file = std::fs::File::open(&transcript).unwrap();
+    let witness = (
+        old.len() as u64,
+        file.metadata().unwrap().len(),
+        SourceFileIdentity::from_open_file(&file),
+    );
+    if let Some(answer) = crate::services::claude::herdr_turn::first_model_answer_for_test(
+        &transcript,
+        SESSION,
+        witness,
+    ) {
+        record_current_claude_model_answer(
+            &shared.overrides.model_overrides,
+            ChannelId::new(CHANNEL),
+            selector,
+            &answer,
+        );
+    }
 }
 
 #[tokio::test]
 async fn model_catalog_observation_reaches_actual_model_picker() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    observe(root.path(), "fable", MODEL, false, SESSION).await;
+    observe(root.path(), "fable", MODEL, false, SESSION);
     let entries = options();
     let alias = entries.iter().find(|entry| entry.value == "fable").unwrap();
     assert_eq!(alias.label, format!("Fable · {MODEL}"));
@@ -85,7 +93,7 @@ async fn model_catalog_observation_reaches_actual_model_picker() {
                     &entry.value
                 ))
     );
-    observe(root.path(), "fable", "claude-fable-next", false, SESSION).await;
+    observe(root.path(), "fable", "claude-fable-next", false, SESSION);
     assert_eq!(
         options()
             .iter()
@@ -135,7 +143,7 @@ async fn model_catalog_observation_excludes_synthetic_errors_nonaliases_and_fore
         ("opusplan", MODEL, false, SESSION),
         ("fable", MODEL, false, "other-session"),
     ] {
-        observe(root.path(), selector, model, error, session).await;
+        observe(root.path(), selector, model, error, session);
         assert!(
             !path.exists(),
             "must exclude {selector} / {model} / error={error} / {session}"
@@ -157,7 +165,7 @@ fn gateway_file(path: &Path, models: serde_json::Value) {
 
 async fn observed_gateway_picker(shared: bool) {
     let root = crate::config::TestRuntimeRootGuard::new();
-    observe(root.path(), "fable", MODEL, false, SESSION).await;
+    observe(root.path(), "fable", MODEL, false, SESSION);
     let path = root.path().join("gateway.json");
     let mut models = (0..16)
         .map(|index| {
@@ -207,189 +215,40 @@ async fn model_catalog_observation_gateway_limit_keeps_new_full_id() {
     }
 }
 
-#[cfg(unix)]
 #[test]
-fn model_catalog_new_model_save_cancels_previous_observation_after_failed_launch() {
+fn model_catalog_new_model_save_refuses_a_predecessors_herdr_observation() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let config_path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &root.path().join("missing.yaml"),
+    let shared = make_shared_data_for_tests();
+    let channel = ChannelId::new(CHANNEL);
+    shared
+        .overrides
+        .model_overrides
+        .insert(channel, "fable".into());
+    shared
+        .overrides
+        .model_overrides
+        .insert(channel, "opus".into());
+    apply(&shared, root.path(), "fable", MODEL, false, SESSION);
+    assert!(
+        !root
+            .path()
+            .join("runtime/claude_model_observations.json")
+            .exists()
     );
-    let hosts = crate::config::session_hosts::force_for_test(None, &[]);
-    struct RestoreHosting;
-    impl Drop for RestoreHosting {
-        fn drop(&mut self) {
-            crate::services::provider_hosting::install_provider_hosting_config(
-                &crate::config::Config::default(),
-            );
-        }
-    }
-    let restore = RestoreHosting;
-    let mut config = crate::config::Config::default();
-    config.providers.insert(
-        "claude".into(),
-        crate::config::ProviderConfig {
-            tui_hosting: Some(true),
-            ..Default::default()
-        },
+    apply(
+        &shared,
+        root.path(),
+        "opus",
+        "claude-opus-next",
+        false,
+        SESSION,
     );
-    crate::services::provider_hosting::install_provider_hosting_config(&config);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(8_036_003);
-        let provider = ProviderKind::Claude;
-        let name = provider.build_tmux_session_name("model-catalog-recovery");
-        let tmux = crate::services::provider_teardown::test_support::FakeTmux::install(&name);
-        let discord = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-        shared.core.lock().await.sessions.insert(
-            channel,
-            crate::services::discord::DiscordSession {
-                session_id: Some(SESSION.to_string()),
-                memento_context_loaded: false,
-                selector_generation: 0,
-                memento_reflected: false,
-                current_path: Some(root.path().display().to_string()),
-                history: Vec::new(),
-                pending_uploads: Vec::new(),
-                cleared: false,
-                channel_id: Some(channel.get()),
-                channel_name: Some("model-catalog-recovery".into()),
-                category_name: None,
-                last_active: tokio::time::Instant::now(),
-                worktree: None,
-                born_generation: shared.restart.current_generation,
-            },
-        );
-        shared
-            .overrides
-            .model_overrides
-            .insert(channel, "fable".into());
-        shared
-            .settings
-            .write()
-            .await
-            .channel_model_overrides
-            .insert(channel.get().to_string(), "fable".into());
-        let transcript = root.path().join("recovery.jsonl");
-        std::fs::write(&transcript, "").unwrap();
-        spawn_with(
-            discord.http.clone(),
-            shared.clone(),
-            channel,
-            Confirm {
-                session: SESSION.to_string(),
-                requested_fast: None,
-                at: f64::MAX,
-                model: Some(ModelCheck {
-                    requested: Some("fable".into()),
-                    effort: None,
-                    transcript: Some(transcript.clone()),
-                    offset: 0,
-                }),
-            },
-            Waits {
-                record: Duration::ZERO,
-                settle: Duration::ZERO,
-                poll: Duration::from_millis(1),
-                answer: Duration::from_secs(900),
-            },
-        );
-        tokio::task::yield_now().await;
-        assert!(
-            running(channel),
-            "A waits before an assistant record exists"
-        );
-        tmux.mark_missing();
-        assert!(
-            crate::services::discord::commands::config::update_channel_model_override(
-                &shared,
-                "test-token",
-                channel,
-                &provider,
-                Some("sonnet".into())
-            )
-            .await
+    assert_eq!(
+        options()
+            .iter()
+            .find(|entry| entry.value == "opus")
             .unwrap()
-        );
-        assert!(
-            crate::services::discord::commands::config::claude_local_tui_relaunch_applies(
-                &provider,
-                channel,
-                &crate::services::session_host::host_decision::HostDecision::Tmux
-            )
-        );
-        assert!(
-            shared
-                .settings
-                .read()
-                .await
-                .channel_relaunch_pending
-                .contains(&channel.get().to_string())
-        );
-        assert!(matches!(
-            super::super::relaunch::pane_state(&shared, &provider, channel).await,
-            super::super::relaunch::PaneState::None
-        ));
-        assert!(
-            super::super::reset_provider_session_if_pending(
-                &discord.http,
-                &shared,
-                &provider,
-                channel,
-                channel,
-                None,
-            )
-            .await
-            .is_none()
-        );
-        assert!(
-            !shared
-                .settings
-                .read()
-                .await
-                .channel_relaunch_pending
-                .contains(&channel.get().to_string())
-        );
-        assert_eq!(
-            shared.core.lock().await.sessions[&channel]
-                .session_id
-                .as_deref(),
-            Some(SESSION)
-        );
-        std::fs::write(
-            &transcript,
-            format!(
-                "{}\n",
-                serde_json::json!({"type":"assistant", "sessionId":SESSION,
-            "message":{"model":"claude-sonnet-next"}})
-            ),
-        )
-        .unwrap();
-        tokio::time::advance(Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
-        let observations = root.path().join("runtime/claude_model_observations.json");
-        let saved = std::fs::read(&observations)
-            .ok()
-            .map(|raw| serde_json::from_slice::<serde_json::Value>(&raw).unwrap());
-        abort(channel);
-        assert!(
-            saved
-                .as_ref()
-                .is_none_or(|value| value.get("fable").is_none()),
-            "B response must not be recorded for A: {saved:?}"
-        );
-    });
-    drop(restore);
-    drop(hosts);
-    drop(config_path);
-    drop(hosting);
-    drop(root);
+            .label,
+        "Opus · claude-opus-next"
+    );
 }

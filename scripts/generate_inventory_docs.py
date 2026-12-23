@@ -107,13 +107,10 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "error.rs": "Shared HTTP error type with typed codes and JSON response helpers.",
     "eventbus.rs": "In-process broadcast event bus (history/replay/batching) shared by the WS server layer and background services without a service→server backflow.",
     "github/": "GitHub sync, issue triage, and Definition-of-Done mirroring.",
-    "high_risk_recovery.rs": "PG-only high-risk recovery tests for boot reconciliation and review refire paths.",
     "ke_auto_queue_test_host.rs": "Test-only host for dispatched session, campaign and transcript tests that use root-crate items.",
     "ke_services_test_host.rs": "Mounts KE service tests that use root and Discord fixtures.",
     "ke_services_unix_test_host.rs": "Mounts KE service tests under `cfg(all(test, unix))`.",
     "ke_routines_tests.rs": "Test-only host that declares KE routine and scheduled-message tests calling root-crate items.",
-    "krx_claude_tests.rs": "Shares the Claude Herdr first-input fixtures with KE, ROOT, and Discord tests.",
-    "krx_claude_tests/": "Test files moved out of KRX claude modules because they call root-crate items.",
     "krx_config_tests.rs": "Test-only host that declares KRX config/services tests calling root-crate items, so they leave the KRX crate.",
     "krx_config_tests/": "Test functions moved out of KRX config/services inline test modules because they call root-crate items.",
     "krx_config_unix_tests.rs": "Test-only host for KRX config tests (config_live_reload, test_instance) declared under cfg(all(test, unix)) that call root-crate items.",
@@ -1786,7 +1783,6 @@ def collect_workers() -> list[WorkerEntry]:
     restart_labels = {
         "SkipWhenDisabled": "skip_when_disabled",
         "LoopOwned": "loop_owned",
-        "RestartableWithBudget": "restartable_with_budget",
         "ManualProcessRestart": "manual_process_restart",
     }
     shutdown_labels = {

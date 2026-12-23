@@ -398,7 +398,15 @@ async fn herdr_launch_creates_nothing_unless_its_own_pending_commits_pg() {
             .execute(&pool)
             .await
             .unwrap();
-        seed_row(&pool, None).await;
+        let seed = match rival {
+            Rival::SecondLaunch => None,
+            Rival::ExplicitDelete => Some(wire(&record(
+                &owner,
+                "retired-before-rival",
+                HostedState::Retired,
+            ))),
+        };
+        seed_row(&pool, seed).await;
         let host = Arc::new(FakeHost::created("pane-1"));
         let rival_pool = pool.clone();
         let result = launch_herdr_session(

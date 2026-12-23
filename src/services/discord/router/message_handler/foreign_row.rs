@@ -323,6 +323,8 @@ mod tests {
         let _birth = runtime_store::allocate_and_publish_process_generation_for_tests(true);
         let channel = ChannelId::new(6_245_309);
         let message = MessageId::new(6_245_310);
+        let hosted = [(channel.get(), "node-a")];
+        let _hosts = crate::config::session_hosts::force_for_test(Some("node-a"), &hosted);
         let _owner = crate::services::tui_o::cutover::test_override::force_channels(&[(
             channel.get(),
             crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
@@ -360,6 +362,8 @@ mod tests {
         let provider = shared.provider.clone();
         let channel = ChannelId::new(6_245_301);
         let message = MessageId::new(6_245_302);
+        let hosted = [(channel.get(), "node-a")];
+        let _hosts = crate::config::session_hosts::force_for_test(Some("node-a"), &hosted);
         crate::services::discord::health::seed_external_turn_row_for_tests(
             &provider,
             channel.get(),
@@ -416,6 +420,8 @@ mod tests {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
+        let hosted = [(6_245_601, "node-a"), (6_245_602, "node-a")];
+        let _hosts = crate::config::session_hosts::force_for_test(Some("node-a"), &hosted);
         for (channel, blocked) in [(6_245_601, true), (6_245_602, false)] {
             let shared = crate::services::discord::make_shared_data_for_tests_with_storage(
                 blocked.then(|| pool.clone()),

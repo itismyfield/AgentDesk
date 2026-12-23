@@ -13,7 +13,7 @@
 \* (DialogDismissed); the held watch (first_input.rs probe, held_watch.rs) then wakes the owner.
 \* Policy "S0b" is that head; "Fixed" adds: the dialog is read by its structure (`dialog_open`) even
 \* without a readiness proof, a footer-only overlay stays a plain screen, and only the Herdr first
-\* input settles an older execution's missing source (tmux warm follow-up keeps `Waits`).
+\* input settles an older execution's missing source.
 \* #8128 U: the session's own turn (terminal input, background task-notification) runs while the
 \* front waits on a restored source with no proof. It moves the transcript (own_moved) or shows on the
 \* screen over unchanged bytes (own_screen). Before/S0b/Fixed end that wait Unproven: Refused, the body
@@ -48,7 +48,7 @@ CONSTANTS Policy, Scenario, Mutant
 
 ASSUME Policy \in {"Before", "S0b", "Fixed", "U", "Row", "Unwind", "SessionPaused"}
 ASSUME Scenario \in {"source_none", "fence", "unread", "healthy", "launching", "dialog",
-                      "dialog_stays", "dialog_unproven", "overlay", "tmux_lost",
+                      "dialog_stays", "dialog_unproven", "overlay",
                       "own_moved", "own_screen", "own_restart", "own_stop", "own_clear",
                       "quiet_idle", "racer", "racer_restart", "keyed_hold", "racer_native",
                       "session_paused"}
@@ -88,15 +88,13 @@ PausedModal == screen = "session_paused" /\ Policy = "SessionPaused"
 
 launch == IF Scenario = "launching" THEN "this" ELSE "before"
 
-\* The wait's caller: the tmux warm follow-up (wait.rs `prepare`) or the Herdr first input.
-caller == IF Scenario = "tmux_lost" THEN "tmux" ELSE "herdr"
 
 Init ==
     /\ ResetWatch
     /\ queued = "held"
     /\ wake = TRUE
     /\ turns = 0
-    /\ source = IF Scenario \in {"source_none", "launching", "tmux_lost"} THEN "none" ELSE "ok"
+    /\ source = IF Scenario \in {"source_none", "launching"} THEN "none" ELSE "ok"
     /\ fence = IF Scenario = "fence" THEN "open" ELSE "none"
     /\ screen = CASE Scenario = "unread" -> "unread"
                   [] Scenario = "dialog_unproven" -> "dialog"
@@ -154,12 +152,11 @@ CauseOf ==
 Clear == screen \in {"empty", "overlay"} \/ (screen = "session_paused" /\ ~PausedModal)
 
 \* Only a causeless wait settles: a lost source of an execution older than this run, for the Herdr
-\* caller (S0b settled it for tmux too), or an unproven idle source (unchanged since base).
+\* or an unproven idle source (unchanged since base).
 Settles(c) ==
     \/ /\ (Policy = "S0b" \/ FixedLike)
        /\ c = "NoSource"
        /\ (launch = "before" \/ Mutant = "SettleAnyNoSource")
-       /\ (caller = "herdr" \/ Policy = "S0b")
     \/ c \in {"Unproven", "UnprovenTurn"}
 
 \* #8441 herdr_unsent_unwind: only the row of an attempt whose token shows Unsubmitted and Untouched
@@ -455,8 +452,6 @@ SettleOnlyCauseless == queued = "settled" => cause \in {"NoSource", "Unproven"}
 \* An answer that only names an `Esc to cancel` footer over an empty composer is no dialog.
 OverlayNotModal == screen = "overlay" => cause # "Modal"
 
-\* The tmux warm follow-up keeps waiting on a lost source; it is never settled (tmux_lost configs).
-TmuxKeepsWaits == caller = "tmux" => queued # "settled"
 
 \* A front held under a dialog says so (S0b dialog configs).
 DialogNamed ==

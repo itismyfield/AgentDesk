@@ -41,7 +41,6 @@ MANIFEST = REPO_ROOT / "scripts" / "hotfile_ratchet.toml"
 PIN_POLICY_METADATA = frozenset(("scripts/hotfile_ratchet.toml", HISTORY_REL_PATH))
 BLOB_HEADER = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64}) blob ([0-9]+)\n")
 REQUIRED_HOTFILES = (
-    "src/services/discord/tmux_watcher.rs",
     "src/services/discord/tui_prompt_relay.rs",
     "src/services/discord/turn_bridge/mod.rs",
 )
@@ -126,11 +125,12 @@ def pin_transfers(base: str, candidate: str, prior_caps: dict[str, int],
     if not exists:
         raise ValueError("candidate hotfile manifest is missing")
     candidate_caps = parse_cap_table(candidate_text, "hotfile_ratchet")
+    retired = parse_cap_table(candidate_text, "retired")
     transferred = {}
     for source in sorted(removed):
         targets = [target for code, old, target in rows if old == source and code in "RC"]
         if not targets:
-            if uncertain_targets or ("D", source, source) not in rows:
+            if ("D", source, source) not in rows or (uncertain_targets and source not in retired):
                 raise ValueError(f"uncertain hotfile retirement or movement: {source}")
             print(f"OK: retired hotfile: {source} (candidate {candidate}).")
             continue

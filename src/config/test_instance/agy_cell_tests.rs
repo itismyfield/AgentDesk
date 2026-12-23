@@ -241,6 +241,27 @@ fn codex_slot_declaration_rejects_mismatched_metadata_and_receipt() {
     receipt["codex_login"] = login.clone();
     std::fs::write(&receipt_path, receipt.to_string()).unwrap();
     assert!(load().is_ok());
+    let release = ".codex/packages/standalone/releases/0.179.0/bin/codex";
+    for (path, valid) in [
+        (host.join(release), true),
+        (host.join("other").join(release), false),
+        (host.join(".codex/tmp/codex"), false),
+        (host.join(release).with_file_name("codex-wrapper"), false),
+        (
+            host.join(".codex/packages/standalone/releases/.cache/bin/codex"),
+            false,
+        ),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(&cli, &path).unwrap();
+        manifest["codex_login"]["cli"] = json!(path);
+        receipt["codex_login"]["cli"] = json!(path);
+        std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+        std::fs::write(&receipt_path, receipt.to_string()).unwrap();
+        assert_eq!(load().is_ok(), valid, "{path:?}");
+    }
+    manifest["codex_login"] = login.clone();
+    receipt["codex_login"] = login.clone();
     for (field, value) in [
         ("login_home", json!(host.join(".codex"))),
         ("codex_home", json!(login_home)),

@@ -117,7 +117,6 @@ struct Host {
     blocker_anchor: u64,
     _workspace: tempfile::TempDir,
     _routing: crate::config::TestEnvVarGuard,
-    _ready: crate::config::TestEnvVarGuard,
     _config: crate::config::TestEnvVarGuard,
     _root: crate::config::TestRuntimeRootGuard,
 }
@@ -141,11 +140,6 @@ async fn blocked_host(channel: u64) -> Host {
         "ADK_INTAKE_ROUTING_MODE",
         "disabled".as_ref(),
     );
-    // No tmux host backs this fixture; the hosted-TUI probe would otherwise park every kickoff.
-    let ready = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "ADK_TEST_CODEX_PROMOTE_READY",
-        "1".as_ref(),
-    );
     let boot = serde_json::from_value(serde_json::json!({"server": {}, "agents": [], "providers": {"claude": {"tui_hosting": false}}})).unwrap();
     crate::services::tui_o::channel_policy::install(&boot).unwrap();
     crate::services::provider_hosting::install_provider_hosting_config(&boot);
@@ -164,7 +158,7 @@ async fn blocked_host(channel: u64) -> Host {
     {
         let mut core = shared.core.lock().await;
         let session = core.sessions.get_mut(&channel).unwrap();
-        session.channel_name = Some(format!("start-placeholder-{channel}"));
+        session.channel_name = None;
         session.current_path = Some(workspace.path().display().to_string());
     }
     let provider = ProviderKind::Claude;
@@ -193,7 +187,6 @@ async fn blocked_host(channel: u64) -> Host {
         blocker_anchor,
         _workspace: workspace,
         _routing: routing,
-        _ready: ready,
         _config: config,
         _root: root,
     }

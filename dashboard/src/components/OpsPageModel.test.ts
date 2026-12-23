@@ -44,7 +44,6 @@ describe("public-only health", () => {
     const cards = buildSignalCards(
       {
         status: "degraded",
-        watcher_count: 2,
         providers: ["claude", "codex", "gemini"].map((name) => ({
           name,
           connected: false,
@@ -57,7 +56,8 @@ describe("public-only health", () => {
       },
       true,
     );
-    const watchers = cards.find((c) => c.key === "active_watchers");
-    expect(watchers?.note).toBe("프로바이더 0/3개 연결");
+    const connectivity = cards.find((c) => c.key === "connected_providers");
+    expect(connectivity?.rawValue).toBe(0);
+    expect(connectivity?.note).toBe("프로바이더 0/3개 연결");
   });
 });

@@ -190,8 +190,6 @@ fn invoke(
             None,
             None,
             None,
-            None,
-            false,
         ),
         "claude" => crate::services::claude::execute_command_streaming(
             "probe",
@@ -201,7 +199,6 @@ fn invoke(
             None,
             None,
             Some(token),
-            None,
             None,
             None,
             None,

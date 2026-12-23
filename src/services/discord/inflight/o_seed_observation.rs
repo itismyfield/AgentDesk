@@ -1,7 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
-use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::provider::ProviderKind;
 
 type Key = (String, u64);
@@ -11,13 +10,6 @@ pub struct Snapshot {
     pub writable_inflight_load_calls: usize,
     pub readonly_inflight_load_calls: usize,
     pub compatibility_backfill_attempts: usize,
-    pub legacy_prefix_restore_calls: usize,
-    pub(in crate::services::discord) decoded_source_chunks: usize,
-    pub watcher_initialization_observed: bool,
-    pub stream_decoder_initialization_observed: bool,
-    pub decoded_chunks: Vec<String>,
-    pub source_reads: Vec<(u64, u64)>,
-    pub parser_responses: Vec<String>,
     pub(in crate::services::discord) events: BTreeMap<&'static str, usize>,
 }
 
@@ -27,14 +19,6 @@ impl Snapshot {
     }
 
     fn since(&self, baseline: &Self) -> Self {
-        let events: BTreeMap<_, _> = self
-            .events
-            .iter()
-            .filter_map(|(event, count)| {
-                let count = count - baseline.event_count(event);
-                (count > 0).then_some((*event, count))
-            })
-            .collect();
         Self {
             writable_inflight_load_calls: self.writable_inflight_load_calls
                 - baseline.writable_inflight_load_calls,
@@ -42,25 +26,14 @@ impl Snapshot {
                 - baseline.readonly_inflight_load_calls,
             compatibility_backfill_attempts: self.compatibility_backfill_attempts
                 - baseline.compatibility_backfill_attempts,
-            legacy_prefix_restore_calls: self.legacy_prefix_restore_calls
-                - baseline.legacy_prefix_restore_calls,
-            decoded_source_chunks: self.decoded_source_chunks - baseline.decoded_source_chunks,
-            watcher_initialization_observed: events.contains_key("watcher_initialized"),
-            stream_decoder_initialization_observed: events.contains_key("decoder_initialized"),
-            decoded_chunks: self
-                .decoded_chunks
+            events: self
+                .events
                 .iter()
-                .skip(baseline.decoded_chunks.len())
-                .cloned()
+                .filter_map(|(event, count)| {
+                    let count = count - baseline.event_count(event);
+                    (count > 0).then_some((*event, count))
+                })
                 .collect(),
-            source_reads: self.source_reads[baseline.source_reads.len()..].to_vec(),
-            parser_responses: self
-                .parser_responses
-                .iter()
-                .skip(baseline.parser_responses.len())
-                .cloned()
-                .collect(),
-            events,
         }
     }
 }
@@ -69,7 +42,7 @@ impl Snapshot {
 struct Observations {
     process: Snapshot,
     keys: HashMap<Key, Snapshot>,
-    sources: HashMap<Key, Option<SourceFileIdentity>>,
+    guarded: HashSet<Key>,
 }
 
 static OBSERVATIONS: LazyLock<Mutex<Observations>> = LazyLock::new(Mutex::default);
@@ -85,27 +58,14 @@ impl Guard {
         let key = (provider.as_str().to_owned(), channel_id);
         let mut observations = OBSERVATIONS.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
-            !observations.sources.contains_key(&key),
+            observations.guarded.insert(key.clone()),
             "overlapping observation guards"
         );
-        observations.sources.insert(key.clone(), None);
         Self {
             key_baseline: observations.keys.get(&key).cloned().unwrap_or_default(),
             process_baseline: observations.process.clone(),
             key,
         }
-    }
-
-    pub fn register_source(&self, path: &std::path::Path) {
-        let file = std::fs::File::open(path).expect("open observed source");
-        let source = SourceFileIdentity::from_open_file(&file);
-        assert_ne!(source, SourceFileIdentity::Unavailable);
-        *OBSERVATIONS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .sources
-            .get_mut(&self.key)
-            .expect("active observation guard") = Some(source);
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -129,7 +89,7 @@ impl Drop for Guard {
         OBSERVATIONS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .sources
+            .guarded
             .remove(&self.key);
     }
 }
@@ -184,70 +144,5 @@ pub(super) fn backfill_attempt(provider: &ProviderKind, channel_id: u64) {
 pub fn record_event(provider: &ProviderKind, channel_id: u64, event: &'static str) {
     update(provider, channel_id, |s| {
         *s.events.entry(event).or_default() += 1;
-        s.watcher_initialization_observed |= event == "watcher_initialized";
-        s.stream_decoder_initialization_observed |= event == "decoder_initialized";
     });
 }
-
-pub(in crate::services::discord) fn watcher_initialized(provider: &ProviderKind, channel_id: u64) {
-    record_event(provider, channel_id, "watcher_initialized");
-}
-
-pub(in crate::services::discord) fn decoder_initialized(provider: &ProviderKind, channel_id: u64) {
-    record_event(provider, channel_id, "decoder_initialized");
-}
-
-pub(in crate::services::discord) fn prefix_restore(provider: &ProviderKind, channel_id: u64) {
-    update(provider, channel_id, |s| s.legacy_prefix_restore_calls += 1);
-}
-
-pub(in crate::services::discord) fn record_parser_response(
-    provider: &ProviderKind,
-    channel_id: u64,
-    response: &str,
-) {
-    update(provider, channel_id, |s| {
-        s.parser_responses.push(response.to_owned())
-    });
-}
-
-pub(in crate::services::discord) fn source_decoded(source: SourceFileIdentity, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    let mut observations = OBSERVATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    observations.process.decoded_source_chunks += 1;
-    let keys: Vec<_> = observations
-        .sources
-        .iter()
-        .filter_map(|(key, identity)| (*identity == Some(source)).then_some(key.clone()))
-        .collect();
-    for key in keys {
-        let keyed = observations.keys.entry(key).or_default();
-        keyed.decoded_source_chunks += 1;
-        keyed.decoded_chunks.push(text.to_owned());
-    }
-}
-
-pub(in crate::services::discord) fn source_read(
-    provider: &ProviderKind,
-    channel_id: u64,
-    source: SourceFileIdentity,
-    start: u64,
-    end: u64,
-) {
-    let key = (provider.as_str().to_owned(), channel_id);
-    let mut observations = OBSERVATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    if end > start && observations.sources.get(&key) == Some(&Some(source)) {
-        observations
-            .keys
-            .entry(key)
-            .or_default()
-            .source_reads
-            .push((start, end));
-    }
-}
-
-#[path = "o_seed_observation/terminal_barrier_test.rs"]
-mod terminal_barrier;
-pub(in crate::services::discord) use terminal_barrier::terminal_checkpoint;
