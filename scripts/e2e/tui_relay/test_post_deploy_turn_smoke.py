@@ -1346,7 +1346,7 @@ exit "$rc"
 
 
 class ParallelTurnWorkersTest(unittest.TestCase):
-    def test_parent_signal_waits_for_both_workers_before_cleanup(self):
+    def test_parent_signal_keeps_both_workers_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for scenario in ("E-50", "E-51"):
@@ -1354,16 +1354,17 @@ class ParallelTurnWorkersTest(unittest.TestCase):
             script = r"""
 set -euo pipefail
 . "$1"
-POST_DEPLOY_SMOKE_TMP_DIR=$2
+POST_DEPLOY_SMOKE_TMP_DIR=$2 POST_DEPLOY_SMOKE_EVIDENCE=$2/evidence
 POST_DEPLOY_SMOKE_RELAY_CELL=claude-tui
 POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=222
 POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-tui
-trap '[ -f "$POST_DEPLOY_SMOKE_TMP_DIR/E-50.done" ] && [ -f "$POST_DEPLOY_SMOKE_TMP_DIR/E-51.done" ] || exit 1; exit 143' TERM
+: > "$2/evidence"; echo resolved > "$2/turn.E-51.resolve"
+trap 'exit 143' TERM
 exec 3>&1
 _post_deploy_smoke_capture_turn() {
     printf '%s\n' "$2" >&3
     IFS= read -r release < "$POST_DEPLOY_SMOKE_TMP_DIR/$2.release"
-    : > "$POST_DEPLOY_SMOKE_TMP_DIR/$2.done"
+    echo "$2" > "$1.evidence"
 }
 _post_deploy_smoke_parallel_turns 333
 """
@@ -1383,7 +1384,7 @@ _post_deploy_smoke_parallel_turns 333
                         process.wait(timeout=0.5)
                     (root / f"{scenario}.release").write_text("finish\n")
                 _, stderr = process.communicate(timeout=5)
-                self.assertEqual(process.returncode, 143, stderr)
+                self.assertEqual((process.returncode, (root / "evidence").read_text()), (143, "E-50\nresolved\nE-51\n"), stderr)
             finally:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
