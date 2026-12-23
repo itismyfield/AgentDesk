@@ -1,7 +1,7 @@
 {
   "src/domain/file_sync.rs": 1,
   "src/domain/outbound/key.rs": 2,
-  "src/domain/outbound/result.rs": 3,
+  "src/domain/outbound/result.rs": 1,
   "src/lib.rs": 1,
   "src/services/claude/herdr_turn.rs": 1,
   "src/services/claude/herdr_turn/first_input.rs": 2,
