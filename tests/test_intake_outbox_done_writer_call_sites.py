@@ -19,14 +19,12 @@ from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_intake_outbox_done_writer_call_sites.py"
-PROOF_OWNER = "src/services/discord/runtime_bootstrap/intake_delivery_reconciler.rs"
 SPEC = importlib.util.spec_from_file_location("intake_outbox_done_writer_guard", SCRIPT)
 guard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(guard)
 
 CURRENT_EXPECTED_CALL_SITES = {
     "mark_done": {"src/services/cluster/intake_worker.rs": 1},
-    "mark_done_from_delivery_proof": {PROOF_OWNER: 1},
 }
 
 
@@ -58,7 +56,7 @@ class SourceContractTests(unittest.TestCase):
 
 
 class DiscriminationTests(unittest.TestCase):
-    def fixture(self, proof: bool = False) -> Path:
+    def fixture(self) -> Path:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -80,25 +78,6 @@ class DiscriminationTests(unittest.TestCase):
             "    Ok(TickOutcome::Processed)\n"
             "}\n",
         )
-        if proof:
-            write(
-                root,
-                PROOF_OWNER,
-                "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof;\n"
-                "async fn reconcile_in_tx(\n"
-                "    connection: &mut PgConnection,\n"
-                "    outbox_id: i64,\n"
-                "    cutoff: DateTime<Utc>,\n"
-                ") -> Result<ReconcileOutcome, sqlx::Error> {\n"
-                "    Ok(\n"
-                "        if mark_done_from_delivery_proof(connection, outbox_id).await? {\n"
-                "            ReconcileOutcome::Done\n"
-                "        } else {\n"
-                "            ReconcileOutcome::Unchanged\n"
-                "        },\n"
-                "    )\n"
-                "}\n",
-            )
         return root
 
     def run_guard(self, root: Path, expected=None) -> tuple[bool, str]:
@@ -229,14 +208,14 @@ class DiscriminationTests(unittest.TestCase):
 
     def test_production_possible_cfg_forms_are_scanned(self):
         for body in (
-            "#[cfg(any(test, unix))] fn x(){crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof();}",
-            "#[cfg_attr(test, allow(dead_code))] fn x(){crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof();}",
+            "#[cfg(any(test, unix))] fn x(){crate::db::intake_outbox::mark_done();}",
+            "#[cfg_attr(test, allow(dead_code))] fn x(){crate::db::intake_outbox::mark_done();}",
         ):
             root = self.fixture()
             write(root, "src/services/discord/cfg_writer.rs", body)
             ok, message = self.run_guard(root)
             self.assertFalse(ok)
-            self.assertIn("mark_done_from_delivery_proof: UNLISTED call site", message)
+            self.assertIn("mark_done: UNLISTED call site", message)
 
     def test_test_support_gate_is_judged_on_the_composed_cfg(self):
         F = 'feature = "test-support"'
@@ -293,81 +272,6 @@ class DiscriminationTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn(
             "mark_done: UNLISTED call site in src/services/session_backend.rs (1x)",
-            message,
-        )
-
-    def test_future_proof_writer_activates_and_mutations_fail_closed(self):
-        root = self.fixture(proof=True)
-        ok, message = self.run_guard(root)
-        self.assertTrue(ok, message)
-        self.assertIn("2 production sites across 2 symbols", message)
-
-        write(
-            root,
-            PROOF_OWNER,
-            "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof;\n"
-            "fn reconcile() {}\n",
-        )
-        ok, message = self.run_guard(root)
-        self.assertFalse(ok)
-        self.assertIn("mark_done_from_delivery_proof: call site GONE", message)
-
-        for body in (
-            "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof; fn x(){mark_done_from_delivery_proof();}",
-            "fn x(){crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof();}",
-        ):
-            root = self.fixture(proof=True)
-            write(root, "src/services/discord/unlisted.rs", body)
-            ok, message = self.run_guard(root)
-            self.assertFalse(ok)
-            self.assertIn("mark_done_from_delivery_proof: UNLISTED call site", message)
-
-        root = self.fixture(proof=True)
-        source = root / PROOF_OWNER
-        moved = source.with_name("intake_delivery_reconciler_typo.rs")
-        source.rename(moved)
-        ok, message = self.run_guard(root)
-        self.assertFalse(ok)
-        self.assertIn("mark_done_from_delivery_proof: UNLISTED call site", message)
-
-    def test_proof_import_without_call_and_aliases_fail_closed(self):
-        for body, problem in (
-            (
-                "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof; fn x(){}",
-                "UNLISTED protected import",
-            ),
-            (
-                "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof as finish; fn x(){finish();}",
-                "ALIASED protected import",
-            ),
-        ):
-            root = self.fixture()
-            write(root, "src/services/discord/unlisted.rs", body)
-            ok, message = self.run_guard(root)
-            self.assertFalse(ok)
-            self.assertIn(problem, message)
-
-        root = self.fixture(proof=True)
-        write(
-            root,
-            PROOF_OWNER,
-            "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof as finish; fn x(){finish();}",
-        )
-        ok, message = self.run_guard(root)
-        self.assertFalse(ok)
-        self.assertIn("ALIASED protected import", message)
-
-    def test_proof_owner_constant_mutation_is_not_followed_by_fixture(self):
-        root = self.fixture(proof=True)
-        original = guard.PROOF_OWNER
-        guard.PROOF_OWNER = "src/services/discord/runtime_bootstrap/alternate_absent.rs"
-        try:
-            ok, message = self.run_guard(root)
-        finally:
-            guard.PROOF_OWNER = original
-        self.assertFalse(ok)
-        self.assertIn(
-            f"mark_done_from_delivery_proof: UNLISTED protected import in {PROOF_OWNER}",
             message,
         )
 

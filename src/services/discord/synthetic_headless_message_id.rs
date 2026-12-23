@@ -7,10 +7,7 @@
 pub const SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR: u64 =
     crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
 
-/// Raw `u64` form of `turn_bridge::is_synthetic_headless_message_id`.
-pub fn is_synthetic_headless_message_id_raw(value: u64) -> bool {
-    value >= SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR
-}
+pub use crate::services::tui_input::input_key::is_synthetic_headless_message_id_raw;
 
 /// First id of the internal headless turn range; such ids name no Discord message.
 pub const INTERNAL_MESSAGE_ID_START: u64 = 9_000_000_000_000_000_000;
