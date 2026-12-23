@@ -324,12 +324,8 @@ fn pg_codex_native_configured_herdr_sweep_retires_aged_backlog() {
         );
         let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
         rig.show_panes(&["w1-1"]);
-        let _registry = rig.registry_as_on_this_thread(
-            "test-node",
-            "test-node-endpoint",
-            rig.socket(),
-            "agentdesk",
-        );
+        let _registry =
+            rig.registry_as_on_this_thread("test-node", "test-node-endpoint", "agentdesk");
         runtime.block_on(async {
             let db=crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool=db.connect_and_migrate().await;

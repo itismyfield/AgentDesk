@@ -30,7 +30,6 @@ use super::herdr::contract::{
     self, CloseEffect, ForegroundProcesses, HerdrTransport, ServerWitness, WriteAdmission,
 };
 use super::herdr::model::{HerdrCall, HerdrEndpoint, HerdrRequest};
-use super::herdr::observe::{self, RestoreResume, RestoreUnverified};
 use super::herdr::pane_probe::{self, EvidenceGap, HostOs, PaneProcesses, ProbeRequest, ProcessOs};
 use super::herdr::policy::Unverified;
 use super::herdr::policy::permit::{ExistingMutationEvidence, ExistingMutationPermit};
@@ -47,9 +46,6 @@ use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HerdrGateRefusal {
     AdmissionStopped(StopCause),
-    /// The server resumes agents when it restores.
-    RestoreOn,
-    RestoreUnverified(RestoreUnverified),
     PolicyUnverified(Unverified),
     /// The row holds no Pending or Bound execution with a location and launch evidence.
     NoStoredExecution,
@@ -67,7 +63,6 @@ pub enum HerdrGateRefusal {
     OtherNonce,
     RootReplaced,
     ProviderReplaced,
-    TerminateUnsupportedServer,
     MutationBusy,
     ExecutionClosing,
 }
@@ -279,7 +274,6 @@ struct PaneGate {
     nonce: String,
     logical_key: String,
     expected: Option<ExpectedExecution>,
-    read_restore: fn(&dyn HerdrTransport, &HerdrEndpoint) -> RestoreResume,
     evidence: Result<ExistingMutationEvidence, Unverified>,
     os: Arc<dyn ProcessOs>,
     next_id: AtomicU64,
@@ -316,11 +310,6 @@ impl PartialEq for HerdrTarget {
 
 impl Eq for HerdrTarget {}
 
-/// E7 over the production OS reads.
-fn read_restore_off(transport: &dyn HerdrTransport, endpoint: &HerdrEndpoint) -> RestoreResume {
-    observe::read_restore_resume(transport, endpoint)
-}
-
 /// The stored location names exactly this endpoint.
 pub(super) fn on_endpoint(location: &HostedLocation, endpoint: &HerdrEndpoint) -> bool {
     location.execution_node == endpoint.execution_node()
@@ -342,35 +331,16 @@ impl HerdrTarget {
         transport: Arc<dyn HerdrTransport>,
         stored: &HostedExecution,
     ) -> Option<Self> {
-        Self::new(endpoint, transport, stored)
-    }
-
-    /// A Pending or Bound execution with launch evidence, located on `endpoint`; no I/O.
-    pub(crate) fn new(
-        endpoint: HerdrEndpoint,
-        transport: Arc<dyn HerdrTransport>,
-        stored: &HostedExecution,
-    ) -> Option<Self> {
-        Self::new_with_evidence(
+        Self::new_with_evidence_result(
             endpoint,
             transport,
             stored,
-            ExistingMutationEvidence::default(),
+            Ok(ExistingMutationEvidence::default()),
         )
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn new_with_evidence_for_test(
-        endpoint: HerdrEndpoint,
-        transport: Arc<dyn HerdrTransport>,
-        stored: &HostedExecution,
-        evidence: ExistingMutationEvidence,
-    ) -> Option<Self> {
-        Self::new_with_evidence(endpoint, transport, stored, evidence)
-    }
-
-    /// Evidence is loaded by the async owner; judging never queries its store.
-    pub(crate) fn new_with_evidence(
         endpoint: HerdrEndpoint,
         transport: Arc<dyn HerdrTransport>,
         stored: &HostedExecution,
@@ -410,7 +380,6 @@ impl HerdrTarget {
             nonce: stored.execution_nonce.clone(),
             logical_key: stored.owner.logical_key.clone(),
             expected: stored.expected.clone(),
-            read_restore: read_restore_off,
             evidence,
             os: Arc::new(HostOs),
             next_id: AtomicU64::new(1),
@@ -433,17 +402,9 @@ impl HerdrTarget {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn with_reads(
-        self,
-        read_restore: fn(&dyn HerdrTransport, &HerdrEndpoint) -> RestoreResume,
-        os: Arc<dyn ProcessOs>,
-    ) -> Self {
+    pub fn with_reads(self, os: Arc<dyn ProcessOs>) -> Self {
         let gate = Arc::try_unwrap(self.0).unwrap_or_else(|_| panic!("unshared target"));
-        Self(Arc::new(PaneGate {
-            read_restore,
-            os,
-            ..gate
-        }))
+        Self(Arc::new(PaneGate { os, ..gate }))
     }
 
     /// Test seam: holds this pane's execution fence for `mutation` until the guard drops.
@@ -597,7 +558,7 @@ impl HerdrTarget {
             PinnedClose::PlacedRecovery(admission) => Some(admission),
         };
         #[cfg(any(test, feature = "test-support"))]
-        if self.0.endpoint.mode() == crate::config::session_hosts::EndpointMode::UserDefault {
+        {
             super::herdr::policy::permit::EVENTS.with(|events| events.borrow_mut().push("Close"));
         }
         let result = deliver_close(self.0.transport.as_ref(), &judged.witness, &call, admission);
@@ -1056,40 +1017,27 @@ impl PaneGate {
             }
             _ => return Err(HerdrGateRefusal::MarkerUnverified),
         }
-        self.policy_witness(mutation)
+        self.policy_witness()
     }
 
-    fn policy_witness(&self, mutation: Mutation) -> Result<ServerWitness, HerdrGateRefusal> {
-        if self.endpoint.mode() == crate::config::session_hosts::EndpointMode::UserDefault {
-            let evidence = self
-                .evidence
-                .as_ref()
-                .map_err(|why| HerdrGateRefusal::PolicyUnverified(*why))?;
-            let witness = self
-                .transport
-                .server_witness()
-                .map_err(|_| HerdrGateRefusal::PolicyUnverified(Unverified::Peer))?;
-            let endpoint = crate::services::herdr_launch::HerdrLaunchEndpoint {
-                execution_node: self.endpoint.execution_node().into(),
-                config_key: self.endpoint.config_key().into(),
-                socket_addr: self.endpoint.socket_path().to_string_lossy().into_owned(),
-                herdr_session: self.endpoint.herdr_session().into(),
-            };
-            return ExistingMutationPermit::issue(&endpoint, &self.nonce, witness, evidence)
-                .map(|permit| permit.witness().clone())
-                .map_err(HerdrGateRefusal::PolicyUnverified);
-        }
-        let witness = match (self.read_restore)(self.transport.as_ref(), &self.endpoint) {
-            RestoreResume::Off { witness } => witness,
-            RestoreResume::On => return Err(HerdrGateRefusal::RestoreOn),
-            RestoreResume::Unverified(RestoreUnverified::VersionNotVerified)
-                if mutation == Mutation::Terminate =>
-            {
-                return Err(HerdrGateRefusal::TerminateUnsupportedServer);
-            }
-            RestoreResume::Unverified(why) => return Err(HerdrGateRefusal::RestoreUnverified(why)),
+    fn policy_witness(&self) -> Result<ServerWitness, HerdrGateRefusal> {
+        let evidence = self
+            .evidence
+            .as_ref()
+            .map_err(|why| HerdrGateRefusal::PolicyUnverified(*why))?;
+        let witness = self
+            .transport
+            .server_witness()
+            .map_err(|_| HerdrGateRefusal::PolicyUnverified(Unverified::Peer))?;
+        let endpoint = crate::services::herdr_launch::HerdrLaunchEndpoint {
+            execution_node: self.endpoint.execution_node().into(),
+            config_key: self.endpoint.config_key().into(),
+            socket_addr: self.endpoint.socket_path().to_string_lossy().into_owned(),
+            herdr_session: self.endpoint.herdr_session().into(),
         };
-        Ok(witness)
+        ExistingMutationPermit::issue(&endpoint, &self.nonce, witness, evidence)
+            .map(|permit| permit.witness().clone())
+            .map_err(HerdrGateRefusal::PolicyUnverified)
     }
 
     /// The launch's provenance rule read once more on `witness`'s server, within `window`.
@@ -1125,7 +1073,7 @@ impl PaneGate {
         window: Duration,
     ) -> Result<(), HerdrGateRefusal> {
         #[cfg(any(test, feature = "test-support"))]
-        if self.endpoint.mode() == crate::config::session_hosts::EndpointMode::UserDefault {
+        {
             super::herdr::policy::permit::EVENTS
                 .with(|events| events.borrow_mut().push("exact_identity_probe"));
         }
@@ -1177,7 +1125,7 @@ impl PaneGate {
         }
         let call = self.call(request);
         #[cfg(any(test, feature = "test-support"))]
-        if self.endpoint.mode() == crate::config::session_hosts::EndpointMode::UserDefault {
+        {
             super::herdr::policy::permit::EVENTS.with(|events| {
                 events.borrow_mut().push(match judged.mutation {
                     Mutation::Input => "Input",

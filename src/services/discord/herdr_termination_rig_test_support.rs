@@ -19,9 +19,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::session_host::herdr_for_test::contract::HerdrTransport;
 use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
-use crate::services::session_host::herdr_for_test::observe::{
-    CANONICAL_CONFIG, RestoreResume, RestoreUnverified,
-};
+use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
 use crate::services::session_host::herdr_for_test::pane_probe::{
     ProcessOs,
     test_support::{FakeOs, NONCE, context, env_naming},
@@ -31,6 +29,7 @@ use crate::services::session_host::herdr_gate_for_test::{HerdrGateRefusal, Mutat
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
+use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
 
 pub use super::herdr_termination_rig_socket::{LAUNCHED_PANE, SINGLE_PANE_TERMINATION};
 use super::herdr_termination_rig_socket::{
@@ -53,15 +52,6 @@ pub(super) fn start(seconds: u64) -> ProcessStart {
 }
 
 /// E7 that reads `Off` for whatever server a fresh connection reaches.
-pub(super) fn off_where_dialled(
-    transport: &dyn HerdrTransport,
-    _: &HerdrEndpoint,
-) -> RestoreResume {
-    match transport.server_witness() {
-        Ok(witness) => RestoreResume::Off { witness },
-        Err(why) => RestoreResume::Unverified(why),
-    }
-}
 
 fn stamp(pid: u32, seconds: u64) -> ProcessStamp {
     ProcessStamp {
@@ -260,6 +250,7 @@ impl P11TerminationRig {
             }}],
             "session_hosts": {"herdr": {
                 "endpoints": {"mini": {
+                    "mode": "user_default",
                     "execution_node": NODE,
                     "socket_path": server.path,
                     "herdr_home": home.parent().unwrap(),
@@ -284,9 +275,18 @@ impl P11TerminationRig {
     /// rest of its life; a runtime runs it on every thread it starts.
     pub fn thread_installer(&self) -> impl Fn() + Send + Sync + 'static {
         let (boot, os) = (self.boot.clone(), self.os.clone());
+        let mut witness =
+            crate::services::session_host::ServerWitness::for_test(std::process::id());
+        witness.socket = self.server.path.clone();
+        witness.start =
+            crate::services::session_host::herdr_for_test::provenance::process_start_for_test(
+                std::process::id(),
+            )
+            .unwrap()
+            .identity;
         move || {
             let os: Arc<dyn ProcessOs> = os.clone();
-            let registry = HerdrRegistry::build(&boot).with_reads((off_where_dialled, os));
+            let registry = HerdrRegistry::build(&boot).with_reads((Ok(witness.clone()), os));
             std::mem::forget(herdr_registry::force_for_test(registry));
             std::mem::forget(crate::services::herdr_launch::force_writer_accepts(Some(
                 true,

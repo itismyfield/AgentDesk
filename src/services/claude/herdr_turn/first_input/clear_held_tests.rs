@@ -158,7 +158,7 @@ fn run(case: Case) {
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
-    let install = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let install = rig.thread_installer(NODE, KEY, SESSION);
     let events_root = root.path().to_path_buf();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

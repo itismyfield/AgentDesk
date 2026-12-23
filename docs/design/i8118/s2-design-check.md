@@ -183,3 +183,5 @@
 - **Q-P2.** `input_runs_herdr`의 probe 되살리기(F9)는 S2a에서 결과가 같고 입력당 probe 비용만 는다. Nothing이 Herdr가 되는 S2c와 같이 넣는 편이 시험 의미가 맞는다. 설계 E11은 S2a다. 어느 쪽인지 정해야 한다.
 - **Q-P3.** 동의 endpoint 분리(F20, U-A): 카드·명령 경로(`herdr_consent.rs:60,133,216,291`, `transport.rs:100`)를 자식 입력에서 부모 endpoint로 볼지, own으로 둘지 설계 확인이 필요하다.
 - **Q-P4.** 겹침: S2a-1과 mkrx_w7은 `turn_host.rs` 가시성 줄만 겹친다. 착지 순서(mkrx_w7 먼저 / S2a-1 먼저)는 코디가 정한다.
+
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/return_input.rs src/services/discord/router/herdr_consent/transport.rs -->

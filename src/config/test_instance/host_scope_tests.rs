@@ -145,10 +145,6 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
     assert!(validate_hosts(&config, id, &host).is_ok());
     for variant in [
         super::super::session_hosts::EndpointConfig {
-            mode: super::super::session_hosts::EndpointMode::LegacyDedicated,
-            ..endpoint.clone()
-        },
-        super::super::session_hosts::EndpointConfig {
             execution_node: "release".into(),
             ..endpoint.clone()
         },
@@ -194,11 +190,10 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
 #[test]
 fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
     use crate::services::herdr_launch::{
-        HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-        unplaced::Residue,
+        HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, unplaced::Residue,
     };
     use crate::services::session_host::{
-        HerdrEndpoint, RestoreResume, ServerWitness, SocketHerdrLaunchHost, autostart,
+        HerdrEndpoint, ServerWitness, SocketHerdrLaunchHost, autostart,
     };
     use std::os::unix::net::UnixListener;
 
@@ -253,10 +248,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
     let socket = scratch.path().join("foreign.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let endpoint = HerdrEndpoint::new("foreign", "release", &socket, "default")
-        .unwrap()
-        .with_herdr_home(scratch.path())
-        .unwrap();
+    let endpoint = HerdrEndpoint::new("foreign", "release", &socket, "default").unwrap();
     let host = SocketHerdrLaunchHost::new(vec![endpoint], Default::default());
     let launch = HerdrLaunchEndpoint {
         execution_node: "foreign".into(),
@@ -264,22 +256,23 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
         socket_addr: socket.display().to_string(),
         herdr_session: "default".into(),
     };
-    let witness = ServerWitness::for_test(42);
-    assert!(matches!(
-        host.restore_resume(&launch),
-        RestoreResume::Unverified(_)
-    ));
-    let request = HerdrCreateRequest {
+    let witness = crate::services::herdr_launch::policy::fixture::witness(&launch, 42);
+    assert!(host.current_witness(&launch).is_err());
+    let permit = crate::services::session_host::policy::permit::create_for_test(
+        launch.clone(),
+        witness.clone(),
+    );
+    let request = crate::services::herdr_launch::policy::UserDefaultCreateRequest {
         placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint: launch.clone(),
         label: "foreign-workspace".into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: scratch.path().into(),
         command: "bash /run/launch.sh".into(),
-        restore_off_witness: witness.clone(),
+        permit,
     };
     assert_eq!(
-        host.create(&request),
+        host.create_user_default(&request),
         HerdrCreateOutcome::NotSent("test instance host declaration rejected".into())
     );
     assert_eq!(

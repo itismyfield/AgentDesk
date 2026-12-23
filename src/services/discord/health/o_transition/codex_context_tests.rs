@@ -281,12 +281,7 @@ fn pg_configured_herdr_production_prepare_is_complete_and_extra_pane_is_unknown(
         crate::config::session_hosts::force_for_test(Some("test-node"), &[(CHANNEL, "test-node")]);
     let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
     rig.show_panes(&["w1-1"]);
-    let _registry = rig.registry_as_on_this_thread(
-        "test-node",
-        "test-node-endpoint",
-        rig.socket(),
-        "agentdesk",
-    );
+    let _registry = rig.registry_as_on_this_thread("test-node", "test-node-endpoint", "agentdesk");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

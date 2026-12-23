@@ -19,7 +19,6 @@
   {"file": "src/db/dispatched_sessions.rs", "item": "mod selector_cleanup_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/db/dispatched_sessions/hosted_execution.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/db/intake_outbox.rs", "item": "mod owner_fence_pg_tests", "reason": "test_module", "cfg": ["test"]},
-  {"file": "src/db/intake_outbox/consent_handoff.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/db/replay_disposition.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/db/session_transcripts.rs", "item": "mod clear_fence_pg_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/logging.rs", "item": "mod test_capture", "reason": "test_module", "cfg": ["test"]},

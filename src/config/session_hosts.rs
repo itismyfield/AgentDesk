@@ -54,16 +54,6 @@ impl BootSessionHosts {
             local_node: local_node.filter(|id| !id.is_empty()).map(str::to_owned),
         })
     }
-
-    pub(super) fn retired_endpoints(&self) -> Vec<String> {
-        self.config
-            .herdr
-            .endpoints
-            .iter()
-            .filter(|(_, endpoint)| endpoint.mode == EndpointMode::LegacyDedicated)
-            .map(|(key, _)| key.clone())
-            .collect()
-    }
 }
 
 /// Every endpoint complete with absolute paths, every channel a registered TUI on a known endpoint.
@@ -118,7 +108,7 @@ fn user_default_platform(config: &Config, adapter: bool) -> Result<()> {
         // An unknown node id cannot prove the endpoint runs elsewhere.
         let remote = local.is_some_and(|id| id != endpoint.execution_node.trim());
         ensure!(
-            endpoint.mode != EndpointMode::UserDefault || remote,
+            remote,
             "session_hosts.herdr.endpoints.{key}.mode: user_default needs a loaded-image \
              adapter on its execution node and this platform has none; use a supported execution node \
              (이 플랫폼 미지원)"
@@ -181,14 +171,8 @@ fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments>
             "{at}.herdr_session is empty"
         );
         ensure!(
-            endpoint.socket_path.is_absolute()
-                || (endpoint.mode == EndpointMode::UserDefault
-                    && endpoint.socket_path.as_os_str().is_empty()),
+            endpoint.socket_path.is_absolute() || endpoint.socket_path.as_os_str().is_empty(),
             "{at}.socket_path is not absolute"
-        );
-        ensure!(
-            endpoint.herdr_home.is_absolute() || endpoint.mode == EndpointMode::UserDefault,
-            "{at}.herdr_home is not absolute"
         );
     }
     let default = herdr
@@ -272,12 +256,6 @@ impl BootMigration {
         &self.candidate
     }
 
-    pub fn legacy_candidate_endpoint(&self, channel: u64) -> Option<&str> {
-        let key = &self.candidate.herdr_endpoint(channel)?.key;
-        let endpoint = self.candidate.config.herdr.endpoints.get(key)?;
-        (endpoint.mode == EndpointMode::LegacyDedicated).then_some(key.as_str())
-    }
-
     pub fn migration(&self) -> Option<&migration::Diagnostic> {
         self.diagnostic.as_ref()
     }
@@ -297,7 +275,6 @@ pub fn install(config: &Config) -> Result<()> {
 }
 
 pub fn install_selected(selection: migration::HostsBootSelection) -> Result<()> {
-    selection.check_installable()?;
     let (hosts, migration) = selection.into_parts();
     BOOT.get_or_init(|| {
         let _ = BOOT_MIGRATION.set(migration);
@@ -335,10 +312,20 @@ pub fn force_selected_for_test(selection: migration::HostsBootSelection) -> Forc
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) -> ForcedSessionHosts {
+    force_at_for_test(local_node, channels, "/adk/herdr/agentdesk.sock", None)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn force_at_for_test(
+    local_node: Option<&str>,
+    channels: &[(u64, &str)],
+    socket: impl AsRef<std::path::Path>,
+    key: Option<&str>,
+) -> ForcedSessionHosts {
     let endpoint = |execution_node: &str| ChannelEndpoint {
-        key: format!("{execution_node}-endpoint"),
+        key: key.map_or_else(|| format!("{execution_node}-endpoint"), str::to_owned),
         execution_node: execution_node.to_owned(),
-        socket_path: "/adk/herdr/agentdesk.sock".into(),
+        socket_path: socket.as_ref().into(),
         herdr_home: "/adk/herdr".into(),
         herdr_session: "agentdesk".into(),
     };
@@ -349,7 +336,7 @@ pub fn force_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) -> For
     let mut config = SessionHostsConfig::default();
     for (channel, endpoint) in &channels {
         let written = EndpointConfig {
-            mode: EndpointMode::LegacyDedicated,
+            mode: EndpointMode::UserDefault,
             execution_node: endpoint.execution_node.clone(),
             socket_path: endpoint.socket_path.clone(),
             herdr_home: endpoint.herdr_home.clone(),
@@ -397,20 +384,6 @@ pub fn install_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-impl ForcedSessionHosts {
-    pub fn with_mode(self, mode: EndpointMode) -> Self {
-        FORCED.with(|forced| {
-            if let Some(boot) = forced.borrow_mut().as_mut() {
-                for endpoint in boot.config.herdr.endpoints.values_mut() {
-                    endpoint.mode = mode;
-                }
-            }
-        });
-        self
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
 impl Drop for ForcedSessionHosts {
     fn drop(&mut self) {
         FORCED.with(|forced| *forced.borrow_mut() = self.0.take());
@@ -444,8 +417,7 @@ pub(crate) mod test_instance_validation {
         let hosts = &config.session_hosts.herdr;
         if config.cluster.instance_id.as_deref() != Some(instance)
             || hosts.endpoints.iter().any(|(key, endpoint)| {
-                endpoint.mode != super::EndpointMode::UserDefault
-                    || key != &expected.endpoint_key
+                key != &expected.endpoint_key
                     || endpoint.execution_node != instance
                     || endpoint.socket_path != expected.socket
                     || endpoint.herdr_home != expected.home

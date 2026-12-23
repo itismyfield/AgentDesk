@@ -6,7 +6,7 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     idle_tmux_repair_ready_for_input:
         crate::services::discord::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input,
     #[cfg(unix)]
-    consent_endpoint: crate::services::discord::router::herdr_consent::endpoint,
+    consent_endpoint: crate::services::discord::recovery_engine::consent_endpoint::endpoint,
 };
 
 /// #3479 Item 3: runtime services/handles/backends consumed by the SharedData

@@ -483,9 +483,7 @@ async fn t7638_a_fresh_launch_permit_starts_the_absent_server() {
     let _scoped =
         crate::services::session_host::autostart::spawn::scoped_context(&socket, context(&home, 0));
     let endpoint =
-        super::super::super::model::HerdrEndpoint::new("node", "user", &socket, "default")
-            .unwrap()
-            .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+        super::super::super::model::HerdrEndpoint::new("node", "user", &socket, "default").unwrap();
     let host = super::super::super::launch_host::SocketHerdrLaunchHost::new(
         vec![endpoint],
         super::super::super::transport::HerdrSocketConfig::default(),
