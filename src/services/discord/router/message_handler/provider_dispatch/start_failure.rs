@@ -86,9 +86,7 @@ pub(super) async fn greeting_permit(
     };
     let detail = format!("restart greeting refused: {reason}");
     let (kind, shared) = (Kind::ExecutorNotWired, Some(shared.clone()));
-    failed
-        .commit(kind, detail, shared, channel, None)
-        .await?;
+    failed.commit(kind, detail, shared, channel, None).await?;
     Err(EffectFailure::start_failed())
 }
 
@@ -381,7 +379,9 @@ impl Failure {
             let cleanup =
                 turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
             if unsent && !before_key && (!cancelled || cleanup) {
-                crate::services::provider::herdr_before_start::ended_untouched_without_stop(&turn.cancel);
+                crate::services::provider::herdr_before_start::ended_untouched_without_stop(
+                    &turn.cancel,
+                );
             }
             return Err(error);
         }

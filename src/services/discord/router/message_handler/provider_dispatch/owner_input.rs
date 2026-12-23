@@ -395,12 +395,7 @@ pub(in crate::services::discord) async fn hand_busy(
         kept.as_ref(),
     )
     .await?;
-    hand_running(
-        (mailbox, pool, provider, runtime),
-        target,
-        (front, origin),
-    )
-    .await
+    hand_running((mailbox, pool, provider, runtime), target, (front, origin)).await
 }
 
 #[derive(Clone)]
@@ -999,13 +994,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     };
     if let Some((kind, reason)) = confirmed {
         if failed
-            .commit(
-                kind,
-                reason.to_owned(),
-                Some(shared.clone()),
-                channel,
-                None,
-            )
+            .commit(kind, reason.to_owned(), Some(shared.clone()), channel, None)
             .await?
             .is_some()
         {

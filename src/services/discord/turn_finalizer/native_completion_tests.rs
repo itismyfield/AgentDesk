@@ -1003,7 +1003,6 @@ mod work_dispatch {
                         &front,
                         number,
                         std::slice::from_ref(&front.1),
-                        None,
                         crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind::ProviderUnsupported,
                         "fixture refusal",
                     )?
@@ -1725,9 +1724,7 @@ async fn a_closed_run_keeps_its_transcript_when_only_later_rows_arrive_during_it
                 }
             }
         });
-        fixture
-            .commit(&owner, &id, &f, Some("own answer"))
-            .await;
+        fixture.commit(&owner, &id, &f, Some("own answer")).await;
         assert!(fired.get(), "{case}");
         assert!(
             NativeEffectPorts::new(&shared)

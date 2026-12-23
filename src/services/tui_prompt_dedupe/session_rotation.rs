@@ -242,7 +242,12 @@ mod tests {
         let _serial = serial();
         for (pane, two_hops, left, expected_id) in [
             ("pane", false, vec!["old-uuid"], "new-uuid"),
-            ("pane-two-hops", true, vec!["old-uuid", "new-uuid"], "third-uuid"),
+            (
+                "pane-two-hops",
+                true,
+                vec!["old-uuid", "new-uuid"],
+                "third-uuid",
+            ),
         ] {
             record_claude_session_rotation(rotation(pane));
             if two_hops {

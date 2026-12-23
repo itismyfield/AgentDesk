@@ -253,22 +253,6 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
     assert!(intake.posts.to(CHANNEL + 1).is_empty());
 }
 
-struct FallbackCount;
-impl FallbackCount {
-    fn new() -> Self {
-        *COUNTED_FALLBACKS.lock().unwrap() = Some((CHANNEL, 0));
-        Self
-    }
-    fn assert_none(&self) {
-        assert_eq!(*COUNTED_FALLBACKS.lock().unwrap(), Some((CHANNEL, 0)));
-    }
-}
-impl Drop for FallbackCount {
-    fn drop(&mut self) {
-        *COUNTED_FALLBACKS.lock().unwrap() = None;
-    }
-}
-
 fn idle_endpoint(endpoint: &str) {
     let mut fx = Fixture::new(&format!("http-{endpoint}"), None);
     let launcher = Arc::new(Launcher::default());
@@ -278,7 +262,6 @@ fn idle_endpoint(endpoint: &str) {
     let admission_guard = open_admission();
     let intake = Intake::new(&fx, &started);
     let heads = answer_input(&fx, &intake, &started);
-    let fallback = FallbackCount::new();
     let original = intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
         if endpoint == "start" {
@@ -345,11 +328,6 @@ fn idle_endpoint(endpoint: &str) {
             )
         });
         completed(&intake, 1).await;
-        assert!(
-            inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, CHANNEL)
-                .unwrap()
-                .is_none()
-        );
         assert_eq!(
             intake
                 .posts
@@ -381,7 +359,6 @@ fn idle_endpoint(endpoint: &str) {
         assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
         assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-        fallback.assert_none();
         let next = call(&app, endpoint, "external-http-next-origin").await;
         assert_eq!(next.0, StatusCode::OK, "{endpoint}: {}", next.1);
         completed_through(&intake, 2, Some(&started.path)).await;
@@ -405,7 +382,6 @@ fn idle_endpoint(endpoint: &str) {
                 .count(),
             1
         );
-        fallback.assert_none();
         first
     });
     // Connections opened by the first intake cannot outlive its I/O runtime.
@@ -427,8 +403,6 @@ fn idle_endpoint(endpoint: &str) {
         assert_eq!(fx.rig.sends().len(), before + 4);
         completed_through(&restarted, 2, Some(&started.path)).await;
         assert_eq!(restarted.mailbox.has_active_turn().await, Ok(false));
-        assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none());
-        fallback.assert_none();
     });
     let alarms = restarted.alarms.clone();
     drop(restarted);
@@ -468,7 +442,6 @@ fn external_http_start_after_restart_without_cached_session_name_pg() {
     config["agents"][0]["channels"]["claude"]["workspace"] = json!(fx.cwd.path());
     crate::config_live_reload::install(serde_json::from_value(config).unwrap());
     answer_input(&fx, &intake, &started);
-    let fallback = FallbackCount::new();
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
         for (n, rest_fails) in [(1, false), (2, true)] {
@@ -487,7 +460,6 @@ fn external_http_start_after_restart_without_cached_session_name_pg() {
         }
         assert!(intake.mock.failed_channel_reads() > 0);
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-        fallback.assert_none();
     });
 }
 
@@ -703,7 +675,6 @@ fn external_herdr_http_machine_start_joins_the_same_running_turn_pg() {
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let intake = Intake::new(&fx, &started);
-    let fallback = FallbackCount::new();
     native_busy(&started);
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
@@ -714,7 +685,6 @@ fn external_herdr_http_machine_start_joins_the_same_running_turn_pg() {
         assert_eq!(http.0, StatusCode::OK, "{}", http.1);
         assert_same_busy_holder(&fx, &intake, &heads, &holder, before, attempts).await;
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-        fallback.assert_none();
     });
 }
 
@@ -1037,6 +1007,7 @@ fn rowless_writer_refusal_retains_original_and_delivers_next_pg() {
     use crate::services::discord::router::message_handler::{
         provider_dispatch::start_failure, writer_turn::WriterTurn,
     };
+    use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 
     let fx = Fixture::new("writer-refusal", None);
     let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
@@ -1072,32 +1043,18 @@ fn rowless_writer_refusal_retains_original_and_delivers_next_pg() {
             admit(mailbox, &next, AdmissionTicket::new()).await,
             OwnerAdmission::Accepted(_)
         ));
-        let watch = inflight::row_removed::watch(&shared.provider, CHANNEL);
         start_failure::Failure::claimed(mailbox, &claim)
             .commit(
                 start_failure::Kind::ExecutorNotWired,
                 "executor not wired".into(),
-                watch,
                 Some(shared.clone()),
                 channel,
                 Some(token.clone()),
             )
             .await
             .unwrap();
-        let mut state = inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            CHANNEL,
-            None,
-            7,
-            MESSAGE,
-            0,
-            INPUT.into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
+        let mut state =
+            ExecutionContext::new(ProviderKind::Claude, CHANNEL, 7, MESSAGE, INPUT.into());
         state.session_key =
             discord::adk_session::turn_session_key(shared, channel, &shared.provider).await;
         state.turn_nonce = token.turn_nonce().map(str::to_owned);

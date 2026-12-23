@@ -57,7 +57,6 @@ pub struct DiscordGateway {
     shared: Arc<SharedData>,
 }
 
-
 impl DiscordGateway {
     pub fn new(http: Arc<serenity::Http>, shared: Arc<SharedData>) -> Self {
         Self { http, shared }

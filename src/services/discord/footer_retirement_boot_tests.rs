@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::discord::{
-    runtime_store, status_panel_orphan_store as orphans,
-    status_panel_singleton_store as singletons,
+    runtime_store, status_panel_orphan_store as orphans, status_panel_singleton_store as singletons,
 };
 use crate::services::provider::ProviderKind;
 

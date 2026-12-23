@@ -8,7 +8,9 @@ use std::sync::LazyLock;
 
 use super::DispatchProfile;
 use super::channel_recent_context::ChannelRecentContextManifestInput;
-use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest, PromptManifestBuilder, PromptManifestLayer};
+use crate::db::prompt_manifests::{
+    PromptContentVisibility, PromptManifest, PromptManifestBuilder, PromptManifestLayer,
+};
 use crate::services::discord::settings::RoleBinding;
 
 pub(super) const REDACTED_PREVIEW_MAX_BYTES: usize = 2_000;

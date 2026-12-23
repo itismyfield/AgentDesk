@@ -8,14 +8,18 @@ use std::{fs, io, io::Write, path::Path};
 
 /// The parent's re-exports of this module, kept here so the giant parent does not grow.
 pub(super) mod exports {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    pub use super::codex_restore_settled_for_tests;
     pub use super::{
         advance_tmux_runtime_binding_offset_under_source_authority,
         preservable_marker as codex_verified_preservable_marker,
     };
     #[cfg(unix)]
-    pub use super::{codex_restore_observed_end, codex_restore_parked_owners, codex_restore_scan_floor, complete_codex_parked_owner, finish_codex_restore, link_codex_parked_owner, prepare_codex_restore};
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub use super::codex_restore_settled_for_tests;
+    pub use super::{
+        codex_restore_observed_end, codex_restore_parked_owners, codex_restore_scan_floor,
+        complete_codex_parked_owner, finish_codex_restore, link_codex_parked_owner,
+        prepare_codex_restore,
+    };
 }
 
 fn marker_path(authority: &TmuxSourceAuthority<'_>) -> String {

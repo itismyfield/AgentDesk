@@ -379,7 +379,6 @@ pub fn emit_intake_placeholder_post_failed(
 /// pre-submission defer), and each `*_ms` is `None` when its milestone was not
 /// reached — a partial span, never a bogus zero. Emitted at most once per turn
 /// on the intake path (same non-blocking family as `emit_intake_placeholder_post_failed`).
-#[allow(clippy::too_many_arguments)]
 pub fn emit_intake_latency_spans(
     provider: &str,
     channel_id: u64,

@@ -49,17 +49,6 @@ pub(super) struct SlashExchange {
     pub(super) original: Option<Value>,
 }
 
-/// How the mock answers a non-placeholder POST.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NoteAnswer {
-    Create,
-    /// 403: Discord refused it, so no message exists.
-    Refuse,
-    /// Creates the message but answers after the client's timeout, so the client
-    /// cannot tell whether it was sent.
-    Stall,
-}
-
 /// Counters and gates over the mock endpoint.
 ///
 /// `unhandled` records every request that reached the 404 fallback, so a
@@ -70,9 +59,8 @@ pub(crate) struct DiscordMockState {
     nonces: Arc<Mutex<NonceMessages>>,
     pub(super) placeholder_posts: Arc<AtomicUsize>,
     pub(crate) local_note_posts: Arc<AtomicUsize>,
-    pub(super) note_answer: Arc<Mutex<NoteAnswer>>,
     /// When set, the next non-placeholder POST waits for `release_held_note`
-    /// after signalling `note_held`, then answers with `note_answer`.
+    /// after signalling `note_held`.
     pub(super) hold_next_note: Arc<AtomicBool>,
     pub(super) note_held: Arc<Notify>,
     pub(super) release_held_note: Arc<Notify>,
@@ -129,7 +117,6 @@ impl DiscordMockState {
             nonces: Arc::default(),
             placeholder_posts: Arc::new(AtomicUsize::new(0)),
             local_note_posts: Arc::new(AtomicUsize::new(0)),
-            note_answer: Arc::new(Mutex::new(NoteAnswer::Create)),
             hold_next_note: Arc::new(AtomicBool::new(false)),
             note_held: Arc::new(Notify::new()),
             release_held_note: Arc::new(Notify::new()),
@@ -712,16 +699,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             if state.hold_next_note.swap(false, Ordering::SeqCst) {
                 state.note_held.notify_one();
                 state.release_held_note.notified().await;
-            }
-            let answer = *state.note_answer.lock().expect("note answer");
-            if answer == NoteAnswer::Refuse {
-                let refusal = json!({"message": "Missing Access", "code": 50001});
-                return (StatusCode::FORBIDDEN, Json(refusal)).into_response();
-            }
-            if answer == NoteAnswer::Stall {
-                let created = mint_message(&state, &payload, &content, channel_id, bot);
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                return created;
             }
         }
         let created = mint_message(&state, &payload, &content, channel_id, bot);

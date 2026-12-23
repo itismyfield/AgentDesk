@@ -1,10 +1,10 @@
 mod effort;
 pub(crate) mod fresh_start;
+#[cfg(unix)]
+pub mod herdr_turn;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "codex/actual_submit_tests/source_io_tests.rs"]
 pub mod source_io;
-#[cfg(unix)]
-pub mod herdr_turn;
 #[cfg(test)]
 mod startup_update_tests;
 pub mod tui_session_launch;

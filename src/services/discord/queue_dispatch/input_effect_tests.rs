@@ -87,10 +87,10 @@ async fn automatic_dequeue_restores_a_head_capped_after_selection_and_takes_the_
 mod retry_sweep {
     use std::fs;
 
+    use crate::services::discord::busy_followup_retry_store::BusyFollowupRetryState;
     use crate::services::discord::busy_followup_retry_store::sweep_test_support::{
         legacy, load_in_root, save_in_root, sweep_expired_in_root_at, with_root,
     };
-    use crate::services::discord::busy_followup_retry_store::BusyFollowupRetryState;
     use crate::services::discord::runtime_store;
     use crate::services::provider::ProviderKind;
 

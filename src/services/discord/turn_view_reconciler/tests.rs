@@ -1299,7 +1299,7 @@ async fn regression_3164_adder_identity_equals_remover_identity_on_thread_target
     let parent = ChannelId::new(100_000_000_000_201);
     let thread = ChannelId::new(100_000_000_000_202);
     shared.dispatch.thread_parents.insert(parent, thread);
-    let target = TurnViewTarget::tui_direct_bot_anchor(thread, MessageId::new(100_000_000_000_203));
+    let target = TurnViewTarget::intake_user_message(thread, MessageId::new(100_000_000_000_203));
     clear_persisted(target);
     let owner = owner(7, "tui");
     reconciler

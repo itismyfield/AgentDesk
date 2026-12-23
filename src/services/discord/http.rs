@@ -63,18 +63,12 @@ pub(in crate::services::discord) fn discord_content_or_zwsp(
 fn channel_message_builder(
     content: &str,
     reference: Option<(ChannelId, MessageId)>,
-    nonce: Option<&str>,
 ) -> Result<CreateMessage, &'static str> {
     let mut message = text_message()
         .content(discord_content_or_zwsp(content)?)
         .allowed_mentions(relay_allowed_mentions());
     if let Some((reference_channel_id, reference_message_id)) = reference {
         message = message.reference_message((reference_channel_id, reference_message_id));
-    }
-    if let Some(nonce) = nonce {
-        message = message
-            .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
-            .enforce_nonce(true);
     }
     Ok(message)
 }
@@ -104,7 +98,7 @@ pub async fn send_channel_message(
     channel_id: ChannelId,
     content: &str,
 ) -> serenity::Result<Message> {
-    let message = channel_message_builder(content, None, None).map_err(serenity::Error::Other)?;
+    let message = channel_message_builder(content, None).map_err(serenity::Error::Other)?;
     dispatch_channel_message(http, channel_id, message).await
 }
 
@@ -133,7 +127,7 @@ pub async fn send_channel_message_pinging_only(
     reply_to: Option<MessageId>,
     pinged: Option<serenity::UserId>,
 ) -> serenity::Result<Message> {
-    let message = channel_message_builder(content, reply_to.map(|id| (channel_id, id)), None)
+    let message = channel_message_builder(content, reply_to.map(|id| (channel_id, id)))
         .map_err(serenity::Error::Other)?
         .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged));
     channel_id.send_message(http, message).await
@@ -186,12 +180,9 @@ pub(in crate::services::discord) async fn send_channel_message_with_reference(
     reference_channel_id: ChannelId,
     reference_message_id: MessageId,
 ) -> serenity::Result<Message> {
-    let message = channel_message_builder(
-        content,
-        Some((reference_channel_id, reference_message_id)),
-        None,
-    )
-    .map_err(serenity::Error::Other)?;
+    let message =
+        channel_message_builder(content, Some((reference_channel_id, reference_message_id)))
+            .map_err(serenity::Error::Other)?;
     channel_id.send_message(http, message).await
 }
 
@@ -202,7 +193,7 @@ pub async fn send_channel_message_with_components(
     content: &str,
     components: Vec<CreateActionRow>,
 ) -> serenity::Result<Message> {
-    let message = channel_message_builder(content, None, None)
+    let message = channel_message_builder(content, None)
         .map_err(serenity::Error::Other)?
         .components(components);
     dispatch_channel_message(http, channel_id, message).await
@@ -264,8 +255,7 @@ pub async fn dispatch_channel_card(
     card: &impl serde::Serialize,
 ) -> serenity::Result<Message> {
     let payload = without_link_previews(card)?;
-    http.send_message(channel_id, Vec::new(), &payload)
-    .await
+    http.send_message(channel_id, Vec::new(), &payload).await
 }
 
 fn text_flags(payload: &serde_json::Value) -> Option<serenity::MessageFlags> {
@@ -302,7 +292,7 @@ pub async fn dispatch_channel_edit(
         }
     }
     http.edit_message(channel_id, message_id, &payload, Vec::new())
-    .await
+        .await
 }
 
 /// Delete a single channel message by id. Errors are propagated; callers
@@ -313,8 +303,7 @@ pub async fn delete_channel_message(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> serenity::Result<()> {
-    channel_id.delete_message(http, message_id)
-        .await
+    channel_id.delete_message(http, message_id).await
 }
 
 #[cfg(test)]
@@ -346,8 +335,8 @@ mod tests {
         let overflow = format!("{exact}x");
         assert_eq!(discord_message_units(&exact), DISCORD_MSG_LIMIT);
         assert_eq!(discord_message_units(&overflow), DISCORD_MSG_LIMIT + 1);
-        assert!(channel_message_builder(&exact, None, None).is_ok());
-        assert!(channel_message_builder(&overflow, None, None).is_err());
+        assert!(channel_message_builder(&exact, None).is_ok());
+        assert!(channel_message_builder(&overflow, None).is_err());
         assert!(!needs_multiple_messages(&exact));
         assert!(needs_multiple_messages(&overflow));
     }
@@ -485,35 +474,6 @@ mod tests {
         assert!(
             !parse.iter().any(|p| p == "roles"),
             "roles suppressed: {parse:?}"
-        );
-    }
-
-    #[test]
-    fn required_reference_nonce_builder_enforces_discord_reconciliation() {
-        let channel = ChannelId::new(4_055);
-        let reference = MessageId::new(90_062);
-        let value = serde_json::to_value(
-            channel_message_builder(
-                "reply",
-                Some((channel, reference)),
-                Some("adktr01255500000250000000"),
-            )
-            .expect("reply builder"),
-        )
-        .expect("serialize create-message payload");
-        assert_eq!(
-            value.get("nonce").and_then(serde_json::Value::as_str),
-            Some("adktr01255500000250000000")
-        );
-        assert_eq!(
-            value
-                .get("enforce_nonce")
-                .and_then(serde_json::Value::as_bool),
-            Some(true)
-        );
-        assert!(
-            value.get("message_reference").is_some(),
-            "idempotent reply must retain its required card reference"
         );
     }
 

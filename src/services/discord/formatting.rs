@@ -1,7 +1,5 @@
 use poise::serenity_prelude as serenity;
 use serenity::CreateAttachment;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::{LazyLock, Mutex};
 
 pub mod text_reply;
 
@@ -12,9 +10,6 @@ type Context<'a> = poise::Context<'a, super::Data, Error>;
 /// with the same handoff header text.
 pub(super) const PLACEHOLDER_PROBE_MARKER: &str = "\u{2063}\u{2062}\u{2063}\u{2062}";
 
-#[cfg(any(test, feature = "test-support"))]
-pub(super) use super::reaction_lifecycle::reaction_target_channel_for_shared;
-
 #[path = "formatting/tool_markdown.rs"]
 mod tool_markdown;
 
@@ -24,7 +19,13 @@ pub(crate) use crate::domain::tool_text::{
     normalize_allowed_tools, redact_sensitive_for_placeholder,
 };
 #[allow(unused_imports)]
-pub use {self::tool_markdown::{BUILTIN_SKILLS, extract_skill_description, format_tool_input, is_command_tool_name, shorten_path, truncate_str}, crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name}};
+pub use {
+    self::tool_markdown::{
+        BUILTIN_SKILLS, extract_skill_description, format_tool_input, is_command_tool_name,
+        shorten_path, truncate_chars, truncate_str,
+    },
+    crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name},
+};
 
 #[path = "formatting/streaming_status.rs"]
 mod streaming_status;
@@ -32,7 +33,13 @@ mod streaming_status;
 #[cfg(test)]
 use self::streaming_status::char_count;
 #[allow(unused_imports)]
-pub use {self::streaming_status::{build_processing_status_block, build_queued_placeholder, floor_char_boundary, preserve_previous_tool_status}, crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units}};
+pub use {
+    self::streaming_status::{
+        build_processing_status_block, build_queued_placeholder, floor_char_boundary,
+        preserve_previous_tool_status,
+    },
+    crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units},
+};
 
 #[path = "formatting/delivery.rs"]
 pub mod delivery;

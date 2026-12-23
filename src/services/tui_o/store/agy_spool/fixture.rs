@@ -68,8 +68,7 @@ impl AgySpool {
         let version = ensure_version_dir(root, input.destination)?;
 
         // One create-once directory per source. A new mailbox nonce cannot replace its obligation.
-        let turn_dir =
-            version.join(source.map_or_else(|| input.message.to_string(), slot));
+        let turn_dir = version.join(source.map_or_else(|| input.message.to_string(), slot));
         private_dir(&turn_dir, false)?;
         let path = turn_dir.join(SEGMENT);
         let mut options = OpenOptions::new();

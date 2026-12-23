@@ -15,7 +15,11 @@ pub use catalog::{RuntimeConfigResponse, SettingsConfigEntriesResponse, Settings
 mod resolve;
 mod runtime_config_put;
 pub mod startup;
-pub use resolve::{CONTEXT_COMPACT_PERCENT_CODEX, DISPATCH_GATE_DANGER_PCT, DISPATCH_GATE_ENABLED, RATE_LIMIT_STALE_SEC, Resolved, RowSetting, RuntimeSetting, SettingSource, resolve_row, resolve_with_kv};
+pub use resolve::{
+    CONTEXT_COMPACT_PERCENT_CODEX, DISPATCH_GATE_DANGER_PCT, DISPATCH_GATE_ENABLED,
+    RATE_LIMIT_STALE_SEC, Resolved, RowSetting, RuntimeSetting, SettingSource, resolve_row,
+    resolve_with_kv,
+};
 pub use runtime_config_put::is_runtime_config_key;
 use runtime_config_put::{
     RUNTIME_KEYS, accepts_runtime_value, mark_runtime_keys, runtime_config_keys,

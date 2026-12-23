@@ -22,8 +22,6 @@ mod intake_delivery_sweep;
 #[path = "herdr_terminate/missing_marker_tests.rs"]
 mod missing_marker_tests;
 mod o_writer_host;
-#[cfg(test)]
-pub(super) use o_writer_host::local_custody;
 mod orphan_recovery;
 mod owner_cleanup;
 pub(super) mod owner_execution;
@@ -47,8 +45,6 @@ mod recovery_flush;
 mod restored_state;
 mod session_gc;
 mod shared_data;
-#[cfg(all(test, unix))]
-pub(crate) use shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
 mod spawns;
 mod startup_doctor;
@@ -74,8 +70,7 @@ pub(in crate::services::discord) use self::restored_state::{
 #[cfg(test)]
 pub(in crate::services::discord) use self::shared_data::test_fixture;
 use self::shared_data::{
-    ProcessLifecycleCounters, RestoredSessionState, RuntimeServices,
-    run_bot_build_shared_data,
+    ProcessLifecycleCounters, RestoredSessionState, RuntimeServices, run_bot_build_shared_data,
 };
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 #[allow(unused_imports)]

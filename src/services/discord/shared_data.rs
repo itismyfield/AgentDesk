@@ -6,11 +6,14 @@ pub(super) mod test_fixture;
 use super::health::relay_state::{coord::RelayState, lease::DeliveryLeaseCell};
 use super::shared_state::catch_up_retry::CatchUpRetryState;
 use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
-use super::{Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings, DispatchRoutingState, EngineRuntime, PlaceholderState, QueuedPlaceholderState, RestartLifecycle, RuntimeHttpCache, SessionOverrideState, UserId, UserRecord, shared_state, turn_completion_events, turn_finalizer, turn_view_reconciler};
-#[cfg(any(test, feature = "test-support"))]
 use super::{
-    ChannelMailboxRegistry, CoreState, ProviderKind, placeholder_controller,
+    Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
+    DispatchRoutingState, EngineRuntime, PlaceholderState, QueuedPlaceholderState,
+    RestartLifecycle, RuntimeHttpCache, SessionOverrideState, UserId, UserRecord, shared_state,
+    turn_completion_events, turn_finalizer, turn_view_reconciler,
 };
+#[cfg(any(test, feature = "test-support"))]
+use super::{ChannelMailboxRegistry, CoreState, ProviderKind, placeholder_controller};
 
 /// Shared state for the Discord bot — split into independently-lockable groups.
 ///

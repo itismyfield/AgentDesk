@@ -1,6 +1,4 @@
 use super::*;
-use crate::services::discord::adk_session::build_namespaced_session_key;
-use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::effect::Completion;
 use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
@@ -36,40 +34,6 @@ async fn native_owner(
         .channel(channel.get())
         .await
         .unwrap()
-}
-
-fn row_for_test(
-    shared: &Shared,
-    key: TurnKey,
-    turn_nonce: Option<&str>,
-    logical: &str,
-    execution: &str,
-    path: &std::path::Path,
-) -> crate::services::discord::inflight::InflightTurnState {
-    use crate::services::discord::inflight::InflightTurnState;
-    let mut row = InflightTurnState::new(
-        ProviderKind::Claude,
-        key.channel_id.get(),
-        None,
-        7,
-        key.user_msg_id,
-        key.user_msg_id,
-        "our input".into(),
-        None,
-        Some(logical.into()),
-        Some(path.display().to_string()),
-        None,
-        0,
-    );
-    row.session_key = Some(build_namespaced_session_key(
-        &shared.token_hash,
-        &ProviderKind::Claude,
-        logical,
-    ));
-    row.turn_nonce = turn_nonce.map(str::to_owned);
-    row.born_generation = key.generation;
-    row.hosted_execution_nonce = Some(execution.into());
-    row
 }
 
 #[cfg(unix)]
@@ -202,12 +166,6 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
         } else {
             key
         };
-        shared.turn_finalizer.register_start(
-            key,
-            ProviderKind::Claude,
-            RelayOwnerKind::Watcher,
-            &shared,
-        );
         mailbox
             .v2_adopt(
                 root.as_path().join(format!("owner-{}.json", channel.get())),
@@ -224,17 +182,6 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             "kind": "existing", "session_id": session_id, "transcript": transcript,
             "file": [file.0, file.1], "offset": meta.len(),
         });
-        if primary {
-            let row = row_for_test(
-                &shared,
-                key,
-                token.turn_nonce(),
-                attempt["target"]["owner"].as_str().unwrap(),
-                attempt["target"]["execution_nonce"].as_str().unwrap(),
-                &transcript,
-            );
-            crate::services::discord::inflight::save_inflight_state_create_new(&row).unwrap();
-        }
         if foreign == 3 {
             std::fs::write(&transcript, "partial record").unwrap();
         }
@@ -386,12 +333,6 @@ async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Fai
         )
         .await;
     let key = TurnKey::new(channel, id, 1).with_episode_nonce(token.turn_nonce());
-    shared.turn_finalizer.register_start(
-        key,
-        ProviderKind::Claude,
-        RelayOwnerKind::Watcher,
-        &shared,
-    );
     let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
         &ProviderKind::Claude,
         &shared.token_hash,
@@ -404,16 +345,7 @@ async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Fai
     let front = id + front_offset;
     let item = serde_json::from_value(json!({"author_id":7,"message_id":front,"channel_id":channel.get(),"source_message_ids":[front],"queued_generation":1,"text":"our input"})).unwrap();
     let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
-    let (attempt, transcript, _) = cold_attempt(&root, channel.get());
-    let row = row_for_test(
-        &shared,
-        key,
-        token.turn_nonce(),
-        attempt["target"]["owner"].as_str().unwrap(),
-        attempt["target"]["execution_nonce"].as_str().unwrap(),
-        &transcript,
-    );
-    crate::services::discord::inflight::save_inflight_state_create_new(&row).unwrap();
+    let attempt = cold_attempt(&root, channel.get()).0;
     let producer = Producer::at(shared.clone(), key, Some(token.clone()));
     let prepared = PreparedPayload {
         frame: "our input".into(),
@@ -471,16 +403,15 @@ async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Fai
 #[path = "tests/activation_e2e_tests.rs"]
 mod activation_e2e;
 
-mod pre_key_row {
+mod pre_key {
     use super::*;
-    use crate::services::discord::inflight::{self, row_removed};
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
 
     const HELD: &str = "NotSent(\"held: PreparationHold { phase: BeforePayload }\")";
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_producer_unwound_pre_key_start_still_rewinds_its_own_row() {
+    async fn a_producer_unwound_pre_key_start_keeps_its_input() {
         for (channel, stop) in [(8_441_501, false), (8_441_502, true)] {
             let guard = crate::config::TestRuntimeRootGuard::new();
             let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
@@ -516,8 +447,6 @@ mod pre_key_row {
                 .restore_active_turn(token.clone(), user, id.into())
                 .await;
             let key = TurnKey::new(channel, id, generation).with_episode_nonce(token.turn_nonce());
-            let relay = RelayOwnerKind::Watcher;
-            (shared.turn_finalizer).register_start(key, ProviderKind::Claude, relay, &shared);
             let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
                 &ProviderKind::Claude,
                 &shared.token_hash,
@@ -570,7 +499,6 @@ mod pre_key_row {
             if stop {
                 token.publish_cancel("explicit_stop");
             }
-            let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
             let host = TurnHost::NonTerminal;
             let turn = StreamingTurn {
                 shared: Some(&shared),
@@ -585,7 +513,7 @@ mod pre_key_row {
                 )
             };
             let failure = failure
-                .finish_attempt(&turn, watch, Err(Failure::before_key(HELD)), None)
+                .finish_attempt(&turn, Err(Failure::before_key(HELD)), None)
                 .unwrap_err();
             assert!(failure.proof().surely_unsent());
             assert_eq!(failure.as_str(), HELD);
@@ -599,14 +527,6 @@ mod pre_key_row {
             assert_eq!(originals[0]["message_id"], id);
             assert!(queue["head_injection"].is_null());
             assert_eq!(token.cancel_source().is_some(), stop);
-            assert!(
-                inflight::load_inflight_state_read_only_result(
-                    &ProviderKind::Claude,
-                    channel.get()
-                )
-                .unwrap()
-                .is_none()
-            );
         }
     }
 }

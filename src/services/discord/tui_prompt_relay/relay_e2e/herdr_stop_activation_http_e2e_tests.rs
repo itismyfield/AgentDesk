@@ -156,7 +156,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     .await;
     let database = database.expect("an isolated PostgreSQL database");
     let pool = harness.shared.pg_pool.clone().expect("PG-backed runtime");
-    let (shared, channel) = (harness.shared.clone(), harness.channel_id);
+    let shared = harness.shared.clone();
     register_channel(&harness);
     harness.cache_relay_transport();
     let fake_tmux = crate::services::tui_prompt_dedupe::binding_context::tests::fake_tmux;

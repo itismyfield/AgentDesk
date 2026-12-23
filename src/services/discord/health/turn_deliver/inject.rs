@@ -251,8 +251,7 @@ async fn resolve(
             .lock(request.channel_id)
             .try_lock_owned()
             .map_err(|_| TRANSITION_BUSY)?;
-        let snapshot =
-            crate::services::discord::mailbox_snapshot(shared, request.channel_id).await;
+        let snapshot = crate::services::discord::mailbox_snapshot(shared, request.channel_id).await;
         let claim = holder(&snapshot)?;
         if !queued {
             backlog(&snapshot, &request.provider, request.channel_id)?;
@@ -411,13 +410,7 @@ impl Owner {
             let (input, session) = (input.clone(), session.clone());
             move || {
                 if let Some(native) = native_turn {
-                    run_codex(
-                        &herdr,
-                        (&session, &transcript, &native),
-                        None,
-                        None,
-                        &input,
-                    )
+                    run_codex(&herdr, (&session, &transcript, &native), None, None, &input)
                 } else {
                     herdr::run(&herdr, &session, &transcript, None, &input)
                 }

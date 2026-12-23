@@ -221,11 +221,7 @@ async fn takeover() {
         Ok(Custody::PendingStart(None))
     );
 
-    for (channel, provider) in [
-        (codex, Codex),
-        (claude, Claude),
-        (queued, Codex),
-    ] {
+    for (channel, provider) in [(codex, Codex), (claude, Claude), (queued, Codex)] {
         delete(&pending(provider, channel));
     }
     pool.close().await;

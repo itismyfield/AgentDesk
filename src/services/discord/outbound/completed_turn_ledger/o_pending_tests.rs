@@ -3,6 +3,7 @@ use crate::services::discord::outbound::o_delivery_evidence::tests::{
     Alarms, Fixture, Lease, bounded,
 };
 use crate::services::tui_o::{
+    cutover,
     ownership::OwnershipGate,
     shadow::{CaptureOutcome, CaptureSource, capture::SourceCapture},
     store::{
@@ -14,26 +15,10 @@ use crate::services::tui_o::{
         pieces::{Derived, UnitDeriver},
     },
 };
+use poise::serenity_prelude as serenity;
 use serde_json::json;
 use std::io::Write;
-
-fn pending(id: u64, nonce: &str) -> Pending {
-    Pending {
-        version: 1,
-        id,
-        source_ids: Vec::new(),
-        origins: Vec::new(),
-        nonce: nonce.into(),
-        session: None,
-        path: None,
-        file: None,
-        start: None,
-        input: "input".into(),
-        body: "body".into(),
-        captured_ms: now_epoch_ms(),
-        manifest: None,
-    }
-}
+use std::sync::Arc;
 
 #[tokio::test]
 async fn i7441b_unresolved_context_stays_pending_without_completion() {
@@ -282,7 +267,8 @@ async fn spooled_rows(
         .append(true)
         .open(&fixture.source.path)
         .unwrap();
-    let mut capture = SourceCapture::open(fixture.source.clone(), fixture.turn.last_offset).unwrap();
+    let mut capture =
+        SourceCapture::open(fixture.source.clone(), fixture.turn.last_offset).unwrap();
     fixture.writer.store().set_segment_max_for_tests(1);
     set_spool_version(&fixture, 0, rows[0].2[0]);
     let mut owed = Vec::new();
@@ -602,7 +588,11 @@ async fn v10_at_key_cap_settles_with_local_and_runner_receipts_pg() {
             channel,
             crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
         )]);
-        bounded("capture pending input", store_for_tests(&provider, &fixture.turn)).await;
+        bounded(
+            "capture pending input",
+            store_for_tests(&provider, &fixture.turn),
+        )
+        .await;
         let pending_path = path(&provider, channel).unwrap();
         let local = crate::services::discord::make_shared_data_for_tests();
         bounded(
@@ -711,7 +701,11 @@ async fn persisted_v8_pending_manifest_settles_after_v9_upgrade() {
         channel,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    bounded("capture pending manifest", store_for_tests(&provider, &fixture.turn)).await;
+    bounded(
+        "capture pending manifest",
+        store_for_tests(&provider, &fixture.turn),
+    )
+    .await;
     let pending_path = path(&provider, channel).unwrap();
     let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();
@@ -777,7 +771,11 @@ async fn persist_boundary_manifest(fixture: &Fixture, version: u32) -> PathBuf {
         channel,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    bounded("capture pending manifest", store_for_tests(&provider, &fixture.turn)).await;
+    bounded(
+        "capture pending manifest",
+        store_for_tests(&provider, &fixture.turn),
+    )
+    .await;
     let pending_path = path(&provider, channel).unwrap();
     let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();

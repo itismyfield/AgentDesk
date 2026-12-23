@@ -1,15 +1,4 @@
-//! TUI-parity `Done (N tools · M tokens · Xs)` summary formatting for finished
-//! subagent slots (#3086). Split out of `status_panel.rs` to keep that file
-//! within the placeholder_live_events namespace size cap.
-
 use crate::services::agent_protocol::SubagentSummary;
-
-/// Formats the TUI-parity `Done (N tools · M tokens · Xs)` summary. Each part is
-/// included only when present, so a partial summary still renders what it has.
-/// Returns `None` when no part is available.
-pub fn render_subagent_done_summary(summary: &SubagentSummary) -> Option<String> {
-    render_subagent_usage(summary).map(|usage| format!("완료 ({usage})"))
-}
 
 pub fn render_subagent_usage(summary: &SubagentSummary) -> Option<String> {
     let mut parts = Vec::new();

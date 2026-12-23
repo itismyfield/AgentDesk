@@ -1,11 +1,9 @@
-/// A Herdr start held before its first key and the same front's next admission.
+/// A Herdr start held before its first key.
 mod unwind {
     use super::super::*;
     use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
-    use crate::services::discord::inflight::{self, InflightTurnState};
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
     use crate::services::discord::queue_io::input_owner::refusal::Failure as EffectFailure;
-    use crate::services::discord::router::message_handler::foreign_row;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
     use crate::services::turn_host::TurnHost;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -14,38 +12,7 @@ mod unwind {
     const HELD: &str = "NotSent(\"held: PreparationHold { reason: \\\"herdr_composer_not_ready\\\", phase: BeforePayload }\")";
     const MESSAGE: u64 = 8_441_001;
 
-    fn row(channel: ChannelId, token: &CancelToken) -> InflightTurnState {
-        let mut row = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel.get(),
-            Some("unwind-fixture".into()),
-            7,
-            MESSAGE,
-            900_001,
-            "original".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        row.turn_nonce = token.turn_nonce().map(str::to_string);
-        row
-    }
-
-    type Key = Option<(Option<String>, u64)>;
-    /// The next admission's verdict, the retry's row key, the first row's key, the durable one, and
-    /// the row each owner reply saw.
-    type Retried = (Result<bool, String>, [Key; 3], Vec<Key>);
-
-    /// One owner start whose input ended as `ended` over the row `shape` left, failing unsent after a
-    /// reserve spent the claim through both owner replies, then the same front's next intake create.
-    async fn held_then_retried(
-        channel: u64,
-        ended: (HerdrSubmission, bool),
-        shape: impl FnOnce(&mut InflightTurnState),
-    ) -> Retried {
-        let key = |row: InflightTurnState| (row.turn_nonce, row.user_msg_id);
+    async fn guarded_replies(channel: u64, ended: (HerdrSubmission, bool)) -> usize {
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Claude;
         let channel = ChannelId::new(channel);
@@ -112,15 +79,11 @@ mod unwind {
                 .map_err(String::from)
         });
         reserved.await.unwrap();
-        let mut first = row(channel, &token);
-        shape(&mut first);
-        inflight::save_inflight_state_create_new(&first).unwrap();
         {
             let mut input = state.submission.lock().unwrap();
             assert!(state.prepare_input(&mut input));
             state.finish_input(&mut input, ended.0, ended.1);
         }
-        let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
         let host = TurnHost::NonTerminal;
         let turn = StreamingTurn {
             shared: Some(&shared),
@@ -134,54 +97,37 @@ mod unwind {
                 "exact original",
             )
         };
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let replies = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reply: super::super::owner_input::Reply = Arc::new({
-            let seen = seen.clone();
+            let replies = replies.clone();
             move |_| {
-                let row =
-                    inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get());
-                seen.lock().unwrap().push(row.map(key));
+                replies.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
         });
         let failure = Failure::claimed(&mailbox, &claim);
-        let inside = failure.guard_reply(reply.clone(), token.clone());
+        let inside = failure.guard_reply(reply, token.clone());
         tokio::task::spawn_blocking(move || inside(&Err(EffectFailure::before_key(HELD))))
             .await
             .unwrap();
-        let exit = failure.finish_attempt(&turn, watch, Err(EffectFailure::before_key(HELD)), None);
-        let refusal = exit.as_ref().unwrap_err();
+        let exit = failure.finish_attempt(&turn, Err(EffectFailure::before_key(HELD)), None);
+        let refusal = exit.unwrap_err();
         assert!(refusal.proof().surely_unsent());
         assert_eq!(refusal.as_str(), HELD, "the owner keeps its front");
-        reply(&exit);
-        let seen = seen.lock().unwrap().clone();
-
-        let retry = Arc::new(CancelToken::new());
-        let mut next = row(channel, &retry);
-        next.set_followup_requeue_context(None, false, false, Vec::new(), true);
-        let create =
-            |state: &mut InflightTurnState| inflight::save_inflight_state_create_new(state);
-        let verdict = foreign_row::admit(&shared, &ProviderKind::Claude, &mut next, &retry, create);
-        let verdict = verdict.await;
-        let durable = inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get());
-        let rows = [Some(next), Some(first), durable].map(|row| row.map(key));
-        (verdict, rows, seen)
+        replies.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     #[tokio::test]
-    async fn a_start_whose_key_may_have_reached_the_pane_keeps_its_row() {
+    async fn a_start_whose_key_may_have_reached_the_pane_answers_its_owner_at_once() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let reached = [
-            (HerdrSubmission::Submitted, false),
-            (HerdrSubmission::Unknown, false),
-            (HerdrSubmission::Unsubmitted, false),
+        let cases = [
+            (HerdrSubmission::Submitted, false, 1),
+            (HerdrSubmission::Unknown, false, 1),
+            (HerdrSubmission::Unsubmitted, false, 1),
+            (HerdrSubmission::Unsubmitted, true, 0),
         ];
-        for (case, ended) in reached.into_iter().enumerate() {
-            let (verdict, [_, first, durable], seen) =
-                held_then_retried(8_441_201 + case as u64, ended, |_| {}).await;
-            // A written input answers the owner when its write returns, as before.
-            let admitted = verdict == Ok(true);
-            let answer = (seen.len(), seen[0].clone(), admitted, durable);
-            assert_eq!(answer, (2, first.clone(), false, first), "case {case}");
+        for (case, (submission, untouched, expected)) in cases.into_iter().enumerate() {
+            let replies = guarded_replies(8_441_201 + case as u64, (submission, untouched)).await;
+            assert_eq!(replies, expected, "case {case}");
         }
     }
 }

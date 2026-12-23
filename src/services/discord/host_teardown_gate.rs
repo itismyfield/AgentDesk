@@ -20,7 +20,10 @@ pub async fn runtime_target_holds(
     let Ok(Some(token)) = actor.cancel_token().await else {
         return false;
     };
-    if token.turn_nonce().is_none_or(|nonce| nonce.trim().is_empty()) {
+    if token
+        .turn_nonce()
+        .is_none_or(|nonce| nonce.trim().is_empty())
+    {
         return false;
     }
     if token.tmux_session_name().is_some() || token.herdr_interrupt_state().is_some() {

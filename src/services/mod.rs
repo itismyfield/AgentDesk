@@ -37,7 +37,16 @@ pub(crate) use adk_runtime::services::tui_input;
 pub mod observability {
     // Named instead of a glob so the layer audit can follow each path to its owner.
     #[allow(unused_imports)]
-    pub use adk_runtime::services::observability::{AgentQualityEvent, InvariantSeverity, InvariantViolation, emit, emit_agent_quality_event, emit_intake_latency_spans, emit_intake_placeholder_post_failed, emit_relay_delete, emit_relay_delete_result, emit_turn_cancelled, emit_turn_finished_with_dispatch_kind, emit_watcher_replaced, events, init_observability, metrics, record_campaign_node_limit_near, record_cluster_event, record_idle_cleanup_preserved, record_invariant_check, record_invariant_check_with_severity, report_relay_signal_threshold_crossings_pg, retention, session_inventory, turn_lifecycle, watcher_latency};
+    pub use adk_runtime::services::observability::{
+        AgentQualityEvent, InvariantSeverity, InvariantViolation, emit, emit_agent_quality_event,
+        emit_intake_latency_spans, emit_intake_placeholder_post_failed, emit_relay_delete,
+        emit_relay_delete_result, emit_turn_cancelled, emit_turn_finished_with_dispatch_kind,
+        emit_watcher_replaced, events, init_observability, metrics,
+        record_campaign_node_limit_near, record_cluster_event, record_idle_cleanup_preserved,
+        record_invariant_check, record_invariant_check_with_severity,
+        report_relay_signal_threshold_crossings_pg, retention, session_inventory, turn_lifecycle,
+        watcher_latency,
+    };
     #[cfg(any(test, feature = "test-support"))]
     #[allow(unused_imports)]
     pub use adk_runtime::services::observability::{

@@ -38,7 +38,6 @@ impl SnapshotV2 {
         });
         Ok(())
     }
-
 }
 
 impl Owner {

@@ -463,7 +463,7 @@ async fn check_rejected_start(
         let number = owner.claim_number();
         let kind = StartFailureKind::ProviderUnsupported;
         let members = std::slice::from_ref(&front.1);
-        owner.start_failed(&front, number, members, None, kind, "fixture")
+        owner.start_failed(&front, number, members, kind, "fixture")
     });
     assert_eq!(kept.await.unwrap(), Some(true));
     let uri = "/agents/owed-agent/input-result?origin_id=G-rejected";

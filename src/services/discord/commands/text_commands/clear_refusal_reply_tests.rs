@@ -10,9 +10,7 @@ use poise::serenity_prelude as serenity;
 use serde_json::Value;
 use serenity::{ChannelId, MessageId, UserId};
 
-use crate::db::session_transcripts::{
-    ChannelClearFence, capture_channel_clear_fence_for_test,
-};
+use crate::db::session_transcripts::{ChannelClearFence, capture_channel_clear_fence_for_test};
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::discord::admin_host_guard::tests::{Recorder, process};
 use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;

@@ -46,7 +46,7 @@ async fn stored_interrupt_barrier_replays(boot: bool) {
     std::fs::write(&f.ticket.source.as_ref().unwrap().transcript, rows.concat()).unwrap();
     b2b_active(&f, &shared).await;
     use crate::services::discord::admin_host_guard::tests as api;
-    run.turn_nonce = f.ticket.owning_episode.as_ref().unwrap().turn_nonce.clone();
+    run.turn_nonce = Some(f.ticket.owning_episode.as_ref().unwrap().turn_nonce.clone());
     let key = api::start_writer_session(&shared, &run).await;
     let (own, end) = (rows[0].len() as u64, rows.concat().len() as u64);
     exact_member(&owner, &id, &f, own, end).await;
@@ -1451,9 +1451,15 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
     use serenity::model::id::{MessageId, UserId};
     use std::sync::atomic::Ordering;
 
-    for (index, case) in ["persistence", "restart", "restored", "later-release", "large"]
-        .into_iter()
-        .enumerate()
+    for (index, case) in [
+        "persistence",
+        "restart",
+        "restored",
+        "later-release",
+        "large",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let runtime = tempfile::tempdir().unwrap();
         let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

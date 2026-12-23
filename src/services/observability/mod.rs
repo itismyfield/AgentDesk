@@ -38,7 +38,12 @@ mod worker;
 // of these are only consumed by narrow test modules or by downstream crates
 // that ship outside the default build profile.
 #[allow(unused_imports)]
-pub use emit::{InvariantSeverity, emit_agent_quality_event, emit_intake_latency_spans, emit_intake_placeholder_post_failed, emit_relay_delete, emit_relay_delete_result, emit_turn_cancelled, emit_turn_finished_with_dispatch_kind, emit_watcher_replaced, record_cluster_event, record_invariant_check, record_invariant_check_with_severity};
+pub use emit::{
+    InvariantSeverity, emit_agent_quality_event, emit_intake_latency_spans,
+    emit_intake_placeholder_post_failed, emit_relay_delete, emit_relay_delete_result,
+    emit_turn_cancelled, emit_turn_finished_with_dispatch_kind, emit_watcher_replaced,
+    record_cluster_event, record_invariant_check, record_invariant_check_with_severity,
+};
 // #3561 — operator relay-loss signal monitor. Driven by the hourly
 // `RelaySignalAlerterJob` maintenance job (see `server::maintenance`). #5993:
 // reports are WARN lines plus observability events, never Discord messages.
@@ -116,15 +121,13 @@ pub(super) struct RelaySignal {
 /// Canonical relay-loss signal table monitored by the #3561 operator alert
 /// job. Each entry maps 1:1 onto rows the emit path already persists to
 /// `observability_events` (see `emit::record_invariant_check_with_severity`).
-pub(super) const RELAY_SIGNAL_DEFINITIONS: &[RelaySignal] = &[
-    RelaySignal {
-        key: "task_card_post_ambiguous",
-        event_type: "invariant_violation",
-        statuses: &["task_card_post_delivery_ambiguous"],
-        default_threshold: 1,
-        label: "태스크 카드 전송 결과 불명(중복 위험 격리)",
-    },
-];
+pub(super) const RELAY_SIGNAL_DEFINITIONS: &[RelaySignal] = &[RelaySignal {
+    key: "task_card_post_ambiguous",
+    event_type: "invariant_violation",
+    statuses: &["task_card_post_delivery_ambiguous"],
+    default_threshold: 1,
+    label: "태스크 카드 전송 결과 불명(중복 위험 격리)",
+}];
 pub(super) const AGENT_QUALITY_EVENT_TYPES: &[&str] = &[
     "turn_start",
     "turn_complete",
@@ -153,7 +156,6 @@ pub(super) struct CounterKey {
 
 #[derive(Debug, Default)]
 pub(super) struct CounterBucket {
-    turn_attempts: AtomicU64,
     guard_fires: AtomicU64,
     watcher_replacements: AtomicU64,
     recovery_fires: AtomicU64,
@@ -163,10 +165,6 @@ pub(super) struct CounterBucket {
 
 impl CounterBucket {
     pub(super) fn apply(&self, delta: CounterDelta) {
-        if delta.turn_attempts > 0 {
-            self.turn_attempts
-                .fetch_add(delta.turn_attempts, Ordering::Relaxed);
-        }
         if delta.guard_fires > 0 {
             self.guard_fires
                 .fetch_add(delta.guard_fires, Ordering::Relaxed);
@@ -191,7 +189,6 @@ impl CounterBucket {
 
     pub(super) fn snapshot(&self) -> CounterValues {
         CounterValues {
-            turn_attempts: self.turn_attempts.load(Ordering::Relaxed),
             guard_fires: self.guard_fires.load(Ordering::Relaxed),
             watcher_replacements: self.watcher_replacements.load(Ordering::Relaxed),
             recovery_fires: self.recovery_fires.load(Ordering::Relaxed),
@@ -203,7 +200,6 @@ impl CounterBucket {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct CounterDelta {
-    pub(super) turn_attempts: u64,
     pub(super) guard_fires: u64,
     pub(super) watcher_replacements: u64,
     pub(super) recovery_fires: u64,
@@ -213,8 +209,7 @@ pub(super) struct CounterDelta {
 
 impl CounterDelta {
     pub(super) fn is_zero(self) -> bool {
-        self.turn_attempts == 0
-            && self.guard_fires == 0
+        self.guard_fires == 0
             && self.watcher_replacements == 0
             && self.recovery_fires == 0
             && self.turn_successes == 0
@@ -268,7 +263,6 @@ pub(super) struct ObservabilityRuntime {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct CounterValues {
-    pub(super) turn_attempts: u64,
     pub(super) guard_fires: u64,
     pub(super) watcher_replacements: u64,
     pub(super) recovery_fires: u64,

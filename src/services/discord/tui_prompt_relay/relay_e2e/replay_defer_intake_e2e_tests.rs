@@ -122,13 +122,8 @@ async fn lookup_failure_keeps_custody_until_recovery() {
         .execute(pool)
         .await
         .unwrap();
-    let input = replay_admission::discord_input(
-        "claude",
-        CHANNEL_ID,
-        MESSAGE_ID,
-        [MESSAGE_ID],
-        INPUT,
-    );
+    let input =
+        replay_admission::discord_input("claude", CHANNEL_ID, MESSAGE_ID, [MESSAGE_ID], INPUT);
     assert!(matches!(
         replay_admission::preflight_source(pool, &input).await,
         replay_admission::ReplayPreflight::LegacyUnprotected

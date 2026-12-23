@@ -58,11 +58,8 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
         async move {
             let prompt = observed(&format!("writer-notice-{}", uuid::Uuid::new_v4()), raw);
             let decision = relay_observed_prompt_injected_prompt_decision(raw);
-            let observation = task_notification_prompt::observe(
-                &prompt,
-                channel,
-                decision.injected_class,
-            );
+            let observation =
+                task_notification_prompt::observe(&prompt, channel, decision.injected_class);
             tokio::time::timeout(
                 Duration::from_secs(5),
                 synthetic_start_wiring::post_passive_prompt_notice(
@@ -156,11 +153,8 @@ async fn a_scheduled_fire_is_announced_by_the_hook_path_only_until_the_writer_ta
         let prompt = scheduled_fire(transcripts.path(), text);
         async move {
             let decision = relay_observed_prompt_injected_prompt_decision(text);
-            let observation = task_notification_prompt::observe(
-                &prompt,
-                channel,
-                decision.injected_class,
-            );
+            let observation =
+                task_notification_prompt::observe(&prompt, channel, decision.injected_class);
             tokio::time::timeout(
                 Duration::from_secs(5),
                 synthetic_start_wiring::post_passive_prompt_notice(

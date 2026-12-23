@@ -205,7 +205,6 @@ impl ReapingChild {
     ) {
         self.reap_wait = wait.map(|wait| Box::new(wait) as ReapWait);
     }
-
 }
 
 fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {

@@ -136,8 +136,7 @@ pub(in crate::services::discord) mod mock_support {
         message
     }
     pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
-        BOT_ID, discord_user_json, gateway_context_for_test as serenity_context_over,
-        serenity_context,
+        BOT_ID, discord_user_json, serenity_context,
     };
 }
 #[path = "discord_mock.rs"]
@@ -241,7 +240,8 @@ pub(super) fn boxed_intake<'a>(
 fn write_provider_stub(root: &std::path::Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = root.join("provider-stub");
-    let script = "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '0.0.0 (stub)'; exit 0; fi\nexit 1\n";
+    let script =
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '0.0.0 (stub)'; exit 0; fi\nexit 1\n";
     std::fs::write(&path, script).expect("write provider stub");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("chmod provider stub");
@@ -289,13 +289,7 @@ impl Drop for RelayE2eHarness {
 
 impl RelayE2eHarness {
     pub(super) async fn start() -> Self {
-        Self::start_inner(
-            ProviderKind::Claude,
-            false,
-            std::future::ready(None),
-            false,
-        )
-        .await
+        Self::start_inner(ProviderKind::Claude, false, std::future::ready(None), false).await
     }
 
     /// A runtime on the pool `storage` opens once the env lock is held; no session is bound.
@@ -776,7 +770,10 @@ mod headless_turn_provider_tests {
         .await
         .unwrap();
         assert!(
-            matches!(result, Err(router::HeadlessTurnStartError::InvalidTarget(_))),
+            matches!(
+                result,
+                Err(router::HeadlessTurnStartError::InvalidTarget(_))
+            ),
             "{result:?}"
         );
         assert!(

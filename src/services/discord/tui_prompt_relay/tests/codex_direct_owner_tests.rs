@@ -17,8 +17,7 @@ async fn codex_notice_after_admission_creates_no_second_turn() {
     let mut prompt = local_control_prompt("codex-5704-notice", "notice-only prompt", "row-5704");
     prompt.provider = "codex".into();
     let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
-    let observation =
-        task_notification_prompt::observe(&prompt, channel, decision.injected_class);
+    let observation = task_notification_prompt::observe(&prompt, channel, decision.injected_class);
     synthetic_start_wiring::post_passive_prompt_notice(
         &shared,
         &prompt,

@@ -194,7 +194,6 @@ impl Router {
             "no healthy auth profile; allowing session launch with configured primary");
         Some(primary)
     }
-
 }
 
 static ROUTER: OnceLock<Mutex<Router>> = OnceLock::new();

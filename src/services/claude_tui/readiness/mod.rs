@@ -66,9 +66,7 @@ impl Entry {
     }
     /// Only the restart's floor stands: nothing of ours is reserved, controlled or started.
     fn restart_floor(&self) -> bool {
-        self.recovery.is_some_and(|(_, at)| at == *STARTED)
-            && self.pending.is_none()
-            && !self.start
+        self.recovery.is_some_and(|(_, at)| at == *STARTED) && self.pending.is_none() && !self.start
     }
     /// The resumed start still admits its first input: only metadata followed it.
     fn resumed_quiet(&self, tail: &evidence::Tail) -> bool {

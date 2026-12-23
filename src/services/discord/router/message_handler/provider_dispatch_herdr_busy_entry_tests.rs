@@ -6,7 +6,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
 use crate::services::discord::queue_io::input_owner::claude_handoff;
 
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{self as discord, SharedData, inflight};
+use crate::services::discord::{self as discord, SharedData};
 use crate::services::session_host;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{self, test_override};
@@ -574,8 +574,8 @@ impl Intake {
         token
     }
 
-    async fn install_holder(&self, fx: &Fixture, started: &Started) {
-        let token = self.install_active_execution(fx).await;
+    async fn install_holder(&self, fx: &Fixture) -> String {
+        self.install_active_execution(fx).await;
         let key = discord::adk_session::turn_session_key(
             &self.shared,
             ChannelId::new(CHANNEL),
@@ -583,35 +583,8 @@ impl Intake {
         )
         .await
         .expect("the holder uses the actual canonical key");
-        let mut row = inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            CHANNEL,
-            Some("busy-entry-holder".into()),
-            7,
-            MESSAGE - 1,
-            0,
-            "the already running turn".into(),
-            Some(started.session.clone()),
-            Some(fx.logical().into()),
-            Some(started.path.display().to_string()),
-            None,
-            0,
-        );
-        row.session_key = Some(key.clone());
-        row.turn_nonce = token.turn_nonce().map(str::to_owned);
-        row.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
-        inflight::save_inflight_state(&row).unwrap();
-        let saved = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)
-            .expect("the managed holder is durable");
-        assert_eq!(saved.channel_id, CHANNEL);
-        assert_eq!(saved.user_msg_id, MESSAGE - 1);
-        assert_eq!(saved.session_key.as_deref(), Some(key.as_str()));
-        assert_eq!(saved.turn_nonce.as_deref(), token.turn_nonce());
-        assert_eq!(saved.runtime_kind, row.runtime_kind);
-        assert_eq!(saved.session_id.as_deref(), Some(started.session.as_str()));
-        assert_eq!(saved.tmux_session_name.as_deref(), Some(fx.logical()));
-        assert_eq!(saved.output_path.as_deref(), started.path.to_str());
         assert_eq!(self.mailbox.has_active_turn().await, Ok(true));
+        key
     }
 }
 
@@ -734,7 +707,7 @@ fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
         );
         let refuse = async {
             tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
-            intake.install_holder(&fx, &started).await;
+            intake.install_holder(&fx).await;
             {
                 use crate::services::tui_prompt_dedupe::binding_context::{
                     PreparedIncarnation, execution_context,
@@ -1002,10 +975,8 @@ async fn source_input_settled(
                 .await
                 .unwrap();
             let active = intake.mailbox.has_active_turn().await;
-            let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)
-                .map(|row| (row.user_msg_id, row.turn_nonce, row.session_key));
             panic!(
-                "source-watch settlement {error:?}: front={front:?}, snapshot={snapshot}, active={active:?}, row={row:?}, probes={:?}, writer={}, heads={:?}, drive_results_all={:?}",
+                "source-watch settlement {error:?}: front={front:?}, snapshot={snapshot}, active={active:?}, probes={:?}, writer={}, heads={:?}, drive_results_all={:?}",
                 super::super::OwnerTurn::probes(CHANNEL),
                 intake.writer_state(),
                 heads.lock().unwrap(),
@@ -1117,7 +1088,7 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
         let holder = async {
             tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
-            intake.install_holder(&fx, &started).await;
+            intake.install_holder(&fx).await;
             resume.send(()).unwrap();
         };
         let (result, ()) = tokio::join!(tokio::time::timeout(LIMIT, start), holder);

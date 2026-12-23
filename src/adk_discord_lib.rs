@@ -191,9 +191,6 @@ pub mod services {
         pub mod completion_footer_metadata;
         pub mod delete_ownership;
         pub mod discord_io;
-        #[cfg(all(test, unix))]
-        #[path = "execution_identity/herdr_observation_tests.rs"]
-        mod herdr_observation_tests;
         #[cfg(unix)]
         pub mod external_adopt;
         #[cfg(test)]
@@ -206,6 +203,9 @@ pub mod services {
         #[cfg(test)]
         #[path = "mod_tests/global_active_counter_tests.rs"]
         pub mod global_active_counter_tests;
+        #[cfg(all(test, unix))]
+        #[path = "execution_identity/herdr_observation_tests.rs"]
+        mod herdr_observation_tests;
         #[cfg(any(unix, test, feature = "test-support"))]
         pub mod herdr_owner_port;
         #[cfg(unix)]

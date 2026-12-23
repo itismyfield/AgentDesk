@@ -3,7 +3,6 @@ use super::runtime_guide::template_fixtures::{
     install_prompt_templates, runtime_with_prompt_templates, runtime_with_tool_output_template,
 };
 use super::*;
-use crate::db::prompt_manifests::PromptContentVisibility;
 use crate::domain::memory::MemoryBackendKind;
 use crate::services::discord::settings::RoleBinding;
 

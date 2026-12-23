@@ -235,10 +235,7 @@ fn parse_claude_tool_use(item: &Value) -> Option<StreamMessage> {
     })
 }
 
-fn parse_stream_message_with_state(
-    json: &Value,
-    state: &StreamLineState,
-) -> Option<StreamMessage> {
+fn parse_stream_message_with_state(json: &Value, state: &StreamLineState) -> Option<StreamMessage> {
     let msg_type = json.get("type")?.as_str()?;
 
     match msg_type {
@@ -550,7 +547,9 @@ mod tests {
         let mut state = StreamLineState::new();
         let rejected = r#"{"type":"system","subtype":"task_completion","schema":"task_completion.v1","producer":"agentdesk.codex_tmux_wrapper","kind":"background","status":"completed","task_id":"codex-background-event","tool_use_id":null,"summary":"must not downgrade"}"#;
 
-        assert!(process_claude_transcript_line(rejected, &sender, &mut state));
+        assert!(process_claude_transcript_line(
+            rejected, &sender, &mut state
+        ));
         assert!(receiver.try_iter().next().is_none());
         assert_eq!(state, StreamLineState::new());
     }

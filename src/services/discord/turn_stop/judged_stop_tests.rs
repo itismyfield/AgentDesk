@@ -3,12 +3,12 @@ use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
+use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::turn_stop::judged_stop::{ChannelStop, CommandStop, begin_user_stop};
 use crate::services::discord::turn_stop::stop_host::tests::{
     Fixture, Mark, SERVERS, Server, bound_token, mark, preserve_stop_cases, run,
 };
-use crate::services::discord::SharedData;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_lifecycle::{TurnLifecycleTarget, stop_turn_preserving_queue};
 

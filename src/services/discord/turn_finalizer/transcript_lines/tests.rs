@@ -1,10 +1,6 @@
 use super::*;
 use crate::services::session_backend::StreamLineState;
 
-mod provider_output_guard_tests {
-    include!("provider_output_guard_tests.rs");
-}
-
 fn parse_lines(
     input: &str,
 ) -> (
@@ -615,7 +611,6 @@ fn process_watcher_lines_omits_bulk_success_and_keeps_following_assistant_text()
         process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
     assert!(!outcome.soft_terminal_candidate && buffer.is_empty());
     assert_eq!(full_response, "relay survived");
-    assert!(tool_state.placeholder_events.is_empty());
 }
 
 #[test]
@@ -729,7 +724,10 @@ fn claude_output_counts_one_latest_snapshot_per_request() {
     assert_eq!(state.accum_output_tokens, 34);
     assert_eq!(state.accum_input_tokens, 7);
     assert_eq!(
-        (state.accum_cache_read_tokens, state.accum_cache_create_tokens),
+        (
+            state.accum_cache_read_tokens,
+            state.accum_cache_create_tokens
+        ),
         (3, 2)
     );
 }

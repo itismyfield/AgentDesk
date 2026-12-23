@@ -68,9 +68,9 @@ pub(in crate::services::discord) use super::task_notification_delivery::backgrou
 mod claude_idle_runtime;
 #[cfg(unix)]
 mod claude_source;
+mod session_rotation_settle;
 #[cfg(unix)]
 mod source_tick;
-mod session_rotation_settle;
 #[cfg(unix)]
 use self::claude_idle_runtime::claude_tui_rehydrate_start_offset;
 #[cfg(unix)]
@@ -186,8 +186,7 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         return;
     }
     let injected_class = relay_prompt_decision.injected_class;
-    let task_notification =
-        task_notification_prompt::observe(&prompt, channel_id, injected_class);
+    let task_notification = task_notification_prompt::observe(&prompt, channel_id, injected_class);
     synthetic_start_wiring::post_passive_prompt_notice(
         shared,
         &prompt,

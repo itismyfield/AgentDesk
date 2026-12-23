@@ -3,6 +3,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
 use crate::services::discord::health;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+use crate::services::provider::ProviderRuntimeExt;
 use std::os::unix::fs::PermissionsExt;
 
 fn child(name: &str) -> bool {
@@ -124,9 +125,8 @@ impl Host {
                 ctx.http.clone(),
             )
             .await;
-        let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-            pool.clone(),
-        ));
+        let mut shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         {
             let inner = Arc::get_mut(&mut shared).unwrap();
             inner.provider = provider.clone();

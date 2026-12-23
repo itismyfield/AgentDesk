@@ -494,7 +494,6 @@ mod tests {
                 "a turn nobody asked to stop must survive the release probe"
             );
         }
-
     }
 
     #[test]

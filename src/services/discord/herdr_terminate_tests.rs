@@ -108,31 +108,84 @@ fn m1_hold_release_window_preserves_input_until_settlement() {
 fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
     let _lock = crate::config::shared_test_env_lock();
     let _root = crate::config::TestRuntimeRootGuard::new();
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        let shared = super::super::make_shared_data_for_tests();
-        let channel = ChannelId::new(5_340_113);
-        let token = test_turn::start(&shared, channel, 51, "turn-a").await;
-        let captured = capture_turn(&shared, &ProviderKind::Claude, channel).await.unwrap();
-        crate::services::claude::herdr_turn::hold("execution-a").unwrap();
-        let mut events = super::super::turn_completion_events::subscribe_turn_completion_events(&shared);
-        test_queue::queue_original(&shared, channel).await;
-        let transition = shared.session_transition_locks.lock(channel).lock_owned().await;
-        let probe_shared = shared.clone();
-        probe_settlement_window(Box::new(move || Box::pin(async move {
-            assert!(probe_shared.session_transition_locks.lock(channel).try_lock_owned().is_err(), "transition stays owned until settlement");
-            assert_eq!(test_queue::take_queued(&probe_shared, channel).await, None);
-        })));
-        assert_eq!(settle_and_release(&shared, &ProviderKind::Claude, "execution-a", captured, transition).await.map(drop), Ok(()));
-        assert!(crate::services::claude::herdr_turn::input_holds().unwrap().is_empty());
-        let mut eligible = 0;
-        while let Ok(event) = events.try_recv() { if event.queue_is_eligible() { eligible += 1; } }
-        assert_eq!(eligible, 1, "host settlement authorizes exactly one queue edge");
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-        assert!(shared.mailbox(channel).snapshot().await.cancel_token.is_none());
-        assert!(!token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(test_queue::take_queued(&shared, channel).await.as_deref(), Some(test_queue::ORIGINAL), "the settled channel kicks its queue exactly once");
-        assert_eq!(test_queue::take_queued(&shared, channel).await, None);
-    });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let shared = super::super::make_shared_data_for_tests();
+            let channel = ChannelId::new(5_340_113);
+            let token = test_turn::start(&shared, channel, 51, "turn-a").await;
+            let captured = capture_turn(&shared, &ProviderKind::Claude, channel)
+                .await
+                .unwrap();
+            crate::services::claude::herdr_turn::hold("execution-a").unwrap();
+            let mut events =
+                super::super::turn_completion_events::subscribe_turn_completion_events(&shared);
+            test_queue::queue_original(&shared, channel).await;
+            let transition = shared
+                .session_transition_locks
+                .lock(channel)
+                .lock_owned()
+                .await;
+            let probe_shared = shared.clone();
+            probe_settlement_window(Box::new(move || {
+                Box::pin(async move {
+                    assert!(
+                        probe_shared
+                            .session_transition_locks
+                            .lock(channel)
+                            .try_lock_owned()
+                            .is_err(),
+                        "transition stays owned until settlement"
+                    );
+                    assert_eq!(test_queue::take_queued(&probe_shared, channel).await, None);
+                })
+            }));
+            assert_eq!(
+                settle_and_release(
+                    &shared,
+                    &ProviderKind::Claude,
+                    "execution-a",
+                    captured,
+                    transition
+                )
+                .await
+                .map(drop),
+                Ok(())
+            );
+            assert!(
+                crate::services::claude::herdr_turn::input_holds()
+                    .unwrap()
+                    .is_empty()
+            );
+            let mut eligible = 0;
+            while let Ok(event) = events.try_recv() {
+                if event.queue_is_eligible() {
+                    eligible += 1;
+                }
+            }
+            assert_eq!(
+                eligible, 1,
+                "host settlement authorizes exactly one queue edge"
+            );
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+            assert!(
+                shared
+                    .mailbox(channel)
+                    .snapshot()
+                    .await
+                    .cancel_token
+                    .is_none()
+            );
+            assert!(!token.cancelled.load(Ordering::Relaxed));
+            assert_eq!(
+                test_queue::take_queued(&shared, channel).await.as_deref(),
+                Some(test_queue::ORIGINAL),
+                "the settled channel kicks its queue exactly once"
+            );
+            assert_eq!(test_queue::take_queued(&shared, channel).await, None);
+        });
 }
 
 // A natural terminal settled A and B took the channel before the late HostTerminated for A:
@@ -278,15 +331,8 @@ async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
         .await
         .unwrap()
         .unwrap();
-    let expired = || {
-        idle_channel_expired(
-            &shared,
-            Some(&mailbox),
-            channel,
-            Some((&turn, 360)),
-            None,
-        )
-    };
+    let expired =
+        || idle_channel_expired(&shared, Some(&mailbox), channel, Some((&turn, 360)), None);
     assert!(!expired().await);
     mailbox
         .age_active_turn_for_test(std::time::Duration::from_secs(6 * 3600))

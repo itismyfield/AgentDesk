@@ -90,7 +90,10 @@ async fn u_local_row_identity_pg() {
     let config = config(CHANNEL, false);
     let key =
         adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, &owner.logical_key);
-    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(&pool, &key, CHANNEL, None).await;
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(
+        &pool, &key, CHANNEL, None,
+    )
+    .await;
     let local = lookup(&pool, &key).await;
     let canonical = load_hosted_execution_pg(
         &pool,
@@ -127,7 +130,13 @@ async fn u_local_row_identity_pg() {
         Scope::Hold("exact_canonical_mismatch")
     );
     let other_key = format!("claude/{TOKEN}/foreign:other");
-    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(&pool, &other_key, CHANNEL + 1, None).await;
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(
+        &pool,
+        &other_key,
+        CHANNEL + 1,
+        None,
+    )
+    .await;
     let other = lookup(&pool, &other_key).await;
     assert_eq!(
         scope(
@@ -233,7 +242,10 @@ async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
     let (owner, herdr) = (test_owner(CHANNEL), HostKindMarker::Known(HostKind::Herdr));
     let key =
         adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, &owner.logical_key);
-    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(&pool, &key, CHANNEL, None).await;
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(
+        &pool, &key, CHANNEL, None,
+    )
+    .await;
     let mut disconnected = None;
     for (status, marker) in [
         ("disconnected", HostKindMarker::Absent),

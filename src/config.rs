@@ -9,8 +9,7 @@ pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
 pub use runtime_settings::{
-    ProviderConfig, RelayVerdictSource, RuntimeSettingsConfig,
-    default_provider_tui_hosting,
+    ProviderConfig, RelayVerdictSource, RuntimeSettingsConfig, default_provider_tui_hosting,
 };
 /// Runtime-validation fixtures for the tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]

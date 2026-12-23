@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::provider::ProviderKind;
 
 #[test]
 fn old_format_and_existing_entry_are_unchanged() {

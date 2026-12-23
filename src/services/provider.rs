@@ -60,9 +60,7 @@ pub fn is_readonly_tool_policy(allowed_tools: Option<&[String]>) -> bool {
 
 #[cfg(test)]
 mod prompt_reuse_tests {
-    use super::{
-        ProviderKind, compact_resumed_provider_turn_prompt,
-    };
+    use super::{ProviderKind, compact_resumed_provider_turn_prompt};
 
     #[test]
     fn codex_resume_context_preserves_payload_without_reuse_prologue() {

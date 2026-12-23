@@ -10,9 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use crate::services::tui_o::store::OStore;
 
 mod first_turn;
-pub use first_turn::{
-    FirstAdmission, FirstPause, FirstProof, digest as first_prompt_digest,
-};
+pub use first_turn::{FirstAdmission, FirstPause, FirstProof, digest as first_prompt_digest};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Adoption {

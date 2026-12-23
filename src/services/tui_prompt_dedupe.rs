@@ -387,32 +387,32 @@ use extract::native_turn_is_open;
 pub(in crate::services) use extract::starts_with_xmlish_tag;
 pub use extract::*;
 use extract::{
-    is_user_prefixed_subagent_notification_machine_event, normalize_provider, open_native_turn, record_relayed_entry_id, relayed_entry_id_already_seen,
-    take_matching_pending_prompt, take_or_record_recent_observed_prompt,
+    is_user_prefixed_subagent_notification_machine_event, normalize_provider, open_native_turn,
+    record_relayed_entry_id, relayed_entry_id_already_seen, take_matching_pending_prompt,
+    take_or_record_recent_observed_prompt,
 };
 pub use handoff::RecordEvidence;
+#[cfg(unix)]
+pub use handoff::codex_restore_has_custody;
 #[cfg(any(test, feature = "test-support"))]
 pub use handoff::test_support::on_owning_publish;
 pub use handoff::{
     BindOutcome, HandoffGuard, bind_discord_handoff_record, drain_expired_handoffs,
     reserve_discord_handoff,
 };
-#[cfg(unix)]
-pub use handoff::codex_restore_has_custody;
 #[cfg(any(test, feature = "test-support"))]
 pub use handoff::{durable_handoff_present_for_tests, held_handoff_inputs_for_tests};
 pub use injected_steer::retain_injected_steer;
 use injected_steer::{Claim, InjectedSteer, claim_injected_steer};
 pub use injected_steer::{register_injected_steer, withdraw_injected_steer};
-pub use observation::clear_external_input_relay_lease_if_matches;
 use observation::clear_ssh_direct_observation_pending;
 pub use observation::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt_identity::age_observed_prompt_records_for_tests;
 pub use prompt_identity::extract_prompt_id_from_hook_payload;
-pub use runtime_binding::*;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use runtime_binding::codex_restore_settled_for_tests;
+pub use runtime_binding::*;
 #[cfg(test)]
 pub(crate) use state::assert_marker_publication_unlocked_for_tests;
 pub use state::prompt_anchor_names;

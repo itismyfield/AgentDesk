@@ -113,6 +113,15 @@ pub fn truncate_str(s: &str, max_len: usize) -> String {
     }
 }
 
+pub fn truncate_chars(value: &str, max_chars: usize) -> String {
+    let char_count = value.chars().count();
+    if char_count <= max_chars {
+        return value.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    format!("{}...", value.chars().take(keep).collect::<String>())
+}
+
 /// Shorten a file path for display: replace home dir with ~ and show only last 2 components
 pub fn shorten_path(path: &str) -> String {
     let home = dirs::home_dir()

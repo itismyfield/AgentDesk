@@ -751,16 +751,8 @@ mod tests {
 
     #[test]
     fn codex_s1_complete_token_preserves_idle() {
-        assert_codex_s1_tail(
-            &["task_complete", "token_count"],
-            TuiTurnState::Idle,
-            true,
-        );
-        assert_codex_s1_tail(
-            &["turn.completed", "token_count"],
-            TuiTurnState::Idle,
-            true,
-        );
+        assert_codex_s1_tail(&["task_complete", "token_count"], TuiTurnState::Idle, true);
+        assert_codex_s1_tail(&["turn.completed", "token_count"], TuiTurnState::Idle, true);
     }
 
     #[test]
@@ -792,20 +784,12 @@ mod tests {
 
     #[test]
     fn codex_s1_settings_only_is_unknown() {
-        assert_codex_s1_tail(
-            &["thread_settings_applied"],
-            TuiTurnState::Unknown,
-            false,
-        );
+        assert_codex_s1_tail(&["thread_settings_applied"], TuiTurnState::Unknown, false);
     }
 
     #[test]
     fn codex_s1_torn_tail_is_unknown() {
-        assert_codex_s1_tail(
-            &["turn.completed", "torn"],
-            TuiTurnState::Unknown,
-            false,
-        );
+        assert_codex_s1_tail(&["turn.completed", "torn"], TuiTurnState::Unknown, false);
     }
 
     #[test]
@@ -1946,7 +1930,11 @@ mod tests {
             (Codex, &[META, REPLY], true),
             (Codex, &[META, REPLY, DONE], true),
             (Codex, &[META, TASK], true),
-            (Codex, &[r#"{"type":"thread.started","thread_id":"t"}"#], true),
+            (
+                Codex,
+                &[r#"{"type":"thread.started","thread_id":"t"}"#],
+                true,
+            ),
             (
                 Claude,
                 &[r#"{"type":"user","message":{"content":"hi"}}"#, WORKING],

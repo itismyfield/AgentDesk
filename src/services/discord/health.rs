@@ -12,8 +12,6 @@ use super::SharedData;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
-#[cfg(test)]
-pub(crate) use adk_engine::services::discord::health::relay_state;
 pub(crate) use adk_engine::services::discord::health::{health_port, state};
 
 // #3038 Phase A: `health.rs` is the module root — the `HealthRegistry` core
@@ -52,10 +50,8 @@ pub(crate) mod test_support;
 pub(crate) mod waiting_inputs;
 pub(in crate::services::discord) use tail_evidence::TailObservation;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
-mod transcript_binding_stall;
-#[cfg(test)]
-pub(in crate::services::discord) use transcript_binding_stall::o_witness_backdate_for_tests;
 mod thread_turn;
+mod transcript_binding_stall;
 pub(crate) use thread_turn::ThreadTurnRuntime;
 mod relay_snapshot;
 pub(in crate::services) mod turn_deliver;
@@ -89,16 +85,15 @@ pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
-    BusyChannel, HerdrReadyClaude, InjectPane, claim_kinded, end_turn, hold_busy_channel, inject_hook, queue_texts,
-    register_inject_runtime, register_inject_runtime_for_provider, start_without_gateway,
+    BusyChannel, HerdrReadyClaude, InjectPane, claim_kinded, end_turn, hold_busy_channel,
+    inject_hook, queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
+    start_without_gateway,
 };
 pub use turn_deliver::{HumanInputRequest, deliver_human_input};
 pub(crate) use turn_deliver::{InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input};
 pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
 #[cfg(test)]
-pub(crate) use turn_deliver::{
-    register_bot_auth_for_tests, set_human_input_auth_for_tests,
-};
+pub(crate) use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
 // #5147: re-exported as a module (not as loose constants) so a consumer reads
 // `self_watchdog::TCP_TIMEOUT` — a name that says which timeout — rather than a
 // bare `TCP_TIMEOUT` at the health root.

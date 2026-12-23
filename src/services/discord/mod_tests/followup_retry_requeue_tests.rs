@@ -69,8 +69,7 @@ fn pre_submit_requeue_preserves_context_and_returns_enqueue_outcome() {
         let mut turn = followup_turn(channel_id, user_msg_id, false);
         turn.busy_followup_retry_user_msg_id = retry_user_msg_id.get();
 
-        let outcome =
-            requeue_inflight(&shared, &provider, channel_id, &turn, Instant::now()).await;
+        let outcome = requeue_inflight(&shared, &provider, channel_id, &turn, Instant::now()).await;
 
         assert!(outcome.enqueued);
         assert!(!outcome.merged);
@@ -141,8 +140,7 @@ fn pre_submit_requeue_of_marked_followup_reconstructs_marked_intervention() {
         let user_msg_id = MessageId::new(3_752_103);
         let turn = followup_turn(channel_id, user_msg_id, true);
 
-        let outcome =
-            requeue_inflight(&shared, &provider, channel_id, &turn, Instant::now()).await;
+        let outcome = requeue_inflight(&shared, &provider, channel_id, &turn, Instant::now()).await;
         assert!(outcome.enqueued);
 
         let snapshot = mailbox_snapshot(&shared, channel_id).await;
@@ -199,8 +197,7 @@ fn inflight_retry_restores_earlier_message_without_reversing_fifo_4797() {
         };
         mailbox_enqueue_intervention(&shared, &provider, channel_id, later.clone()).await;
 
-        let retry =
-            requeue_inflight(&shared, &provider, channel_id, &turn, Instant::now()).await;
+        let retry = requeue_inflight(&shared, &provider, channel_id, &turn, Instant::now()).await;
         assert!(retry.enqueued);
 
         let snapshot = mailbox_snapshot(&shared, channel_id).await;

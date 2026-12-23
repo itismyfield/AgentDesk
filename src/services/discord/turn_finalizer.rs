@@ -81,7 +81,9 @@ impl TurnKey {
 /// must do nothing (someone else already finalized this turn).
 pub enum FinalizeOutcome {
     /// This submission performed the one finalize.
-    Finalized { removed_token: Arc<CancelToken> },
+    Finalized {
+        removed_token: Arc<CancelToken>,
+    },
     /// Another actor already finalized this turn; the submitter must do
     /// nothing (no counter touch, no Discord notice, no re-relay).
     AlreadyFinalized,
@@ -172,11 +174,7 @@ struct SettledTurn {
 impl SettledTurn {
     fn publish_queue_eligible(&mut self, shared: &SharedData, key: TurnKey) {
         if !std::mem::replace(&mut self.queue_eligible_published, true) {
-            publish_queue_eligible_completion_event(
-                shared,
-                key.channel_id,
-                Some(key.user_msg_id),
-            );
+            publish_queue_eligible_completion_event(shared, key.channel_id, Some(key.user_msg_id));
         }
     }
 }
@@ -214,18 +212,19 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                 // does not hang, and the loop survives to finalize the next
                 // turn.
                 let work = settle(&mut settled, &mut released, key, &provider, actor, &shared);
-                let outcome = AssertUnwindSafe(work)
-                    .catch_unwind()
-                    .await
-                    .unwrap_or_else(|payload| {
-                        tracing::error!(
-                            panic = %panic_payload_summary(payload.as_ref()),
-                            channel_id = key.channel_id.get(),
-                            user_msg_id = key.user_msg_id,
-                            "TurnFinalizer handler panicked; durable work retained"
-                        );
-                        FinalizeOutcome::AlreadyFinalized
-                    });
+                let outcome =
+                    AssertUnwindSafe(work)
+                        .catch_unwind()
+                        .await
+                        .unwrap_or_else(|payload| {
+                            tracing::error!(
+                                panic = %panic_payload_summary(payload.as_ref()),
+                                channel_id = key.channel_id.get(),
+                                user_msg_id = key.user_msg_id,
+                                "TurnFinalizer handler panicked; durable work retained"
+                            );
+                            FinalizeOutcome::AlreadyFinalized
+                        });
                 let _ = ack.send(outcome);
             }
             #[cfg(unix)]
@@ -409,7 +408,10 @@ mod tests {
                 submit(&shared, key, &first).await,
                 FinalizeOutcome::AlreadyFinalized
             ));
-            assert!(Arc::ptr_eq(&holder(&shared, channel).await.unwrap(), &second));
+            assert!(Arc::ptr_eq(
+                &holder(&shared, channel).await.unwrap(),
+                &second
+            ));
             assert_eq!(eligible(), Vec::<bool>::new());
 
             let (third, key) = active_turn(&shared, channel, "third").await;

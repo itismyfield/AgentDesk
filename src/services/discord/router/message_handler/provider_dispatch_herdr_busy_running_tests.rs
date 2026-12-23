@@ -156,14 +156,7 @@ fn decision_on_the_active_herdr_turn(
 
 #[test]
 fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
-    for case in [
-        "missing",
-        "old",
-        "foreign",
-        "unknown",
-        "prompt",
-        "capture-unavailable",
-    ] {
+    for case in ["old", "foreign", "unknown", "prompt", "capture-unavailable"] {
         let fx = Fixture::with_root(
             &format!("busy-active-rebind-{case}"),
             None,
@@ -238,24 +231,13 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
             receipt(params);
         });
         intake.runtime.block_on(async {
-            intake.install_holder(&fx, &started).await;
-            if case == "missing" {
-                let mut row =
-                    inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)
-                        .unwrap();
-                row.output_path = None;
-                row.session_id = None;
-                inflight::save_inflight_state(&row).unwrap();
-            }
+            let key = intake.install_holder(&fx).await;
             let front = intake.front().await;
             let host = crate::services::turn_host::for_turn(
                 Some(&fx.pool),
                 &ProviderKind::Claude,
                 CHANNEL,
-                inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)
-                    .unwrap()
-                    .session_key
-                    .as_deref(),
+                Some(&key),
             )
             .await;
             let expected = if case == "foreign" {

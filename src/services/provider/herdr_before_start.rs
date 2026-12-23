@@ -170,8 +170,7 @@ pub fn ended_untouched(token: &CancelToken) -> bool {
 #[cfg(unix)]
 pub fn ended_untouched_without_stop(token: &CancelToken) -> bool {
     let Some(state) = token.herdr_interrupt_state() else {
-        return token.is_completion_cleanup()
-            && !token.native_stop.first_key().may_have_written();
+        return token.is_completion_cleanup() && !token.native_stop.first_key().may_have_written();
     };
     let input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
     ended_untouched_locked(&input) && !state.user_stop.load(Ordering::Acquire)

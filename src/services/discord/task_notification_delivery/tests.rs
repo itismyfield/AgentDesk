@@ -286,14 +286,9 @@ async fn pane_first_then_uuid_replay_backfills_semantic_delivery_pg() {
         ),
     );
     let first_transport = FakeTransport::new();
-    let first = ensure_card(
-        Some(&pool),
-        &clients,
-        &first_transport,
-        &first_event,
-    )
-    .await
-    .expect("pane observation card without entry id");
+    let first = ensure_card(Some(&pool), &clients, &first_transport, &first_event)
+        .await
+        .expect("pane observation card without entry id");
     assert_eq!(first_transport.physical_posts.load(Ordering::Acquire), 1);
 
     sqlx::query(
@@ -325,14 +320,9 @@ async fn pane_first_then_uuid_replay_backfills_semantic_delivery_pg() {
         task_id,
         "pane terminal payload",
     );
-    let replay_outcome = ensure_card(
-        Some(&restarted_pool),
-        &clients,
-        &replay_transport,
-        &replay,
-    )
-    .await
-    .expect("uuid replay resolves fp-less semantic delivery");
+    let replay_outcome = ensure_card(Some(&restarted_pool), &clients, &replay_transport, &replay)
+        .await
+        .expect("uuid replay resolves fp-less semantic delivery");
 
     assert_eq!(
         replay_transport.physical_posts.load(Ordering::Acquire),
@@ -380,14 +370,9 @@ async fn summary_first_edit_then_new_completion_preserves_original_replay_hash_p
     let task_id = "promotion-edit-replay-task";
     let summary = summary_event(session_key, task_id);
     let original_content = summary.payload.render(1);
-    let first = ensure_card(
-        Some(&pool),
-        &clients,
-        &transport,
-        &summary,
-    )
-    .await
-    .expect("summary-first card without source fingerprint");
+    let first = ensure_card(Some(&pool), &clients, &transport, &summary)
+        .await
+        .expect("summary-first card without source fingerprint");
     assert_eq!(first.bot_key, "provider:claude");
 
     let edited = TaskCardEvent::from_task_prompt(
@@ -398,14 +383,9 @@ async fn summary_first_edit_then_new_completion_preserves_original_replay_hash_p
             "<task-notification><task-id>{task_id}</task-id><status>completed</status><summary>Agent completed with later pane detail</summary></task-notification>"
         ),
     );
-    let edited_outcome = ensure_card(
-        Some(&pool),
-        &clients,
-        &transport,
-        &edited,
-    )
-    .await
-    .expect("fingerprint-less duplicate edits the summary card");
+    let edited_outcome = ensure_card(Some(&pool), &clients, &transport, &edited)
+        .await
+        .expect("fingerprint-less duplicate edits the summary card");
     assert_eq!(edited_outcome.disposition, CardDisposition::Edited);
     assert_eq!(edited_outcome.message_id, first.message_id);
     assert_eq!(edited_outcome.bot_key, "provider:claude");
@@ -418,14 +398,9 @@ async fn summary_first_edit_then_new_completion_preserves_original_replay_hash_p
         task_id,
         "genuine later completion",
     );
-    ensure_card(
-        Some(&pool),
-        &clients,
-        &transport,
-        &followup,
-    )
-    .await
-    .expect("new source-bound completion");
+    ensure_card(Some(&pool), &clients, &transport, &followup)
+        .await
+        .expect("new source-bound completion");
     assert_eq!(transport.physical_posts.load(Ordering::Acquire), 2);
     pool.close().await;
 
@@ -441,14 +416,9 @@ async fn summary_first_edit_then_new_completion_preserves_original_replay_hash_p
     );
     assert_eq!(replay.payload.render(1), original_content);
     let replay_transport = FakeTransport::new();
-    let replay_outcome = ensure_card(
-        Some(&restarted_pool),
-        &clients,
-        &replay_transport,
-        &replay,
-    )
-    .await
-    .expect("original source entry replay after restart");
+    let replay_outcome = ensure_card(Some(&restarted_pool), &clients, &replay_transport, &replay)
+        .await
+        .expect("original source entry replay after restart");
 
     assert_eq!(replay_outcome.disposition, CardDisposition::Existing);
     assert_eq!(replay_outcome.message_id, first.message_id);
@@ -480,14 +450,9 @@ async fn durable_terminal_identity_suppresses_restart_compaction_exact_replay_pg
         "original terminal payload",
     );
     let first_transport = FakeTransport::new();
-    let first = ensure_card(
-        Some(&pool),
-        &clients,
-        &first_transport,
-        &first_event,
-    )
-    .await
-    .expect("first terminal card");
+    let first = ensure_card(Some(&pool), &clients, &first_transport, &first_event)
+        .await
+        .expect("first terminal card");
     assert_eq!(first_transport.physical_posts.load(Ordering::Acquire), 1);
 
     sqlx::query(
@@ -553,14 +518,9 @@ async fn concurrent_new_completions_advance_distinct_revisions_and_nonces_pg() {
         task_id,
         "original completion",
     );
-    ensure_card(
-        Some(&pool),
-        &clients,
-        transport.as_ref(),
-        &original,
-    )
-    .await
-    .expect("original completion card");
+    ensure_card(Some(&pool), &clients, transport.as_ref(), &original)
+        .await
+        .expect("original completion card");
 
     let left_event = sourced_event(
         session_key,
@@ -576,18 +536,8 @@ async fn concurrent_new_completions_advance_distinct_revisions_and_nonces_pg() {
     );
     store::install_new_terminal_claim_race_hook(left_event.event_key());
     let (left, right) = tokio::join!(
-        ensure_card(
-            Some(&pool),
-            &clients,
-            transport.as_ref(),
-            &left_event,
-        ),
-        ensure_card(
-            Some(&pool),
-            &clients,
-            transport.as_ref(),
-            &right_event,
-        ),
+        ensure_card(Some(&pool), &clients, transport.as_ref(), &left_event,),
+        ensure_card(Some(&pool), &clients, transport.as_ref(), &right_event,),
     );
     let left = left.expect("left concurrent completion");
     let right = right.expect("right concurrent completion");
@@ -680,24 +630,14 @@ async fn resumed_card_nonce_keeps_the_payload_that_crossed_the_post_boundary_pg(
     assert_eq!(original.scope.event_key, changed.scope.event_key);
     let original_content = original.payload.render(1);
     assert!(
-        ensure_card(
-            Some(&pool),
-            &clients,
-            &transport,
-            &original,
-        )
-        .await
-        .is_err()
+        ensure_card(Some(&pool), &clients, &transport, &original,)
+            .await
+            .is_err()
     );
 
-    let recovered = ensure_card(
-        Some(&pool),
-        &clients,
-        &transport,
-        &changed,
-    )
-    .await
-    .expect("same nonce resumes the original payload");
+    let recovered = ensure_card(Some(&pool), &clients, &transport, &changed)
+        .await
+        .expect("same nonce resumes the original payload");
     assert!(recovered.message_id > 0);
     assert_eq!(transport.physical_posts.load(Ordering::Acquire), 1);
     let persisted: String = sqlx::query_scalar(
@@ -732,14 +672,9 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
         let notify_clients = clients();
         let event = event(&format!("pinned-bot-retry-{case}"));
         if posted {
-            ensure_card(
-                None,
-                &notify_clients,
-                &transport,
-                &event,
-            )
-            .await
-            .expect("first body card");
+            ensure_card(None, &notify_clients, &transport, &event)
+                .await
+                .expect("first body card");
         } else {
             let content = event.payload.render(1);
             let claim = store::claim_card(
@@ -765,25 +700,15 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
         )]);
         let post_calls = transport.post_calls.load(Ordering::Acquire);
         assert!(
-            ensure_card(
-                None,
-                &provider_only,
-                &transport,
-                &event,
-            )
-            .await
-            .is_err(),
+            ensure_card(None, &provider_only, &transport, &event,)
+                .await
+                .is_err(),
             "{case}: an existing body card must keep its original notify authority"
         );
         assert_eq!(transport.post_calls.load(Ordering::Acquire), post_calls);
-        ensure_card(
-            None,
-            &notify_clients,
-            &transport,
-            &event,
-        )
-        .await
-        .expect("pinned bot can retry without waiting for stale lease expiry");
+        ensure_card(None, &notify_clients, &transport, &event)
+            .await
+            .expect("pinned bot can retry without waiting for stale lease expiry");
         assert_eq!(transport.physical_posts.load(Ordering::Acquire), 1);
         assert_eq!(
             transport.edit_calls.load(Ordering::Acquire),
@@ -842,18 +767,8 @@ async fn concurrent_ensure_card_unique_winner_pg() {
     let clients = clients();
     let event = event("postgres-concurrent");
     let (left, right) = tokio::join!(
-        ensure_card(
-            Some(&pool),
-            &clients,
-            transport.as_ref(),
-            &event,
-        ),
-        ensure_card(
-            Some(&pool),
-            &clients,
-            transport.as_ref(),
-            &event,
-        ),
+        ensure_card(Some(&pool), &clients, transport.as_ref(), &event,),
+        ensure_card(Some(&pool), &clients, transport.as_ref(), &event,),
     );
     assert_eq!(
         left.expect("left").message_id,
@@ -981,14 +896,9 @@ async fn bigint_update_count_above_u32_max_remains_claimable_pg() {
     let transport = FakeTransport::new();
     let clients = clients();
     let event = event("postgres-bigint-update-count");
-    ensure_card(
-        Some(&pool),
-        &clients,
-        &transport,
-        &event,
-    )
-    .await
-    .expect("first card");
+    ensure_card(Some(&pool), &clients, &transport, &event)
+        .await
+        .expect("first card");
 
     let u32_boundary = i64::from(u32::MAX);
     sqlx::query(
@@ -1005,14 +915,9 @@ async fn bigint_update_count_above_u32_max_remains_claimable_pg() {
     .await
     .expect("seed BIGINT update count at the u32 boundary");
 
-    let edited = ensure_card(
-        Some(&pool),
-        &clients,
-        &transport,
-        &event,
-    )
-    .await
-    .expect("BIGINT count above u32::MAX remains claimable");
+    let edited = ensure_card(Some(&pool), &clients, &transport, &event)
+        .await
+        .expect("BIGINT count above u32::MAX remains claimable");
     assert_eq!(edited.disposition, CardDisposition::Edited);
     assert_eq!(transport.edit_calls.load(Ordering::Acquire), 1);
 
@@ -1080,14 +985,9 @@ async fn old_restart_after_card_post_reconciles_history_without_nonce_replay_pg(
     .await
     .expect("expire crashed worker lease");
 
-    let recovered = ensure_card(
-        Some(&pool),
-        &clients,
-        &transport,
-        &event,
-    )
-    .await
-    .expect("old stale lease reconciles Discord history without nonce replay");
+    let recovered = ensure_card(Some(&pool), &clients, &transport, &event)
+        .await
+        .expect("old stale lease reconciles Discord history without nonce replay");
     assert_eq!(recovered.message_id, original_id);
     assert_eq!(
         transport.post_calls.load(Ordering::Acquire),
@@ -1141,13 +1041,7 @@ async fn old_card_post_boundary_without_history_fails_closed_without_repost_pg()
     .await
     .expect("age ambiguous card boundary");
 
-    let result = ensure_card(
-        Some(&pool),
-        &clients,
-        &transport,
-        &event,
-    )
-    .await;
+    let result = ensure_card(Some(&pool), &clients, &transport, &event).await;
     assert!(matches!(result, Err(CardEnsureError::Ambiguous(_))));
     assert_eq!(transport.post_calls.load(Ordering::Acquire), 0);
     let persisted_boundary: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(

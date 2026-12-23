@@ -6,8 +6,8 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::services::discord::runtime_store::channel_store_path::channel_file_path_in_root;
 use crate::services::discord::runtime_store;
+use crate::services::discord::runtime_store::channel_store_path::channel_file_path_in_root;
 use crate::services::provider::ProviderKind;
 
 static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());

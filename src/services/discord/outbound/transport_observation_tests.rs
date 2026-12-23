@@ -154,11 +154,28 @@ async fn raw_requests_observe_body_operations_and_retry_once() {
         let http = client(&mock);
         let result = async {
             match case {
-                "edit" => crate::services::discord::http::edit_channel_message(&http, channel, MessageId::new(9001), "body").await.map(|_| ()),
-                "delete" => crate::services::discord::http::delete_channel_message(&http, channel, MessageId::new(9001)).await,
-                _ => crate::services::discord::http::send_channel_message(&http, channel, "body").await.map(|_| ()),
+                "edit" => crate::services::discord::http::edit_channel_message(
+                    &http,
+                    channel,
+                    MessageId::new(9001),
+                    "body",
+                )
+                .await
+                .map(|_| ()),
+                "delete" => {
+                    crate::services::discord::http::delete_channel_message(
+                        &http,
+                        channel,
+                        MessageId::new(9001),
+                    )
+                    .await
+                }
+                _ => crate::services::discord::http::send_channel_message(&http, channel, "body")
+                    .await
+                    .map(|_| ()),
             }
-        }.await;
+        }
+        .await;
         assert_eq!(
             result.is_ok(),
             !matches!(case, "rejected" | "uncertain" | "unreadable"),
@@ -186,7 +203,13 @@ async fn owner_fence_withholds_changed_or_revoked_output_and_bounds_the_request_
     };
     let artifact = origin.seal("body");
     let channel = ChannelId::new(CHANNEL);
-    for case in ["owner", "changed_payload", "timeout", "cancelled", "revoked"] {
+    for case in [
+        "owner",
+        "changed_payload",
+        "timeout",
+        "cancelled",
+        "revoked",
+    ] {
         if case == "revoked" {
             output::tests::revoke(&pool, &origin).await;
         }

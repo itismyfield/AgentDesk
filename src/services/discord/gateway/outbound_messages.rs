@@ -12,7 +12,6 @@ mod placeholder_tests {
         routing::any,
     };
     use std::sync::Mutex;
-    use std::time::Duration;
 
     pub(super) async fn exercise(fail: bool) -> (Vec<String>, Vec<(String, String, String)>) {
         let calls = Arc::new(Mutex::new(Vec::new()));

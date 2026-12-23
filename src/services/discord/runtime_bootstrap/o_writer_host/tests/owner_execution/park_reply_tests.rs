@@ -131,11 +131,7 @@ async fn reply_scenario(restart: bool, dormant: bool) {
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, &nonce).unwrap();
     let (prompt, receiver) = tokio::sync::oneshot::channel();
-    let (id, path, provider_pane) = (
-        session.clone(),
-        transcript.clone(),
-        pane.clone(),
-    );
+    let (id, path, provider_pane) = (session.clone(), transcript.clone(), pane.clone());
     let provider = tokio::spawn(async move {
         assert_eq!(receiver.await.unwrap(), "first prompt");
         assert!(
@@ -157,11 +153,8 @@ async fn reply_scenario(restart: bool, dormant: bool) {
     });
     prompt.send("first prompt").unwrap();
     let (path, through) = provider.await.unwrap();
-    let fresh = crate::services::tui_o::shadow::binding_reader::source_id_for(
-        &session,
-        &path,
-    )
-    .unwrap();
+    let fresh =
+        crate::services::tui_o::shadow::binding_reader::source_id_for(&session, &path).unwrap();
     tokio::time::timeout(Duration::from_secs(12), async {
         loop {
             let channel_store = store.open_channel(&era, channel).unwrap().unwrap();

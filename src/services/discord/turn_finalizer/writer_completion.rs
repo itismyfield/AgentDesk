@@ -204,9 +204,11 @@ async fn writer_memory(
         && !friction.cleaned_response.trim().is_empty()
     {
         let mut core = shared.core.lock().await;
-        if let Some(current) = core.sessions.get_mut(&channel).filter(|current| {
-            !current.cleared && current.session_id.as_deref() == Some(session)
-        }) {
+        if let Some(current) = core
+            .sessions
+            .get_mut(&channel)
+            .filter(|current| !current.cleared && current.session_id.as_deref() == Some(session))
+        {
             use crate::ui::ai_screen::{HistoryItem, HistoryType};
             current.history.extend([
                 HistoryItem {
@@ -263,7 +265,10 @@ async fn capture_memory(
         }
         Err(_) => {
             capture.abort();
-            tracing::warn!(channel_id = channel.get(), "writer memory capture timed out");
+            tracing::warn!(
+                channel_id = channel.get(),
+                "writer memory capture timed out"
+            );
         }
     }
     TokenUsage::default()

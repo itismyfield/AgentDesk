@@ -121,7 +121,8 @@ mod tests {
     async fn episode_claim_types_and_logs_identity_mismatch() {
         for (channel_id, wrong_nonce) in [(843_501, true), (843_502, false)] {
             with_isolated_runtime_root(|| async {
-                let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+                let shared =
+                    crate::services::discord::make_shared_data_for_tests_with_storage(None);
                 let channel = ChannelId::new(channel_id);
                 let own = busy(&shared, channel, Some("claim-active")).await;
                 let (actor, nonce, expected) = if wrong_nonce {
@@ -133,8 +134,7 @@ mod tests {
                     (other, "claim-active", ClaimRejection::ActorMiss)
                 };
                 let key = TurnKey::new(channel, 123, 1).with_episode_nonce(Some(nonce));
-                let (result, logs) =
-                    logged(claim(&shared, &ProviderKind::Codex, key, actor)).await;
+                let (result, logs) = logged(claim(&shared, &ProviderKind::Codex, key, actor)).await;
                 assert_eq!(result.err(), Some(expected), "{channel}");
                 if wrong_nonce {
                     let warnings: Vec<_> = logs

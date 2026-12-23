@@ -147,11 +147,7 @@ fn repin_memory(event: &TaskCardEvent, bot: &str, content: &str, hash: &str) {
         && event.scope.terminal_delivery_fingerprint == row.terminal_delivery_fingerprint;
     let can_change_owner = !event.payload.is_completion_card()
         || super::super::super::session_notice::is_inline(&row.rendered_content);
-    if row.state == MemoryState::CardPosted
-        && row.bot_key != bot
-        && can_change_owner
-        && !same
-    {
+    if row.state == MemoryState::CardPosted && row.bot_key != bot && can_change_owner && !same {
         row.revision = row.revision.saturating_add(1);
         row.nonce = stable_nonce(&event.scope, row.revision);
         row.state = MemoryState::Posting;

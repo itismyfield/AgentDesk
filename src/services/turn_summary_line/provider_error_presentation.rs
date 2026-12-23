@@ -7,49 +7,37 @@ use crate::domain::provider_error::{has_account_quota_marker, is_codex_quota_cod
 
 mod quota_reset;
 
-pub const PROVIDER_FAILURE_SUMMARY: &str = "provider가 응답을 완료하지 못했어요.";
+const PROVIDER_FAILURE_SUMMARY: &str = "provider가 응답을 완료하지 못했어요.";
 
 pub(super) const ACCOUNT_LIMIT_ACTION: &str =
     "한도가 재설정된 뒤 다시 시도하거나, 사용 가능한 다른 계정으로 전환해 주세요.";
 
-pub fn explicit_account_limit(provider: &str, diagnostic: &str) -> bool {
-    if provider == ProviderKind::Claude.display_name() {
-        return has_account_quota_marker(diagnostic);
-    }
-    codex_account_limit(provider, diagnostic)
+fn codex_account_limit(diagnostic: &str) -> bool {
+    diagnostic
+        .split(|value: char| !(value.is_ascii_alphanumeric() || value == '_'))
+        .any(is_codex_quota_code)
 }
 
-fn codex_account_limit(provider: &str, diagnostic: &str) -> bool {
-    provider == ProviderKind::Codex.display_name()
-        && diagnostic
-            .split(|value: char| !(value.is_ascii_alphanumeric() || value == '_'))
-            .any(is_codex_quota_code)
-}
-
-pub fn quota_summary(
-    provider: &str,
+fn quota_summary(
     message: &str,
     code: &str,
     observed: Option<DateTime<Utc>>,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> Option<String> {
     let combined = format!("{message} {code}");
-    let claude = provider == ProviderKind::Claude.display_name();
-    if !has_account_quota_marker(&combined) && !codex_account_limit(provider, &combined) {
+    if !has_account_quota_marker(&combined) && !codex_account_limit(&combined) {
         return None;
     }
+    let provider = ProviderKind::Codex.display_name();
     let mut summary =
         format!("{PROVIDER_FAILURE_SUMMARY}\n{provider} 계정 사용량 한도에 도달했어요.");
     let reset = [message, code]
         .into_iter()
-        .find_map(|err| quota_reset::from_error(provider, err, observed))
+        .find_map(|err| quota_reset::from_error(err, observed))
         .or_else(fallback);
     if let Some(reset) = reset {
         let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
         let _ = write!(summary, "\n재설정 시각은 {reset}입니다.");
-    }
-    if claude {
-        let _ = write!(summary, "\n{ACCOUNT_LIMIT_ACTION}");
     }
     Some(summary)
 }
@@ -60,13 +48,7 @@ pub(crate) fn codex_terminal_notice(
     observed: Option<DateTime<Utc>>,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> String {
-    let summary = quota_summary(
-        ProviderKind::Codex.display_name(),
-        message,
-        code,
-        observed,
-        fallback,
-    );
+    let summary = quota_summary(message, code, observed, fallback);
     format!(
         "⚠️ {}",
         summary.as_deref().unwrap_or(PROVIDER_FAILURE_SUMMARY)

@@ -12,7 +12,8 @@ fn hidden_monitor_auto_turn_origin_marker() -> &'static str {
     MARKER.get_or_init(|| encode_origin_marker(MONITOR_AUTO_TURN_ORIGIN_LITERAL))
 }
 
-pub fn prepend_monitor_auto_turn_origin(text: &str) -> String {
+#[cfg(test)]
+fn prepend_monitor_auto_turn_origin(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         String::new()

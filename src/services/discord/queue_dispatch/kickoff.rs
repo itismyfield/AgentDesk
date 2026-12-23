@@ -451,7 +451,7 @@ mod tests {
     use crate::services::discord::make_shared_data_for_tests_with_storage;
     use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
     use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-    use serenity::model::id::{MessageId, UserId};
+    use poise::serenity_prelude::{MessageId, UserId};
 
     #[tokio::test(flavor = "current_thread")]
     async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {

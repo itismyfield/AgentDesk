@@ -33,7 +33,6 @@ pub(super) use retention::cleanup_old_rows_pg_checked;
 
 use terminal_footer::record_footer_only_pg;
 
-
 const LEASE_SECONDS: i64 = 30;
 const RETENTION_DAYS: i64 = 7;
 const RETENTION_DELETE_LIMIT: i64 = 64;

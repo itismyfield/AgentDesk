@@ -405,8 +405,7 @@ pub(super) fn observe_inner(
 /// record time. Callers that need to later release THIS lease (e.g. an RAII
 /// guard) MUST capture the returned value, not the pre-record argument: only the
 /// returned value carries the recorded generation that
-/// [`clear_external_input_relay_lease_if_matches`] /
-/// [`clear_external_input_relay_lease_if_generation_matches`] compare against, so
+/// [`clear_external_input_relay_lease_if_generation_matches`] compares against, so
 /// a guard never clobbers a newer (even value-identical `Unassigned`) lease.
 #[cfg(any(test, feature = "test-support"))]
 pub fn record_external_input_turn_lease(
@@ -463,17 +462,6 @@ fn clear_scoped_external_input_relay_lease(
         }
         state.external_input_relay_lease_by_tmux.remove(&key);
         true
-    })
-}
-
-pub fn clear_external_input_relay_lease_if_matches(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    expected: &ExternalInputRelayLease,
-) -> bool {
-    clear_scoped_external_input_relay_lease(provider, tmux_session_name, channel_id, |lease| {
-        lease == expected
     })
 }
 

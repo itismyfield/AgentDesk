@@ -584,10 +584,7 @@ impl ActivationRoot {
         Ok(())
     }
 
-    pub fn adopt_legacy_queues(
-        &self,
-        writer_live: impl Fn(u64) -> bool,
-    ) -> Result<(), StoreError> {
+    pub fn adopt_legacy_queues(&self, writer_live: impl Fn(u64) -> bool) -> Result<(), StoreError> {
         use crate::services::turn_orchestrator::queued_head::v2::{Owner, sources};
         let runtime = self.legacy_root()?;
         let namespace = self.namespace();

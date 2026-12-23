@@ -272,7 +272,7 @@ fn is_queued_in_root(
         .any(|entry| entry.id == panel_msg_id)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn load_pending_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> Vec<(u64, u64)> {
     load_pending_entries_in_root(root, provider, token_hash)
         .into_iter()
@@ -297,8 +297,7 @@ pub(in crate::services::discord) fn enqueue_retired_singleton(
     channel_id: u64,
     panel_msg_id: u64,
 ) -> Result<(), OrphanStoreError> {
-    let root =
-        runtime_store::discord_status_panel_orphans_root().ok_or(OrphanStoreError::Write)?;
+    let root = runtime_store::discord_status_panel_orphans_root().ok_or(OrphanStoreError::Write)?;
     upsert_entry_in_root(
         &root,
         provider,
@@ -424,7 +423,7 @@ pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
 }
 
 /// All pending `(channel_id, panel_msg_id)` records for this bot.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) fn load_pending(
     provider: &ProviderKind,
     token_hash: &str,

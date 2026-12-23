@@ -420,8 +420,7 @@ async fn ensure_card_with_metadata_inner<T: TaskCardTransport>(
                 });
             }
             CardClaim::Owned(claimed) => {
-                let pending_other_monitor =
-                    event.payload.is_monitor() && claimed.monitor.is_none();
+                let pending_other_monitor = event.payload.is_monitor() && claimed.monitor.is_none();
                 let outcome =
                     deliver_claim(pool, clients, transport, event, *claimed, metadata).await?;
                 if pending_other_monitor {

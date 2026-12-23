@@ -179,9 +179,9 @@ impl Request<'_> {
             && let Some(logical) = local_channel
             && match &refusal {
                 None
-                | Some(
-                    HerdrRefusal::ProviderUnsupported { .. } | HerdrRefusal::HostUnconfigured,
-                ) => true,
+                | Some(HerdrRefusal::ProviderUnsupported { .. } | HerdrRefusal::HostUnconfigured) => {
+                    true
+                }
                 Some(HerdrRefusal::HostedRowUnreadable { .. }) => false,
                 _ => !self.reservation.http_input,
             }

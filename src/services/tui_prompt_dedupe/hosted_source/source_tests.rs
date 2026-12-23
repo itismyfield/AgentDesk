@@ -167,8 +167,7 @@ impl Drop for Fixture {
 fn a_source_reused_by_two_executions_does_not_choose_the_latest_nonce() {
     let fx = Fixture::new();
     let source = fx.source(N1, "native-one");
-    let payload =
-        serde_json::json!({"session_id": "native-one", "transcript_path": source.path});
+    let payload = serde_json::json!({"session_id": "native-one", "transcript_path": source.path});
     let original = capture_hook("claude", LOGICAL, CHANNEL, &payload, None).unwrap();
     fx.recorded_execution_source(N2, &source);
     assert!(capture_hook("claude", LOGICAL, CHANNEL, &payload, None).is_none());

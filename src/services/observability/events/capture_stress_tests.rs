@@ -159,7 +159,10 @@ fn own_actions_record_once_in_order(actions: &[fn()], before_observe: impl FnOnc
     }
     before_observe();
     let events = snapshot();
-    let names: Vec<_> = events.iter().map(|event| event.event_type.as_str()).collect();
+    let names: Vec<_> = events
+        .iter()
+        .map(|event| event.event_type.as_str())
+        .collect();
     assert_eq!(names, ["own first", "own second", "own third"]);
 }
 

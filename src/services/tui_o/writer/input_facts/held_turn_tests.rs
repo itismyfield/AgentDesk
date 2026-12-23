@@ -92,8 +92,7 @@ fn a_held_turn_ends_only_on_the_turn_its_reader_saw() {
         )
         .unwrap();
         assert_ne!(reader.poll(256 * 1024).unwrap().state, TurnState::Idle);
-        let replacement =
-            header.clone() + &event("task_started", id) + &event("turn_aborted", id);
+        let replacement = header.clone() + &event("task_started", id) + &event("turn_aborted", id);
         std::fs::write(&path, &replacement).unwrap();
         let after = std::fs::metadata(&path).unwrap();
         assert_eq!(before.ino(), after.ino());

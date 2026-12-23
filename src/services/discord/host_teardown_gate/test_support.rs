@@ -122,7 +122,10 @@ pub async fn seed(pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64, st
         Stored::Missing | Stored::MissingHerdrMarker => None,
     };
     if let Some(raw) = raw {
-        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(pool, key, channel_id, raw).await;
+        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(
+            pool, key, channel_id, raw,
+        )
+        .await;
     }
     if matches!(
         stored,
@@ -227,7 +230,14 @@ pub async fn running_session(
         HostedState::Bound,
     ));
     let hash = &shared.token_hash;
-    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(pool, &key, channel, hash, Some(bound)).await;
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
+        pool,
+        &key,
+        channel,
+        hash,
+        Some(bound),
+    )
+    .await;
 }
 
 /// Everything a stop on `channel_id` changes in `shared`: the mailbox turn and its token, the

@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
 use crate::services::tui_o::{
     shadow::{ShadowProvider, SourceId},
@@ -360,12 +361,50 @@ fn bind(log: &Log, channel: u64, source: &SourceId, label: &str) {
     log.changed.send_replace(seq);
 }
 
+async fn host_execution(shared: &Shared, channel: ChannelId, source: &SourceId, label: &str) {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let mut owner = test_support::owner(&channel.to_string());
+    owner.discord_token_hash = shared.token_hash.clone();
+    owner.logical_key = "fixture-pane".into();
+    let mut hosted = test_support::record(&owner, execution_nonce(label), HostedState::Bound);
+    hosted.location.as_mut().unwrap().socket_addr =
+        source.path.parent().unwrap().display().to_string();
+    sqlx::query("DELETE FROM sessions WHERE channel_id = $1")
+        .bind(channel.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    test_support::insert_session(pool, &hosted).await;
+}
+
+async fn primary(shared: &Shared, key: TurnKey, actor: Arc<CancelToken>) -> Producer {
+    let channel = key.channel_id.get();
+    let mut turn = ExecutionContext::new(
+        ProviderKind::Claude,
+        channel,
+        7,
+        key.user_msg_id,
+        "native fixture".into(),
+    );
+    turn.tmux_session_name = Some("fixture-pane".into());
+    turn.session_key = sqlx::query_scalar("SELECT session_key FROM sessions WHERE channel_id = $1")
+        .bind(channel.to_string())
+        .fetch_one(shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    let mut producer = Producer::at(shared.clone(), key, Some(actor));
+    let Intent::Primary(episode) = &mut producer.intent else {
+        unreachable!()
+    };
+    episode.extra.insert("execution".into(), turn.stored());
+    producer
+}
+
 async fn prepare_actor(
     shared: &Shared,
     channel: ChannelId,
     id: u64,
-    nonce: &str,
-    path: &Path,
 ) -> (TurnKey, Arc<CancelToken>) {
     let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(format!(
         "turn-{id}"
@@ -380,28 +419,6 @@ async fn prepare_actor(
         )
         .await;
     shared.restart.global_active.fetch_add(1, Ordering::SeqCst);
-    shared
-        .turn_finalizer
-        .register_start(key, ProviderKind::Claude, RelayOwnerKind::None, shared);
-    let mut row = crate::services::discord::inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        channel.get(),
-        None,
-        7,
-        id,
-        id,
-        "native fixture".into(),
-        Some("fixture-native".into()),
-        Some("fixture-pane".into()),
-        Some(path.display().to_string()),
-        None,
-        0,
-    );
-    row.turn_nonce = actor.turn_nonce().map(str::to_owned);
-    row.born_generation = 1;
-    row.hosted_execution_nonce = Some(execution_nonce(nonce).into());
-    row.turn_start_offset = Some(std::fs::metadata(path).unwrap().len());
-    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     (key, actor)
 }
 
@@ -562,6 +579,7 @@ async fn isolated(kind: &str) {
         changed: watch::channel(0).0,
     });
     bind(&log, channel.get(), &source, "N1");
+    host_execution(&shared, channel, &source, "N1").await;
     std::fs::create_dir_all(server.root.join("o-store")).unwrap();
     let store =
         OStore::open_if_enabled(&StoreConfig { enabled: true }, &server.root.join("o-store"))
@@ -606,13 +624,8 @@ async fn isolated(kind: &str) {
             .await
             .unwrap();
     }
-    let (key, actor) = prepare_actor(&shared, channel, first, "N1", &path).await;
-    let first_row = crate::services::discord::inflight::load_inflight_state_read_only(
-        &ProviderKind::Claude,
-        channel.get(),
-    )
-    .unwrap();
-    let producer = Producer::at(shared.clone(), key, Some(actor.clone()));
+    let (key, actor) = prepare_actor(&shared, channel, first).await;
+    let producer = primary(&shared, key, actor.clone()).await;
     let input = input_leaf(
         server.host(),
         pane.clone(),
@@ -671,9 +684,8 @@ async fn isolated(kind: &str) {
                     )
                     .await?
                     .ok_or("claim")?;
-                    let (key, actor) =
-                        prepare_actor(&shared, channel, next, "N1", &source.path).await;
-                    let producer = Producer::at(shared.clone(), key, Some(actor));
+                    let (key, actor) = prepare_actor(&shared, channel, next).await;
+                    let producer = primary(&shared, key, actor).await;
                     let endpoint = Server {
                         root: root.clone(),
                         bin: root.join("herdr"),
@@ -793,31 +805,6 @@ async fn isolated(kind: &str) {
         WAIT_CAP,
     )
     .await;
-    let mut foreign = (0..3)
-        .map(|i| format!("foreign-reply-N1-1-{i}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        crate::services::discord::turn_bridge::native_input::reject_legacy_body(
-            &shared,
-            &ProviderKind::Claude,
-            &first_row,
-            &actor,
-            &mut foreign
-        )
-        .await
-    );
-    assert!(foreign.is_empty());
-    assert!(
-        crate::services::discord::turn_bridge::native_input::neutral_exit(
-            &shared,
-            &ProviderKind::Claude,
-            &first_row,
-            &actor
-        )
-        .await,
-        "native pending and settled episodes both leave the bridge neutrally"
-    );
     let own = ["N1-1", "N1-2"];
     let mut bodies = Vec::new();
     let mut units = Vec::new();
@@ -845,50 +832,29 @@ async fn isolated(kind: &str) {
             "the isolated replacement reuses the pane number"
         );
         bind(&log, channel.get(), &source, "N2");
+        host_execution(&shared, channel, &source, "N2").await;
         let third = next + 1;
         let item=serde_json::from_value(json!({"author_id":7,"message_id":third,"channel_id":channel.get(),"source_message_ids":[third],"queued_generation":1,"text":format!("input-{third}")})).unwrap();
         mailbox
             .v2_admit_ticket(item, format!("original-{third}"))
             .await
             .unwrap();
-        let (new_key, new_actor) = prepare_actor(&shared, channel, third, "N2", &path).await;
-        let before = serde_json::to_value(
-            crate::services::discord::inflight::load_inflight_state_read_only(
-                &ProviderKind::Claude,
-                channel.get(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let (new_key, new_actor) = prepare_actor(&shared, channel, third).await;
         shared
             .turn_finalizer
-            .submit_terminal(
+            .submit_host_terminated(
                 key,
                 ProviderKind::Claude,
-                crate::services::discord::turn_finalizer::TerminalEvent::GateTimeout {
-                    pane_quiescent: Some(true),
-                },
-                crate::services::discord::turn_finalizer::FinalizeContext::bridge(),
+                Arc::downgrade(&actor),
                 shared.clone(),
             )
             .await;
-        assert_eq!(
-            serde_json::to_value(
-                crate::services::discord::inflight::load_inflight_state_read_only(
-                    &ProviderKind::Claude,
-                    channel.get()
-                )
-                .unwrap()
-            )
-            .unwrap(),
-            before
-        );
         assert!(Arc::ptr_eq(
             mailbox.snapshot().await.cancel_token.as_ref().unwrap(),
             &new_actor
         ));
         assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
-        let producer = Producer::at(shared.clone(), new_key, Some(new_actor));
+        let producer = primary(&shared, new_key, new_actor).await;
         assert_eq!(
             producer
                 .submit_front(

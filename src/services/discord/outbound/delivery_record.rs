@@ -17,7 +17,11 @@ mod store;
 pub use owner_context::watcher_owner_channel_for_delivery_channel;
 pub(super) use rollout::delivery_record_rollout_health_json;
 use store::delivery_owner_context_path;
-pub use store::{ConfirmedDeliveryReceipt, DeliveredCommit, DeliveryRecord, DeliveryRecordLock, ExactJsonlSourceIdentity, WatcherOwnerContext, delivery_record_path, lock_record_path, read_record_at};
+pub use store::{
+    ConfirmedDeliveryReceipt, DeliveredCommit, DeliveryRecord, DeliveryRecordLock,
+    ExactJsonlSourceIdentity, WatcherOwnerContext, delivery_record_path, lock_record_path,
+    read_record_at,
+};
 
 /// The transient lease (design §4.3). `deadline_epoch_ms` is ABSOLUTE
 /// wall-clock (review r2 H): the in-memory `lease_now_ms()` is process-monotonic

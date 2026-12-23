@@ -1,7 +1,6 @@
 //! Isolated idle discovery, production HTTP transport and durable writer fixture.
 use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::discord::tui_prompt_relay::relay_e2e::{AbortOnDrop, discord_mock};
-use crate::services::provider::ProviderKind;
 use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use crate::services::tui_o::ownership::OwnershipGate;

@@ -256,9 +256,8 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     assert_eq!((reason, session.as_deref()), (REASON, None));
     let profile = DispatchProfile::Full;
     let pg = Some(&pool);
-    let recent = load_channel_recent_context(
-        pg, channel, None, false, false, false, profile, None, false,
-    );
+    let recent =
+        load_channel_recent_context(pg, channel, None, false, false, false, profile, None, false);
     let recent = recent.await.unwrap();
     let prompt = super::super::turn_context::TurnContext {
         provider: &Claude,

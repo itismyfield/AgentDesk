@@ -278,8 +278,8 @@ fn decide_with_snapshot(
         }
     };
     let fenced = |candidate: &channel_policy::Candidate, parent: Option<u64>| {
-        let fence = (matches!(usage, Use::Body) && parent.is_some())
-            .then(|| candidate.lock_thread_body());
+        let fence =
+            (matches!(usage, Use::Body) && parent.is_some()).then(|| candidate.lock_thread_body());
         if fence.is_some()
             && !candidate.peek().owned()
             && super::claude_thread::resume_fenced(channel_id, session, parent)

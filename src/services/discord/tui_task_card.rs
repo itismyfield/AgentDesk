@@ -778,11 +778,17 @@ mod tests {
             (
                 &[
                     ("status", "completed"),
-                    ("summary", "Background command \"wait\" completed (exit code 0)"),
+                    (
+                        "summary",
+                        "Background command \"wait\" completed (exit code 0)",
+                    ),
                 ][..],
                 true,
             ),
-            (&[("summary", "Background command \"wait\" is running")], false),
+            (
+                &[("summary", "Background command \"wait\" is running")],
+                false,
+            ),
             (
                 &[
                     ("status", "completed"),

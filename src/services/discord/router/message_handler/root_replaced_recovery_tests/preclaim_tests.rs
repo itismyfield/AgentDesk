@@ -392,14 +392,6 @@ fn owner_input<T: 'static>(
             exact_turn(&mailbox, &ticket, &expected).await,
             Ok(TurnBind::Settled(_))
         ));
-        assert!(
-            crate::services::discord::inflight::load_inflight_state_read_only_result(
-                &ProviderKind::Claude,
-                CHANNEL,
-            )
-            .unwrap()
-            .is_none()
-        );
     }));
     drop(_launch);
     Rc::try_unwrap(fixture).ok().unwrap().into_inner().unwrap()

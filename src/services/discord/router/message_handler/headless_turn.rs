@@ -350,10 +350,7 @@ async fn start_reserved_headless_turn_admitted(
             .map(|session| {
                 let was_cleared = session.cleared;
                 session.cleared = false;
-                (
-                    std::mem::take(&mut session.pending_uploads),
-                    was_cleared,
-                )
+                (std::mem::take(&mut session.pending_uploads), was_cleared)
             })
             .unwrap_or_default()
     };
@@ -528,9 +525,7 @@ async fn start_reserved_headless_turn_admitted(
         && !session_was_cleared;
     #[cfg(unix)]
     let agy_resume = match recorded_candidate.as_mut() {
-        Some(candidate)
-            if !expired_provider_session && !session_was_cleared =>
-        {
+        Some(candidate) if !expired_provider_session && !session_was_cleared => {
             candidate
                 .prompt_selector(shared, adk_session_key.as_deref())
                 .await
@@ -730,16 +725,8 @@ async fn start_reserved_headless_turn_admitted(
         channel_id.get(),
         tmux_session_name.as_deref(),
     );
-    let existing = || {
-        crate::services::turn_host::for_key(
-            pool,
-            &provider,
-            channel_id.get(),
-            key,
-            true,
-            mode,
-        )
-    };
+    let existing =
+        || crate::services::turn_host::for_key(pool, &provider, channel_id.get(), key, true, mode);
     #[cfg(unix)]
     let recorded = match replay_request
         .recorded(
@@ -860,12 +847,13 @@ async fn start_reserved_headless_turn_admitted(
         super::super::super::commands::channel_fast_mode_setting(shared, fast_mode_channel_id)
             .await,
     );
-    let compact_token_limit_for_codex = super::super::super::adk_session::codex_compact_token_limit(
-        shared.pg_pool.as_ref(),
-        &provider,
-        model_for_turn.as_deref(),
-    )
-    .await;
+    let compact_token_limit_for_codex =
+        super::super::super::adk_session::codex_compact_token_limit(
+            shared.pg_pool.as_ref(),
+            &provider,
+            model_for_turn.as_deref(),
+        )
+        .await;
     // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
     #[cfg(any(test, feature = "test-support"))]
     let seen = (&provider_execution_context, &current_path, source);

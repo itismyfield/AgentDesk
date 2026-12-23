@@ -34,11 +34,7 @@ async fn deferred_restart_receipt_failure_reopens_agy_admission() {
 }
 
 #[cfg(unix)]
-async fn assert_agy_shutdown(
-    test_name: &str,
-    restart_nonce: Option<&str>,
-    fail_receipt: bool,
-) {
+async fn assert_agy_shutdown(test_name: &str, restart_nonce: Option<&str>, fail_receipt: bool) {
     use crate::services::agent_protocol::StreamMessage;
     use crate::services::dcserver_singleton::Singleton;
     use crate::services::process::{ProcessIdentity, kill_pid_tree_if_identity_matches};
@@ -48,13 +44,7 @@ async fn assert_agy_shutdown(
     };
     use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
     use std::os::unix::fs::PermissionsExt;
-    use std::{
-        fs,
-        path::PathBuf,
-        process::Stdio,
-        sync::atomic::Ordering,
-        time::Duration,
-    };
+    use std::{fs, path::PathBuf, process::Stdio, sync::atomic::Ordering, time::Duration};
 
     const MARKER: &str = "I3A_B2B_REAL_PROVIDER_SIGTERM";
     const CHANNEL: u64 = 6_325_811;
@@ -158,9 +148,12 @@ async fn assert_agy_shutdown(
             .await
             .unwrap();
             assert!(!root.join("restart_persisted").exists());
-            let next = await_within(tokio::task::spawn_blocking(move || run_turn(root)), WAIT_CAP)
-                .await
-                .unwrap();
+            let next = await_within(
+                tokio::task::spawn_blocking(move || run_turn(root)),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
             assert!(
                 matches!(next.last(), Some(StreamMessage::Done { result, .. }) if result == "after rollback"),
                 "{next:?}"

@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(test)]
 use std::process::Command;
 
 pub fn instance_child(test_name: &str) -> bool {

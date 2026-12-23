@@ -70,7 +70,6 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
     let intake = Intake::new_thread(&fx, &started, THREAD_PARENT);
     hosting.install();
     let heads = answer_input(&fx, &intake, &started);
-    let fallback = FallbackCount::new();
     intake.runtime.block_on(async {
         let app = thread_app(&fx, &intake).await;
         let cases = [
@@ -124,7 +123,6 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
         }
         assert!(intake.posts.to(THREAD_PARENT).is_empty());
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-        fallback.assert_none();
     });
 }
 

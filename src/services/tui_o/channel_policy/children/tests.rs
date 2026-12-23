@@ -79,10 +79,7 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         unresolved(&boot, channel, boot_discovered);
     }
     let _forced = test_override::force_boot(boot.clone());
-    assert_eq!(
-        legacy_owns(46, ClaudeTui),
-        Err(IdentityError::ChildHeld)
-    );
+    assert_eq!(legacy_owns(46, ClaudeTui), Err(IdentityError::ChildHeld));
     boot.children
         .resolve_legacy(&boot, |channel| match channel {
             46 => Err(()),
@@ -90,24 +87,15 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
             channel => Ok(thread(channel, 42)),
         });
     // Unresolved and conflicting children are held; a kind other than the parent's is refused.
-    assert_eq!(
-        legacy_owns(46, ClaudeTui),
-        Err(IdentityError::ChildHeld)
-    );
-    assert_eq!(
-        legacy_owns(45, ClaudeTui),
-        Err(IdentityError::ChildHeld)
-    );
+    assert_eq!(legacy_owns(46, ClaudeTui), Err(IdentityError::ChildHeld));
+    assert_eq!(legacy_owns(45, ClaudeTui), Err(IdentityError::ChildHeld));
     assert!(matches!(
         legacy_owns(43, CodexTui),
         Err(IdentityError::KindMismatch { .. })
     ));
     // An undecided adoption is held as it is: the claim does not release it to Legacy.
     let undecided = boot.child(47).unwrap().unwrap().candidate;
-    assert_eq!(
-        legacy_owns(47, ClaudeTui),
-        Err(IdentityError::ChildHeld)
-    );
+    assert_eq!(legacy_owns(47, ClaudeTui), Err(IdentityError::ChildHeld));
     assert_eq!(undecided.peek(), Adoption::Pending);
     let late = boot.child(48).unwrap().unwrap().candidate;
     assert!(matches!(
@@ -143,10 +131,7 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         assert!(foreign.proactive_channels().contains(&id));
         assert!(!foreign.hosts_output(id));
         assert!(foreign.output_candidate(id).is_none());
-        assert_eq!(
-            legacy_owns(id, ClaudeTui),
-            Err(IdentityError::ChildHeld)
-        );
+        assert_eq!(legacy_owns(id, ClaudeTui), Err(IdentityError::ChildHeld));
     }
     drop(forced);
 }

@@ -181,13 +181,7 @@ async fn monitor_failed_edit_retry_counts_the_event_once_pg() {
     let receipt = deliver(&pool, &transport, &first).await;
     let next = monitor(Some("edit-retry-next"), 2);
     transport.fail_next_edit.store(true, Ordering::Release);
-    let failed = ensure_card(
-        Some(&pool),
-        &clients("claude"),
-        &transport,
-        &next,
-    )
-    .await;
+    let failed = ensure_card(Some(&pool), &clients("claude"), &transport, &next).await;
     assert!(
         matches!(failed, Err(CardEnsureError::Transient(_))),
         "{failed:?}"
