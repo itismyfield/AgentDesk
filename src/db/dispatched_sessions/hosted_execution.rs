@@ -83,6 +83,22 @@ impl HostedObservation {
         self.record == HostedRecord::Legacy && self.status.as_deref() == Some("disconnected")
     }
 
+    pub async fn reread_live_pg(
+        &self,
+        pool: &PgPool,
+        owner: &HostedOwner,
+        execution_nonce: &str,
+    ) -> Option<Self> {
+        let HostedLookup::Found(fresh) =
+            load_hosted_row_pg(pool, self.session_id, None, None).await
+        else {
+            return None;
+        };
+        same_execution(&fresh.record, owner, execution_nonce)
+            .is_ok_and(|current| current.state != HostedState::Retired)
+            .then_some(fresh)
+    }
+
     pub async fn provider_session_ids(
         &self,
         pool: &PgPool,

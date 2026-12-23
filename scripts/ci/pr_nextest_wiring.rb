@@ -24,8 +24,13 @@ module PrNextestWiring
   BUILD_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}")
   TEST_READY = "!github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
   BUILT_GATE = cache_gate("${{ #{TEST_READY} }}")
-  SCOPE_GATE = cache_gate("${{ #{TEST_READY} && needs.rust_build.outputs.scope_workers != '[]' }}", CACHE_MISS)
-  SWEEP_GATE = cache_gate("${{ #{TEST_READY} && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}", CACHE_MISS)
+  FAST_CHECKS = %w[fake_e2e lint scripts scripts_census scripts_contracts scripts_contracts2 scripts_contracts3
+                   scripts_e2e scripts_guards dashboard test_non_lib].freeze
+  WORKER_READY = ([TEST_READY] + FAST_CHECKS.map do |job|
+    "(needs.#{job}.result == 'success' || needs.#{job}.result == 'skipped')"
+  end).join(" && ")
+  SCOPE_GATE = cache_gate("${{ #{WORKER_READY} && needs.rust_build.outputs.scope_workers != '[]' }}", CACHE_MISS)
+  SWEEP_GATE = cache_gate("${{ #{WORKER_READY} && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}", CACHE_MISS)
   EVIDENCE_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}", CACHE_MISS)
   NON_LIB_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}", CACHE_MISS)
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
@@ -241,8 +246,8 @@ module PrNextestWiring
       },
       "rust_scope" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
-        "needs" => %w[changes rust_build], "if" => SCOPE_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "74d8c7c154ac5b29b68852ccf79a14702e0bedac517fe8e725a2047f93d05eb0", "require_debug_env" => false,
+        "needs" => %w[changes rust_build] + FAST_CHECKS, "if" => SCOPE_GATE, "runs_on" => WORKER_RUNNER,
+        "job_timeout_minutes" => 75, "job_sha256" => "971fbfb709c036c1d99ab79650ac1dfb51aec4b46348af77d9b64d3784bb11c3", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -256,8 +261,8 @@ module PrNextestWiring
       },
       "rust_tests" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
-        "needs" => %w[changes rust_build rust_scope], "if" => SWEEP_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "e7e46b38acfce256ab1c50c72aa37b97ccd237969a53598a81136bdc064b0529", "require_debug_env" => false,
+        "needs" => %w[changes rust_build rust_scope] + FAST_CHECKS, "if" => SWEEP_GATE, "runs_on" => WORKER_RUNNER,
+        "job_timeout_minutes" => 75, "job_sha256" => "48b6fbe68dc9535f0f7bdcfb85ff3873d3b4d6f9f66389e687d76d47dd1d69d9", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],

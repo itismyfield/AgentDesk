@@ -198,6 +198,12 @@ pub(in crate::services::discord) async fn handle_event(
             } else {
                 "no_thread_proof"
             });
+            #[cfg(unix)]
+            if let Some(parent) = forum
+                && super::super::subagent_card::has_output_starter(ctx, parent, new_message.channel_id).await
+            {
+                return Ok(());
+            }
             let decision = Span::start(message, "decision_forum");
             let consumed = super::super::decisions::ingress::consumes(
                 ctx,
