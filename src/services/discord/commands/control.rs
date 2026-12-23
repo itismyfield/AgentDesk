@@ -589,7 +589,8 @@ async fn clear_channel_session_state_with_audit(
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
     #[cfg(unix)]
-    if let Some(refusal) = super::super::external_adopt::clear_refusal(shared, channel_id).await {
+    if let Some(refusal) = super::super::external_adopt::external_refusal(shared, channel_id).await
+    {
         anyhow::bail!(refusal);
     }
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());

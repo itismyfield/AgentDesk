@@ -137,13 +137,10 @@ pub async fn thread_is_external_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     thread_id: &str,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM sessions
-         WHERE channel_id = $1 AND hosted_execution -> 'ownership' IS NOT NULL)",
-    )
-    .bind(thread_id)
-    .fetch_one(executor)
-    .await
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM external_threads WHERE thread_id = $1)")
+        .bind(thread_id)
+        .fetch_one(executor)
+        .await
 }
 
 pub async fn load_external_by_thread_pg<'e>(

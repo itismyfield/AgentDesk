@@ -34,7 +34,7 @@ The chart is drawn by hand from the model. The TLC table is measured.
 | Operator terminate | `src/services/discord/herdr_terminate.rs:636` |
 | Audited host termination | `src/services/termination_audit/host_terminate.rs:85` |
 | Idle cleanup | `src/services/session_host/idle_cleanup.rs:113` |
-| Clear | `src/services/discord/commands/control.rs:626` |
+| Clear | `src/services/discord/commands/control.rs:592` |
 | Restart command | `src/services/discord/commands/restart/herdr.rs:215` |
 | Admin host guard | `src/services/discord/admin_host_guard.rs:147` |
 | Previous provider session cleanup | `src/services/discord/previous_provider_session.rs:413` |

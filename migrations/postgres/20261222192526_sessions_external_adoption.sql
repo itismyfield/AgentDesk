@@ -44,3 +44,19 @@ CREATE TRIGGER trg_sessions_external_delete_fence
     BEFORE DELETE ON sessions FOR EACH ROW
     WHEN (OLD.hosted_execution -> 'ownership' IS NOT NULL)
     EXECUTE FUNCTION sessions_external_delete_fence();
+
+CREATE TABLE external_threads (
+    thread_id TEXT PRIMARY KEY
+);
+
+CREATE FUNCTION sessions_external_thread_record() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO external_threads (thread_id) VALUES (NEW.channel_id) ON CONFLICT DO NOTHING;
+    RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER trg_sessions_external_thread_record
+    AFTER INSERT OR UPDATE OF hosted_execution, channel_id ON sessions FOR EACH ROW
+    WHEN (NEW.hosted_execution -> 'ownership' IS NOT NULL AND NEW.channel_id IS NOT NULL)
+    EXECUTE FUNCTION sessions_external_thread_record();

@@ -34,7 +34,6 @@ use crate::services::tui_o::writer::host::{ChildStores, drained, process_readine
 use crate::services::tui_o::{cutover, store};
 use crate::services::tui_prompt_dedupe::{binding_events, withhold_herdr_execution};
 
-const CLEAR_OWNERSHIP_WAIT: Duration = Duration::from_secs(1);
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const DRAIN_WAIT: Duration = Duration::from_secs(20);
 const UNBOUND: &str = "이 스레드와 외부 세션의 연결을 해제했습니다. 세션은 그대로 실행 중이며, 이 스레드의 입력은 더 이상 전달되지 않습니다. 다시 연결하려면 새 스레드에 입양하세요.";
@@ -47,10 +46,20 @@ pub async fn external_owned(shared: &SharedData, channel: ChannelId) -> Result<b
     if adopted::by_channel(channel.get()).is_some() {
         return Ok(true);
     }
-    match shared.pg_pool.as_ref() {
-        Some(pool) => external::thread_is_external_pg(pool, &channel.to_string()).await,
-        None => Ok(false),
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(false);
+    };
+    match external::thread_is_external_pg(pool, &channel.to_string()).await {
+        Err(error) if never_adoptable(channel) => {
+            tracing::warn!(%channel, %error, "a configured channel is never adopted");
+            Ok(false)
+        }
+        read => read,
     }
+}
+
+fn never_adoptable(channel: ChannelId) -> bool {
+    super::settings::resolve_role_binding(channel, None).is_some()
 }
 
 pub async fn external_refusal(shared: &SharedData, channel: ChannelId) -> Option<&'static str> {
@@ -60,16 +69,6 @@ pub async fn external_refusal(shared: &SharedData, channel: ChannelId) -> Option
         Err(error) => {
             tracing::warn!(%channel, %error, "external ownership unreadable");
             Some(OWNERSHIP_UNREAD_NOTICE)
-        }
-    }
-}
-
-pub async fn clear_refusal(shared: &SharedData, channel: ChannelId) -> Option<&'static str> {
-    match tokio::time::timeout(CLEAR_OWNERSHIP_WAIT, external_owned(shared, channel)).await {
-        Ok(Ok(owned)) => owned.then_some(EXTERNAL_OWNED_NOTICE),
-        unread => {
-            tracing::warn!(%channel, ?unread, "clear proceeds past unreadable external ownership");
-            None
         }
     }
 }
@@ -275,7 +274,7 @@ impl Place {
     fn unused_here(&self) -> bool {
         let thread = self.thread.id;
         let id = thread.get();
-        super::settings::resolve_role_binding(thread, None).is_none()
+        !never_adoptable(thread)
             && crate::config::runtime_root().is_some_and(|root| store::no_channel_store(&root, id))
             && binding_events::binding_events_since(id, 0).is_ok_and(|events| events.is_empty())
             && !process_readiness().is_hosted(id)

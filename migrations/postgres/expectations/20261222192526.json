@@ -4,5 +4,8 @@
   "index:sessions_external_source_uidx",
   "index:sessions_external_provider_session_uidx",
   "function:sessions_external_delete_fence",
-  "trigger:sessions:trg_sessions_external_delete_fence"
+  "trigger:sessions:trg_sessions_external_delete_fence",
+  "table:external_threads",
+  "function:sessions_external_thread_record",
+  "trigger:sessions:trg_sessions_external_thread_record"
 ]
