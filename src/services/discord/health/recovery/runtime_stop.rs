@@ -5,8 +5,6 @@ use super::*;
 use crate::services::discord::mailbox_probe::wait_for_turn_end;
 
 #[cfg(all(test, unix))]
-mod agy_acp_stop_tests;
-#[cfg(all(test, unix))]
 mod wake_tests;
 
 fn runtime_stop_wait_timeout() -> std::time::Duration {
@@ -58,8 +56,6 @@ pub(super) async fn stop_judged_channel_runtime(
         if result.token.is_none() {
             return host_guard_preserved(&shared, channel_id).await;
         }
-        #[cfg(all(test, unix))]
-        agy_acp_stop_tests::after_cancel(channel_id).await;
         // The cancel just published ends the judged execution; its receipt commits before this
         // stop's kill, so the pane death that kill causes cannot settle it as failed.
         let judged = Some(stop.token().as_ref());

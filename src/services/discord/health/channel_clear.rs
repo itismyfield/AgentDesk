@@ -49,9 +49,6 @@ impl HealthRegistry {
         if current.is_some() && current != row.shared.as_ref() && current != row.raw.as_ref() {
             return Ok(());
         }
-        if provider == ProviderKind::Antigravity {
-            crate::services::agy_acp::invalidate_selector(id).await?;
-        }
         if let Some(session) = session {
             session.clear_provider_session();
         }
