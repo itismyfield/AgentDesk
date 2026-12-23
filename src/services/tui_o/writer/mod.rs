@@ -380,8 +380,6 @@ mod past_bind;
 mod renumbered;
 #[cfg(unix)]
 pub(crate) use renumbered::claude_resume_offset;
-#[path = "transition_scope/codex.rs"]
-mod retention_identity;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

@@ -827,11 +827,12 @@ async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
     assert_eq!(harness.port.posts(), [SAFETY_REFUSAL_NOTICE]);
 }
 
-type GcActor = super::super::super::actor::Actor<FakePort, Arc<FakeLease>, Alarms, FakeBindings>;
+type GcActor =
+    crate::services::tui_o::writer::actor::Actor<FakePort, Arc<FakeLease>, Alarms, FakeBindings>;
 
 fn resume_gc_actor(h: &Harness, bindings: &Arc<FakeBindings>) -> GcActor {
     let provider = ShadowProvider::Claude;
-    let mut actor = super::super::super::actor::Actor::new_for_test(
+    let mut actor = crate::services::tui_o::writer::actor::Actor::new_for_test(
         h.writer(),
         UnitDeriver::new(CHANNEL, provider),
         super::super::super::rotation::Sources::new(CHANNEL, provider, bindings.clone()),
@@ -1058,8 +1059,12 @@ async fn recent_retired_orphan_spool_is_collected_without_a_reader_but_latest_is
         .store()
         .backfill_replay(&old, (0, 0, 0), &[])
         .unwrap();
-    let mut actor =
-        super::super::super::actor::Actor::new_for_test(writer, deriver, sources, bindings.clone());
+    let mut actor = crate::services::tui_o::writer::actor::Actor::new_for_test(
+        writer,
+        deriver,
+        sources,
+        bindings.clone(),
+    );
     actor.collect_settled_for_test();
     assert!(!actor.writer_for_test().is_stopped());
     let store = actor.writer_mut_for_test().store();
@@ -1162,7 +1167,7 @@ async fn old_spool_gc_respects_undecided_boundaries_and_provisional_parent_pins(
 
 #[tokio::test(start_paused = true)]
 async fn idle_writer_collects_at_the_seven_day_threshold_without_a_new_input() {
-    use super::super::super::actor::run_channel_at;
+    use crate::services::tui_o::writer::actor::run_channel_at;
     use std::time::{Duration, SystemTime};
 
     let (h, old, latest, bindings) = spool_gc_fixture(false).await;
@@ -1211,7 +1216,7 @@ async fn idle_writer_collects_at_the_seven_day_threshold_without_a_new_input() {
 
 #[tokio::test(start_paused = true)]
 async fn a_full_single_segment_can_be_collected_to_accept_a_pending_active_batch() {
-    use super::super::super::actor::Actor;
+    use crate::services::tui_o::writer::actor::Actor;
     use crate::services::tui_o::writer::progress::Publisher;
 
     let (h, path, source, bindings) = started(b"");

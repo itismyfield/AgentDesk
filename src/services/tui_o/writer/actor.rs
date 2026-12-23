@@ -660,9 +660,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             let _publication = match self.writer.store().spool_collection_guard(&source) {
                 Ok(Some(guard)) => guard,
                 Ok(None) => continue,
-                Err(crate::services::tui_o::store::StoreError::Io(e))
-                    if e.kind() == std::io::ErrorKind::WouldBlock =>
-                {
+                Err(error) if error.would_block() => {
                     self.sources.retry_spool_retention(now + POLL_INTERVAL);
                     continue;
                 }
