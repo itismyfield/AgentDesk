@@ -921,6 +921,7 @@ impl<B: BindingEvents> Sources<B> {
                         .filter_map(|ticket| ticket.offset_in(&source, &devices))
                         .min();
                     let since_ms = received
+                        .filter(|ticket| ticket.offset_in(&source, &devices).is_none())
                         .filter_map(|ticket| {
                             if let Some(id) = anchor_of(ticket) {
                                 return Some(
