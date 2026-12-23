@@ -87,6 +87,15 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             ("POST", "/sessions/example/force-kill"),
             ("POST", "/turns/123/cancel"),
             ("GET", "/channels/123/watcher-state"),
+            ("GET", "/project-artifacts/sha256:00000000"),
+            ("PUT", "/project-artifacts"),
+            ("GET", "/project-runs"),
+            ("GET", "/project-runs/00000000-0000-0000-0000-000000000000"),
+            (
+                "POST",
+                "/project-runs/00000000-0000-0000-0000-000000000000/result",
+            ),
+            ("POST", "/projects/code/items/fix/ask"),
         ] {
             assert_eq!(
                 app.clone()
