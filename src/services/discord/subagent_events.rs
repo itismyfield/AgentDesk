@@ -1,6 +1,7 @@
 use crate::services::claude_tui::activity::events::{
     agent_id_from_tool_use_result, summary_from_tool_use_result, tool_use_result_is_async_launch,
 };
+use crate::services::claude_tui::transcript_tail::find_last_complete_line;
 use adk_runtime::services::discord::tui_task_card;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -43,26 +44,44 @@ pub fn read_events(
     offset: Option<u64>,
     since: DateTime<Utc>,
 ) -> std::io::Result<Batch> {
-    let metadata = std::fs::metadata(path)?;
+    const BATCH_BYTES: u64 = 262_144;
+    let mut file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
     let len = metadata.len();
-    let start = offset.filter(|offset| *offset <= len).unwrap_or_default();
+    let timed = |line: &[u8]| {
+        let row: Value = serde_json::from_slice(line).ok()?;
+        let at = row["timestamp"].as_str()?.parse::<DateTime<Utc>>().ok()?;
+        (row["isSidechain"] != true).then_some((row, at))
+    };
+    let start = match offset {
+        None if len > BATCH_BYTES => {
+            let mut boundary = None;
+            find_last_complete_line(&mut file, len, |end, line| {
+                let (row, at) = timed(line)?;
+                if at >= since {
+                    boundary = None;
+                    return None;
+                }
+                let last = *boundary.get_or_insert(end);
+                (matches!(row["type"].as_str(), Some("assistant" | "user"))
+                    && last - end >= BATCH_BYTES / 4)
+                    .then_some(last)
+            })?
+            .or(boundary)
+            .unwrap_or(0)
+            .saturating_sub(BATCH_BYTES / 4)
+        }
+        _ => offset.filter(|offset| *offset <= len).unwrap_or_default(),
+    };
     let mut events = Vec::new();
-    let next = read_complete_lines(
-        path,
-        start,
-        start.saturating_add(262_144),
-        |offset, line| {
-            if let Ok(row) = serde_json::from_str::<Value>(line)
-                && row["isSidechain"] != true
-                && let Some(at) = row["timestamp"]
-                    .as_str()
-                    .and_then(|t| t.parse::<DateTime<Utc>>().ok())
-                && at >= since
-            {
-                record_events(&row, offset + line.len() as u64, at, &mut events);
-            }
-        },
-    )?;
+    let limit = start.saturating_add(BATCH_BYTES);
+    let next = read_complete_lines(file, start, limit, |offset, line| {
+        if let Some((row, at)) = timed(line.as_bytes())
+            && at >= since
+        {
+            record_events(&row, offset + line.len() as u64, at, &mut events);
+        }
+    })?;
     Ok(Batch {
         events,
         start,
@@ -196,12 +215,12 @@ fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<E
 }
 
 pub(crate) fn read_complete_lines(
-    path: &Path,
+    file: std::fs::File,
     start: u64,
     limit: u64,
     mut record: impl FnMut(u64, &str),
 ) -> std::io::Result<u64> {
-    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut reader = std::io::BufReader::new(file);
     let mut offset = start.saturating_sub(1);
     reader.seek(SeekFrom::Start(offset))?;
     let mut line = Vec::new();

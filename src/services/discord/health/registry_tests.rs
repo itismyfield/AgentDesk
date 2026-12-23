@@ -1035,7 +1035,9 @@ mod subagent_card_regressions {
     }
 
     fn append_history(file: &mut tempfile::NamedTempFile, at: &str) {
-        let row = json!({"type":"assistant","timestamp":at,"message":{"content":"x".repeat(67_000)}}).to_string();
+        let row =
+            json!({"type":"assistant","timestamp":at,"message":{"content":"x".repeat(67_000)}})
+                .to_string();
         for _ in 0..32 {
             writeln!(file, "{row}").unwrap();
         }
@@ -1053,11 +1055,25 @@ mod subagent_card_regressions {
         let before = parent.as_file().metadata().unwrap().len();
         launch(&mut parent);
         let launched = parent.as_file().metadata().unwrap().len();
-        writeln!(parent, "{}", json!({"type":"user","isSidechain":true,"timestamp":old})).unwrap();
-        writeln!(parent, "{}", json!({"type":"file-history-snapshot","timestamp":old})).unwrap();
+        writeln!(
+            parent,
+            "{}",
+            json!({"type":"user","isSidechain":true,"timestamp":old})
+        )
+        .unwrap();
+        writeln!(
+            parent,
+            "{}",
+            json!({"type":"file-history-snapshot","timestamp":old})
+        )
+        .unwrap();
         let complete = parent.as_file().metadata().unwrap().len();
-        let note = task_notification(AT, "new", json!({"kind":"task-notification"}),
-            "<tool-use-id>first</tool-use-id><status>completed</status>");
+        let note = task_notification(
+            AT,
+            "new",
+            json!({"kind":"task-notification"}),
+            "<tool-use-id>first</tool-use-id><status>completed</status>",
+        );
         write!(parent, "{note}").unwrap();
         let since = AT.parse().unwrap();
         let first = read_events(parent.path(), None, since).unwrap();
@@ -1073,7 +1089,11 @@ mod subagent_card_regressions {
         let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(calls[0].starts_with("POST ") && calls[0].contains("진행 중"));
-        assert!(calls[1].starts_with("PATCH ") && calls[1].contains("/messages/871491 ") && calls[1].contains("완료"));
+        assert!(
+            calls[1].starts_with("PATCH ")
+                && calls[1].contains("/messages/871491 ")
+                && calls[1].contains("완료")
+        );
     }
 
     #[tokio::test]
@@ -1089,23 +1109,58 @@ mod subagent_card_regressions {
         let mut parent = tempfile::NamedTempFile::new().unwrap();
         let since = chrono::Utc::now();
         let launched = since - chrono::Duration::milliseconds(1);
-        append_history(&mut parent, &(launched - chrono::Duration::hours(1)).to_rfc3339());
-        append(&mut parent, "first", &launched.to_rfc3339(), json!({"status":"async_launched","agentId":"child"}));
+        append_history(
+            &mut parent,
+            &(launched - chrono::Duration::hours(1)).to_rfc3339(),
+        );
+        append(
+            &mut parent,
+            "first",
+            &launched.to_rfc3339(),
+            json!({"status":"async_launched","agentId":"child"}),
+        );
         {
             let mut prior = Tail::for_bot(token.clone());
-            await_within(prior.tick(&mock.http, ChannelId::new(channel), parent.path(), launched), WAIT_CAP).await.unwrap();
+            await_within(
+                prior.tick(&mock.http, ChannelId::new(channel), parent.path(), launched),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
         }
         assert_eq!(store::subagent_cards(token), [(channel, 871491)]);
-        notice(&mut parent, "finished", "first", &since.to_rfc3339(), "completed");
+        notice(
+            &mut parent,
+            "finished",
+            "first",
+            &since.to_rfc3339(),
+            "completed",
+        );
         let fresh = read_events(parent.path(), None, since).unwrap();
-        assert!(matches!(&fresh.events[..], [Event::End {success:true, ..}]));
+        assert!(matches!(
+            &fresh.events[..],
+            [Event::End { success: true, .. }]
+        ));
         let mut restarted = Tail::for_bot(token.clone());
-        await_within(restarted.tick(&mock.http, ChannelId::new(channel), parent.path(), since), WAIT_CAP).await.unwrap();
-        await_within(store::drain(&mock.http, &shared, &ProviderKind::Claude, token), WAIT_CAP).await;
+        await_within(
+            restarted.tick(&mock.http, ChannelId::new(channel), parent.path(), since),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        await_within(
+            store::drain(&mock.http, &shared, &ProviderKind::Claude, token),
+            WAIT_CAP,
+        )
+        .await;
         let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(calls[0].starts_with("POST ") && calls[0].contains("진행 중"));
-        assert!(calls[1].starts_with("PATCH ") && calls[1].contains("/messages/871491 ") && calls[1].contains("완료"));
+        assert!(
+            calls[1].starts_with("PATCH ")
+                && calls[1].contains("/messages/871491 ")
+                && calls[1].contains("완료")
+        );
         assert!(store::subagent_cards(token).is_empty());
     }
 
