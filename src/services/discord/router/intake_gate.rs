@@ -603,7 +603,6 @@ pub(in crate::services::discord) async fn handle_event(
                     ctx, new_message, data, channel_id, &cmd_text,
                 );
                 let handled = scope_intake_reads(false, command).await?;
-                // An unhandled command, such as a consent retry Herdr does not serve here, is chat.
                 if handled {
                     return Ok(());
                 }

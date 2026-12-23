@@ -87,7 +87,6 @@ src/services/provider/cancel_token_cleanup/executor.rs
 src/services/session_backend.rs
 src/services/session_forwarding/trusted_target/loopback_seam_tests.rs
 src/services/session_host/herdr/launch_host_tests.rs
-src/services/session_host/herdr/policy/consent/workflow_tests.rs
 src/services/session_host/herdr/transport_tests.rs
 src/services/session_host/herdr/unplaced_rig_tests.rs
 src/services/session_host/herdr_gate_tests.rs

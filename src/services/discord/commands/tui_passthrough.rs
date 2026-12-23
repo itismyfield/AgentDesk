@@ -563,7 +563,7 @@ mod host_guard_tests {
                 (provider.as_str()): {"id": parent.to_string(), "runtime": "tui"}
             }}],
             "session_hosts": {"herdr": {
-                "endpoints": {(KEY): {"execution_node": NODE, "socket_path": rig.socket(),
+                "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": rig.socket(),
                     "herdr_home": "/adk/herdr", "herdr_session": SESSION}},
                 "channels": {(parent.to_string()): KEY}
             }}
@@ -582,7 +582,7 @@ mod host_guard_tests {
             )
         };
         let _admission = admission();
-        let registry = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+        let registry = rig.thread_installer(NODE, KEY, SESSION);
         let install = move || {
             registry();
             std::mem::forget(crate::config::session_hosts::force_config_for_test(&config));

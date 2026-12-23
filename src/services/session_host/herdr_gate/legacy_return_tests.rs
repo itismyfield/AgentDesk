@@ -2,6 +2,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::services::session_host::herdr::contract::{HerdrOutcome, Witnessed};
 use crate::services::session_host::herdr::model::{HerdrReply, HerdrResult, HerdrSnapshot};
+use crate::services::session_host::herdr::observe::RestoreUnverified;
 use crate::services::session_host::herdr::provenance::{ProcessStart, StartIdentity};
 
 struct MissingPane;

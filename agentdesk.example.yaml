@@ -243,6 +243,7 @@ agents:
 #     default_endpoint: example-local
 #     endpoints:
 #       example-local:
+#         mode: user_default
 #         execution_node: example-main-node
 #         socket_path: /example/herdr/herdr.sock
 #         herdr_home: /example/herdr

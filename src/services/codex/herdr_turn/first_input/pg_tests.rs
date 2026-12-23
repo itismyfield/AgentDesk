@@ -77,7 +77,7 @@ fn run_case(case: Case) {
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let rig = HerdrRig::start();
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
         .worker_threads(2)
         .enable_all()
         .build()
@@ -186,7 +186,7 @@ fn run_case(case: Case) {
     let effect_owner = turn.owner.clone();
     let effect_endpoint = turn.endpoint.clone();
     let effect_record = record.clone();
-    let install_worker = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let install_worker = rig.thread_installer(NODE, KEY, SESSION);
     let commit_path = crate::config::runtime_root()
         .unwrap()
         .join("runtime/discord_pending_queue/cold-matrix/727399-herdr-owner.json");

@@ -1477,28 +1477,8 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_claude_consent_after_restart_pg() {
-        await_within(Scenario::consent_decision("claude", false), WAIT_CAP).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_claude_approve_consent_after_restart_pg() {
-        await_within(Scenario::consent_decision("claude", true), WAIT_CAP).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_codex_blank_pane_retains_unsent_input_pg() {
         codex_blank_pane().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_consent_after_restart_pg() {
-        await_within(Scenario::consent_decision("codex", false), WAIT_CAP).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_approve_consent_after_restart_pg() {
-        await_within(Scenario::consent_decision("codex", true), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

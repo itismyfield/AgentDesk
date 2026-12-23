@@ -110,7 +110,7 @@ pub use herdr_registry::registry as herdr_endpoints;
 pub use herdr::launch_host::SocketHerdrLaunchHost;
 #[cfg(unix)]
 pub use herdr::launch_host::{GrantedServer, ReplacedServer};
-pub use herdr::observe::{RESTORE_RESUME_NOT_OFF, RestoreResume, RestoreUnverified};
+pub use herdr::observe::RestoreUnverified;
 pub use herdr::pane_probe::{EvidenceGap, PaneOccupant, START_SLACK};
 #[cfg(unix)]
 pub use herdr::provenance::{StartIdentity, boot_time};

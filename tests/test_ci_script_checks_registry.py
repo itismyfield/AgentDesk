@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHARED_SOURCES = (Path("scripts/ci/script_check_timing.sh"), Path("scripts/ci/script_check_inputs.py"))
 REGISTRATION = re.compile(r'if run_check ([a-z][a-z0-9]*) "([^"$`\\]*)"; then')
 SPLIT_INVENTORY = (
+    ('guards', 'Generate inventory docs (refresh workspace; gate source-of-truth invariants, #3036)'),
     ('guards', 'Large file guard'),
     ('guards', 'Giant script line caps (#9110)'),
     ('guards', 'shellcheck scripts'),
@@ -104,7 +105,6 @@ SPLIT_INVENTORY = (
     ('contracts', 'Build token fairness tests (#5968)'),
     ('cargo', 'vistool end-to-end on a cargo fixture'),
     ('cargo', 'Release Cargo witness cache parity'),
-    ('guards', 'Generate inventory docs (refresh workspace; gate source-of-truth invariants, #3036)'),
     ('guards', 'Generate env + CLI reference docs (README source-of-truth tables)'),
     ('contracts', 'Inventory prod/test split regression tests (#4394)'),
     ('contracts', 'Structural Clippy allow occurrence ratchet (#4519)'),

@@ -34,6 +34,7 @@ pub use endpoint::{HerdrLaunchEndpoint, HerdrPlacement, ParentExecutionIdentity}
 
 pub type PermitFuture<'a> = Pin<Box<dyn Future<Output = Result<CreatePermit, String>> + Send + 'a>>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserDefaultCreateRequest {
     pub placement: HerdrPlacement,
     pub endpoint: HerdrLaunchEndpoint,
@@ -70,3 +71,60 @@ impl LaunchGrantStore for UnintroducedGrantStore {
     }
 }
 pub static UNINTRODUCED: UnintroducedGrantStore = UnintroducedGrantStore;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture {
+    use super::*;
+    use crate::services::session_host::ServerWitness;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    pub struct Grants(Mutex<HashMap<(HerdrLaunchEndpoint, String), LaunchAdmissionGrant>>);
+
+    #[async_trait::async_trait]
+    impl LaunchGrantStore for Grants {
+        async fn load(
+            &self,
+            endpoint: &HerdrLaunchEndpoint,
+            nonce: &str,
+        ) -> Result<Option<LaunchAdmissionGrant>, String> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .get(&(endpoint.clone(), nonce.into()))
+                .cloned())
+        }
+
+        async fn save(&self, grant: LaunchAdmissionGrant) -> Result<(), String> {
+            let mut grants = self.0.lock().unwrap();
+            let key = (
+                grant.endpoint_for_test().clone(),
+                grant.nonce_for_test().into(),
+            );
+            if grants.get(&key).is_some_and(|current| current != &grant) {
+                return Err("conflicting fixture grant".into());
+            }
+            grants.insert(key, grant);
+            Ok(())
+        }
+    }
+
+    pub fn witness(endpoint: &HerdrLaunchEndpoint, pid: u32) -> ServerWitness {
+        let mut witness = ServerWitness::for_test(pid);
+        witness.socket = endpoint.socket_addr.clone().into();
+        witness
+    }
+
+    pub fn permit(endpoint: &HerdrLaunchEndpoint, pid: u32) -> PermitFuture<'_> {
+        Box::pin(async move {
+            Ok(
+                crate::services::session_host::policy::permit::create_for_test(
+                    endpoint.clone(),
+                    witness(endpoint, pid),
+                ),
+            )
+        })
+    }
+}

@@ -52,12 +52,6 @@ pub(in crate::services::discord) fn register_candidates(
             .into_iter()
             .map(|marker| (marker.channel_id, RestartWork::Dispatch)),
     );
-    #[cfg(unix)]
-    candidates.extend(
-        super::super::router::herdr_consent::startup::pending_channels(provider)
-            .into_iter()
-            .map(|id| (ChannelId::new(id), RestartWork::Consent)),
-    );
     for (channel, _) in &candidates {
         if let Some(required) = history.get_mut(channel) {
             *required = true;
@@ -94,26 +88,7 @@ pub(super) async fn restore_queued_work(
     register_candidates(shared, provider, Default::default());
     agy_shadow::observe(http, provider).await;
     let (stale_cards, held) = restore_and_hold(http, shared, provider).await;
-    #[cfg(unix)]
-    {
-        let result = if held.is_empty() {
-            super::super::router::herdr_consent::startup::restore(http, shared, provider).await
-        } else {
-            let blocked = held.iter().map(|restore| restore.channel.get()).collect();
-            super::super::router::herdr_consent::startup::restore_excluding(
-                http, shared, provider, &blocked,
-            )
-            .await
-        };
-        if let Err(error) = result {
-            tracing::warn!(%error, "herdr consent recovery kept inputs held; server boot continues");
-        }
-    }
-    for work in [
-        RestartWork::Queue,
-        RestartWork::Dispatch,
-        RestartWork::Consent,
-    ] {
+    for work in [RestartWork::Queue, RestartWork::Dispatch] {
         for channel in shared.remaining_restart_work(work) {
             if !held.iter().any(|restore| restore.channel == channel) {
                 shared.finish_restart_work(channel, work);
@@ -394,10 +369,6 @@ async fn restore_and_hold(
 
     (stale_cards_to_delete, held.into_values().collect())
 }
-
-#[cfg(all(test, unix))]
-#[path = "queued_recovery_consent_tests.rs"]
-mod consent_tests;
 
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);

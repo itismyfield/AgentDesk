@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::*;
+use crate::config::session_hosts::HerdrSection;
 use crate::config::session_hosts::approval_store::FileApprovalStore;
-use crate::config::session_hosts::{EndpointMode, HerdrSection};
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 
 const CHANNEL: u64 = 41;
@@ -108,31 +108,6 @@ impl RowSource for Rows {
     }
 }
 
-struct Holds {
-    calls: Cell<usize>,
-    result: Result<Vec<u64>, String>,
-}
-
-impl Holds {
-    fn new(result: Result<Vec<u64>, String>) -> Self {
-        Self {
-            calls: Cell::new(0),
-            result,
-        }
-    }
-
-    fn empty() -> Self {
-        Self::new(Ok(Vec::new()))
-    }
-}
-
-impl HoldSource for Holds {
-    async fn unresolved(&self, _: &BTreeSet<u64>) -> Result<Vec<u64>, String> {
-        self.calls.set(self.calls.get() + 1);
-        self.result.clone()
-    }
-}
-
 fn fixture() -> BootSessionHosts {
     let config = crate::config::session_hosts::SessionHostsConfig {
         herdr: serde_json::from_value(serde_json::json!({
@@ -152,12 +127,6 @@ fn fixture() -> BootSessionHosts {
     }
     .into_hosts()
     .unwrap()
-}
-
-fn legacy_fixture() -> BootSessionHosts {
-    let mut hosts = fixture();
-    hosts.config.herdr.endpoints.get_mut("one").unwrap().mode = EndpointMode::LegacyDedicated;
-    hosts
 }
 
 fn remap(mut hosts: BootSessionHosts, socket: &str) -> BootSessionHosts {
@@ -226,7 +195,7 @@ async fn migration_live_row_variants_refuse_moves_and_legacy_or_retired_allow_th
         let candidate = remap(old.clone(), "/fixture/new.sock");
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(value)]);
-        let selected = select(candidate.clone(), &store, &rows, &Holds::empty(), false)
+        let selected = select(candidate.clone(), &store, &rows, false)
             .await
             .into_hosts();
         let expected = if refuses { &old } else { &candidate };
@@ -257,7 +226,7 @@ async fn migration_live_row_variants_refuse_moves_and_legacy_or_retired_allow_th
 #[tokio::test]
 async fn migration_endpoint_identity_changes_and_endpoint_removal_refuse_live_rows() {
     type Edit = (&'static str, fn(&mut BootSessionHosts));
-    let edits: [Edit; 7] = [
+    let edits: [Edit; 6] = [
         ("socket", |h| {
             h.config.herdr.endpoints.get_mut("one").unwrap().socket_path =
                 "/fixture/new.sock".into();
@@ -286,9 +255,6 @@ async fn migration_endpoint_identity_changes_and_endpoint_removal_refuse_live_ro
                 "/fixture/new-home".into();
             h.channels.get_mut(&CHANNEL).unwrap().herdr_home = "/fixture/new-home".into();
         }),
-        ("mode", |h| {
-            h.config.herdr.endpoints.get_mut("one").unwrap().mode = EndpointMode::UserDefault;
-        }),
         ("local node", |h| {
             h.local_node = Some("another-node".into());
         }),
@@ -298,18 +264,12 @@ async fn migration_endpoint_identity_changes_and_endpoint_removal_refuse_live_ro
         }),
     ];
     for (name, edit) in edits {
-        let old = if name == "mode" {
-            legacy_fixture()
-        } else {
-            fixture()
-        };
+        let old = fixture();
         let mut candidate = old.clone();
         edit(&mut candidate);
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(located(HostedState::Bound))]);
-        let selected = select(candidate, &store, &rows, &Holds::empty(), false)
-            .await
-            .into_hosts();
+        let selected = select(candidate, &store, &rows, false).await.into_hosts();
         assert_eq!(Projection::of(&selected), Projection::of(&old), "{name}");
         assert_eq!(
             reason(&selected),
@@ -328,7 +288,6 @@ fn unmapped(hosts: &mut BootSessionHosts) {
 #[tokio::test]
 async fn migration_approves_matching_remote_mirror_mapping() {
     const ROW_BLOCKER: &str = "channel 41 row 123";
-    const HOLD_BLOCKER: &str = "channel 41 unresolved hold";
     let matching = located(HostedState::Bound);
     let mut other_socket = matching.clone();
     let HostedRecord::Known(other) = &mut other_socket else {
@@ -336,73 +295,42 @@ async fn migration_approves_matching_remote_mirror_mapping() {
     };
     other.location.as_mut().unwrap().socket_addr = "/fixture/other.sock".into();
     let mirror = Some("mirror-node");
-    for (name, local_node, record, held, blocker) in [
-        (
-            "same remote execution",
-            mirror,
-            matching.clone(),
-            false,
-            None,
-        ),
+    for (name, local_node, record, blocker) in [
+        ("same remote execution", mirror, matching.clone(), None),
         (
             "local execution",
             Some("test-node"),
             matching.clone(),
-            false,
             Some(ROW_BLOCKER),
         ),
-        (
-            "different socket",
-            mirror,
-            other_socket,
-            false,
-            Some(ROW_BLOCKER),
-        ),
+        ("different socket", mirror, other_socket, Some(ROW_BLOCKER)),
         (
             "pending execution",
             mirror,
             located(HostedState::Pending),
-            false,
             Some(ROW_BLOCKER),
         ),
         (
             "unknown row location",
             mirror,
             HostedRecord::Known(record(&owner("41"), "unlocated", HostedState::Pending)),
-            false,
             Some(ROW_BLOCKER),
         ),
         (
             "unknown local node",
             None,
             matching.clone(),
-            false,
             Some(ROW_BLOCKER),
-        ),
-        (
-            "unresolved hold",
-            mirror,
-            matching,
-            true,
-            Some(HOLD_BLOCKER),
         ),
     ] {
         let mut candidate = fixture();
         candidate.local_node = local_node.map(str::to_owned);
-        candidate
-            .config
-            .herdr
-            .endpoints
-            .get_mut("one")
-            .unwrap()
-            .mode = EndpointMode::UserDefault;
         let mut old = candidate.clone();
         unmapped(&mut old);
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(record)]);
-        let holds = Holds::new(Ok(if held { vec![CHANNEL] } else { vec![] }));
 
-        let selected = select(candidate.clone(), &store, &rows, &holds, false)
+        let selected = select(candidate.clone(), &store, &rows, false)
             .await
             .into_hosts();
 
@@ -426,28 +354,21 @@ async fn migration_approves_matching_remote_mirror_mapping() {
 // A remote user_default endpoint has no local socket path; the Bound row keeps the remote one.
 #[test]
 fn migration_remote_user_default_logical_socket_matches_bound_remote_row() {
-    use EndpointMode::{LegacyDedicated as Legacy, UserDefault as User};
     let HostedRecord::Known(mut bound) = located(HostedState::Bound) else {
         unreachable!();
     };
     bound.location.as_mut().unwrap().socket_addr = "/Users/remote/herdr.sock".into();
-    for (node, socket, mode, blocked) in [
-        ("mirror-node", "", User, false),
-        ("test-node", "", User, true),
-        ("mirror-node", "/fixture/herdr.sock", User, true),
-        ("mirror-node", "", Legacy, true),
+    for (node, socket, blocked) in [
+        ("mirror-node", "", false),
+        ("test-node", "", true),
+        ("mirror-node", "/fixture/herdr.sock", true),
     ] {
         let mut new = remap(fixture(), socket);
         new.local_node = Some(node.into());
-        new.config.herdr.endpoints.get_mut("one").unwrap().mode = mode;
         let mut old = new.clone();
         unmapped(&mut old);
         let row = row(HostedRecord::Known(bound.clone()));
-        assert_eq!(
-            blocks(&row, &old, &new),
-            blocked,
-            "{node} {socket} {mode:?}"
-        );
+        assert_eq!(blocks(&row, &old, &new), blocked, "{node} {socket}");
     }
 }
 
@@ -460,7 +381,7 @@ async fn migration_mapping_removal_alone_approves_only_a_bound_local_claude_row(
     unmapped(&mut candidate);
     let store = Store::new(Some(old.clone()));
     let rows = Rows::new(vec![row(located(HostedState::Bound))]);
-    let selected = select(candidate.clone(), &store, &rows, &Holds::empty(), false)
+    let selected = select(candidate.clone(), &store, &rows, false)
         .await
         .into_hosts();
     assert_eq!(Projection::of(&selected), Projection::of(&candidate));
@@ -474,7 +395,7 @@ async fn migration_mapping_removal_alone_approves_only_a_bound_local_claude_row(
         record
     };
     type Case = (&'static str, fn(&mut BootSessionHosts), HostedRecord);
-    let cases: [Case; 8] = [
+    let cases: [Case; 7] = [
         ("pending", |_| {}, located(HostedState::Pending)),
         ("codex", |_| {}, codex()),
         (
@@ -506,13 +427,6 @@ async fn migration_mapping_removal_alone_approves_only_a_bound_local_claude_row(
             located(HostedState::Bound),
         ),
         (
-            "mode",
-            |h| {
-                h.config.herdr.endpoints.get_mut("one").unwrap().mode = EndpointMode::UserDefault;
-            },
-            located(HostedState::Bound),
-        ),
-        (
             "endpoint node",
             |h| {
                 h.config
@@ -531,19 +445,12 @@ async fn migration_mapping_removal_alone_approves_only_a_bound_local_claude_row(
         ),
     ];
     for (name, edit, record) in cases {
-        let old = if name == "mode" {
-            legacy_fixture()
-        } else {
-            old.clone()
-        };
         let mut candidate = old.clone();
         unmapped(&mut candidate);
         edit(&mut candidate);
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(record)]);
-        let selected = select(candidate, &store, &rows, &Holds::empty(), false)
-            .await
-            .into_hosts();
+        let selected = select(candidate, &store, &rows, false).await.into_hosts();
         assert_eq!(Projection::of(&selected), Projection::of(&old), "{name}");
         assert_eq!(
             reason(&selected),
@@ -555,74 +462,24 @@ async fn migration_mapping_removal_alone_approves_only_a_bound_local_claude_row(
 }
 
 #[tokio::test]
-async fn migration_hold_blocks_even_without_rows_and_hold_failure_is_unverified() {
-    for (held, expected) in [
-        (Ok(vec![CHANNEL]), "session_hosts_migration_refused"),
-        (
-            Err("hold lookup unavailable".into()),
-            "session_hosts_migration_unverified",
-        ),
-    ] {
-        let mut old = fixture();
-        old.config.herdr.endpoints.get_mut("one").unwrap().mode = EndpointMode::UserDefault;
-        let store = Store::new(Some(old.clone()));
-        let rows = Rows::new(Vec::new());
-        let holds = Holds::new(held);
-        let selected = select(
-            remap(old.clone(), "/fixture/new.sock"),
-            &store,
-            &rows,
-            &holds,
-            false,
-        )
-        .await
-        .into_hosts();
-        assert_eq!(Projection::of(&selected), Projection::of(&old));
-        assert_eq!(reason(&selected), Some(expected));
-        assert_eq!(holds.calls.get(), 1);
-        assert!(store.saved.borrow().is_empty());
-    }
-    let mut old = fixture();
-    old.config.herdr.endpoints.get_mut("one").unwrap().mode = EndpointMode::UserDefault;
-    let candidate = remap(old.clone(), "/fixture/new.sock");
-    let store = Store::new(Some(old));
-    let holds = Holds::new(Ok(Vec::new()));
-    let selected = select(
-        candidate.clone(),
-        &store,
-        &Rows::new(Vec::new()),
-        &holds,
-        false,
-    )
-    .await
-    .into_hosts();
-    assert_eq!(Projection::of(&selected), Projection::of(&candidate));
-    assert_eq!(reason(&selected), None);
-    assert_eq!(holds.calls.get(), 1);
-    assert_eq!(store.saved.borrow().len(), 1);
-}
-
-#[tokio::test]
 async fn migration_read_only_cli_uses_approved_hosts_and_never_seeds_or_saves() {
     let old = fixture();
     let candidate = remap(old.clone(), "/fixture/new.sock");
     let rows = Rows::new(Vec::new());
-    let holds = Holds::new(Err("CLI does not approve migrations".into()));
     let store = Store::new(Some(old.clone()));
-    let selected = select(candidate.clone(), &store, &rows, &holds, true)
+    let selected = select(candidate.clone(), &store, &rows, true)
         .await
         .into_hosts();
     assert_eq!(Projection::of(&selected), Projection::of(&old));
     assert_eq!(reason(&selected), Some("session_hosts_migration_pending"));
     assert!(store.saved.borrow().is_empty());
     let absent = Store::new(None);
-    let selected = select(candidate.clone(), &absent, &rows, &holds, true)
+    let selected = select(candidate.clone(), &absent, &rows, true)
         .await
         .into_hosts();
     assert_eq!(Projection::of(&selected), Projection::of(&candidate));
     assert!(absent.saved.borrow().is_empty());
     assert!(rows.requested.borrow().is_empty());
-    assert_eq!(holds.calls.get(), 0);
 }
 
 fn snapshot(schema: u64, hosts: &BootSessionHosts) -> Vec<u8> {
@@ -639,23 +496,18 @@ fn known(loaded: Loaded) -> (BootSessionHosts, Option<&'static str>) {
 }
 
 #[test]
-fn migration_file_store_old_schema_decodes_same_hosts_and_new_schema_is_not_corrupt() {
+fn migration_file_store_round_trips_user_default_and_recognizes_newer_schema() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let temp = tempfile::tempdir().unwrap();
     let store = FileApprovalStore(Some(temp.path().to_owned()));
-    let candidate = legacy_fixture();
+    let candidate = fixture();
     let path = temp.path().join("current.json");
-    let mut old: serde_json::Value = serde_json::from_slice(&snapshot(0, &candidate)).unwrap();
+    let mut old: serde_json::Value = serde_json::from_slice(&snapshot(1, &candidate)).unwrap();
     old["projection"]["local_node"] = serde_json::json!(" test-node ");
-    old["projection"]["hosts"]["claude_guard_channels"] = serde_json::json!([41]);
     std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
     let (decoded, warning) = known(store.load());
     assert_eq!(Projection::of(&decoded), Projection::of(&candidate));
     assert_eq!(warning, None);
-    assert_eq!(
-        decoded.config().herdr.endpoints["one"].mode,
-        EndpointMode::LegacyDedicated
-    );
     let before = crate::services::session_host::HerdrRegistry::build(&candidate);
     let after = crate::services::session_host::HerdrRegistry::build(&decoded);
     assert!(!before.is_empty());
@@ -680,127 +532,33 @@ fn migration_file_store_old_schema_decodes_same_hosts_and_new_schema_is_not_corr
 #[tokio::test]
 async fn migration_refuses_retired_candidate_and_legacy_snapshot_installation() {
     let user = fixture();
-    let legacy = legacy_fixture();
-    let mut explicit = serde_json::to_value(Projection::of(&legacy)).unwrap();
-    explicit["hosts"]["herdr"]["endpoints"]["one"]["mode"] = serde_json::json!("legacy_dedicated");
-    let explicit = serde_json::from_value::<Projection>(explicit)
-        .unwrap()
-        .into_hosts()
-        .unwrap();
     let temp = tempfile::tempdir().unwrap();
     let file = FileApprovalStore(Some(temp.path().to_owned()));
-    let previous = snapshot(0, &legacy);
-    std::fs::write(temp.path().join("current.json"), &previous).unwrap();
-    let (omitted, warning) = known(file.load());
-    assert_eq!(warning, None);
-    assert_eq!(
-        omitted.config().herdr.endpoints["one"].mode,
-        EndpointMode::LegacyDedicated
-    );
-
-    for (candidate, approved, read_only, live, pending, installable, why, writes) in [
-        (
-            explicit.clone(),
-            None,
-            false,
-            false,
-            Ok(vec![]),
-            false,
-            Some("legacy_dedicated_retired"),
-            0,
-        ),
-        (
-            explicit,
-            Some(user.clone()),
-            false,
-            false,
-            Ok(vec![]),
-            true,
-            Some("legacy_dedicated_retired"),
-            0,
-        ),
-        (
-            user.clone(),
-            Some(omitted.clone()),
-            true,
-            false,
-            Ok(vec![]),
-            false,
-            Some("session_hosts_migration_pending"),
-            0,
-        ),
-        (
-            user.clone(),
-            Some(omitted.clone()),
-            false,
-            true,
-            Ok(vec![]),
-            false,
-            Some("session_hosts_migration_refused"),
-            0,
-        ),
-        (
-            user.clone(),
-            Some(omitted.clone()),
-            false,
-            false,
-            Ok(vec![CHANNEL]),
-            false,
-            Some("session_hosts_migration_refused"),
-            0,
-        ),
-        (
-            user.clone(),
-            Some(omitted.clone()),
-            false,
-            false,
-            Err("hold inventory unreadable".into()),
-            false,
-            Some("session_hosts_migration_unverified"),
-            0,
-        ),
-        (
-            user.clone(),
-            Some(omitted),
-            false,
-            false,
-            Ok(vec![]),
-            true,
-            None,
-            1,
-        ),
-        (user.clone(), None, false, false, Ok(vec![]), true, None, 1),
-    ] {
-        let store = Store::new(approved);
-        let rows = Rows::new(if live {
-            vec![row(located(HostedState::Bound))]
-        } else {
-            vec![]
-        });
-        let holds = Holds::new(pending);
-        let selected = select(candidate, &store, &rows, &holds, read_only).await;
-        assert_eq!(selected.check_installable().is_ok(), installable, "{why:?}");
-        assert_eq!(store.saved.borrow().len(), writes);
-        assert_eq!(
-            selected.diagnostic.as_ref().map(|notice| notice.reason),
-            why
-        );
-        if installable {
-            assert_eq!(Projection::of(selected.hosts()), Projection::of(&user));
-        } else {
-            let refused = super::super::install_selected(selected)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                refused.contains("legacy_dedicated endpoint installation refused"),
-                "{refused}"
-            );
+    let path = temp.path().join("current.json");
+    for (schema, mode) in [(1, Some("legacy_dedicated")), (1, None), (0, None)] {
+        let mut persisted: serde_json::Value =
+            serde_json::from_slice(&snapshot(schema, &user)).unwrap();
+        let endpoint = persisted["projection"]["hosts"]["herdr"]["endpoints"]["one"]
+            .as_object_mut()
+            .unwrap();
+        match mode {
+            Some(name) => {
+                endpoint.insert("mode".into(), name.into());
+            }
+            None => {
+                endpoint.remove("mode");
+            }
         }
+        assert!(serde_json::from_value::<Projection>(persisted["projection"].clone()).is_err());
+        let bytes = serde_json::to_vec(&persisted).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let selected = select(user.clone(), &file, &Rows::new(vec![]), false)
+            .await
+            .into_hosts();
+        assert!(selected.admission_stopped());
+        assert_eq!(reason(&selected), Some("approval_snapshot_corrupt"));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
-    assert_eq!(
-        std::fs::read(temp.path().join("current.json")).unwrap(),
-        previous
-    );
 }
 
 #[cfg(unix)]
@@ -817,15 +575,9 @@ async fn migration_failed_publication_keeps_server_and_read_only_cli_on_old_gene
         } else {
             super::super::approval_store::FAIL_CURRENT_SYNC.with(|fault| fault.set(true));
         }
-        let selected = select(
-            candidate.clone(),
-            &store,
-            &Rows::new(vec![]),
-            &Holds::empty(),
-            false,
-        )
-        .await
-        .into_hosts();
+        let selected = select(candidate.clone(), &store, &Rows::new(vec![]), false)
+            .await
+            .into_hosts();
         assert_eq!(Projection::of(&selected), Projection::of(&old));
         assert_eq!(reason(&selected), Some("approval_snapshot_not_durable"));
         assert!(
@@ -841,15 +593,9 @@ async fn migration_failed_publication_keeps_server_and_read_only_cli_on_old_gene
             inner: &store,
             writes: Cell::new(0),
         };
-        let cli = select(
-            candidate,
-            &counted,
-            &Rows::new(vec![]),
-            &Holds::empty(),
-            true,
-        )
-        .await
-        .into_hosts();
+        let cli = select(candidate, &counted, &Rows::new(vec![]), true)
+            .await
+            .into_hosts();
         assert_eq!(Projection::of(&cli), Projection::of(&old));
         assert_eq!(
             counted.writes.get(),
@@ -888,7 +634,7 @@ async fn migration_interrupted_update_retries_commit_and_keeps_live_guard() {
             inner: &store,
             writes: Cell::new(0),
         };
-        let selected = select(retry.clone(), &counted, &rows, &Holds::empty(), false)
+        let selected = select(retry.clone(), &counted, &rows, false)
             .await
             .into_hosts();
         assert_eq!(
@@ -936,9 +682,7 @@ async fn migration_unavailable_pending_marker_requires_snapshot_and_marker_repai
         writes: Cell::new(0),
     };
     let rows = Rows::new(Vec::new());
-    let selected = select(candidate, &counted, &rows, &Holds::empty(), false)
-        .await
-        .into_hosts();
+    let selected = select(candidate, &counted, &rows, false).await.into_hosts();
     assert!(selected.admission_stopped());
     assert_eq!(reason(&selected), Some("approval_snapshot_not_durable"));
     assert_eq!(counted.writes.get(), 0);
