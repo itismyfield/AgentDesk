@@ -185,11 +185,11 @@ pub async fn cancel<F: Future<Output = LiveMailboxCancel> + Send + 'static>(
     state: &ForwardCallerContext,
     headers: &HeaderMap,
     channel: &str,
-    force: bool,
+    command: &Value,
     cancel_live_mailbox: impl FnOnce(NonZeroU64, Uuid, bool) -> F + Send + 'static,
 ) -> ServiceResult<Option<Value>> {
     let pinned = headers.get(EXECUTION);
-    if force || is_forwarded_request(headers) != pinned.is_some() {
+    if command["force"] == true || is_forwarded_request(headers) != pinned.is_some() {
         return pinned.map_or(Ok(None), |_| Err(moved()));
     }
     let (Some(pool), Some(destination)) = (
@@ -233,7 +233,8 @@ pub async fn cancel<F: Future<Output = LiveMailboxCancel> + Send + 'static>(
         let endpoint = format!("/api/turns/{channel}/cancel");
         let request = trusted_request(state, &target, reqwest::Method::POST, &endpoint)
             .map_err(|(status, body)| cancel_forward_error(status, body.0, channel))?
-            .header(EXECUTION, proof);
+            .header(EXECUTION, proof)
+            .json(command);
         let (status, body) = forward_json_response(request, "recorded-acp-cancel", &target).await;
         if !status.is_success() {
             return Err(cancel_forward_error(status, body.0, channel));
