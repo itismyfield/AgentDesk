@@ -820,7 +820,6 @@ impl<B: BindingEvents> Sources<B> {
             .count();
         writer.reconcile_boundary_pending(count);
     }
-
 }
 #[cfg(any(test, feature = "test-support"))]
 pub mod probe {
@@ -835,7 +834,11 @@ pub mod probe {
         reader.map(|r| r.rotated_at)
     }
     pub(crate) fn reading_count<B>(sources: &Sources<B>) -> usize {
-        sources.readers.iter().filter(|reader| reader.reading()).count()
+        sources
+            .readers
+            .iter()
+            .filter(|reader| reader.reading())
+            .count()
     }
 
     pub fn reading<B>(sources: &Sources<B>, source: &SourceId) -> bool {

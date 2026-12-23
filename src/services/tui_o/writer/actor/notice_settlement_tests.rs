@@ -165,11 +165,7 @@ async fn body_after_pending_notice_posts_once_when_native_analysis_stops_advanci
     assert_eq!(answers(&c), 1, "{:?}", c.port.posts.lock().unwrap());
     assert!(actor.waiting_incident_for_test().is_none());
     assert_eq!(actor.progress_for_test().notice_pending.count, 1);
-    assert_eq!(
-        actor.spool_queue_debt_for_test(),
-        0,
-        "no OutputOwed(Queue)"
-    );
+    assert_eq!(actor.spool_queue_debt_for_test(), 0, "no OutputOwed(Queue)");
 }
 
 /// A body that first reaches delivery after the native analysis already stopped advancing for
@@ -198,11 +194,7 @@ async fn body_first_attempted_after_analysis_went_stale_posts_on_first_attempt()
         assert_eq!(answers, 1, "{posts:?}");
     }
     assert!(actor.waiting_incident_for_test().is_none());
-    assert_eq!(
-        actor.spool_queue_debt_for_test(),
-        0,
-        "no OutputOwed(Queue)"
-    );
+    assert_eq!(actor.spool_queue_debt_for_test(), 0, "no OutputOwed(Queue)");
 }
 
 /// A body held while the analysis creeps short of it raises `WaitingTooLong`; once the analysis
@@ -269,11 +261,7 @@ async fn waiting_alarm_from_a_held_body_clears_when_the_stalled_body_posts() {
             .current_at(std::time::Instant::now())
             .contains(&reason)
     );
-    assert_eq!(
-        actor.spool_queue_debt_for_test(),
-        0,
-        "no OutputOwed(Queue)"
-    );
+    assert_eq!(actor.spool_queue_debt_for_test(), 0, "no OutputOwed(Queue)");
 }
 
 #[tokio::test(start_paused = true)]

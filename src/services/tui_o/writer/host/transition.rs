@@ -10,7 +10,10 @@ impl<I: HostIo> Hosted<'_, I> {
         if self.provider == ShadowProvider::Codex {
             let (submission, commands) = codex_submission::Port::new(self.claim.generation);
             let submission = submission.with_suspension(suspension);
-            (Some(submission), codex_submission::spawning(commands, spawn))
+            (
+                Some(submission),
+                codex_submission::spawning(commands, spawn),
+            )
         } else {
             (None, spawn())
         }
@@ -18,7 +21,11 @@ impl<I: HostIo> Hosted<'_, I> {
 }
 
 impl Readiness {
-    pub(super) fn register_submission(&self, channel: u64, submission: Option<codex_submission::Port>) {
+    pub(super) fn register_submission(
+        &self,
+        channel: u64,
+        submission: Option<codex_submission::Port>,
+    ) {
         if let Some(live) = locked(&self.live).get_mut(&channel) {
             live.submission = submission;
         }

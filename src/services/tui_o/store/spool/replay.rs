@@ -354,7 +354,10 @@ impl SourceSpool {
             && proof.scope() == (bind_seq, owed_from, projection)
             && proof.captured_through == self.cursor.captured_through
             && proof.open_holes.iter().map(|h| &h.source_range).eq(&holes)
-            && self.spool_tip.as_ref().is_some_and(|tip| proof.manifest(tip.manifest.start) == Some(&tip.manifest))
+            && self
+                .spool_tip
+                .as_ref()
+                .is_some_and(|tip| proof.manifest(tip.manifest.start) == Some(&tip.manifest))
         {
             return Ok(None);
         }
@@ -407,7 +410,11 @@ impl SourceSpool {
         }))
     }
 
-    pub(super) fn usable(&self, proof: &SettledReplayProof, scope: ReplayScope) -> Result<bool, StoreError> {
+    pub(super) fn usable(
+        &self,
+        proof: &SettledReplayProof,
+        scope: ReplayScope,
+    ) -> Result<bool, StoreError> {
         if scope != proof.scope() {
             return Ok(false);
         }

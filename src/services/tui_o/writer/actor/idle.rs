@@ -214,7 +214,10 @@ impl Tick {
         let offer = native.map_or(Offer::Unchanged, |(port, (source, in_progress))| {
             let work = match port.inner.work_stamp() {
                 std::task::Poll::Ready(work) => work,
-                std::task::Poll::Pending => return Offer::Deferred,
+                std::task::Poll::Pending => {
+                    self.native.stamp = None;
+                    return Offer::Deferred;
+                }
             };
             let observed = NativeStamp {
                 writer: stamp.clone(),

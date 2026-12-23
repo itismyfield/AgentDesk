@@ -318,8 +318,8 @@ where
             );
         }
         actor.repost_if_ready(sources_resumed).await;
-        if sources_resumed && restart_ready && native.is_none() {
-            actor.collect_settled(retention_now, true);
+        if sources_resumed && restart_ready {
+            actor.collect_settled(retention_now, native.is_none());
         }
         let fresh = if restart_ready {
             actor.read_sources()

@@ -163,7 +163,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     pub fn spool_queue_debt_for_test(&mut self) -> usize {
-        self.writer.posts_in_flight().expect("the channel's POSTs in flight are not counted");
+        self.writer
+            .posts_in_flight()
+            .expect("the channel's POSTs in flight are not counted");
         let retry = usize::from(self.writer.has_local_retry());
         let queued = if self.sources.transition_provider() == ShadowProvider::Claude
             && self.notice_raw_independent()

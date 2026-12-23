@@ -270,10 +270,10 @@ pub mod notice_work;
 #[cfg(any(test, feature = "test-support"))]
 pub use fresh_resume::{BEFORE_SCOPE_ATTEMPT, work_for_tests};
 pub(in crate::services::tui_o::writer) mod automatic_age;
-pub mod codex_retention;
 #[cfg(test)]
 #[path = "actor/codex_history.rs"]
 mod codex_history;
+pub mod codex_retention;
 // Test seams for the actor tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
@@ -640,31 +640,55 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             return;
         }
         let protected = self.verified.as_ref().map(super::owed::protected);
-        let collectable = self.sources.collectable(&self.deriver, self.writer.store(), now, archive_ready);
+        let collectable =
+            self.sources
+                .collectable(&self.deriver, self.writer.store(), now, archive_ready);
         let mut freed = false;
         for (source, mut keep, scope) in collectable {
             if self.deriver.upload_input_source() == Some(&source)
-                || protected.as_ref().is_some_and(|keys| keys.contains(&source_key(&source)))
+                || protected
+                    .as_ref()
+                    .is_some_and(|keys| keys.contains(&source_key(&source)))
                 || self.writer.store().pending_spool_notice(&source)
-                || !crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(self.writer.channel(), &source)
+                || !crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(
+                    self.writer.channel(),
+                    &source,
+                )
             {
                 continue;
             }
             let _publication = match self.writer.store().spool_collection_guard(&source) {
                 Ok(Some(guard)) => guard,
                 Ok(None) => continue,
+                Err(crate::services::tui_o::store::StoreError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    self.sources.retry_spool_retention(now + POLL_INTERVAL);
+                    continue;
+                }
                 Err(error) => {
-                    self.writer.stop(WriterAlarm::Halted { detail: format!("spool retention: {error:?}") });
+                    self.writer.stop(WriterAlarm::Halted {
+                        detail: format!("spool retention: {error:?}"),
+                    });
                     return;
                 }
             };
             let mut archive = false;
-            if let Some(scope) = scope && self.sources.retention_caught_up() {
-                match self.writer.store().certify_spool_collection(&source, scope, now) {
-                    Ok(true) => { keep = 0; archive = true; }
+            if let Some(scope) = scope
+                && self.sources.retention_caught_up()
+            {
+                match self
+                    .writer
+                    .store()
+                    .certify_spool_collection(&source, scope, now)
+                {
+                    Ok(true) => {
+                        keep = 0;
+                        archive = true;
+                    }
                     Ok(false) => {}
                     Err(error) => {
-                        self.writer.stop(WriterAlarm::Halted { detail: format!("spool retention: {error:?}") });
+                        self.writer.stop(WriterAlarm::Halted {
+                            detail: format!("spool retention: {error:?}"),
+                        });
                         return;
                     }
                 }
