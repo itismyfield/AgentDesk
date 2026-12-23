@@ -126,9 +126,8 @@ pub(in crate::services::discord) fn run(
 }
 
 fn judge(pane: &HerdrTarget, transcript: &Path) -> Result<(), &'static str> {
-    use crate::services::tmux_common as tc;
     let capture = pane.capture(-80).ok_or(veto_name(Veto::PaneUnavailable))?;
-    if tc::tmux_capture_indicates_claude_tui_interactive_modal(&capture) {
+    if busy_inject::modal(&capture) {
         return Err(veto_name(Veto::Modal));
     }
     let turn = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(transcript);

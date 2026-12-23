@@ -8,14 +8,12 @@ pub mod busy;
 pub use busy::{BusyOperation, BusyOutcome};
 
 use super::input::{
-    PASTE_STEP, POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, PromptReadinessKind, TuiInputAction,
-    literal_action_needs_post_settle, prompt_marker_confirms_prompt_ready,
-    prompt_readiness_snapshot_from_capture,
+    PASTE_STEP, POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, TuiInputAction,
+    literal_action_needs_post_settle,
 };
 use super::startup_dialog::{TrustMenu, detect_claude_startup_dialog};
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::{
     AuthorizedHostTarget, HERDR_UNSENT, HerdrGateRefusal, HerdrMutation, HerdrTarget, HostKey,
@@ -23,7 +21,6 @@ use crate::services::session_host::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::session_host::{ResolvedSessionTarget, TargetHost, herdr_endpoints};
-use crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal;
 use crate::services::tui_input::plan::execute;
 use std::process::Output;
 
@@ -754,22 +751,9 @@ pub(crate) fn legacy_retire(session_name: &str, reason_code: &str, reason: &str)
     TmuxHost.kill(session_name, reason);
 }
 
-/// A pane read; `Truncated` is a host saying it cut the text.
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostCapture {
-    Complete(String),
-    Truncated,
-    Unavailable,
-}
-
 /// Executor result a follow-up consumes; never folded into a generic error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostInputOutcome {
-    Cleared,
-    ReadySameExecution,
-    Busy,
-    UnknownTranscript,
     Refused(InputRefusal),
     Indeterminate {
         confirmed: usize,
@@ -781,15 +765,6 @@ pub enum HostInputOutcome {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl HostInputOutcome {
-    pub(crate) fn allows_submit(&self) -> bool {
-        matches!(self, Self::Cleared | Self::ReadySameExecution)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn allows_recreate_for_test(&self) -> bool {
-        self.allows_recreate()
-    }
-
     /// Only this hands recreation to the existing launch owner.
     pub(crate) fn allows_recreate(&self) -> bool {
         matches!(self, Self::LegacyRecreateEligible)
@@ -805,47 +780,6 @@ impl HostInputOutcome {
                 confirmed: *confirmed,
             }),
         }
-    }
-}
-
-/// Readiness from one observation. A blind, truncated or failed read is never
-/// ready, and only a confirmed tmux session that reads dead may be recreated.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn classify(
-    target: &InputTarget,
-    liveness: SessionLiveness,
-    capture: &HostCapture,
-) -> HostInputOutcome {
-    if let InputTarget::Refused(refusal) = target {
-        return HostInputOutcome::Refused(*refusal);
-    }
-    match liveness {
-        SessionLiveness::Alive => {}
-        SessionLiveness::Missing if matches!(target, InputTarget::Tmux(_)) => {
-            return HostInputOutcome::LegacyRecreateEligible;
-        }
-        SessionLiveness::Missing => {
-            return HostInputOutcome::Refused(InputRefusal::Herdr(
-                HerdrGateRefusal::PaneUnverified { transient: false },
-            ));
-        }
-        SessionLiveness::Unknown | SessionLiveness::ProbeFailed => {
-            return HostInputOutcome::Refused(InputRefusal::Unknown);
-        }
-    }
-    let HostCapture::Complete(text) = capture else {
-        return HostInputOutcome::UnknownTranscript;
-    };
-    let snapshot = prompt_readiness_snapshot_from_capture(Some(text), true);
-    // A mounted dialog takes Enter as its answer, whatever else the pane shows.
-    if tmux_capture_indicates_claude_tui_interactive_modal(&snapshot.pane_tail)
-        || detect_claude_startup_dialog(&snapshot.pane_tail).is_some()
-    {
-        HostInputOutcome::Busy
-    } else if prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, &snapshot) {
-        HostInputOutcome::ReadySameExecution
-    } else {
-        HostInputOutcome::Busy
     }
 }
 
@@ -992,7 +926,7 @@ mod tests {
             assert!(enter.is_none_or(|at| at + 1 == calls.len()), "{calls:?}");
             let outcome = HostInputOutcome::from_stopped_run(&stopped).unwrap();
             assert_eq!(outcome, HostInputOutcome::Indeterminate { confirmed });
-            assert!(!outcome.allows_submit() && !outcome.allows_recreate());
+            assert!(!outcome.allows_recreate());
             assert!(stopped.into_legacy().unwrap_err().starts_with(error));
         }
 

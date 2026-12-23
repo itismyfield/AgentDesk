@@ -27,18 +27,12 @@ pub async fn stamp_failed_followup_read_for_test(
     let failure = ReadOutputFailure::new("Failed to read output file", failed_at, false);
     let mut handed = None;
     let recovered = failure.recover_followup(|failure| {
-        let fallback = crate::services::provider::tmux_followup_fallback_after_read_error(
-            start_offset,
-            failure.last_offset,
-            std::fs::metadata(output_path).ok().map(|meta| meta.len()),
-            crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name),
-            false,
-            std::fs::metadata(output_path).is_ok(),
-            std::fs::metadata(input_fifo_path).is_ok(),
-        )
-        .expect("a live session keeps the watcher fallback");
-        assert!(!fallback.emit_synthetic_done, "the run is still going");
-        handed = Some(fallback.last_offset);
+        assert!(crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name));
+        assert!(std::fs::metadata(input_fifo_path).is_ok());
+        let end = std::fs::metadata(output_path).unwrap().len();
+        let last_offset = failure.last_offset.min(end);
+        assert!(start_offset <= last_offset);
+        handed = Some(last_offset);
         Ok(FollowupResult::Delivered)
     });
     assert_eq!(recovered, Ok(FollowupResult::Delivered));

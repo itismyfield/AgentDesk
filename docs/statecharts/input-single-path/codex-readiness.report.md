@@ -222,3 +222,30 @@ export TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/opt/homebrew
 cd docs/statecharts/input-single-path
 ~/.claude/skills/statechart/scripts/statechart CodexReadiness.tla --config CodexReadyAfterPerson.cfg --view codex-readiness.view.mjs --out /tmp/sc-codex-ready
 ```
+
+
+## #8081 piece 1: owned Codex stop, not screen activity
+
+Baseline `058dae38be02a80d51adb14df84c1209cb31fae3`; piece 1 implementation `87fca1741edcd60783393c00385415970c4160b2`. The original readiness and stop configs above are preserved as historical evidence; `CodexStopOwned*` separately models the new stop authorization for live and recovered routes. A named open rollout must belong to the current execution (recovery uses the execution's creation time); a same-turn Stop hook denies the key unless subsequent activity belongs to that turn. A foreign Stop hook does not end this turn. Working text is not required. An observed interaction modal still vetoes the key; an unread screen does not veto it.
+
+| Transition | Implementation boundary |
+|---|---|
+| `StopPolicyInit`, `StopPolicyPin` | `turn_stop/codex_stop_verdict.rs` `CodexStopTurnIdentity::is_own`, `current`, `stopped`; `turn_stop/codex_stop_delivery.rs` `deliver`, `stop_restarted`; recovery checks start time against `execution_context` |
+| `StopPolicyHook` | `codex_tui/readiness.rs`, Stop hook versus latest activity evidence |
+| `StopPolicyEnd`, `StopPolicyReplace` | current rollout identity, source binding and pin ownership checks |
+| `StopPolicyModal` | `codex_tui/input/herdr_cancel.rs` interaction modal (not Working marker) |
+| `StopPolicyWrite` | recheck after `pin(Cancel)`; discard if current evidence fails, otherwise `send_escape` |
+| `StopPolicyResume`, `StopPolicyDuplicate` | live `late_stop`, same-turn later activity; claimed key cannot be sent twice |
+
+| cfg | Expected | Witness / rule |
+|---|---|---|
+| `CodexStopOwnedBefore` | RED | owned open rollout + narrow/unread screen refuses (`StopPolicyReachesOwnedOpen`); a same-turn Stop hook + stale Working screen sends (`StopPolicyRespectsHook`) |
+| `CodexStopOwnedFixed` | GREEN | all five new invariants, covering owned open, Stop hook ordering, modal veto, progress to an eligible stop decision and one key |
+| `CodexStopOwnedNoRecheck` | RED | hook, terminal record, replaced source or interaction modal arrives after pin; key wrongly sent |
+| `CodexStopOwnedDuplicate` | RED | a second key after `sent` violates `StopPolicyExactlyOnce` |
+
+The model abstracts source/nonce/owner/provider process checks as `source = "owned"` and a valid named rollout as `record = "open"`. `old` represents a recovered turn predating the execution; unnamed or unread evidence cannot authorize a key. It does not model host-side delivery failure, timestamps and path normalization, the actual late-stop timeout, or a modal appearing after the final observation. The one bounded retry represents live stop reconsideration on same-turn activity; it is not a liveness guarantee for missing records or recovered refusals. The known `CodexStopAfterLateNoHook` residual remains RED: if neither completion record nor Stop hook is observable, an open rollout may outlast the actual turn.
+
+[Owned stop chart](codex-stop-owned.chart.mmd).
+
+Observed TLC 1.7.4: OwnedBefore 2.0s, OwnedFixed 0.7s, OwnedNoRecheck 2.8s, OwnedDuplicate 1.3s, with exactly the expected violations. Running `scripts/ci/statecharts_tlc.py --root <stop-only-root> --jobs 2` against the mirrored Claude and Codex stop cfgs passed 25/25 in 20.5s, `STEP_RC=0` (including all five historical Codex stop cfgs). The other Codex readiness configs and Rust tests were not run.

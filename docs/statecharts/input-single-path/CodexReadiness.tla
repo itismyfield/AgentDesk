@@ -311,4 +311,47 @@ CodexStopNoFalseIdle == ~r.badStopIdle
 CodexStopKeyOnOpenTurn == ~r.badStopKey
 \* A missing or late signal never holds or refuses an input for good.
 CodexPendingEventuallyDelivered == \A i \in Ids : <>(r.effects[i] = 1)
+
+StopPolicyInit ==
+    \E route \in {"live", "recovered"}, screen \in {"working", "narrow", "unread", "modal"},
+       source \in {"owned", "foreign", "unread", "old"},
+       record \in {"open", "ended", "unnamed"},
+       hook \in {"none", "same", "same_then_activity", "foreign"}:
+       r = [route |-> route, screen |-> screen, source |-> source, record |-> record,
+            stopHook |-> hook, phase |-> "requested", keys |-> 0, retryUsed |-> FALSE]
+
+StopOwnedOpen == r.source = "owned" /\ r.record = "open"
+StopHookAllows == r.stopHook # "same"
+StopModalAllows == r.screen # "modal"
+StopPermission == StopOwnedOpen /\ StopHookAllows /\ StopModalAllows
+StopPolicyGate == StopOwnedOpen /\ StopModalAllows /\
+    (Mode = "stop-policy-before" \/ StopHookAllows) /\
+    (Mode # "stop-policy-before" \/ r.screen = "working")
+StopPolicyPin == /\ r.phase = "requested"
+                 /\ r' = [r EXCEPT !.phase = IF StopPolicyGate THEN "pinned" ELSE "held"]
+StopPolicyHook == /\ r.phase = "pinned" /\ r.stopHook # "same"
+                  /\ r' = [r EXCEPT !.stopHook = "same"]
+StopPolicyEnd == /\ r.phase = "pinned" /\ r.record = "open"
+                 /\ r' = [r EXCEPT !.record = "ended"]
+StopPolicyReplace == /\ r.phase = "pinned" /\ r.source = "owned"
+                     /\ r' = [r EXCEPT !.source = "foreign"]
+StopPolicyModal == /\ r.phase = "pinned" /\ r.screen # "modal"
+                   /\ r' = [r EXCEPT !.screen = "modal"]
+StopPolicyWrite == /\ r.phase = "pinned"
+                   /\ LET permit == Mode = "stop-policy-no-recheck" \/ StopPolicyGate
+                       IN r' = [r EXCEPT !.phase = IF permit THEN "sent" ELSE "held",
+                                            !.keys = IF permit THEN 1 ELSE 0]
+StopPolicyResume == /\ r.phase = "held" /\ r.route = "live" /\ ~r.retryUsed /\ StopOwnedOpen /\ r.stopHook = "same"
+                    /\ r' = [r EXCEPT !.stopHook = "same_then_activity", !.phase = "requested",
+                                      !.retryUsed = TRUE]
+StopPolicyDuplicate == /\ r.phase = "sent" /\ Mode = "stop-policy-duplicate" /\ r.keys = 1
+                       /\ r' = [r EXCEPT !.keys = 2]
+StopPolicyDone == /\ r.phase \in {"sent", "held"} /\ UNCHANGED r
+StopPolicyNext == StopPolicyPin \/ StopPolicyHook \/ StopPolicyEnd \/ StopPolicyReplace \/
+                  StopPolicyModal \/ StopPolicyWrite \/ StopPolicyResume \/ StopPolicyDuplicate \/ StopPolicyDone
+StopPolicyReachesOwnedOpen == (r.phase \in {"sent", "held"} /\ StopPermission) => r.keys > 0
+StopPolicyNeedsOwnedOpen == r.keys > 0 => StopOwnedOpen
+StopPolicyRespectsHook == r.keys > 0 => StopHookAllows
+StopPolicyRespectsModal == r.keys > 0 => StopModalAllows
+StopPolicyExactlyOnce == r.keys <= 1
 =============================================================================
