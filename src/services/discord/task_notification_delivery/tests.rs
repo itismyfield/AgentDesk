@@ -10,6 +10,41 @@ use super::response_chunks::{
 };
 use super::*;
 
+fn visible(content: &str) -> std::borrow::Cow<'_, str> {
+    crate::domain::outbound::alert_origin::strip_operational_alert_origin(content).0
+}
+
+#[test]
+fn finished_background_notice_never_becomes_a_turn() {
+    const PROVIDER_BOT: u64 = 2002;
+    for (status, ending) in [
+        ("completed", "completed (exit code 0)"),
+        ("failed", "failed with exit code 1"),
+        ("killed", "was stopped"),
+    ] {
+        let event = TaskCardEvent::from_task_prompt(
+            4_912,
+            "claude",
+            "fixture",
+            &format!(
+                "<task-notification><task-id>t</task-id><status>{status}</status><summary>Background command \"short task\" {ending}</summary></task-notification>"
+            ),
+        );
+        for line in [event.footer_only_marker_content(), event.payload.render(1)] {
+            assert!(
+                !crate::services::discord::turn_admission::is_allowed_turn_sender(
+                    &[PROVIDER_BOT],
+                    None,
+                    PROVIDER_BOT,
+                    true,
+                    &line,
+                ),
+                "{line}"
+            );
+        }
+    }
+}
+
 #[test]
 fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
     let event = |status: &str, summary: &str| {
@@ -33,6 +68,11 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
             r#"Background command "빌드" completed (exit code 0)"#,
             "-# ✅ 끝남 · 빌드",
         ),
+        (
+            "killed",
+            r#"Background command "빌드" was stopped by Claude"#,
+            "-# 🛑 멈춤 · 빌드",
+        ),
         ("stopped", "", "-# 🛑 작업 멈춤"),
         ("completed", "", "-# ✅ 작업 완료"),
         (
@@ -48,7 +88,7 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
         ),
     ] {
         assert_eq!(
-            event(status, summary).footer_only_marker_content(),
+            visible(&event(status, summary).footer_only_marker_content()),
             expected
         );
     }
@@ -62,10 +102,14 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
     ] {
         let summary = format!(r#"Background command "빌드" failed with exit code {code}"#);
         let event = event("failed", &summary);
-        assert_eq!(event.footer_only_marker_content(), format!("-# {expected}"));
-        assert_eq!(event.payload.render(1), format!("-# {expected}"));
+        assert_eq!(
+            visible(&event.footer_only_marker_content()),
+            format!("-# {expected}")
+        );
+        assert_eq!(visible(&event.payload.render(1)), format!("-# {expected}"));
     }
     let marker = event("failed", &"🦀".repeat(3000)).footer_only_marker_content();
+    let marker = visible(&marker);
     assert!(marker.starts_with("-# ❌ "));
     assert_eq!(marker.lines().count(), 1);
     assert!(marker.chars().count() <= 603);
