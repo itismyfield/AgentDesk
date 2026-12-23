@@ -41,19 +41,10 @@ impl ForegroundEvidence {
         }
     }
 
-    pub(super) fn foreground(&self) -> Foreground {
-        self.snapshot.foreground
-    }
-
-    pub(super) fn phase(&self, screen: Option<&str>) -> ClaudeTuiInterruptPhase {
+    pub(super) fn phase(&self) -> ClaudeTuiInterruptPhase {
         use ClaudeTuiInterruptPhase::*;
         match self.snapshot.foreground {
-            Foreground::Generating | Foreground::Tool
-                if self.matches_source
-                    && screen.is_some_and(|screen| !super::claude_stop_pane::veto(screen)) =>
-            {
-                ActiveGeneration
-            }
+            Foreground::Generating | Foreground::Tool if self.matches_source => ActiveGeneration,
             Foreground::Submitted => UserSubmitted,
             Foreground::Idle => PromptReady,
             _ => Ambiguous,

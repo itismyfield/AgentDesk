@@ -40,8 +40,8 @@ mod o_input;
 #[cfg(unix)]
 pub use crate::intake_consent_authority::BeforeEffects;
 pub use host::{
-    CheckpointWaits, ExecuteIntakeTurn, IntakeHost, IntakeTurnFuture, IntakeTurnPort,
-    IntakeWorkerRuntime, ResolveRuntimeFuture, ShutdownProbe, WorkerTurn,
+    ExecuteIntakeTurn, IntakeHost, IntakeTurnFuture, IntakeTurnPort, IntakeWorkerRuntime,
+    ResolveRuntimeFuture, ShutdownProbe, WorkerTurn,
 };
 use o_input::execute_before_effects as execute_intake_turn_core;
 use o_input::hold_off_o_gateway;
@@ -358,13 +358,9 @@ async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
 
     // Round-2 P0 #2: pre-accept failure (cwd validation, payload
     // conversion) is retryable; post-accept failure is operator-only.
-    let request = match intake_request_from_row(&row, port.checkpoint_waits) {
+    let request = match intake_request_from_row(&row) {
         Ok(req) => req,
         Err(error) => {
-            if error.starts_with("replay source") {
-                tracing::warn!(row_id = row.id, %error, "worker replay source custody needs reconciliation");
-                return Ok(TickOutcome::Held);
-            }
             let msg = format!("payload conversion: {error}");
             tracing::warn!(
                 row_id = row.id,
@@ -503,7 +499,7 @@ async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
     test_executor::checkpoint(test_executor::Checkpoint::Spawned).await;
     let result = execute_intake_turn_core(
         &row,
-        (port.execute, port.checkpoint_waits),
+        port.execute,
         &runtime.http,
         &runtime.shared,
         &runtime.token,
@@ -728,10 +724,7 @@ async fn wait_for_retry(
 /// than panic. Phase 2-pre.3 codex note follow-up: handles nullable
 /// `request_owner_name` by substituting `request_owner_id` (the only
 /// other identity available) when DB had NULL.
-fn intake_request_from_row(
-    row: &IntakeOutboxRow,
-    checkpoint_waits: CheckpointWaits,
-) -> Result<IntakeRequest, String> {
+fn intake_request_from_row(row: &IntakeOutboxRow) -> Result<IntakeRequest, String> {
     let channel_id: u64 = row
         .channel_id
         .parse()
@@ -756,12 +749,7 @@ fn intake_request_from_row(
         intake_outbox_id: Some(row.id),
         channel_id: ChannelId::new(channel_id),
         user_msg_id: MessageId::new(user_msg_id),
-        source_message_ids: replay_sources_from_row(
-            row,
-            channel_id,
-            user_msg_id,
-            checkpoint_waits,
-        )?,
+        source_message_ids: Vec::new(),
         busy_followup_retry_user_msg_id: MessageId::new(user_msg_id),
         request_owner: UserId::new(request_owner),
         request_owner_name: owner_name,
@@ -780,38 +768,6 @@ fn intake_request_from_row(
         // leaders always persist Some(true/false).
         preserve_on_cancel: row.preserve_on_cancel.unwrap_or(false),
     })
-}
-
-/// Active workers carry every forwarded source; dormant and legacy rows keep the old payload.
-fn replay_sources_from_row(
-    row: &IntakeOutboxRow,
-    channel_id: u64,
-    user_msg_id: u64,
-    checkpoint_waits: CheckpointWaits,
-) -> Result<Vec<MessageId>, String> {
-    if !checkpoint_waits(ChannelId::new(channel_id)) {
-        return Ok(Vec::new());
-    }
-    let Some(stored) = row.replay_source_message_ids.as_ref() else {
-        return Ok(Vec::new());
-    };
-    let mut sources = stored
-        .iter()
-        .map(|source| {
-            source
-                .parse::<u64>()
-                .ok()
-                .filter(|source| *source > 0)
-                .map(MessageId::new)
-                .ok_or_else(|| format!("replay source `{source}` is not a Discord message id"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if !sources.iter().any(|source| source.get() == user_msg_id) {
-        return Err("replay sources do not contain the representative message".into());
-    }
-    sources.sort_unstable();
-    sources.dedup();
-    Ok(sources)
 }
 
 /// Decode the `intake_outbox.turn_kind` text column into the typed
@@ -873,7 +829,7 @@ mod tests {
         for (stored, expected) in [(Some(true), true), (Some(false), false), (None, false)] {
             let mut row = fake_row();
             row.preserve_on_cancel = stored;
-            let request = intake_request_from_row(&row, |_| false).expect("convert preservation");
+            let request = intake_request_from_row(&row).expect("convert preservation");
             assert_eq!(request.preserve_on_cancel, expected);
         }
     }

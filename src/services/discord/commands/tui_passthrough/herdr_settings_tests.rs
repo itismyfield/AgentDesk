@@ -71,6 +71,7 @@ struct Fixture {
     logical: String,
     bound: HostedExecution,
     db: crate::db::test_postgres_db::TestPostgresDb,
+    source_root: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -94,7 +95,24 @@ impl Fixture {
         )
         .unwrap();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        rig.run_provider(&rig.context(&nonce), false);
+        let source_root = tempfile::tempdir().unwrap();
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            BindingContext, PreparedIncarnation,
+        };
+        let ctx: BindingContext = serde_json::from_value(json!({
+            "schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":nonce,
+            "tmux_session":logical,"channel_id":CHANNEL,"owner_runtime_root":"test",
+            "host":"herdr","expected_native_session_id":native(),"launch_mode":"fresh",
+            "provider_root":source_root.path()
+        }))
+        .unwrap();
+        let prepared = PreparedIncarnation::create(ctx).unwrap();
+        std::fs::write(
+            session_host::session_temp_path(&logical, "spawn_nonce"),
+            &nonce,
+        )
+        .unwrap();
+        rig.run_provider(&prepared.path, false);
         rig.show_panes(&[PANE]);
         let owner = HostedOwner {
             provider: "claude".into(),
@@ -143,12 +161,15 @@ impl Fixture {
         rig.answer_after_send("pane.read", screen(READY));
         let record = statusline::record_path(&statusline::record_dir(), native());
         let _ = std::fs::remove_file(&record);
+        let source = source_root.path().join(format!("{}.jsonl", native()));
+        crate::services::claude_tui::readiness::test_support::pre_source(&logical, &source);
         Self {
             shared,
             record,
             logical,
             bound,
             db,
+            source_root,
         }
     }
 
@@ -316,8 +337,8 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
             .filter(|r| r["method"] == "pane.read")
             .collect();
         assert!(
-            !reads.is_empty() && reads.iter().all(|r| r["params"]["strip_ansi"] == true),
-            "readiness requires plain pane text: {reads:?}"
+            !reads.is_empty() && reads.iter().all(|r| r["params"]["strip_ansi"] == false),
+            "the draft check reads ANSI composer text: {reads:?}"
         );
         assert!(
             notice.contains("effort를 `high`로 적용했습니다"),
@@ -386,6 +407,49 @@ fn herdr_effort_applies_by_value_whatever_the_pane_shows_pg() {
             assert_eq!(typed(&rig.sends()[sent..]), [command.as_str(), "enter"]);
         }
         fx.finish().await;
+    });
+}
+
+#[test]
+fn herdr_effort_follows_transcript_not_wrapped_footer_pg() {
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            let source = fx.source_root.path().join(format!("{}.jsonl", native()));
+            rig.answer("pane.read", screen(READY));
+            std::fs::write(&source, format!("{}\n", json!({
+                "type":"user","sessionId":native(),"message":{"role":"user","content":"running"}
+            }))).unwrap();
+            let notice = short_wait(fx.command()).await;
+            assert!(!notice.contains("적용했습니다"), "{notice}");
+            assert!(rig.sends().is_empty());
+
+            std::fs::write(
+                &source,
+                format!(
+                    "{}\n",
+                    json!({
+                        "type":"system","subtype":"turn_duration","sessionId":native()
+                    })
+                ),
+            )
+            .unwrap();
+            let wrapped = READY.replace("(shift+tab to cycle)", "(shift+tab\n  to cycle)");
+            rig.answer("pane.read", screen(&wrapped));
+            fx.record_on_confirm(
+                rig,
+                json!({
+                    "session_id":native(),"written_at":"fresh","effort":{"level":"high"}
+                }),
+            );
+            let notice = fx.command().await;
+            assert!(
+                notice.contains("effort를 `high`로 적용했습니다"),
+                "{notice}"
+            );
+            assert_eq!(typed(&rig.sends()), ["/effort high", "enter"]);
+            fx.finish().await;
+        })
     });
 }
 
@@ -1009,8 +1073,8 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
         assert!(notice.contains("적용 미확인"), "{notice}");
         assert_eq!(
             submitted.lock().unwrap().1,
-            [prompt, "/effort high"],
-            "first-input Paste/Enter and effort Literal/Enter must stay separate"
+            [prompt],
+            "the first input's pending turn blocks a settings command despite an idle-looking pane"
         );
         fx.finish().await;
     });
@@ -1065,7 +1129,7 @@ fn herdr_effort_on_long_history_names_read_failure_and_closes_dialog_pg() {
         crate::services::claude_tui::readiness::test_support::pre_source(&logical, &source);
         let next = tokio::task::spawn_blocking(move || {
             crate::services::claude::herdr_turn::composer::run_ready(
-                &logical, &source, &target, &plan, None,
+                true, &logical, &source, &target, &plan, None,
             )
         });
         let next = await_within(next, WAIT_CAP).await.unwrap();

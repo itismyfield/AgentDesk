@@ -360,6 +360,7 @@ pub(super) fn write(
         TuiInputAction::PasteBuffer(prompt.to_owned()),
         TuiInputAction::Enter,
     ];
+    let person = crate::services::claude_tui::owner_input::person();
     let (kept, failed) = (std::cell::Cell::new(false), std::cell::RefCell::new(None));
     let seen = std::cell::RefCell::new(None);
     let input = (logical, cancel);
@@ -405,7 +406,7 @@ pub(super) fn write(
             } else {
                 composer::run_ready
             };
-            submit(logical, path, &attached.target, &plan, cancel)
+            submit(person, logical, path, &attached.target, &plan, cancel)
         });
         record_outcome(record.clone(), &run);
         run
@@ -435,7 +436,17 @@ pub(super) fn write(
             let epoch = attached.nonce.clone();
             let path = attached.transcript.clone();
             crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
-                move || held_input_screen(&watched_session, &pane, clearing, bound, &epoch, &path),
+                move || {
+                    held_input_screen(
+                        person,
+                        &watched_session,
+                        &pane,
+                        clearing,
+                        bound,
+                        &epoch,
+                        &path,
+                    )
+                },
             ));
             use crate::services::claude_tui::host_input::InputRefusal;
             let unproven = match stopped {
@@ -819,6 +830,7 @@ pub(super) fn observe_cold_for_tests(
 }
 
 pub(crate) fn held_input_screen(
+    person: bool,
     session: &str,
     pane: &HerdrTarget,
     clearing: bool,
@@ -838,9 +850,14 @@ pub(crate) fn held_input_screen(
             let _ = hold_resolve::clear_leftover(epoch, &ports);
         },
     );
-    composer::retry_screen(session, path, clearing.then_some(epoch), bound, || {
-        pane.capture_ansi(-80)
-    })
+    composer::retry_screen(
+        person,
+        session,
+        path,
+        clearing.then_some(epoch),
+        bound,
+        || pane.capture_ansi(-80),
+    )
 }
 
 #[cfg(test)]

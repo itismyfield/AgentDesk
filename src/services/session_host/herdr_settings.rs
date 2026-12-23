@@ -10,8 +10,10 @@ use super::model::{
     SettingRequest,
 };
 use super::traits::InteractiveSessionHost;
-use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, host_input, input};
-use crate::services::tmux_common as tc;
+use crate::services::claude_tui::busy_inject::modal;
+use crate::services::claude_tui::{
+    composer_lock, hook_bundle::statusline, host_input, input, readiness,
+};
 
 impl InteractiveSessionHost for HerdrTarget {
     fn kind(&self) -> HostKind {
@@ -39,12 +41,10 @@ impl InteractiveSessionHost for HerdrTarget {
     ) -> Result<SettingApplied, HostError> {
         let asked_at = seconds(request.asked_at)?;
         let applied = || {
-            wait(request.timeout, || ready_pane(self))?;
+            wait(request.timeout, || ready_pane(self, request.logical_key))?;
             composer_lock::with_composer_mutation_lock(request.logical_key, || {
                 (request.current)()?;
-                if !ready(&screen(self)?) {
-                    return Err("준비 상태가 바뀌었습니다".into());
-                }
+                ready_pane(self, request.logical_key)?;
                 let applied = match request.setting {
                     LiveSetting::Effort(level) => effort(self, request, asked_at, level),
                     LiveSetting::Fast(desired) => fast(self, request, asked_at, desired),
@@ -104,6 +104,7 @@ fn fast(
     }
     let sent_at = seconds(SystemTime::now()).map_err(|error| format!("{error:?}"))?;
     let command = format!("/fast {}", if next { "on" } else { "off" });
+    ready_pane(pane, request.logical_key)?;
     submit(pane, request.timeout, command, || {
         let seen = read(sent_at)?;
         (seen == next)
@@ -130,33 +131,31 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
 
 /// The pane's last 80 rows, or why Herdr's reply was refused.
 fn screen(pane: &HerdrTarget) -> Result<String, String> {
-    pane.capture_checked(-80)
+    pane.capture_ansi_checked(-80)
         .map_err(|why| format!("pane 읽기 실패: {why:?}"))
 }
 
 /// Ok once the pane shows a ready composer under no dialog.
-fn ready_pane(pane: &HerdrTarget) -> Result<(), String> {
-    ready(&screen(pane)?)
-        .then_some(())
-        .ok_or("pane ready 대기 시간 초과".into())
-}
-
-fn ready(capture: &str) -> bool {
-    !tc::tmux_capture_indicates_claude_tui_interactive_modal(capture)
-        && input::final_prompt_ready(&input::prompt_readiness_snapshot_from_capture(
-            Some(capture),
-            true,
-        ))
+fn ready_pane(pane: &HerdrTarget, logical: &str) -> Result<(), String> {
+    (readiness::control_composer_clear(&screen(pane)?)
+        && readiness::control_ready(logical, Some(pane.execution_nonce())))
+    .then_some(())
+    .ok_or("pane ready 대기 시간 초과".into())
 }
 
 fn close_after(pane: &HerdrTarget, timeout: Duration, reason: String) -> String {
-    let modal = tc::tmux_capture_indicates_claude_tui_interactive_modal;
-    let closed = if screen(pane).map_or(true, |c| modal(&c)) {
+    let closed = if screen(pane).is_ok_and(|c| modal(&c)) {
         host_input::run_herdr(pane, &[input::TuiInputAction::Escape], None).into_legacy()
     } else {
         Ok(())
     };
-    match closed.and_then(|()| wait(timeout, || ready_pane(pane))) {
+    match closed.and_then(|()| {
+        wait(timeout, || {
+            (!modal(&screen(pane)?))
+                .then_some(())
+                .ok_or("확인 창 닫힘 미확인".into())
+        })
+    }) {
         Ok(()) => reason,
         Err(why) => format!("{reason} (확인 창이 남았을 수 있음: {why})"),
     }

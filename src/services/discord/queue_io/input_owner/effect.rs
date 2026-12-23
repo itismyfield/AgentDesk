@@ -274,12 +274,15 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold, herdr: bool)
 
 /// The first prompt a driver handed over, mapped as the cold submit ends; a Herdr pane's physical
 /// writer is bound before the owner's first ready, so no fallback key is ever pinned.
-pub fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Leaf {
+pub fn created(person: bool, submit: owner_input::CreatedSubmit, writer: Option<String>) -> Leaf {
     use crate::services::claude_tui::guarded_outcome::SubmissionError;
     Box::new(move |frame| {
         if let Some(Err(refused)) = writer.as_deref().map(owner_input::bind_writer) {
             owner_input::vetoed(&refused);
             return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
+        }
+        if person {
+            owner_input::admit_person();
         }
         Ok(match submit(frame) {
             Ok(()) => Completion::Submitted,

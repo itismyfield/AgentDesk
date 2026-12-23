@@ -709,8 +709,11 @@ impl HerdrTarget {
 
     /// The same read with ANSI styling kept, under the same source and truncation checks.
     pub fn capture_ansi(&self, scroll_back: i32) -> Option<String> {
+        self.capture_ansi_checked(scroll_back).ok()
+    }
+
+    pub fn capture_ansi_checked(&self, scroll_back: i32) -> Result<String, HostError> {
         self.read(contract::capture_ansi_request(&self.0.pane, scroll_back))
-            .ok()
     }
 
     fn read(&self, request: HerdrRequest) -> Result<String, HostError> {

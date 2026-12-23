@@ -1,10 +1,8 @@
 //! Submit the local Claude command using the input adapter for its pinned execution.
-use super::{
-    PromptReadinessKind, TuiInputAction, final_prompt_ready, prompt_readiness_snapshot_from_capture,
-};
+use super::{PromptReadinessKind, TuiInputAction};
 use crate::services::claude_tui::{
     composer_lock,
-    host_input::{CurrentPane, InputRefusal, InputRun, InputTarget, run_plan},
+    host_input::{CurrentPane, InputRefusal, InputRun, InputTarget, MutationGate, run_plan},
     readiness,
 };
 use crate::services::session_host::{
@@ -82,10 +80,9 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
     }
     let deadline = Instant::now() + PromptReadinessKind::LocalControl.timeout();
     let ready = || {
-        pane.capture_checked(-80).ok().is_some_and(|screen| {
-            !readiness::idle::focus_modal(&screen)
-                && final_prompt_ready(&prompt_readiness_snapshot_from_capture(Some(&screen), true))
-        })
+        pane.capture_ansi(-80)
+            .is_some_and(|screen| readiness::control_composer_clear(&screen))
+            && readiness::control_ready(logical, Some(pane.execution_nonce()))
     };
     loop {
         if ready()
@@ -94,7 +91,11 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
                     if Instant::now() >= deadline || !ready() {
                         return None;
                     }
-                    let gate = CurrentPane { pane, current };
+                    let gate = ClaudeCompactPane {
+                        inner: CurrentPane { pane, current },
+                        logical,
+                        initial_writes: pane.writes(),
+                    };
                     let actions = [
                         TuiInputAction::Literal(COMMAND.into()),
                         TuiInputAction::Enter,
@@ -117,5 +118,39 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
             };
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+struct ClaudeCompactPane<'a> {
+    inner: CurrentPane<'a>,
+    logical: &'a str,
+    initial_writes: u64,
+}
+
+impl MutationGate for ClaudeCompactPane<'_> {
+    fn admit(&self, session: &str) -> Result<(), InputRefusal> {
+        if self.inner.writes() > self.initial_writes
+            && (!self
+                .inner
+                .pane
+                .capture_ansi(-80)
+                .is_some_and(|screen| readiness::control_command_staged(&screen, COMMAND))
+                || !readiness::control_ready(self.logical, Some(self.inner.pane.execution_nonce())))
+        {
+            return Err(InputRefusal::Unknown);
+        }
+        self.inner.admit(session)
+    }
+
+    fn readmit(&self, session: &str, _writes: u64) -> Result<(), InputRefusal> {
+        self.admit(session)
+    }
+
+    fn writes(&self) -> u64 {
+        self.inner.writes()
+    }
+
+    fn discard(&self) {
+        self.inner.discard();
     }
 }

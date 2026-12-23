@@ -67,14 +67,14 @@ fn withdrawn(request: &Request<'_>) -> BusyReport {
 }
 
 impl Adapter {
-    pub(super) fn submit(&self, request: &Request<'_>) -> BusyReport {
-        match self.prepare(request) {
+    pub(super) fn submit(&self, request: &Request<'_>, person: bool) -> BusyReport {
+        match self.prepare(request, person) {
             Ok(prepared) => self.send(request, prepared),
             Err(refusal) => refusal,
         }
     }
 
-    fn prepare(&self, request: &Request<'_>) -> Result<Prepared, BusyReport> {
+    fn prepare(&self, request: &Request<'_>, person: bool) -> Result<Prepared, BusyReport> {
         let Some(writer) = self.writer.as_deref() else {
             return Err(BusyReport::refused(BusyRefusal::Other(
                 "owner Herdr input without a writer".into(),
@@ -89,13 +89,19 @@ impl Adapter {
                 self.observation.as_ref().map(BusyObservation::probe),
             ));
         }
-        let capture = self.target.dialog_screen().flatten();
-        if capture.as_deref().is_some_and(busy_inject::modal) {
+        let blocked = move |session: &str, transcript: &std::path::Path, pane: &str| {
+            owner_input::screen_refusal(person, session, transcript, Some(pane)).is_some()
+        };
+        if (self.target.dialog_screen().flatten())
+            .is_some_and(|pane| blocked(request.session, request.transcript, &pane))
+        {
+            let session = request.session.to_owned();
+            let transcript = request.transcript.to_owned();
             // The watch wakes only once the modal is gone, as the retry re-reads it.
             let mut ready = self.observation.as_ref().map(BusyObservation::probe);
             let target = self.target.clone();
             let probe = move || match target.dialog_screen().flatten() {
-                Some(capture) if busy_inject::modal(&capture) => Screen::Blocked,
+                Some(capture) if blocked(&session, &transcript, &capture) => Screen::Blocked,
                 _ => ready.as_mut().map_or(Screen::Ready, |ready| ready()),
             };
             return Err(BusyReport::not_sent(Veto::Modal, Some(Box::new(probe))));

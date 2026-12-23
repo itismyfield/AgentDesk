@@ -895,8 +895,8 @@ pub(in crate::services::discord) async fn admit_start(
     .await
 }
 
-pub(in crate::services::discord) async fn recover(shared: &Shared, channel: ChannelId) {
-    native_input::recover(shared, channel).await;
+pub(in crate::services::discord) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
+    native_input::recover(shared, channel).await
 }
 
 mod pending_attached;
@@ -1559,7 +1559,7 @@ fn created(
                 sources: r.sources,
                 attempt,
             };
-            let leaf = effect::created(submit_created, writer);
+            let leaf = effect::created(r.origin.is_person(), submit_created, writer);
             let result = submit((&r.mailbox, r.clock), front, prepared, leaf, r.native);
             reply(&result);
             result
@@ -1596,7 +1596,7 @@ fn run(
                     .observation
                     .as_ref()
                     .ok_or_else(unobserved)?
-                    .prepare_busy(),
+                    .prepare_busy(r.origin.is_person()),
                 session: session()?.into(),
                 transcript: r.transcript,
                 channel: turn.channel_id,

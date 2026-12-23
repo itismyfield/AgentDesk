@@ -4,6 +4,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::discord::turn_presence::activity::{self, Activity};
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
+use crate::services::tui_o::cutover::test_override::isolated_binding_case as isolated;
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
@@ -144,36 +145,6 @@ impl Drop for PgOutage {
             }));
         }
     }
-}
-
-fn isolated(name: &str) -> bool {
-    const CHILD: &str = "ADK_TEST_O_BINDING_CASE";
-    if std::env::var(CHILD).as_deref() == Ok(name) {
-        return true;
-    }
-    let qualified = name
-        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-        .unwrap();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", qualified, "--nocapture"])
-        .env(CHILD, name)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    eprintln!(
-        "MISSING_HALT_CHILD {qualified} status={}\n{stdout}\n{stderr}",
-        output.status
-    );
-    assert!(
-        output.status.success(),
-        "isolated production-path case failed"
-    );
-    assert!(
-        stdout.contains("1 passed; 0 failed; 0 ignored;"),
-        "child must execute exactly one test"
-    );
-    false
 }
 
 #[track_caller]

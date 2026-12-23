@@ -112,19 +112,22 @@ impl BusyOperation {
     ) -> Result<Self, String> {
         let _ = (program, timing, declared, cancel);
         Ok(match target {
-            InputTarget::Herdr(target) => Self::on(herdr::Adapter {
-                target: Arc::new(target),
-                writer,
-                observation: None,
-            }),
+            InputTarget::Herdr(target) => {
+                let adapter = herdr::Adapter {
+                    target: Arc::new(target),
+                    writer,
+                    observation: None,
+                };
+                Self::on(adapter, true)
+            }
             InputTarget::Refused(refusal) => Self::refused(refusal),
         })
     }
 
-    fn on(adapter: herdr::Adapter) -> Self {
+    fn on(adapter: herdr::Adapter, person: bool) -> Self {
         Self {
             host_tag: Some(adapter.target.host()),
-            submit: Box::new(move |request| adapter.submit(request)),
+            submit: Box::new(move |request| adapter.submit(request, person)),
         }
     }
 
@@ -272,15 +275,16 @@ impl BusyObservation {
         self
     }
 
-    pub fn prepare_busy(&self) -> BusyOperation {
+    pub fn prepare_busy(&self, person: bool) -> BusyOperation {
         let Some(context) = self.context.as_ref() else {
             return BusyOperation::refused(InputRefusal::Unknown);
         };
-        BusyOperation::on(herdr::Adapter {
+        let adapter = herdr::Adapter {
             target: context.target.clone(),
             writer: Some(context.writer.clone()),
             observation: Some(self.clone()),
-        })
+        };
+        BusyOperation::on(adapter, person)
     }
 
     fn admits(&self, request: &Request<'_>) -> bool {

@@ -1620,10 +1620,10 @@ _restart_pending_acknowledged() {
 
   # jq-less fallback: every restart_pending occurrence must be true. If any
   # is false we fail closed; if none are present we cannot confirm and fail.
-  if printf '%s' "$detail_json" | grep -q '"restart_pending":false'; then
+  if grep -q '"restart_pending":false' <<< "$detail_json"; then
     return 1
   fi
-  printf '%s' "$detail_json" | grep -q '"restart_pending":true'
+  grep -q '"restart_pending":true' <<< "$detail_json"
 }
 
 _release_runtime_is_serving() {

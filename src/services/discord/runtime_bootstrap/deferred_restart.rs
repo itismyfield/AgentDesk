@@ -8,16 +8,7 @@ use super::gateway_lease_recovery::{
 pub(super) struct DeferredRestartPermit;
 
 pub(super) fn restart_request_matches(root: &std::path::Path, name: &str, nonce: &str) -> bool {
-    std::fs::read_to_string(root.join(name))
-        .ok()
-        .and_then(|request| {
-            request
-                .lines()
-                .find_map(|line| line.strip_prefix("nonce="))
-                .map(str::to_owned)
-        })
-        .as_deref()
-        == Some(nonce)
+    !nonce.is_empty() && restart_file_nonce(root, name).as_deref() == Some(nonce)
 }
 
 /// Rolls back a restart cycle if its request was cancelled or its task is

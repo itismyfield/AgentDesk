@@ -1,7 +1,7 @@
-use crate::services::claude::herdr_unanswered_stop::settled_end;
 use crate::services::claude_tui::busy_inject::screen::Screen;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
+use crate::services::claude_tui::owner_input::screen_refusal;
 use crate::services::claude_tui::readiness::{self, Expiry};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HerdrTarget;
@@ -81,6 +81,7 @@ pub(super) fn wait_for_clear(
 }
 
 fn check_ready<Proof, Ready>(
+    person: bool,
     session: &str,
     path: &Path,
     proof: impl FnOnce() -> Option<Proof>,
@@ -90,11 +91,12 @@ fn check_ready<Proof, Ready>(
     let proof = proof()?;
     let pane = capture();
     let ready = admit(proof)?;
-    let screen = screen_refusal(session, path, pane.as_deref()).unwrap_or(Screen::Ready);
+    let screen = screen_refusal(person, session, path, pane.as_deref()).unwrap_or(Screen::Ready);
     Some((ready, screen, pane))
 }
 
 pub(super) fn retry_screen(
+    person: bool,
     session: &str,
     path: &Path,
     awaiting_clear: Option<&str>,
@@ -106,11 +108,12 @@ pub(super) fn retry_screen(
         None if bound => readiness::followup_target(session, Some(path)).then_some(()),
         None => readiness::observe_restored(session, Some(path)).map(drop),
     };
-    check_ready(session, path, proof, capture, Some)
+    check_ready(person, session, path, proof, capture, Some)
         .map_or(Screen::Unknown, |((), screen, _)| screen)
 }
 
 pub(super) fn run_followup(
+    person: bool,
     session: &str,
     path: &Path,
     target: &HerdrTarget,
@@ -127,13 +130,14 @@ pub(super) fn run_followup(
         return InputRun::Refused(InputRefusal::Unknown);
     };
     let pane = target.capture_ansi(-80);
-    let screen = screen_refusal(session, path, pane.as_deref()).unwrap_or(Screen::Ready);
+    let screen = screen_refusal(person, session, path, pane.as_deref()).unwrap_or(Screen::Ready);
     submit_reserved(reservation, screen, pane, session, || {
         run_herdr(target, plan, cancel)
     })
 }
 
 pub fn run_ready(
+    person: bool,
     session: &str,
     path: &Path,
     target: &HerdrTarget,
@@ -146,6 +150,7 @@ pub fn run_ready(
         let _ = herdr_stop_restored::clear_settled(path, target);
     }
     when_idle(
+        person,
         session,
         path,
         || target.capture_ansi(-80),
@@ -156,6 +161,7 @@ pub fn run_ready(
 
 /// Readiness comes from the current source; the capture only protects a person's composer.
 pub(crate) fn when_idle(
+    person: bool,
     session: &str,
     path: &Path,
     mut capture: impl FnMut() -> Option<String>,
@@ -169,6 +175,7 @@ pub(crate) fn when_idle(
     let (reservation, screen, pane) = loop {
         match wait_for(cancel, budget, || {
             check_ready(
+                person,
                 session,
                 path,
                 || readiness::observe_restored(session, Some(path)),
@@ -238,48 +245,6 @@ fn submit_reserved(
         _ => TOUCHED.with(|slot| *slot.borrow_mut() = Some(reservation)),
     }
     result
-}
-
-/// A dialog or an interactive modal covers the composer; no key goes under it.
-fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Screen> {
-    use crate::services::claude_tui::{
-        busy_inject::ModalScan,
-        dialog::{DialogKind, session_dialog_kind},
-        startup_dialog::startup_dialog_at_bottom,
-    };
-    use crate::services::codex_tui::input::strip_ansi_escape_sequences;
-    use crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES as SCAN_LINES;
-    let pane = pane?;
-    if let Some(kind) = session_dialog_kind(session, path, pane) {
-        let matched_line = match kind {
-            DialogKind::SessionPaused => "Session paused",
-            DialogKind::Numbered => "Esc to cancel",
-        };
-        return Some(Screen::Modal {
-            branch: "session_dialog_kind",
-            matched_line,
-        });
-    }
-    if let Some(matched_line) =
-        startup_dialog_at_bottom(&strip_ansi_escape_sequences(pane), SCAN_LINES)
-    {
-        return Some(Screen::Modal {
-            branch: "startup_dialog_at_bottom",
-            matched_line,
-        });
-    }
-    let controls = ModalScan::Submit.measured_controls(pane);
-    if let Some(matched_line) = controls.matched_line
-        && (crate::services::claude_tui::busy_inject::screen::typed(pane).is_some()
-            || settled_end(path).is_none()
-            || controls.selector)
-    {
-        return Some(Screen::Modal {
-            branch: "measured_controls",
-            matched_line,
-        });
-    }
-    None
 }
 
 #[cfg(test)]
