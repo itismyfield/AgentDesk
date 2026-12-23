@@ -23,7 +23,7 @@ use crate::services::tui_o::repost::o_piece_delivery::PieceKey;
 use crate::services::tui_o::repost::projection::ReceiptOverlay;
 use crate::services::tui_o::repost::runner::{RepostHook, TurnWriter};
 use crate::services::tui_o::repost::send::{DispatchReport, WireOutcome};
-use crate::services::tui_o::shadow::{SourceId, UnitKey};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{
     LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord,
@@ -484,6 +484,19 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 if let Some((serial, msg_id)) = posted {
                     self.boot.posted(self.store.ledger(), serial, msg_id);
                     note_posted(self.channel, msg_id);
+                    if let Some(piece) = self.store.ledger().piece(serial)
+                        && piece.unit_key.provider == ShadowProvider::Claude
+                    {
+                        let key = &piece.unit_key;
+                        if key.kind == UnitKind::Body
+                            && key.native_key.ends_with("#safety_classifier")
+                        {
+                            self.port
+                                .claude_turn_posted(self.channel, Some(&key.native_key));
+                        } else if key.is_turn_summary() {
+                            self.port.claude_turn_posted(self.channel, None);
+                        }
+                    }
                 }
                 Ok(())
             }

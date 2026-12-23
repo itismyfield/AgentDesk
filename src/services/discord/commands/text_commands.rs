@@ -10,6 +10,26 @@ use super::command_policy::{TextCommand, TextCommandMatch, match_text_command};
 #[path = "text_commands/clear_refusal_reply_tests.rs"]
 mod clear_refusal_reply_tests;
 
+pub(in crate::services::discord) async fn clear_from_component(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    data: &Data,
+) -> String {
+    match super::control::clear_audit::ClearCommand::Slash
+        .run(
+            &ctx.http,
+            &data.shared,
+            &data.provider,
+            component.channel_id,
+            component.user.id,
+        )
+        .await
+    {
+        Ok(report) if report.confirmed() => report.reply(),
+        _ => "세션 초기화를 확인하지 못했어요. 직접 `/clear`를 입력해 주세요.".to_owned(),
+    }
+}
+
 /// A text stop judges the turn, by its inflight row when the token has no name, before any write.
 async fn cancel_text_stop_token_mailbox(
     shared: &Arc<SharedData>,
