@@ -190,6 +190,10 @@ struct Resumed {
 
 impl Resumed {
     async fn new() -> Self {
+        Self::with_tool_reply(None).await
+    }
+
+    async fn with_tool_reply(tail: Option<&str>) -> Self {
         let turn = Recorded::new(tempfile::tempdir_in("/tmp").unwrap());
         let (root, lease) = (turn.root.path().to_owned(), turn.lease);
         let (relay_dir, fifo) = (root.join("relay"), root.join("held"));
@@ -203,19 +207,41 @@ impl Resumed {
             let params = json!({"sessionId": SESSION, "update": update});
             json!({"jsonrpc": "2.0", "method": "session/update", "params": params})
         };
+        let thought = chunk("agent_thought_chunk", SECOND);
+        let message = chunk("agent_message_chunk", "Part two.");
+        let mut finish = Vec::new();
+        let middle = if let Some(tail) = tail {
+            let tool = json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+                "sessionId": SESSION, "update":{"sessionUpdate":"tool_call","toolCallId":"one",
+                "kind":"execute","status":"completed","rawInput":{"CommandLine":"git status"}}
+            }});
+            if !tail.is_empty() {
+                finish.push(chunk("agent_message_chunk", tail));
+            }
+            vec![tool, message, thought]
+        } else {
+            vec![thought, message]
+        };
+        finish.push(json!({"jsonrpc":"2.0", "id":1, "result":{"stopReason":"end_turn"}}));
+        let lines = |frames: Vec<Value>| {
+            frames
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let script = format!(
             r#"set -e
 read -r prompt
 printf '%s\n' '{}' '{}'
 read -r go < "$1"
-printf '%s\n' '{}' '{}'
+printf '%s\n' '{}'
 read -r go < "$1"
 printf '%s\n' '{}'"#,
             chunk("agent_thought_chunk", ENGLISH),
             chunk("agent_message_chunk", "Part one. "),
-            chunk("agent_thought_chunk", SECOND),
-            chunk("agent_message_chunk", "Part two."),
-            json!({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}}),
+            lines(middle),
+            lines(finish),
         );
         let child = tokio::process::Command::new("/bin/sh")
             .args(["-c", &script, "sh"])
@@ -350,6 +376,46 @@ printf '%s\n' '{}'"#,
         assert_eq!(self.edits(), edits);
         assert_eq!(self.effects.releases.get(), 1);
         self.running.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply() {
+    for (tail, expected) in [("결론", "결론"), ("", "Part one. Part two.")] {
+        let mut turn = Resumed::with_tool_reply(Some(tail)).await;
+        turn.proceed();
+        let read = async || {
+            output::recorded_prompt(&turn.relay_dir, &turn.header, turn.turn.lease.key)
+                .map_err(|error| error.to_string())?
+                .filter(|prompt| prompt.output.activity.len() == 3)
+                .ok_or_else(|| "waiting for thought".to_owned())
+        };
+        let open = poll_within(read, WAIT_CAP, "activity").await.unwrap();
+        for _ in 0..2 {
+            let mut live = turn.live();
+            live.capture(turn.turn.root.path(), &open.output, None)
+                .unwrap();
+            live.drain_all(&turn.port, &Delivery).await.unwrap();
+        }
+        let posted = messages(&turn.port);
+        let texts = posted
+            .iter()
+            .map(|(_, text)| text.trim())
+            .collect::<Vec<_>>();
+        assert_eq!(texts.len(), 4, "{texts:?}");
+        assert_eq!(texts[1], "Part one.");
+        assert!(texts[2].contains("git status"));
+        assert_eq!(texts[3], "Part two.");
+        turn.proceed();
+        (&mut turn.running).await.unwrap().unwrap();
+        let end = output::recorded_prompt(&turn.relay_dir, &turn.header, turn.turn.lease.key)
+            .unwrap()
+            .unwrap();
+        let mut live = turn.live();
+        live.capture(turn.turn.root.path(), &end.output, end.terminal.as_ref())
+            .unwrap();
+        let plan = live.seal(&end, None, &[], None).unwrap();
+        assert_eq!(plan.done_body(), Some(expected));
     }
 }
 
