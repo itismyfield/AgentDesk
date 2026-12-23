@@ -773,6 +773,10 @@ async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
     sources
         .capture(&mut writer, &mut deriver, &mut owed)
         .unwrap();
+    for item in &owed {
+        writer.deliver(item).await;
+    }
+    assert!(harness.port.posts().is_empty());
     let scope = sources
         .replay_scope(&source, deriver.replay_projection(), Some(writer.store()))
         .unwrap();
@@ -799,10 +803,5 @@ async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
     for item in owed {
         writer.deliver(&item).await;
     }
-    assert_eq!(
-        harness.port.posts(),
-        [
-            "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요."
-        ]
-    );
+    assert_eq!(harness.port.posts(), [SAFETY_REFUSAL_NOTICE]);
 }

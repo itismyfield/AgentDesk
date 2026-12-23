@@ -44,6 +44,7 @@ pub use turn_admission::{
     mailbox_try_start_turn_behind_queue, mailbox_try_start_turn_kinded_with_feedback,
 };
 
+use crate::services::turn_orchestrator::QueuedCancelTarget;
 pub use input_owner::ingress::EnqueueCustody;
 use input_owner::ingress::commit_in_custody;
 
@@ -87,16 +88,17 @@ pub async fn mailbox_cancel_queued_primary_message(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> CancelQueuedMessageResult {
-    cancel_queued_primary_message_with_audit(shared, provider, channel_id, message_id)
+    let target = QueuedCancelTarget::SingleSelection(message_id);
+    cancel_queued_with_audit(shared, provider, channel_id, target)
         .await
         .0
 }
 
-pub async fn cancel_queued_primary_message_with_audit(
+pub async fn cancel_queued_with_audit(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    message_id: MessageId,
+    target: QueuedCancelTarget,
 ) -> (CancelQueuedMessageResult, Vec<u64>) {
     let mailbox = match waiting_inputs::load_waiting_queue(shared, provider, channel_id).await {
         Ok(mailbox) => mailbox,
@@ -112,7 +114,7 @@ pub async fn cancel_queued_primary_message_with_audit(
         }
     };
     let cancel = mailbox.cancel_queued_primary_message(
-        crate::services::turn_orchestrator::QueuedCancelTarget::SingleSelection(message_id),
+        target.clone(),
         queue_persistence_context(shared, provider, channel_id),
     );
     #[cfg(unix)]
@@ -123,10 +125,23 @@ pub async fn cancel_queued_primary_message_with_audit(
             None => None,
         };
         if let Some(store) = store.as_mut() {
-            store
-                .revoke_waiting_reservation(&mailbox, Some(message_id.get()))
-                .await
-                .map_err(|error| format!("{error:?}"))?;
+            let selected = match target {
+                QueuedCancelTarget::FirstMatch(id) | QueuedCancelTarget::SingleSelection(id) => {
+                    Some(id.get())
+                }
+                QueuedCancelTarget::Origin(origin) => {
+                    let reserved = mailbox.v2_request(move |slot| {
+                        Ok(slot.as_ref().and_then(|owner| owner.message_of(&origin, 0)))
+                    });
+                    reserved.await?
+                }
+            };
+            if selected.is_some() {
+                store
+                    .revoke_waiting_reservation(&mailbox, selected)
+                    .await
+                    .map_err(|error| format!("{error:?}"))?;
+            }
         }
         Ok::<_, String>(cancel.await)
     }

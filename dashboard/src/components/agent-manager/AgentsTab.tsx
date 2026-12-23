@@ -47,6 +47,7 @@ interface AgentsTabProps {
   onDuplicateAgent: (agent: Agent) => void;
   onDeleteAgent: (agentId: string) => void;
   onAgentUpdated: () => void;
+  onSessionsChange?: () => void;
   saving: boolean;
 }
 
@@ -74,6 +75,7 @@ export default function AgentsTab({
   onDuplicateAgent,
   onDeleteAgent,
   onAgentUpdated,
+  onSessionsChange,
   saving,
 }: AgentsTabProps) {
   const isMobile = useIsMobile();
@@ -270,7 +272,7 @@ export default function AgentsTab({
       >
         {list}
       </KitCard>
-      <AgentsUnlinkedSessions sessions={unlinkedSessions} locale={locale} tr={tr} isKo={isKo} onSessionsChange={onAgentUpdated} />
+      <AgentsUnlinkedSessions sessions={unlinkedSessions} locale={locale} tr={tr} isKo={isKo} onSessionsChange={onSessionsChange} />
 
       {selected ? (
         <AgentInfoCard

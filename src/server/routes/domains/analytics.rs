@@ -29,6 +29,14 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/telemetry/latency-range",
                 get(telemetry_latency::latency_range),
+            )
+            .route(
+                "/agents/{id}/time-split",
+                get(telemetry_latency::time_split),
+            )
+            .route(
+                "/agents/{id}/tool-activity",
+                get(telemetry_latency::tool_activity),
             ),
         state,
     )

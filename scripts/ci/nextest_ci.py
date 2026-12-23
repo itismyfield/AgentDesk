@@ -14,6 +14,7 @@ A missing or unreadable artifact fails the audit.
 """
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -40,7 +41,6 @@ PLAN_VERSION = 2
 WORKER_VERSION = 1
 VERDICT_VERSION = 1
 POLICY_VERSION = 1
-# Every plan warns this many days before a policy entry expires and fails the plan.
 POLICY_EXPIRY_WARNING_DAYS = 7
 MAX_WORKERS = 32
 # nextest starts one process per test; this per-test cost keeps zero-duration tests spread out.
@@ -54,17 +54,12 @@ POLICY_KEYS = {"scope", "binary-id", "test", "issue", "expires", "reason"}
 FORBIDDEN_ENV = ("NEXTEST_RETRIES", "NEXTEST_TEST_THREADS", "NEXTEST_FLAKY_RESULT")
 RETRY_TAGS = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
 CASE_CHILD_TAGS = ("skipped", "failure", "error", *RETRY_TAGS)
-# policy: only the retry policy entries get one retry. all-once: every test gets one retry and a retry
-# pass is green but listed as FLAKY.
 RETRY_MODES = ("policy", "all-once")
 
 
 def _sha256_file(path):
-    digest = hashlib.sha256()
     with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def _canonical(value):
@@ -171,8 +166,7 @@ def _retry_children(case):
 def case_seconds(case, retry_children=None):
     """(wall seconds of the reported attempt, seconds summed over every attempt); None when unreadable."""
     wall = _seconds(case)
-    children = _retry_children(case) if retry_children is None else retry_children
-    retries = [_seconds(child) for child in children]
+    retries = [_seconds(child) for child in (_retry_children(case) if retry_children is None else retry_children)]
     if wall is None or None in retries:
         return None, None
     return wall, wall + sum(retries)
@@ -195,7 +189,6 @@ def load_timings(paths):
 def _keep_slowest(timings, more):
     for key, seconds in more.items():
         timings[key] = max(seconds, timings.get(key, 0.0))
-    return timings
 
 
 def validated_timings(paths):
@@ -348,8 +341,7 @@ def _replace_ci_line(lines, old, new):
 def worker_config(base, tests, policy, mode="policy"):
     """Checked base config with this worker's exact default-filter and its retries: the policy overrides, or
     one retry with a passing flaky result for every test under all-once."""
-    base_lines, filter_line = base
-    lines = list(base_lines)
+    lines, filter_line = list(base[0]), base[1]
     expr = default_filter(tests)
     lines[filter_line] = f'default-filter = "{expr}"'
     if mode == "all-once":
@@ -361,8 +353,7 @@ def worker_config(base, tests, policy, mode="policy"):
                       f'filter = "{_exact(entry["binary_id"], [entry["test"]])}"',
                       "retries = 1", 'flaky-result = "pass"']
     text = "\n".join(lines) + "\n"
-    parsed = tomllib.loads(text)
-    ci = parsed["profile"]["ci"]
+    ci = tomllib.loads(text)["profile"]["ci"]
     retry_filters = [o["filter"] for o in ci.get("overrides", []) if "retries" in o]
     wanted = [] if mode == "all-once" else [_exact(e["binary_id"], [e["test"]]) for e in policy]
     profile_retry = (1, "pass") if mode == "all-once" else (0, "fail")
@@ -654,10 +645,8 @@ def audit(plan, results, all_cases=None, run_attempts=None, base_sha=None):
             totals[case["outcome"]] += 1
             if case["outcome"] == "passed" and case["attempts"] == 2 and (mode == "all-once" or case["id"] in policy):
                 entry = policy.get(case["id"], {"issue": None, "expires": None})
-                retry_pass.append({"id": _id_text(case["id"]), "worker": worker["index"],
-                                   "attempts": case["attempts"], "seconds": case["seconds"],
-                                   "total_attempt_seconds": case["total_attempt_seconds"],
-                                   "issue": entry["issue"], "expires": entry["expires"]})
+                retry_pass.append({**{k: case[k] for k in ("worker", "attempts", "seconds", "total_attempt_seconds")},
+                                   "id": _id_text(case["id"]), "issue": entry["issue"], "expires": entry["expires"]})
     totals["retry_pass"] = len(retry_pass)
     if totals["executed"] == 0 and not any(p["kind"] == "zero-tests" for p in problems):
         problems.append({"worker": None, "kind": "zero-tests", "detail": "no testcase executed"})
@@ -712,7 +701,6 @@ def cmd_audit(args):
     Path(args.summary_out).write_text(summary)
     print(summary)
     if verdict["retry_pass"]:
-        # One workflow warning annotation naming every FLAKY test; %0A is an escaped newline.
         names = "%0A".join(r["id"] for r in verdict["retry_pass"])
         print(f"::warning title=FLAKY tests passed only on retry ({len(verdict['retry_pass'])})::{names}")
     return 0 if verdict["verdict"] == "pass" else 1
@@ -720,7 +708,6 @@ def cmd_audit(args):
 
 def source_losses(path, legacy_binary):
     """Read binary-qualified source losses, presence and verified relocations."""
-    platforms = PLATFORMS
     try:
         doc = json.loads(Path(path).read_text())
         if not isinstance(doc, dict):
@@ -729,28 +716,22 @@ def source_losses(path, legacy_binary):
         if not isinstance(source, dict):
             raise PlanError("binary-qualified source losses must be an object")
         legacy = legacy_binary if source is doc else None
-        removed = {p: _test_ids(source["removed"][p], legacy) for p in platforms}
-        new_ignored = {p: _test_ids(source["runnable_to_ignored"][p], legacy) for p in platforms}
+        removed = {p: _test_ids(source["removed"][p], legacy) for p in PLATFORMS}
+        new_ignored = {p: _test_ids(source["runnable_to_ignored"][p], legacy) for p in PLATFORMS}
         presence = source.get("present_tests")
         present = None
         if presence is not None:
             if source is doc:
                 # Old reports may lack native presence or separately lack Linux presence.
-                try:
-                    present = {p: _test_ids(presence[p], legacy) for p in platforms if p != "linux"}
-                except (KeyError, TypeError, PlanError):
-                    pass
-                if present is not None:
-                    try:
-                        present["linux"] = _test_ids(presence["linux"], legacy)
-                    except (KeyError, TypeError, PlanError):
-                        pass
+                with contextlib.suppress(KeyError, TypeError, PlanError):
+                    present = {p: _test_ids(presence[p], legacy) for p in PLATFORMS if p != "linux"}
+                    present["linux"] = _test_ids(presence["linux"], legacy)
             else:
-                present = {p: _test_ids(presence[p]) for p in platforms}
+                present = {p: _test_ids(presence[p]) for p in PLATFORMS}
         moves = doc.get("relocated", {})
-        if not isinstance(moves, dict) or set(moves) - set(platforms):
+        if not isinstance(moves, dict) or set(moves) - set(PLATFORMS):
             raise PlanError("invalid source relocation platforms")
-        relocated = {p: {} for p in platforms}
+        relocated = {p: {} for p in PLATFORMS}
         for platform, rows in moves.items():
             if not isinstance(rows, list):
                 raise PlanError("expected a list of source relocations")
@@ -867,7 +848,6 @@ def cmd_base_diff(args):
     return 1 if missing else 0
 
 
-# The plan and JUnit readers that nextest_required reuses.
 _SELF = argparse.Namespace(load_plan=load_plan, _reported_cases=_reported_cases, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
                            classify=classify, lpt=lpt, audit_worker=audit_worker, load_universe=load_universe,
                            _sha256_file=_sha256_file)

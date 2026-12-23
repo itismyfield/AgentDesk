@@ -1009,6 +1009,309 @@ mod telemetry_latency_range {
     }
 }
 
+mod agent_telemetry {
+    use chrono::{DateTime, Duration, DurationRound, Utc};
+    use chrono_tz::Asia::Seoul;
+    use serde_json::{Value, json};
+
+    use super::StatusCode;
+    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
+
+    const AGENT: &str = "i8555-agent";
+    const AGY_CHANNEL: &str = "855500000000000003";
+
+    #[tokio::test]
+    async fn agent_time_split_and_tool_activity_contract_pg() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let db =
+            DispatchPostgresTestDb::create("agentdesk_agent_telemetry", "agent telemetry").await;
+        let pool = db.connect_and_migrate().await;
+        let app = super::app(root.path(), pool.clone(), None, "0.0.0.0");
+        let anchor = Utc::now().duration_trunc(Duration::minutes(1)).unwrap();
+        let at = |minutes: i64| anchor - Duration::hours(24) + Duration::minutes(minutes);
+        let today = anchor.with_timezone(&Seoul).date_naive();
+        let kst_midnight = |days_ago: i64| {
+            (today - Duration::days(days_ago))
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc()
+                - Duration::hours(9)
+        };
+
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx,
+                                 provider_channels)
+             VALUES ($1, 'split', 'claude', '855500000000000001', '855500000000000002',
+                     jsonb_build_object('antigravity', $2::text)),
+                    ('i8555-blank', 'blank', 'claude', NULL, NULL, NULL)",
+        )
+        .bind(AGENT)
+        .bind(AGY_CHANNEL)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, agent_id, status, created_at, last_heartbeat)
+             VALUES ('i8555-session', $1, 'idle', $2, $3)",
+        )
+        .bind(AGENT)
+        .bind(at(120))
+        .bind(at(540))
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (turn, agent, channel, thread, started, finished, duration) in [
+            (
+                "edge",
+                Some(AGENT),
+                "855500000000000001",
+                None,
+                -60,
+                60,
+                None,
+            ),
+            (
+                "codex",
+                Some(AGENT),
+                "855500000000000002",
+                None,
+                180,
+                240,
+                None,
+            ),
+            ("agy", None, AGY_CHANNEL, None, 210, 270, None),
+            (
+                "thread",
+                Some(AGENT),
+                "855500000000000001",
+                Some("855500000000000004"),
+                360,
+                390,
+                None,
+            ),
+            (
+                "duration-only",
+                Some(AGENT),
+                "855500000000000001",
+                None,
+                480,
+                480,
+                Some(600_000_i64),
+            ),
+            (
+                "unowned",
+                None,
+                "855500000000000009",
+                None,
+                600,
+                1_200,
+                None,
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO turns (turn_id, agent_id, channel_id, thread_id, started_at,
+                                    finished_at, duration_ms)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            )
+            .bind(turn)
+            .bind(agent)
+            .bind(channel)
+            .bind(thread)
+            .bind(at(started))
+            .bind(at(finished))
+            .bind(duration)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for (turn, agent, channel, events) in [
+            (
+                "edge",
+                Some(AGENT),
+                "855500000000000001",
+                json!([
+                    {"kind": "tool_use", "tool_name": "Agent", "offset_ms": 5_400_000, "exec_ms": 600_000},
+                    {"kind": "tool_use", "tool_name": "Bash", "offset_ms": 1_000},
+                    {"kind": "tool_result", "tool_name": "Bash"},
+                ]),
+            ),
+            (
+                "agy",
+                None,
+                AGY_CHANNEL,
+                json!([{"kind": "tool_use", "tool_name": "Bash"}]),
+            ),
+            (
+                "unowned",
+                None,
+                "855500000000000009",
+                json!([{"kind": "tool_use", "tool_name": "Bash"}]),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO session_transcripts (turn_id, agent_id, channel_id, events_json,
+                                                  created_at)
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(turn)
+            .bind(agent)
+            .bind(channel)
+            .bind(events)
+            .bind(kst_midnight(2))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for (key, record_only, created, selected, closed) in [
+            ("closed", false, 240, None, Some(300)),
+            ("selected", false, 600, Some(615), None),
+            ("record-only", true, 720, None, Some(780)),
+            ("open", false, 1_430, None, None),
+        ] {
+            let request = uuid::Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
+                     target_channel_id, request_ref, idempotency_key, payload_sha256,
+                     capability_sha256, title, context, record_only, created_at, closed_at,
+                     conclusion)
+                 VALUES ($1, $2, '1', '1', $3, $3, '', '', '', '', $4, $5, $6,
+                         CASE WHEN $6 IS NOT NULL THEN 'done' END)",
+            )
+            .bind(request)
+            .bind(AGENT)
+            .bind(key)
+            .bind(record_only)
+            .bind(at(created))
+            .bind(closed.map(at))
+            .execute(&pool)
+            .await
+            .unwrap();
+            if let Some(selected) = selected {
+                sqlx::query(
+                    "INSERT INTO decision_input_events (event_id, kind, source_key, origin,
+                         requester_agent_id, logical_channel_id, actor_user_id, text_sha256,
+                         request_id, option_ordinal, created_at)
+                     VALUES ($1, 'selection', $2, $2, $3, '1', '1', '', $1, 1, $4)",
+                )
+                .bind(request)
+                .bind(key)
+                .bind(AGENT)
+                .bind(at(selected))
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+        for (skill, agent, used_at) in [
+            ("deploy", AGENT, kst_midnight(3) - Duration::microseconds(1)),
+            ("/deploy", AGENT, kst_midnight(3)),
+            ("deploy", AGENT, kst_midnight(0)),
+            ("deploy", AGENT, kst_midnight(20)),
+            ("deploy", "i8555-blank", kst_midnight(3)),
+        ] {
+            sqlx::query(
+                "INSERT INTO skill_usage (skill_id, agent_id, used_at) VALUES ($1, $2, $3)",
+            )
+            .bind(skill)
+            .bind(agent)
+            .bind(used_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let fetch = async |id: &str, query: &str, tag: Option<&str>| {
+            let path = format!("/api/agents/{id}/{query}");
+            let (status, headers, bytes) = super::get(&app, &path, "identity", tag).await;
+            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+            (status, headers, body)
+        };
+
+        let (status, headers, split) = fetch(AGENT, "time-split?window=24h", None).await;
+        assert_eq!(status, StatusCode::OK, "{split}");
+        assert_eq!(headers["x-analytics-cache"], "miss");
+        let time =
+            |key: &str| -> DateTime<Utc> { serde_json::from_value(split[key].clone()).unwrap() };
+        let (start, end) = (time("window_start"), time("window_end"));
+        assert_eq!(end - start, Duration::hours(24));
+        let minutes = |minutes: i64| minutes * 60_000;
+        let edge = (at(60) - start).num_milliseconds() - minutes(10);
+        let working = edge + minutes(90 + 30 + 10);
+        let waiting = minutes(30 + 15) + (end - at(1_430)).num_milliseconds();
+        let idle = minutes(420 - 130 - 30);
+        let unknown = 86_400_000 - working - minutes(10) - waiting - idle;
+        for (key, expected) in [
+            ("window_ms", 86_400_000),
+            ("working_ms", working),
+            ("tool_calls_ms", minutes(10)),
+            ("waiting_human_ms", waiting),
+            ("idle_ms", idle),
+            ("unknown_ms", unknown),
+        ] {
+            assert_eq!(split[key], expected, "{key}: {split}");
+        }
+        assert_eq!(
+            split["coverage"],
+            json!({"turns_count": 5, "tool_timed_count": 1, "tool_untimed_count": 2,
+                   "decisions_count": 3})
+        );
+        let (_, _, week) = fetch(AGENT, "time-split?window=7d", None).await;
+        assert_eq!(week["window_ms"], 604_800_000);
+        assert_eq!(week["working_ms"], minutes(120 - 10 + 130));
+        let (_, _, blank) = fetch("i8555-blank", "time-split", None).await;
+        assert_eq!(
+            (&blank["idle_ms"], &blank["unknown_ms"]),
+            (&json!(0), &json!(86_400_000))
+        );
+
+        let query = "tool-activity?days=14&kind=skill";
+        let (status, headers, skills) = fetch(AGENT, query, None).await;
+        assert_eq!(status, StatusCode::OK, "{skills}");
+        let tag = headers["etag"].to_str().unwrap();
+        let (status, headers, _) = fetch(AGENT, query, Some(tag)).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert_eq!(headers["x-analytics-cache"], "hit");
+        let (_, _, tools) = fetch(AGENT, "tool-activity", None).await;
+        for (body, expected) in [
+            (&skills, vec![("deploy", vec![(4, 1), (3, 1), (0, 1)])]),
+            (
+                &tools,
+                vec![("Bash", vec![(2, 2)]), ("Agent", vec![(2, 1)])],
+            ),
+        ] {
+            let dates = body["dates"].as_array().unwrap();
+            assert_eq!(dates.len(), 14);
+            let series = body["series"].as_array().unwrap();
+            assert_eq!(series.len(), expected.len(), "{body}");
+            for (item, (name, days)) in series.iter().zip(expected) {
+                let mut daily = vec![0; 14];
+                for (days_ago, calls) in days {
+                    let day = json!(today - Duration::days(days_ago));
+                    daily[dates.iter().position(|date| *date == day).unwrap()] = calls;
+                }
+                let expected = json!({"name": name, "today_calls": daily[13],
+                    "total_calls": daily.iter().sum::<i64>(), "daily": daily});
+                assert_eq!(*item, expected);
+            }
+        }
+
+        for (id, query, expected) in [
+            (AGENT, "time-split?window=3d", StatusCode::BAD_REQUEST),
+            (AGENT, "tool-activity?kind=foo", StatusCode::BAD_REQUEST),
+            ("i8555-missing", "time-split", StatusCode::NOT_FOUND),
+            ("i8555-missing", "tool-activity", StatusCode::NOT_FOUND),
+        ] {
+            let (status, _, body) = fetch(id, query, None).await;
+            assert_eq!(status, expected, "{id} {query}: {body}");
+            assert!(body["error"].is_string(), "{id} {query}: {body}");
+        }
+
+        drop(app);
+        pool.close().await;
+        db.drop().await;
+    }
+}
+
 /// Route contract without Postgres: every case pins the status and the whole JSON body.
 mod pg_less_contracts {
     use super::*;
