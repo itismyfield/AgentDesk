@@ -199,9 +199,6 @@ struct Fixture {
     started: AtomicBool,
     finished: AtomicBool,
     cancel: Mutex<Arc<CancelToken>>,
-    /// Installs C2a for the next turns whatever the tag says; each strict turn logs its attempts.
-    strict: AtomicBool,
-    attempts: Mutex<Vec<i64>>,
     /// The next turns are the retired canary's bootstrap launch.
     bootstrap: AtomicBool,
     _dirs: (tempfile::TempDir, tempfile::TempDir),
@@ -296,8 +293,6 @@ impl Fixture {
             started: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             cancel: Mutex::new(Arc::new(CancelToken::new())),
-            strict: AtomicBool::new(false),
-            attempts: Mutex::default(),
             bootstrap: AtomicBool::new(false),
             _dirs: (dir, cwd),
             _endpoint: endpoint,
@@ -486,7 +481,6 @@ impl Fixture {
         let cancel = Arc::new(CancelToken::new());
         *self.cancel.lock().unwrap() = cancel.clone();
         let token = cancel.clone();
-        let (strict, attempts) = (self.strict.load(Ordering::SeqCst), &self.attempts);
         let bootstrap = self.bootstrap.load(Ordering::SeqCst);
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let (model, effort, fast_mode, goals, compact_token_limit) = match ports.boot.shared {
@@ -503,7 +497,6 @@ impl Fixture {
                 let _registry = rig.registry_on_this_thread();
                 let _admission = open_admission();
                 let (sender, receiver) = std::sync::mpsc::channel();
-                let owner_for_strict = owner.logical_key.clone();
                 let turn = CodexHerdrTurn {
                     pool,
                     owner,
@@ -523,16 +516,6 @@ impl Fixture {
                     bootstrap,
                 };
                 let owner_hook = replacement.then(|| followup::replacement_owner(row, turn.prompt.to_owned()));
-                let strict_pin = if strict || owner_for_strict.contains("strict-") {
-                    use crate::services::tui_o::exact_episode::{EpisodeEvidence, EpisodeMetadata};
-                    let EpisodeEvidence::Pin(mut pin) = crate::services::tui_o::exact_episode::tests::fixture().remove(0).evidence else { panic!("pin fixture"); };
-                    pin.episode = uuid::Uuid::new_v4();
-                    pin.owner = owner_for_strict.clone();
-                    pin.source = None;
-                    rt.block_on(crate::services::tui_o::exact_pg::record_episode_evidence(true, pool, &EpisodeMetadata::new(pin.episode, uuid::Uuid::new_v4(), EpisodeEvidence::Pin(pin.clone())))).unwrap();
-                    Some(pin)
-                } else { None };
-                let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
                 let child_scope = ports.launcher.parent.map(|parent| followup::child_scope(parent, rig));
                 let child = if child_scope.is_some() && (matches!(row, HostedRecord::Legacy)
                     || matches!(row, HostedRecord::Known(record) if record.state == HostedState::Retired)) {
@@ -548,24 +531,11 @@ impl Fixture {
                     };
                     plan.codex_child(CHANNEL, Some(&key), &turn.owner).unwrap()
                 } else { None };
-                let result = crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute_planned(turn, child, ports, sender));
+                let result = herdr_turn::execute_planned(turn, child, ports, sender);
                 let result = match owner_hook {
                     Some(guard) => guard.finish(result, || "NotSent(\"launch_not_owned\")".into()),
                     None => result,
                 };
-                if let Some(pin) = strict_pin {
-                    rt.block_on(async {
-                        let mut connection = pool.acquire().await.unwrap();
-                        let resolution = crate::services::tui_o::exact_pg::resolve_in_tx(&mut connection, pin.episode).await.unwrap();
-                        let attempted: i64 = sqlx::query_scalar("SELECT count(*) FROM public.delivery_journal_events WHERE canonical_payload->>'episode'=$1 AND canonical_payload->'evidence'->>'type'='InputAttemptBegun'").bind(pin.episode.to_string()).fetch_one(&mut *connection).await.unwrap();
-                        attempts.lock().unwrap().push(attempted);
-                        if attempted == 0 {
-                            assert_eq!(resolution.authority(), crate::services::tui_o::exact_episode::Authority::Policy);
-                        } else {
-                            assert_eq!(resolution.authority(), crate::services::tui_o::exact_episode::Authority::Pending);
-                        }
-                    });
-                }
                 finished.store(true, Ordering::SeqCst);
                 (result, receiver.try_iter().collect())
             });

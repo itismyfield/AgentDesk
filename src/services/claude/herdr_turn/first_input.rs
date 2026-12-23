@@ -389,10 +389,6 @@ fn write(
     if let Some(error) = failed.into_inner() {
         return Err(error.into());
     }
-    crate::services::tui_o::exact_submission::observe_untouched(matches!(
-        run,
-        InputRun::Refused(_) | InputRun::Cancelled { confirmed: 0 }
-    ));
     match run {
         InputRun::Applied => {
             crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Applied)

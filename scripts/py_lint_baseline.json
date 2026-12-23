@@ -71,9 +71,6 @@
     "<module>: from contextlib import redirect_stderr": 1,
     "<module>: import io": 1
   },
-  "tests/test_delivery_journal_raw_writer.py": {
-    "<module>: import re": 1
-  },
   "tests/test_dev_instance_completion.py": {
     "<module>: import os": 1
   },

@@ -752,10 +752,7 @@ fn first_prompt(
 use crate::services::provider::herdr_before_start::codex_observed_input as observed_input;
 /// Records where this token's turn began, under settlement only; a second, different start refuses.
 fn record_turn_start(cancel: Option<&CancelToken>, start: HerdrTurnStart) -> Result<(), String> {
-    let state = cancel.filter(|_| {
-        herdr_stop_settlement_available()
-            || crate::services::tui_o::exact_submission::logical_key().is_some()
-    });
+    let state = cancel.filter(|_| herdr_stop_settlement_available());
     match state.and_then(CancelToken::herdr_interrupt_state) {
         Some(state) if !state.record_turn_start(start) => {
             Err("herdr turn: the token already began another turn".into())
