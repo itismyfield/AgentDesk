@@ -342,7 +342,7 @@ src/services/discord/admin_host_guard_tests.rs:640:        (ready, Some("executo
 src/services/discord/admin_host_guard_tests.rs:692:    let test = "services::discord::admin_host_guard::tests::a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg";
 src/services/discord/admin_host_guard_tests.rs:764:    let test = "services::discord::admin_host_guard::tests::headless_refuses_a_configured_turn_before_its_runtime_recreate_pg";
 src/services/discord/admin_host_guard_tests.rs (T3 이전 960행):    let test = "services::discord::admin_host_guard::tests::a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_pg";
-src/services/discord/admin_host_guard_tests.rs:902:    let test = "services::discord::admin_host_guard::tests::an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tmux_pg";
+src/services/discord/admin_host_guard_tests.rs:853:    let test = "services::discord::admin_host_guard::tests::an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tmux_pg";
 [pre-T3 codex absence L30](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/codex_absence.rs#L30):        && !crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel))
 src/services/discord/commands/config/provider_settings.rs:117:        if let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(channel_id.get()) {
 src/services/discord/commands/config/provider_settings.rs:190:        && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
@@ -733,8 +733,8 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [pre-T3 first writer end L156](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/tui_session_launch/first_writer_end.rs#L156) | `session_missing` | 관찰 → `presence` | 예 · 직접 trait |
 | [pre-T3 first writer end L169](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/tui_session_launch/first_writer_end.rs#L169) | `capture` | 관찰 → `execution_pid` | 예 · 직접 trait |
 | [pre-T3 first writer end L177](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/tui_session_launch/first_writer_end.rs#L177) | `capture` | 관찰 → `liveness` | 예 · 직접 trait |
-| `src/services/claude_tui/activity/processes.rs:32` | `process_table` | 관찰 → `execution_pid` | 예 · 직접 trait |
-| `src/services/claude_tui/activity/processes.rs:51` | `process_table` | 관찰 → `execution_pid` | 예 · 직접 trait |
+| [T3 이전 processes L32](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/activity/processes.rs#L32) | `process_table` | 관찰 → `execution_pid` | 예 · 직접 trait |
+| [T3 이전 processes L51](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/activity/processes.rs#L51) | `process_table` | 관찰 → `execution_pid` | 예 · 직접 trait |
 | [pre-T3 busy inject L288](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/busy_inject.rs#L288) | `lost` | 관찰 → `busy_gone` | 아니오 · T |
 | [pre-T3 busy inject L339](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/busy_inject.rs#L339) | `capture_live` | 관찰 → `busy_property` | 아니오 · T |
 | [pre-T3 busy inject L344](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/busy_inject.rs#L344) | `capture_live` | 관찰 → `busy_capture` | 아니오 · T |

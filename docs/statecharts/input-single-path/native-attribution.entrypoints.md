@@ -212,8 +212,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/health/recovery/runtime_stop.rs:80` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs:166` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs:174` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/health/recovery/runtime_stop.rs:179` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/health/recovery/runtime_stop.rs:194` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/health/recovery/runtime_stop.rs` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/health/recovery/runtime_stop.rs` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/watchdog_pass.rs:95` | `revalidate_and_clear_explicit_background_inflight` | BootRestore / ProjectionSave / ProjectionClear |
