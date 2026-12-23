@@ -2663,14 +2663,16 @@ fn adopted_parent_child_output_exactly_once() {
         AcquireOutcome, OwnerIdentity, acquire_owner_in_tx, plan::retire_external,
     };
     use crate::services::session_host::adopted;
-    use crate::services::tui_o::cutover::test_override::{force_candidates, force_channels};
+    use crate::services::tui_o::cutover::{self, test_override::force_candidates};
     use crate::services::tui_o::ownership::{OwnershipGate, execution};
     use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::store::OStore;
     use crate::services::tui_o::writer::activation::test_hook;
     use crate::services::tui_o::writer::host::{self, HostParts, test_io::TestHost};
     use crate::services::tui_prompt_dedupe::binding_events;
     use serde_json::json;
 
+    const PARENT: u64 = 826_500;
     const THREAD: u64 = 826_501;
     const NEXT: u64 = 826_502;
     const SID: &str = "82650000-0000-4000-8000-000000000001";
@@ -2761,13 +2763,26 @@ fn adopted_parent_child_output_exactly_once() {
             *io.permit.lock().unwrap() = Some(permit);
             let gate = Arc::new(OwnershipGate::default());
             gate.acquired();
+            let boot = || {
+                let forced = force_candidates(&[(PARENT, RuntimeHandoffKind::ClaudeTui)]);
+                let snapshot = cutover::boot_snapshot().unwrap();
+                if let Some(init) = OStore::existing(&root).and_then(|store| store.read_init(THREAD).unwrap()) {
+                    snapshot.record_child_fixture(&init);
+                }
+                assert!(snapshot.adopt_external_thread(&record, RuntimeHandoffKind::ClaudeTui));
+                forced
+            };
             let run = || {
-                host::start(ShadowProvider::Claude, true, || HostParts {
+                let mut owned = cutover::boot_ownership();
+                owned.retain(|(channel, ..)| *channel == THREAD);
+                let handles = host::start_managed(ShadowProvider::Claude, true, owned, || HostParts {
                     io: io.clone(),
                     runtime_root: Some(root.clone()),
                     gate: gate.clone(),
                     readiness: host::process_readiness(),
-                })
+                });
+                assert_eq!(handles.len(), 1);
+                handles.into_iter().map(host::ManagedWriterHandle::into_detached).collect()
             };
             let stop = |hosts: Vec<tokio::task::JoinHandle<()>>| async move {
                 hosts.iter().for_each(tokio::task::JoinHandle::abort);
@@ -2790,7 +2805,7 @@ fn adopted_parent_child_output_exactly_once() {
                 }
             };
 
-            let interrupted = force_candidates(&[(THREAD, RuntimeHandoffKind::ClaudeTui)]);
+            let interrupted = boot();
             let reached = Arc::new(tokio::sync::Notify::new());
             let at_init = reached.clone();
             test_hook::set(THREAD, test_hook::Step::BeforeWrite, move || {
@@ -2805,7 +2820,7 @@ fn adopted_parent_child_output_exactly_once() {
             say(&transcript, "gap", "parent while interrupted");
             say(&early, "gap-child", "child while interrupted");
 
-            let first = force_candidates(&[(THREAD, RuntimeHandoffKind::ClaudeTui)]);
+            let first = boot();
             let hosts = run();
             wait("parent while interrupted").await;
             wait("child while interrupted").await;
@@ -2826,7 +2841,7 @@ fn adopted_parent_child_output_exactly_once() {
             assert_eq!(binding_events::binding_events_since(THREAD, 0).unwrap().len(), 1);
 
             say(&late, "down-child", "child while down");
-            let restarted = force_channels(&[(THREAD, RuntimeHandoffKind::ClaudeTui)]);
+            let restarted = boot();
             let hosts = run();
             wait("child while down").await;
             say(&early, "end-child", "last child line");
