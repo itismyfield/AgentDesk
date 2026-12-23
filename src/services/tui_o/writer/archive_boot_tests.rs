@@ -345,6 +345,21 @@ async fn an_async_message_captured_before_the_upgrade_settles_without_a_late_pos
 }
 
 #[tokio::test(start_paused = true)]
+async fn changed_regular_call_body_must_block() {
+    let (h, path, _, bindings) = fixture(&codex_body("call_regular", "first text"));
+    let (_stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings);
+    polls(2).await;
+    append(&path, &codex_body("call_regular", "changed text"));
+    polls(3).await;
+    assert!(matches!(
+        h.alarms.taken()[..],
+        [WriterAlarm::SchemaBlocked { .. }]
+    ));
+    assert!(task.await.unwrap().is_some());
+    assert_eq!(message_posts(&h), ["first text"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_announcement_that_may_still_be_mirrored_keeps_the_writer_awake() {
     for (id, delivery) in [("call_example", None), ("msg_example", Some("async"))] {
         let (h, _, _, bindings) = fixture(&async_message(id, "pending", delivery));

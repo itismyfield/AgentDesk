@@ -28,6 +28,7 @@ pub enum UnitContent {
     /// Text before a tool call, with the same split and seal as Payload.
     Progress(String),
     Thinking(String),
+    PayloadIfStarted(String),
     Excluded(&'static str),
 }
 
@@ -314,7 +315,7 @@ fn codex(record: &Value, identity_version: u32) -> Vec<RecordFact> {
             .map(|id| match codex_async_body(record) {
                 Some(text) => {
                     let content = if identity_version < super::CODEX_ASYNC_MESSAGE_VERSION {
-                        UnitContent::Excluded("pre_v14_codex_async_message")
+                        UnitContent::PayloadIfStarted(text)
                     } else {
                         UnitContent::Payload(text)
                     };

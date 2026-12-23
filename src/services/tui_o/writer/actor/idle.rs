@@ -145,6 +145,7 @@ struct Observations {
     due: u64,
     retry: u64,
     stamp_changed: u64,
+    stamp_unread: u64,
     blocked: BTreeMap<&'static str, u64>,
 }
 
@@ -158,6 +159,7 @@ impl Observations {
             due: 0,
             retry: 0,
             stamp_changed: 0,
+            stamp_unread: 0,
             blocked: BTreeMap::new(),
         }
     }
@@ -166,21 +168,22 @@ impl Observations {
         &mut self,
         channel: u64,
         blocked: Option<&'static str>,
-        same: bool,
+        same: Option<bool>,
         offer: Offer,
         skipped: bool,
     ) {
         self.ticks += 1;
         self.eligible += u64::from(blocked.is_none());
         self.skipped += u64::from(skipped);
-        self.stamp_changed += u64::from(blocked.is_none() && !same);
         self.due += u64::from(offer == Offer::Due);
         #[cfg(unix)]
         {
             self.retry += u64::from(offer == Offer::Retry);
         }
-        if let Some(reason) = blocked {
-            *self.blocked.entry(reason).or_default() += 1;
+        match (blocked, same) {
+            (Some(reason), _) => *self.blocked.entry(reason).or_default() += 1,
+            (None, Some(same)) => self.stamp_changed += u64::from(!same),
+            (None, None) => self.stamp_unread += 1,
         }
         if self.opened.elapsed() >= Duration::from_secs(60) {
             if self.ticks != self.skipped {
@@ -192,6 +195,7 @@ impl Observations {
                     offer_due = self.due,
                     offer_retry = self.retry,
                     stamp_changed = self.stamp_changed,
+                    stamp_unread = self.stamp_unread,
                     blocked = ?self.blocked,
                     "[tui_o] writer idle observations"
                 );
@@ -242,7 +246,7 @@ impl Tick {
         let stamp = (can_skip || native.is_some())
             .then(|| Stamp::read(store, provider, &mut self.transcripts).map(Arc::new))
             .flatten();
-        let same = can_skip && stamp.is_some() && stamp == self.stamp;
+        let same = stamp.as_ref().map(|_| can_skip && stamp == self.stamp);
         #[cfg(unix)]
         let offer = native.map_or(Offer::Unchanged, |(port, (source, in_progress))| {
             let work = match port.inner.work_stamp() {
@@ -279,7 +283,7 @@ impl Tick {
         #[cfg(not(unix))]
         let offer = Offer::Unchanged;
         self.stamp = can_skip.then_some(stamp).flatten();
-        let needs_work = !same || matches!(offer, Offer::Due);
+        let needs_work = same != Some(true) || matches!(offer, Offer::Due);
         #[cfg(unix)]
         let needs_work = needs_work || matches!(offer, Offer::Retry);
         self.observations
@@ -374,5 +378,60 @@ async fn command(
 }
 
 #[cfg(test)]
-#[path = "idle_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    fn logged(ticks: &[(Option<&'static str>, Option<bool>, Offer, bool)]) -> String {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        let mut seen = Observations::new();
+        seen.opened -= Duration::from_secs(60);
+        let opened = seen.opened;
+        tracing::subscriber::with_default(subscriber, || {
+            for (index, &(blocked, same, offer, skipped)) in ticks.iter().enumerate() {
+                seen.opened = if index + 1 == ticks.len() {
+                    opened
+                } else {
+                    tokio::time::Instant::now()
+                };
+                seen.add(7, blocked, same, offer, skipped);
+            }
+        });
+        assert_eq!(seen.ticks, 0, "a closed window starts over");
+        assert!(seen.blocked.is_empty());
+        std::fs::read_to_string(log.path()).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_channel_that_missed_rest_logs_its_reasons() {
+        tokio::time::advance(Duration::from_secs(120)).await;
+        let rested = (None, Some(true), Offer::Unchanged, true);
+        assert_eq!(logged(&[rested, rested]), "");
+
+        let log = logged(&[
+            rested,
+            (Some("unsealed"), None, Offer::Unchanged, false),
+            (Some("unsealed"), Some(false), Offer::Due, false),
+            (Some("debt"), None, Offer::Unchanged, false),
+            (None, Some(false), Offer::Unchanged, false),
+            (None, None, Offer::Unchanged, false),
+            (None, None, Offer::Unchanged, false),
+            (None, Some(true), Offer::Due, false),
+        ]);
+        for field in [
+            "[tui_o] writer idle observations",
+            "channel=7 ticks=8 can_skip=5 stamp_skipped=1",
+            "offer_due=2 offer_retry=0 stamp_changed=1 stamp_unread=2",
+            "blocked={\"debt\": 1, \"unsealed\": 2}",
+        ] {
+            assert!(log.contains(field), "{field}: {log}");
+        }
+
+        #[cfg(unix)]
+        assert!(logged(&[(None, Some(true), Offer::Retry, false)]).contains("offer_retry=1"));
+    }
+}

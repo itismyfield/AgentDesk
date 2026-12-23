@@ -117,6 +117,7 @@ pub struct UnitDeriver {
     source: Option<SourceId>,
     classifier_prompts: HashMap<Option<SourceId>, OpenPrompts>,
     user_uploads: UserUploads,
+    started_bodies: HashSet<UnitKey>,
     owed_coords: Option<HashMap<OwedCoordKey, Option<SettledCoord>>>,
 }
 
@@ -148,6 +149,7 @@ impl UnitDeriver {
             source: None,
             classifier_prompts: HashMap::new(),
             user_uploads: UserUploads::default(),
+            started_bodies: HashSet::new(),
             owed_coords: None,
         }
     }
@@ -166,6 +168,13 @@ impl UnitDeriver {
             cards.restore(ledger);
         }
         self
+    }
+
+    pub(super) fn restore_started_bodies(
+        &mut self,
+        ledger: &crate::services::tui_o::store::ledger::LedgerState,
+    ) {
+        self.started_bodies = ledger.started_bodies(codex_async_key);
     }
 
     pub fn with_turn_summary(mut self, inputs: SummaryInputs) -> Self {
@@ -805,7 +814,8 @@ impl UnitDeriver {
         let identity_version = match projection {
             UnitProjection::Record(version) | UnitProjection::PhysicalEnd(version) => version,
         };
-        let normal = matches!(projection, UnitProjection::Record(_));
+        let normal = matches!(projection, UnitProjection::Record(_))
+            && !matches!(content, UnitContent::PayloadIfStarted(_));
         if self.cards.is_some()
             && unit_key.kind == UnitKind::Tool
             && unit_key.native_key.contains('#')
@@ -824,14 +834,7 @@ impl UnitDeriver {
             SealOutcome::First => {}
             SealOutcome::Repeat => return Vec::new(),
             // A later result for the same call keeps the first seal.
-            SealOutcome::Conflict
-                if unit_key.kind == UnitKind::ToolResult
-                    || (self.provider == ShadowProvider::Codex
-                        && unit_key.kind == UnitKind::Body
-                        && codex_async_key(&unit_key.native_key)) =>
-            {
-                return Vec::new();
-            }
+            SealOutcome::Conflict if unit_key.kind == UnitKind::ToolResult => return Vec::new(),
             SealOutcome::Conflict => {
                 let reason = format!("sealed unit {} reappeared changed", unit_key.native_key);
                 return vec![Derived::Blocked { reason }];
@@ -883,6 +886,11 @@ impl UnitDeriver {
             (UnitPlan::Excluded(reason), _, _) => Some(reason),
             (_, UnitKind::Body, UnitContent::Payload(text)) if is_no_reply_only(text) => {
                 Some("no_reply")
+            }
+            (_, _, UnitContent::PayloadIfStarted(_))
+                if !self.started_bodies.contains(&unit_key) =>
+            {
+                Some("pre_v14_codex_async_message")
             }
             _ => None,
         };
