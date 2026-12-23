@@ -346,8 +346,7 @@ impl Want {
     /// The recorded nonce when `body` is exactly, bare or in one paste block, the tagged frame this
     /// head's author and text rebuild under the name it shows, registered as that attempt's.
     fn nonce_in(&self, body: &str) -> Option<String> {
-        let at = body.find("[User: ")?;
-        let (header, _) = human_frame::parse(&body[at..])?;
+        let (header, _) = human_frame::parse(busy_inject::pasted_inner(body).unwrap_or(body))?;
         let (id, name) = (self.nonce.as_str(), header.name);
         let frame = human_frame::plain_inject("", &self.author, name, id, &self.text);
         (human_frame::history::registered(id, &self.key.0, &frame)
