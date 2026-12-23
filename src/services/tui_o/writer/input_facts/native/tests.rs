@@ -198,6 +198,53 @@ impl Fixture {
 
 pub(crate) mod terminal_tests;
 
+fn unanswered_input_then_notification(f: &Fixture) {
+    let own = f.register_as("own", "first", true);
+    f.receipt(&own, "u1", "first");
+    let body = "<task-notification>done</task-notification>";
+    let mut note = user("note", body);
+    note["origin"] = json!({"kind":"task-notification"});
+    f.append(&[
+        user("u1", "first"),
+        queue("enqueue", body),
+        queue("dequeue", ""),
+        note,
+    ]);
+}
+
+#[test]
+fn a_notification_turn_never_completes_an_unanswered_input() {
+    let reply = json!({"type":"assistant","uuid":"answer","sessionId":"parent","apiBlockIndex":0,
+        "message":{"id":"reply","stop_reason":"end_turn","content":[{"type":"text","text":"task done"}]}});
+    let refused = Fixture::new();
+    unanswered_input_then_notification(&refused);
+    refused.append(&[api_refusal()]);
+    let waiting = refused.analysis();
+    assert!(waiting.evidence.is_empty() && waiting.barriers.is_empty());
+    refused.append(&[reply.clone(), close()]);
+    let resumed = refused.analysis();
+    assert_eq!(resumed.evidence.len(), 1);
+    assert_eq!(resumed.evidence[0].disposition, Disposition::Executed);
+
+    drop(refused);
+    let f = Fixture::new();
+    unanswered_input_then_notification(&f);
+    f.append(&[reply, close()]);
+    f.analysis();
+    let registrations = f.history.native_evidence_registrations().unwrap();
+    let found = f.reopen().evidence(&registrations).unwrap();
+    let kinds: Vec<_> = found.iter().map(|e| &e.disposition).collect();
+    assert_eq!(kinds, [&Disposition::Cancelled]);
+}
+
+#[test]
+fn an_unanswered_notification_leaves_the_input_before_it_waiting() {
+    let f = Fixture::new();
+    unanswered_input_then_notification(&f);
+    let waiting = f.analysis();
+    assert!(waiting.evidence.is_empty() && waiting.barriers.is_empty());
+}
+
 #[test]
 fn native_8487_an_enqueue_without_content_keeps_its_fifo_slot_for_a_later_absorption() {
     let f = Fixture::new();
