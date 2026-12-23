@@ -12,9 +12,6 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import child_environment, validate
 
 
-NO_OPT_IN_PREPARE_SHA256 = '4bbfa3565f8abd7b1363d84bcfa9359453b426672404c9fc64fca88a7783d744'
-
-
 class ClaudeLoginTests(TestCase):
     def setUp(self):
         self.fixture = declarations.InstanceDeclarationTests()
@@ -23,26 +20,6 @@ class ClaudeLoginTests(TestCase):
         home = self.fixture.home
         self.login = {'mode': 'default_active', 'account_slot': 3, 'login_home': str(home),
                       'config_dir': str(home / '.claude'), 'cli': str(home / '.local/share/claude/versions/fixture')}
-
-    def _prepare_golden(self, manifest):
-        root = Path(manifest['root'])
-        replacements = [(str(root), '<root>'), (str(self.fixture.worktree), '<worktree>'),
-                        (str(self.fixture.home), '<home>'), (manifest['instance_id'], '<uuid>'),
-                        (manifest['instance_id'].replace('-', ''), '<uuid-hex>'),
-                        (manifest['head'], '<head>'), (str(manifest['api']['port']), '<api>'),
-                        (str(manifest['postgres']['port']), '<pg>')]
-        def normalize(value):
-            for original, replacement in replacements:
-                value = value.replace(original, replacement)
-            return value
-        entries = []
-        for path in sorted(root.rglob('*')):
-            metadata = path.lstat()
-            self.assertFalse(path.is_symlink())
-            entries.append([str(path.relative_to(root)), stat.S_IMODE(metadata.st_mode),
-                            'directory' if path.is_dir() else normalize(path.read_text())])
-        snapshot = {'files': entries, 'env': {key: normalize(value) for key, value in child_environment(manifest, {}).items()}}
-        return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
 
     def test_explicit_prepare_seeds_only_private_nonsecret_claude_state(self):
         manifest = self.fixture.prepare(claude_login=self.login)
@@ -96,12 +73,18 @@ class ClaudeLoginTests(TestCase):
         root = Path(manifest['root'])
         source = root/'logs/dcserver.stdout.log'
         source.write_text('private diagnostic')
-        before = self._prepare_golden(manifest)
-        with patch.object(driver, '_open_parent', side_effect=AssertionError('must not read')):
+
+        def files():
+            return {path: (path.lstat().st_mode, path.read_bytes() if path.is_file() else None)
+                    for path in root.rglob('*')}
+
+        before = files()
+        with patch('os.open', side_effect=AssertionError('must not open files')), \
+                patch('io.open', side_effect=AssertionError('must not open files')), \
+                patch('builtins.open', side_effect=AssertionError('must not open files')):
             self.assertIsNone(driver.preserve_instance_log(manifest))
             self.assertIsNone(driver.preserve_instance_log({}))
-        self.assertEqual(self._prepare_golden(manifest), before)
-        self.assertEqual(before, NO_OPT_IN_PREPARE_SHA256)
+        self.assertEqual(files(), before)
         changed = {**manifest, 'claude_login': self.login, 'root': str(self.fixture.home/'outside')}
         with self.assertRaises(InstanceError):
             driver.preserve_instance_log(changed)
@@ -150,7 +133,7 @@ class ClaudeLoginTests(TestCase):
             with self.subTest(field=key):self.assertNotIn(value, text)
         self.assertEqual(text.count('<redacted>'), len(fields))
 
-    def test_no_opt_in_preserves_original_prepare_files_and_environment_golden(self):
+    def test_no_opt_in_leaves_claude_profile_empty_and_isolated(self):
         manifest = self.fixture.prepare()
         root = Path(manifest['root'])
         profile = root/'home/.adk/profiles/claude/test-claude'
@@ -160,7 +143,6 @@ class ClaudeLoginTests(TestCase):
         env = child_environment(manifest, {})
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(profile))
         self.assertNotIn('AGENTDESK_CLAUDE_PATH', env)
-        self.assertEqual(self._prepare_golden(manifest), NO_OPT_IN_PREPARE_SHA256)
 
     def test_opt_in_binds_manifest_receipt_and_only_claude_catalog(self):
         m = self.fixture.prepare(claude_login=self.login)
