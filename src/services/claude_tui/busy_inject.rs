@@ -176,6 +176,40 @@ pub(crate) use screen::ModalScan;
 
 pub use screen::Screen;
 
+pub(crate) fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Screen> {
+    use crate::services::claude_tui::{
+        dialog::{DialogKind, session_dialog_kind},
+        startup_dialog::startup_dialog_at_bottom,
+    };
+    use crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES as SCAN_LINES;
+    use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
+    let pane = pane?;
+    if let Some(DialogKind::SessionPaused) = session_dialog_kind(session, path, pane) {
+        return Some(Screen::Modal {
+            branch: "session_dialog_kind",
+            matched_line: "Session paused",
+        });
+    }
+    if let Some(matched_line) =
+        startup_dialog_at_bottom(&strip_ansi_escape_sequences(pane), SCAN_LINES)
+    {
+        return Some(Screen::Modal {
+            branch: "startup_dialog_at_bottom",
+            matched_line,
+        });
+    }
+    let controls = ModalScan::Submit.measured_controls(pane);
+    if controls.selector
+        && let Some(matched_line) = controls.matched_line
+    {
+        return Some(Screen::Modal {
+            branch: "measured_controls",
+            matched_line,
+        });
+    }
+    None
+}
+
 pub(crate) fn confirm_sent(
     request: &Request<'_>,
     offset: u64,

@@ -1,4 +1,4 @@
-use crate::services::claude_tui::busy_inject::screen::Screen;
+use crate::services::claude_tui::busy_inject::{Screen, screen_refusal};
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::readiness::{self, Expiry};
@@ -237,41 +237,6 @@ fn submit_reserved(
         _ => TOUCHED.with(|slot| *slot.borrow_mut() = Some(reservation)),
     }
     result
-}
-
-pub(crate) fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Screen> {
-    use crate::services::claude_tui::{
-        busy_inject::ModalScan,
-        dialog::{DialogKind, session_dialog_kind},
-        startup_dialog::startup_dialog_at_bottom,
-    };
-    use crate::services::codex_tui::input::strip_ansi_escape_sequences;
-    use crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES as SCAN_LINES;
-    let pane = pane?;
-    if let Some(DialogKind::SessionPaused) = session_dialog_kind(session, path, pane) {
-        return Some(Screen::Modal {
-            branch: "session_dialog_kind",
-            matched_line: "Session paused",
-        });
-    }
-    if let Some(matched_line) =
-        startup_dialog_at_bottom(&strip_ansi_escape_sequences(pane), SCAN_LINES)
-    {
-        return Some(Screen::Modal {
-            branch: "startup_dialog_at_bottom",
-            matched_line,
-        });
-    }
-    let controls = ModalScan::Submit.measured_controls(pane);
-    if controls.selector
-        && let Some(matched_line) = controls.matched_line
-    {
-        return Some(Screen::Modal {
-            branch: "measured_controls",
-            matched_line,
-        });
-    }
-    None
 }
 
 #[cfg(test)]

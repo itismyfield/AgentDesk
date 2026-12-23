@@ -57,12 +57,7 @@ impl Adapter {
         }
         let blocked = move |session: &str, transcript: &std::path::Path, pane: &str| {
             if person {
-                crate::services::claude::herdr_turn::composer::screen_refusal(
-                    session,
-                    transcript,
-                    Some(pane),
-                )
-                .is_some()
+                busy_inject::screen_refusal(session, transcript, Some(pane)).is_some()
             } else {
                 busy_inject::modal(pane)
             }
