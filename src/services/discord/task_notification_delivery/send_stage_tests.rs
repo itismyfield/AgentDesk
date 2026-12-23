@@ -191,7 +191,7 @@ async fn a_relay_shutdown_flag_keeps_the_claimed_send_until_its_delivery_ends() 
     };
     let gates = gates();
     let handle = relay::spawn_stream_relay(matched, Arc::new(Relayed(channel, gates.clone())));
-    assert!(handle.try_send_frame("frame".into()));
+    assert!(handle.producer().try_send_frame("frame".into()));
     report(channel, "stage=before_send").await;
     let mut shutdown = Box::pin(handle.shutdown_with_result());
     let early = tokio::time::timeout(Duration::from_millis(50), &mut shutdown).await;

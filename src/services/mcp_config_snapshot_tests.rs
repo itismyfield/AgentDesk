@@ -2,8 +2,7 @@ use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
 
 fn configured_url() -> String {
-    let value: serde_json::Value =
-        serde_json::from_str(&claude_mcp_config_arg(None).unwrap()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&claude_mcp_config_arg().unwrap()).unwrap();
     value["mcpServers"]["fixture"]["url"]
         .as_str()
         .unwrap()

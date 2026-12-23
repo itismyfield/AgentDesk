@@ -281,7 +281,6 @@ impl Fixture {
                         effort,
                         None,
                         0,
-                        None,
                     )
                 })
             });

@@ -5,7 +5,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Decision } from "../../api/decisions";
 import DecisionsPage from "./DecisionsPage";
 import { decisionFixture } from "./decisionFixtures";
 
@@ -43,16 +42,16 @@ function respond(call: Call): Reply | Promise<Reply> {
   if (server.answer) return server.answer(call);
   if (!server.authenticated) return refusal(403, "user_session_required");
   if (path.endsWith("/opinions")) return [201, { recorded: true, event_id: "e-1" }];
-  choose(call.body.option_ordinal, "dashboard");
+  choose(call.body.option_ordinals ?? [call.body.option_ordinal], "dashboard");
   return [201, { recorded: true, lifecycle: server.decision.lifecycle, selection: server.decision.selection }];
 }
 
-function choose(ordinal: number, source: string) {
-  const label = server.decision.options[ordinal - 1].label;
-  server.decision = decisionFixture({
-    lifecycle: "selecting", selectable: false,
-    selection: { ordinal, label, selected_at: "2026-12-22T01:00:00Z", source },
-  } satisfies Partial<Decision>);
+function choose(ordinals: number[], source: string) {
+  const label = ordinals.map((ordinal) => server.decision.options[ordinal - 1].label).join(", ") || null;
+  server.decision = {
+    ...server.decision, lifecycle: "selecting", selectable: false,
+    selection: { ordinals, label, selected_at: "2026-12-22T01:00:00Z", source },
+  };
 }
 
 beforeEach(() => {
@@ -153,7 +152,7 @@ it("offers another try when the owner rejects the device, and sends nothing", as
 
 it("shows the answer that was recorded first when Discord won the race", async () => {
   server.answer = () => {
-    choose(2, "discord");
+    choose([2], "discord");
     server.detail = () => refusal(400, "unavailable");
     return [409, { error: "taken", code: "conflict", context: { reason: "already_selected", selection: server.decision.selection } }];
   };
@@ -214,7 +213,7 @@ it("stays locked when the detail is closed and opened again while an answer is b
   await click(button("링크 미리보기를 끌까요?"));
   await until(() => expect(radios()).toHaveLength(2));
   expect([...radios()].map((radio) => radio.disabled)).toEqual([true, true]);
-  choose(1, "dashboard");
+  choose([1], "dashboard");
   await act(async () => reply([201, { recorded: true, lifecycle: "selecting", selection: server.decision.selection }]));
   await until(() => expect(document.querySelector('[aria-label="고른 답"]')).not.toBeNull());
   expect(writes()).toHaveLength(1);
@@ -258,8 +257,31 @@ it("keeps the page usable when only the list fails, and says when a link is dead
   await until(() => expect(text()).toContain("이 결정을 찾지 못했어요."));
 });
 
-it("lists settled decisions with what was chosen", async () => {
-  choose(1, "discord");
+it.each([
+  { press: "이대로 결정", picks: [1, 0], ordinals: [2, 1] },
+  { press: "이대로 결정", picks: [0, 1, 0], ordinals: [2] },
+  { press: "추천대로", picks: [], ordinals: [2] },
+  { press: "모두 제외", picks: [], ordinals: [] },
+])("records several options at once: $press $picks", async ({ press, picks, ordinals }) => {
+  const [first, second] = server.decision.options;
+  server.decision = decisionFixture({ multiple: true, options: [first, { ...second, recommended: true }] });
+  const boxes = () => document.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
+  await open("/decisions?id=d-1");
+  await until(() => expect(boxes()).toHaveLength(2));
+  expect(button("이대로 결정").disabled).toBe(true);
+  for (const index of picks) await click(boxes()[index]);
+  await click(button(press));
+  await until(() => expect(boxes()).toHaveLength(0));
+  expect(writes().map((call) => call.body)).toEqual([{ option_ordinals: ordinals }]);
+  expect(document.querySelectorAll('[aria-label="고른 답"]')).toHaveLength(ordinals.length);
+  expect(text().includes("모두 제외했어요")).toBe(ordinals.length === 0);
+});
+
+it.each([
+  { ordinals: [1], shown: "전부 끄기 · ada" },
+  { ordinals: [], shown: "모두 제외 · ada" },
+])("lists settled decisions with what was chosen: $shown", async ({ ordinals, shown }) => {
+  choose(ordinals, "discord");
   await open("/decisions?view=past");
-  await until(() => expect(text()).toContain("전부 끄기 · ada"));
+  await until(() => expect(text()).toContain(shown));
 });

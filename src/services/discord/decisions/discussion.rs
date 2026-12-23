@@ -23,9 +23,10 @@ pub(in crate::services::discord) async fn component(
     let ack = click.defer_ephemeral(ctx).await;
     let answer = match select(click, &data.shared).await {
         Ok(Selection::Recorded) => "선택을 기록했습니다.".to_owned(),
-        Ok(Selection::Previous(ordinal, label)) => {
-            format!("이미 기록된 선택은 {ordinal}번 「{label}」입니다.")
+        Ok(Selection::Undecided) => {
+            "아직 확정 전입니다. 목록에서 고른 뒤 `이대로 결정`을 눌러 주세요.".to_owned()
         }
+        Ok(Selection::Previous(held)) => format!("이미 기록된 선택은 {held}입니다."),
         Ok(Selection::Refused) => "이 요청에서는 선택을 받을 수 없습니다.".to_owned(),
         Err(error) => {
             tracing::warn!(%error, interaction = %click.id, "decision selection not recorded");
@@ -41,7 +42,8 @@ pub(in crate::services::discord) async fn component(
 #[derive(Debug, PartialEq)]
 pub(super) enum Selection {
     Recorded,
-    Previous(i16, String),
+    Undecided,
+    Previous(String),
     Refused,
 }
 
@@ -69,15 +71,34 @@ pub(super) async fn select(
     let Some(index) = index.filter(|_| starter) else {
         return Ok(Selection::Refused);
     };
+    let open = request.lifecycle == Lifecycle::Open;
+    let picks = match (&click.data.kind, index) {
+        _ if !request.multiple => vec![index as i16 + 1],
+        (discord::ComponentInteractionDataKind::StringSelect { values }, 0) if open => {
+            let draft: Result<Vec<i16>, _> = values.iter().map(|value| value.parse()).collect();
+            store::draft(pool, request.request_id, &draft?).await?;
+            runtime::wake();
+            return Ok(Selection::Undecided);
+        }
+        (_, 1) if open && request.draft.is_empty() => return Ok(Selection::Undecided),
+        (_, 0 | 1) => request.draft.clone(),
+        (_, 2) => (1..)
+            .zip(&request.options)
+            .filter_map(|(n, option)| option.recommended.then_some(n))
+            .collect(),
+        (_, 3) => Vec::new(),
+        _ => return Ok(Selection::Refused),
+    };
     let input = (by(&click.user), Source::Discord(click.id.get()));
-    Ok(match admit(pool, &request, input, Some(index), "").await? {
+    let admission = admit(pool, &request, input, Some(&picks), "").await?;
+    Ok(match admission {
         Admission::Recorded(_) => Selection::Recorded,
-        Admission::AlreadySelected(ordinal) => {
-            let option = request
-                .options
-                .get(usize::try_from(ordinal - 1)?)
-                .ok_or("decision option unavailable")?;
-            Selection::Previous(ordinal, option.label.clone())
+        Admission::AlreadySelected(held) if request.multiple => {
+            Selection::Previous(publication::names(&request, &held))
+        }
+        Admission::AlreadySelected(held) => {
+            let label = &request.options[held[0] as usize - 1].label;
+            Selection::Previous(format!("{}번 「{label}」", held[0]))
         }
         _ => Selection::Refused,
     })
@@ -107,9 +128,9 @@ async fn record(
         return Ok(());
     }
     let source = Source::Discord(message.id.get());
-    let index = classify(request, said);
+    let picks = classify(request, said);
     let input = (by(&message.author), source);
-    admit(pool, request, input, index, &message.content).await?;
+    admit(pool, request, input, picks.as_deref(), &message.content).await?;
     Ok(())
 }
 
@@ -145,13 +166,18 @@ pub(super) async fn catch_up(
     Ok(())
 }
 
-pub(super) fn classify(request: &RequestRow, said: &str) -> Option<usize> {
-    let number = said.strip_suffix('번').unwrap_or(said);
-    (request.options.iter().enumerate()).position(|(index, option)| {
-        number == (index + 1).to_string()
-            || said == option.label
-            || option.key.as_deref() == Some(said)
-    })
+pub(super) fn classify(request: &RequestRow, said: &str) -> Option<Vec<i16>> {
+    let pick = |said: &str| -> Option<i16> {
+        let number = said.strip_suffix('번').unwrap_or(said);
+        (1..).zip(&request.options).find_map(|(n, option)| {
+            (number == n.to_string() || said == option.label || option.key.as_deref() == Some(said))
+                .then_some(n)
+        })
+    };
+    match request.multiple {
+        true => said.split(',').map(|part| pick(part.trim())).collect(),
+        false => Some(vec![pick(said)?]),
+    }
 }
 
 fn by(user: &discord::User) -> (u64, &str) {
@@ -162,7 +188,7 @@ pub(crate) async fn admit(
     pool: &PgPool,
     request: &RequestRow,
     ((actor, name), source): ((u64, &str), Source),
-    index: Option<usize>,
+    picks: Option<&[i16]>,
     said: &str,
 ) -> Result<Admission, Error> {
     let title = &request.title;
@@ -171,12 +197,13 @@ pub(crate) async fn admit(
         request.request_ref,
         author_name(name, actor)
     );
-    let text = match index {
-        Some(index) => {
-            let option = request
-                .options
-                .get(index)
-                .ok_or("decision option unavailable")?;
+    let text = match picks {
+        Some(picks) if request.multiple => {
+            let names = publication::names(request, picks);
+            format!("[사용자 결정 {asked}] {title} → 선택: {names}")
+        }
+        Some(picks) => {
+            let option = &request.options[picks[0] as usize - 1];
             let chance = publication::recommendation(option.recommendation_percent);
             format!(
                 "[사용자 결정 {asked}] {title} → 선택: {} ({chance})",
@@ -186,8 +213,7 @@ pub(crate) async fn admit(
         None if request.record_only => said.to_string(),
         None => format!("[사용자 의견 {asked}] {title} → 선택지 밖 의견: {said}"),
     };
-    let ordinal = index.map(|index| index as i16 + 1);
-    let admission = store::admit(pool, request, (actor, source), ordinal, &text).await?;
+    let admission = store::admit(pool, request, (actor, source), picks, &text).await?;
     if matches!(admission, Admission::Recorded(_)) {
         runtime::wake();
     }
