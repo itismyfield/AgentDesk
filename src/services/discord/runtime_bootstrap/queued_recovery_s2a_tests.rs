@@ -392,7 +392,7 @@ async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_o
     let (scratch, path) = owner_file(&shared, kept.get()).await;
     attempted(&scratch, Some(queued(kept.get(), 1)), None).await;
     let before = std::fs::read(&path).unwrap();
-    register_candidates(&shared, &provider, vec![]);
+    register_candidates(&shared, &provider, Default::default());
     let owner_work = shared.remaining_restart_work(RestartWork::Owner);
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     restore_queued_work(&http, &shared, &provider).await;
