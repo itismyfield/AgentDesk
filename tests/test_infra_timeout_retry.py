@@ -205,7 +205,7 @@ except KeyboardInterrupt:
         self.assertIn("decision=no-op:unknown", self.run_classifier())
 
     def test_cancelled_windows_retry_requires_actions_timeout_evidence(self):
-        self.job.update(name="Script checks runner",
+        self.job.update(name="Script checks runner (windows)",
                         check_run_url="https://api.github.com/repos/offline/repo/check-runs/812")
         self.assertIn("decision=no-op:unknown", self.run_classifier())
         self.log += "##[error]The job exceeded the maximum execution time of 12 minutes.\n"
@@ -215,20 +215,20 @@ except KeyboardInterrupt:
 
     def test_timed_out_windows_job_retries_once(self):
         self.attempt["conclusion"] = self.latest["conclusion"] = "timed_out"
-        self.job.update(name="Script checks runner", conclusion="timed_out")
+        self.job.update(name="Script checks runner (windows)", conclusion="timed_out")
         self.assertIn("decision=rerun-requested:infra", self.run_classifier(dry_run=False))
         self.assertIn("decision=no-op:attempt-cap", self.run_classifier(attempt=2))
         self.assertEqual(sum(call[:2] == ["run", "rerun"] for call in self.calls), 1)
 
     def test_timeout_retry_is_blocked_by_an_independent_failure(self):
-        self.job.update(name="Script checks runner", conclusion="timed_out")
+        self.job.update(name="Script checks runner (windows)", conclusion="timed_out")
         other = dict(id=902, name="Script checks runner (guards)", conclusion="failure")
         self.jobs.append(other)
         self.write("worker.log", "FAILED_CHECKS: Postgres migration checksum guard\n")
         self.assertIn("decision=no-op:independent-failure", self.run_classifier(dry_run=False))
         self.assertFalse((self.directory / "rerun").exists())
         other["name"] = "CI required"
-        self.write("worker.log", "Script checks: scripts: failure\n")
+        self.write("worker.log", "Script checks: scripts_windows: failure\n")
         self.assertIn("decision=would-rerun:infra", self.run_classifier())
 
     def test_explicit_timeout_retries_unless_regression(self):

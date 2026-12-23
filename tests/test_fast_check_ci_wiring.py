@@ -92,7 +92,7 @@ PR_SCRIPT_TOOLS_SETUP = {
     "scripts_guards": _pr_script_tool_setup("shellcheck"),
     "scripts_contracts": _pr_script_tool_setup("zsh"),
 }
-FAST_CHECKS = ("fake_e2e", "lint", *sorted(SCRIPT_JOBS), "dashboard", "test_non_lib")
+FAST_CHECKS = ("fake_e2e", "lint", *sorted(SCRIPT_JOBS.keys() - {"scripts_windows"}), "dashboard", "test_non_lib")
 PR_NEXTEST_WIRING = "scripts/ci/pr_nextest_wiring.rb"
 PR_NEXTEST_WORKER = "scripts/ci/nextest-pr-worker.sh"
 RUNNER_MEMORY_OBSERVER_NAMES = {
@@ -1507,7 +1507,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(mutated)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "protected step inventory changed; expected index [10]",
+                    "protected step inventory changed; expected index [8]",
                     result.stderr,
                 )
 
@@ -2237,7 +2237,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertFalse(eval_step_if(inner_setup["if"], disabled))
         self.assertTrue(eval_step_if(clear["if"], disabled))
         self.assert_hosted_sccache_reset(clear["run"])
-        for job_id in ("rust_build", "lint", "test_non_lib", "scripts"):
+        for job_id in ("rust_build", "lint", "test_non_lib", "scripts", "scripts_windows"):
             name = "Setup sccache for lib inventory" if job_id == "scripts" else "Setup sccache"
             steps = jobs[job_id]["steps"]
             index = next(i for i, step in enumerate(steps) if step.get("name") == name)
@@ -2286,7 +2286,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             env = {**workflow["env"], **job.get("env", {}), **step.get("env", {})}
             prefixes = ("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST")
             key_envs.add(tuple(sorted((k, str(v)) for k, v in env.items() if k.startswith(prefixes))))
-        shared = {"rust_build", "lint", "test_non_lib", "scripts"}
+        shared = {"rust_build", "lint", "test_non_lib", "scripts", "scripts_windows"}
         self.assertEqual(users, {(path.name, job) for path in (PR_WORKFLOW, MAIN_WORKFLOW) for job in shared}
                          | {(FAKE_WORKFLOW.name, "test"), (LINUX_WARM_WORKFLOW.name, "linux_cache_warm")})
         self.assertEqual(len(key_envs), 1, "a differing CARGO/RUST env changes the rust-cache key and misses silently")
@@ -2371,14 +2371,14 @@ class FastCheckCiWiringTests(unittest.TestCase):
         budget = sum(step.get("timeout-minutes", 0) for step in warm["steps"])
         self.assertGreaterEqual(warm["timeout-minutes"], budget + 30)
         for path in (PR_WORKFLOW, MAIN_WORKFLOW):
-            job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["scripts"]
+            job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["scripts_windows"]
             run = next(step for step in job["steps"] if step.get("name") == "Run script checks")
             for name in ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"):
                 self.assertEqual(run["env"][name], warm["env"][name])
 
     def test_pr_script_checks_restore_the_archive_only_on_github_hosted_runners(self) -> None:
         for name, job_id, _, _, step in self.shared_target_archive_steps():
-            if name == PR_WORKFLOW.name and job_id in ("rust_build", "scripts"):
+            if name == PR_WORKFLOW.name and job_id in ("rust_build", "scripts", "scripts_windows"):
                 with self.subTest(job=job_id):
                     for environment in ("github-hosted", "self-hosted"):
                         self.assertEqual(eval_step_if(step.get("if"), {"runner.environment": environment}), environment == "github-hosted")

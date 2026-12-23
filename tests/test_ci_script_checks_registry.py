@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -45,7 +46,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Operator routine scripts must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'Repo agent contract files must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'External toolchain draft/approval/smoke tests (#4555)'),
-    ('cargo', 'Windows GNU workspace compile'),
+    ('windows', 'Windows GNU workspace compile'),
     ('guards', 'Crate split equivalence check tests'),
     ('guards', 'await_holding_lock ratchet guard'),
     ('guards', 'Durable frontier writer per-file call-site allowlist (#5071)'),
@@ -277,16 +278,18 @@ class ScriptCheckRegistry(unittest.TestCase):
                     self.assertNotIn("ran fixture first", stray.stdout)
 
     def test_checks_overlap_without_mixing_output_except_inside_one_serial_group(self) -> None:
-        meet = ('touch "$PWD/{me}"\nfor _ in $(seq 200); do [ ! -e "$PWD/{peer}" ] || break; sleep 0.1; done\n'
-                'test -e "$PWD/{peer}"\n')
+        meet = {"one": 'echo here > meet-one\nread -r _ < meet-two\n',
+                "two": 'read -r _ < meet-one\necho here > meet-two\n'}
         alone = '# serial-group: shared-port\nmkdir "$PWD/busy"\nsleep 0.3\nrmdir "$PWD/busy"\n'
-        report = 'echo "ran {me}"\necho "error {me}" >&2\ntouch "$TMPDIR/own"\ntest "$(ls "$TMPDIR")" = own\n'
+        report = 'echo "ran {me}"\necho "error {me}" >&2\ntouch "$TMPDIR/own"\ntest "$(ls "$TMPDIR")" = own\nrm "$TMPDIR/own"\n'
         with tempfile.TemporaryDirectory(prefix="script-check-parallel-") as tmp:
             root = Path(tmp)
             checks = runner_root(root)
             names = ("one", "two", "three", "four")
+            for name in meet:
+                os.mkfifo(root / f"meet-{name}")
             for index, me in enumerate(names):
-                body = alone if index > 1 else meet.format(me=me, peer=names[1 - index])
+                body = meet.get(me, alone)
                 (checks / f"00{index}0-{me}.sh").write_text(
                     f'if run_check guards "{me}"; then\n{body}{report.format(me=me)}fi\n')
             done = run_runner(root, "--shard", "guards")
@@ -295,6 +298,35 @@ class ScriptCheckRegistry(unittest.TestCase):
             invalid = run_runner(root, "--shard", "guards", SCRIPT_CHECK_JOBS="0")
             self.assertNotEqual(invalid.returncode, 0)
             self.assertNotIn("ran one", invalid.stdout)
+
+    def test_failure_is_logged_while_an_earlier_check_still_hangs(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-hang-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            os.mkfifo(root / "release")
+            (checks / "0010-hang.sh").write_text(
+                'if run_check guards "hang"; then\necho "hang waits" >&2\nread -r _ < release\necho "ran hang"\nfi\n')
+            (checks / "0020-broken.sh").write_text(
+                'if run_check guards "broken"; then\necho "ran broken"\n'
+                'echo "FAIL: test_broken (fixture.Tests.test_broken)" >&2\nexit 5\nfi\n')
+            with subprocess.Popen(["bash", str(root / RUNNER), "--shard", "guards"], cwd=root, env=clean_env(),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
+                assert run.stderr is not None
+                release = os.open(root / "release", os.O_RDWR)
+                watchdog = threading.Timer(30, os.write, (release, b"go\n"))
+                watchdog.start()
+                wanted = {"hang waits", "FAIL: test_broken (fixture.Tests.test_broken)"}
+                while wanted and (line := run.stderr.readline()):
+                    wanted.discard(line.rstrip("\n"))
+                logged_while_hanging = watchdog.is_alive()
+                watchdog.cancel()
+                os.write(release, b"go\n")
+                stdout, _ = run.communicate(timeout=60)
+                os.close(release)
+            self.assertTrue(logged_while_hanging)
+            self.assertEqual(run.returncode, 5, stdout)
+            self.assertEqual([line for line in stdout.splitlines() if line.startswith("ran ")],
+                             ["ran hang", "ran broken"])
 
     def test_shard_runs_all_checks_after_failure_and_reports_every_failure(self) -> None:
         with tempfile.TemporaryDirectory(prefix="script-check-failures-") as tmp:
@@ -380,7 +412,9 @@ class ScriptCheckRegistry(unittest.TestCase):
 
             unrelated = run_runner(root, "--shard", "guards", **pull_request("src/unrelated.rs"))
             self.assertEqual(ran(unrelated), ["ran source"])
-            self.assertIn("skipped: 입력 변경 없음 (", unrelated.stdout)
+            order = [unrelated.stdout.index(text) for text in
+                     ("ran source", "=== fixture self-test ===", "skipped: 입력 변경 없음 (")]
+            self.assertEqual(order, sorted(order))
             for changed in ("fixture/inputs/nested/a.py", "scripts/helper.py"):
                 with self.subTest(changed=changed):
                     selected = run_runner(root, "--shard", "guards", **pull_request(changed))
