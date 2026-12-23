@@ -166,9 +166,6 @@ pub(super) fn record_observed_external_turn_lease(
             crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
         hosted_source: prompt.hosted_source.clone(),
     };
-    // Capture the RECORDED lease (with its stamped generation) so the caller's
-    // later `clear_observed_external_turn_lease_if_current` matches the exact
-    // stored identity and never clobbers a newer turn's lease.
     let lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
         &prompt.provider,
         &prompt.tmux_session_name,
@@ -185,30 +182,6 @@ pub(super) fn record_observed_external_turn_lease(
         "observed TUI-direct input as already-submitted external turn"
     );
     lease
-}
-
-/// Clear the external-input turn lease recorded by
-/// [`record_observed_external_turn_lease`] for THIS observation, if it is still
-/// the current lease (exact match).
-///
-/// Used by the `<task-notification>` edit-repeat path (#3075 codex P1 #2): a
-/// repeat records a fresh lease before card resolution but then early-returns,
-/// skipping the normal bridge-tail / lease-guard cleanup. Without this, that
-/// stale non-`Unassigned` lease would block session-bound / bridge-tail delivery
-/// (`session_relay_sink::session_bound_external_lease_blocks_delivery`). The
-/// exact-match guard means a newer turn that reused the same
-/// provider/session/channel after we recorded ours is left untouched.
-pub(super) fn clear_observed_external_turn_lease_if_current(
-    prompt: &ObservedTuiPrompt,
-    channel_id: ChannelId,
-    lease: &ExternalInputRelayLease,
-) -> bool {
-    crate::services::tui_prompt_dedupe::clear_external_input_relay_lease_if_matches(
-        &prompt.provider,
-        &prompt.tmux_session_name,
-        channel_id.get(),
-        lease,
-    )
 }
 
 pub(super) fn external_input_relay_binding(
