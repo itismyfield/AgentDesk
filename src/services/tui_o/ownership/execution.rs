@@ -250,6 +250,9 @@ pub async fn read_observation_on(
             ));
         }
         tx.rollback().await.map_err(ReadError::postgres)?;
+        session_host::adopted::standing(&record)
+            .await
+            .map_err(|why| ReadError::temporary(format!("adopted session is not proven: {why}")))?;
         return Ok(Some(Arc::new(OwnerPermit {
             pool: runtime_pool.clone(),
             identity,

@@ -155,7 +155,7 @@ async fn seed_external(
     pool: Option<&sqlx::PgPool>,
 ) {
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
-    use crate::services::session_host::adopted;
+    use crate::services::session_host::{adopted, herdr_registry};
     let (Some(pool), Some(local)) = (pool, snapshot.configured_id()) else {
         return;
     };
@@ -179,7 +179,7 @@ async fn seed_external(
     for record in bound {
         snapshot.adopt_external_thread(&record, kind);
         if adopted::by_nonce(provider.as_str(), &record.execution_nonce).is_none() {
-            adopted::register(record);
+            adopted::register(record, herdr_registry::adopted_pane, pool);
         }
     }
 }
@@ -388,6 +388,20 @@ fn remember_installed(
     }
 }
 
+async fn proven_external(channels: &[u64]) -> std::collections::HashSet<u64> {
+    let mut proven = std::collections::HashSet::new();
+    for &channel in channels {
+        if let Some(record) = crate::services::session_host::adopted::by_channel(channel)
+            && crate::services::session_host::adopted::standing(&record)
+                .await
+                .is_ok()
+        {
+            proven.insert(channel);
+        }
+    }
+    proven
+}
+
 /// true when a full read would reproduce the installed view, so idle ticks skip its tx.
 fn settled(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
@@ -396,6 +410,7 @@ fn settled(
     local: &str,
     shadow: ShadowProvider,
     authority: &Authority,
+    proven: &std::collections::HashSet<u64>,
 ) -> bool {
     let view = snapshot.execution(channel);
     let Some((executor, generation)) = &authority.owner else {
@@ -427,7 +442,7 @@ fn settled(
         });
     let local_intact = installed
         && match &authority.binding {
-            Some(_) if authority.external => true,
+            Some(_) if authority.external => proven.contains(&channel),
             Some(binding) => {
                 execution::validate_local(provider.as_str(), channel, local, binding).is_ok()
             }
@@ -479,10 +494,13 @@ impl Settled {
         else {
             return false;
         };
+        let proven = proven_external(&channels).await;
         if channels.len() != self.0.len()
             || !channels.iter().all(|&channel| {
                 self.0.get(&channel).is_some_and(|authority| {
-                    settled(&snapshot, provider, channel, &local, shadow, authority)
+                    settled(
+                        &snapshot, provider, channel, &local, shadow, authority, &proven,
+                    )
                 })
             })
         {
@@ -534,12 +552,15 @@ pub(super) async fn refresh(
         }
         _ => None,
     };
+    let proven = proven_external(&channels).await;
     let stable = |channel| {
         authority
             .as_ref()
             .and_then(|all| all.get(&channel))
             .zip(local.as_ref().ok())
-            .is_some_and(|(row, local)| settled(&snapshot, provider, channel, local, shadow, row))
+            .is_some_and(|(row, local)| {
+                settled(&snapshot, provider, channel, local, shadow, row, &proven)
+            })
     };
     let mut changed = Vec::new();
     for channel in channels {

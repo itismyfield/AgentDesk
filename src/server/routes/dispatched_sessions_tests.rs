@@ -2572,10 +2572,16 @@ fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
                 cwd: "/work",
                 record: &record,
             };
-            adopt_external_pg(&pool, row, || true)
+            adopt_external_pg(&pool, row, async { Ok(()) })
                 .await
                 .unwrap()
                 .unwrap();
+            let find_pane = session_host::herdr_registry::adopted_pane;
+            assert!(session_host::adopted::register(
+                record.clone(),
+                find_pane,
+                &pool
+            ));
             let read =
                 || execution::read_observation(&pool, "claude", THREAD, EXTERNAL_NODE, || Ok(true));
 
@@ -2634,7 +2640,9 @@ async fn a_pane_of_a_managed_execution_is_never_adopted_pg() {
         record: &record,
     };
     assert_eq!(
-        adopt_external_pg(&pool, row, || true).await.unwrap(),
+        adopt_external_pg(&pool, row, async { Ok(()) })
+            .await
+            .unwrap(),
         Err(AdoptRefusal::SourceBound)
     );
     pool.close().await;
@@ -2718,7 +2726,7 @@ fn adopted_parent_child_output_exactly_once() {
                         cwd: "/work",
                         record: &record,
                     };
-                    adopt_external_pg(&pool, row, || true).await.unwrap()
+                    adopt_external_pg(&pool, row, async { Ok(()) }).await.unwrap()
                 }
             };
             let claim = |thread: u64| {
@@ -2745,7 +2753,7 @@ fn adopted_parent_child_output_exactly_once() {
             assert_eq!(adopt(&rival).await, Err(AdoptRefusal::SourceBound));
 
             let row = load_external_by_thread_pg(&pool, &THREAD.to_string()).await.unwrap().unwrap();
-            assert!(adopted::register(record.clone()));
+            assert!(adopted::register(record.clone(), session_host::herdr_registry::adopted_pane, &pool));
             let permit = execution::read_observation(&pool, "claude", THREAD, NODE, || Ok(true))
                 .await.ok().flatten().unwrap();
             let source = adopted::source_id(&record.external().unwrap().parent);

@@ -23,6 +23,12 @@ pub enum AdoptRefusal {
     SessionBound,
     #[error("this node already keeps output state for the thread")]
     ThreadHasOutput,
+    #[error("the thread is archived or locked")]
+    ThreadClosed,
+    #[error("the channel is not a public or private thread")]
+    NotAThread,
+    #[error("the thread could not be read again")]
+    ThreadUnreadable,
     #[error("the adoption record is incomplete")]
     Incomplete,
 }
@@ -37,6 +43,9 @@ impl AdoptRefusal {
             Self::SourceBound => "source_already_bound",
             Self::SessionBound => "session_already_bound",
             Self::ThreadHasOutput => "thread_has_output",
+            Self::ThreadClosed => "thread_closed",
+            Self::NotAThread => "not_a_thread",
+            Self::ThreadUnreadable => "channel_unreadable",
             Self::Incomplete => "adoption_incomplete",
         }
     }
@@ -52,12 +61,60 @@ pub struct AdoptRow<'a> {
 pub fn source_key(location: &HostedLocation) -> String {
     [
         location.execution_node.as_str(),
-        &location.endpoint_config_key,
         &location.socket_addr,
-        &location.named_session,
         &location.pane_id,
     ]
     .join("\u{1f}")
+}
+
+async fn lock_source(tx: &mut Transaction<'_, Postgres>, source: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('adk_external_source:' || $1::text, 9055))",
+    )
+    .bind(source)
+    .execute(&mut **tx)
+    .await
+    .map(drop)
+}
+
+pub async fn hold_bound_pg(
+    pool: &PgPool,
+    record: &HostedExecution,
+) -> Result<Option<Transaction<'static, Postgres>>, sqlx::Error> {
+    let (Some(adoption), Some(location)) = (record.external(), &record.location) else {
+        return Ok(None);
+    };
+    let identity = OwnerIdentity::new(&record.owner.provider, &record.owner.channel_id);
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await?;
+    sqlx::query("SET LOCAL lock_timeout = '2s'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('adk_external_source:' || $1::text, 9055))",
+    )
+    .bind(source_key(location))
+    .execute(&mut *tx)
+    .await?;
+    let stored: Option<Value> = sqlx::query_scalar(
+        "SELECT s.hosted_execution FROM sessions s
+         JOIN intake_session_owners o ON o.raw_channel_id = s.channel_id
+         WHERE s.channel_id = $1 AND s.external_source_key IS NOT NULL
+           AND o.provider = $2 AND o.owner_instance_id = $3 AND o.generation = $4
+           AND o.status = 'active'",
+    )
+    .bind(identity.raw_channel_id())
+    .bind(identity.provider())
+    .bind(&location.execution_node)
+    .bind(adoption.owner_generation)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let bound = matches!(
+        HostedRecord::decode(stored.as_ref()),
+        HostedRecord::Known(now) if now == *record && now.state == HostedState::Bound
+    );
+    Ok(bound.then_some(tx))
 }
 
 pub async fn lock_thread_claim(
@@ -148,7 +205,7 @@ async fn thread_refusal(
 pub async fn adopt_external_pg(
     pool: &PgPool,
     row: AdoptRow<'_>,
-    unused_here: impl FnOnce() -> bool,
+    usable: impl Future<Output = Result<(), AdoptRefusal>> + Send,
 ) -> Result<Result<i64, AdoptRefusal>, sqlx::Error> {
     let record = row.record;
     let (Some(adoption), Some(location), true) = (
@@ -171,23 +228,27 @@ pub async fn adopt_external_pg(
         .await?;
     channel_custody_lock::lock(&mut tx, &identity).await?;
     lock_thread_claim(&mut tx, thread).await?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('adk_external_source:' || $1::text, 9055))",
-    )
-    .bind(&source)
-    .execute(&mut *tx)
-    .await?;
+    lock_source(&mut tx, &source).await?;
     lock_provider_session(&mut tx, &session).await?;
     if let Some(refusal) = thread_refusal(&mut tx, thread).await? {
         return Ok(Err(refusal));
     }
-    if !unused_here() {
-        return Ok(Err(AdoptRefusal::ThreadHasOutput));
+    if let Err(refusal) = usable.await {
+        return Ok(Err(refusal));
     }
-    if sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sessions WHERE external_source_key = $1)")
-        .bind(&source)
-        .fetch_one(&mut *tx)
-        .await?
+    if sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM sessions
+             WHERE hosted_execution ->> 'state' IN ('pending', 'bound')
+               AND hosted_execution #>> '{location,execution_node}' = $1
+               AND hosted_execution #>> '{location,socket_addr}' = $2
+               AND hosted_execution #>> '{location,pane_id}' = $3)",
+    )
+    .bind(&location.execution_node)
+    .bind(&location.socket_addr)
+    .bind(&location.pane_id)
+    .fetch_one(&mut *tx)
+    .await?
     {
         return Ok(Err(AdoptRefusal::SourceBound));
     }
@@ -259,6 +320,9 @@ pub async fn retire_external_on_tx(
         .await
         .map_err(database)?;
     lock_thread_claim(tx, identity.raw_channel_id())
+        .await
+        .map_err(database)?;
+    lock_source(tx, &source_key(location))
         .await
         .map_err(database)?;
     let updated = sqlx::query(

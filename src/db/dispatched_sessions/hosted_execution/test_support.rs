@@ -137,6 +137,7 @@ pub fn externally_owned(
     use crate::services::session_host::adopted;
     let transcript_path = transcript.display().to_string();
     let children = adopted::child_transcripts(&record.owner.provider, sid, transcript)
+        .unwrap()
         .iter()
         .map(|(agent, path)| adopted::pin_transcript(agent, path).unwrap())
         .collect();

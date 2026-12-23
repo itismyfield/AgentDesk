@@ -1,12 +1,16 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::contract::{HerdrTransport, ServerWitness};
 use super::model::{HerdrRequest, HerdrSnapshot, supported_herdr_server};
-use super::pane_probe::{self, EvidenceGap, HostOs, ProbeRequest, ProcessOs};
+use super::pane_probe::{
+    self, ActiveRecord, EvidenceGap, HostOs, ProbeRequest, ProcessOs, active_record,
+    codex_transcript, process_cwd,
+};
 use crate::db::dispatched_sessions::hosted_execution::record::ExpectedExecution;
+use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, unplaced::other_launch_marker};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::herdr_gate::{pane_processes, residue::snapshot_on};
@@ -202,7 +206,8 @@ impl ExternalProbe<'_> {
                 gap => ProbeRefusal::ProviderUnverified(format!("{gap:?}")),
             })
         };
-        let pid = expected("external")?.provider_process.pid;
+        let seen = expected("external")?.provider_process;
+        let pid = seen.pid;
         let argv = self
             .os
             .argv(pid)
@@ -215,12 +220,18 @@ impl ExternalProbe<'_> {
         let cwd = process_cwd(pid).ok_or(ProbeRefusal::TranscriptUnproven)?;
         let home = Home::of(&provider, &environ).ok_or(ProbeRefusal::TranscriptUnproven)?;
         let (provider_session_id, transcript) = match provider {
-            ProviderKind::Claude => claude_transcript(pid, &argv, &cwd, &home.0),
+            ProviderKind::Claude => {
+                let started = self
+                    .os
+                    .start(pid)
+                    .map_err(|_| ProbeRefusal::ProviderUnverified("start unreadable".into()))?;
+                claude_transcript(pid, started.wall_clock, &argv, &cwd, &home.0)
+            }
             _ => codex_transcript(pid, &home.0),
         }
         .ok_or(ProbeRefusal::TranscriptUnproven)?;
         let expected = expected(provider.as_str())?;
-        if expected.provider_process.pid != pid {
+        if expected.provider_process != seen {
             return Err(ProbeRefusal::ProviderUnverified("provider replaced".into()));
         }
         Ok(ExternalSession {
@@ -236,7 +247,9 @@ impl ExternalProbe<'_> {
 }
 
 fn launched_here(snapshot: &HerdrSnapshot, workspace_id: &str, tab_id: &str) -> bool {
-    let managed = |label: &str| other_launch_marker("", label);
+    let managed = |label: &str| {
+        other_launch_marker("", label) || parse_provider_and_channel_from_tmux_name(label).is_some()
+    };
     let workspaces = snapshot.workspaces.as_deref().unwrap_or_default();
     workspaces
         .iter()
@@ -315,24 +328,22 @@ fn argv_session(argv: &[String]) -> Option<String> {
 
 fn claude_transcript(
     pid: u32,
+    started: SystemTime,
     argv: &[String],
     cwd: &Path,
     home: &Path,
 ) -> Option<(String, PathBuf)> {
-    let record = std::fs::read(home.join("sessions").join(format!("{pid}.json"))).ok();
-    let recorded = match record {
-        Some(bytes) => {
-            let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-            if value["pid"].as_u64() != Some(u64::from(pid)) {
+    let named = argv_session(argv);
+    let session = match active_record(pid, Some(started), home) {
+        ActiveRecord::Absent => named?,
+        ActiveRecord::Unattributed => return None,
+        ActiveRecord::Session(session) => {
+            if named.is_some_and(|named| named != session) {
                 return None;
             }
-            Some(uuid::Uuid::parse_str(value["sessionId"].as_str()?).ok()?)
+            session
         }
-        None => None,
     };
-    let session = recorded
-        .map(|session| session.to_string())
-        .or_else(|| argv_session(argv))?;
     let transcript = crate::services::claude_tui::transcript_tail::claude_transcript_path(
         cwd,
         &session,
@@ -340,81 +351,4 @@ fn claude_transcript(
     )
     .ok()?;
     transcript.is_file().then_some((session, transcript))
-}
-
-fn codex_transcript(pid: u32, home: &Path) -> Option<(String, PathBuf)> {
-    let sessions = std::fs::canonicalize(home.join("sessions")).ok()?;
-    let rollouts: BTreeSet<PathBuf> = open_files(pid)?
-        .into_iter()
-        .filter(|path| path.starts_with(&sessions))
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
-        })
-        .collect();
-    let mut parents = rollouts.into_iter().filter_map(|path| {
-        let mut first = String::new();
-        let file = std::fs::File::open(&path).ok()?;
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(file), &mut first).ok()?;
-        let meta: serde_json::Value = serde_json::from_str(&first).ok()?;
-        let payload = &meta["payload"];
-        if meta["type"] != "session_meta" || payload["source"].get("subagent").is_some() {
-            return None;
-        }
-        let session = uuid::Uuid::parse_str(payload["id"].as_str()?).ok()?;
-        Some((session.to_string(), path))
-    });
-    let parent = parents.next()?;
-    parents.next().is_none().then_some(parent)
-}
-
-#[cfg(target_os = "linux")]
-fn process_cwd(pid: u32) -> Option<PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
-}
-
-#[cfg(target_os = "linux")]
-fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
-    let entries = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
-    Some(
-        entries
-            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
-            .collect(),
-    )
-}
-
-#[cfg(not(target_os = "linux"))]
-fn process_cwd(pid: u32) -> Option<PathBuf> {
-    lsof_names(pid, &["-d", "cwd"])?.pop()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
-    lsof_names(pid, &[])
-}
-
-#[cfg(not(target_os = "linux"))]
-fn lsof_names(pid: u32, extra: &[&str]) -> Option<Vec<PathBuf>> {
-    use crate::services::process;
-    use std::process::{Command, Stdio};
-    let mut command = Command::new("lsof");
-    command
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-Fn"])
-        .args(extra)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    process::configure_child_process_group(&mut command);
-    let child = command.spawn().ok()?;
-    let output =
-        process::wait_with_output_timeout(child, Duration::from_secs(5), "external session files")
-            .ok()?;
-    let listed = String::from_utf8(output.stdout).ok()?;
-    Some(
-        listed
-            .lines()
-            .filter_map(|line| line.strip_prefix('n'))
-            .map(PathBuf::from)
-            .collect(),
-    )
 }

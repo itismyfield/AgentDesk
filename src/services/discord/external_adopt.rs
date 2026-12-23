@@ -19,14 +19,15 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
-use crate::services::herdr_launch::{HerdrLaunchEndpoint, retire};
+use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::adopted::AdoptedStanding;
 use crate::services::session_host::herdr::external_probe::{
     ExternalSession, ExternalTarget, ProbeRefusal,
 };
 use crate::services::session_host::herdr_gate::{HerdrGateRefusal, close_execution_fence};
 use crate::services::session_host::surface_policy::VerifiedSurface;
-use crate::services::session_host::{TerminationFence, adopted, herdr_endpoints};
+use crate::services::session_host::{TerminationFence, adopted, herdr_endpoints, herdr_registry};
 use crate::services::tui_o::store::thread_children::ChildStore;
 use crate::services::tui_o::writer::host::{ChildStores, drained, process_readiness};
 use crate::services::tui_o::{cutover, store};
@@ -40,17 +41,28 @@ const ENDED: &str = "외부 세션이 끝나 이 스레드와의 연결을 해�
 
 pub const EXTERNAL_OWNED_NOTICE: &str = "이 스레드는 외부 세션에 연결되어 있어 AgentDesk가 초기화·재시작·종료하지 않습니다. 연결을 끊으려면 운영자가 `agentdesk herdr unbind`를 실행하세요.";
 
-pub async fn external_owned(shared: &SharedData, channel: ChannelId) -> bool {
+pub async fn external_owned(shared: &SharedData, channel: ChannelId) -> Result<bool, sqlx::Error> {
     if adopted::by_channel(channel.get()).is_some() {
-        return true;
+        return Ok(true);
     }
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return false;
-    };
-    external::thread_is_external_pg(pool, &channel.to_string())
-        .await
-        .unwrap_or(false)
+    match shared.pg_pool.as_ref() {
+        Some(pool) => external::thread_is_external_pg(pool, &channel.to_string()).await,
+        None => Ok(false),
+    }
 }
+
+pub async fn external_refusal(shared: &SharedData, channel: ChannelId) -> Option<&'static str> {
+    match external_owned(shared, channel).await {
+        Ok(false) => None,
+        Ok(true) => Some(EXTERNAL_OWNED_NOTICE),
+        Err(error) => {
+            tracing::warn!(%channel, %error, "external ownership unreadable");
+            Some(OWNERSHIP_UNREAD_NOTICE)
+        }
+    }
+}
+
+const OWNERSHIP_UNREAD_NOTICE: &str = "이 채널이 외부 세션에 연결되어 있는지 확인하지 못해 아무것도 바꾸지 않았습니다. 잠시 후 다시 시도하세요.";
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -197,12 +209,6 @@ async fn place(
             let read = guild_channel(&http, thread).await?;
             let parent = VerifiedSurface::checked_parent(&read)
                 .ok_or_else(|| Refusal::new(409, "not_a_thread", thread))?;
-            if read
-                .thread_metadata
-                .is_none_or(|state| state.archived || state.locked)
-            {
-                return Err(Refusal::new(409, "thread_closed", thread));
-            }
             (Some(read), ChannelId::new(parent))
         }
     };
@@ -228,7 +234,7 @@ async fn place(
             created: false,
         });
     }
-    if !matches!(parent.kind, ChannelType::Text | ChannelType::News) {
+    if parent.kind != ChannelType::Text {
         return Err(Refusal::new(409, "parent_unsupported", parent.id));
     }
     let directory = session.cwd.file_name().unwrap_or_default();
@@ -269,6 +275,31 @@ impl Place {
                 .all(|entry| *entry.key() != thread && *entry.value() != thread)
     }
 
+    async fn usable(&self) -> Result<(), AdoptRefusal> {
+        let read = guild_channel(&self.http, self.thread.id);
+        let thread = match tokio::time::timeout(LOCK_WAIT, read).await {
+            Ok(Ok(thread)) => thread,
+            _ => return Err(AdoptRefusal::ThreadUnreadable),
+        };
+        if !matches!(
+            thread.kind,
+            ChannelType::PublicThread | ChannelType::PrivateThread
+        ) || VerifiedSurface::checked_parent(&thread) != Some(self.parent.id.get())
+        {
+            return Err(AdoptRefusal::NotAThread);
+        }
+        if thread
+            .thread_metadata
+            .is_none_or(|state| state.archived || state.locked)
+        {
+            return Err(AdoptRefusal::ThreadClosed);
+        }
+        match self.unused_here() {
+            true => Ok(()),
+            false => Err(AdoptRefusal::ThreadHasOutput),
+        }
+    }
+
     async fn discard(self) {
         if self.created {
             let archived = EditThread::new().archived(true).locked(true);
@@ -302,6 +333,7 @@ fn adoption_record(
             .map_err(|error| Refusal::new(409, "transcript_unreadable", error))
     };
     let children = adopted::child_transcripts(provider.as_str(), sid, &session.transcript)
+        .map_err(|error| Refusal::new(409, "children_unreadable", error))?
         .iter()
         .map(|(agent, path)| pin(agent, path))
         .collect::<Result<_, _>>()?;
@@ -376,7 +408,7 @@ pub async fn adopt(
             return Err(refusal);
         }
     };
-    let connected = connect(&place.shared, &session.provider, &committed).await;
+    let connected = connect(&place.shared, pool, &session.provider, &committed).await;
     Ok(json!({
         "ok": true,
         "connected": connected,
@@ -398,7 +430,7 @@ async fn commit(
         cwd: &session.cwd.to_string_lossy(),
         record: &record,
     };
-    match external::adopt_external_pg(pool, row, || place.unused_here()).await {
+    match external::adopt_external_pg(pool, row, place.usable()).await {
         Ok(Ok(_)) => Ok(record),
         Ok(Err(refusal)) => Err(refusal.into()),
         Err(error) => {
@@ -413,6 +445,7 @@ async fn commit(
 
 async fn connect(
     shared: &Arc<SharedData>,
+    pool: &PgPool,
     provider: &ProviderKind,
     record: &HostedExecution,
 ) -> bool {
@@ -420,7 +453,7 @@ async fn connect(
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
         _ => RuntimeHandoffKind::CodexTui,
     };
-    adopted::register(record.clone());
+    adopted::register(record.clone(), herdr_registry::adopted_pane, pool);
     let selected = cutover::boot_snapshot()
         .is_some_and(|snapshot| snapshot.adopt_external_thread(record, kind));
     let Some(channel) = channel_of(record).filter(|_| selected) else {
@@ -603,35 +636,21 @@ pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &Pr
         let Some(channel) = channel_of(&held) else {
             continue;
         };
-        let Ok((row, record)) = adopted_row(pool, channel).await else {
+        let Ok((_, record)) = adopted_row(pool, channel).await else {
             continue;
         };
         if record.state != HostedState::Bound || record.execution_nonce != held.execution_nonce {
             continue;
         }
-        let cause = match retire::prove(&row).await {
-            Ok(proof) if proof.ended => UnbindCause::Ended,
-            Ok(_) if conversation_moved(record).await => UnbindCause::Moved,
-            _ => continue,
+        let cause = match adopted::standing(&record).await {
+            Ok(AdoptedStanding::Ended) => UnbindCause::Ended,
+            Ok(AdoptedStanding::Moved) => UnbindCause::Moved,
+            Ok(AdoptedStanding::Live) | Err(_) => continue,
         };
         if let Err(refusal) = unbind(shared, pool, channel, cause).await {
             tracing::warn!(%channel, ?cause, ?refusal, "adopted session not released yet");
         }
     }
-}
-
-async fn conversation_moved(record: HostedExecution) -> bool {
-    tokio::task::spawn_blocking(move || {
-        let (location, adoption) = (record.location.as_ref()?, record.external()?);
-        let key = Some(location.endpoint_config_key.as_str());
-        let pane = ExternalTarget::Pane(&location.pane_id);
-        let (_, now) = herdr_endpoints()
-            .probe_external(key, pane, &record.execution_nonce)
-            .ok()?;
-        Some(now.provider_session_id != adoption.provider_session_id)
-    })
-    .await
-    .is_ok_and(|moved| moved == Some(true))
 }
 
 #[cfg(test)]

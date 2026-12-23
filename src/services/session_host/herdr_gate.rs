@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
+use super::adopted::{AdoptedPane, AdoptedStanding};
 use super::herdr::contract::{
     self, CloseEffect, ForegroundProcesses, HerdrTransport, ServerWitness, WriteAdmission,
 };
@@ -71,6 +72,8 @@ pub enum HerdrGateRefusal {
     MutationBusy,
     ExecutionClosing,
     ExternalOwned,
+    ConversationUnproven,
+    ConversationMoved,
 }
 
 /// What one server reports of the recorded pane: a reading for a reconnect or a retire, never an
@@ -288,7 +291,7 @@ struct PaneGate {
     pane: String,
     nonce: String,
     logical_key: String,
-    adopted_server: Option<String>,
+    adopted: Option<HostedExecution>,
     expected: Option<ExpectedExecution>,
     read_restore: fn(&dyn HerdrTransport, &HerdrEndpoint) -> RestoreResume,
     evidence: Result<ExistingMutationEvidence, Unverified>,
@@ -420,9 +423,7 @@ impl HerdrTarget {
             pane: location.pane_id.clone(),
             nonce: stored.execution_nonce.clone(),
             logical_key: stored.owner.logical_key.clone(),
-            adopted_server: stored
-                .external()
-                .map(|adoption| adoption.server_identity.clone()),
+            adopted: stored.external().is_some().then(|| stored.clone()),
             expected: stored.expected.clone(),
             read_restore: read_restore_off,
             evidence,
@@ -799,6 +800,22 @@ impl HerdrTarget {
     }
 }
 
+impl AdoptedPane for HerdrTarget {
+    fn standing(&self) -> Result<AdoptedStanding, String> {
+        let gate = &self.0;
+        let live = gate.restore_witness(Mutation::Cancel).and_then(|witness| {
+            gate.verify_pane_within(&witness, CONFIRM_WINDOW)?;
+            gate.verify_conversation()
+        });
+        match live {
+            Ok(()) => Ok(AdoptedStanding::Live),
+            Err(HerdrGateRefusal::ConversationMoved) => Ok(AdoptedStanding::Moved),
+            Err(_) if self.provider_absent() == Ok(true) => Ok(AdoptedStanding::Ended),
+            Err(refusal) => Err(format!("{refusal:?}")),
+        }
+    }
+}
+
 /// The close of `pane`; every close this gate sends is built here.
 pub(crate) fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
     next_call(
@@ -1095,6 +1112,7 @@ impl PaneGate {
         }
         let witness = self.restore_witness(mutation)?;
         self.verify_pane(&witness)?;
+        self.verify_conversation()?;
         Ok(Judged {
             witness,
             mutation,
@@ -1102,8 +1120,27 @@ impl PaneGate {
         })
     }
 
+    fn verify_conversation(&self) -> Result<(), HerdrGateRefusal> {
+        let Some(record) = &self.adopted else {
+            return Ok(());
+        };
+        let now = || {
+            let sid = record.external()?.provider_session_id.as_str();
+            let pid = record.expected.as_ref()?.provider_process.pid;
+            let root = super::adopted::provider_root(record)?;
+            let provider = &record.owner.provider;
+            let now = pane_probe::current_conversation(provider, pid, root.parent()?, sid)?;
+            Some(now == sid)
+        };
+        match now() {
+            Some(true) => Ok(()),
+            Some(false) => Err(HerdrGateRefusal::ConversationMoved),
+            None => Err(HerdrGateRefusal::ConversationUnproven),
+        }
+    }
+
     fn refuse_external_close(&self) -> Result<(), HerdrGateRefusal> {
-        match self.adopted_server {
+        match self.adopted {
             Some(_) => Err(HerdrGateRefusal::ExternalOwned),
             None => Ok(()),
         }
@@ -1127,10 +1164,10 @@ impl PaneGate {
         if mutation == Mutation::Terminate {
             self.refuse_external_close()?;
         }
-        if let Some(adopted) = &self.adopted_server {
+        if let Some(adoption) = self.adopted.as_ref().and_then(HostedExecution::external) {
             self.adopted_marker_absent()?;
             let witness = self.policy_witness(mutation)?;
-            return match witness.identity_text() == *adopted {
+            return match witness.identity_text() == adoption.server_identity {
                 true => Ok(witness),
                 false => Err(HerdrGateRefusal::ServerChanged),
             };
@@ -1165,7 +1202,7 @@ impl PaneGate {
                 socket_addr: self.endpoint.socket_path().to_string_lossy().into_owned(),
                 herdr_session: self.endpoint.herdr_session().into(),
             };
-            let issue = match self.adopted_server {
+            let issue = match self.adopted {
                 Some(_) => ExistingMutationPermit::issue_adopted,
                 None => ExistingMutationPermit::issue,
             };
@@ -1197,7 +1234,7 @@ impl PaneGate {
             transport: self.transport.as_ref(),
             next_id: &self.next_id,
             pane: &self.pane,
-            external: self.adopted_server.is_some(),
+            external: self.adopted.is_some(),
         };
         reads.provider_on(
             &expected.binding_provider,
@@ -1270,7 +1307,7 @@ impl PaneGate {
         if !request_matches(judged.mutation, &request) || judged.mutation == Mutation::Terminate {
             return Ok(refused("herdr_judgment_request_mismatch"));
         }
-        if self.adopted_server.is_some()
+        if self.adopted.is_some()
             && judged.mutation == Mutation::Cancel
             && !matches!(&request, HerdrRequest::PaneSendKeys { keys, .. } if keys.as_slice() == ["esc"])
         {
@@ -1287,14 +1324,23 @@ impl PaneGate {
                 })
             });
         }
-        let mut last = self
-            .last_sent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *last = (last.0 + 1, Some(judged.witness.clone()));
-        drop(last);
-        let outcome = self.transport.call_with_witness(&call, &judged.witness);
-        contract::mutation_result(&call, outcome, &self.pane)
+        let write = || {
+            let mut last = self
+                .last_sent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *last = (last.0 + 1, Some(judged.witness.clone()));
+            drop(last);
+            self.transport.call_with_witness(&call, &judged.witness)
+        };
+        let outcome = match &self.adopted {
+            Some(record) => super::adopted::write_while_bound(record, write),
+            None => Some(write()),
+        };
+        match outcome {
+            Some(outcome) => contract::mutation_result(&call, outcome, &self.pane),
+            None => Ok(refused("external_session_not_bound")),
+        }
     }
 }
 

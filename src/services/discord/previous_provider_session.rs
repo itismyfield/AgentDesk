@@ -409,7 +409,10 @@ pub async fn expire_before_resume(
         return Ok(false);
     };
     #[cfg(unix)]
-    if super::external_adopt::external_owned(shared, channel).await {
+    if !matches!(
+        super::external_adopt::external_owned(shared, channel).await,
+        Ok(false)
+    ) {
         return Ok(false);
     }
     let pool = shared.pg_pool.as_ref();

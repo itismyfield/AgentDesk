@@ -144,9 +144,9 @@ pub(super) async fn managed_reset_refusal(
 ) -> Option<String> {
     #[cfg(unix)]
     if (reset_provider_state || recreate_tmux)
-        && super::external_adopt::external_owned(shared, channel_id).await
+        && let Some(refusal) = super::external_adopt::external_refusal(shared, channel_id).await
     {
-        return Some(super::external_adopt::EXTERNAL_OWNED_NOTICE.to_owned());
+        return Some(refusal.to_owned());
     }
     let kills = reset_provider_state && provider.uses_managed_tmux_backend();
     if !(kills || recreate_tmux) {

@@ -203,8 +203,23 @@ pub fn read_rollout_session_meta(path: &Path) -> Option<RolloutSessionMeta> {
     session_meta_from_header(std::fs::File::open(path).ok()?)
 }
 
-pub fn descendants(root: &Path, session_id: &str) -> Vec<(String, PathBuf)> {
+pub fn descendants(root: &Path, session_id: &str) -> std::io::Result<Vec<(String, PathBuf)>> {
     let rollouts = cached_indexed_rollouts(root);
+    let headers: HashMap<_, _> = rollouts
+        .iter()
+        .map(|rollout| (rollout.path.as_path(), rollout.meta.is_some()))
+        .collect();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if is_rollout_jsonl(&path) && headers.get(path.as_path()) != Some(&true) {
+                std::fs::File::open(&path)?.read(&mut [0; 1])?;
+            }
+        }
+    }
     let mut held = vec![session_id.to_owned()];
     let mut found = Vec::new();
     let mut next = 0;
@@ -221,7 +236,7 @@ pub fn descendants(root: &Path, session_id: &str) -> Vec<(String, PathBuf)> {
             }
         }
     }
-    found
+    Ok(found)
 }
 
 pub fn rollout_is_subagent(path: &Path) -> bool {

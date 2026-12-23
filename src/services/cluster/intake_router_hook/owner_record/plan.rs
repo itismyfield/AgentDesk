@@ -227,20 +227,31 @@ pub(crate) async fn replan_stale(
     replan_held(pool, id, &context).await
 }
 
-pub(crate) async fn release_held_on_tx(
+async fn settle_held_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
-    notice: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<i64>, sqlx::Error> {
     let held: Vec<(i64, i64)> = sqlx::query_as("SELECT d.id,d.routing_receipt_id FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.routing_state='held' AND r.replay_disposition='registered_not_started' ORDER BY d.id FOR UPDATE OF d")
         .bind(id.provider()).bind(id.raw_channel_id()).fetch_all(&mut **tx).await?;
-    let target = format!("channel:{}", id.raw_channel_id());
+    let mut settled = Vec::with_capacity(held.len());
     for (delivery, receipt) in held {
         crate::db::replay_disposition::write::withhold_owner_loss_on_tx(tx, receipt).await?;
         sqlx::query("UPDATE intake_outbox SET routing_state='superseded' WHERE id=$1")
             .bind(delivery)
             .execute(&mut **tx)
             .await?;
+        settled.push(delivery);
+    }
+    Ok(settled)
+}
+
+pub(crate) async fn release_held_on_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &OwnerIdentity,
+    notice: &str,
+) -> Result<(), sqlx::Error> {
+    let target = format!("channel:{}", id.raw_channel_id());
+    for delivery in settle_held_on_tx(tx, id).await? {
         let session = format!("routing-held:{delivery}");
         crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
             tx,
@@ -276,9 +287,7 @@ pub async fn retire_external(
         Ok(HostedCasOutcome::Stale) => return Ok(false),
         Err(error) => return Err(format!("{error:?}")),
     }
-    release_held_on_tx(&mut tx, &thread, notice)
-        .await
-        .map_err(failed)?;
+    settle_held_on_tx(&mut tx, &thread).await.map_err(failed)?;
     crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
         &mut tx,
         crate::services::message_outbox::OutboxMessage {

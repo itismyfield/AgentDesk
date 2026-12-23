@@ -5,6 +5,36 @@ use crate::services::tui_o::shadow::capture::file_identity;
 const CHILD_SCAN: Duration = Duration::from_secs(2);
 
 impl<B: BindingEvents> Sources<B> {
+    pub(in crate::services::tui_o::writer) fn unattached_children(
+        &mut self,
+        store: &ChannelStore,
+    ) -> Option<usize> {
+        let Some(record) = adopted::by_channel(self.channel) else {
+            return Some(0);
+        };
+        let adoption = record.external()?;
+        let bound = adopted::source_id(&adoption.parent);
+        let parent = renumbered::canonical(store.cursors(), &bound).ok()?;
+        let provider = &record.owner.provider;
+        let sid = &adoption.provider_session_id;
+        let mut missing = 0;
+        for (session_id, path) in adopted::child_transcripts(provider, sid, &parent.path).ok()? {
+            let (dev, ino) = file_identity(&std::fs::metadata(&path).ok()?);
+            let seen = SourceId {
+                session_id,
+                path,
+                dev,
+                ino,
+            };
+            let source = renumbered::canonical(store.cursors(), &seen).ok()?;
+            missing += usize::from(store.cursor(&source).is_none());
+        }
+        if missing > 0 {
+            self.child_scan = None;
+        }
+        Some(missing)
+    }
+
     pub(super) fn attach_children<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -23,11 +53,17 @@ impl<B: BindingEvents> Sources<B> {
         };
         let bound = adopted::source_id(&adoption.parent);
         let parent = renumbered::canonical(writer.store().cursors(), &bound).map_err(halt)?;
-        let children = adopted::child_transcripts(
+        let children = match adopted::child_transcripts(
             &record.owner.provider,
             &adoption.provider_session_id,
             &parent.path,
-        );
+        ) {
+            Ok(children) => children,
+            Err(error) => {
+                tracing::warn!(channel = self.channel, %error, "adopted child scan incomplete");
+                return Ok(());
+            }
+        };
         for (session_id, path) in children {
             let Ok(meta) = std::fs::metadata(&path) else {
                 continue;

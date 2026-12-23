@@ -354,11 +354,11 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
             cwd: "/work",
             record: &adopted,
         };
-        adopt_external_pg(&pool, row, || true)
+        adopt_external_pg(&pool, row, async { Ok(()) })
             .await
             .unwrap()
             .unwrap();
-        assert!(registered::register(adopted.clone()));
+        assert!(registered::register(adopted.clone(), |_| None, &pool));
         (db, pool, elsewhere)
     });
     let target = |pid, os: FakeOs| {

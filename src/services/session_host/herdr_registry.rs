@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use super::adopted::AdoptedPane;
 use super::herdr::contract::{
     HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed, WriteAdmission,
 };
@@ -86,6 +87,11 @@ type TestReads = (
     fn(&dyn HerdrTransport, &HerdrEndpoint) -> super::herdr::observe::RestoreResume,
     Arc<dyn super::herdr::pane_probe::ProcessOs>,
 );
+
+pub fn adopted_pane(record: &HostedExecution) -> Option<Arc<dyn AdoptedPane>> {
+    let target = registry().target(record)?;
+    Some(Arc::new(target))
+}
 
 pub struct HerdrRegistry {
     pub(super) endpoints: Vec<Registered>,
