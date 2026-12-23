@@ -498,3 +498,46 @@ fn a_cleared_input_owes_nothing_and_frees_its_number_a_day_later() {
         assert_eq!(left, cases.map(|case| (case, false, false, false)));
     });
 }
+
+#[test]
+fn a_clear_refuses_the_replay_of_a_number_its_dispatch_marker_held() {
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    use crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
+    let _root = TestRuntimeRootGuard::new();
+    let automatic = SYNTHETIC_KEY_BASE + 9_056;
+    let cases = ["marker", "queued", "delivered", "answered"];
+    run(async {
+        let mut left = Vec::new();
+        for (n, case) in cases.into_iter().enumerate() {
+            let channel = ChannelId::new(7_272_840 + n as u64);
+            let handle = queued(channel, vec![item(automatic); n.min(1)]).await;
+            let (at, marker) = (ctx(), intervention(automatic));
+            let (provider, token) = (&at.provider, &at.token_hash);
+            save_channel_pending_dispatch_marker(provider, token, channel, &marker, None).unwrap();
+            let cleared = handle.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let now = super::super::origin::now_ms();
+                if case == "delivered" {
+                    let key = owner.reserve(attempt(300), unit())?;
+                    drop(owner.arm(&key, now)?);
+                    owner.settle(&key, true, now)?;
+                } else if case == "answered" {
+                    let key = owner.reserve(attempt(300), unit())?;
+                    owner.retain_settled(&key, &[(automatic, "BelowFloor".into())], now)?;
+                    owner.clear_waiting()?;
+                }
+                let (fence, settled) = owner.capture_native_clear(&at, channel, |_| false)?;
+                let request = uuid::Uuid::new_v4();
+                owner.remove_native_clear(&at, channel, request, &fence, &settled)?;
+                let refused = owner.snapshot.closed.refusals();
+                let records = refused.filter(|r| r.names(automatic)).count();
+                let today = owner.replay_evidence(now)?.held.contains(&automatic);
+                let later = owner.replay_evidence(now + 86_460_000)?.held;
+                Ok((records, today, later.contains(&automatic)))
+            });
+            left.push((case, cleared.await.unwrap()));
+        }
+        let records = |case| usize::from(case != "delivered");
+        assert_eq!(left, cases.map(|case| (case, (records(case), true, false))));
+    });
+}
