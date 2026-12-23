@@ -253,15 +253,13 @@ fn stalls_output(alarm: &WriterAlarm) -> bool {
             | WriterAlarm::SchemaBlocked { .. }
             | WriterAlarm::LedgerViolation { .. }
             | WriterAlarm::Halted { .. }
-            | WriterAlarm::HaltedMissingSource { .. }
             | WriterAlarm::Unresolved { .. }
             | WriterAlarm::SpoolFull
             | WriterAlarm::BindingGap { .. }
             | WriterAlarm::BindingLogUnavailable { .. }
             | WriterAlarm::BindingPending { .. }
+            | WriterAlarm::BoundaryPending { .. }
             | WriterAlarm::RotationStalled { .. }
-            | WriterAlarm::SelectionMissing
-            | WriterAlarm::BindingMissing
             | WriterAlarm::WaitingTooLong { .. }
     )
 }
@@ -500,6 +498,7 @@ async fn enqueue_with_retry<F, Fut, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tui_o::shadow::SourceId;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
 
     const ALERT: u64 = 900;
@@ -685,6 +684,46 @@ mod tests {
         assert!(
             matches!(sent(&recorder).as_slice(), [(ALERT, text)] if text.contains("private ledger detail"))
         );
+    }
+
+    fn source() -> SourceId {
+        SourceId {
+            session_id: "private".into(),
+            path: "private.jsonl".into(),
+            dev: 1,
+            ino: 2,
+        }
+    }
+
+    #[test]
+    fn a_pending_boundary_without_an_operator_channel_sends_a_local_notice() {
+        let (alarms, recorder, _) = router(None);
+        alarms.raise(FAILING, WriterAlarm::BoundaryPending { source: source() });
+        assert!(
+            matches!(sent(&recorder).as_slice(), [(FAILING, text)] if text.contains("응답 전달") && !text.contains("private"))
+        );
+    }
+
+    #[test]
+    fn a_self_healed_missing_source_neither_notifies_nor_spends_the_halt_slot() {
+        let (alarms, recorder, health) = router(None);
+        alarms.raise(
+            FAILING,
+            WriterAlarm::HaltedMissingSource {
+                source: source(),
+                detail: "missing".into(),
+            },
+        );
+        alarms.halt_cleared(FAILING);
+        assert!(sent(&recorder).is_empty());
+        assert!(locked(&health.notifications).is_empty());
+        alarms.raise(
+            FAILING,
+            WriterAlarm::Halted {
+                detail: "writer recovery exhausted".into(),
+            },
+        );
+        assert!(matches!(sent(&recorder).as_slice(), [(FAILING, _)]));
     }
 
     #[test]

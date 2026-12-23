@@ -135,6 +135,9 @@ impl<I: HostIo> Hosted<'_, I> {
                 if transient && !retried {
                     self.alarms.resume_pending(channel, false);
                 }
+                if !*self.stopping.borrow() {
+                    hold(&self.alarms, self.channel, "writer recovery exhausted");
+                }
                 self.quarantine().await;
                 break;
             };
