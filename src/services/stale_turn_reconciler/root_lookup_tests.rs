@@ -105,6 +105,12 @@ async fn transport_unknown_warrant_vetoes_the_destructive_apply_and_reachable_re
     )
     .await;
 
+    sqlx::query("UPDATE sessions SET channel_id = $2 WHERE session_key = $1")
+        .bind(key)
+        .bind("5464101")
+        .execute(&pool)
+        .await
+        .unwrap();
     let liveness_probe = |_: &str, _: &str| IndependentLiveness::NoPane;
     let automatic_warrant = Some((
         Some(fixture.registry() as &dyn StaleSweepPort<AxisBSite>),
@@ -133,6 +139,47 @@ async fn transport_unknown_warrant_vetoes_the_destructive_apply_and_reachable_re
     );
 
     fixture.flip_to_reachable().unwrap();
+    {
+        let owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
+            5_464_101,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        assert_eq!(
+            reconcile_stale_turns_matching_with_warrant_pg(
+                &pool,
+                Some(key),
+                liveness_probe,
+                automatic_warrant,
+            )
+            .await
+            .unwrap()
+            .reconciled,
+            0
+        );
+        drop(owned);
+    }
+    for channel_id in [None, Some("0"), Some("adk-cc"), Some("5464101")] {
+        sqlx::query("UPDATE sessions SET channel_id = $2 WHERE session_key = $1")
+            .bind(key)
+            .bind(channel_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        if channel_id != Some("5464101") {
+            assert_eq!(
+                reconcile_stale_turns_matching_with_warrant_pg(
+                    &pool,
+                    Some(key),
+                    liveness_probe,
+                    automatic_warrant,
+                )
+                .await
+                .unwrap()
+                .reconciled,
+                0
+            );
+        }
+    }
     let released = reconcile_stale_turns_matching_with_warrant_pg(
         &pool,
         Some(key),

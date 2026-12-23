@@ -51,8 +51,6 @@ pub(in crate::services::discord) enum ReachabilityVerdict {
 /// receipt would have made the range `Reachable` instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum TransportUnknownEvidence {
-    /// A delivery lease for this incarnation was taken and never released.
-    UnreleasedDeliveryLease,
     /// The uncovered range spans a dcserver restart boundary (the crash window §-1.3b exists for).
     RestartBoundaryCrossed,
     /// A placeholder for the turn exists while its terminal receipt does not.

@@ -53,10 +53,6 @@ use runtime_stop::stop_judged_channel_runtime;
 pub struct PendingQueueSnapshot {
     pub queue_depth: usize,
     pub disk_present: Option<bool>,
-    // #3034: populated for diagnostics/observability; not read by the queue
-    // preservation check (which only compares depth + presence).
-    #[allow(dead_code)]
-    pub disk_path: Option<std::path::PathBuf>,
     /// #5176: the primary Discord message id of every queued intervention, in
     /// queue order. Depth alone told operators that a cancel lost "one item"
     /// and nothing else — not which user instruction vanished, and not whether
@@ -68,10 +64,6 @@ pub struct PendingQueueSnapshot {
 /// Drain scheduling and measured depth; unresolved runtimes and refused hydration have no depth.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PostCancelDrainOutcome {
-    // #3034: outcome flag retained for diagnostics; callers consume
-    // `queue_depth_after` as the API source of truth (see doc above).
-    #[allow(dead_code)]
-    pub scheduled: bool,
     pub queue_depth_after: Option<usize>,
 }
 
@@ -184,7 +176,7 @@ mod stale_sweep_witness_support {
 
             let transcript_path = temp_dir.path().join("transcript.jsonl");
             std::fs::write(&transcript_path, b"{}\n").map_err(|error| error.to_string())?;
-            let tmux_session_name = format!("AgentDesk-claude-{channel_id}");
+            let tmux_session_name = "AgentDesk-claude-adk-cc".to_owned();
             shared.tmux_watchers.insert(
                 ChannelId::new(channel_id),
                 TmuxWatcherHandle {
@@ -744,7 +736,6 @@ mod post_cancel_drain_tests {
                 .await;
         shared.mailboxes.remove_fixture_for_test(channel);
         assert_eq!(lost.queue_depth_after, None);
-        assert!(!lost.scheduled);
     }
 
     #[tokio::test]
@@ -780,7 +771,6 @@ mod post_cancel_drain_tests {
             "test_drain",
         )
         .await;
-        assert!(result.scheduled);
         assert_eq!(result.queue_depth_after, Some(1));
         assert_eq!(
             shared.dispatch.role_overrides.get(&channel).map(|v| *v),

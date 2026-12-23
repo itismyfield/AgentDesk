@@ -99,9 +99,9 @@ pub(crate) enum Origin {
 impl Origin {
     pub(crate) fn queued_head_ready(provider: &ProviderKind, channel: ChannelId) -> bool {
         let input = settings::channel(channel.get());
-        let supported = *provider == ProviderKind::Claude
-            || (input.settings.codex
-                && queued_provider::QueuedProvider::select(provider, input.id).is_some());
+        let supported = *provider == ProviderKind::Claude;
+        #[cfg(test)]
+        let supported = supported || (input.settings.codex && *provider == ProviderKind::Codex);
         !cfg!(windows)
             && supported
             && input.mode() != InjectMode::Off
@@ -123,8 +123,11 @@ pub(super) fn mode(channel_id: u64) -> InjectMode {
 }
 
 fn codex_enabled(channel_id: u64) -> bool {
-    settings::channel(channel_id).settings.codex
-        || live_intake_inject_covers(ChannelId::new(channel_id), None)
+    #[cfg(test)]
+    if settings::channel(channel_id).settings.codex {
+        return true;
+    }
+    live_intake_inject_covers(ChannelId::new(channel_id), None)
 }
 
 /// Who holds the channel at one read: the mailbox claim and the durable row.

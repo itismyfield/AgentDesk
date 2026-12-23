@@ -701,12 +701,14 @@ pub mod registry {
     }
 }
 
+#[cfg(all(any(test, feature = "test-support"), unix))]
 use crate::services::cluster::stream_relay::source_read_proof::SourceCertificate;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 #[derive(Default)]
 pub struct FrontierResetState {
     incarnation: u64,
     active_mutations: usize,
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     certificate: Option<SourceCertificate>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -757,6 +759,7 @@ impl FrontierResetState {
     ) -> u64 {
         let current = confirmed_end_offset.load(Ordering::Acquire);
         if current < end {
+            #[cfg(all(any(test, feature = "test-support"), unix))]
             self.certificate.take();
             confirmed_end_offset.store(end, Ordering::Release);
             if let Some(generation) = generation {
@@ -770,12 +773,16 @@ impl FrontierResetState {
     pub fn frontier_token(
         &mut self,
         confirmed_end_offset: &AtomicU64,
-        confirmed_end_generation_mtime_ns: &AtomicI64,
+        _confirmed_end_generation_mtime_ns: &AtomicI64,
     ) -> RelayFrontierToken {
         let committed_offset = confirmed_end_offset.load(Ordering::Acquire);
-        let generation = confirmed_end_generation_mtime_ns.load(Ordering::Acquire);
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         if self.certificate.as_ref().is_some_and(|certificate| {
-            !certificate.matches(committed_offset, generation, self.incarnation)
+            !certificate.matches(
+                committed_offset,
+                _confirmed_end_generation_mtime_ns.load(Ordering::Acquire),
+                self.incarnation,
+            )
         }) {
             self.certificate.take();
         }
@@ -808,6 +815,7 @@ impl FrontierResetState {
             .is_ok();
         if reset {
             self.incarnation = self.incarnation.wrapping_add(1);
+            #[cfg(all(any(test, feature = "test-support"), unix))]
             self.certificate.take();
             if let Some(generation) = generation {
                 before_generation();

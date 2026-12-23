@@ -25,6 +25,7 @@ pub trait StaleSweepPort<Site>: Sync {
         &'a self,
         session_key: &'a str,
         provider_name: &'a str,
+        channel_id: Option<&'a str>,
         site: Site,
     ) -> BoxFuture<'a, bool>;
 }

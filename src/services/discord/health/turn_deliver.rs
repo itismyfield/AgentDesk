@@ -82,6 +82,25 @@ enum StartAttempt {
     InvalidTarget(String),
 }
 
+impl StartAttempt {
+    fn delivery(
+        self,
+        inject_veto: &mut Option<String>,
+    ) -> Option<Result<HumanInputDelivery, HumanInputError>> {
+        Some(match self {
+            Self::Accepted(turn_id) => Ok(HumanInputDelivery::Queued {
+                turn_id,
+                reason: "accepted".to_string(),
+                inject_veto: inject_veto.take(),
+            }),
+            Self::Started(turn_id) => Ok(HumanInputDelivery::Started { turn_id }),
+            Self::Unavailable(error) => Err(HumanInputError::RuntimeUnavailable(error)),
+            Self::InvalidTarget(error) => Err(HumanInputError::InvalidTarget(error)),
+            Self::Busy => return None,
+        })
+    }
+}
+
 impl From<Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError>>
     for StartAttempt
 {
@@ -212,27 +231,13 @@ async fn deliver_with_ports<P: DeliveryPorts>(
         }
     }
     if owner_takes || ports.external_hold().await.is_none() {
-        match ports.try_start().await {
-            StartAttempt::Accepted(turn_id) => {
-                return Ok(HumanInputDelivery::Queued {
-                    turn_id,
-                    reason: "accepted".to_string(),
-                    inject_veto,
-                });
-            }
-            StartAttempt::Started(turn_id) => return Ok(HumanInputDelivery::Started { turn_id }),
-            StartAttempt::Unavailable(error) => {
-                return Err(HumanInputError::RuntimeUnavailable(error));
-            }
-            StartAttempt::InvalidTarget(error) => {
-                return Err(HumanInputError::InvalidTarget(error));
-            }
-            StartAttempt::Busy if owner_takes => {
-                return Err(HumanInputError::QueueRefused(
-                    "owner_admission_pending".into(),
-                ));
-            }
-            StartAttempt::Busy => {}
+        if let Some(delivery) = ports.try_start().await.delivery(&mut inject_veto) {
+            return delivery;
+        }
+        if owner_takes {
+            return Err(HumanInputError::QueueRefused(
+                "owner_admission_pending".into(),
+            ));
         }
     }
     let holder = ports.mailbox_holder().await;
@@ -246,23 +251,12 @@ async fn deliver_with_ports<P: DeliveryPorts>(
         (MailboxHolder::Nothing, Some(hold)) => hold.reason(),
         // A refused start with an empty slot is a session transition or a turn
         // that just ended; one more start attempt avoids queueing behind nothing.
-        (MailboxHolder::Nothing, None) => match ports.try_start().await {
-            StartAttempt::Accepted(turn_id) => {
-                return Ok(HumanInputDelivery::Queued {
-                    turn_id,
-                    reason: "accepted".to_string(),
-                    inject_veto,
-                });
+        (MailboxHolder::Nothing, None) => {
+            if let Some(delivery) = ports.try_start().await.delivery(&mut inject_veto) {
+                return delivery;
             }
-            StartAttempt::Started(turn_id) => return Ok(HumanInputDelivery::Started { turn_id }),
-            StartAttempt::Unavailable(error) => {
-                return Err(HumanInputError::RuntimeUnavailable(error));
-            }
-            StartAttempt::InvalidTarget(error) => {
-                return Err(HumanInputError::InvalidTarget(error));
-            }
-            StartAttempt::Busy => "session_transition",
-        },
+            "session_transition"
+        }
     };
     match ports.enqueue().await {
         Ok(turn_id) => Ok(HumanInputDelivery::Queued {
@@ -564,46 +558,73 @@ pub(crate) async fn deliver_with_reply(
     deliver_logged(registry, request, Some(reply)).await
 }
 
+struct DeliveryLog {
+    channel_id: u64,
+    provider: ProviderKind,
+    source: String,
+    origin_id: Option<String>,
+}
+
+impl DeliveryLog {
+    fn new(request: &HumanInputRequest) -> Self {
+        Self {
+            channel_id: request.channel_id.get(),
+            provider: request.provider.clone(),
+            source: request.source.clone(),
+            origin_id: request
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.pointer("/human_input/origin_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+        }
+    }
+
+    fn record(
+        self,
+        result: &Result<HumanInputDelivery, HumanInputError>,
+        inject: InjectObservation,
+    ) {
+        let Self {
+            channel_id,
+            provider,
+            source,
+            origin_id,
+        } = self;
+        let (outcome, turn_id, reason) = match result {
+            Ok(HumanInputDelivery::Started { turn_id }) => ("started", Some(turn_id.clone()), None),
+            Ok(HumanInputDelivery::Queued {
+                turn_id, reason, ..
+            }) => ("queued", Some(turn_id.clone()), Some(reason.clone())),
+            Ok(HumanInputDelivery::Injected { turn_id }) => ("injected", turn_id.clone(), None),
+            Ok(HumanInputDelivery::Unconfirmed { turn_id, detail }) => {
+                ("unconfirmed", turn_id.clone(), Some(detail.clone()))
+            }
+            Err(error) => ("refused", None, Some(error.kind().to_string())),
+        };
+        tracing::info!(
+            channel_id,
+            provider = provider.as_str(),
+            source = source.as_str(),
+            origin_id = origin_id.as_deref(),
+            turn_id = turn_id.as_deref(),
+            outcome,
+            reason = reason.as_deref(),
+            inject_veto = inject.veto,
+            inject_attempted = inject.attempted,
+            "human_input_delivery"
+        );
+    }
+}
+
 async fn deliver_logged(
     registry: &HealthRegistry,
     request: HumanInputRequest,
     reply: Option<ReplyObligation>,
 ) -> Result<HumanInputDelivery, HumanInputError> {
-    let channel_id = request.channel_id.get();
-    let provider = request.provider.clone();
-    let source = request.source.clone();
-    let origin_id = request
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.pointer("/human_input/origin_id"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
+    let log = DeliveryLog::new(&request);
     let (result, inject) = deliver_resolved(registry, request, reply).await;
-    // One line per delivery, keyed by ids only; the input text never reaches the log.
-    let (outcome, turn_id, reason) = match &result {
-        Ok(HumanInputDelivery::Started { turn_id }) => ("started", Some(turn_id.clone()), None),
-        Ok(HumanInputDelivery::Queued {
-            turn_id, reason, ..
-        }) => ("queued", Some(turn_id.clone()), Some(reason.clone())),
-        Ok(HumanInputDelivery::Injected { turn_id }) => ("injected", turn_id.clone(), None),
-        Ok(HumanInputDelivery::Unconfirmed { turn_id, detail }) => {
-            ("unconfirmed", turn_id.clone(), Some(detail.clone()))
-        }
-        // Only the error kind: router and runtime details are free text.
-        Err(error) => ("refused", None, Some(error.kind().to_string())),
-    };
-    tracing::info!(
-        channel_id,
-        provider = provider.as_str(),
-        source = source.as_str(),
-        origin_id = origin_id.as_deref(),
-        turn_id = turn_id.as_deref(),
-        outcome,
-        reason = reason.as_deref(),
-        inject_veto = inject.veto,
-        inject_attempted = inject.attempted,
-        "human_input_delivery"
-    );
+    log.record(&result, inject);
     result
 }
 
@@ -636,30 +657,15 @@ async fn deliver_resolved(
             return (Err(unavailable), InjectObservation::default());
         }
     };
-    let allowed = shared
-        .settings
-        .read()
-        .await
-        .allows_human_input(request.author_id);
-    if !allowed {
-        return (Err(HumanInputError::AuthorNotAllowed), Default::default());
+    if let Err(error) = authorize_on_shared(&shared, request.author_id).await {
+        return (Err(error), Default::default());
     }
     let prepared_herdr = match preflight::host(&shared, &request.provider, request.channel_id).await
     {
         Ok(prepared) => prepared,
         Err(error) => return (Err(error), Default::default()),
     };
-    let runtime = match shared.http.cached_serenity_ctx.get().cloned() {
-        None => Err("provider runtime is not ready".to_string()),
-        Some(ctx) => shared
-            .http
-            .cached_bot_token
-            .get()
-            .cloned()
-            .or_else(|| crate::services::discord::resolve_discord_token_by_hash(&shared.token_hash))
-            .map(|token| (ctx, token))
-            .ok_or_else(|| "provider token unavailable".to_string()),
-    };
+    let runtime = HealthRegistry::live_delivery_runtime(&shared).map_err(str::to_owned);
     let ports = LivePorts {
         shared,
         runtime,

@@ -47,18 +47,21 @@ pub(super) struct Overrides {
     pub(super) readers: Option<Arc<Readers>>,
     pub(super) forced: Option<(InjectMode, PathBuf)>,
     pub(super) queued_head: Option<bool>,
+    #[cfg(test)]
     pub(super) codex: bool,
 }
 
 pub(super) struct Channel {
+    #[cfg(test)]
     pub(super) id: u64,
     pub(super) settings: Overrides,
     pub(super) program: fn(Option<PathBuf>) -> PathBuf,
 }
 
-pub(super) fn channel(id: u64) -> Channel {
+pub(super) fn channel(_id: u64) -> Channel {
     let channel = Channel {
-        id,
+        #[cfg(test)]
+        id: _id,
         settings: Overrides {
             readers: Some(PROCESS.clone()),
             ..Overrides::default()

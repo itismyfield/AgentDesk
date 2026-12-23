@@ -1764,7 +1764,7 @@ async fn assert_row_keyed_force_kill_order(pool: &sqlx::PgPool) {
         session_key: &key,
         stored_provider: Some("claude"),
     };
-    let result = force_kill_turn_for_row::<Arc<HealthRegistry>>(
+    let result = force_kill_turn_for_row::<HealthRegistry>(
         None,
         &target,
         row,
@@ -1825,7 +1825,7 @@ async fn nameless_force_kill_refused_by_its_inflight_name_writes_nothing_pg() {
         };
         let kill = crate::services::turn_lifecycle::force_kill_turn;
         let lifecycle = kill(
-            Some(&registry),
+            Some(registry.as_ref()),
             &target,
             "operator cleanup",
             "force_kill_api",

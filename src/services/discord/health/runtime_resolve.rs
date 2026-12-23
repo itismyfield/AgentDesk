@@ -105,12 +105,19 @@ pub(super) async fn collect_provider_runtimes(
     provider_name: &str,
 ) -> Vec<(usize, Arc<SharedData>)> {
     let providers = registry.providers.lock().await;
-    providers
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| entry.name.eq_ignore_ascii_case(provider_name))
+    named_entries(&providers, provider_name)
         .map(|(index, entry)| (index, entry.shared.clone()))
         .collect::<Vec<_>>()
+}
+
+pub(super) fn named_entries<'a>(
+    entries: &'a [super::ProviderEntry],
+    provider: &'a str,
+) -> impl Iterator<Item = (usize, &'a super::ProviderEntry)> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(move |(_, entry)| entry.name.eq_ignore_ascii_case(provider))
 }
 
 async fn find_direct_channel_shared(

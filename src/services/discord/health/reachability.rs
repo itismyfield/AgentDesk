@@ -11,8 +11,6 @@
 //! * [`obligation`] — canonical `(generation, start, end, identity, reason)`
 //!   framing, checked against the golden
 //!   corpus in `tests/fixtures/relay_obligation/`.
-//! * [`divergence`] — row-coordinate ↔ resolved-coordinate identity comparison;
-//!   the only module that sees the inflight row's path (I14, comparison only).
 //!
 //! I14: nothing here may reach the inflight row — enforced by
 //! `scripts/check_reachability_row_independence.py` (lint, not a type proof).
@@ -22,7 +20,6 @@
 pub(in crate::services::discord) mod composite;
 pub(in crate::services::discord) mod coverage;
 pub(in crate::services::discord) mod discovery;
-pub(in crate::services::discord) mod divergence;
 pub(in crate::services::discord) mod ledger;
 pub(in crate::services::discord) mod ledger_ttl;
 pub(in crate::services::discord) mod obligation;

@@ -136,7 +136,8 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
                     channel_id: Some(channel),
                     tmux_name: if named { name.clone() } else { String::new() },
                 };
-                let result = stop_turn_preserving_queue(Some(&registry), &target, "p6asb").await;
+                let result =
+                    stop_turn_preserving_queue(Some(registry.as_ref()), &target, "p6asb").await;
 
                 let case = format!("{server:?} {host:?} named={named}");
                 let legacy = matches!(host, Mark::Absent);
