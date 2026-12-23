@@ -478,7 +478,13 @@ fn context_prefixed_relays_do_not_inherit_a_plain_frames_injection_history() {
     assert!(is_discord_relayed_user_prompt(&plain));
     assert_eq!(observe(&plain), PromptObservation::Ignored);
 
-    history::register(("claude", pane, "abcdef12", "7"), transcript.path(), 0, &plain).unwrap();
+    history::register(
+        ("claude", pane, "abcdef12", "7"),
+        transcript.path(),
+        0,
+        &plain,
+    )
+    .unwrap();
     assert!(!is_discord_relayed_user_prompt(&plain));
     assert_eq!(observe(&plain), PromptObservation::InjectedSteer);
     for prefix in [

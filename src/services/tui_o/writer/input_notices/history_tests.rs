@@ -187,7 +187,10 @@ fn replayed_attachment_with_a_recorded_suffix_emits_no_direct_input_notice() {
     let plain = human_frame::idle("ann", "7", "same body");
     let owner = ("claude", "notice-test-pane", "abcdef12", "7");
     history::register(owner, transcript.path(), 0, &plain).unwrap();
-    let replay = record("old-photo", &format!("[File uploaded] photo.png → /tmp/photo.png (24 bytes)\n{plain}"));
+    let replay = record(
+        "old-photo",
+        &format!("[File uploaded] photo.png → /tmp/photo.png (24 bytes)\n{plain}"),
+    );
     let mut projection = Projection::for_tests();
     assert!(project(&mut projection, &replay).unwrap().is_none());
     let direct = record("typed", "same body");
