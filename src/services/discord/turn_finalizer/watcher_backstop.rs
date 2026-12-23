@@ -699,7 +699,6 @@ mod tests {
                     turn_key,
                     ProviderKind::Codex,
                     watcher,
-                    None,
                     plan,
                     Some(deadline),
                 )
