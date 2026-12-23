@@ -203,6 +203,7 @@ async fn a2ui_openui_card_post_and_single_delivery() {
     assert_eq!(receipt["fallback"], true);
     assert!(receipt["message_ids"].as_array().unwrap().len() >= 3);
     for msg in &f.mock.lock().unwrap().sent[1..] {
+        assert_eq!(msg["flags"], 4);
         let content = msg["content"].as_str().unwrap();
         assert!(
             content.starts_with("-# 📇 카드 텍스트 보기") && content.encode_utf16().count() <= 2000
