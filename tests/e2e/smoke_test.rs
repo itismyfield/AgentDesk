@@ -168,7 +168,6 @@ github:
   sync_interval_minutes: 0
 data:
   dir: "{data}"
-  db_name: "test.sqlite"
 database:
   enabled: true
 "#,
@@ -1076,7 +1075,7 @@ mod fake_discord {
                 let mut test = Scenario::start_for(provider,
                     "restart",
                     json!({
-                        "first9379":{"answer":"result-one9379","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working9379","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
+                        "first9379":{"answer":"result-one9379","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working9379","modal":if provider == "claude" { "effort" } else { "approval" }},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
                         "second9379":{"answer":"result-two9379"},
                         "third9379":{"answer":"result-three9379"}
                     }),
@@ -1231,7 +1230,7 @@ mod fake_discord {
     async fn resume_and_busy_replay_deliver_once(provider: &'static str) {
         await_within(async{
             let t=Scenario::start_for(provider,"duplicate",json!({
-                "repeat9379":{"answer":"original9379","events":["user",{"hook":"UserPromptSubmit"},{"tool":{"duplicate":true}},{"stream":"running","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
+                "repeat9379":{"answer":"original9379","events":["user",{"hook":"UserPromptSubmit"},{"tool":{"duplicate":true}},{"stream":"running","modal":if provider == "claude" { "effort" } else { "approval" }},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
                 "busy9379":{"answer":"finished9379"}
             })).await;
             let event=t.send("repeat9379");
@@ -1243,6 +1242,7 @@ mod fake_discord {
             let busy=t.send("busy9379");
             t.mock.dispatch.send(busy.clone()).unwrap();
             t.queued(&busy).await;
+            t.assert_inputs(&["repeat9379"]);
             t.release();
             t.visible("finished9379").await;
             t.until("both turns completed",|| t.summaries()>=2).await;
@@ -1296,45 +1296,49 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_approval_dialog_holds_followup_pg() {
-        approval_dialog_holds_followup("claude").await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_approval_dialog_holds_followup_pg() {
-        approval_dialog_holds_followup("codex").await;
-    }
-
-    async fn approval_dialog_holds_followup(provider: &'static str) {
+    async fn fake_discord_claude_approval_dialog_delivers_followup_once_pg() {
         await_within(
             async {
-                let (opening, notice) = match provider {
-                    "codex" => (
-                        json!({"answer":"started9379","events":["user",{"hook":"UserPromptSubmit"},{"stream":"approval9379","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]}),
-                        "큐에 들어갔습니다",
-                    ),
-                    _ => (
-                        json!({"answer":"started9379","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"dialog",{"wait":"release","modal":true},"ready"]}),
-                        "큐에 들어갔습니다 · 승인 창 응답 대기",
-                    ),
-                };
                 let t = Scenario::start_for(
-                    provider,
+                    "claude",
                     "dialog",
                     json!({
-                        "approved9379":opening,
+                        "approved9379":{"answer":"started9379","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"dialog"]},
                         "pending9379":{"answer":"unblocked9379"}
                     }),
                 )
                 .await;
                 t.send("approved9379");
                 t.blocked().await;
-                if provider == "claude" {
-                    t.until("completed before dialog", || t.summaries() == 1)
-                        .await;
-                }
+                t.until("completed before dialog", || t.summaries() == 1)
+                    .await;
+                t.send("pending9379");
+                t.visible("unblocked9379").await;
+                t.assert_inputs(&["approved9379", "pending9379"]);
+                assert_eq!(t.count("unblocked9379"), 1);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_approval_dialog_holds_followup_pg() {
+        await_within(
+            async {
+                let t = Scenario::start_for(
+                    "codex",
+                    "dialog",
+                    json!({
+                        "approved9379":{"answer":"started9379","events":["user",{"hook":"UserPromptSubmit"},{"stream":"approval9379","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
+                        "pending9379":{"answer":"unblocked9379"}
+                    }),
+                )
+                .await;
+                t.send("approved9379");
+                t.blocked().await;
                 let pending = t.send("pending9379");
-                t.visible(notice).await;
+                t.visible("큐에 들어갔습니다").await;
                 t.queued(&pending).await;
                 t.assert_inputs(&["approved9379"]);
                 t.release();
@@ -1477,28 +1481,8 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_claude_consent_after_restart_pg() {
-        await_within(Scenario::consent_decision("claude", false), WAIT_CAP).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_claude_approve_consent_after_restart_pg() {
-        await_within(Scenario::consent_decision("claude", true), WAIT_CAP).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_codex_blank_pane_retains_unsent_input_pg() {
         codex_blank_pane().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_consent_after_restart_pg() {
-        await_within(Scenario::consent_decision("codex", false), WAIT_CAP).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_approve_consent_after_restart_pg() {
-        await_within(Scenario::consent_decision("codex", true), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -90,7 +90,6 @@ fn confirmation_at_bottom(capture: &str) -> Option<&str> {
         .then_some(body)
 }
 
-#[cfg(unix)]
 pub(crate) fn startup_dialog_at_bottom(capture: &str, scan_lines: usize) -> Option<&'static str> {
     let capture = capture.trim_end();
     let start = capture

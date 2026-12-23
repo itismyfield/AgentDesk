@@ -204,6 +204,8 @@ pub mod services {
         #[cfg(unix)]
         #[path = "execution_identity.rs"]
         pub mod execution_identity;
+        #[cfg(unix)]
+        pub mod external_adopt;
         #[path = "../turn_orchestrator/followup/mod.rs"]
         pub mod followup;
         #[cfg(test)]
@@ -457,7 +459,6 @@ pub mod services {
         pub(in crate::services::discord) use shared_state::{
             PlaceholderState, QueuedPlaceholderState, RuntimeHttpCache,
         };
-        pub(super) use skills_scan::scan_skills;
         use std::collections::HashMap;
         #[cfg(any(test, feature = "test-support"))]
         use std::fs;

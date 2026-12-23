@@ -13,13 +13,10 @@ use crate::services::discord::router::message_handler::{
 };
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-    OwnerPort,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{
-    EvidenceGap, HerdrTarget, RestoreResume, ServerWitness, execution_closing,
-};
+use crate::services::session_host::{EvidenceGap, HerdrTarget, ServerWitness, execution_closing};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
 use crate::services::turn_orchestrator::{
     PendingQueueItem, RetryWaitCause, assert_original_and_ticket_kept, v2_queue,
@@ -133,20 +130,31 @@ async fn consume_claimed_wait(node: &Node, first: FrontClaim, cause: RetryWaitCa
 }
 
 #[derive(Default)]
-struct UnprovenLaunch(AtomicUsize);
+struct UnprovenLaunch(
+    AtomicUsize,
+    crate::services::herdr_launch::policy::fixture::Grants,
+);
 
 impl HerdrLaunchHost for UnprovenLaunch {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+    }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.1
     }
 
-    fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
-    }
-
-    fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        _: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         self.0.fetch_add(1, Ordering::SeqCst);
         HerdrCreateOutcome::Created {
             pane_id: PANE.into(),
@@ -251,7 +259,7 @@ fn launch_unproven(
 
 #[test]
 fn placed_unproven_pending_recovery_pg() {
-    use crate::services::discord::commands::control::clear_channel_session_state_with_session_key;
+    use crate::services::discord::commands::control::clear_channel_session_state;
     use std::os::unix::fs::PermissionsExt;
     let Some((rig, _)) = rig_child("never_started_tests::placed_unproven_pending_recovery_pg")
     else {
@@ -341,13 +349,18 @@ fn placed_unproven_pending_recovery_pg() {
                 let http = context.http.clone();
                 crate::services::discord::ready_gateway_for_test(&node.shared, context);
                 if clear {
-                    let report = clear_channel_session_state_with_session_key(
+                    crate::services::discord::host_defer_gate::tests::map_channel(
+                        &node.shared,
+                        channel(),
+                        "act",
+                    )
+                    .await;
+                    let report = clear_channel_session_state(
                         &http,
                         &node.shared,
                         &ProviderKind::Claude,
                         channel(),
                         "!clear",
-                        Some(&node.key),
                     )
                     .await
                     .unwrap();
@@ -556,7 +569,7 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
 
 #[test]
 fn codex_placed_pending_clear_requires_the_original_pane_pg() {
-    use crate::services::discord::commands::control::clear_channel_session_state_with_session_key;
+    use crate::services::discord::commands::control::clear_channel_session_state;
     let Some((rig, runtime)) =
         rig_child("never_started_tests::codex_placed_pending_clear_requires_the_original_pane_pg")
     else {
@@ -587,18 +600,23 @@ fn codex_placed_pending_clear_requires_the_original_pane_pg() {
         let context = discord_mock::serenity_context(proxy, gateway).await;
         let http = context.http.clone();
         crate::services::discord::ready_gateway_for_test(&node.shared, context);
+        crate::services::discord::host_defer_gate::tests::map_channel(
+            &node.shared,
+            channel(),
+            "act",
+        )
+        .await;
         for (token, state) in [
             ("00000000000000000000000000000000", Pending),
             (nonce, Retired),
         ] {
             rig.show_placed(logical, nonce, Some(token), false);
-            let report = clear_channel_session_state_with_session_key(
+            let report = clear_channel_session_state(
                 &http,
                 &node.shared,
                 &ProviderKind::Codex,
                 channel(),
                 "!clear",
-                Some(&node.key),
             )
             .await
             .unwrap();

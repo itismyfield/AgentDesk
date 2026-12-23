@@ -374,7 +374,6 @@ pub(crate) fn execute(
         Commands::Doctor(DoctorArgs {
             fix,
             allow_restart,
-            repair_sqlite_cache,
             allow_remote,
             profile,
         }) => {
@@ -392,7 +391,6 @@ pub(crate) fn execute(
                 fix,
                 json,
                 allow_restart,
-                repair_sqlite_cache,
                 allow_remote,
                 profile,
                 run_context: super::doctor::contract::RunContext::ManualCli,

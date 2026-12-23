@@ -2,7 +2,9 @@ use std::ops::Range;
 
 use sha2::{Digest, Sha256};
 
+use crate::db::turns::TerminalOutcome;
 use crate::domain::message_split::split_with_source_ranges;
+use crate::services::agy_acp::dialect::Dialect;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, State, TurnKey};
 pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
@@ -23,6 +25,7 @@ pub struct Plan {
 /// The footer after a completed body; it reports progress, not the reply.
 pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
+pub(super) const STOPPED_FOOTER: &str = "-# 중단했습니다";
 pub(super) const DONE_SPLIT_VERSION: u32 = 2;
 pub(super) const STEERING_NOTICE: &str =
     "작업 중에 접수한 추가 입력 중 처리하지 못한 것이 있습니다. 자동으로 다시 보내지 않았습니다.";
@@ -34,6 +37,10 @@ pub struct Piece {
     pub nonce: String,
     pub payload_hash: Hash,
     pub output_origin: Option<Artifact>,
+}
+
+pub(super) fn failed_footer(dialect: Dialect) -> String {
+    format!("-# {} 실행 실패", dialect.label())
 }
 
 impl State {
@@ -59,10 +66,14 @@ impl Plan {
         }
     }
 
-    pub(super) fn outcome(&self) -> crate::db::turns::TerminalOutcome {
+    pub(super) fn outcome(&self) -> TerminalOutcome {
+        let shows = |text: &str| self.footer.payload.lines().next() == Some(text);
         match &self.recorded.terminal {
-            Terminal::Done { .. } => crate::db::turns::TerminalOutcome::Completed,
-            Terminal::Failed => crate::db::turns::TerminalOutcome::Failed,
+            Terminal::Done { .. } if shows(STOPPED_FOOTER) => TerminalOutcome::Cancelled,
+            Terminal::Done { .. } if !Dialect::ALL.iter().any(|d| shows(&failed_footer(*d))) => {
+                TerminalOutcome::Completed
+            }
+            _ => TerminalOutcome::Failed,
         }
     }
 

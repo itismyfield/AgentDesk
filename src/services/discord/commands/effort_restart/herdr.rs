@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use futures::FutureExt;
-use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 
 use super::intent;
@@ -11,7 +10,7 @@ use super::intent::{Step, cancel_pending};
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum Restart {
     Restarted { continues: bool, told: bool },
-    Admitting { told: bool },
+    Admitting,
     Kept(String),
     Unfinished(String),
 }
@@ -78,7 +77,7 @@ pub(in crate::services::discord) async fn notice(
                 Restart::Restarted {
                     continues: true, ..
                 }
-                | Restart::Admitting { .. } => {
+                | Restart::Admitting => {
                     " 중단한 작업은 자동으로 이어갑니다."
                 }
                 _ => "",
@@ -118,11 +117,7 @@ struct Save {
 }
 
 struct Saved(Result<(), String>);
-impl Released for Saved {
-    fn released(self) -> BoxFuture<'static, Self> {
-        Box::pin(async move { self })
-    }
-}
+impl Released for Saved {}
 
 /// Runs once the exact execution is retired: the provider session stays for the next launch to
 /// resume, and the level is saved before any launch can read it.
@@ -244,7 +239,7 @@ async fn restart(
             continues: true,
             told,
         },
-        Step::Admitting { told } => Restart::Admitting { told },
+        Step::Admitting { .. } => Restart::Admitting,
         Step::Unproven(reason) => Restart::Unfinished(format!(
             "옛 TUI의 종료 지점을 아직 기록하지 못했습니다({reason}). 기록되는 대로 이어갑니다"
         )),

@@ -351,7 +351,7 @@ Q8. C행 13곳은 각각 어떻게 처리하는가?
 | E47 | 바꿈, 공통 함수 소비 | child clear가 지운 정확한 source/generation만 동의 정산. clear_report.rs:136–170 |
 | E56 | 바꿈, 공통 함수 소비 | 부모 endpoint의 server-replaced 증거를 자식 nonce에 적용. root_replaced/preclaim.rs:22–55 |
 | E59 | 첫 커밋에서 바꿈 | herdr_codex에 이미 읽은 herdr_now 전달. effort.rs:135–158,184–205 |
-| E60 | 첫 커밋에서 바꿈 | 저장·capability·restart가 동일 현재 호스트 판정을 사용. effort.rs, tui_passthrough.rs:94–98 |
+| E60 | 첫 커밋에서 바꿈 | 저장·capability·restart가 동일 현재 호스트 판정을 사용. [기준 effort L257–L263](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/commands/config/effort.rs#L257-L263), tui_passthrough.rs:94–98 |
 | E73 | 바꿈 | 부모 endpoint로 Pending 복구. herdr_reader.rs:363–393 |
 | E74 | 바꿈, 공통 함수 소비 | demand/ensure/recover의 endpoint는 부모, canonical owner는 자식. herdr_server_replaced.rs:27–44,47–94 |
 | E84 | 남김 | 등록 binding 필터에서 동적 자식이 제외된다. 자식 Bound는 별도 소비자. unbound.rs:267–288,520–534 |
@@ -633,7 +633,7 @@ E32~E64 — 동의·관계·명령
 | E57 | herdr_terminate.rs, restart_recovery.rs | 남김. exact 종료 엔진; idle 전용 요청은 child에서 추가 |
 | E58 | effort.rs:135–142 | 남김. 같은 판정을 E59·E60에 전달 |
 | E59 | effort.rs:146–205 | 첫 커밋에서 바꿈 |
-| E60 | effort.rs, tui_passthrough.rs:94,98 | 첫 커밋에서 바꿈 |
+| E60 | [기준 effort L257–L262](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/commands/config/effort.rs#L257-L262), tui_passthrough.rs:94,98 | 첫 커밋에서 바꿈 |
 | E61 | tui_passthrough/herdr_settings.rs:20–80 | 남김. 실제 Bound target 확인 |
 | E62 | provider_settings.rs:194,237–263 | 남김. Tmux일 때만 기존 model relaunch |
 | E63 | provider_settings.rs:119–131 | 남김. 결정된 실행 노드/명령 대상 사용 |
@@ -840,3 +840,5 @@ I21의 일반 handoff/recovery는 등록된 agent binding/catalog에서 대상�
 VERDICT: DESIGN_READY
 
 <!-- doc-path-refs: removed routines/agent_executor/launch.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/return_input.rs -->

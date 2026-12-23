@@ -158,7 +158,7 @@ fn run(case: Case) {
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
-    let install = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let install = rig.thread_installer(NODE, KEY, SESSION);
     let events_root = root.path().to_path_buf();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -204,11 +204,12 @@ fn run(case: Case) {
         .unwrap();
     rig.answer(
         "pane.read",
-        capture("Bash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel"),
+        capture("Effort   low ─ [high]\n←/→ to adjust · Enter to confirm"),
     );
     let writer = format!("{}#{PANE}", rig.socket().display());
     let watched_path = source.path.clone();
     let leaf = effect::created(
+        true,
         Box::new(move |frame| {
             guarded_outcome::capture_preparation(|| {
                 let (sender, _receiver) = std::sync::mpsc::channel();
@@ -278,6 +279,7 @@ fn run(case: Case) {
                 })
                 .await?;
                 let leaf = effect::created(
+                    true,
                     Box::new(move |frame| {
                         guarded_outcome::capture_preparation(|| {
                             let (sender, _receiver) = std::sync::mpsc::channel();

@@ -26,13 +26,11 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
                 let node = endpoint.execution_node.trim();
                 let local = boot.local_node() == Some(node);
                 let mut entry = serde_json::json!({"node": node, "local": local});
-                if endpoint.mode == crate::config::session_hosts::EndpointMode::UserDefault {
-                    entry["mode"] = "user_default".into();
-                    entry["socket"] = endpoint.socket_path.to_string_lossy().into_owned().into();
-                    entry["policy"] = crate::services::session_host::policy::diagnostics::snapshot(
-                        &endpoint.socket_path,
-                    );
-                }
+                entry["mode"] = "user_default".into();
+                entry["socket"] = endpoint.socket_path.to_string_lossy().into_owned().into();
+                entry["policy"] = crate::services::session_host::policy::diagnostics::snapshot(
+                    &endpoint.socket_path,
+                );
                 endpoints.insert(key.clone(), entry);
             }
             let mut view = serde_json::json!({
@@ -134,8 +132,7 @@ mod tests {
     #[test]
     fn health_exposes_user_default_proof_refusal_without_server_or_file_io() {
         use crate::services::session_host::policy::{ProofCache, Unverified, diagnostics};
-        let _hosts = force_for_test(Some("worker"), &[(41, "worker")])
-            .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+        let _hosts = force_for_test(Some("worker"), &[(41, "worker")]);
         diagnostics::record(
             std::path::Path::new("/adk/herdr/agentdesk.sock"),
             &ProofCache::default(),
@@ -173,7 +170,15 @@ mod tests {
         let _off = force_admission(Admission::new(false, None));
         let mut booted = live.clone();
         booted.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
-        let endpoint = |node: &str, local: bool| json!({"node": node, "local": local});
+        let endpoint = |node: &str, local: bool| {
+            json!({
+                "node": node, "local": local, "mode": "user_default",
+                "socket": "/adk/herdr/agentdesk.sock",
+                "policy": crate::services::session_host::policy::diagnostics::snapshot(
+                    std::path::Path::new("/adk/herdr/agentdesk.sock")
+                ),
+            })
+        };
         let mut expected = json!({"configured_channels": ["41", "42"], "admission": "stopped(env)",
             "endpoints": {"mac-book-endpoint": endpoint("mac-book", false),
                 "mac-mini-endpoint": endpoint("mac-mini", true)},

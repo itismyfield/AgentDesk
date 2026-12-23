@@ -4,9 +4,14 @@ use super::*;
 async fn before_effects_authority_is_exact_consumed_and_scoped_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let (row, _root, _store, _consent, _intent) =
-        crate::db::intake_outbox::consent_handoff::tests::setup(&pool, "891213").await;
-    let request = intake_request_from_row(&row, |_| false).unwrap();
+    let id = crate::db::intake_outbox::owner_fence_pg_tests::seed(&pool, "891213", "spawned", true)
+        .await;
+    let row = sqlx::query_as::<_, IntakeOutboxRow>("SELECT * FROM intake_outbox WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let request = intake_request_from_row(&row).unwrap();
     let http = Arc::new(serenity::Http::new("fixture"));
     let expected = Arc::new(row.id);
     let execute: ExecuteIntakeTurn<i64, WorkerTurn> = |_, expected, _, turn, _| {
@@ -17,16 +22,15 @@ async fn before_effects_authority_is_exact_consumed_and_scoped_pg() {
             Ok(IntakeExecution::Executed)
         })
     };
-    let port: (_, CheckpointWaits) = (execute, |_| false);
     let mut changed = request.clone();
     changed.user_text.push('!');
     assert!(
-        execute_before_effects(&row, port, &http, &expected, "", changed, vec![])
+        execute_before_effects(&row, execute, &http, &expected, "", changed, vec![])
             .await
             .is_err()
     );
     assert!(matches!(
-        execute_before_effects(&row, port, &http, &expected, "", request, vec![]).await,
+        execute_before_effects(&row, execute, &http, &expected, "", request, vec![]).await,
         Ok(IntakeExecution::Executed)
     ));
     pool.close().await;

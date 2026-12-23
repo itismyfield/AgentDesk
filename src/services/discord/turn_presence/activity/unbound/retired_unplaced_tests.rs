@@ -40,7 +40,7 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
     let HostedLookup::Found(row) = &found else {
         panic!("the unsent create left {found:?}");
     };
-    assert_eq!(row.record, HostedRecord::Known(retired(&owner)));
+    assert_eq!(row.record, HostedRecord::Known(Box::new(retired(&owner))));
     let result = read(&owner, &key, &found);
     assert_eq!(result, Scope::HerdrRetired);
     let host = || HostScope {
@@ -66,6 +66,29 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
     );
     pool.close().await;
     db.drop().await;
+}
+
+#[test]
+fn history_without_a_live_herdr_record_reads_absent() {
+    let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
+    for result in [Scope::HerdrHistorical, Scope::HistoricalInventory] {
+        let host = |result| HostScope {
+            channel: CHANNEL,
+            provider: ProviderKind::Claude,
+            name: name.clone(),
+            result,
+        };
+        let names = candidates(Some("s0u-host"), &[], vec![]);
+        assert_eq!(
+            decide_unbound(names.clone(), host(result.clone()), &BTreeMap::new()),
+            Verdict::Absent(Absence::HerdrFirstCreate),
+            "{result:?}"
+        );
+        assert_eq!(
+            decide_unbound(names, host(Scope::Hold("probe_failed")), &BTreeMap::new()),
+            Verdict::Hold("probe_failed")
+        );
+    }
 }
 
 #[tokio::test]

@@ -189,7 +189,7 @@ fn owner_outcome(cases: &[(Case, u64)]) {
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+            .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
             .enable_all()
             .build()
             .unwrap();
@@ -234,6 +234,7 @@ fn owner_outcome(cases: &[(Case, u64)]) {
         );
         let session = logical.clone();
         let leaf = effect::created(
+            true,
             Box::new(move |frame: String| {
                 // The readiness budget runs out on the leaf's own thread.
                 let budget = Some(Duration::from_millis(450));
@@ -372,7 +373,7 @@ fn a_dialog_over_a_running_turn_wakes_on_dismissal_without_a_terminal() {
     held_front_wakes_once_cleared(false);
 }
 
-const DIALOG: &str = " Bash command · from the adk-lane agent\n Recapture shots\n │ node capture.mjs\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agen…";
+const DIALOG: &str = "Effort   low ─ [high]\n←/→ to adjust · Enter to confirm";
 
 fn held_front_wakes_once_cleared(proven: bool) {
     use crate::services::discord::owner_drive_for_test as drive;
@@ -440,7 +441,7 @@ fn held_front_wakes_once_cleared(proven: bool) {
     readiness::test_support::daemon_restart(&logical);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
         .enable_all()
         .build()
         .unwrap();
@@ -486,6 +487,7 @@ fn held_front_wakes_once_cleared(proven: bool) {
     let writer = format!("{socket}#{PANE}");
     let session = logical.clone();
     let leaf = effect::created(
+        true,
         Box::new(move |frame: String| {
             guarded_outcome::capture_preparation(|| {
                 let (sender, _receiver) = std::sync::mpsc::channel();
@@ -544,6 +546,7 @@ fn held_front_wakes_once_cleared(proven: bool) {
                 })
                 .await?;
                 let leaf = effect::created(
+                    true,
                     Box::new(move |frame| {
                         guarded_outcome::capture_preparation(|| {
                             let (sender, _receiver) = std::sync::mpsc::channel();

@@ -199,7 +199,7 @@ mod tests;
 
 /// A restarted owner re-adopts the channel's V2 queue, settles a head whose window passed,
 /// projects history and posts owed notices, then wakes its drive.
-pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
+pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
     use crate::services::discord::queue_io::input_owner::{notice::HttpSource, recovery};
     use crate::services::tui_input::human_frame::history::v2::Registry;
     let persistence = crate::services::discord::queue_dispatch::persistence_context;
@@ -250,7 +250,11 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
                 );
             }
             wake(shared, channel);
+            true
         }
-        Err(error) => tracing::warn!(channel_id = channel.get(), %error, "owner recovery held"),
+        Err(error) => {
+            tracing::warn!(channel_id = channel.get(), %error, "owner recovery held");
+            false
+        }
     }
 }

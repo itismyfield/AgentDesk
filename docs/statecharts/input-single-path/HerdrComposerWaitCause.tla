@@ -46,12 +46,12 @@ EXTENDS Naturals
 
 CONSTANTS Policy, Scenario, Mutant
 
-ASSUME Policy \in {"Before", "S0b", "Fixed", "U", "Row", "Unwind", "SessionPaused"}
+ASSUME Policy \in {"Before", "S0b", "Fixed", "U", "Row", "Unwind", "SessionPaused", "Inject"}
 ASSUME Scenario \in {"source_none", "fence", "unread", "healthy", "launching", "dialog",
                       "dialog_stays", "dialog_unproven", "overlay",
                       "own_moved", "own_screen", "own_restart", "own_stop", "own_clear",
                       "quiet_idle", "racer", "racer_restart", "keyed_hold", "racer_native",
-                      "session_paused"}
+                      "session_paused", "provider_wait", "menu"}
 ASSUME Mutant \in {"None", "SettleAnyNoSource", "NoRewake", "NoWake", "RefuseMoved",
                     "RetainScreen", "NoUnwind", "UnwindTouched", "CleanupAsStop", "EarlyReply"}
 
@@ -71,7 +71,7 @@ ResetWatch == look = "none" /\ seconds = 0 /\ message = "none" /\ edited = "none
 
 \* U's reads carry into the row policies; Fixed's into all three.
 ULike == Policy \in {"U", "Row", "Unwind"}
-FixedLike == Policy \in {"Fixed", "SessionPaused"} \/ ULike
+FixedLike == Policy \in {"Fixed", "SessionPaused", "Inject"} \/ ULike
 
 \* #8441: the attempt's durable row is modeled only under these policies and scenarios.
 RowModel == Policy \in {"Row", "Unwind"}
@@ -84,7 +84,7 @@ Unproven8128 == Own \/ Scenario = "quiet_idle"
 
 dialogScenario == Scenario \in {"dialog", "dialog_stays", "session_paused"}
 DialogScreen == screen \in {"dialog", "session_paused"}
-PausedModal == screen = "session_paused" /\ Policy = "SessionPaused"
+PausedModal == screen = "session_paused" /\ Policy \in {"SessionPaused", "Inject"}
 
 launch == IF Scenario = "launching" THEN "this" ELSE "before"
 
@@ -96,7 +96,10 @@ Init ==
     /\ turns = 0
     /\ source = IF Scenario \in {"source_none", "launching"} THEN "none" ELSE "ok"
     /\ fence = IF Scenario = "fence" THEN "open" ELSE "none"
-    /\ screen = CASE Scenario = "unread" -> "unread"
+    /\ IF Scenario = "provider_wait"
+       THEN screen \in {"permission", "question"}
+       ELSE screen = CASE Scenario = "unread" -> "unread"
+                  [] Scenario = "menu" -> "dialog"
                   [] Scenario = "dialog_unproven" -> "dialog"
                   [] Scenario = "own_screen" -> "turn"
                   [] Scenario = "overlay" -> "overlay"
@@ -140,8 +143,10 @@ UnprovenCause ==
 \* Before S0b a dialog over the composer read Unread and ended as an observed proof's wait.
 \* S0b read the screen only under a proof and took any `Esc to cancel` footer, an overlay's too,
 \* for a dialog. With no proof an idle unmoved source ends Unproven (retained with a resend ask).
+ProviderWait == screen \in {"permission", "question"}
 CauseOf ==
-    IF PausedModal \/ (screen = "dialog" /\ (FixedLike \/ (Policy = "S0b" /\ proved))) THEN "Modal"
+    IF ProviderWait /\ Policy # "Inject" THEN "Modal"
+    ELSE IF PausedModal \/ (screen = "dialog" /\ (FixedLike \/ (Policy = "S0b" /\ proved))) THEN "Modal"
     ELSE IF screen = "overlay" /\ Policy = "S0b" /\ proved THEN "Modal"
     ELSE IF source = "none" THEN "NoSource"
     ELSE IF fence = "open" THEN "Fenced"
@@ -149,7 +154,7 @@ CauseOf ==
     ELSE "Observed"
 
 \* The composer takes keys: an empty one, or one under an answer that only names a footer.
-Clear == screen \in {"empty", "overlay"} \/ (screen = "session_paused" /\ ~PausedModal)
+Clear == (ProviderWait /\ Policy = "Inject") \/ screen \in {"empty", "overlay"} \/ (screen = "session_paused" /\ ~PausedModal)
 
 \* Only a causeless wait settles: a lost source of an execution older than this run, for the Herdr
 \* or an unproven idle source (unchanged since base).
@@ -426,7 +431,7 @@ TypeOK ==
     /\ turns \in 0..MaxTurns
     /\ source \in {"ok", "none"}
     /\ fence \in {"none", "open"}
-    /\ screen \in {"empty", "unread", "dialog", "overlay", "turn", "session_paused"}
+    /\ screen \in {"empty", "unread", "dialog", "overlay", "turn", "session_paused", "permission", "question"}
     /\ cause \in {"unset", "none", "NoSource", "Fenced", "Observed", "Modal", "Unproven",
                   "UnprovenTurn", "Refused", "OwnTurn", "HoldPending"}
     /\ dialogs \in 0..1
@@ -457,6 +462,8 @@ OverlayNotModal == screen = "overlay" => cause # "Modal"
 DialogNamed ==
     ((queued = "held" /\ screen = "dialog") \/ screen = "session_paused") /\ cause # "unset"
     => cause = "Modal"
+ProviderWaitDoesNotHold == ProviderWait => cause # "Modal"
+MenuSendsNoKeys == Scenario = "menu" => sends = 0
 PausedSendsNoKeys == screen = "session_paused" => sends = 0
 PausedWatchHolds == (screen = "session_paused" /\ cause = "Modal") => ~ENABLED WatchLook
 

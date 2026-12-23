@@ -8,7 +8,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
-use super::plan::{DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE};
+use super::plan::{
+    DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE, STOPPED_FOOTER, failed_footer,
+};
 use super::translate::{ThoughtPiece, Translations, warn_failure};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
@@ -464,11 +466,13 @@ impl<'a> LiveReplay<'a> {
                 .parse::<u64>()
                 .map_or(true, |message| !prompt.steered.contains(&message))
         });
+        let dialect = prompt.output.dialect;
         let with_notice = |mut footer: String, done: bool| {
             if prompt.context_lost {
-                footer.push_str(
-                    "\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
-                );
+                footer.push_str(&format!(
+                    "\n-# 이전 {} 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
+                    dialect.label()
+                ));
                 if done && prompt.recovery_pairs > 0 {
                     footer.push_str(&format!(
                         " (최근 대화 {}개를 읽어들였습니다)",
@@ -500,7 +504,15 @@ impl<'a> LiveReplay<'a> {
         if !body.trim().is_empty()
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
         {
-            body.push_str("\n\n(agy 응답이 길이 한도에서 잘렸습니다.)");
+            let name = if dialect.streams() {
+                dialect.label()
+            } else {
+                "agy"
+            };
+            body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
+        }
+        if dialect.streams() && body.trim().is_empty() {
+            body = "NO_REPLY".into();
         }
         let silent = prompt.followup && body.trim().is_empty();
         if silent {
@@ -535,6 +547,25 @@ impl<'a> LiveReplay<'a> {
             }
             StopReason::Other(_) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
+            }
+            _ if dialect.streams() => {
+                let footer = if *stop != StopReason::Cancelled {
+                    failed_footer(dialect)
+                } else if self.lease.key.is_autonomous(self.execution) {
+                    format!("{STOPPED_FOOTER}\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.")
+                } else {
+                    STOPPED_FOOTER.into()
+                };
+                (
+                    Terminal::Done {
+                        conversation: prompt.conversation,
+                        sha256: hash(&body),
+                        body,
+                        split_version: DONE_SPLIT_VERSION,
+                        posted,
+                    },
+                    footer,
+                )
             }
             _ => (Terminal::Failed, FAILED_FOOTER.into()),
         };
@@ -604,6 +635,10 @@ impl<'a> LiveReplay<'a> {
             .flatten()
             .ok_or(Error::Authority)??;
         Ok(plan)
+    }
+
+    pub(super) fn sealed(&self) -> bool {
+        self.journal.state().sealed()
     }
 
     pub(super) fn may_recover(&self) -> bool {

@@ -1,0 +1,131 @@
+---- MODULE HerdrExternalAdoption ----
+\* One operator-owned pane, two Discord threads, one node that may restart.
+EXTENDS Naturals
+CONSTANTS ClaimLocks, ClosingFence, OwnershipCheck, RetiredCheck, MaxUnits
+VARIABLES row, claim, registry, host, fence, input, pane, server, killed, relaunched,
+          late, units, cursor, posts
+vars == <<row, claim, registry, host, fence, input, pane, server, killed, relaunched,
+          late, units, cursor, posts>>
+
+Threads == {1, 2}
+Bound(t) == row[t] = "Bound"
+AnyBound == \E t \in Threads : Bound(t)
+
+Init ==
+    /\ row = [t \in Threads |-> "None"] /\ claim = [t \in Threads |-> "idle"]
+    /\ registry = [t \in Threads |-> FALSE] /\ host = "Connected"
+    /\ fence = [t \in Threads |-> "Open"] /\ input = [t \in Threads |-> "none"]
+    /\ pane = "Live" /\ server = "Same" /\ killed = FALSE /\ relaunched = FALSE /\ late = FALSE
+    /\ units = 0 /\ cursor = [t \in Threads |-> 0] /\ posts = [u \in 1..MaxUnits |-> 0]
+
+Check(t) ==
+    /\ row[t] = "None" /\ claim[t] = "idle" /\ pane = "Live" /\ server = "Same" /\ ~AnyBound
+    /\ (ClaimLocks => \A o \in Threads : claim[o] # "checked")
+    /\ claim' = [claim EXCEPT ![t] = "checked"]
+    /\ UNCHANGED <<row, registry, host, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+Commit(t) ==
+    /\ claim[t] = "checked"
+    /\ claim' = [claim EXCEPT ![t] = "idle"] /\ row' = [row EXCEPT ![t] = "Bound"]
+    /\ registry' = [registry EXCEPT ![t] = TRUE] /\ cursor' = [cursor EXCEPT ![t] = units]
+    /\ UNCHANGED <<host, fence, input, pane, server, killed, relaunched, late, units, posts>>
+
+Produce ==
+    /\ pane = "Live" /\ units < MaxUnits /\ units' = units + 1
+    /\ UNCHANGED <<row, claim, registry, host, fence, input, pane, server, killed, relaunched, late, cursor, posts>>
+
+Post(t) ==
+    /\ Bound(t) /\ registry[t] /\ cursor[t] < units
+    /\ cursor' = [cursor EXCEPT ![t] = @ + 1] /\ posts' = [posts EXCEPT ![cursor[t] + 1] = @ + 1]
+    /\ UNCHANGED <<row, claim, registry, host, fence, input, pane, server, killed, relaunched, late, units>>
+
+Queue(t) ==
+    /\ row[t] \in {"Bound", "Retired"} /\ input[t] = "none"
+    /\ input' = [input EXCEPT ![t] = "queued"]
+    /\ UNCHANGED <<row, claim, registry, host, fence, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+Admit(t) ==
+    /\ input[t] = "queued" /\ Bound(t) /\ registry[t] /\ fence[t] = "Open"
+    /\ host = "Connected" /\ server = "Same" /\ pane = "Live"
+    /\ input' = [input EXCEPT ![t] = "pinned"]
+    /\ UNCHANGED <<row, claim, registry, host, fence, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+Write(t) ==
+    /\ input[t] = "pinned" /\ pane = "Live"
+    /\ input' = [input EXCEPT ![t] = "none"]
+    /\ late' = (late \/ fence[t] = "Closed" \/ row[t] = "Retired")
+    /\ UNCHANGED <<row, claim, registry, host, fence, pane, server, killed, relaunched, units, cursor, posts>>
+
+Lost(t) ==
+    /\ input[t] = "pinned" /\ pane = "Ended" /\ input' = [input EXCEPT ![t] = "none"]
+    /\ UNCHANGED <<row, claim, registry, host, fence, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+RefuseRetired(t) ==
+    /\ row[t] = "Retired" /\ input[t] = "queued" /\ input' = [input EXCEPT ![t] = "none"]
+    /\ relaunched' = (relaunched \/ ~RetiredCheck)
+    /\ UNCHANGED <<row, claim, registry, host, fence, pane, server, killed, late, units, cursor, posts>>
+
+Disconnect ==
+    /\ host = "Connected" /\ host' = "Hold"
+    /\ UNCHANGED <<row, claim, registry, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+Reconnect ==
+    /\ host = "Hold" /\ host' = "Connected"
+    /\ UNCHANGED <<row, claim, registry, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+ReplaceServer ==
+    /\ server = "Same" /\ AnyBound /\ server' = "Replaced" /\ pane' = "Ended"
+    /\ UNCHANGED <<row, claim, registry, host, fence, input, killed, relaunched, late, units, cursor, posts>>
+Exit ==
+    /\ pane = "Live" /\ AnyBound /\ pane' = "Ended"
+    /\ UNCHANGED <<row, claim, registry, host, fence, input, server, killed, relaunched, late, units, cursor, posts>>
+
+Close(t) ==
+    /\ Bound(t) /\ registry[t] /\ fence[t] = "Open"
+    /\ (ClosingFence => input[t] # "pinned")
+    /\ fence' = [fence EXCEPT ![t] = "Closed"]
+    /\ UNCHANGED <<row, claim, registry, host, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+Reopen(t) ==
+    /\ Bound(t) /\ fence[t] = "Closed" /\ cursor[t] < units
+    /\ fence' = [fence EXCEPT ![t] = "Open"]
+    /\ UNCHANGED <<row, claim, registry, host, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+Retire(t) ==
+    /\ Bound(t) /\ fence[t] = "Closed" /\ cursor[t] = units
+    /\ row' = [row EXCEPT ![t] = "Retired"] /\ registry' = [registry EXCEPT ![t] = FALSE]
+    /\ UNCHANGED <<claim, host, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+Restart ==
+    /\ \E t \in Threads : registry[t]
+    /\ registry' = [t \in Threads |-> FALSE] /\ claim' = [t \in Threads |-> "idle"]
+    /\ fence' = [t \in Threads |-> "Open"] /\ host' = "Hold"
+    /\ input' = [t \in Threads |-> IF input[t] = "pinned" THEN "none" ELSE input[t]]
+    /\ UNCHANGED <<row, pane, server, killed, relaunched, late, units, cursor, posts>>
+Restore(t) ==
+    /\ Bound(t) /\ ~registry[t] /\ registry' = [registry EXCEPT ![t] = TRUE]
+    /\ UNCHANGED <<row, claim, host, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+Cleanup(t) ==
+    /\ Bound(t) /\ pane = "Live" /\ ~OwnershipCheck /\ killed' = TRUE /\ pane' = "Ended"
+    /\ UNCHANGED <<row, claim, registry, host, fence, input, server, relaunched, late, units, cursor, posts>>
+
+Idle == UNCHANGED vars
+
+Next ==
+    \/ \E t \in Threads : Check(t) \/ Commit(t) \/ Post(t) \/ Queue(t) \/ Admit(t) \/ Write(t)
+         \/ Lost(t) \/ RefuseRetired(t) \/ Close(t) \/ Reopen(t) \/ Retire(t) \/ Restore(t) \/ Cleanup(t)
+    \/ Produce \/ Disconnect \/ Reconnect \/ ReplaceServer \/ Exit \/ Restart \/ Idle
+
+Fair ==
+    /\ WF_vars(Produce)
+    /\ \A t \in Threads : WF_vars(Post(t)) /\ WF_vars(Restore(t)) /\ WF_vars(RefuseRetired(t))
+         /\ WF_vars(Write(t)) /\ WF_vars(Lost(t)) /\ SF_vars(Close(t) /\ pane = "Ended") /\ SF_vars(Retire(t))
+Spec == Init /\ [][Next]_vars /\ Fair
+
+SingleBinding == ~(Bound(1) /\ Bound(2))
+PostedAtMostOnce == \A u \in 1..MaxUnits : posts[u] <= 1
+NeverTerminated == ~killed
+NoWriteAfterClosing == ~late
+NoRelaunch == ~relaunched
+RetiredDrained == \A t \in Threads : row[t] = "Retired" => ~registry[t] /\ input[t] # "pinned"
+
+RetiredInputSettles == \A t \in Threads : (row[t] = "Retired" /\ input[t] = "queued") ~> input[t] = "none"
+====

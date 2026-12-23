@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -14,9 +13,7 @@ use crate::services::herdr_launch::*;
 use crate::services::herdr_launch::{
     o_ready_at_for_test as o_ready_at, retire_unsent_for_test as retire_unsent,
 };
-use crate::services::session_host::{
-    self, EvidenceGap, HostKind, RESTORE_RESUME_NOT_OFF, RestoreResume,
-};
+use crate::services::session_host::{self, EvidenceGap, HostKind};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use sqlx::PgPool;
 use std::path::{Path, PathBuf};
@@ -30,8 +27,8 @@ mod restart_resume_tests;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{
     expected, location, owner, pending, record,
 };
+use crate::services::session_host::ServerWitness;
 use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
-use crate::services::session_host::{RestoreUnverified, ServerWitness};
 
 const CHANNEL: &str = "1479671299170000000";
 const SESSION_KEY: &str = "claude/discord_0123456789abcdef/test-node:AgentDesk-claude-hosted";
@@ -69,6 +66,7 @@ type Hook = Box<dyn Fn() + Send + Sync>;
 
 /// Records every Herdr call; `on_create`/`on_evidence` run inside the call, on its thread.
 struct FakeHost {
+    fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     reply: Mutex<HerdrCreateOutcome>,
     /// The root pid of the evidence the probe finds for the asked nonce, or its gap.
     evidence: Mutex<Result<u32, EvidenceGap>>,
@@ -79,15 +77,14 @@ struct FakeHost {
     probed: Mutex<Vec<EvidenceProbe>>,
     on_create: Hook,
     on_evidence: Hook,
-    on_restore: Hook,
-    /// E7 readings in order; once empty, Off naming server 1.
-    restore: Mutex<VecDeque<RestoreResume>>,
-    requests: Mutex<Vec<HerdrCreateRequest>>,
+    on_grant: Hook,
+    requests: Mutex<Vec<crate::services::herdr_launch::policy::UserDefaultCreateRequest>>,
 }
 
 impl FakeHost {
     fn new(reply: HerdrCreateOutcome) -> Self {
         Self {
+            fixture_grants: Default::default(),
             reply: Mutex::new(reply),
             evidence: Mutex::new(Ok(100)),
             creates: AtomicUsize::new(0),
@@ -96,15 +93,9 @@ impl FakeHost {
             probed: Mutex::default(),
             on_create: Box::new(|| {}),
             on_evidence: Box::new(|| {}),
-            on_restore: Box::new(|| {}),
-            restore: Mutex::default(),
+            on_grant: Box::new(|| {}),
             requests: Mutex::default(),
         }
-    }
-
-    fn reading(self, readings: &[RestoreResume]) -> Self {
-        *self.restore.lock().unwrap() = readings.iter().cloned().collect();
-        self
     }
 
     fn created(pane: &str) -> Self {
@@ -115,19 +106,32 @@ impl FakeHost {
 }
 
 impl HerdrLaunchHost for FakeHost {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+    }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.fixture_grants
     }
 
-    fn restore_resume(&self, _endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        (self.on_restore)();
-        let next = self.restore.lock().unwrap().pop_front();
-        next.unwrap_or(RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        })
+    fn remember_grant(
+        &self,
+        _: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
+    ) {
+        (self.on_grant)();
     }
 
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        request: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         self.creates.fetch_add(1, Ordering::SeqCst);
         let through_port = session_host::create_in_effect();
         self.through_port
@@ -178,20 +182,8 @@ async fn herdr_launch_refuses_an_incomplete_endpoint_or_restore_resume_before_an
             ENDPOINT_MISSING_FOR_TEST,
         ),
     ];
-    // Windows reads the Unix socket path as not absolute, so the endpoint is refused before restore.
-    let not_off = if cfg!(windows) {
-        ENDPOINT_MISSING_FOR_TEST
-    } else {
-        RESTORE_RESUME_NOT_OFF
-    };
-    let unverified = [
-        RestoreResume::Unverified(RestoreUnverified::NoPeer),
-        RestoreResume::On,
-    ]
-    .map(|reading| (Some(endpoint()), not_off, Some(reading)));
-    let cases = cases.map(|(endpoint, reason)| (endpoint, reason, None));
-    for (endpoint, reason, reading) in cases.into_iter().chain(unverified) {
-        let host = Arc::new(FakeHost::created("pane-1").reading(reading.as_slice()));
+    for (endpoint, reason) in cases {
+        let host = Arc::new(FakeHost::created("pane-1"));
         let prepared = AtomicUsize::new(0);
         let result = launch_herdr_session(
             &pool,
@@ -206,7 +198,7 @@ async fn herdr_launch_refuses_an_incomplete_endpoint_or_restore_resume_before_an
         assert_eq!(
             result,
             Err(HerdrLaunchError::Unsupported(reason)),
-            "{endpoint:?} {reading:?}"
+            "{endpoint:?}"
         );
         assert_eq!(host.creates.load(Ordering::SeqCst), 0);
         assert_eq!(prepared.load(Ordering::SeqCst), 0);
@@ -282,7 +274,7 @@ async fn herdr_launch_commits_pending_then_marker_then_one_create_and_fills_that
     assert_eq!(
         at_create,
         [(
-            HostedRecord::Known(pending.clone()),
+            HostedRecord::Known(Box::new(pending.clone())),
             HostKindMarker::Known(HostKind::Herdr)
         )],
         "create runs only after the Pending commit and the marker"
@@ -298,7 +290,10 @@ async fn herdr_launch_commits_pending_then_marker_then_one_create_and_fills_that
     let mut filled = pending;
     filled.location = Some(location.clone());
     filled.expected = Some(expected(&execution_nonce, 100));
-    assert_eq!(decoded(stored(&pool).await), HostedRecord::Known(filled));
+    assert_eq!(
+        decoded(stored(&pool).await),
+        HostedRecord::Known(Box::new(filled))
+    );
     assert_eq!(host.creates.load(Ordering::SeqCst), 1);
     assert_eq!(host.through_port.load(Ordering::SeqCst), 1);
     // The probe is tied to the pane, the nonce and the server the create went to.
@@ -310,7 +305,11 @@ async fn herdr_launch_commits_pending_then_marker_then_one_create_and_fills_that
             &probed[0].execution_nonce,
             &probed[0].witness
         ),
-        (&location, &execution_nonce, &ServerWitness::for_test(1))
+        (
+            &location,
+            &execution_nonce,
+            &host.current_witness(&endpoint()).unwrap()
+        )
     );
     let presence = crate::services::tui_prompt_dedupe::binding_context::context_presence(
         "claude",
@@ -449,7 +448,7 @@ async fn herdr_launch_creates_nothing_unless_its_own_pending_commits_pg() {
     };
     let mut retired = pending(&owner, &left.execution_nonce);
     retired.state = HostedState::Retired;
-    assert_eq!(left, retired);
+    assert_eq!(*left, retired);
     assert_eq!(host.creates.load(Ordering::SeqCst), 0);
     pool.close().await;
     db.drop().await;
@@ -467,7 +466,10 @@ async fn herdr_launch_keeps_a_pending_that_names_a_pane_after_an_unsent_create_p
     let unsent = HerdrLaunchError::NotSent("connect refused".into());
     let returned = retire_unsent(&pool, &owner(CHANNEL), "n1", unsent.clone()).await;
     assert_eq!(returned, unsent);
-    assert_eq!(decoded(stored(&pool).await), HostedRecord::Known(placed));
+    assert_eq!(
+        decoded(stored(&pool).await),
+        HostedRecord::Known(Box::new(placed))
+    );
     pool.close().await;
     db.drop().await;
 }
@@ -513,7 +515,7 @@ async fn herdr_launch_keeps_pending_and_never_recreates_after_a_lost_create_repl
         if matches!(reply, HerdrCreateOutcome::NotSent(_)) {
             kept.state = HostedState::Retired;
         }
-        assert_eq!(left, kept, "{reply:?}");
+        assert_eq!(*left, kept, "{reply:?}");
         assert_eq!(host.creates.load(Ordering::SeqCst), 1, "{reply:?}: resent");
         assert_eq!(host.through_port.load(Ordering::SeqCst), 1, "{reply:?}");
         assert_eq!(host.probes.load(Ordering::SeqCst), 0, "{reply:?}: adopted");
@@ -619,7 +621,10 @@ async fn herdr_launch_probes_a_pending_pane_without_evidence_again_and_never_rec
     };
     let mut waiting = pending(&owner(CHANNEL), &nonce);
     waiting.location = Some(location.clone());
-    assert_eq!(decoded(stored(&pool).await), HostedRecord::Known(waiting));
+    assert_eq!(
+        decoded(stored(&pool).await),
+        HostedRecord::Known(Box::new(waiting))
+    );
 
     let raw = stored(&pool).await;
     let again = relaunch().await;
@@ -637,7 +642,10 @@ async fn herdr_launch_probes_a_pending_pane_without_evidence_again_and_never_rec
     let mut filled = pending(&owner(CHANNEL), &nonce);
     filled.location = Some(location.clone());
     filled.expected = Some(expected(&nonce, 100));
-    assert_eq!(decoded(stored(&pool).await), HostedRecord::Known(filled));
+    assert_eq!(
+        decoded(stored(&pool).await),
+        HostedRecord::Known(Box::new(filled))
+    );
     assert_eq!(
         relaunch().await,
         Err(HerdrLaunchError::Occupied(Some(HostedState::Pending)))
@@ -676,52 +684,6 @@ async fn herdr_launch_probes_a_pending_pane_without_evidence_again_and_never_rec
     assert_eq!(host.probes.load(Ordering::SeqCst), 3);
     pool.close().await;
     db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn herdr_launch_reads_restore_resume_again_right_before_create_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let off = |pid| RestoreResume::Off {
-        witness: ServerWitness::for_test(pid),
-    };
-    for second in [
-        RestoreResume::Unverified(RestoreUnverified::NoPeer),
-        RestoreResume::On,
-        off(2),
-    ] {
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        seed_row(&pool, None).await;
-        let host = Arc::new(FakeHost::created("pane-1").reading(&[off(1), second.clone()]));
-        let result = launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone());
-        let result = result.await;
-        let servers: Vec<u32> = (host.requests.lock().unwrap().iter())
-            .map(|request| request.restore_off_witness.pid)
-            .collect();
-        if second == off(2) {
-            assert!(matches!(result, Ok(HerdrLaunchOutcome::Launched { .. })));
-            assert_eq!(
-                servers,
-                [2],
-                "the create goes to the server of the latest reading"
-            );
-        } else {
-            assert_eq!(
-                result,
-                Err(HerdrLaunchError::NotSent(RESTORE_RESUME_NOT_OFF.into())),
-                "{second:?}: the admission-time Off is not reused for the create"
-            );
-            assert!(servers.is_empty(), "{second:?}: no create");
-            let kept = decoded(stored(&pool).await);
-            assert!(
-                matches!(&kept, HostedRecord::Known(record)
-                    if record.state == HostedState::Retired && record.location.is_none()),
-                "the refusal deletes nothing and retires its own Pending: {kept:?}"
-            );
-        }
-        pool.close().await;
-        db.drop().await;
-    }
 }
 
 // A command or cwd that cannot run is refused before Pending, so it never occupies the row;

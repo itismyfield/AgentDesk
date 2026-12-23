@@ -2,15 +2,12 @@
 
 use std::collections::BTreeSet;
 
-mod consent_holds;
-pub use consent_holds::ConsentHolds;
-
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
 use super::approval_store::{ApprovalStore, Loaded};
 use super::projection::Projection;
-use super::{BootSessionHosts, ChannelEndpoint, EndpointMode};
+use super::{BootSessionHosts, ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -31,30 +28,6 @@ pub struct HostsBootSelection {
 impl HostsBootSelection {
     pub fn hosts(&self) -> &BootSessionHosts {
         &self.hosts
-    }
-
-    pub fn check_installable(&self) -> anyhow::Result<()> {
-        let retired = self.hosts.retired_endpoints();
-        anyhow::ensure!(
-            retired.is_empty(),
-            "legacy_dedicated endpoint installation refused: {}; {}",
-            retired.join(", "),
-            self.diagnostic
-                .as_ref()
-                .map_or("legacy_dedicated_retired", |notice| notice.reason)
-        );
-        Ok(())
-    }
-
-    fn reject_retired_candidate(self, reason: Option<&'static str>, retired: Vec<String>) -> Self {
-        self.diagnose(
-            reason.unwrap_or("legacy_dedicated_retired"),
-            &BTreeSet::new(),
-            retired
-                .into_iter()
-                .map(|key| format!("retired endpoint {key}"))
-                .collect(),
-        )
     }
 
     fn new(hosts: BootSessionHosts, candidate: &BootSessionHosts) -> Self {
@@ -109,65 +82,6 @@ pub trait RowSource {
         true
     }
     async fn rows(&self, channels: &BTreeSet<u64>) -> Result<Vec<MigrationRow>, String>;
-}
-
-pub trait HoldSource {
-    async fn unresolved(&self, channels: &BTreeSet<u64>) -> Result<Vec<u64>, String>;
-    /// Held channels for this move; only a return reserved for `candidate` lets its input pass.
-    async fn blocking(
-        &self,
-        channels: &BTreeSet<u64>,
-        _candidate: &BootSessionHosts,
-    ) -> Result<Vec<u64>, String> {
-        self.unresolved(channels).await
-    }
-    /// Runs after `approved` is durable: the returns reserved for it are now adopted.
-    async fn adopted(
-        &self,
-        _approved: &BootSessionHosts,
-        _channels: &BTreeSet<u64>,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-/// Names one channel's endpoint binding; a returned input is reserved for exactly this value.
-#[cfg(unix)]
-pub fn binding_digest(hosts: &BootSessionHosts, channel: u64) -> Option<[u8; 32]> {
-    use sha2::{Digest, Sha256};
-    let mapped = hosts.herdr_endpoint(channel)?;
-    let mode = hosts.config.herdr.endpoints.get(&mapped.key)?.mode;
-    let bound = (
-        channel,
-        &mapped.key,
-        &mapped.execution_node,
-        &mapped.socket_path,
-        &mapped.herdr_home,
-        &mapped.herdr_session,
-        mode,
-    );
-    Some(Sha256::digest(serde_json::to_vec(&bound).ok()?).into())
-}
-
-/// The installed binding can settle returned inputs only while its approval is durable.
-#[cfg(unix)]
-pub fn approved_binding_digest(channel: u64) -> Option<[u8; 32]> {
-    super::with_boot_migration(|metadata| {
-        let metadata = metadata?;
-        if metadata.admission_stopped()
-            || metadata.migration().is_some_and(|migration| {
-                !matches!(
-                    migration.reason,
-                    "session_hosts_migration_refused"
-                        | "session_hosts_migration_unverified"
-                        | "legacy_dedicated_retired"
-                )
-            })
-        {
-            return None;
-        }
-        super::with_boot(|boot| binding_digest(boot?, channel))
-    })
 }
 
 pub struct PgRows<'a>(pub Option<&'a PgPool>);
@@ -253,12 +167,7 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
                     && boot
                         .local_node()
                         .is_some_and(|node| node != ep.execution_node)
-                    && boot
-                        .config
-                        .herdr
-                        .endpoints
-                        .get(&ep.key)
-                        .is_some_and(|config| config.mode == EndpointMode::UserDefault);
+                    && boot.config.herdr.endpoints.contains_key(&ep.key);
                 location.execution_node == ep.execution_node
                     && location.endpoint_config_key == ep.key
                     && (logical || location.socket_addr == ep.socket_path.to_string_lossy())
@@ -294,7 +203,7 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
                 boot.channels
                     .get(&row.channel)
                     .and_then(|ep| boot.config.herdr.endpoints.get(&ep.key))
-                    .map(|ep| (ep.mode, ep.herdr_home.clone()))
+                    .map(|ep| ep.herdr_home.clone())
             };
             source(old) != source(new)
         }
@@ -306,43 +215,33 @@ pub async fn select_for_boot<S: ApprovalStore, R: RowSource>(
     store: &S,
     rows: &R,
 ) -> HostsBootSelection {
-    select(candidate, store, rows, &ConsentHolds, false).await
+    select(candidate, store, rows, false).await
 }
 
-pub async fn select<S: ApprovalStore, R: RowSource, H: HoldSource>(
+pub async fn select<S: ApprovalStore, R: RowSource>(
     candidate: BootSessionHosts,
     store: &S,
     rows: &R,
-    holds: &H,
     read_only: bool,
 ) -> HostsBootSelection {
-    let mut selected = select_projection(candidate, store, rows, holds, read_only).await;
+    let mut selected = select_projection(candidate, store, rows, read_only).await;
     if let Some(diagnostic) = &mut selected.diagnostic {
-        diagnostic.action = if diagnostic.reason == "legacy_dedicated_retired" {
-            "Remove retired legacy_dedicated endpoints from the candidate and restart with supported endpoints. Preserve the existing approval and custody records.".into()
-        } else {
-            store.recovery_action(diagnostic.reason, selected.admission_stopped)
-        };
+        diagnostic.action = store.recovery_action(diagnostic.reason, selected.admission_stopped);
     }
     selected
 }
 
-async fn select_projection<S: ApprovalStore, R: RowSource, H: HoldSource>(
+async fn select_projection<S: ApprovalStore, R: RowSource>(
     candidate: BootSessionHosts,
     store: &S,
     rows: &R,
-    holds: &H,
     read_only: bool,
 ) -> HostsBootSelection {
     let loaded = store.load();
-    let retired = candidate.retired_endpoints();
     let (approved, warning) =
         match loaded {
             Loaded::Missing => {
                 let selection = HostsBootSelection::new(candidate.clone(), &candidate);
-                if !retired.is_empty() {
-                    return selection.reject_retired_candidate(None, retired);
-                }
                 if !read_only {
                     if let Err(error) = store.save(&candidate) {
                         return selection.diagnose(
@@ -370,10 +269,6 @@ async fn select_projection<S: ApprovalStore, R: RowSource, H: HoldSource>(
             }
             Loaded::Known(approved, warning) => (approved, warning),
         };
-    if !retired.is_empty() {
-        return HostsBootSelection::new(approved, &candidate)
-            .reject_retired_candidate(warning, retired);
-    }
     let unchanged = Projection::of(&approved) == Projection::of(&candidate);
     let changes = if unchanged {
         BTreeSet::new()
@@ -400,8 +295,6 @@ async fn select_projection<S: ApprovalStore, R: RowSource, H: HoldSource>(
             vec![],
         );
     }
-    let hold_changes = consent_holds::affected_user_default(&approved, &candidate, &changes);
-    let consult = !hold_changes.is_empty();
     if !changes.is_empty() {
         if !rows.available() {
             return selection.diagnose(
@@ -420,41 +313,17 @@ async fn select_projection<S: ApprovalStore, R: RowSource, H: HoldSource>(
                 );
             }
         };
-        let held = if consult {
-            holds.blocking(&hold_changes, &candidate).await
-        } else {
-            Ok(Vec::new())
-        };
-        let held = match held {
-            Ok(held) => held,
-            Err(error) => {
-                return selection.diagnose(
-                    "session_hosts_migration_unverified",
-                    &changes,
-                    vec![error],
-                );
-            }
-        };
-        let mut blockers: Vec<String> = live
+        let blockers: Vec<String> = live
             .iter()
             .filter(|row| changes.contains(&row.channel) && blocks(row, &approved, &candidate))
             .map(|row| format!("channel {} row {}", row.channel, row.id))
             .collect();
-        blockers.extend(
-            held.into_iter()
-                .filter(|id| changes.contains(id))
-                .map(|id| format!("channel {id} unresolved hold")),
-        );
         if !blockers.is_empty() {
             return selection.diagnose("session_hosts_migration_refused", &changes, blockers);
         }
     }
     if let Err(error) = store.save(&candidate) {
         return selection.diagnose("approval_snapshot_not_durable", &changes, vec![error]);
-    }
-    // A missed record stays provable while this approval stands; the return command re-checks it.
-    if consult && let Err(error) = holds.adopted(&candidate, &hold_changes).await {
-        tracing::warn!(%error, "returned consent inputs keep their reservation after approval");
     }
     HostsBootSelection::new(candidate.clone(), &candidate)
 }

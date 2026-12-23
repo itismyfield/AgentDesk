@@ -500,7 +500,7 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn pristine_codex_child_is_idle_but_legacy_canonical_row_holds_pg() {
+async fn pristine_codex_child_and_its_ended_canonical_row_read_idle_pg() {
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
     let (parent, child) = (69_185_427, 69_185_428);
     let provider = ProviderKind::Codex;
@@ -584,18 +584,15 @@ async fn pristine_codex_child_is_idle_but_legacy_canonical_row_holds_pg() {
         .await
         .unwrap();
     let idle = observed(Activity::Idle, "no_session");
-    assert_eq!(pristine, idle);
-    assert_eq!(
-        ended_stamp.notice.hold_leaf,
-        Some("hosted_active_or_unknown")
-    );
+    assert_eq!((pristine, ended), (idle, idle));
+    assert_eq!(ended_stamp.notice.hold_leaf, None);
     assert_eq!(ended_publication, Some(()));
     assert_eq!(saved_publication, None);
     assert_eq!(active_publication, None);
     let unresolved = observed(Activity::Unknown, "session_identity_unresolved");
     assert_eq!(
-        (with_saved, with_pending, ended, active),
-        (unresolved, unresolved, unresolved, unresolved),
+        (with_saved, with_pending, active),
+        (unresolved, unresolved, unresolved),
     );
 }
 

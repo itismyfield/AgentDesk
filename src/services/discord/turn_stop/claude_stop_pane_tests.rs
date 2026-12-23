@@ -1,14 +1,5 @@
 use super::*;
 
-const STREAMING_FOOTER: &str =
-    include_str!("../../../../tests/fixtures/tui_input/claude-2.1.311-c2-busy.txt");
-
-#[test]
-fn claude_tui_token_stop_spares_a_modal_before_the_first_reply() {
-    let modal = format!("  1. Allow once\n  2. Deny\n{STREAMING_FOOTER}");
-    assert!(!claude_tui_stop_pane_evidence(&modal).1);
-}
-
 fn with_bound_turn(session: &str, check: impl FnOnce(&std::path::Path, &str, &mut std::fs::File)) {
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::tui_o::shadow::capture::file_identity;
@@ -97,7 +88,7 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
 }
 
 #[test]
-fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
+fn claude_stop_streaming_outlives_the_tool_lease_but_not_turn_end() {
     use super::super::claude_stop_foreground::ForegroundEvidence;
     use crate::services::claude_tui::activity::{self, Foreground};
     use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
@@ -113,8 +104,6 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         })).unwrap();
         activity::deliver_hook_for_tests(session, PreToolUse, Some("fg"));
         activity::advance_clock_for_tests(session, chrono::Duration::seconds(31));
-        let screen = "⏺ Bash(sleep 90)\n  ⎿  Running\n─\n❯\n─";
-        assert!(!claude_tui_stop_pane_evidence(screen).1);
         assert_eq!(activity::observe(session).foreground, Foreground::Unknown);
         assert_eq!(
             activity::observe_for_stop(session).foreground,
@@ -127,12 +116,9 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         let observe =
             |nonce| ForegroundEvidence::observe(session, path.to_str().unwrap(), Some(nonce), None);
         let evidence = observe(nonce);
-        assert_eq!(evidence.phase(Some(screen)), ActiveGeneration);
+        assert_eq!(evidence.phase(), ActiveGeneration);
         assert!(evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
-        assert_eq!(observe("replacement").phase(Some(screen)), Ambiguous);
-        assert_eq!(evidence.phase(None), Ambiguous);
-        assert_eq!(evidence.phase(Some("─\n❯ my draft\n─")), ActiveGeneration);
-        assert_eq!(evidence.phase(Some("1. Allow once\n2. Deny")), Ambiguous);
+        assert_eq!(observe("replacement").phase(), Ambiguous);
         writeln!(
             transcript,
             "{}",
@@ -142,7 +128,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         )
         .unwrap();
         assert_eq!(observe_claude_jsonl_turn_state(path), TuiTurnState::Idle);
-        assert_eq!(observe(nonce).phase(Some("─\n❯\n─")), PromptReady);
+        assert_eq!(observe(nonce).phase(), PromptReady);
         assert!(!evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
     });
 }
