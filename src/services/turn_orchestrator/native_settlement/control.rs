@@ -179,7 +179,7 @@ impl ClearProgress {
     }
 
     pub(super) fn protects_input(&self, input: u64) -> bool {
-        self.fence.targets.originals.contains(&input)
+        !self.confirmed() && self.fence.targets.originals.contains(&input)
     }
 }
 
@@ -225,6 +225,10 @@ impl ChannelSettlement {
 
     pub fn clear_fence(&self) -> Option<&ClearProgress> {
         self.committed.clear.as_ref()
+    }
+
+    pub(super) fn unconfirmed_clear(&self) -> Option<&ClearProgress> {
+        self.clear_fence().filter(|clear| !clear.confirmed())
     }
 
     pub fn clear_permit(&self) -> Option<ClearPermit> {
@@ -481,6 +485,8 @@ mod stop_contract {
     };
     use crate::domain::human_input::native_source::Episode;
     use crate::services::provider::CancelToken;
+    #[cfg(unix)]
+    use crate::services::turn_orchestrator::queued_head::v2_types::ReplayEvidence;
     use crate::services::turn_orchestrator::{
         ChannelMailboxSnapshot, queued_head::v2_types::AttemptRef,
     };
@@ -554,6 +560,24 @@ mod stop_contract {
 
         pub fn refuse_replay(&mut self, input: u64) {
             self.exact_queued_cancel.insert(input);
+        }
+
+        #[cfg(unix)]
+        pub fn sweep(
+            &mut self,
+            evidence: &ReplayEvidence,
+            draining: bool,
+            swept: impl Fn(&u64) -> bool,
+        ) -> bool {
+            let held = self.exact_queued_cancel.len();
+            self.exact_queued_cancel
+                .retain(|id| !swept(id) || evidence.held.contains(id));
+            let kept = self.exact_queued_cancel.len();
+            if !draining {
+                let delivered = evidence.settled.iter().copied().filter(swept);
+                self.exact_queued_cancel.extend(delivered);
+            }
+            kept != held || self.exact_queued_cancel.len() != kept
         }
 
         pub(in crate::services::turn_orchestrator::native_settlement) fn has_intent(

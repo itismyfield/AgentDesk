@@ -336,6 +336,8 @@ pub struct ChannelMailboxSnapshot {
     pub intervention_queue: Vec<Intervention>,
     /// The V2 owner's waiting depth and whether it holds any input; `None` without a V2 owner.
     pub v2_queue: Option<(usize, bool)>,
+    #[cfg(unix)]
+    pub v2_front: Option<queued_head::v2_types::FrontState>,
     pub pending_user_dispatch: Option<MessageId>,
     /// #5191 — the reserved head's absorbed inbound ids (see the same-named
     /// field on `ChannelMailboxState`). Recovery dedup must union these with
