@@ -510,19 +510,7 @@ impl Agent {
     ) -> serenity::Result<()> {
         if let Some(run) = &self.running {
             let done = summary.as_ref().and_then(render_subagent_done_summary);
-            let edit = super::http::edit_channel_message(
-                http,
-                run.channel,
-                run.message,
-                &self.content(status, done.as_deref()),
-            )
-            .await;
-            if let Err(error) = edit {
-                if !super::http::is_unknown_message(&error) {
-                    return Err(error);
-                }
-                CARDS.remove(&run.message);
-            }
+            self.edit(http, run, status, done.as_deref()).await?;
             if let Some(hash) = &run.token_hash {
                 status_panel_orphan_store::forget_subagent_card(
                     hash,
@@ -536,19 +524,32 @@ impl Agent {
         Ok(())
     }
 
+    async fn edit(
+        &self,
+        http: &serenity::Http,
+        run: &Running,
+        status: &str,
+        done: Option<&str>,
+    ) -> serenity::Result<bool> {
+        let content = self.content(status, done);
+        match super::http::edit_channel_message(http, run.channel, run.message, &content).await {
+            Err(error) if super::http::is_unknown_message(&error) => {
+                CARDS.remove(&run.message);
+                Ok(false)
+            }
+            edit => edit.map(|_| true),
+        }
+    }
+
     async fn wait(&mut self, http: &serenity::Http) -> serenity::Result<()> {
         if self.running.is_none()
             && let Some(run) = &self.early
         {
-            let content = self.content("진행 중", None);
-            match super::http::edit_channel_message(http, run.channel, run.message, &content).await
-            {
-                Err(error) if !super::http::is_unknown_message(&error) => return Err(error),
-                Err(_) => self.early = None,
-                Ok(_) => {
-                    run.record();
-                    self.running = self.early.take();
-                }
+            if self.edit(http, run, "진행 중", None).await? {
+                run.record();
+                self.running = self.early.take();
+            } else {
+                self.early = None;
             }
         }
         if let Some(run) = &mut self.running {
