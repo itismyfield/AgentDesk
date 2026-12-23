@@ -8,12 +8,15 @@ report row plus a recorded-shape dcserver log feed the production judge.
 from __future__ import annotations
 
 import copy
+import fcntl
 import io
 import os
 import subprocess
 import threading
 import json
 import re
+import select
+import signal
 import tempfile
 import time
 import itertools
@@ -1307,7 +1310,9 @@ exit "$rc"
         self.writers_after_e1 = self.writers
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(injected.read_text().splitlines(), ["E-1", "E-35", "E-50", "E-51"], result.stdout)
+        rows = injected.read_text().splitlines()
+        self.assertEqual(rows[:2], ["E-1", "E-35"], result.stdout)
+        self.assertCountEqual(rows[2:], ["E-50", "E-51"], result.stdout)
         self.assertIn("COVERAGE=E-50=pass E-51=pass", result.stdout)
 
     def test_codex_partial_reset_failure_preserves_all_claude_scenarios(self):
@@ -1390,6 +1395,86 @@ exit "$rc"
     def test_normal_preflight_never_mutates(self):
         self.assertEqual(self.preflight(), 1)
         self.assertEqual(self.mutations(), [])
+
+
+class ParallelTurnWorkersTest(unittest.TestCase):
+    def test_parent_signal_waits_for_both_workers_before_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for scenario in ("E-50", "E-51"):
+                os.mkfifo(root / f"{scenario}.release")
+            script = r"""
+set -euo pipefail
+. "$1"
+POST_DEPLOY_SMOKE_TMP_DIR=$2
+POST_DEPLOY_SMOKE_RELAY_CELL=claude-tui
+POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=222
+POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-tui
+trap '[ -f "$POST_DEPLOY_SMOKE_TMP_DIR/E-50.done" ] && [ -f "$POST_DEPLOY_SMOKE_TMP_DIR/E-51.done" ] || exit 1; exit 143' TERM
+exec 3>&1
+_post_deploy_smoke_capture_turn() {
+    printf '%s\n' "$2" >&3
+    IFS= read -r release < "$POST_DEPLOY_SMOKE_TMP_DIR/$2.release"
+    : > "$POST_DEPLOY_SMOKE_TMP_DIR/$2.done"
+}
+_post_deploy_smoke_parallel_turns 333
+"""
+            process = subprocess.Popen(
+                ["/bin/bash", "-c", script, "fixture", str(ROOT / "scripts/e2e/post_deploy_smoke.sh"), str(root)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, start_new_session=True,
+            )
+            try:
+                ready = []
+                for _ in range(2):
+                    self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+                    ready.append(process.stdout.readline().strip())
+                self.assertCountEqual(ready, [b"E-50", b"E-51"])
+                process.terminate()
+                for scenario in ("E-50", "E-51"):
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        process.wait(timeout=0.5)
+                    (root / f"{scenario}.release").write_text("finish\n")
+                _, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 143, stderr)
+            finally:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.communicate()
+
+
+class SkipStreakTests(unittest.TestCase):
+    def test_parallel_skip_update_reads_state_under_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "streak.json"
+            lock_path = state.with_name(state.name + ".lock")
+            process = None
+            command = (
+                "import sys; from pathlib import Path; import post_deploy_skip_streak as s;"
+                "print('ready', flush=True); print(s.record(Path(sys.argv[1]), 'E-51:codex-tui', skipped=True))"
+            )
+            try:
+                with lock_path.open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    process = subprocess.Popen(
+                        [sys.executable, "-c", command, str(state)],
+                        env={**os.environ, "PYTHONPATH": str(ROOT / "scripts/e2e")},
+                        stdout=subprocess.PIPE, text=True,
+                    )
+                    self.assertEqual(process.stdout.readline().strip(), "ready")
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        process.wait(timeout=1)
+                    state.write_text(json.dumps({"E-50:claude-tui": 2}))
+                out, _ = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 0)
+                self.assertEqual(out.strip(), "1")
+                self.assertEqual(json.loads(state.read_text()), {"E-50:claude-tui": 2, "E-51:codex-tui": 1})
+            finally:
+                if process is not None:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate()
 
 
 class ScenarioPlanTests(unittest.TestCase):

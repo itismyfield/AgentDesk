@@ -184,6 +184,8 @@ DEPLOY_PEER_INVOCATION="${AGENTDESK_DEPLOY_PEER_INVOCATION:-0}"
 # after the schema advanced still finishes this node and then exits non-zero.
 SCHEMA_PEERS_FIRST_STATE=""
 SCHEMA_PEERS_FIRST_FAILED=0
+PARALLEL_PEER=""
+SOURCE_PROVENANCE_PENDING=""
 PEER_LEG_LAUNCHED=0
 PEER_VERDICT_MARKER="unknown"
 DEPLOY_BUILT_SOURCE_SHA=""
@@ -337,6 +339,11 @@ _cleanup_on_exit() {
             fi
             ;;
     esac
+    if [ -n "${PARALLEL_PEER:-}" ]; then
+        cat <&7 >/dev/null || true
+        exec 7<&-
+    fi
+    if [ -n "${SOURCE_PROVENANCE_PENDING:-}" ]; then cat <&6 >/dev/null || true; exec 6<&-; fi
     if [ -n "${STAGED_BINARY:-}" ]; then
         rm -f "$STAGED_BINARY" "$STAGED_BINARY.source.json" 2>/dev/null || true
     fi
@@ -699,6 +706,13 @@ if ! "$STAGED_BINARY" release-migrate-postgres; then
     echo "✗ Release PostgreSQL migration failed before restart was requested; the existing runtime remains active."
     exit 1
 fi
+
+if [ -n "${SOURCE_PROVENANCE_PENDING:-}" ]; then
+    RELEASE_SOURCE_PROVENANCE="$(cat <&6)"
+    exec 6<&-
+    SOURCE_PROVENANCE_PENDING=""
+fi
+if [ -n "${PARALLEL_PEER:-}" ]; then IFS= read -r <&7 || true; fi
 
 # Migration 0100 is now a forward-only binary floor: once it commits, a pre-0100
 # binary cannot restart because SQLx rejects a database migration newer than its
