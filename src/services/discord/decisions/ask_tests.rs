@@ -313,7 +313,10 @@ mod forum {
     async fn edit_starter(State(mock): State<Mock>, Json(body): Json<Value>) -> Response {
         let mut forum = mock.lock().unwrap();
         let clears = body.get("content").is_some_and(Value::is_null);
-        if body["flags"].as_u64().unwrap_or_default() & (1 << 15) != 0 && !forum.messages[0].2.is_empty() && !clears {
+        if body["flags"].as_u64().unwrap_or_default() & (1 << 15) != 0
+            && !forum.messages[0].2.is_empty()
+            && !clears
+        {
             return refused(StatusCode::BAD_REQUEST);
         }
         forum.messages[0].2.clear();

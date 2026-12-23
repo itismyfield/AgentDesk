@@ -1,6 +1,6 @@
-use crate::services::discord::text_reply;
 use super::super::{Context, Data, Error};
 use super::command_policy::TEXT_COMMANDS;
+use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
 /// Discord rejects single messages over 2000 characters; keep headroom.

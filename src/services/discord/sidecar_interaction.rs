@@ -589,12 +589,7 @@ pub(super) async fn handle_sidecar_interaction(
             };
 
             component
-                .edit_response(
-                    ctx,
-                    text_reply::edit()
-                        .content(body)
-                        .components(Vec::new()),
-                )
+                .edit_response(ctx, text_reply::edit().content(body).components(Vec::new()))
                 .await?;
             SIDECAR_PENDING.remove(&message_id);
             Ok(())

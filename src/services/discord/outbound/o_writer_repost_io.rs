@@ -190,7 +190,10 @@ impl MessageEvidence {
             serde_json::Value::Number(number) => Some(number.to_string()),
             _ => None,
         });
-        if let Some(proof) = crate::services::tui_o::repost::send::component_footer(&self.components, nonce.as_deref()) {
+        if let Some(proof) = crate::services::tui_o::repost::send::component_footer(
+            &self.components,
+            nonce.as_deref(),
+        ) {
             return (0, vec![proof], nonce);
         }
         let mut count = 0;

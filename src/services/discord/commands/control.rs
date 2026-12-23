@@ -817,8 +817,11 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
         }
         Err(error) => {
             tracing::error!(channel_id = channel_id.get(), error = %error, "/stop remote cancel failed closed");
-            text_reply::say(ctx, "중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.")
-                .await?;
+            text_reply::say(
+                ctx,
+                "중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.",
+            )
+            .await?;
             return Ok(());
         }
     }
@@ -831,8 +834,11 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
     .await
     {
         tracing::error!(channel_id = channel_id.get(), error = %error, "/stop owner moved before local mutation");
-        text_reply::say(ctx, "중지 요청 중 owner가 변경됐어요. 잠시 후 다시 시도해 주세요.")
-            .await?;
+        text_reply::say(
+            ctx,
+            "중지 요청 중 owner가 변경됐어요. 잠시 후 다시 시도해 주세요.",
+        )
+        .await?;
         return Ok(());
     }
 
@@ -912,20 +918,29 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     )
     .await;
     if let Some(error) = result.persistence_error {
-        text_reply::say(ctx, format!(
-            "큐 메시지 `{}`의 취소 저장 완료를 확인하지 못했어요. {}",
-            message_id.get(),
-            error
-        ))
+        text_reply::say(
+            ctx,
+            format!(
+                "큐 메시지 `{}`의 취소 저장 완료를 확인하지 못했어요. {}",
+                message_id.get(),
+                error
+            ),
+        )
         .await?;
     } else if result.removed.is_some() {
-        text_reply::say(ctx, format!("큐 메시지 `{}`를 취소했어요.", message_id.get()))
-            .await?;
+        text_reply::say(
+            ctx,
+            format!("큐 메시지 `{}`를 취소했어요.", message_id.get()),
+        )
+        .await?;
     } else {
-        text_reply::say(ctx, format!(
-            "큐 메시지 `{}`는 이미 처리됐거나 현재 채널의 대기열에 없어요.",
-            message_id.get()
-        ))
+        text_reply::say(
+            ctx,
+            format!(
+                "큐 메시지 `{}`는 이미 처리됐거나 현재 채널의 대기열에 없어요.",
+                message_id.get()
+            ),
+        )
         .await?;
     }
     Ok(())

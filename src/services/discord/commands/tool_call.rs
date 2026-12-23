@@ -211,8 +211,11 @@ impl CommandContext for DiscordContext<'_> {
     }
     async fn reply(&self, content: String, ephemeral: bool) -> Result<(), Error> {
         if ephemeral {
-            text_reply::send(self.0, CreateReply::default().content(content).ephemeral(true))
-                .await?;
+            text_reply::send(
+                self.0,
+                CreateReply::default().content(content).ephemeral(true),
+            )
+            .await?;
         } else {
             text_reply::say(self.0, content).await?;
         }

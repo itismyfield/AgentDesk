@@ -41,7 +41,11 @@ pub use journal::{
 };
 pub(crate) use steering::{SteerRequest, observe_steering_at_barrier};
 #[cfg(test)]
-pub(crate) fn fixture_log(dir: &Path, header: &Header, write: impl FnOnce(&mut dyn FnMut(Record) -> Span)) {
+pub(crate) fn fixture_log(
+    dir: &Path,
+    header: &Header,
+    write: impl FnOnce(&mut dyn FnMut(Record) -> Span),
+) {
     let mut log = journal::Journal::create(dir, header).unwrap();
     write(&mut |record| log.append(&record).unwrap());
 }
@@ -573,7 +577,12 @@ async fn capture(
         if size == 0 {
             return Ok(());
         }
-        shared.append(Record::Inbound { raw, terminal_at: None }).await?;
+        shared
+            .append(Record::Inbound {
+                raw,
+                terminal_at: None,
+            })
+            .await?;
     }
 }
 

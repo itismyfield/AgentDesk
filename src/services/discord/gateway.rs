@@ -463,7 +463,8 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
             channel_id.edit_message(
                 &self.http,
                 message_id,
-                serenity::EditMessage::new().suppress_embeds(true)
+                serenity::EditMessage::new()
+                    .suppress_embeds(true)
                     .content(content)
                     .allowed_mentions(
                         crate::services::message_outbox::mentions::relay_allowed_mentions(),

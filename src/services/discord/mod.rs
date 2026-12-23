@@ -63,7 +63,6 @@ pub(crate) use adk_runtime::services::discord::org_schema;
 pub(crate) mod org_writer;
 pub(crate) use adk_discord::services::discord::outbound;
 mod picker_components;
-use formatting::text_reply;
 use adk_discord::services::discord::placeholder_cleanup;
 use adk_discord::services::discord::placeholder_controller;
 use adk_discord::services::discord::placeholder_live_events;
@@ -73,6 +72,7 @@ use adk_discord::services::discord::queue_dispatch;
 pub(crate) use adk_discord::services::discord::queue_io;
 use adk_discord::services::discord::queue_marker;
 use adk_discord::services::discord::queue_reactions;
+use formatting::text_reply;
 // #5191: catch-up recovery dedup identity set (queue + active + reservation).
 use adk_discord::services::discord::queued_placeholders_store;
 mod reaction_cleanup;

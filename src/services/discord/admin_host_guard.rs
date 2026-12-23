@@ -97,7 +97,9 @@ impl ManagedReset {
             return false;
         };
         let notice = format!("{command}을(를) 적용하지 않았어요: {reason}");
-        if let Err(error) = crate::services::discord::http::send_channel_message(http, channel_id, &notice).await {
+        if let Err(error) =
+            crate::services::discord::http::send_channel_message(http, channel_id, &notice).await
+        {
             tracing::warn!(channel_id = channel_id.get(), %error, "refusal notice failed");
         }
         true

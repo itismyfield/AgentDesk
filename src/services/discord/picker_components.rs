@@ -22,9 +22,7 @@ pub(super) async fn ephemeral_reply(
         .create_response(
             ctx,
             serenity::CreateInteractionResponse::Message(
-                text_reply::response()
-                    .content(message)
-                    .ephemeral(true),
+                text_reply::response().content(message).ephemeral(true),
             ),
         )
         .await?;

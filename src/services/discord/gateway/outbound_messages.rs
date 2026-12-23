@@ -103,7 +103,10 @@ mod placeholder_tests {
             let patch: serde_json::Value = serde_json::from_str(patch).unwrap();
             assert_eq!(patch["content"], "⠋ 계속 처리 중");
             for payload in [post, patch] {
-                assert_eq!(payload["flags"], serenity::MessageFlags::SUPPRESS_EMBEDS.bits());
+                assert_eq!(
+                    payload["flags"],
+                    serenity::MessageFlags::SUPPRESS_EMBEDS.bits()
+                );
             }
         }
     }

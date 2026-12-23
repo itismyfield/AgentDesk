@@ -156,7 +156,10 @@ impl BoundedTransport for Io {
     ) -> impl Future<Output = WireOutcome> + Send + 'static {
         let body = serde_json::to_value(envelope.message()).unwrap();
         self.bodies.lock().unwrap().push(body.clone());
-        let footer = crate::services::tui_o::repost::send::component_footer(&body["components"], body["nonce"].as_str());
+        let footer = crate::services::tui_o::repost::send::component_footer(
+            &body["components"],
+            body["nonce"].as_str(),
+        );
         let content = body["content"].as_str().unwrap_or_default().to_owned();
         let (wire, active) = (Arc::clone(&self.wire), Arc::clone(&self.active));
         let (waiting, release) = (Arc::clone(&self.waiting), Arc::clone(&self.release));

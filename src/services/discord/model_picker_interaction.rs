@@ -92,8 +92,15 @@ async fn persist_model_picker_notice(
         .await
         .channel_relaunch_pending
         .contains(&key);
-    Ok(model_picker_change_notice(provider, saved, relaunch,
-        shared.overrides.model_session_reset_pending.contains(&channel)))
+    Ok(model_picker_change_notice(
+        provider,
+        saved,
+        relaunch,
+        shared
+            .overrides
+            .model_session_reset_pending
+            .contains(&channel),
+    ))
 }
 
 fn model_picker_change_notice(
@@ -108,7 +115,9 @@ fn model_picker_change_notice(
         model_picker_submit_notice(saved, reset_pending)
     };
     if (relaunch || !reset_pending) && super::commands::provider_supports_resume(provider) {
-        notice.push_str(" 기존 세션 ID가 있으면 `/restart`로 대화를 유지한 채 바로 적용할 수 있습니다.");
+        notice.push_str(
+            " 기존 세션 ID가 있으면 `/restart`로 대화를 유지한 채 바로 적용할 수 있습니다.",
+        );
     }
     notice
 }
@@ -390,7 +399,10 @@ mod truthful_tests {
             content.contains("`sonnet`") && content.contains("새 세션"),
             "{content}"
         );
-        assert!(content.contains("/restart") && content.contains("바로"), "{content}");
+        assert!(
+            content.contains("/restart") && content.contains("바로"),
+            "{content}"
+        );
         assert_eq!(response["data"]["flags"], 4);
         assert!(!pending_at_save);
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
@@ -427,18 +439,31 @@ mod truthful_tests {
     #[test]
     fn restart_hint_tracks_resume_capability_without_overriding_reset_warning() {
         use crate::services::provider::ProviderKind;
-        for provider in [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::Antigravity] {
+        for provider in [
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+            ProviderKind::Antigravity,
+        ] {
             for relaunch in [false, true] {
-                assert!(model_picker_change_notice(&provider, None, relaunch, false).contains("/restart"));
+                assert!(
+                    model_picker_change_notice(&provider, None, relaunch, false)
+                        .contains("/restart")
+                );
             }
             let reset = model_picker_change_notice(&provider, None, false, true);
             assert!(reset.contains("맥락 소실") && !reset.contains("/restart"));
         }
         let legacy = ProviderKind::Unsupported("claude".into());
         for reset in [false, true] {
-            assert_eq!(model_picker_change_notice(&legacy, None, false, reset), model_picker_submit_notice(None, reset));
+            assert_eq!(
+                model_picker_change_notice(&legacy, None, false, reset),
+                model_picker_submit_notice(None, reset)
+            );
         }
-        assert_eq!(model_picker_change_notice(&legacy, None, true, false), model_picker_relaunch_notice(None));
+        assert_eq!(
+            model_picker_change_notice(&legacy, None, true, false),
+            model_picker_relaunch_notice(None)
+        );
     }
 
     #[test]

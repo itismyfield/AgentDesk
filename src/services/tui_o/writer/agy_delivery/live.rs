@@ -55,14 +55,19 @@ fn discord_body(body: &str) -> String {
         if let Some((_, fragment)) = uri.split_once('#')
             && let Some(position) = fragment.strip_prefix('L')
             && let Some(line) = position.split(['-', 'C']).next()
-            && !line.is_empty() && line.bytes().all(|ch| ch.is_ascii_digit())
+            && !line.is_empty()
+            && line.bytes().all(|ch| ch.is_ascii_digit())
         {
             label.push(':');
             label.push_str(line);
         }
         let ticks = label.split(|c| c != '`').map(str::len).max().unwrap_or(0);
         let fence = "`".repeat(ticks + 1);
-        let padding = if label.starts_with('`') || label.ends_with('`') { " " } else { "" };
+        let padding = if label.starts_with('`') || label.ends_with('`') {
+            " "
+        } else {
+            ""
+        };
         result.push_str(&body[copied..range.start]);
         result.push_str(&format!("{fence}{padding}{label}{padding}{fence}"));
         copied = range.end;

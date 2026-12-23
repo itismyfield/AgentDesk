@@ -179,12 +179,7 @@ pub(super) async fn component(
     .await;
     if let Err(error) = result {
         component
-            .create_followup(
-                ctx,
-                text_reply::followup()
-                    .content(error)
-                    .ephemeral(true),
-            )
+            .create_followup(ctx, text_reply::followup().content(error).ephemeral(true))
             .await?;
     }
     Ok(true)

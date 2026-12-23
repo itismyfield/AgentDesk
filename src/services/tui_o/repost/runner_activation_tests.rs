@@ -205,7 +205,11 @@ impl BoundedTransport for Io {
     ) -> impl Future<Output = WireOutcome> + Send + 'static {
         let posts = Arc::clone(&self.posts);
         let body = serde_json::to_value(envelope.message()).unwrap();
-        let footer = crate::services::tui_o::repost::send::component_footer(&body["components"], body["nonce"].as_str()).unwrap();
+        let footer = crate::services::tui_o::repost::send::component_footer(
+            &body["components"],
+            body["nonce"].as_str(),
+        )
+        .unwrap();
         async move {
             if let Err(reason) = guard.begin() {
                 return WireOutcome::Unsent(reason);

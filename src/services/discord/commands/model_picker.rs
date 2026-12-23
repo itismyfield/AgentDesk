@@ -136,8 +136,11 @@ async fn run_model_command(ctx: Context<'_>) -> Result<(), Error> {
             provider = ctx.data().provider.as_str(),
             status = "unsupported",
         );
-        text_reply::say(ctx, "Model override is unavailable for this channel’s provider.")
-            .await?;
+        text_reply::say(
+            ctx,
+            "Model override is unavailable for this channel’s provider.",
+        )
+        .await?;
         return Ok(());
     }
 
@@ -158,10 +161,13 @@ async fn run_model_command(ctx: Context<'_>) -> Result<(), Error> {
                 user_id,
             )
             .await?;
-            text_reply::send(ctx, CreateReply::default().ephemeral(true).content(format!(
-                "This forum parent cannot host the picker directly. I sent it to <#{}>.",
-                posted.channel_id.get()
-            )))
+            text_reply::send(
+                ctx,
+                CreateReply::default().ephemeral(true).content(format!(
+                    "This forum parent cannot host the picker directly. I sent it to <#{}>.",
+                    posted.channel_id.get()
+                )),
+            )
             .await?;
         }
         _ => {

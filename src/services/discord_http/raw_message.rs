@@ -138,7 +138,9 @@ pub async fn edit_raw_message_once(
         client
             .patch(&url)
             .header("Authorization", format!("Bot {}", token))
-            .json(&serde_json::json!({ "content": content, "flags": super::NO_LINK_PREVIEWS.bits() }))
+            .json(
+                &serde_json::json!({ "content": content, "flags": super::NO_LINK_PREVIEWS.bits() }),
+            )
     })
     .await
     .map_err(|error| {

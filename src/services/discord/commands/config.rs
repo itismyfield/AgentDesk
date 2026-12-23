@@ -640,8 +640,11 @@ pub(in crate::services::discord) async fn cmd_allowall(
         }
     };
 
-    text_reply::say(ctx, format!("{response}\n\n{}", build_allowall_policy_note()))
-        .await?;
+    text_reply::say(
+        ctx,
+        format!("{response}\n\n{}", build_allowall_policy_note()),
+    )
+    .await?;
     if action != AllowAllAction::Status {
         log_info_event!(
             "discord_public_access_changed",

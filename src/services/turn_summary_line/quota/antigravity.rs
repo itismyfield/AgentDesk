@@ -93,6 +93,9 @@ pub(crate) async fn for_recorded_prompt(
     .ok()??;
     let data: Value = serde_json::from_str(&data).ok()?;
     let fetched = DateTime::from_timestamp(fetched, 0)?;
-    Sample::observed(Some(profile), Some(data["buckets"].as_array()?), fetched)?
-        .for_prompt(Some(profile), Some(model_id), ended)
+    Sample::observed(Some(profile), Some(data["buckets"].as_array()?), fetched)?.for_prompt(
+        Some(profile),
+        Some(model_id),
+        ended,
+    )
 }

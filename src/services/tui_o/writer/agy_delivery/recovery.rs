@@ -207,18 +207,33 @@ pub async fn recover_custody(
                     let source = live.transcript.as_ref();
                     let times = source
                         .and_then(|source| {
-                            source.started_at.parse::<chrono::DateTime<chrono::Utc>>().ok()
-                                .or_else(|| crate::services::turn_summary_line::quota::legacy_started(&source.started_at))
+                            source
+                                .started_at
+                                .parse::<chrono::DateTime<chrono::Utc>>()
+                                .ok()
+                                .or_else(|| {
+                                    crate::services::turn_summary_line::quota::legacy_started(
+                                        &source.started_at,
+                                    )
+                                })
                         })
                         .zip(prompt.terminal_at)
                         .filter(|(started, ended)| started <= ended);
-                    let quota = if let (Some((_, ended)), Some(pool)) = (times, projection.usage_pool())
+                    let quota = if let (Some((_, ended)), Some(pool)) =
+                        (times, projection.usage_pool())
                         && source.is_some_and(|source| source.default_usage_profile)
-                        && crate::services::discord::runtime_store::usage_footer::enabled(Some(pool), channel).await
+                        && crate::services::discord::runtime_store::usage_footer::enabled(
+                            Some(pool),
+                            channel,
+                        )
+                        .await
                     {
                         crate::services::turn_summary_line::quota::antigravity::for_recorded_prompt(
-                            pool, prompt.output.model.as_ref().map(|model| model.id.as_str()), ended,
-                        ).await
+                            pool,
+                            prompt.output.model.as_ref().map(|model| model.id.as_str()),
+                            ended,
+                        )
+                        .await
                     } else {
                         None
                     };
@@ -226,13 +241,9 @@ pub async fn recover_custody(
                         .steering_members(key, execution)
                         .await
                         .map_err(StoreError::Rejected)?;
-                    plan = Some(
-                        activity
-                            .seal(&prompt, times, &members, quota)
-                            .map_err(|error| {
-                                StoreError::Rejected(format!("agy source seal held: {error:?}"))
-                            })?,
-                    );
+                    plan = Some(activity.seal(&prompt, times, &members, quota).map_err(
+                        |error| StoreError::Rejected(format!("agy source seal held: {error:?}")),
+                    )?);
                 }
             } else {
                 let vacant = if !unsent

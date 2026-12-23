@@ -109,7 +109,9 @@ pub(in crate::services::discord) async fn handle_text_command(
                 }
                 None => format!("`{name}` 텍스트 명령은 없어졌어요."),
             };
-            let _ = crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply).await;
+            let _ =
+                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply)
+                    .await;
             return Ok(true);
         }
         Some(TextCommandMatch::HerdrConsent) | None => return Ok(false),
@@ -128,7 +130,12 @@ pub(in crate::services::discord) async fn handle_text_command(
                         msg.author.id,
                     )
                     .await?;
-                let _ = crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, report.excluding(msg.id).reply()).await;
+                let _ = crate::services::discord::http::send_channel_message_reply(
+                    &ctx.http,
+                    msg,
+                    report.excluding(msg.id).reply(),
+                )
+                .await;
                 anyhow::Ok(())
             };
             if let Err(error) = cleared.await {
@@ -141,10 +148,12 @@ pub(in crate::services::discord) async fn handle_text_command(
                     reason = %error,
                     "discord_command_failed"
                 );
-                let _ = crate::services::discord::http::send_channel_message_reply(&ctx.http, msg,
-                        super::control::clear_audit::SESSION_CLEAR_FAILED_RESPONSE,
-                    )
-                    .await;
+                let _ = crate::services::discord::http::send_channel_message_reply(
+                    &ctx.http,
+                    msg,
+                    super::control::clear_audit::SESSION_CLEAR_FAILED_RESPONSE,
+                )
+                .await;
             }
             Ok(true)
         }

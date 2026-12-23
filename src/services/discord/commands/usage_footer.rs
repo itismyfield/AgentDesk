@@ -35,7 +35,6 @@ pub(in crate::services::discord) async fn cmd_usage_footer(
             "공유 저장소에 설정을 저장하지 못했어요. 턴 푸터에 적용됐는지 확인할 수 없어요."
         }
     };
-    text_reply::send(ctx, CreateReply::default().content(notice).ephemeral(true))
-        .await?;
+    text_reply::send(ctx, CreateReply::default().content(notice).ephemeral(true)).await?;
     Ok(())
 }

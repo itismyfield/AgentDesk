@@ -1,9 +1,9 @@
-use crate::services::discord::text_reply;
 use super::*;
 use crate::services::agent_recovery::{RecoveryIntake, channel_recovery_intake, fallback_provider};
 use crate::services::discord::commands::autocomplete::{
     already_routed, mark_routed, query_deadline,
 };
+use crate::services::discord::text_reply;
 
 struct ChannelPolicy {
     binding: ChannelId,
@@ -81,7 +81,8 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
                 }
                 _ => "이 채널 담당 여부를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".into(),
             };
-            text_reply::send(ctx,
+            text_reply::send(
+                ctx,
                 poise::CreateReply::default()
                     .content(content)
                     .ephemeral(true),
@@ -312,8 +313,14 @@ pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
             tracing::error!(%content, "Discord command failed");
             (ctx, content)
         }
-        poise::FrameworkError::ArgumentParse { ctx, input, error, .. } => {
-            let usage = ctx.command().help_text.as_deref().unwrap_or("Please check the help menu for usage information");
+        poise::FrameworkError::ArgumentParse {
+            ctx, input, error, ..
+        } => {
+            let usage = ctx
+                .command()
+                .help_text
+                .as_deref()
+                .unwrap_or("Please check the help menu for usage information");
             let message = match input {
                 Some(input) => format!("**Cannot parse `{input}` as argument: {error}**\n{usage}"),
                 None => format!("**{error}**\n{usage}"),
@@ -327,8 +334,19 @@ pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
             return;
         }
     };
-    let mentions = serenity::CreateAllowedMentions::new().everyone(false).all_roles(false).all_users(false);
-    if let Err(error) = text_reply::send(ctx, poise::CreateReply::default().content(content).allowed_mentions(mentions).ephemeral(true)).await {
+    let mentions = serenity::CreateAllowedMentions::new()
+        .everyone(false)
+        .all_roles(false)
+        .all_users(false);
+    if let Err(error) = text_reply::send(
+        ctx,
+        poise::CreateReply::default()
+            .content(content)
+            .allowed_mentions(mentions)
+            .ephemeral(true),
+    )
+    .await
+    {
         tracing::error!(%error, "Discord command error response failed");
     }
 }

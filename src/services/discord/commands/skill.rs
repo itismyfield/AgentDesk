@@ -192,15 +192,13 @@ async fn run_skill_slash_command(
     };
 
     if !has_session {
-        text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.")
-            .await?;
+        text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.").await?;
         return Ok(());
     }
 
     // Block if AI is in progress
     if mailbox_has_active_turn(&ctx.data().shared, ctx.channel_id()).await {
-        text_reply::say(ctx, "AI request in progress. Use `/stop` to cancel.")
-            .await?;
+        text_reply::say(ctx, "AI request in progress. Use `/stop` to cancel.").await?;
         return Ok(());
     }
 
@@ -251,7 +249,8 @@ async fn dispatch_confirmed_skill(
     )
     .await?;
     if disposition == SourceDisposition::LeaveUnread {
-        text_reply::send(ctx,
+        text_reply::send(
+            ctx,
             poise::CreateReply::default()
                 .ephemeral(true)
                 .content("스킬 요청이 실행되지 않았어요. 잠시 후 `/skill`을 다시 실행해 주세요."),

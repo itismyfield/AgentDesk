@@ -551,7 +551,10 @@ mod tests {
                 if response.status_code.as_u16() == 400 && response.error.code == 50035
         ));
         assert_eq!(body["content"], content);
-        assert_eq!(body["flags"], poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS.bits());
+        assert_eq!(
+            body["flags"],
+            poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS.bits()
+        );
         assert_eq!(original.content, "!restart original command");
         assert_eq!(body["message_reference"]["message_id"], "90062");
         assert_eq!(body["message_reference"]["channel_id"], "4055");
@@ -703,9 +706,12 @@ mod tests {
     #[test]
     fn preview_policy_preserves_native_embeds_and_ors_other_message_flags() {
         use serde_json::json;
-        assert!(super::text_flags(&json!({"embeds": [{"title": "설정"}], "content": "모델"})).is_none());
+        assert!(
+            super::text_flags(&json!({"embeds": [{"title": "설정"}], "content": "모델"})).is_none()
+        );
         for bits in [0, 64, 4096, 32768] {
-            let input = json!({"flags": bits, "embeds": [], "attachments": [{"filename":"이미지.png"}]});
+            let input =
+                json!({"flags": bits, "embeds": [], "attachments": [{"filename":"이미지.png"}]});
             assert_eq!(super::text_flags(&input).unwrap().bits(), bits | 4);
         }
     }

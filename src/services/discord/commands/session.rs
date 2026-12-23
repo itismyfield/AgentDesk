@@ -191,8 +191,7 @@ pub(in crate::services::discord) async fn cmd_pwd(ctx: Context<'_>) -> Result<()
     match current_path {
         Some(path) => text_reply::say(ctx, format!("`{}`", path)).await?,
         None => {
-            text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.")
-                .await?
+            text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.").await?
         }
     };
     Ok(())

@@ -70,7 +70,9 @@ impl DiscordOutboundClient for MonitoringOutboundClient {
             .edit_message(
                 &self.http,
                 message_id,
-                serenity::EditMessage::new().suppress_embeds(true).content(content),
+                serenity::EditMessage::new()
+                    .suppress_embeds(true)
+                    .content(content),
             )
             .await
             .map(|message| message.id.get().to_string())

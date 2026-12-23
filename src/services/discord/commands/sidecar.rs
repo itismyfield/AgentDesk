@@ -24,7 +24,8 @@ pub(in crate::services::discord) async fn cmd_sidecar(ctx: Context<'_>) -> Resul
     };
     let components = build_sidecar_components(&devices, local_mac, None);
     if components.is_empty() {
-        text_reply::send(ctx,
+        text_reply::send(
+            ctx,
             CreateReply::default()
                 .ephemeral(true)
                 .content("등록된 Sidecar 호스트가 없습니다."),

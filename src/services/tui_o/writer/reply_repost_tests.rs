@@ -52,7 +52,15 @@ async fn repost_replies_to_the_original_anchor_pg() {
     let reference = &bodies[0]["message_reference"];
     assert_eq!(reference["message_id"].as_str(), Some("4242"));
     assert_eq!(bodies[0]["content"].as_str(), Some("piece"));
-    assert!(bodies[0]["nonce"].is_string() && bodies[0]["flags"] == 4 && crate::services::tui_o::repost::send::component_footer(&bodies[0]["components"], bodies[0]["nonce"].as_str()).is_some_and(|proof| proof.contains("reply-repost")));
+    assert!(
+        bodies[0]["nonce"].is_string()
+            && bodies[0]["flags"] == 4
+            && crate::services::tui_o::repost::send::component_footer(
+                &bodies[0]["components"],
+                bodies[0]["nonce"].as_str()
+            )
+            .is_some_and(|proof| proof.contains("reply-repost"))
+    );
     drop(writer);
     let mut restarted = harness.writer();
     let again = restarted.deliver(&piece("reply-repost", "piece")).await;

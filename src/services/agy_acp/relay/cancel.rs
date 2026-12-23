@@ -109,7 +109,9 @@ impl Prompts {
             Record::Accepted { action, .. } => serde_json::from_slice(&action.raw).ok(),
             Record::Inbound { raw, terminal_at } => {
                 let frame: Value = serde_json::from_slice(raw).ok()?;
-                if frame["id"].as_u64().is_some_and(|id| self.active.contains_key(&id))
+                if frame["id"]
+                    .as_u64()
+                    .is_some_and(|id| self.active.contains_key(&id))
                     && rpc::exact_prompt_terminal(&frame)
                 {
                     *terminal_at = Some(chrono::Utc::now());

@@ -96,10 +96,16 @@ impl Rig {
                             );
                         }
                     }
-                    if method == axum::http::Method::GET && request_uri_is_webhook(&uri) && uri.ends_with("/messages/@original") {
-                        return (axum::http::StatusCode::OK, axum::body::Bytes::from(
-                            discord_mock::history_message_json(7678003, "", true).to_string(),
-                        ));
+                    if method == axum::http::Method::GET
+                        && request_uri_is_webhook(&uri)
+                        && uri.ends_with("/messages/@original")
+                    {
+                        return (
+                            axum::http::StatusCode::OK,
+                            axum::body::Bytes::from(
+                                discord_mock::history_message_json(7678003, "", true).to_string(),
+                            ),
+                        );
                     }
                     let url = format!("{backend}{}", request.uri());
                     let headers = request.headers().clone();

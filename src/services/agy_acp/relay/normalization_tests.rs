@@ -87,7 +87,12 @@ impl Recording {
                     })
                     .unwrap();
             } else {
-                state.append(Record::Inbound { raw, terminal_at: None }).unwrap();
+                state
+                    .append(Record::Inbound {
+                        raw,
+                        terminal_at: None,
+                    })
+                    .unwrap();
             }
         }
         drop(state);

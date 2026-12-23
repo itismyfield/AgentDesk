@@ -1,7 +1,7 @@
-use crate::services::discord::text_reply;
 use super::super::prompt_builder::system_prompt_audit;
 use super::super::{Context, Error, check_auth};
 use crate::db::provider_session_prompts;
+use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
 mod reconstruct;
@@ -135,8 +135,7 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
         return Ok(());
     };
     if !provider.is_supported() {
-        text_reply::say(ctx, "이 provider의 시스템 프롬프트는 지원하지 않아요.")
-            .await?;
+        text_reply::say(ctx, "이 provider의 시스템 프롬프트는 지원하지 않아요.").await?;
         return Ok(());
     }
     let inspection = load_or_reconstruct(
@@ -148,7 +147,8 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
     )
     .await?;
     for message in inspection.messages(&session, historical) {
-        text_reply::send(ctx,
+        text_reply::send(
+            ctx,
             poise::CreateReply::default()
                 .content(message)
                 .ephemeral(false),

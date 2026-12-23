@@ -343,8 +343,11 @@ async fn run_passthrough(ctx: Context<'_>, command: ClaudeSlashPassthrough) -> R
     }
 
     let Some(logical_name) = logical_name else {
-        text_reply::say(ctx, live_session_required_notice(&effective_provider, command))
-            .await?;
+        text_reply::say(
+            ctx,
+            live_session_required_notice(&effective_provider, command),
+        )
+        .await?;
         return Ok(());
     };
     ctx.defer().await?;
