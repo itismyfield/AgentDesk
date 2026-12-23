@@ -388,9 +388,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     ids = [int(channel) for channel in channels]
     herdr_claude = features.get("herdr_claude") is True
     herdr_codex = features.get("herdr_codex") is True
-    herdr_channels = channels if recorded_acp else [
-        channel for channel, enabled in zip(channels, (herdr_claude, herdr_codex)) if enabled
-    ]
+    herdr_channels = channels if recorded_acp or herdr_claude else channels[1:] if herdr_codex else []
     database_name = "adktest_" + instance_id.replace("-", "")
     api_url = f"http://127.0.0.1:{api_port}"
     capacity = features["capacity_aware"]
@@ -505,7 +503,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         }}, "channels": dict.fromkeys(herdr_channels, herdr["endpoint_key"])}},
         **({"runtime": {
             **({"herdr_turn_enabled": True} if herdr_claude else {}),
-            **({"herdr_codex_turn_enabled": True} if herdr_codex else {}),
+            "herdr_codex_turn_enabled": True,
             "herdr_cancel_enabled": True,
             "herdr_terminate_enabled": True,
         }} if herdr_claude or herdr_codex else {}),
