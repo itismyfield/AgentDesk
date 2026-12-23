@@ -173,8 +173,6 @@ pub struct Config {
 pub struct DataConfig {
     #[serde(default = "default_data_dir")]
     pub dir: PathBuf,
-    #[serde(default = "default_db_name")]
-    pub db_name: String,
 }
 
 enum_labels!(
@@ -504,14 +502,6 @@ fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("agentdesk")
 }
-fn default_db_name() -> String {
-    // Post-Postgres-cutover the canonical database name is used only by the
-    // doctor's legacy on-disk artifact checks (see
-    // `src/cli/doctor/orchestrator.rs::stale_zero_byte_db_candidates`). The
-    // `.db` extension matches the candidates the doctor already scans for
-    // and avoids legacy SQLite filename literals in production sources.
-    "agentdesk.db".into()
-}
 fn default_cluster_heartbeat_interval_secs() -> u64 {
     10
 }
@@ -608,7 +598,6 @@ impl Default for DataConfig {
     fn default() -> Self {
         Self {
             dir: default_data_dir(),
-            db_name: default_db_name(),
         }
     }
 }

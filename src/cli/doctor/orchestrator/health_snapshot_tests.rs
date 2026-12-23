@@ -48,7 +48,6 @@ fn startup_health_snapshot_uses_published_port_and_boot_fallback() {
             fix: false,
             json: true,
             allow_restart: false,
-            repair_sqlite_cache: false,
             allow_remote: false,
             profile: None,
             run_context: RunContext::StartupOnce,
