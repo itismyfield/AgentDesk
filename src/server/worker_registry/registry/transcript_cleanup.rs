@@ -323,7 +323,7 @@ mod tests {
         ] = std::array::from_fn(|_| Uuid::new_v4());
         let archive = |id: Uuid| root.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl.zst"));
         let now = SystemTime::now();
-        for id in [stale, fresh, busy, occupied, hosted, child] {
+        for id in [closed, stale, fresh, busy, occupied, hosted, child] {
             let meta = serde_json::json!({"type":"session_meta","payload":{
                 "id":id,"parent_thread_id":(id == child).then_some(busy)
             }});
@@ -339,7 +339,7 @@ mod tests {
                 .unwrap();
         }
         for (key, status, days, id) in [
-            ("retention-closed", "disconnected", 31, closed),
+            ("retention-closed", "disconnected", 8, closed),
             ("retention-recent-closed", "disconnected", 2, recent_closed),
             ("retention-fresh", "idle", 6, fresh),
             ("retention-stale", "idle", 8, stale),
@@ -356,7 +356,7 @@ mod tests {
             .bind(status)
             .bind(days)
             .bind(id.to_string())
-            .bind([stale, hosted].contains(&id).then(|| serde_json::json!({
+            .bind([closed, stale, hosted].contains(&id).then(|| serde_json::json!({
                 "schema":1,"state":if id == hosted { "pending" } else { "retired" },
                 "owner":{"owner_node":"unix-fixture"},"source_ref":{"initial_source":archive(id)}
             })))
@@ -365,6 +365,38 @@ mod tests {
             .await
             .unwrap();
         }
+        for (status, turn_start_nonce) in [("turn_active", Some("last-turn")), ("idle", None)] {
+            crate::db::dispatched_sessions::upsert_hook_session_pg(
+                &pool,
+                crate::db::dispatched_sessions::HookSessionUpsert {
+                    session_key: "retention-stale",
+                    instance_id: None,
+                    agent_id: None,
+                    provider: "codex",
+                    status,
+                    session_info: None,
+                    model: None,
+                    tokens: None,
+                    cwd: None,
+                    active_dispatch_id: None,
+                    thread_channel_id: None,
+                    channel_id: None,
+                    claude_session_id: None,
+                    raw_provider_session_id: None,
+                    turn_start_nonce,
+                    dispatched_origin: false,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '8 days'
+             WHERE session_key = 'retention-stale'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let ids = super::super::protected_transcript_ids(Arc::new(pool.clone()), DB_WAIT);
         let evidence = protection(
             &pool,
@@ -375,14 +407,17 @@ mod tests {
         )
         .await;
         let held = &evidence.0.as_ref().unwrap().ids;
-        assert!(!held.contains(&closed));
         assert!(held.contains(&recent_closed));
         let report = kernel::cleanup(&home, now, || false, || evidence);
         assert!(
             !archive(stale).exists(),
             "expired idle row still protects its archive"
         );
-        assert_eq!(report.codex_deleted_files, 1);
+        assert!(
+            !archive(closed).exists(),
+            "expired closed row still protects its archive"
+        );
+        assert_eq!(report.codex_deleted_files, 2);
         for id in [fresh, busy, occupied, hosted, child] {
             assert!(archive(id).exists(), "{id}");
         }
