@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,8 +47,9 @@ class ProviderInputTest(unittest.TestCase):
     def test_native_receipt_replay_answers_without_server_logs(self):
         incident = Path(__file__).parent / "fixtures/e2e_replay/incident_20261220_2343_native_receipt.json"
         script = json.loads(incident.read_text())
-        script.update(agentdesk=str(Path("/bin/true").resolve()), endpoint="offline")
-        command = "/bin/true claude-hook-relay --endpoint offline"
+        relay = shutil.which("true")
+        script.update(agentdesk=str(Path(relay).resolve()), endpoint="offline")
+        command = f"{relay} claude-hook-relay --endpoint offline"
         hooks = {name: [{"hooks": [{"command": command}]}]
                  for name in ("SessionStart", "UserPromptSubmit", "Stop")}
         with tempfile.TemporaryDirectory() as tmp, self.provider(Path(tmp).resolve(), script, hooks) as (pane, proc):
