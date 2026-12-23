@@ -131,7 +131,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E31 | HTTP | `turn_deliver/inject.rs:312,440`; `inject/herdr.rs:48` | `turn_mode_tmux`/`resolve`/`bound_pane` | `runs_herdr` + 행 | JUDGED | D | S1 `SyncRead` |
 | E32 | HTTP | `src/server/routes/agents_turn_deliver/origin_admission.rs:16–26,39–41` | `deliver` | thread 없음일 때만 자기 boot로 기존 전달 선택 | thread가 있으면 preflight 후 준비 | C 남김 근거: 스레드는 자기 boot 분기를 타지 않는다 | 모델 밖 |
 | E33 | 입력 동의 | `discord/router/intake_dispatch.rs:203–220` | `dispatch_live_text_intake` | 옛 동의 admission 모듈은 삭제됨 | E35의 수용 대기 | 옛 판독을 복원하지 않는다 | S1 `Input` |
-| E34 | 입력 동의 | `discord/recovery_engine/consent_endpoint.rs:10–32` | `endpoint` | 자기 매핑 우선, 부모 경유 시 현재 실행과 endpoint 일치 필수 | 확인된 Herdr 자식만 부모의 user-default 서버 사용 | C 판정 사용: `parent_policy` + `current_execution_cached`. 부모는 서버 선택에만 사용 | 모델 밖 |
+| E34 | 복구 서버 선택 | `discord/recovery_engine/consent_endpoint.rs` | `endpoint` | 자기 매핑 우선, 부모 경유 시 현재 실행과 endpoint 일치 필수 | 확인된 Herdr 자식만 부모의 user-default 서버 사용 | C 판정 사용: `parent_policy` + `current_execution_cached`. 부모는 서버 선택에만 사용 | 모델 밖 |
 | E35 | intake | `discord/router/intake_dispatch.rs:203–220,278–301,310–359` | `admission_waits_for_custody` / `finish_deferred` | 보류 또는 owner 인수 판정이 `Ok(false)`가 아니면 대기 | 보관 성공 뒤 checkpoint 전진 | C 판정 사용: 자기 boot 대신 custody 결과. 오류·owner Pending·WriterBlocked에서는 미전진 | 모델 밖 |
 | E36 | busy 주입 | `discord/router/intake_gate/busy_inject.rs:87–110` | `covers` / `queued_head_covers` | 자기·부모 중 하나라도 Herdr 설정이면 legacy live 제안 제외 | 기존 tmux라도 owner·큐 경로는 유지 | C 남김 근거: 즉시 제안만 보수적으로 제외. `next_is_herdr`는 busy 표시 지연 판단 | 모델 밖 |
 | E37 | busy 주입 | `busy_inject.rs:103-109`(호출 `intake_turn.rs:1123`) | `defer_owned_busy_view` | `!next_is_herdr` | 미판정 → tmux 쪽 | D | S1 `SyncRead` |
@@ -202,25 +202,25 @@ Q8의 C행 13개 중 판정 사용은 E34·35·47·56·59·60·74, 남김 근거
 
 #### 서버 선택과 자식 신원
 
-- `session_host/thread_host.rs:24–44,90–120`: 자기 매핑이 없으면 관계가 확인된 부모만 후보가 된다. 후보만으로 실행을 허가하지 않는다. 자식에 대한 마지막 판정이 없거나 다른 호스트이거나 endpoint가 다르면 E34는 None이다. 부팅 때 검증한 매핑의 설정 키를 다시 찾아 user-default만 받는다(`src/config/session_hosts.rs:151–173,270–311`).
-- `discord/router/herdr_consent.rs:23`의 재노출과 `discord/runtime_bootstrap/shared_data.rs:14`의 포트는 같은 E34다. `herdr_consent.rs:31–57,119–146,202–232,277–289`에서 원격 적용을 막고 owner·카드·사용자와 노드·소켓·세션을 확인한다. 부모 ID는 카드 채널이나 intent의 대상 ID가 아니다.
+- `session_host/thread_host.rs:24–44,90–120`: 자기 매핑이 없으면 관계가 확인된 부모만 후보가 된다. 후보만으로 실행을 허가하지 않는다. 자식에 대한 마지막 판정이 없거나 다른 호스트이거나 endpoint가 다르면 E34는 None이다. E34는 부팅 때 검증한 user-default endpoint를 `launch_endpoint`에 넘긴다.
+- `discord/runtime_bootstrap/shared_data.rs`의 `consent_endpoint` 포트로 E74의 `local_endpoint`가 E34를 호출한다. 동의 카드 경로는 삭제됐다.
 - E47은 자식의 source와 queued generation을 지운 항목과 맞추고 아직 살아 있는 입력을 뺀다. E56·74는 부모 서버를 골라도 HostedOwner와 실행 nonce를 부모 것으로 바꾸지 않는다. `discord/router/herdr_consent/return_input.rs:14–31`은 이와 달리 자기 binding을 되돌리는 명령이다.
 - E35에서 O 전용 사전 경로(`discord/router/intake_dispatch.rs:226–244`)는 writer boot·일시 보류·writer 차단만 기다린다. 일반 경로의 보관은 `:310–315,348,359`, 열려 있는 경로의 owner Pending 오류는 `:333–335`다. 대기 대상 외의 기존 효과 전 checkpoint는 유지한다.
 
 #### 직접 판독 전수표
 
-`git grep -nwE 'herdr_endpoint|has_herdr_endpoint' -- src/server src/services`의 줄 단위 결과다.
+`git grep -nwE 'herdr_endpoint|has_herdr_endpoint' -- src/server src/services`의 설계 당시 줄 단위 결과다.
 42행 중 경로에 `_tests`, `/tests`, `test_fixture`, `test_support`가 들어간 시험 21행을 뺀다.
 남은 21행에서 인라인 시험 [당시 provider dispatch 시험](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/provider_dispatch.rs#L956-L1023)과
 `discord_config_audit.rs:573`, import인 `discord/turn_presence/activity/unbound.rs`를 제외한다.
-제품 판독 17행 = 아래 17행. 공통 판정·선택한 서버 검증 2행과 남김 15행을 구별한다.
+당시 제품 판독 17행 중 E34의 직접 판독은 삭제됐다. 아래 표에는 공통 판정 1행과 남김 15행, 삭제 이력 1행을 기록한다.
 남김 15행 중 자기 ID를 직접 읽는 곳은 12행이고, 나머지 3행은 인자로 받은 채널·부모 힌트·등록 채널 각 1행이다.
 함수 포인터도 한 행으로 세며, 설정 모듈 자체와 간접 호출은 중복 집계하지 않는다.
 
 | 직접 읽는 위치 | 대상 | 판정 사용 또는 남김 근거 |
 |---|---|---|
 | `session_host/thread_host.rs:26` | 자기·부모 | 판정 사용: E1이 정책 선택을 소유한다 |
-| `discord/recovery_engine/consent_endpoint.rs:24` | 선택한 서버 채널 | 판정 사용: E34가 고른 매핑의 설정과 모드 확인. 자식 ID 고정 조회가 아니다 |
+| `discord/recovery_engine/consent_endpoint.rs` | 선택한 서버 채널 | 삭제 이력: 옛 24행의 `herdr_endpoint` 직접 판독을 제거했다. E34는 `parent_policy`가 선택한 endpoint를 사용한다 |
 | `herdr_launch.rs:106` | 인자로 받은 채널 | 남김 근거: E17–20·36의 설정 여부와 canary 분류. 생성 허가는 S2-G |
 | `src/server/routes/agents_turn_deliver/origin_admission.rs:19` | 자기 | 남김 근거: E32 비스레드 전용 |
 | `discord/commands/config/effort.rs:187` | 자기 | 남김 근거: E59·60 현재 Codex Herdr 중 부모 경유 거절 |
