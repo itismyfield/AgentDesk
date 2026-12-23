@@ -1003,6 +1003,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_retry_that_names_another_record_deletes_no_answer_pg() -> Result<()> {
+        use clear_fence_pg_tests::{create_pool, entry};
+
+        let (db, pool) = create_pool().await;
+        let (turn, other) = ("discord:1:own", "claude-run:2:other");
+        let closed = chrono::Utc::now();
+        persist_ticketless_run_pg(&pool, entry(other, "2", 0), "other", closed).await?;
+        let expected = capture_native_transcript_revision(&pool, turn, "1").await?;
+        let save = async |id: &str| {
+            let ids = [id.to_owned()];
+            let entry = entry(turn, "1", 0);
+            persist_native_completion_cas_db(Some(&pool), entry, &ids, true, &expected).await
+        };
+        assert_eq!(save("own").await?, NativeTranscriptWrite::Committed);
+        assert_eq!(save("own").await?, NativeTranscriptWrite::Committed);
+        assert_eq!(save("other").await?, NativeTranscriptWrite::Changed);
+        let turns: Vec<String> =
+            sqlx::query_scalar("SELECT turn_id FROM session_transcripts ORDER BY id")
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(turns, [other, turn]);
+
+        sqlx::query("UPDATE session_transcripts SET record_ids = NULL WHERE turn_id = $1")
+            .bind(turn)
+            .execute(&pool)
+            .await?;
+        assert_eq!(save("own").await?, NativeTranscriptWrite::Committed);
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn recent_channel_pairs_query_breaks_created_at_ties_by_desc_id() -> Result<()> {
         let (db, pool): (_, sqlx::PgPool) = clear_fence_pg_tests::create_pool().await;
         sqlx::query(

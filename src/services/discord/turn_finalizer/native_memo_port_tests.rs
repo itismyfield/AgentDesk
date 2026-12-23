@@ -386,7 +386,7 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
 }
 
 mod ticketless_run {
-    use super::super::native_redesign_red::r3_boot;
+    use super::super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at};
     use super::super::terminal::{bound_herdr_session, effect_fixture_on_transcript};
     use super::super::*;
     use super::OwnedRuntimeRoot;
@@ -404,6 +404,7 @@ mod ticketless_run {
 
     const AGENT: &str = "ticketless-agent";
     const FRAME: &str = "한국어 원본 입력";
+    const JOINED: &str = "도중에 보낸 두 번째 입력";
 
     struct Rig {
         pool: sqlx::PgPool,
@@ -493,6 +494,11 @@ mod ticketless_run {
             self.row(json!({"type":"user", "uuid":id, "message":{"content":FRAME}}));
             self.answer(&format!("{id}-answer"), "user reply");
             self.close();
+        }
+
+        fn command(&mut self, id: &str, text: &str) {
+            self.row(json!({"type":"attachment", "uuid":id, "attachment":{
+                "type":"queued_command", "prompt":text, "commandMode":"prompt", "origin":{"kind":"human"}}}));
         }
 
         fn answer(&mut self, id: &str, text: &str) {
@@ -916,16 +922,30 @@ mod ticketless_run {
         rig.close().await;
     }
 
-    #[tokio::test]
-    async fn a_channel_that_resumes_another_channels_session_repeats_no_answer_pg() {
+    async fn answered_once_after_a_resume(
+        first: u64,
+        joined: Option<&str>,
+        write: impl FnOnce(&mut Script),
+    ) {
         let rig = Rig::new().await;
         let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
         let shared = rig.boot(1);
-        let (first, second) = (10_376_014, 10_376_015);
+        let second = first + 1;
         let (fixture, mut script, first_turn) =
             joined_turn(&shared, &pool, &dir, (first, first + 1)).await;
-        script.own();
-        script.notified("notice");
+        if let Some(text) = joined {
+            let source = fixture.ticket.source.clone().unwrap();
+            let input = (first + 2, text, None);
+            let (id, key) =
+                r3_reserve_at(&shared, first, input, "joined", &source, false, true).await;
+            let owners = shared.restart.native_channel_owners.get().unwrap();
+            owners
+                .bind_source_for_tests(first, &id, source, 1)
+                .await
+                .unwrap();
+            r3_keyed(&shared, first, &id, &key).await;
+        }
+        write(&mut script);
         let noticed = format!("claude-run:{first}:notice");
         let mut capture = SupplyCapture::new(&fixture, &dir.join("first-writer"), true);
         poll_until_stored(&mut capture, &shared, &pool, &first_turn).await;
@@ -944,12 +964,73 @@ mod ticketless_run {
         let after = format!("claude-run:{second}:after");
         poll_until_stored(&mut capture, &shared, &pool, &after).await;
 
-        let mut turns: Vec<_> = stored(&pool).await.into_iter().map(|row| row.0).collect();
+        let rows = stored(&pool).await;
+        let answer = rows.iter().find(|row| row.0 == first_turn).unwrap();
+        assert!(answer.2.ends_with("user reply"), "{}", answer.2);
+        let mut turns: Vec<_> = rows.into_iter().map(|row| row.0).collect();
         let mut once = [first_turn, noticed, second_turn, after];
         turns.sort();
         once.sort();
         assert_eq!(turns, once);
         rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_channel_that_resumes_another_channels_session_repeats_no_answer_pg() {
+        answered_once_after_a_resume(10_376_014, None, |script| {
+            script.own();
+            script.notified("notice");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_resumed_session_repeats_no_answer_to_a_command_queued_while_idle_pg() {
+        answered_once_after_a_resume(10_376_016, None, |script| {
+            script.notified("notice");
+            script.queue("enqueue", json!({"content":FRAME}));
+            script.queue("remove", json!({"content":FRAME}));
+            script.command("own", FRAME);
+            script.answer("own-answer", "user reply");
+            script.close();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_resumed_session_repeats_no_answer_a_queued_command_joined_pg() {
+        answered_once_after_a_resume(10_376_018, Some(JOINED), |script| {
+            script.queue("enqueue", json!({"content":FRAME}));
+            script.queue("dequeue", json!({}));
+            script.row(json!({"type":"user", "uuid":"own", "message":{"content":FRAME}}));
+            script.answer("front", "front reply");
+            script.queue("enqueue", json!({"content":JOINED}));
+            script.queue(
+                "remove",
+                json!({"content":JOINED, "reason":"absorbed_mid_turn"}),
+            );
+            script.command("joined", JOINED);
+            script.answer("back", "user reply");
+            script.close();
+            script.notified("notice");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_resumed_session_repeats_no_answer_to_two_prompts_sent_together_pg() {
+        answered_once_after_a_resume(10_376_020, Some(JOINED), |script| {
+            script.queue("enqueue", json!({"content":FRAME}));
+            script.queue("enqueue", json!({"content":JOINED}));
+            script.queue("dequeue", json!({}));
+            script.queue("dequeue", json!({}));
+            script.row(json!({"type":"user", "uuid":"own", "message":{"content":FRAME}}));
+            script.row(json!({"type":"user", "uuid":"joined", "message":{"content":JOINED}}));
+            script.answer("own-answer", "user reply");
+            script.close();
+            script.notified("notice");
+        })
+        .await;
     }
 
     #[tokio::test]
