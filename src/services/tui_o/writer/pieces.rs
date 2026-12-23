@@ -108,7 +108,7 @@ pub struct UnitDeriver {
     provider: ShadowProvider,
     seals: SealRegistry,
     pub(super) cards: Option<ToolCardRun>,
-    summary: Option<TurnSummaryRun>,
+    pub(super) summary: Option<TurnSummaryRun>,
     committed_tool_results: Option<HashSet<String>>,
     output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
@@ -624,6 +624,24 @@ impl UnitDeriver {
                     if let Some(summary) = &mut self.summary {
                         summary.assistant(&value);
                     }
+                }
+            }
+        }
+        if !self.child
+            && let Some(run) = self
+                .summary
+                .as_mut()
+                .and_then(TurnSummaryRun::current_thoughts)
+        {
+            let labelled = self.provider == ShadowProvider::Codex && value["type"] == "response_item" && value["payload"]["role"] == "assistant" && value["payload"]["phase"] == "commentary" && out.iter().any(|x| matches!(x, Derived::Piece(p) if p.index == 0 && p.payload.starts_with(crate::services::tui_o::shadow::THINKING_LABEL)));
+            for item in &out {
+                if let Derived::Piece(p) = item
+                    && p.unit_key.kind == UnitKind::Body
+                    && (labelled || matches!(p.reply, Some(ReplyRef::Thinking(..))))
+                    && super::translate::needs_translation(&p.payload)
+                {
+                    run.pending
+                        .push((p.unit_key.clone(), p.index, p.payload.clone()));
                 }
             }
         }

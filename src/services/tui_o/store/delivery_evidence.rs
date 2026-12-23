@@ -410,6 +410,15 @@ fn scan_local(
                     ),
                 );
             }
+            ledger::LedgerEntry::ThoughtTranslation { seen, .. } => {
+                if let Some(serial) = state
+                    .pieces
+                    .values()
+                    .find_map(|(s, p)| seen.matches_piece(*s, p).then_some(*s))
+                {
+                    state.confirmations.insert(serial, seen);
+                }
+            }
             entry => {
                 let mut posted_confirmation = None;
                 let (serial, outcome) = match entry {
