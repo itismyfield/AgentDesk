@@ -378,6 +378,8 @@ printf '%s\n' '{}'"#,
         let delivered = messages(&self.port);
         assert_eq!(delivered[1].1.trim(), "Part one.");
         assert_eq!(delivered[3].1, "Part two.");
+        let replies = delivered.iter().filter(|(_, text)| text == "Part two.");
+        assert_eq!(replies.count(), 1, "{delivered:?}");
         assert_eq!(self.edits(), edits);
         assert_eq!(self.effects.releases.get(), 1);
         self.running.await.unwrap().unwrap();
