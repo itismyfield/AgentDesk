@@ -328,7 +328,7 @@ def _herdr_read(context, method, params, kind):
 
 def _pane_process(context, nonce):
     snapshot = _herdr_read(context, "session.snapshot", {}, "session_snapshot")["snapshot"]
-    workspace = str(context.root / "workspaces/claude")
+    workspace = str(context.root / "home/workspaces/claude")
     panes = [row for row in snapshot.get("panes", []) if row.get("cwd") == workspace]
     if snapshot.get("protocol") != 22 or len(panes) != 1:
         raise NotRunningYet("private Claude workspace does not have one pane")

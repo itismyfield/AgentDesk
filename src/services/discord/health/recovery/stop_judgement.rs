@@ -10,7 +10,7 @@ use crate::services::discord::MailboxLookup::{Create, Peek};
 use crate::services::discord::turn_stop::{ChannelJudgement, ChannelStop, keeps_turn};
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish};
+use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish, fenced_execution};
 use poise::serenity_prelude as serenity;
 
 #[cfg(test)]
@@ -31,9 +31,10 @@ impl ProviderChannelStop {
     /// The channel's active turn runs on a host that is not a confirmed legacy tmux, or its
     /// turn could not be read.
     pub(crate) fn host_refused(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|judged| keeps_turn(&judged.stop))
+        match &self.0 {
+            Some(judged) => keeps_turn(&judged.stop),
+            None => fenced_execution().is_some(),
+        }
     }
 
     pub(crate) fn unobserved_reason(&self) -> Option<&'static str> {

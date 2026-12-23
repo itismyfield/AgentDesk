@@ -112,8 +112,11 @@ export function unlinkedSessionTitle(session: DispatchedSession): string {
   return parent.slice(parent.lastIndexOf("/") + 1) || session.session_key;
 }
 
+export const recordedStatus = (session: DispatchedSession): string => session.status_raw ?? session.status;
+
 export function isStaleUnlinkedSession(session: DispatchedSession, now = Date.now()): boolean {
-  if (session.linked_agent_id || !(TURN_STATUSES.has(session.status) || session.status === "awaiting_bg")) return false;
+  const status = recordedStatus(session);
+  if (session.linked_agent_id || session.status === "disconnected" || !(TURN_STATUSES.has(status) || status === "awaiting_bg")) return false;
   const last = sessionLastSeenMs(session);
   return last !== null && now - last >= STALE_ACTIVE_TURN_MS;
 }
@@ -214,7 +217,7 @@ export function buildHomeAgents(
   const unlinkedAgents: Agent[] = normalizedSessions
     .filter((session) => {
       if (session.linked_agent_id) return false;
-      return TURN_STATUSES.has(session.status) || session.status === "awaiting_bg" || session.status === "awaiting_user";
+      return TURN_STATUSES.has(session.status) || session.status === "awaiting_bg" || session.status === "awaiting_user" || isStaleUnlinkedSession(session, now);
     })
     .map((session) => {
       const title = unlinkedSessionTitle(session);

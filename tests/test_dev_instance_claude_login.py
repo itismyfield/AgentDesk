@@ -12,7 +12,7 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import child_environment, validate
 
 
-NO_OPT_IN_PREPARE_SHA256 = '92f8403ac7e4c5b4773122bb59392ca0345d8011514269d1c58612780887fc37'
+NO_OPT_IN_PREPARE_SHA256 = '4bbfa3565f8abd7b1363d84bcfa9359453b426672404c9fc64fca88a7783d744'
 
 
 class ClaudeLoginTests(TestCase):
@@ -50,7 +50,7 @@ class ClaudeLoginTests(TestCase):
         path = Path(manifest['claude_login']['config_dir'])/'.claude.json'
         self.assertTrue(path.is_relative_to(root))
         self.assertEqual(json.loads(path.read_text()), {'hasCompletedOnboarding': True, 'theme': 'dark',
-            'projects': {str(root/'workspaces/claude'): {'hasTrustDialogAccepted': True}}})
+            'projects': {str(root/'home/workspaces/claude'): {'hasTrustDialogAccepted': True}}})
         settings = path.with_name('settings.json')
         self.assertEqual(json.loads(settings.read_text()), {'skipDangerousModePermissionPrompt': True})
         self.assertEqual(stat.S_IMODE(settings.stat().st_mode), 0o600)
@@ -386,7 +386,7 @@ class ClaudeLoginTests(TestCase):
         self.assertEqual(child_environment(manifest, {})['CLAUDE_CONFIG_DIR'], str(data))
         self.assertEqual(json.loads((root/'config/org.yaml').read_text())['provider_auth_profiles']['test-claude']['home'], str(data))
         self.assertEqual(json.loads((data/'.claude.json').read_text())['projects'],
-                         {str(root/'workspaces/claude'): {'hasTrustDialogAccepted': True}})
+                         {str(root/'home/workspaces/claude'): {'hasTrustDialogAccepted': True}})
         self.assertEqual(json.loads((data/'settings.json').read_text()), {'skipDangerousModePermissionPrompt': True})
         self.assertEqual(os.listdir(slot), ['.credentials.json'])
         self.assertFalse([p for p in root.rglob('*') if p.is_file() and sentinel in p.read_text(errors='replace')])
