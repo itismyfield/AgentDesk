@@ -190,12 +190,11 @@ fn collect_provider_skill_roots<'a>(
     provider: &ProviderKind,
     paths: impl IntoIterator<Item = &'a str>,
 ) -> Vec<PathBuf> {
-    dirs::home_dir()
-        .as_deref()
+    let home = dirs::home_dir().and_then(|root| provider_skill_dir(provider, &root));
+    let projects = paths
         .into_iter()
-        .chain(paths.into_iter().map(Path::new))
-        .filter_map(|root| provider_skill_dir(provider, root))
-        .collect()
+        .filter_map(|path| provider_skill_dir(provider, Path::new(path)));
+    home.into_iter().chain(projects).collect()
 }
 
 fn scan_directory_skills(
