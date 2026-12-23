@@ -39,7 +39,8 @@ verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 verify_helper_hash scripts/ci/actions_supply_chain.rb 4b92249ff433d818b55f3b3211cba1f3ba679ec8d653371ccf09da70f38feb9a || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a26161fc8cc1c99a59e5a3f470ca207c85c4ff3c0bc2203 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py b64e0df8b83a56e5fd8c15cb8b0a471b9ef3ef395d34554a27fb426df1098a98 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 0832517e2e5cd677d529ef7b4c314486bf0e4fa47261589b8b25b59688025227 || exit 1
+verify_helper_hash scripts/ci/script_check_base_rerun.py ef764d592bca8169aef31c094e01141048d434f8e621f5e9051de7bc26d90ac9 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb fa3a642ca49fd36c2441e8b9835e210e5579396f450e520dddeb3d092403fca3 || exit 1
