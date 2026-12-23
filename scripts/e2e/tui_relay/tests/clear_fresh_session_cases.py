@@ -16,6 +16,19 @@ from .. import assertions, clear_fresh_session
 OLD = "00000000-0000-4000-8000-000000000001"
 NEW = "00000000-0000-4000-8000-000000000002"
 
+RESTORE_FAILURES = (("no_count", "does not report its restored pair count"),
+                    ("no_recall", "does not recall the pre-clear turn"))
+
+
+def first_summary(behavior):
+    count = "" if behavior == "no_count" else "\n-# (최근 대화 2개를 읽어들였습니다)"
+    return f"-# ⏱️ 3초 (19:05){count}"
+
+
+def answer(marker, secret, behavior):
+    recalls = marker.endswith(":RECALL]") and secret and behavior != "no_recall"
+    return f"{marker}\n{secret}" if recalls else marker
+
 
 class ClearFreshSessionTests(unittest.TestCase):
     def capture(self, record, session, label="before", **changes):
@@ -164,12 +177,12 @@ class AfterClearCaptureTests(unittest.TestCase):
         scenarios = Path(__file__).resolve().parents[4] / "tests/e2e/tui_relay/scenarios"
         scenario = yaml.safe_load((scenarios / "E-51-codex-clear-and-turns.yaml").read_text())
         ops = ["provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
-               "previous_session_reference"]
+               "previous_session_reference", "restored_pairs_reported", "prior_turn_recalled"]
         for cell in ("codex-tui", "codex-herdr"):
             planned = clear_fresh_session.plan(scenario, cell=cell)
             self.assertEqual([s["capture_provider_session"]["label"] for s in planned["steps"]
                               if clear_fresh_session.owns(s)], ["before_clear", "after_clear"])
-            self.assertEqual([next(iter(s)) for s in planned["assertions"][-4:]], ops)
+            self.assertEqual([next(iter(s)) for s in planned["assertions"][-6:]], ops)
         self.assertEqual(clear_fresh_session.plan(scenario, cell="codex-pipe"), scenario)
 
     def test_codex_first_prompt_reads_rollout_user_input(self):

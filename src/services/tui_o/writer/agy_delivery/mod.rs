@@ -164,6 +164,7 @@ pub trait Projection {
         _: crate::db::turns::TerminalOutcome,
         _: Option<&str>,
         _: (&[u64], [u8; 32]),
+        _: Option<crate::db::turns::TurnTokenUsage>,
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
@@ -338,13 +339,15 @@ impl<'a> Replay<'a> {
                         if plan.last_seq > 0
                             && let Some((execution, inputs)) = &live
                         {
+                            let recorded = plan.stamp().recorded;
                             projection
                                 .confirm_delivery(
                                     lease,
                                     (*execution, inputs, transcript.as_ref()),
                                     plan.outcome(),
                                     plan.done_body(),
-                                    (&plan.stamp().recorded.steered[..], plan.fingerprint),
+                                    (&recorded.steered, plan.fingerprint),
+                                    recorded.usage,
                                 )
                                 .await?;
                         }

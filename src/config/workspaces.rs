@@ -58,7 +58,8 @@ impl Default for JudgeEval {
 
 impl WorkspaceConfig {
     pub fn tool_hash(&self, name: &str) -> Option<String> {
-        let tool = self.tools.get(name)?;
+        let mut tool = serde_json::to_value(self.tools.get(name)?).ok()?;
+        tool.as_object_mut()?.remove("params");
         Some(digest(&(&self.tools_dir, tool)))
     }
 

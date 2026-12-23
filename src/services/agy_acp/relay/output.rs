@@ -199,6 +199,27 @@ pub struct TurnOutput {
 }
 
 impl TurnOutput {
+    pub(crate) fn token_usage(&self) -> Option<crate::domain::token_usage::TurnTokenUsage> {
+        use crate::domain::token_usage::TurnTokenUsage;
+        let mut total = None::<TurnTokenUsage>;
+        for (_, usage) in self.responses.values() {
+            let Some(usage) = usage else { continue };
+            let read = usage.cached_read_tokens.unwrap_or(0);
+            let write = usage.cached_write_tokens.unwrap_or(0);
+            let (input, read, write) = usage
+                .input_tokens
+                .checked_sub(read)
+                .and_then(|v| v.checked_sub(write))
+                .map_or((usage.input_tokens, 0, 0), |input| (input, read, write));
+            let total = total.get_or_insert_with(TurnTokenUsage::default);
+            total.input_tokens = total.input_tokens.saturating_add(input);
+            total.cache_read_tokens = total.cache_read_tokens.saturating_add(read);
+            total.cache_create_tokens = total.cache_create_tokens.saturating_add(write);
+            total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
+        }
+        total
+    }
+
     fn reset(&mut self, model: Option<SelectedModel>) {
         self.tools.retain(|id, _| self.open_tools.contains(id));
         *self = Self {
@@ -226,7 +247,11 @@ impl TurnOutput {
         !self.open_tools.is_empty()
     }
 
-    pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+    pub fn render_with_speech(
+        &self,
+        finished: bool,
+        speech: impl Fn(usize, usize, &str) -> Vec<RenderedActivity>,
+    ) -> Vec<RenderedActivity> {
         let end = if finished {
             self.activity.len()
         } else {
@@ -238,8 +263,20 @@ impl TurnOutput {
                 .map_or(0, |index| index + 1)
         };
         let mut rendered = Vec::new();
-        let mut activity = self.activity[..end].iter().enumerate().peekable();
+        let mut spoken = 0;
+        let mut activity = self.activity.iter().enumerate().peekable();
         while let Some((ordinal, (body_offset, item))) = activity.next() {
+            if *body_offset > spoken {
+                rendered.extend(speech(
+                    ordinal,
+                    *body_offset,
+                    &self.body[spoken..*body_offset],
+                ));
+                spoken = *body_offset;
+            }
+            if ordinal >= end {
+                break;
+            }
             let payloads = match item {
                 Activity::Thought(text) => {
                     let mut block = text.clone();
