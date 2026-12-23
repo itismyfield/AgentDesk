@@ -96,9 +96,7 @@ async fn held_restore_is_retried_until_ready_and_health_shows_the_wait() {
 
 #[tokio::test]
 async fn refused_native_boot_releases_doctor_but_shutdown_does_not() {
-    use crate::services::discord::runtime_bootstrap::startup_doctor::{
-        ReconcileBarrier, StartupDoctorEffects,
-    };
+    use crate::services::discord::runtime_bootstrap::{ReconcileBarrier, StartupDoctorEffects};
 
     #[derive(Default)]
     struct Count(AtomicUsize);

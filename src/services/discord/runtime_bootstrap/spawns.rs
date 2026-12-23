@@ -374,9 +374,8 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
             if let Some(root) = crate::config::runtime_root() {
                 let marker = root.join("restart_pending");
                 if marker.exists() {
-                    let Some(nonce) =
-                        super::gateway_lease_recovery::restart_file_nonce(&root, "restart_pending")
-                            .filter(|nonce| !nonce.is_empty())
+                    let Some(nonce) = crate::cli::restart_terminal_proof::file_nonce(&marker)
+                        .filter(|nonce| !nonce.is_empty())
                     else {
                         tracing::error!("restart request lacks nonce; retaining runtime");
                         continue;

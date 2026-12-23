@@ -15,6 +15,7 @@ mod gateway_lease_recovery;
 #[cfg(test)]
 mod gateway_lease_recovery_tests;
 mod gateway_runtime;
+mod instance;
 mod intake;
 mod intake_delivery_sweep;
 #[cfg(all(test, target_os = "linux"))]
@@ -79,9 +80,23 @@ use self::shared_data::{
 };
 pub(in crate::services::discord) use self::shutdown::save_last_message_id_snapshot;
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
-pub(crate) use self::startup_doctor::ReconcileBarrier;
 #[allow(unused_imports)]
 use self::{orphan_recovery::*, restored_state::*, session_gc::*, startup_doctor::*};
+
+#[async_trait::async_trait]
+trait StartupDoctorEffects: Send + Sync + 'static {
+    async fn record_skip(&self);
+    async fn run_now(&self);
+    async fn upgrade_skip(&self);
+}
+
+pub(crate) struct ReconcileBarrier {
+    remaining: std::sync::atomic::AtomicUsize,
+    started: std::sync::atomic::AtomicBool,
+    health_registry: Arc<health::HealthRegistry>,
+    api_port: u16,
+    effects: Arc<dyn StartupDoctorEffects>,
+}
 
 struct GatewayLeaseTask {
     join: tokio::task::JoinHandle<()>,

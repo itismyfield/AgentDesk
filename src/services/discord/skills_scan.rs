@@ -1,5 +1,5 @@
 use super::formatting::{BUILTIN_SKILLS, extract_skill_description};
-use super::{SharedData, health::state::session::CoreState};
+use super::health::state::{EngineRuntime, session::CoreState};
 use crate::services::provider::ProviderKind;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -80,7 +80,7 @@ fn active_project_paths(core: &CoreState) -> Vec<String> {
 }
 
 pub(super) async fn merge_restored_project_skills(
-    shared: &SharedData,
+    shared: &EngineRuntime,
     provider: &ProviderKind,
     path: &str,
 ) {
@@ -99,7 +99,7 @@ pub(super) async fn merge_restored_project_skills(
 }
 
 async fn publish_active_skills(
-    shared: &SharedData,
+    shared: &EngineRuntime,
     paths: &[String],
     skills: &[(String, String)],
 ) -> bool {
@@ -114,7 +114,7 @@ async fn publish_active_skills(
 }
 
 pub async fn refresh_active_skills(
-    shared: &SharedData,
+    shared: &EngineRuntime,
     provider: &ProviderKind,
     last: &mut Option<SkillSnapshot>,
 ) -> Option<(usize, usize)> {
@@ -281,7 +281,7 @@ mod active_skill_cache_tests {
         path
     }
 
-    async fn bind(shared: &SharedData, channel: u64, path: Option<&Path>) {
+    async fn bind(shared: &EngineRuntime, channel: u64, path: Option<&Path>) {
         shared
             .core
             .lock()
@@ -290,7 +290,7 @@ mod active_skill_cache_tests {
             .current_path = path.map(|path| path.to_str().unwrap().to_string());
     }
 
-    async fn names(shared: &SharedData) -> Vec<String> {
+    async fn names(shared: &EngineRuntime) -> Vec<String> {
         shared
             .skills_cache
             .read()

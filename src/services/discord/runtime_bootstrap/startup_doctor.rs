@@ -1,4 +1,5 @@
 use super::super::*;
+use super::{ReconcileBarrier, StartupDoctorEffects};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StartupDoctorBarrier {
@@ -58,18 +59,6 @@ pub(super) async fn wait_for_local_http_bind(api_port: u16) {
     }
 }
 
-/// The three artifact-writing side effects the post-barrier decision can
-/// perform. Injected rather than called directly so a test can hold the skip
-/// write open at the exact instant the standby path registers, and observe which
-/// writer ran, without a real artifact write or a loopback HTTP server
-/// (#5071 S0 r2 F1).
-#[async_trait::async_trait]
-pub(super) trait StartupDoctorEffects: Send + Sync + 'static {
-    async fn record_skip(&self);
-    async fn run_now(&self);
-    async fn upgrade_skip(&self);
-}
-
 struct ProcessStartupDoctorEffects {
     api_port: u16,
 }
@@ -87,14 +76,6 @@ impl StartupDoctorEffects for ProcessStartupDoctorEffects {
     async fn upgrade_skip(&self) {
         upgrade_skipped_startup_diagnostic(self.api_port).await;
     }
-}
-
-pub(crate) struct ReconcileBarrier {
-    remaining: std::sync::atomic::AtomicUsize,
-    started: std::sync::atomic::AtomicBool,
-    pub(super) health_registry: Arc<health::HealthRegistry>,
-    pub(super) api_port: u16,
-    effects: Arc<dyn StartupDoctorEffects>,
 }
 
 impl ReconcileBarrier {
