@@ -1,7 +1,9 @@
+use super::autonomous::{Relay, owns, watched};
 use super::producer::BootHost;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState,
 };
+use crate::services::agy_acp::dialect::Dialect;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::channel_policy::BootChannels;
 use serde_json::Value;
@@ -10,12 +12,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub fn scan_journal_custody(provider: &ProviderKind) -> Result<(), String> {
-    if *provider == ProviderKind::Antigravity
+    if Dialect::named(provider.as_str()).is_some()
         && let Some(root) = crate::config::runtime_root()
     {
-        let journals = crate::services::tui_o::store::agy_delivery::journal_channels(&root)
-            .map_err(|error| format!("{error:?}"))?;
-        super::record_custody_scan(&root, journals);
+        match crate::services::tui_o::store::agy_delivery::journal_channels(&root) {
+            Ok(journals) => super::record_custody_scan(&root, journals),
+            Err(error) if *provider == ProviderKind::Antigravity => {
+                return Err(format!("{error:?}"));
+            }
+            Err(error) => tracing::warn!(?error, "recorded journals could not be listed"),
+        }
     }
     Ok(())
 }
@@ -33,7 +39,7 @@ async fn local_records(
     Ok(rows
         .into_iter()
         .filter_map(|(channel, raw)| match HostedRecord::decode(Some(&raw)) {
-            HostedRecord::Known(r) if scope.owns(&r, channel.parse().ok()?, node) => Some(r),
+            HostedRecord::Known(r) if scope.owns(&r, channel.parse().ok()?, node) => Some(*r),
             _ => None,
         })
         .collect())
@@ -148,7 +154,8 @@ pub async fn recover_pending<P, O, M>(
         impl Fn(u64) -> M + Send + Sync,
     ),
     permit: impl Fn(u64) -> Result<Option<BootHost>, String> + Send + Sync,
-) where
+) -> Vec<Relay>
+where
     P: super::live::LatePort,
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
     M: Future<Output = Result<bool, String>> + Send,
@@ -163,18 +170,20 @@ pub async fn recover_pending<P, O, M>(
         provider,
         token_hash,
     } = scope;
+    let mut settled = Vec::new();
     if !super::idle_scan_complete(root) {
-        return;
+        return settled;
     }
     let Some(snapshot) = cutover::boot_snapshot() else {
-        return;
+        return settled;
     };
-    if !snapshot.agy_home() {
-        return;
+    let streams = *provider != ProviderKind::Antigravity;
+    if !streams && !snapshot.agy_home() {
+        return settled;
     }
     let gate = ownership::gate(provider.as_str());
     let Some(epoch) = gate.current().epoch() else {
-        return;
+        return settled;
     };
     let node = crate::config::session_hosts::local_node();
     let records = checked(
@@ -199,7 +208,7 @@ pub async fn recover_pending<P, O, M>(
         let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
             continue;
         };
-        if !selected_destination(&snapshot, channel).await {
+        if !streams && !selected_destination(&snapshot, channel).await {
             continue;
         }
         let scope_root = root.to_owned();
@@ -216,7 +225,7 @@ pub async fn recover_pending<P, O, M>(
             {
                 return None;
             }
-            let timer = if super::idle_clear(&scope_root, channel, nonce) {
+            let timer = if !streams && super::idle_clear(&scope_root, channel, nonce) {
                 Some(
                     crate::services::agy_acp::relay::output::pending_timer(
                         &scope_root,
@@ -286,23 +295,25 @@ pub async fn recover_pending<P, O, M>(
             Some(turn) if turn.cancel.is_some() => continue,
             _ => None,
         };
-        if let Err(error) = recover_custody(
-            root,
-            channel,
-            (&dir, &header, host, cancel),
-            &gate,
-            port,
-            lease,
-            projection,
-        )
-        .await
-        {
-            tracing::warn!(channel, ?error, "agy delivery custody recovery held");
+        let relay = (dir.as_path(), &header, host, cancel);
+        match recover_custody(root, channel, relay, &gate, port, lease, projection).await {
+            Ok(true) if streams => settled.push((dir, header)),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(channel, ?error, "agy delivery custody recovery held");
+            }
         }
     }
     if only.is_some() {
-        return;
+        return settled;
     }
+    let journals = checked(
+        journal_channels(root),
+        None,
+        "agy sealed custody destinations could not be read",
+    )
+    .unwrap_or_default();
+    let mut owned = Vec::new();
     if let Some(node) = node.as_deref() {
         let channels: Result<Vec<String>, _> = sqlx::query_scalar(
             "SELECT s.channel_id FROM sessions s
@@ -324,10 +335,12 @@ pub async fn recover_pending<P, O, M>(
             "agy unsent custody owners could not be read",
         )
         .unwrap_or_default();
-        for channel in channels
+        owned = channels
             .into_iter()
             .filter_map(|value| value.parse::<u64>().ok())
-        {
+            .filter(|channel| !streams || journals.contains(channel))
+            .collect();
+        for &channel in &owned {
             if let Err(error) = finish_unbound(
                 &scope,
                 &snapshot,
@@ -341,14 +354,13 @@ pub async fn recover_pending<P, O, M>(
             }
         }
     }
-    let channels = checked(
-        journal_channels(root),
-        None,
-        "agy sealed custody destinations could not be read",
-    )
-    .unwrap_or_default();
-    for channel in channels {
-        if !selected_destination(&snapshot, channel).await {
+    for channel in journals {
+        let selected = if streams {
+            owned.contains(&channel)
+        } else {
+            selected_destination(&snapshot, channel).await
+        };
+        if !selected {
             continue;
         }
         if let Err(error) =
@@ -397,7 +409,7 @@ pub async fn recover_pending<P, O, M>(
         let Some(current) = observed(channel).await else {
             continue;
         };
-        for plan in plans {
+        for plan in plans.into_iter().filter(|plan| !owns(plan.key)) {
             if current
                 .as_ref()
                 .is_some_and(|turn| turn.cancel.is_some() && turn.lease.key != plan.key)
@@ -411,6 +423,27 @@ pub async fn recover_pending<P, O, M>(
             }
         }
     }
+    settled
+}
+
+pub async fn stop_autonomous(
+    scope: &RecoveryScope<'_>,
+    channel: u64,
+) -> Result<Option<bool>, String> {
+    if let Some(stopped) = super::autonomous::stop(channel).await {
+        return Ok(Some(stopped));
+    }
+    let node = crate::config::session_hosts::local_node();
+    let records = local_records(scope, node.as_deref(), Some(channel))
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some((_, log_id, dir)) = records.first().and_then(relay_source) else {
+        return Ok(None);
+    };
+    let header = crate::services::agy_acp::relay::Prefix::header(&dir, log_id)
+        .map_err(|error| error.to_string())?;
+    let gate = crate::services::tui_o::ownership::gate(scope.provider.as_str());
+    super::autonomous::stop_unwatched(&(dir, header), &gate).await
 }
 
 pub async fn close_orphaned<O>(
@@ -425,10 +458,10 @@ where
 {
     use crate::services::herdr_launch::unplaced::launch_in_flight;
     let node = crate::config::session_hosts::local_node();
-    let turns = super::unfinished(scope.root, channel).map_err(|error| format!("{error:?}"))?;
+    let turns = super::unfinished_all(scope.root, channel).map_err(|error| format!("{error:?}"))?;
     for turn in turns
         .into_iter()
-        .filter(|turn| explicit_clear || !turn.sealed)
+        .filter(|turn| explicit_clear || !turn.sealed && !watched(channel, turn.execution))
     {
         let nonce = turn.execution.simple().to_string();
         let mut retry = super::recovery::LockRetry::new();
@@ -593,7 +626,9 @@ where
     else {
         return Ok(());
     };
-    if !selected_destination(snapshot, channel).await {
+    if *scope.provider == ProviderKind::Antigravity
+        && !selected_destination(snapshot, channel).await
+    {
         return Ok(());
     }
     let mut resolved_source = None;
@@ -655,7 +690,7 @@ where
                 };
                 if !super::producer::retire_unadmitted_pending(
                     scope.pool,
-                    record,
+                    *record,
                     (gate, epoch),
                     host,
                 )

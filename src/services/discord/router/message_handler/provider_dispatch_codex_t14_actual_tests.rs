@@ -497,7 +497,7 @@ async fn current_record(pool: &PgPool, owner: &HostedOwner) -> Option<HostedExec
     };
     match load_hosted_execution_pg(pool, key).await {
         HostedLookup::Found(found) => match found.record {
-            HostedRecord::Known(record) => Some(record),
+            HostedRecord::Known(record) => Some(*record),
             _ => None,
         },
         _ => None,

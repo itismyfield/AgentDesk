@@ -1208,7 +1208,7 @@ mod tests {
         };
         let mut record = HostedExecution::pending(owner, nonce.into(), source);
         record.state = state;
-        HostedRecord::Known(record)
+        HostedRecord::Known(Box::new(record))
     }
 
     /// Rewrites every logged source as if a host reboot after the record renumbered its volume.

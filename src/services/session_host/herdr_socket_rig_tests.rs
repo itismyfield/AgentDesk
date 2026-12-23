@@ -75,6 +75,9 @@ impl ProcessOs for LateOs {
             None => self.now()?.exists(pid),
         }
     }
+    fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+        self.now()?.argv(pid)
+    }
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
         self.now()?.parent(pid)
     }

@@ -3,6 +3,7 @@
 
 // reason: acquire/adopt and stamped admission await production activation; tests exercise them.
 
+use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
@@ -109,6 +110,12 @@ pub async fn acquire_owner_in_tx(
     id: &OwnerIdentity,
     self_instance_id: &str,
 ) -> Result<AcquireOutcome, sqlx::Error> {
+    external::lock_thread_claim(tx, id.raw_channel_id()).await?;
+    if external::thread_is_external_pg(&mut **tx, id.raw_channel_id()).await? {
+        return Ok(AcquireOutcome::Blocked {
+            reason: "external_owned".to_string(),
+        });
+    }
     let latest = sqlx::query_as::<_, LatestOwnerAndCount>(
         "SELECT o.generation, o.status,
                 (SELECT COUNT(*) FROM intake_session_owners a
@@ -256,6 +263,9 @@ where
 {
     let latest = read_latest_owner_in_tx(tx, id).await?;
     after_read(latest.as_ref()).await;
+    if external::thread_is_external_pg(&mut **tx, id.raw_channel_id()).await? {
+        return Ok(TransferOutcome::CasConflict);
+    }
 
     let Some(latest) = latest else {
         return Ok(TransferOutcome::ChannelClosed);

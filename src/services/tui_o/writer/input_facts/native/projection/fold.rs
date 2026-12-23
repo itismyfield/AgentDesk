@@ -49,43 +49,6 @@ struct Input {
     pending: Option<PendingMembership>,
 }
 
-#[derive(Clone)]
-struct PendingMembership {
-    range: (u64, u64),
-    row: Option<String>,
-}
-
-#[derive(Clone)]
-struct Member {
-    absorbed_range: Option<(u64, u64)>,
-    run: Run,
-    range: (u64, u64),
-    row: Option<String>,
-}
-
-impl Member {
-    fn close(
-        &self,
-        registration: &Registration,
-        range: (u64, u64),
-        disposition: Disposition,
-    ) -> Evidence {
-        Evidence {
-            namespace: registration.namespace.clone(),
-            ticket: registration.ticket.clone(),
-            run: Some(self.run.clone()),
-            range: (self.range.1, range.1),
-            absorbed_range: self.absorbed_range,
-            membership_range: Some(self.range),
-            membership_row: self.row.clone(),
-            closer_range: Some(range),
-            disposition,
-            supersedes: None,
-            raw: None,
-        }
-    }
-}
-
 fn replacement(record: &Fact) -> Option<&[String]> {
     match &record.event {
         Some(Event::Prompt {
@@ -158,6 +121,7 @@ pub(super) fn reduce(
     for (index, record) in records.iter().chain(closer).enumerate() {
         if let Some(Event::Prompt { hashes, .. }) = &record.event
             && !record.meta
+            && (!record.notification || replacement(record).is_some())
         {
             for (i, owned) in member.iter().enumerate() {
                 if let Some(owned) = owned

@@ -46,6 +46,11 @@ pub(super) async fn notify_blocked_intake(
             ),
             "원본 파일을 새 메시지로 다시 첨부하면 지원하는 노드에 전송할 수 있습니다.",
         ),
+        IntakeBlockedReason::ExternalSessionUnbound => (
+            "external_session_unbound",
+            "이 스레드에 연결했던 외부 세션은 해제됐습니다.".to_owned(),
+            "`agentdesk herdr adopt`로 새 스레드에 다시 연결하세요.",
+        ),
         IntakeBlockedReason::AttachmentUnavailable { detail } => (
             "attachment_unavailable",
             format!("첨부파일을 완전하게 준비할 수 없습니다: {detail}"),

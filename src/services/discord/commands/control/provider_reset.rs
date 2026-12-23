@@ -6,7 +6,6 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
     reset_provider_state: bool,
-    clear_history: bool,
     start: Option<ResetStart<'_>>,
 ) -> ManagedReset {
     let Some(_transition) = provider_reset_transition(shared, channel_id, start) else {
@@ -63,9 +62,6 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         data.sessions.get_mut(&channel_id).and_then(|session| {
             if reset_provider_state {
                 session.clear_provider_session();
-            }
-            if clear_history {
-                session.history.clear();
             }
             session
                 .channel_name

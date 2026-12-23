@@ -122,6 +122,12 @@ pub(super) async fn managed_reset_refusal(
     recreate_session: bool,
     explicit_session_key: Option<&str>,
 ) -> Option<String> {
+    #[cfg(unix)]
+    if (reset_provider_state || recreate_session)
+        && let Some(refusal) = super::external_adopt::external_refusal(shared, channel_id).await
+    {
+        return Some(refusal.to_owned());
+    }
     if recreate_session || explicit_session_key.is_some() {
         return Some("no reset operation for a named session is authorized".into());
     }

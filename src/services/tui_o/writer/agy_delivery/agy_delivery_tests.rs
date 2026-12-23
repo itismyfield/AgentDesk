@@ -103,7 +103,7 @@ impl Fixture {
 }
 
 #[derive(Default)]
-pub(super) struct Wire {
+pub(crate) struct Wire {
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
     pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
     calls: AtomicUsize,
@@ -150,6 +150,14 @@ impl Wire {
     fn posts(&self) -> usize {
         self.calls.load(Ordering::Relaxed)
     }
+}
+
+pub(crate) fn contents(wire: &Wire) -> Vec<String> {
+    let messages = wire.messages.lock().unwrap();
+    messages
+        .iter()
+        .map(|message| message.content.clone())
+        .collect()
 }
 
 impl Transport for Wire {
@@ -289,12 +297,24 @@ impl LiveTransport for Wire {
     }
 }
 
-pub(super) struct Delivery;
+pub(crate) struct Delivery;
 
 impl DeliveryLease for Delivery {
     type Held = ();
     fn try_acquire(&self, _channel: u64, _serial: u64) -> Option<()> {
         Some(())
+    }
+}
+
+pub(crate) struct Settled;
+
+impl Projection for Settled {
+    async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+        Ok(QueueEvidence::CheckedEmpty)
     }
 }
 
@@ -873,18 +893,17 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     );
 
     let pane = Fixture::new();
-    assert!(
-        LiveReplay::reserve_recorded(
-            pane.root.path(),
-            &gate,
-            epoch,
-            lease,
-            (execution, &[], None),
-            None
-        )
-        .is_err()
-    );
-    assert!(!pane.dir().exists());
+    LiveReplay::reserve_recorded(
+        pane.root.path(),
+        &gate,
+        epoch,
+        lease,
+        (execution, &[], None),
+        None,
+    )
+    .unwrap();
+    assert!(holds_recorded(pane.root.path(), key, execution).unwrap());
+    drop(pane.open_store());
 
     record_custody_scan(root, [7]);
     assert!(!idle_clear(root, 7, execution));
@@ -3100,6 +3119,7 @@ mod pending {
     use uuid::Uuid;
 
     struct Host {
+        witness: ServerWitness,
         first: HerdrCreateOutcome,
         revoke_during_bind: Option<Arc<OwnershipGate>>,
         creates: AtomicUsize,
@@ -3113,7 +3133,7 @@ mod pending {
 
         fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
             RestoreResume::Off {
-                witness: ServerWitness::for_test(1),
+                witness: self.witness.clone(),
             }
         }
 
@@ -3132,6 +3152,8 @@ mod pending {
             }
             let mut evidence = test_support::expected(&probe.execution_nonce, 123);
             evidence.binding_provider = probe.provider.clone();
+            evidence.root.start = start_text(ServerWitness::for_test(1).start);
+            evidence.provider_process.start = evidence.root.start.clone();
             Ok(evidence)
         }
 
@@ -3140,7 +3162,7 @@ mod pending {
             _: &HerdrLaunchEndpoint,
             _: &str,
         ) -> Result<ServerWitness, String> {
-            Ok(ServerWitness::for_test(1))
+            Ok(self.witness.clone())
         }
 
         fn channel_panes(
@@ -3326,7 +3348,7 @@ mod pending {
             .await
         {
             HostedLookup::Found(row) => match row.record {
-                HostedRecord::Known(record) => record,
+                HostedRecord::Known(record) => *record,
                 other => panic!("missing execution: {other:?}"),
             },
             other => panic!("missing channel row: {other:?}"),
@@ -3952,7 +3974,8 @@ IFS= read -r stop
                     .execute(&pool).await.unwrap();
                 let gate = Arc::new(OwnershipGate::default());
                 let epoch = gate.acquired();
-                let host = Arc::new(Host { first: create, revoke_during_bind: stale.then(|| gate.clone()),
+                let host = Arc::new(Host { witness: ServerWitness::for_test(1),
+                    first: create, revoke_during_bind: stale.then(|| gate.clone()),
                     creates: AtomicUsize::new(0), reads: AtomicUsize::new(0) });
                 if index>=5 {
                     Box::pin(successor_input(&pool,&root,&owner,&endpoint,host,&placed,index)).await;
@@ -4118,6 +4141,8 @@ IFS= read -r stop
         drop(runtime);
         drop(live);
     }
+
+    mod prepared_tests;
 }
 
 mod thinking_translation;

@@ -1,0 +1,19 @@
+stateDiagram-v2
+  [*] --> Foreground
+  Foreground --> Vacant: foreground journal settled, seat released
+  Vacant --> Watched: watcher recovers the vacant seat
+  Watched --> Segment: output with no open prompt, one journal at its log position
+  Segment --> Segment: watcher answers an open request once
+  Segment --> Watched: provider idle signal, seal there
+  Vacant --> Checked: input arrives, foreground settled
+  Watched --> Checked: input arrives, open request does not block
+  Segment --> Checked: input arrives, open autonomous journal does not block
+  Checked --> Attached: input takes the seat, watcher only reads
+  Attached --> Attached: answer each request left in the log
+  Attached --> Foreground: prompt accepted, open segment seals at that position
+  Watched --> Vacant: dcserver restart
+  Segment --> Vacant: dcserver restart, journal and start position stay
+  Attached --> Vacant: dcserver restart, input waits and is checked again
+  Segment --> Ended: process exit, seal there
+  Watched --> Ended: process exit
+  Ended --> [*]: waiting input starts a new execution

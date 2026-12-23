@@ -399,7 +399,7 @@ pub(super) async fn end_herdr(
     .after_retire(move |exclusion| async move {
         if let Some(record) = exclusion.execution() {
             if let Some((key, mut expected)) = child {
-                if record != &expected {
+                if *record != *expected {
                     return TerminationResult::Refused("child execution changed".into());
                 }
                 expected.state = HostedState::Retired;

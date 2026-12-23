@@ -10,13 +10,14 @@ pub mod restore_cwd;
 mod worktree;
 
 use self::channel_routing::choose_restore_channel_name;
+pub(crate) use self::channel_routing::is_actual_thread_kind;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::channel_routing::remember_thread_parent_for_tests;
 pub use self::channel_routing::{
     IntakeChannelObservation, observe_intake_channel, resolve_intake_channel_binding_status,
 };
 pub use self::channel_routing::{
-    RuntimeChannelBindingStatus, checked_thread_parent, known_thread_parent,
+    RuntimeChannelBindingStatus, checked_thread_parent, fallback_channel_name, known_thread_parent,
     provider_handles_channel, resolve_channel_category, resolve_channel_name,
     resolve_is_dm_channel, resolve_queued_channel_binding_status,
     resolve_runtime_channel_binding_status, resolve_thread_parent,

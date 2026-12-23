@@ -107,6 +107,7 @@ impl Fixture {
         };
         let at = configured_endpoint();
         let bound = HostedExecution {
+            ownership: Default::default(),
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.clone(),
@@ -252,36 +253,49 @@ fn settings_env() -> (
     (config, node)
 }
 
-fn hosting() -> impl Drop {
-    let mut config = crate::config::Config::default();
-    config.providers.insert(
-        "claude".into(),
-        crate::config::ProviderConfig {
-            tui_hosting: Some(true),
-            ..Default::default()
-        },
-    );
-    crate::services::provider_hosting::install_provider_hosting_config(&config);
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            crate::services::provider_hosting::install_provider_hosting_config(
-                &crate::config::Config::default(),
-            );
+struct SettingsFixture {
+    _hosting: crate::services::discord::health::test_support::HostingConfig,
+    _hosts: Option<crate::config::session_hosts::ForcedSessionHosts>,
+    _env: (
+        crate::config::TestEnvVarGuard,
+        crate::config::TestEnvVarGuard,
+    ),
+    _temp: Option<crate::config::TestEnvVarGuard>,
+    _root: crate::config::TestRuntimeRootGuard,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl SettingsFixture {
+    fn new(fast: bool) -> Self {
+        let lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let temp = fast.then(|| {
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "TMPDIR",
+                root.path(),
+            )
+        });
+        let env = settings_env();
+        let hosts = (!fast)
+            .then(|| crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]));
+        let hosting =
+            crate::services::discord::health::test_support::HostingConfig::tui(&["claude"]);
+        Self {
+            _hosting: hosting,
+            _hosts: hosts,
+            _env: env,
+            _temp: temp,
+            _root: root,
+            _lock: lock,
         }
     }
-    Restore
 }
 
 #[test]
 fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _env = settings_env();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
+    let _settings = SettingsFixture::new(false);
     let rig = HerdrRig::start();
     runtime(&rig).block_on(async {
         let fx = Fixture::new(&rig).await;
@@ -343,13 +357,7 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
 
 #[test]
 fn herdr_effort_applies_by_value_whatever_the_pane_shows_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _env = settings_env();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
+    let _settings = SettingsFixture::new(false);
     let rig = HerdrRig::start();
     runtime(&rig).block_on(async {
         let fx = Fixture::new(&rig).await;
@@ -383,13 +391,7 @@ fn herdr_effort_applies_by_value_whatever_the_pane_shows_pg() {
 
 #[test]
 fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _env = settings_env();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
+    let _settings = SettingsFixture::new(false);
     for record in [
         Some(json!({"session_id":native(),"written_at":"fresh","effort":{"level":"low"}})),
         Some(json!({"session_id":native(),"written_at":0.0,"effort":{"level":"high"}})),
@@ -419,13 +421,7 @@ fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
 
 #[test]
 fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _env = settings_env();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
+    let _settings = SettingsFixture::new(false);
     for case in [
         "channel", "cwd", "agent", "pane-cwd", "pending", "gate", "modal",
     ] {
@@ -592,15 +588,7 @@ impl Fixture {
 }
 
 fn with_fast_rig(run: impl FnOnce(&HerdrRig, &tokio::runtime::Runtime)) {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    // Statusline records use temp_dir and must not collide with another worker's fixture.
-    let _temp =
-        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("TMPDIR", _root.path());
-    let _env = settings_env();
-    let _hosting = hosting();
+    let _settings = SettingsFixture::new(true);
     let rig = HerdrRig::start();
     let rt = runtime(&rig);
     run(&rig, &rt);
@@ -895,13 +883,7 @@ fn herdr_fast_applies_by_value_and_closes_an_unexpected_dialog_pg() {
 
 #[test]
 fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _env = settings_env();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
+    let _settings = SettingsFixture::new(false);
     let rig = HerdrRig::start();
     runtime(&rig).block_on(async {
         use crate::services::claude::herdr_turn::{HerdrTurn, owned_prompt_for_tests};
@@ -1055,13 +1037,7 @@ fn long_history(text: &str) -> Value {
 
 #[test]
 fn herdr_effort_on_long_history_names_read_failure_and_closes_dialog_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _env = settings_env();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
+    let _settings = SettingsFixture::new(false);
     let rig = HerdrRig::start();
     runtime(&rig).block_on(async {
         let fx = Fixture::new(&rig).await;
