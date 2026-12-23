@@ -177,19 +177,30 @@ def fixture_credential_ref(field):
     return "op://" + "/".join(("fixture-vault", "fixture-item", field))
 
 
+def cell_profile(name):
+    return {**MANIFEST["profile"], "schema_version": 1, "name": name,
+            **({"human_user": "900042"} if name == "agy-acp" else {}),
+            "features": {"env": {"ADK_BUSY_INJECT": "off", "ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
+                                 "ADK_QUEUED_HEAD_INJECT": "0", "ADK_TURN_PRESENCE_TAIL": "0",
+                                 "ADK_INTAKE_ROUTING_MODE": "disabled", "ADK_IMSG_OBLIGATIONS": "0"},
+                         "tui_writer": True, "tui_turn": False, "capacity_aware": True, "preferred_node": "local"}}
+
+
 class CellFixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.config = self.root / "agy.json"
-        (self.root / "profile").write_text('{"name": "agy-headless"}')
+        (self.root / "profile").write_text(json.dumps(cell_profile("agy-headless")))
         self.save(True)
 
     def save(self, enabled):
         paths = {key: str(self.root / key) for key in ("state", "worktree", "profile", "admission", "resources")}
         self.config.write_text(json.dumps({
             "schema_version": 1, "enabled": enabled, "state_dir": paths["state"], "worktree": paths["worktree"],
+            "runner": {"cell": "agy-headless", "rotation_interval_s": 43200,
+                       "resource": {"guild": "1", "parents": [CHANNEL], "bot_set": [BOT], "scope": "single-parent"}},
             "profile": paths["profile"], "admission": paths["admission"], "resources": paths["resources"],
             "deploy_lock": str(self.root / "deploy.lock"),
             "credentials": {name: fixture_credential_ref(name) for name in
@@ -322,7 +333,9 @@ class DeployRequests(CellFixture):
         self.assertEqual((done.returncode, '"status": "DISABLED"' in done.stdout), (0, True))
         self.assertFalse((self.root / "state/inbox/deploy-s1.json").exists())
         done = self.hook(self.root / "missing.json")
-        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("E-65=FAIL", done.stdout)
+        self.assertIn("deploy-s1", done.stdout)
         self.assertEqual(launchctl_log.read_text().splitlines(), calls)
 
 
@@ -483,13 +496,7 @@ class AcpCell(unittest.TestCase):
 
     def test_the_instance_config_admits_the_profile_human_as_a_deliver_author(self):
         from scripts.dev_instance.config import build_config
-        profile = {"schema_version": 1, "name": "agy-acp", "human_user": "900042", "channels": [CHANNEL],
-                   "bots": {"antigravity": BOT, "driver": "900003"},
-                   "features": {"env": {"ADK_BUSY_INJECT": "off", "ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
-                                        "ADK_QUEUED_HEAD_INJECT": "0",
-                                        "ADK_TURN_PRESENCE_TAIL": "0", "ADK_INTAKE_ROUTING_MODE": "disabled",
-                                        "ADK_IMSG_OBLIGATIONS": "0"},
-                                "tui_writer": True, "tui_turn": False, "capacity_aware": True, "preferred_node": "local"}}
+        profile = cell_profile("agy-acp")
         config = build_config(Path(self.root), profile, 18791, 15432, "00000000-0000-4000-8000-000000000001")
         auth = config["discord"]["bots"]["antigravity"]["auth"]
         # The server admits remote human input only with an explicit owner, and the author must be it or allowed.
@@ -545,6 +552,8 @@ class AgyRotation(CellFixture):
             "release_host": {"base_url": "http://127.0.0.1:9", "deploy_lock": str(self.root / "deploy.lock")},
             "agy_cell_config": str(self.config)}
         self.runner_path.write_text(json.dumps(self.runner))
+        (self.root / "profile").write_text(json.dumps(cell_profile("agy-acp")))
+        self.unified()
         self.head = HEAD
         observed = mock.patch.object(release_host, "detail",
                                      side_effect=lambda _url: {"release_source": {"deployed_repo_head": self.head}})
@@ -773,7 +782,7 @@ class AgyRotation(CellFixture):
         self.assertTrue((self.root / "state/runner/summary.json").is_file())
 
     def test_preparation_and_start_up_spend_the_granted_time_before_any_input(self):
-        (self.root / "profile").write_text('{"name": "agy-acp"}')
+        (self.root / "profile").write_text(json.dumps(cell_profile("agy-acp")))
         clock, granted = [1000.0], {}
 
         def ensure(*_args):
@@ -918,9 +927,10 @@ class AgyRotation(CellFixture):
                 raise InstanceError("instance command failed: down")
             return next((value for key, value in replies.items() if key in map(str, argv)), "")
 
+        (self.root / "profile").write_text(json.dumps(cell_profile("agy-headless")))
         config, refuse_down = instance.load_config(self.config), True
         instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
-        (self.root / "profile").write_text('{"name": "agy-acp"}')
+        (self.root / "profile").write_text(json.dumps(cell_profile("agy-acp")))
         replies["prepare"] = '{"instance_id": "u2"}'
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
@@ -930,7 +940,7 @@ class AgyRotation(CellFixture):
         self.assertIn("u1", stderr.getvalue())
         stale = [{"instance_id": "u1", "reason": "InstanceError: instance command failed: down"}]
         self.assertEqual(read_json(self.root / "state/instance.json", {})["stale_instances"], stale)
-        (self.root / "profile").write_text('{"name": "agy-headless"}')
+        (self.root / "profile").write_text(json.dumps(cell_profile("agy-headless")))
         replies["prepare"], refuse_down = '{"instance_id": "u3"}', False
         instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
         self.assertEqual(read_json(self.root / "state/instance.json", {})["stale_instances"], stale)

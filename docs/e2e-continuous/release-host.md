@@ -104,6 +104,12 @@ manifest의 `codex/herdr` 공백은 회전 묶음을 계속 막고, `E-51/herdr`
 알리기만 한다. 배포를 멈추거나 되돌리지 않는다. 비PASS 결과는 `summary.json`에 남고 `E2E_CHECK`로 보인다.
 operator에게 직접 보내는 전송은 아직 없다.
 
+## agy 배포·상시 셀 계약 (#8120)
+
+agy는 E-50/E-51과 별도 시험 instance에서 돈다. 전용 셀 호스트에서 `AGENTDESK_E2E_AGY_CONFIG`로 설정 파일을 지정하거나 기본 전용 설정을 둔다. 켜진 셀의 `profile.channels`에는 시험 채널 ID 하나가 필요하다. `runner.resource.parents`는 같은 ID 하나, `bot_set`은 프로필의 시험 agy 봇을 포함해야 한다. `runner.cell`과 프로필 이름은 같아야 하며, `agy-acp`는 시험 입력자 `human_user`도 선언한다. `runner.rotation_interval_s`는 1~86,400초다. 권장 43,200초 설정에서 E-66이 12시간마다 대상이 되며 예산·임대·배포 락은 그대로 적용된다.
+
+배포 후크는 E-65 요청을 넣고 tick은 배포 락이 풀린 뒤 짧은 답·긴 분할 답·후속 답을 검증한다. `SUBMITTED`는 PASS가 아니다. 응답 누락·복제·미종료는 배포 head와 함께 `state_dir/results/deploy-<stamp>.json`에 FAIL로 남는다. 요청 시 명시한 파일이 없거나 선언한 채널·주기가 유효하지 않으면 배포 증거 로그에 `E-65=FAIL`을 남기며 배포를 되돌리지 않는다. 대상이 아닌 호스트나 명시적으로 꺼 둔 셀에는 입력하지 않는다.
+
 ## agy ACP 장기 턴 배포 확인 (#9802)
 
 운영 확인은 시험 셀 결과와 별도로 기록한다. mac-mini에서는 ACP 사용 여부, 담당 채널의 매핑, 로컬 `execution_node`의 단일 endpoint, 소켓·인증의 유효성을 담당자가 확인한다. 재기동 경고가 0건이고 해당 채널의 `tui_o_writer_readiness`가 `accepts=true`인지 본다. 인증값이나 대화 본문은 기록하지 않는다.
