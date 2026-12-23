@@ -322,9 +322,17 @@ impl<'a> LiveReplay<'a> {
         {
             body.push_str("\n\n(agy 응답이 길이 한도에서 잘렸습니다.)");
         }
+        let silent = prompt.followup && body.trim().is_empty();
+        if silent {
+            body.clear();
+        }
         let (terminal, footer) = match stop {
-            StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
-                if !body.trim().is_empty() =>
+            _ if silent
+                || !body.trim().is_empty()
+                    && matches!(
+                        stop,
+                        StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+                    ) =>
             {
                 let footer = prompt.output.completed_footer_with_quota(
                     times.and_then(|(started, ended)| {
@@ -355,7 +363,16 @@ impl<'a> LiveReplay<'a> {
             .collect::<std::collections::BTreeSet<_>>();
         let steered = prompt.steered.intersection(&registered).copied().collect();
         let done = matches!(&terminal, Terminal::Done { .. });
-        self.save_seal(*last_seq, terminal, with_notice(footer, done), steered)
+        self.save_seal(
+            *last_seq,
+            terminal,
+            if silent {
+                String::new()
+            } else {
+                with_notice(footer, done)
+            },
+            steered,
+        )
     }
 
     pub(super) fn discard_unsent(self) -> Result<(), Error> {

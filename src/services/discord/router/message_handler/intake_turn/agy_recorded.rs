@@ -418,6 +418,13 @@ impl Start {
                 cancel,
             )
             .await;
+            if error == "timer_woken" {
+                crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
+                    http,
+                    shared,
+                    state.channel_id,
+                );
+            }
             return Err(HeadlessTurnStartError::Conflict(error));
         }
         super::intake_turn::replay_start::defer_unsettled_setup(
@@ -1221,6 +1228,7 @@ mod tests {
                     provider: &provider,
                     token_hash: &shared.token_hash,
                 },
+                None,
                 std::future::ready(Some(sink.clone())),
                 &leases,
                 &projection,
@@ -1915,7 +1923,11 @@ mod tests {
                 &state,
                 &cancel,
                 Duration::from_secs(60),
-                SetupError::PreviousTurnOpen,
+                if attempt % 2 == 0 {
+                    SetupError::from("timer_woken")
+                } else {
+                    SetupError::PreviousTurnOpen
+                },
                 |_, _, text| {
                     notices.push(text);
                     std::future::ready(Ok(MessageId::new(10196100 + notices.len() as u64)))

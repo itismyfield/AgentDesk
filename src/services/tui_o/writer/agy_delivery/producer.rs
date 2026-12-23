@@ -187,24 +187,6 @@ pub(super) async fn available(
     endpoint: &HerdrLaunchEndpoint,
     host: Arc<dyn HerdrLaunchHost>,
     (transition, (gate, epoch), owner_port): PendingAdmission<'_>,
-) -> Result<HostedObservation, String> {
-    available_for(
-        pool,
-        owner,
-        endpoint,
-        host,
-        (transition, (gate, epoch), owner_port),
-        None,
-    )
-    .await
-}
-
-pub(super) async fn available_for(
-    pool: &PgPool,
-    owner: &HostedOwner,
-    endpoint: &HerdrLaunchEndpoint,
-    host: Arc<dyn HerdrLaunchHost>,
-    (transition, (gate, epoch), owner_port): PendingAdmission<'_>,
     expected: Option<&HostedExecution>,
 ) -> Result<HostedObservation, String> {
     let resolve = async {
@@ -288,7 +270,7 @@ pub(super) async fn retire_unadmitted_pending(
         .ok_or("agy Pending destination is not authorized")?;
     let endpoint = turn_host::recorded_endpoint(channel, target.logical_channel())
         .ok_or("agy Pending endpoint is not local")?;
-    let resolved = available_for(
+    let resolved = available(
         pool,
         &record.owner,
         &endpoint,
@@ -409,7 +391,7 @@ pub async fn prepare_recorded(
     let host = crate::services::claude::herdr_turn::boot_launch_host()
         .ok_or("agy recorded launch host is unavailable")?;
     let identity = SessionIdentityKind::DiscordChannel;
-    let mut current = available(pool, &owner, &endpoint, host.clone(), admission).await?;
+    let mut current = available(pool, &owner, &endpoint, host.clone(), admission, None).await?;
     let mut execution_nonce = Uuid::new_v4();
     let mut source = None;
     let mut selector = None;
@@ -597,6 +579,7 @@ pub async fn produce_recorded(
                     error.as_str(),
                     "relay_ended"
                         | "socket_unavailable"
+                        | "timer_woken"
                         | "pending_rpc"
                         | "activity_not_quiet"
                         | "session_mismatch"

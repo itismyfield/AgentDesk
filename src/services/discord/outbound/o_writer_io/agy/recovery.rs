@@ -1,13 +1,25 @@
-#[cfg(unix)]
+use crate::services::discord::{SharedData, serenity::Http};
 use crate::services::provider::ProviderKind;
-#[cfg(unix)]
 use crate::services::tui_o::writer::agy_delivery::boot_recovery;
+use std::sync::Arc;
 
-#[cfg(unix)]
-pub async fn recover_pending(
-    http: &std::sync::Arc<crate::services::discord::serenity::Http>,
-    shared: &std::sync::Arc<crate::services::discord::SharedData>,
-) {
+pub(crate) fn wake_timer(http: &Arc<Http>, shared: &Arc<SharedData>, channel: u64) {
+    if shared.restart.timer_woken.insert(channel, true).is_some() {
+        return;
+    }
+    let (http, shared) = (http.clone(), shared.clone());
+    tokio::spawn(async move {
+        let woken = &shared.restart.timer_woken;
+        while woken
+            .remove_if_mut(&channel, |_, pending| !std::mem::take(pending))
+            .is_none()
+        {
+            recover_pending(&http, &shared, Some(channel)).await;
+        }
+    });
+}
+
+pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: Option<u64>) {
     use crate::services::discord::outbound::o_writer_io;
     use boot_recovery::RecoveryScope;
 
@@ -34,6 +46,7 @@ pub async fn recover_pending(
     let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
     boot_recovery::recover_pending(
         scope,
+        only,
         connect,
         &lease,
         &projection,
@@ -46,8 +59,7 @@ pub async fn recover_pending(
     .await;
 }
 
-#[cfg(unix)]
-impl crate::services::discord::SharedData {
+impl SharedData {
     pub(in crate::services::discord) async fn cancel_restarted_agy(
         &self,
         channel: u64,
@@ -78,9 +90,8 @@ impl crate::services::discord::SharedData {
     }
 }
 
-#[cfg(unix)]
 pub async fn observe_turn(
-    shared: &crate::services::discord::SharedData,
+    shared: &SharedData,
     channel: u64,
 ) -> Result<Option<boot_recovery::RecoveryTurn>, String> {
     use crate::services::tui_o::writer::agy_delivery::unfinished;

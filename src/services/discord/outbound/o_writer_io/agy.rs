@@ -1,3 +1,4 @@
+#[cfg(unix)]
 pub mod recovery;
 use std::num::NonZeroU64;
 

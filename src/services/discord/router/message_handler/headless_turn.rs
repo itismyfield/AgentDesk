@@ -842,6 +842,14 @@ async fn start_reserved_headless_turn_admitted(
         Ok(recorded) => recorded,
         Err(error) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+            if matches!(&error, HeadlessTurnStartError::Conflict(reason) if reason == "timer_woken")
+            {
+                crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
+                    &ctx.http,
+                    shared,
+                    channel_id.get(),
+                );
+            }
             return Err(error);
         }
     };

@@ -65,6 +65,51 @@ pub fn idle_scan_complete(root: &Path) -> bool {
         .contains(root)
 }
 
+type CachedTimers = (Uuid, u64, Vec<TurnKey>);
+
+pub(crate) fn pending_timer(
+    root: &Path,
+    dir: &Path,
+    header: &Header,
+) -> Result<Option<TurnLease>, String> {
+    use crate::services::agy_acp::relay::{Prefix, output::timer_segments};
+    use std::collections::HashMap;
+    static CACHE: LazyLock<Mutex<HashMap<u64, CachedTimers>>> = LazyLock::new(Default::default);
+    let end = Prefix::open(dir, header)
+        .and_then(|mut p| p.durable_end())
+        .map_err(|e| e.to_string())?;
+    let cache = || CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let cached = cache()
+        .get(&header.destination)
+        .filter(|(log, size, _)| (*log, *size) == (header.log_id, end))
+        .cloned();
+    let keys = match cached {
+        Some((_, _, keys)) => keys,
+        None => {
+            let keys = timer_segments(dir, header).map_err(|e| e.to_string())?;
+            cache().insert(header.destination, (header.log_id, end, keys.clone()));
+            keys
+        }
+    };
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let states = survey(root, header.destination).map_err(|e| format!("{e:?}"))?;
+    Ok(keys
+        .into_iter()
+        .find(|key| {
+            !states.iter().any(|state| {
+                state.is_terminal()
+                    && (state.lease().key == *key
+                        || state.cleared() && state.lease().key.nonce == key.nonce)
+            })
+        })
+        .map(|key| TurnLease {
+            key,
+            revision: std::num::NonZeroU64::MIN,
+        }))
+}
+
 pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
     execution_complete(root, channel, execution, false, || false)
 }

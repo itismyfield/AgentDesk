@@ -310,14 +310,15 @@ impl State {
             _ => return Err(damage("agy delivery version or source mismatch")),
         };
         let full = self.receipts.len() == plan.pieces;
+        let no_footer = plan.recorded.footer.as_deref() == Some("");
         let valid_stage = match self.ended {
             None => {
                 self.footer.is_none()
                     && (self.receipts.len() < plan.pieces || (full && self.attempt.is_none()))
             }
-            Some(Stage::Footer) => full && self.footer.is_none(),
+            Some(Stage::Footer) => full && self.footer.is_none() && !no_footer,
             Some(Stage::Cleared) => false,
-            Some(_) => full && self.footer.is_some() && self.attempt.is_none(),
+            Some(_) => full && self.footer.is_none() == no_footer && self.attempt.is_none(),
         };
         if self.key != plan.key
             || self.fingerprint != fingerprint

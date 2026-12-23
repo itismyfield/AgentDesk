@@ -157,6 +157,7 @@ pub(super) fn run_bot_build_shared_data(
         // `Instant::now` ↔ `TurnFinalizer::spawn` ↔ `broadcast::channel`) is
         // preserved.
         restart: RestartLifecycle {
+            timer_woken: Default::default(),
             pending_starts: Default::default(),
             channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),

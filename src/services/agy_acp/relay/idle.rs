@@ -37,8 +37,8 @@ fn recorded_setup(action: &Action, frame: &Value) -> bool {
 
 pub(super) struct Activity {
     since: Instant,
-    outgoing: HashMap<String, Outgoing>,
-    incoming: HashSet<String>,
+    outgoing: HashMap<Value, Outgoing>,
+    incoming: HashSet<Value>,
     writes: HashMap<u64, bool>,
     setup_write_failed: bool,
     tools: HashSet<(String, String)>,
@@ -70,9 +70,8 @@ impl Activity {
 
     pub(super) fn record(&mut self, record: &Record, start: u64, now: Instant) {
         match record {
-            Record::Intent { .. } => self.since = now,
+            Record::Intent { .. } => {}
             Record::Accepted { action, epoch } => {
-                self.since = now;
                 if action.key.starts_with("foreground-prompt:") {
                     self.prompt_admitted = true;
                     self.setup = None;
@@ -89,7 +88,6 @@ impl Activity {
                 self.writes.insert(start, setup);
             }
             Record::Inbound { raw } => {
-                self.since = now;
                 self.rpc(raw, false, None);
                 if self.prompt_admitted
                     && !self
@@ -103,17 +101,16 @@ impl Activity {
             Record::WriteResult {
                 accepted_start,
                 complete,
-            } => {
-                self.since = now;
-                match self.writes.remove(accepted_start) {
-                    None => self.unreadable = true,
-                    Some(true) => self.setup_write_failed |= !complete,
-                    Some(false) => self.unreadable |= !complete,
-                }
-            }
+            } => match self.writes.remove(accepted_start) {
+                None => self.unreadable = true,
+                Some(true) => self.setup_write_failed |= !complete,
+                Some(false) => self.unreadable |= !complete,
+            },
             Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. } => {
+                return;
             }
         }
+        self.since = now;
     }
 
     fn rpc(&mut self, raw: &[u8], outgoing: bool, action: Option<&Action>) -> bool {
@@ -125,17 +122,12 @@ impl Activity {
             self.unreadable |= outgoing || frame.get("id").is_some();
             return false;
         }
-        let setup =
-            !self.has_open_prompt() && action.is_some_and(|action| recorded_setup(action, &frame));
+        let setup = action.is_some_and(|a| recorded_setup(a, &frame)) && !self.has_open_prompt();
         if let Some(id) = frame.get("id") {
-            let key = match (id.as_u64(), id.as_str()) {
-                (Some(number), None) => number.to_string(),
-                (None, Some(text)) => format!("s:{text}"),
-                _ => {
-                    self.unreadable = true;
-                    return false;
-                }
-            };
+            if !id.is_u64() && !id.is_string() {
+                self.unreadable = true;
+                return false;
+            }
             let request = frame["method"].is_string();
             if outgoing && frame["method"] == "session/prompt" {
                 self.prompt_admitted = true;
@@ -156,14 +148,14 @@ impl Activity {
                     } else {
                         Outgoing::Other
                     };
-                    self.unreadable |= self.outgoing.insert(key, kind).is_some();
+                    self.unreadable |= self.outgoing.insert(id.clone(), kind).is_some();
                 }
-                (false, true) => self.unreadable |= !self.incoming.insert(key),
+                (false, true) => self.unreadable |= !self.incoming.insert(id.clone()),
                 (true, false) => {
-                    self.incoming.remove(&key);
+                    self.incoming.remove(id);
                 }
                 (false, false) => {
-                    if let Some(Outgoing::Prompt(session)) = self.outgoing.remove(&key)
+                    if let Some(Outgoing::Prompt(session)) = self.outgoing.remove(id)
                         && !self.outgoing.values().any(
                             |kind| matches!(kind, Outgoing::Prompt(owner) if owner == &session),
                         )
@@ -173,33 +165,26 @@ impl Activity {
                 }
             }
         }
-        if !outgoing && frame["method"] == "session/update" {
-            let params = &frame["params"];
-            let update = &params["update"];
-            if matches!(
-                update["sessionUpdate"].as_str(),
-                Some("tool_call" | "tool_call_update")
-            ) {
-                let (Some(session), Some(tool)) =
-                    (params["sessionId"].as_str(), update["toolCallId"].as_str())
-                else {
-                    self.unreadable = true;
-                    return false;
-                };
-                let key = (session.to_owned(), tool.to_owned());
-                match update["status"].as_str() {
-                    Some("completed" | "failed" | "cancelled" | "canceled") => {
-                        self.tools.remove(&key);
-                    }
-                    status
-                        if update["sessionUpdate"] == "tool_call"
-                            || matches!(status, Some("pending" | "in_progress")) =>
-                    {
-                        self.tools.insert(key);
-                    }
-                    _ => {}
-                }
-            }
+        let params = &frame["params"];
+        let update = &params["update"];
+        let kind = update["sessionUpdate"].as_str();
+        let new_call = kind == Some("tool_call");
+        if !outgoing
+            && frame["method"] == "session/update"
+            && (new_call || kind == Some("tool_call_update"))
+        {
+            let (Some(session), Some(tool)) =
+                (params["sessionId"].as_str(), update["toolCallId"].as_str())
+            else {
+                self.unreadable = true;
+                return false;
+            };
+            let key = (session.to_owned(), tool.to_owned());
+            match super::output::tool_open(new_call, update["status"].as_str()) {
+                Some(true) => self.tools.insert(key),
+                Some(false) => self.tools.remove(&key),
+                None => false,
+            };
         }
         setup
     }
@@ -219,6 +204,18 @@ impl Activity {
         )
     }
 
+    pub(super) fn parked(&self, session: &str, turn: &super::output::TurnOutput) -> bool {
+        matches!(self.diagnostics(), (0, _, 0, _, false, false))
+            && self
+                .outgoing
+                .values()
+                .all(|op| matches!(op, Outgoing::Prompt(owner) if owner == session))
+            && self
+                .tools
+                .iter()
+                .all(|(owner, id)| owner == session && turn.schedule(id))
+    }
+
     pub(super) fn quiet(&self) -> bool {
         self.quiet_with_setup_debt(false)
     }
@@ -227,14 +224,12 @@ impl Activity {
         !self.unreadable
             && self.incoming.is_empty()
             && self.tools.is_empty()
-            && if allow_setup_debt {
-                self.outgoing
-                    .values()
-                    .all(|kind| matches!(kind, Outgoing::Setup))
-                    && self.writes.values().all(|setup| *setup)
-            } else {
-                !self.setup_write_failed && self.outgoing.is_empty() && self.writes.is_empty()
-            }
+            && (allow_setup_debt || !self.setup_write_failed)
+            && self
+                .outgoing
+                .values()
+                .all(|op| allow_setup_debt && matches!(op, Outgoing::Setup))
+            && self.writes.values().all(|setup| allow_setup_debt && *setup)
     }
 
     fn expired(&self, now: Instant) -> bool {
@@ -264,14 +259,11 @@ impl State {
     }
 }
 
-pub(in crate::services::agy_acp) fn sealed_quiet(
-    prefix: Prefix,
-    end: u64,
-) -> std::io::Result<bool> {
+pub(in crate::services::agy_acp) fn sealed_quiet(prefix: Prefix, end: u64) -> io::Result<bool> {
     inactive(prefix, end, false, true)
 }
 
-pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> std::io::Result<bool> {
+pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> io::Result<bool> {
     inactive(prefix, end, true, true)
 }
 
@@ -291,7 +283,7 @@ pub(super) fn inspect_activity(
     }
 }
 
-pub(super) fn unadmitted(prefix: Prefix, end: u64) -> std::io::Result<bool> {
+pub(super) fn unadmitted(prefix: Prefix, end: u64) -> io::Result<bool> {
     inactive(prefix, end, true, false)
 }
 
@@ -300,7 +292,7 @@ fn inactive(
     end: u64,
     require_no_prompt: bool,
     require_seal: bool,
-) -> std::io::Result<bool> {
+) -> io::Result<bool> {
     let first = prefix.position();
     let mut never_started = false;
     let mut exited = false;

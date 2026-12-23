@@ -1,5 +1,6 @@
 //! Delivery and terminal replay for a verified agy seal. The channel actor must opt in explicitly.
 
+#[cfg(unix)]
 pub mod boot_recovery;
 #[cfg(unix)]
 mod live;
@@ -25,6 +26,9 @@ pub use recovery::{
     Unfinished, close_for_clear, custody_open, finish_recorded, finish_unreserved, has_clear_work,
     idle_clear, idle_scan_complete, record_custody_scan, recover_custody, unfinished,
 };
+
+#[cfg(unix)]
+pub(crate) use recovery::pending_timer;
 
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
@@ -307,7 +311,12 @@ impl<'a> Replay<'a> {
                         .deliver(port, gate_lease, piece, index as u64, false, bot)
                         .await;
                 }
-                self.commit(|state| state.ended = Some(Stage::Footer))
+                let next = if self.plan.footer.payload.is_empty() {
+                    Stage::Settle
+                } else {
+                    Stage::Footer
+                };
+                self.commit(|state| state.ended = Some(next))
             }
             Some(Stage::Footer) => {
                 let serial = self.plan.body.len() as u64;
@@ -765,6 +774,7 @@ mod agy_delivery_tests;
 #[cfg(all(test, unix))]
 pub(crate) mod recovery_tests {
     use super::*;
+    pub(crate) use agy_delivery_tests::timer_custody_tests::check_timer_settlement;
 
     pub(crate) async fn check_resume_footer(
         root: &std::path::Path,

@@ -1,8 +1,10 @@
 #[path = "recorded_output.rs"]
 mod recorded;
-pub(super) use recorded::{PromptReader, context_loss_intent, system_intent};
+pub(super) use recorded::{
+    PermissionFrames, PromptReader, context_loss_intent, system_intent, timer_key,
+};
 pub use recorded::{
-    RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
+    RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt, timer_segments,
 };
 
 use std::borrow::Cow;
@@ -71,6 +73,14 @@ pub struct Tool {
     pub mcp_tool: Option<String>,
     pub task_action: Option<String>,
     pub steps_only: bool,
+}
+
+pub(super) fn tool_open(new_call: bool, status: Option<&str>) -> Option<bool> {
+    match status {
+        Some("completed" | "failed" | "cancelled" | "canceled") => Some(false),
+        Some("pending" | "in_progress") => Some(true),
+        _ => new_call.then_some(true),
+    }
 }
 
 impl Tool {
@@ -172,6 +182,16 @@ pub struct RenderedActivity {
     pub payload: String,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    #[default]
+    Fresh,
+    Thinking,
+    Text,
+    ToolEnded,
+    Ready,
+}
+
 #[derive(Debug, Default)]
 pub struct TurnOutput {
     pub body: String,
@@ -181,12 +201,32 @@ pub struct TurnOutput {
     pub responses: BTreeMap<u64, (StopReason, Option<TokenUsage>)>,
     pub model: Option<SelectedModel>,
     pub(super) progress: u64,
+    pub(super) step: Step,
     pub(super) open_tools: BTreeSet<String>,
 }
 
 impl TurnOutput {
-    pub(super) fn progress(&self) -> u64 {
-        self.progress
+    fn reset(&mut self, model: Option<SelectedModel>) {
+        self.tools.retain(|id, _| self.open_tools.contains(id));
+        *self = Self {
+            tools: std::mem::take(&mut self.tools),
+            open_tools: std::mem::take(&mut self.open_tools),
+            model,
+            ..Default::default()
+        };
+    }
+
+    pub(super) fn schedule(&self, id: &str) -> bool {
+        self.tools
+            .get(id)
+            .and_then(|tool| tool.name.as_ref().or(tool.title.as_ref()))
+            .is_some_and(|name| tool_key(name) == "schedule")
+    }
+
+    fn timer_ready(&self) -> bool {
+        self.step == Step::Ready
+            && self.has_open_tool()
+            && self.open_tools.iter().all(|id| self.schedule(id))
     }
 
     pub(super) fn has_open_tool(&self) -> bool {
@@ -252,7 +292,8 @@ impl TurnOutput {
         ended: Option<DateTime<Utc>>,
         quota: Option<Quota>,
     ) -> String {
-        let name = self.model.as_ref().map(|model| {
+        let model = self.model.as_ref();
+        let name = model.map(|model| {
             model
                 .name
                 .as_deref()
@@ -272,10 +313,7 @@ impl TurnOutput {
                 ended,
                 model: Model {
                     name,
-                    effort: self
-                        .model
-                        .as_ref()
-                        .and_then(|model| model.effort.as_deref()),
+                    effort: model.and_then(|model| model.effort.as_deref()),
                     ..Model::default()
                 },
                 context_pct,
@@ -284,58 +322,76 @@ impl TurnOutput {
         )
     }
 
-    fn update(&mut self, update: SessionUpdate<'_>) {
+    fn update(&mut self, update: SessionUpdate<'_>, history: bool) {
         match update {
             SessionUpdate::Text(text) if !text.is_empty() => {
+                if self.step != Step::ToolEnded {
+                    self.step = Step::Text;
+                }
                 self.body.push_str(&text);
-                self.progress += 1;
             }
             SessionUpdate::Thought(text) if !text.is_empty() => {
+                if matches!(self.step, Step::Fresh | Step::Ready) {
+                    self.step = Step::Thinking;
+                }
                 self.activity
                     .push((self.body.len(), Activity::Thought(text)));
-                self.progress += 1;
             }
             SessionUpdate::Tool(data) => {
+                let new_call = data["sessionUpdate"] == "tool_call";
+                if new_call && self.step == Step::Ready {
+                    self.step = Step::Fresh;
+                }
                 let call = ToolCall::from_update(data);
                 if call.id.is_empty() {
                     return;
                 }
-                let new_call = data["sessionUpdate"] == "tool_call";
-                let tool_progress = match call.status {
-                    Some("completed" | "failed" | "cancelled" | "canceled") => {
+                let tool_progress = match tool_open(new_call, call.status) {
+                    Some(false) => {
+                        self.step = match self.step {
+                            Step::Fresh | Step::Ready => Step::Fresh,
+                            _ => Step::ToolEnded,
+                        };
                         self.open_tools.remove(call.id)
                     }
-                    status if new_call || matches!(status, Some("pending" | "in_progress")) => {
-                        self.open_tools.insert(call.id.to_owned())
-                    }
-                    _ => false,
+                    Some(true) => self.open_tools.insert(call.id.to_owned()),
+                    None => false,
                 };
+                if history && !self.open_tools.contains(call.id) {
+                    self.tools.remove(call.id);
+                    return;
+                }
                 let tool = match self.tools.entry(call.id.to_owned()) {
                     btree_map::Entry::Occupied(entry) => entry.into_mut(),
                     btree_map::Entry::Vacant(entry) if new_call => {
-                        self.activity
-                            .push((self.body.len(), Activity::Tool(entry.key().clone())));
+                        if !history {
+                            self.activity
+                                .push((self.body.len(), Activity::Tool(entry.key().clone())));
+                        }
                         entry.insert(Tool::default())
                     }
                     _ => {
-                        if tool_progress {
-                            self.progress += 1;
-                        }
+                        self.progress += u64::from(tool_progress);
                         return;
                     }
                 };
                 tool.merge(call, data);
-                self.progress += 1;
             }
             SessionUpdate::Usage(data) => {
                 if let Ok(usage) = ContextUsage::deserialize(data)
                     && usage.size > 0
                 {
+                    self.step = match self.step {
+                        Step::Text | Step::Ready => Step::Ready,
+                        _ => Step::Fresh,
+                    };
                     self.usage = Some(usage);
                 }
+                return;
             }
-            _ => {}
+            _ => return,
         }
+        self.progress += 1;
     }
 }
 
@@ -376,21 +432,15 @@ impl<'a> SessionOutput<'a> {
         self.observe_entry(entry, false);
     }
 
-    fn observe_config(&mut self, entry: &Entry) {
-        self.observe_entry(entry, true);
-    }
-
     fn observe_entry(&mut self, entry: &Entry, config_only: bool) {
         let (sent, raw) = match &entry.record {
             Record::Accepted { action, .. } => (true, &action.raw),
             Record::Inbound { raw } => (false, raw),
             _ => return,
         };
-        let Some(message) = rpc::parse(raw) else {
-            return;
-        };
-        match message {
-            Inbound::Request { id, method, params } if sent => {
+        use Inbound::{Notification, Request, Response};
+        match rpc::parse(raw) {
+            Some(Request { id, method, params }) if sent => {
                 let Some(id) = id.as_u64() else { return };
                 if (config_only
                     && !matches!(
@@ -402,10 +452,10 @@ impl<'a> SessionOutput<'a> {
                     return;
                 }
                 if method == "session/prompt" && !self.prompting() {
-                    self.turn = TurnOutput {
-                        model: self.selected_model(),
-                        ..Default::default()
-                    };
+                    self.turn.reset(self.selected_model());
+                }
+                if method == "session/prompt" {
+                    self.turn.step = Step::Fresh;
                 }
                 let model = (method == "session/set_config_option"
                     && params["configId"] == "model")
@@ -413,14 +463,19 @@ impl<'a> SessionOutput<'a> {
                     .flatten();
                 self.pending.insert(id, (method, model));
             }
-            Inbound::Notification { method, params } if !sent && method == "session/update" => {
+            Some(Notification { method, params }) if !sent && method == "session/update" => {
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
-                    Some(update) if !config_only && self.prompting() => self.turn.update(update),
+                    Some(tool @ SessionUpdate::Tool(_)) if config_only => {
+                        self.turn.update(tool, true)
+                    }
+                    Some(update) if !config_only && self.prompting() => {
+                        self.turn.update(update, false)
+                    }
                     _ => {}
                 }
             }
-            Inbound::Response { id, outcome } if !sent => {
+            Some(Response { id, outcome }) if !sent => {
                 let Some((method, model)) = self.pending.remove(&id) else {
                     return;
                 };
@@ -432,10 +487,10 @@ impl<'a> SessionOutput<'a> {
                         let stop = wire::parse_stop_reason(&result);
                         self.turn.responses.insert(id, (stop, tokens));
                     }
-                    "session/new" if result["sessionId"] == self.session.as_ref() => {
+                    "session/new" if result["sessionId"] != self.session.as_ref() => {}
+                    "session/new" | "session/set_config_option" | "session/resume" => {
                         self.configure(&result)
                     }
-                    "session/set_config_option" | "session/resume" => self.configure(&result),
                     _ => {}
                 }
             }
