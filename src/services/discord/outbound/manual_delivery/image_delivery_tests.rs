@@ -148,6 +148,53 @@ async fn send_image(
 }
 
 #[tokio::test]
+async fn image_delivery_distinguishes_discord_refusal_from_retry() {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    let image = crate::services::message_outbox::OutboxAttachment {
+        filename: "image.png",
+        content_type: "image/png",
+        data: b"image bytes",
+    };
+    for (code, status) in [
+        (403, "422 Unprocessable Entity"),
+        (503, "500 Internal Server Error"),
+    ] {
+        let api = await_within(
+            MockDiscord::start_with(Arc::new(move |_, _| {
+                Some((
+                    code,
+                    serde_json::json!({"code":50001,"message":"test image rejection"}),
+                ))
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        let client = SerenityManualOutboundClient {
+            http: api.http.clone(),
+            untrusted_text: false,
+        };
+        let (actual, body) = await_within(
+            send_image(
+                &client,
+                &OutboundDeduper::new(),
+                image,
+                "message_outbox:headless_turn:test:channel:7001",
+                "message_outbox:41:deliver",
+            ),
+            WAIT_CAP,
+        )
+        .await;
+        assert_eq!(actual, status, "{body}");
+        assert!(body.contains("test image rejection"), "{body}");
+        let requests = api.requests_for(7001);
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("name=\"payload_json\""));
+        assert!(api.successful_requests_for(7001).is_empty());
+    }
+}
+
+#[tokio::test]
 async fn binary_wire_nonce_dedupes_retries_across_process_memory_loss() {
     let (state, client, task) = client().await;
     let data = b"\x89PNG\r\n\x1a\n\0\xffexact upload bytes";

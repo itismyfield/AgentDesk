@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 use crate::domain::conversation::ConversationId;
 use crate::domain::outbound::intent::OutboundIntent;
 use crate::domain::outbound::port::{
-    DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind, OutboundDelivery,
+    DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind,
 };
 use crate::domain::outbound::result::DeliveryResult;
 use crate::services::discord::SharedData;
@@ -43,12 +43,11 @@ pub async fn post_serenity_message_with_nonce(
     content: &str,
     reference: Option<(ChannelId, MessageId)>,
     nonce: &str,
-    enforce_nonce: bool,
 ) -> Result<String, serenity::Error> {
     let mut message = crate::services::discord::http::text_message()
         .content(content)
         .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
-        .enforce_nonce(enforce_nonce)
+        .enforce_nonce(true)
         .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
     if let Some((reference_channel, reference_message)) = reference {
         message = message.reference_message(
@@ -283,34 +282,14 @@ impl HttpOutboundClient {
     }
 }
 
-/// Binds the process-wide deduper so callers cannot pick their own dedup store.
-impl OutboundDelivery for HttpOutboundClient {
-    fn deliver(
-        &self,
-        intent: OutboundIntent,
-    ) -> impl std::future::Future<Output = DeliveryResult> + Send {
-        super::delivery::deliver_outbound(
-            self,
-            super::shared_outbound_deduper(),
-            intent.into(),
-            None,
-        )
-    }
-}
-
 /// Engine producers reach this client and the process-wide deduper through this port.
 pub(super) fn engine_http_deliver(
     conn: HttpOutbound,
     intent: OutboundIntent,
-    summary: Option<String>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = DeliveryResult> + Send>> {
     Box::pin(async move {
         let client = HttpOutboundClient::new(conn.client, conn.token, conn.discord_api_base);
-        let mut message = super::message::DiscordOutboundMessage::from(intent);
-        if let Some(summary) = summary {
-            message = message.with_summary(summary);
-        }
-        super::delivery::deliver_outbound(&client, super::shared_outbound_deduper(), message, None)
+        super::delivery::deliver_outbound(&client, super::shared_outbound_deduper(), intent.into())
             .await
     })
 }

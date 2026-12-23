@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::outbound::delivery::deliver_outbound;
-use crate::services::discord::outbound::message::OutboundTarget;
 use crate::services::discord::outbound::{
     DeliveryResult, DiscordOutboundMessage, DiscordOutboundPolicy, HttpOutboundClient,
     shared_outbound_deduper,
@@ -162,10 +161,10 @@ async fn deliver_channel_message(
         format!("discord-io:no-idempotency:{channel_id}"),
         "discord-io:no-idempotency",
         message,
-        OutboundTarget::Channel(ChannelId::new(channel_id)),
+        ChannelId::new(channel_id),
         DiscordOutboundPolicy::review_notification().without_idempotency(),
     );
-    match deliver_outbound(&client, shared_outbound_deduper(), outbound_msg, None).await {
+    match deliver_outbound(&client, shared_outbound_deduper(), outbound_msg).await {
         DeliveryResult::Sent { .. }
         | DeliveryResult::Fallback { .. }
         | DeliveryResult::Duplicate { .. }
