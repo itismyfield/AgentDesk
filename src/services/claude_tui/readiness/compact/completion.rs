@@ -74,9 +74,9 @@ pub(in super::super) fn read(
                     return None;
                 }
             }
-            // Any attachment is opaque here; other rows pass only as Claude idle metadata.
-            Kind::Attachment => {}
-            _ if record.idle_metadata() => {}
+            Kind::TurnDuration if output == Some(true) => {}
+            Kind::Attachment if record.bookkeeping() => {}
+            _ if record.preserves_turn_end() => {}
             _ => return None,
         }
         // Retire the completed control even if a new native turn beat this timer read.

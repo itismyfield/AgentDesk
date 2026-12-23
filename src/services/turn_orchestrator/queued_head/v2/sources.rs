@@ -10,6 +10,14 @@ pub fn identity(item: &PendingQueueItem) -> QueueIdentity {
     QueueIdentity::of(&item)
 }
 
+impl InputAttempt {
+    pub fn member_named(&self, named: &QueueIdentity) -> Option<u64> {
+        let mut members = self.members();
+        let member = members.find(|member| identity(member) == *named)?;
+        Some(member.message_id)
+    }
+}
+
 impl Owner {
     pub fn native_intent(
         &self,
