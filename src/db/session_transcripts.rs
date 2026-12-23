@@ -762,23 +762,13 @@ fn normalize_events(events: &[SessionTranscriptEvent]) -> Vec<SessionTranscriptE
         .filter_map(|event| {
             let mut normalized = event.clone();
             normalized.content = storable(&normalized.content);
-            normalized.summary = normalized
-                .summary
-                .as_deref()
-                .map(storable)
-                .filter(|value| !value.is_empty());
-            normalized.tool_name = normalized
-                .tool_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string);
-            normalized.status = normalized
-                .status
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string);
+            for field in [
+                &mut normalized.summary,
+                &mut normalized.tool_name,
+                &mut normalized.status,
+            ] {
+                *field = field.as_deref().map(storable).filter(|v| !v.is_empty());
+            }
 
             if normalized.content.is_empty()
                 && normalized.summary.is_none()
