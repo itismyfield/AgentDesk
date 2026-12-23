@@ -116,10 +116,7 @@ fn render(note: &TaskNotification, update_count: u64, completion: bool) -> Strin
     clamp_discord_message_content(&lines.join("\n"))
 }
 
-pub(in crate::services::discord) fn notice_title(
-    status: &str,
-    summary: &str,
-) -> (&'static str, String) {
+pub fn notice_title(status: &str, summary: &str) -> (&'static str, String) {
     let icon = match status.trim() {
         "killed" | "interrupted" | "terminated" => "🛑",
         _ => status_icon(status),
