@@ -112,6 +112,8 @@ pub const LAST_LOOK: std::time::Duration = std::time::Duration::from_secs(30);
 pub trait DiscordPort: Send + Sync + 'static {
     fn bot_id(&self) -> u64;
 
+    fn claude_turn_posted(&self, _channel: u64, _refusal: Option<&str>) {}
+
     fn edit_tool_card(
         &self,
         channel: u64,

@@ -1234,7 +1234,7 @@ mod tests {
                 &fixture.source,
                 (0, 0, 0),
                 |_, _, _| true,
-                |frame, _, _| first.push(frame.start()),
+                |frame, _, _, _| first.push(frame.start()),
             )
             .unwrap();
         assert_eq!(first, [0, 3, 6]);
@@ -1252,7 +1252,7 @@ mod tests {
                     &fixture.source,
                     (0, 0, 0),
                     |_, _, _| true,
-                    |frame, _, _| {
+                    |frame, _, _, _| {
                         sparse.push(frame.start());
                     }
                 )
@@ -1266,7 +1266,7 @@ mod tests {
                     &fixture.source,
                     (0, 0, 1),
                     |_, _, _| true,
-                    |frame, _, _| changed_policy.push(frame.start()),
+                    |frame, _, _, _| changed_policy.push(frame.start()),
                 )
                 .unwrap()
         );
@@ -1298,7 +1298,7 @@ mod tests {
                     &new,
                     (0, 0, 0),
                     |_, _, _| true,
-                    |frame, _, _| sparse.push(frame.start())
+                    |frame, _, _, _| sparse.push(frame.start())
                 )
                 .unwrap()
         );
@@ -1418,7 +1418,7 @@ mod tests {
                         &fixture.source,
                         (0, 0, 0),
                         |_, _, _| true,
-                        |frame, _, _| out.push(frame.start()),
+                        |frame, _, _, _| out.push(frame.start()),
                     )
                     .unwrap();
                 (sparse, out)
