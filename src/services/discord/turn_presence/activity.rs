@@ -491,9 +491,10 @@ async fn read_now(
         .filter(|watcher| watcher.owner_channel_id == channel)
         .map(|watcher| watcher.tmux_session_name);
     #[cfg(unix)]
-    let bound = match bound {
-        None => unbound::herdr_bound::admitted_with_quiet(shared, provider, channel, _quiet).await,
-        bound => bound,
+    let bound = match (bound, _quiet) {
+        (None, Some((quiet, now))) => quiet.admitted_herdr(shared, provider, channel, now).await,
+        (None, None) => unbound::herdr_bound::admitted(shared, provider, channel).await,
+        (bound, _) => bound,
     };
     #[cfg(unix)]
     let local_codex = if bound.is_none() && *provider == ProviderKind::Codex {

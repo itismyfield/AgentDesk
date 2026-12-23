@@ -5,98 +5,54 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::discord::SharedData;
+use crate::services::session_host::thread_host::{
+    ReattachRoute, reattach_route, reattach_route_is_current,
+};
 use poise::serenity_prelude::ChannelId;
-use std::sync::Arc;
 
 /// The logical session of this node's Bound Herdr execution on `channel` once a reconcile admitted
 /// it, judged as a claimed watcher would be; `None` leaves the channel to the Unbound read.
 pub async fn admitted(
-    shared: &Arc<SharedData>,
+    shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
-    admitted_with_quiet(shared, provider, channel, None).await
+    read_admitted(shared, provider, channel)
+        .await
+        .map(|(name, _, _)| name)
 }
 
-use super::super::lock;
-use super::live::{
-    Quiet,
-    publication::{UnboundDbDigest, channel_digest_unchanged, query_index},
-};
-use tokio::time::Instant;
-pub(super) struct HerdrStamp {
-    pub(super) at: Instant,
-    generation: u64,
-    found: HostedObservation,
-    route: crate::services::session_host::thread_host::ReattachRoute,
-    digest: UnboundDbDigest,
-}
-
-pub(in super::super) async fn admitted_with_quiet(
-    shared: &Arc<SharedData>,
+pub(super) async fn read_admitted(
+    shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
-    quiet: Option<(&Quiet, Instant)>,
-) -> Option<String> {
-    use crate::services::session_host::thread_host::{reattach_route, reattach_route_is_current};
+) -> Option<(String, HostedObservation, ReattachRoute)> {
     let id = channel.get();
-    let old = quiet.and_then(|(q, _)| lock(&q.herdr).remove(&id));
     let route = reattach_route(id)?;
     let pool = shared.pg_pool.as_ref()?;
-
-    if let Some((q, now)) = quiet
-        && let Some(wake) = &q.wake
-        && let Some(mut stamp) = old.filter(|s| s.route == route)
-    {
-        let (keys, expected) = &stamp.digest;
-        let sample = if wake.is_fresh(stamp.generation, stamp.at, now) {
-            Some((stamp.at, stamp.generation))
-        } else {
-            channel_digest_unchanged(pool, wake, now, keys, expected).await
-        };
-        if let Some((at, generation)) = sample
-            && reattach_route_is_current(id, provider, &route)
-        {
-            let name = admitted_at(shared, provider, channel, &stamp.found, &route.endpoint)?;
-            stamp.at = at;
-            stamp.generation = generation;
-            lock(&q.herdr).insert(id, stamp);
-            return Some(name);
-        }
-    }
-    let token_hash = &shared.token_hash;
     let channel_text = channel.to_string();
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: token_hash,
-        channel_id: &channel_text,
-    };
-    let key = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity,
-    };
-    let generation = quiet.map_or(0, |(q, _)| q.generation());
+    let key = canonical_key(shared, provider, &channel_text);
     let HostedLookup::Found(found) = load_hosted_execution_pg(pool, key).await else {
         return None;
     };
     reattach_route_is_current(id, provider, &route).then_some(())?;
     let name = admitted_at(shared, provider, channel, &found, &route.endpoint)?;
-    let keys = vec![channel_text];
-    if let Some((q, at)) = quiet
-        && let Ok(index) = query_index(pool, Some(&keys)).await
-        && generation == q.generation()
-    {
-        let digest = (keys, index);
-        let stamp = HerdrStamp {
-            at,
-            generation,
-            found,
-            route,
-            digest,
-        };
-        lock(&q.herdr).insert(id, stamp);
+    Some((name, found, route))
+}
+
+pub(super) fn canonical_key<'a>(
+    shared: &'a SharedData,
+    provider: &'a ProviderKind,
+    channel_id: &'a str,
+) -> HostedLookupKey<'a> {
+    HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &shared.token_hash,
+            channel_id,
+        },
     }
-    Some(name)
 }
 
 pub(super) fn admitted_at(

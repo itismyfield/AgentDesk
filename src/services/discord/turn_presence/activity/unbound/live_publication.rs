@@ -8,7 +8,7 @@ use tracing::Instrument as _;
 
 use super::*;
 
-pub(in super::super) type UnboundDbDigest = (Vec<String>, Index);
+pub(super) type UnboundDbDigest = (Vec<String>, Index);
 type Index = HashMap<String, String>;
 
 use crate::services::discord::pg_wakeup::PoolKey;
@@ -24,7 +24,7 @@ struct Digest {
 static UNBOUND_DB_DIGESTS: LazyLock<Mutex<HashMap<PoolKey, DigestSlot>>> =
     LazyLock::new(Default::default);
 
-pub(in super::super) async fn query_index(
+pub(super) async fn query_index(
     pool: &sqlx::PgPool,
     keys: Option<&[String]>,
 ) -> Result<Index, sqlx::Error> {
@@ -122,7 +122,7 @@ impl Stamp {
     }
 }
 
-pub(in super::super) async fn channel_digest_unchanged(
+pub(super) async fn channel_digest_unchanged(
     pool: &sqlx::PgPool,
     wake: &Subscription,
     now: Instant,
