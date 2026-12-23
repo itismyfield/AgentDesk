@@ -2,8 +2,8 @@
 
 This runbook covers issue #3729: prove that a live TUI relay survives the
 release deploy or restart boundary. A server-up check is not enough; the smoke
-must show that tmux survives, the restarted dcserver reattaches relay ownership,
-and post-restart output reaches Discord.
+must show that the Herdr pane and its execution nonce survive, the restarted
+dcserver reconnects to them, and post-restart output reaches Discord.
 
 This is an operator-invoked live procedure for `E-9,E-19`, not a CI run or the
 automatic deployment smoke. See the [scenario execution contract](../../tests/e2e/tui_relay/scenarios/README.md)
@@ -37,13 +37,13 @@ the exact command that will be delegated to the TUI relay driver:
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py \
-  --cell claude-tui \
+  --cell claude-herdr \
   --dry-run \
   --deploy-command 'AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1 scripts/deploy-release.sh'
 ```
 
-The script resolves the cell's worker agent channel id (`claude-tui`:
-`adk-claude-tui-2-e2e`) from
+The script resolves the cell's worker agent channel id (`claude-herdr`:
+`adk-claude-tui-e2e`) from
 `~/.adk/release/config/agentdesk.yaml` unless `--channel-id` is supplied.
 Dry run declares the planned live lane but reports `agent_mode_actual: none` and
 `real_provider_contacted: false`; it verifies wiring without contacting the TUI
@@ -63,20 +63,22 @@ Before the first live run with the operator policy, export
 `AGENTDESK_E2E_RELAY_POLICY` from the private deployment configuration.
 Populate `allowed_degraded_reasons` with the 18 entries from the previous E-9
 baseline and compare the exact strings in the private configuration against
-that baseline. Set `e22_channel_id` to the approved Claude TUI worker channel
-for the wider relay suite.
+that baseline.
 [Relay policy format](../../tests/e2e/tui_relay/scenarios/README.md#manual-execution)
 
-Run this only against the dedicated TUI E2E worker channels.
+Run this only against the dedicated Herdr E2E worker channels on an isolated
+Herdr server.
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py \
-  --cell claude-tui \
+  --cell claude-herdr \
+  --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
+  --herdr-isolated-server \
   --confirm-live \
   --deploy-command 'AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1 scripts/deploy-release.sh'
 ```
 
-For Codex TUI coverage, change `--cell codex-tui`.
+For Codex coverage, use `--cell codex-herdr`.
 
 The wrapper runs `scripts/e2e/run_tui_relay.py` with scenarios `E-9,E-19`,
 `--restart-target-override release`, and a generated restart wrapper around the
@@ -88,20 +90,19 @@ with both the cell report and `post_deploy_relay_continuity.summary.json`.
 The smoke passes only when all of these are true:
 
 - `E-9` sees a pre-restart stream marker and a post-restart Discord tail marker.
-- `E-19` records unchanged tmux session identity across the restart boundary.
+- `E-19` records the same Herdr pane ID and execution nonce across the restart
+  boundary.
 - The post-restart prompt relays to Discord.
 - The target mailbox drains to idle with no cancel token, queue, inflight row,
   stale thread proof, relay-dead state, desync, or orphaned callback target.
 - The wrapped driver exits cleanly and reports zero failed scenarios.
 
 During the first post-deploy validation, save the continuity reports and run
-E-53, E-54, E-63 and Claude TUI E-22 in the dedicated live E2E environment with
-the same policy. Record a PASS for each of E-9, E-19, E-53, E-54 and E-63. On
-the configured channel, E-22 must pass with no duplicate or report the supported
-`KNOWN_GAP` in the scenario evidence. Include the outcomes and report paths in
-the release evidence.
+E-22, E-53, E-54 and E-63 on `claude-herdr` in the dedicated live E2E
+environment with the same policy. Record a PASS for each of E-9, E-19, E-53,
+E-54 and E-63, and no duplicate marker for E-22. Include the outcomes and report
+paths in the release evidence.
 
 The existing E2E driver refuses destructive restart steps when unrelated live
-turns are active outside the tested E2E cell. Do not pass
-`--hard-reset-session-each` for this smoke; preserving the live TUI session is
-the invariant under test.
+turns are active outside the tested E2E cell. Preserving the live session is the
+invariant under test.

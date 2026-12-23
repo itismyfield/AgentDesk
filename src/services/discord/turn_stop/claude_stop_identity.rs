@@ -2,7 +2,7 @@ use crate::services::provider::CancelToken;
 use crate::services::provider::native_stop::NativeUserPin;
 use std::io::{BufRead, Seek};
 use std::path::Path;
-use std::sync::{Arc, Weak};
+use std::sync::Weak;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClaudeStopTurnIdentity {
@@ -63,28 +63,8 @@ enum Later {
 }
 
 impl ClaudeStopTurnIdentity {
-    pub(super) fn names_transcript(&self, path: &str) -> bool {
-        self.output_path == path
-    }
-
     pub fn capture(output_path: &str) -> Option<Self> {
         latest_claude_user_turn_identity(Path::new(output_path))
-    }
-
-    pub(super) fn pinned(pin: &NativeUserPin, token: &Arc<CancelToken>, channel: u64) -> Self {
-        Self {
-            output_path: pin.output_path.clone(),
-            file_identity: pin.source_file,
-            user_line_start: pin.range.0,
-            user_line_end: pin.range.1,
-            user_line_hash: 0,
-            user_entry_id: Some(pin.uuid.clone()),
-            pinned: Some(PinnedTurn {
-                token: Arc::downgrade(token),
-                channel,
-                pin: pin.clone(),
-            }),
-        }
     }
 
     pub(super) fn still_current(&self) -> bool {
@@ -121,25 +101,6 @@ impl ClaudeStopTurnIdentity {
         .is_ok_and(|(_, clean)| clean)
             && sink.stop_pin().as_ref() == Some(&pinned.pin)
     }
-}
-
-pub(super) fn owned_input_rows(
-    path: &Path,
-    source_file: (u64, u64),
-    session: &str,
-    native_session: &str,
-    opener_end: u64,
-    end: u64,
-) -> Result<(bool, bool), String> {
-    input_rows(
-        path,
-        source_file,
-        session,
-        native_session,
-        opener_end,
-        end,
-        None,
-    )
 }
 
 struct QueuedInput {

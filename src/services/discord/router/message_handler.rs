@@ -12,9 +12,9 @@ pub(crate) use super::turn_start::{
 };
 use super::turn_start::{
     emit_planned_session_strategy, log_session_strategy_diagnostic, put_back_session_retry_context,
-    refresh_session_strategy_after_pending_reset, release_mailbox_after_hosted_tui_busy_pre_submit,
-    release_mailbox_after_placeholder_post_failure, take_and_merge_wip_warning,
-    take_session_retry_context, try_intake_runtime_transition_after_redirect,
+    refresh_session_strategy_after_pending_reset, release_mailbox_after_placeholder_post_failure,
+    take_and_merge_wip_warning, take_session_retry_context,
+    try_intake_runtime_transition_after_redirect,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_turn::{IntakeExecution, TurnKind};
@@ -42,8 +42,6 @@ pub(in crate::services::discord) use self::provider_dispatch::hand_busy;
 pub(in crate::services::discord) use self::provider_dispatch::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
-#[cfg(all(test, unix))]
-pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as PrivateOldTmuxForTest;
 #[cfg(unix)]
 #[path = "message_handler/intake_turn/agy_recorded.rs"]
 mod agy_recorded;
@@ -69,16 +67,9 @@ mod tui_followup;
 mod turn_lifecycle;
 mod unverified_thread_resume;
 pub(in crate::services::discord) use crate::services::discord::turn_presence::typing_indicator;
-mod watchdog;
 mod writer_turn;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use watchdog::incident_attach;
 
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use self::provider_dispatch::{
-    CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
-};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe,
@@ -102,10 +93,8 @@ pub(in crate::services::discord) fn thread_inheritance_for_tests(
         role.memory_channel_id(child),
     )
 }
-use self::tui_followup::*;
 use self::turn_lifecycle::cleanup_terminal_delivery_marker_after_turn_start;
 pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
-use self::watchdog::*;
 
 type IntakeClaimContext<'a> = (Option<&'a str>, &'a ProviderKind, LaunchState<'a>);
 
@@ -169,14 +158,9 @@ async fn resolve_channel_runtime_for_launch(
     Option<u64>,
 ) {
     let mut data = shared.core.lock().await;
-    let generation = data
-        .sessions
-        .get(&channel_id)
-        .map(|session| session.selector_generation);
-    let channel_name = data
-        .sessions
-        .get(&channel_id)
-        .and_then(|session| session.channel_name.clone());
+    let session = data.sessions.get(&channel_id);
+    let generation = session.map(|s| s.selector_generation);
+    let channel_name = session.and_then(|s| s.channel_name.clone());
     if let Some(session) = data.sessions.get_mut(&channel_id) {
         let refreshed_path =
             crate::services::discord::session_runtime::validated_path(session, channel_id);
@@ -198,7 +182,10 @@ async fn resolve_channel_runtime_for_launch(
         }
     }
     drop(data);
-    let tmux_session_name = if provider.uses_managed_tmux_backend() {
+    let channel_name = channel_name.or_else(|| {
+        super::super::adk_session::registered_channel_fallback_name(channel_id, provider)
+    });
+    let tmux_session_name = if provider.supports_tui_hosting() {
         channel_name
             .as_ref()
             .map(|name| provider.build_tmux_session_name(name))
@@ -296,15 +283,7 @@ mod session_strategy_lifecycle_tests;
 #[cfg(all(test, unix))]
 mod turn_mark_admission_tests;
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) mod codex_resume_companion_queue_tests;
-
 mod turn_context;
 use input_payload::TurnContext;
 pub(super) use turn_context::render_input_chunks;
 pub(in crate::services::discord) use turn_context::retired_dm_target;
-
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn input_result_for_tests(at: (u64, String)) -> impl Drop {
-    provider_dispatch::input_result::set_result(at.0, at.1)
-}

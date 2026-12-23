@@ -36,10 +36,6 @@ impl Fixture {
         self.queue().await.last().unwrap().message_id
     }
 
-    fn auto_clear_composer(&self) {
-        self.pane.set("auto_clear_composer", "enabled");
-    }
-
     /// Bodies the pane's transcript acknowledged, in order.
     fn receipts(&self) -> Vec<String> {
         let body = |record: String| {
@@ -106,7 +102,6 @@ impl Fixture {
 async fn s3_an_enqueue_alone_types_the_busy_channel_backlog_in_order_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_501, "all").await;
-    fixture.auto_clear_composer();
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let h = fixture.arrive_held("H waits for the pane").await;
     fixture
@@ -165,7 +160,6 @@ async fn s3_an_enqueue_alone_types_the_busy_channel_backlog_in_order_pg() {
 async fn s3_transition_release_and_settlement_drain_h_then_b_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_502, "all").await;
-    fixture.pane.set("auto_clear_composer", "enabled");
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let transition = fixture.hold_transition().await;
     fixture.enqueue("H vetoed first").await;
@@ -176,7 +170,7 @@ async fn s3_transition_release_and_settlement_drain_h_then_b_once_pg() {
     quiet().await;
     assert!(!backstop::backstop_waiting(fixture.channel));
     assert_eq!(
-        fixture.pane.tmux_calls(),
+        fixture.pane.host_calls(),
         0,
         "the veto came before the pane"
     );
@@ -197,7 +191,6 @@ async fn s3_transition_release_and_settlement_drain_h_then_b_once_pg() {
 async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_505, "all").await;
-    fixture.auto_clear_composer();
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let transition = fixture.hold_transition().await;
     fixture.enqueue("P spent its retries").await;
@@ -214,7 +207,7 @@ async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg()
     let parked = payloads(items(fixture.disk()));
     assert!(!backstop::backstop_waiting(fixture.channel));
     assert_eq!(
-        fixture.pane.tmux_calls(),
+        fixture.pane.host_calls(),
         0,
         "a parked input is never typed"
     );
@@ -256,7 +249,6 @@ async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg()
 async fn s3_a_concurrent_enqueue_during_reservation_types_the_input_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_506, "all").await;
-    fixture.auto_clear_composer();
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let transition = fixture.hold_transition().await;
     fixture.enqueue("H raced by two workers").await;
@@ -273,7 +265,7 @@ async fn s3_a_concurrent_enqueue_during_reservation_types_the_input_once_pg() {
     })
     .await;
     assert_eq!(
-        fixture.pane.tmux_calls(),
+        fixture.pane.host_calls(),
         0,
         "the second worker reached no pane"
     );
@@ -302,7 +294,6 @@ async fn s3_a_restored_backlog_is_reached_by_the_reconcile_alone_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(6_813_521, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    fixture.pane.set("auto_clear_composer", "enabled");
     let queue = fixture.queue().await;
     let (h, b) = (queue[0].message_id, queue[1].message_id);
     assert!(!backstop::backstop_waiting(fixture.channel));
@@ -348,10 +339,10 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
         assert_eq!(fixture.disk()["head_injection"]["phase"], "unknown");
 
         // The unknown head is never typed again and nothing behind it is typed in its place.
-        let calls = fixture.pane.tmux_calls();
+        let calls = fixture.pane.host_calls();
         fixture.kick().await;
         quiet().await;
-        assert_eq!(fixture.pane.tmux_calls(), calls);
+        assert_eq!(fixture.pane.host_calls(), calls);
         assert_eq!(fixture.receipts(), ["status?"]);
         let blocked = fixture.rows();
         let last = blocked.last().unwrap();
@@ -454,7 +445,7 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
         [(h.message_id.get(), "not_sent", "unavailable")],
         "this attempt never kept the head the other worker settled"
     );
-    assert_eq!(raced.pane.tmux_calls(), 0);
+    assert_eq!(raced.pane.host_calls(), 0);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -462,7 +453,6 @@ async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads
     let _root = crate::config::TestRuntimeRootGuard::new();
     let parent = ChannelId::new(6_813_540);
     let fixture = Fixture::build_in(6_813_541, "all", Some(parent)).await;
-    fixture.auto_clear_composer();
     let _gate = router::busy_inject_support::open_gate(parent.get());
     assert!(!router::queued_head_inject_covers(fixture.channel, None));
 
@@ -478,7 +468,7 @@ async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads
         fixture.refuse_channel_reads(true) > refused
     })
     .await;
-    assert_eq!(fixture.pane.tmux_calls(), 0);
+    assert_eq!(fixture.pane.host_calls(), 0);
     assert_eq!(fixture.queue().await[0].message_id, h);
     let held_parent = fixture.refuse_parent_reads(true);
     fixture.refuse_channel_reads(false);
@@ -487,7 +477,7 @@ async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads
         || fixture.refuse_parent_reads(true) > held_parent,
     )
     .await;
-    assert_eq!(fixture.pane.tmux_calls(), 0);
+    assert_eq!(fixture.pane.host_calls(), 0);
     fixture.refuse_parent_reads(false);
     fixture
         .typed(2, "the parent read recovers without a gateway event")

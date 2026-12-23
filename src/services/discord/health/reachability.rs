@@ -6,11 +6,6 @@
 //! * [`verdict`] — `ReachabilityVerdict` type set; no composition, no threshold.
 //! * [`discovery`] — registry transcript resolution, fail-closed to
 //!   `Unknown{TranscriptUnresolved}`.
-//! * [`tail`] — bounded incremental reader (1 MiB/tick cap, file-identity
-//!   revalidation).
-//! * [`obligation`] — canonical `(generation, start, end, identity, reason)`
-//!   framing, checked against the golden
-//!   corpus in `tests/fixtures/relay_obligation/`.
 //! * [`divergence`] — row-coordinate ↔ resolved-coordinate identity comparison;
 //!   the only module that sees the inflight row's path (I14, comparison only).
 //!
@@ -25,7 +20,4 @@ pub(in crate::services::discord) mod discovery;
 pub(in crate::services::discord) mod divergence;
 pub(in crate::services::discord) mod ledger;
 pub(in crate::services::discord) mod ledger_ttl;
-pub(in crate::services::discord) mod obligation;
-pub(in crate::services::discord) mod observation;
-pub(in crate::services::discord) mod tail;
 pub(in crate::services::discord) mod verdict;

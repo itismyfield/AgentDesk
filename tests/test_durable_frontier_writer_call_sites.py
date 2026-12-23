@@ -59,22 +59,13 @@ ZERO_PINNED = {
 # both sides -- the first number moves if the classifier starts hiding
 # production code, the second if the stripper or the call regex changes at all.
 #
-# Rows 1-4 are the shape that motivated this table. A `#[cfg(test)]` STRUCT
-# FIELD in session_relay_sink.rs makes the resolver ported from
-# check_inflight_blind_save_ratchet.py swallow the production impl block that
-# follows it, which would report the first three of these as 0. Row 5 is the
-# opposite direction: tmux.rs's only `write_confirmed_delivery(` really is
-# inside `#[cfg(test)]`, so a classifier that stops excluding test regions
-# turns that 0 into a 1. Row 7 covers both production and test callers,
-# and row 9 pins the file where one spelling covers two functions.
 MANUAL_CLASSIFICATION = [
     ("src/services/discord/session_relay_sink.rs", "commit_ordered_jsonl_range", 1, 1),
-    # 2026-09-03: the root's inline tests moved to session_relay_sink/tests.rs, so the cfg(test)-blind counts equal the production counts here; delivery_record.rs and tmux.rs rows keep the blind/production divergence this test exists for.
     ("src/services/discord/session_relay_sink.rs", "record_delivered_content_fingerprint", 1, 1),
     ("src/services/discord/session_relay_sink.rs", "advance_watcher_confirmed_end", 1, 1),
     ("src/services/discord/session_relay_sink.rs", "finish_sink_delivery", 3, 3),
-    ("src/services/discord/tmux.rs", "write_confirmed_delivery", 0, 1),
-    ("src/services/discord/tmux.rs", "advance_watcher_confirmed_end", 1, 1),
+    ("src/services/discord/outbound/delivery_record.rs", "write_confirmed_delivery", 0, 11),
+    ("src/services/discord/session_relay_sink/delivery_commit.rs", "advance_watcher_confirmed_end", 2, 2),
     # T6 unrecorded dead-code sweep slice 1: 3 -> 2 production / 12 -> 11 blind.
     # The unwired `shadow_mirror_same_channel_frontier_with_body` entry point
     # (zero production and zero test callers) was deleted with its funnel call.
@@ -83,7 +74,7 @@ MANUAL_CLASSIFICATION = [
     ("src/services/discord/outbound/delivery_record.rs", "append_completed_turn", 1, 1),
     ("src/services/discord/outbound/delivery_record.rs", "append_completed_episode", 2, 2),
     ("src/services/discord/outbound/delivery_record.rs", "shadow_mirror_delivered_frontier_inner", 2, 2),
-    ("src/services/discord/tmux_watcher/terminal_long_chunks.rs", "record_watcher_terminal_delivery", 2, 2),
+    ("src/services/discord/outbound/delivery_record/terminal_long_chunks.rs", "record_watcher_terminal_delivery", 1, 1),
     ("src/services/discord/turn_bridge/terminal_controller_cutover.rs", "record_long_chunk_terminal_delivery", 2, 2),
 ]
 
@@ -420,7 +411,7 @@ class DiscriminationTests(unittest.TestCase):
         )
         write(
             root,
-            "src/services/discord/tmux_watcher/terminal_preflight.rs",
+            "src/services/discord/session_relay_sink/delivery_commit.rs",
             "fn a() { advance_watcher_confirmed_end(); }\n"
             "fn b() { advance_watcher_confirmed_end(); }\n",
         )
@@ -438,7 +429,7 @@ class DiscriminationTests(unittest.TestCase):
             "src/services/discord/outbound/delivery_record.rs": 1
         }
         base["advance_watcher_confirmed_end"] = {
-            "src/services/discord/tmux_watcher/terminal_preflight.rs": 2
+            "src/services/discord/session_relay_sink/delivery_commit.rs": 2
         }
         base.update(overrides)
         return base
@@ -845,7 +836,7 @@ class DiscriminationTests(unittest.TestCase):
 
     def test_m1_one_extra_call_in_a_listed_file_is_caught(self):
         root = self.fixture()
-        rel = "src/services/discord/tmux_watcher/terminal_preflight.rs"
+        rel = "src/services/discord/session_relay_sink/delivery_commit.rs"
         (root / rel).write_text(
             (root / rel).read_text(encoding="utf-8")
             + "fn c() { advance_watcher_confirmed_end(); }\n",
@@ -859,7 +850,7 @@ class DiscriminationTests(unittest.TestCase):
 
     def test_m2_one_deleted_call_is_caught(self):
         root = self.fixture()
-        rel = "src/services/discord/tmux_watcher/terminal_preflight.rs"
+        rel = "src/services/discord/session_relay_sink/delivery_commit.rs"
         (root / rel).write_text(
             "fn a() { advance_watcher_confirmed_end(); }\nfn b() {}\n", encoding="utf-8"
         )

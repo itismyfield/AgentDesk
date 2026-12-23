@@ -19,13 +19,10 @@ pub(in crate::services::discord) async fn set_channel(
     channel: serenity::ChannelId,
     report: &mut ClearReport,
 ) {
-    // Only a tmux host goes without the fence: a held host may still store a Herdr execution.
     let host = crate::services::discord::admin_host_guard::host_decision_of;
     if *provider != ProviderKind::Claude
-        || host(shared, provider, channel.get())
-            .await
-            .tmux_refusal()
-            .is_none()
+        || host(shared, provider, channel.get()).await
+            == crate::services::session_host::host_decision::HostDecision::Unconfigured
     {
         return;
     }

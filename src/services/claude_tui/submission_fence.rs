@@ -41,13 +41,6 @@ pub struct IdleStashContext {
     pub available: bool,
 }
 
-#[cfg(unix)]
-pub fn idle_stash_scope() -> Option<(Arc<dyn SubmissionFence>, IdleStashContext)> {
-    let fence = current()?;
-    let context = fence.idle_stash_context()?;
-    Some((fence, context))
-}
-
 thread_local! {
     static SCOPE: RefCell<Option<Arc<dyn SubmissionFence>>> = const { RefCell::new(None) };
 }
@@ -79,42 +72,5 @@ pub fn before_first_payload() -> Result<(), String> {
             .before_first_payload()
             .map_err(|refused| refused.to_string()),
         None => Ok(()),
-    }
-}
-
-/// The typed refusal of this thread's attempt, read before any teardown or retry decision.
-pub(crate) fn refusal() -> Option<PreSubmitPersistenceRefused> {
-    current().and_then(|fence| fence.refusal())
-}
-
-/// A fence whose write always fails, for callers that branch on the typed refusal.
-#[cfg(test)]
-pub(crate) mod test_support {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use super::{PreSubmitPersistenceRefused, SubmissionFence};
-
-    #[derive(Default)]
-    pub(crate) struct RefusingFence {
-        asked: AtomicBool,
-    }
-
-    impl RefusingFence {
-        fn refused() -> PreSubmitPersistenceRefused {
-            PreSubmitPersistenceRefused {
-                reason: "injected fence write failure".into(),
-            }
-        }
-    }
-
-    impl SubmissionFence for RefusingFence {
-        fn before_first_payload(&self) -> Result<(), PreSubmitPersistenceRefused> {
-            self.asked.store(true, Ordering::SeqCst);
-            Err(Self::refused())
-        }
-
-        fn refusal(&self) -> Option<PreSubmitPersistenceRefused> {
-            self.asked.load(Ordering::SeqCst).then(Self::refused)
-        }
     }
 }

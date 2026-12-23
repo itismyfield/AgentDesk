@@ -1,5 +1,5 @@
 --------------------------- MODULE InputOwnership ---------------------------
-(* #7676 A2+D: one Discord or turn/start input on one Claude tmux channel, from the owner drive
+(* #7676 A2+D: one Discord or turn/start input on one Claude Herdr channel, from the owner drive
    to the post of its answer. Busy/idle is only a hint: the input is pasted once into the live
    pane, and who answers it is decided afterwards from the transcript row it produced.
    Code: a1c 0b0fbcbfbe (Fix = "main"), the first A2+D change 524adb6190 (Fix = "a2d1"), its
@@ -567,7 +567,7 @@ WatchSees ==
                    timer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
-\* One read of the held pane or of the queue fails and tmux, or the owner, answers again next time.
+\* One read of the held pane or of the queue fails and the host, or the owner, answers again next time.
 \* a2d3 ends the watch on it; a2d4 keeps its probe, so the read changes nothing.
 WatchMisreads ==
     /\ watch /\ inp = "held" /\ (Fix = "a2d3" \/ Mut = "unknownEnds")
@@ -577,7 +577,7 @@ WatchMisreads ==
                    wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
-\* A read of a native-held pane fails (tmux has-session or list-panes errs); tmux answers next time.
+\* A read of a native-held pane fails (the pane inspection fails); the host answers next time.
 \* The watch keeps its probe; mutant nativeReadGone reads the failure as a gone pane and ends it.
 NativeWatchMisreads ==
     /\ Fix \in {"a2b", "a7772", "person"} /\ watch /\ inp = "held" /\ heldBy = "native"
@@ -1019,7 +1019,7 @@ AutomaticHoldNoticeOnce == claim # "none" => heldBy \in {"recovery", "missingSou
    | reserve commit 이후의 모든 결과 | EffectOwned |
    | drive handoff 대기(owner_input.rs:167–193), claim 실패(:514–523), owner_front_not_admitted 전체, headless claim 실패(headless_turn.rs:214–224), 비allowlist HerdrRefusal, wrapper 안의 NotSent 결과 | SchedulingHeld — 횟수 미포함, 슬롯 미소비. 오늘 동작 그대로 |
    | allowlist 4종(host_refusal.rs:28–37에서 typed 보존) | ConfirmedKind, 첫 실패에서 보관 |
-   | wrapper 생성 뒤 reserve 전의 비NotSent Err(Herdr gate 미확인, context I/O, tmux 생성 실패 등), panic, (Err(_), Ok(_)) 무응답 | StartFailedBeforeInput — 2회 예산 |
+   | wrapper 생성 뒤 reserve 전의 비NotSent Err(Herdr gate 미확인, context I/O, pane 생성 실패 등), panic, (Err(_), Ok(_)) 무응답 | StartFailedBeforeInput — 2회 예산 |
    | Forwarded / ConsumedToHold / SkippedDuplicate | 다른 경로가 이미 소비했을 수 있으므로 KnownNotSent 보관 금지 |
    Allowlist: ProviderUnsupported, EndpointNotLocal, actual ExecutorNotWired after switch-on,
    HostedHerdrUnconfigured { state: Some(Pending | Bound) } after automatic Return.

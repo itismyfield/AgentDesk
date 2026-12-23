@@ -343,7 +343,7 @@ mod cancel_queue_preserve_pg_tests {
             seed_cancel_target(&pool, channel.get()).await;
             // A forced cancel through the runtime is kept unless its host guard can read the
             // sessions table, so the forced rows' runtime runs on the test pool.
-            let shared = if matches!(row, "purge-empty" | "rollback" | "corrupt") {
+            let shared = if row.starts_with("purge") || matches!(row, "rollback" | "corrupt") {
                 crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await
             } else {
                 make_shared_data_for_tests()
@@ -398,11 +398,7 @@ mod cancel_queue_preserve_pg_tests {
             if row == "corrupt" {
                 std::fs::create_dir_all(&unreadable).unwrap();
             }
-            let app = if row == "purge-queued" {
-                test_router(pool.clone())
-            } else {
-                registered_app(&pool, &shared).await
-            };
+            let app = registered_app(&pool, &shared).await;
             let force = row.starts_with("purge") || row == "rollback" || row == "corrupt";
             if row == "rollback" {
                 Intervention::source_clock_sample_hook_for_tests(move || {
@@ -552,11 +548,6 @@ mod cancel_queue_preserve_pg_tests {
         db.drop().await;
     }
 
-    fn test_router(pool: sqlx::PgPool) -> Router {
-        let state = pg_route_state(pool, Some(AUTH_TOKEN));
-        domains::runtime::router(state.clone()).with_state(state)
-    }
-
     async fn post_cancel(app: &Router, channel_id: u64, force: bool) -> (StatusCode, Value) {
         let request = Request::builder()
             .method(Method::POST)
@@ -644,10 +635,10 @@ mod cancel_queue_preserve_pg_tests {
     /// Publish a live mailbox for `channel_id` holding exactly one queued user
     /// message. Returned handle keeps the actor reachable for the assertions.
     async fn seed_queued_message(
+        registry: &ChannelMailboxRegistry,
         channel_id: ChannelId,
         message_id: u64,
     ) -> crate::services::turn_orchestrator::ChannelMailboxHandle {
-        let registry = ChannelMailboxRegistry::default();
         let handle = registry.handle(channel_id);
         handle
             .replace_queue(
@@ -687,9 +678,12 @@ mod cancel_queue_preserve_pg_tests {
 
         let channel_id = 5_176_401_u64;
         seed_cancel_target(&pool, channel_id).await;
-        let handle = seed_queued_message(ChannelId::new(channel_id), 9_101).await;
+        let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool);
+        let shared = shared.await;
+        let mailboxes = shared.queue_fixture_parts().0;
+        let handle = seed_queued_message(mailboxes, ChannelId::new(channel_id), 9_101).await;
 
-        let app = test_router(pool.clone());
+        let app = registered_app(&pool, &shared).await;
         let (status, body) = post_cancel(&app, channel_id, true).await;
         assert_eq!(status, StatusCode::OK, "cancel response: {body}");
 
@@ -728,17 +722,16 @@ mod cancel_queue_preserve_pg_tests {
 
         let channel_id = 5_176_402_u64;
         seed_cancel_target(&pool, channel_id).await;
-        let handle = seed_queued_message(ChannelId::new(channel_id), 9_102).await;
+        let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool);
+        let shared = shared.await;
+        let mailboxes = shared.queue_fixture_parts().0;
+        let handle = seed_queued_message(mailboxes, ChannelId::new(channel_id), 9_102).await;
 
-        let app = test_router(pool.clone());
+        let app = registered_app(&pool, &shared).await;
         let (status, body) = post_cancel(&app, channel_id, false).await;
         assert_eq!(status, StatusCode::OK, "cancel response: {body}");
 
-        assert_eq!(
-            body.get("queue_loss_recorded"),
-            Some(&Value::Null),
-            "unmeasured disk cannot prove no removal: {body}"
-        );
+        assert_eq!(body["queue_loss_recorded"], true, "{body}");
         assert_eq!(
             body["queue_dead_lettered_message_ids"],
             serde_json::json!([])

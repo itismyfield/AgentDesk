@@ -12,7 +12,7 @@ Materialized append, Posted 확인과 재시작 재생을 연결한다.
 | 모델 행동 | 코드 진입점과 효과 |
 | --- | --- |
 | Handoff | `src/services/tui_o/writer/actor/notice_work.rs:132–169`의 `start_notice_migration`이 `MigrationStarted`를 append한다. `src/services/tui_o/store/input_notice_floor.rs:55–76`이 그 기록을 확인한다. |
-| Observe | `src/services/discord/tui_prompt_relay.rs:416–442`가 observer 결정을 전달한다. `src/services/discord/tui_prompt_relay/synthetic_start_wiring.rs:141–149,170–181`은 durable 인계 후 announced prompt ID를 기록하고 반환한다. |
+| Observe | `src/services/discord/tui_prompt_relay.rs` (T3 이전 416–442행)가 observer 결정을 전달한다. `src/services/discord/tui_prompt_relay/synthetic_start_wiring.rs:141–149,170–181`은 durable 인계 후 announced prompt ID를 기록하고 반환한다. |
 | Capture | `src/services/tui_o/writer/actor.rs:629`의 `read_sources`가 source poll을 시작한다. `src/services/tui_o/writer/rotation/retained_capture.rs:35–119`가 완전한 행을 spool에 append하고 `owe`로 전달한다. |
 | Project | `src/services/tui_o/writer/rotation/owe.rs:110–135` → `src/services/tui_o/writer/pieces.rs:127` → `src/services/tui_o/writer/input_notices/evidence.rs:8–54`. `src/services/tui_o/writer/input_notices.rs:114,149–215`와 `src/services/tui_prompt_dedupe/extract.rs:165–187`에서 후보와 키를 정한다. `src/services/tui_o/writer/actor/notice_work.rs:213–261`이 Materialized를 기록하고 `src/services/tui_o/store/ledger/input_notices.rs:131–176`이 원본 행과 키를 대조한다. |
 | Prepare | `src/services/tui_o/writer/actor/notice_work.rs:285–495`의 `prepare_notices`가 게시 가능 근거를 모은다. `src/services/tui_o/writer/deliver.rs:550–586`가 같은 키와 근거의 Prepared를 POST 전에 기록한다. |

@@ -62,6 +62,7 @@ pub(super) fn check_saved_model(
     Ok(())
 }
 
+#[cfg(test)]
 pub(in crate::services::discord) async fn channel_model_and_effort(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -108,13 +109,6 @@ pub(in crate::services::discord) async fn channel_effort_level(
     })
 }
 
-/// `herdr`: the channel's operation acts on a Herdr execution now.
-fn local_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool) -> bool {
-    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-        && !herdr
-        && super::provider_settings::tui_driver(provider, channel)
-}
-
 /// Whether `channel`'s operation acts on a Herdr execution now.
 pub(in crate::services::discord) async fn herdr_now(
     shared: &SharedData,
@@ -128,7 +122,7 @@ pub(in crate::services::discord) async fn herdr_now(
 
 fn not_local(provider: &ProviderKind) -> String {
     format!(
-        "/effort는 로컬 {} TUI 채널에서만 저장할 수 있습니다.",
+        "/effort는 Herdr {} TUI 채널에서만 저장할 수 있습니다.",
         provider.display_name()
     )
 }
@@ -159,7 +153,7 @@ async fn read_entry_capability<T: Send + 'static>(
             } else {
                 refused("Herdr /effort는 live Claude TUI pane에서만 지원합니다.".into())
             }
-        } else if known && !local_tui(&provider, channel, herdr) {
+        } else if known {
             refused(not_local(&provider))
         } else {
             for_model(&provider, model.as_deref(), channel, cwd.as_deref())
@@ -213,9 +207,8 @@ pub(in crate::services::discord) async fn update_channel_effort(
 ) -> io::Result<bool> {
     shared.check_settings_owner(provider, channel).await?;
     let herdr = herdr_now(shared, provider, channel).await;
-    let local = local_tui(provider, channel, herdr);
     let claude_launch = herdr_claude_tui(provider, channel, herdr);
-    if !local && !claude_launch && !herdr_codex(provider, channel, herdr) {
+    if !claude_launch && !herdr_codex(provider, channel, herdr) {
         return Err(io::Error::other(not_local(provider)));
     }
     if !EFFORT_LEVELS.contains(&level) {
@@ -250,12 +243,7 @@ pub(in crate::services::discord) async fn update_channel_effort(
     candidate
         .channel_effort_levels
         .insert(key.clone(), level.to_string());
-    // A Herdr pane is ended by the command itself; only a local TUI relaunches on the next turn.
-    if local {
-        candidate.channel_relaunch_pending.insert(key);
-    }
     candidate.try_save_bot_settings(token)?;
-    super::super::control::forget_relaunch_failures(channel);
     *settings = candidate;
     Ok(true)
 }

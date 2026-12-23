@@ -207,7 +207,6 @@ fn run_adapter(host: &FakeHost, tokens: &[Arc<CancelToken>]) -> Vec<Vec<String>>
             None,
             None,
             None,
-            None,
             0,
         );
         sent.push(rx.map_or_else(Vec::new, |rx| {

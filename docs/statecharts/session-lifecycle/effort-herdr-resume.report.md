@@ -1,7 +1,7 @@
 # #8109 S5 (reduced): `/effort` on Herdr
 
 Model: `EffortHerdrResume.tla`, written against `d6f5aa7b7a` plus the S5 change on `feat/i8109-s5n`.
-It projects the Herdr branch of the S4 effort-restart model (`TmuxSession.tla`, `EffortRestart*.cfg`):
+It covers the active Herdr effort-restart model:
 one `/effort` request, one possibly running turn A, a later user U, an optional `/clear`.
 
 ## Rules

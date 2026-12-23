@@ -72,15 +72,6 @@ impl<'a> AdmissionFence<'a> {
         let Some(observed) = &self.observed else {
             return Ok(());
         };
-        match self
-            .shared
-            .tmux_watchers
-            .owner_channel_for_tmux_session(&self.logical)
-        {
-            Some(owner) if owner == self.channel => return Ok(()),
-            Some(_) => return Err("poll owner belongs to another channel".into()),
-            None => {}
-        }
         let pool = self
             .shared
             .pg_pool
@@ -122,25 +113,10 @@ impl<'a> AdmissionFence<'a> {
             {
                 return Err("poll owner source changed".into());
             }
-            let owner = self
-                .shared
-                .tmux_watchers
-                .owner_channel_for_tmux_session(&self.logical);
-            if owner.is_some_and(|owner| owner != self.channel) {
-                return Err("poll owner belongs to another channel".into());
-            }
-            if owner.is_none() {
-                self.shared
-                    .tmux_watchers
-                    .restore_owner_channel_for_tmux_session(&self.logical, self.channel);
-            }
-            (self
-                .shared
-                .tmux_watchers
-                .owner_channel_for_tmux_session(&self.logical)
-                == Some(self.channel))
+            (tui_prompt_dedupe::owner_channel_for_tmux_session(&self.logical)
+                == Some(self.channel.get()))
             .then_some(())
-            .ok_or_else(|| "poll owner publication failed".into())
+            .ok_or_else(|| "source belongs to another channel or has no owner".into())
         })
     }
 

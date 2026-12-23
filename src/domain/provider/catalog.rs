@@ -24,7 +24,6 @@ pub struct ProviderDescriptor {
     pub supports_restricted_tool_policy: bool,
     pub supports_tui_hosting: bool,
     pub system_prompt_transport: &'static str,
-    pub managed_tmux_backend: bool,
 }
 
 pub const fn provider_catalog() -> &'static [ProviderDescriptor] {
@@ -107,7 +106,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: true,
         supports_tui_hosting: true,
         system_prompt_transport: "native",
-        managed_tmux_backend: true,
     },
     ProviderDescriptor {
         id: "codex",
@@ -130,7 +128,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: true,
         supports_tui_hosting: true,
         system_prompt_transport: "native",
-        managed_tmux_backend: true,
     },
     ProviderDescriptor {
         id: "antigravity",
@@ -154,7 +151,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: false,
         supports_tui_hosting: false,
         system_prompt_transport: "envelope",
-        managed_tmux_backend: false,
     },
 ];
 

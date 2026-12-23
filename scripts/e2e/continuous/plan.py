@@ -12,7 +12,7 @@ from .store import read_json, write_json
 MANIFEST = Path(__file__).resolve().parents[3] / "docs/e2e-continuous/bundles.schema1.json"
 SLICES = ("R1", "R2", "R3", "R4", "R5")
 # The initial TUI profile; pipe cells stay outside it (E-13 gap).
-CELLS = ("claude-tui", "codex-tui", "claude-herdr", "codex-herdr")
+CELLS = ("claude-herdr", "codex-herdr")
 # New scenarios and the managed control need the E1 adapters that are not landed yet.
 # Antigravity cells run E-66 alone from their own config and state; the R1-R5 rotation never names them.
 AGY_CELLS = ("agy-acp", "agy-headless")
@@ -29,7 +29,7 @@ def load(path=MANIFEST):
 
 
 def cell_of(row):
-    return row.get("cell") or f"{row['provider']}-{'tui' if row['host'] == 'tmux' else 'herdr'}"
+    return row.get("cell") or f"{row['provider']}-{row['host']}"
 
 
 def profile_of(manifest, scenario):
@@ -39,10 +39,12 @@ def profile_of(manifest, scenario):
 def rotation(manifest):
     catalog, steps = manifest["scenario_catalog"], []
     for name in SLICES:
+        runnable = []
         for cell in CELLS:
             profiles = [profile_of(manifest, s) for s in manifest["bundles"][name]["scenarios"]
                         if cell in catalog[s]["cells"]]
-            steps += [(name, cell, profile) for profile in dict.fromkeys(profiles)]
+            runnable += [(name, cell, profile) for profile in dict.fromkeys(profiles)]
+        steps += runnable or [(name, None, "default")]
     return steps
 
 
@@ -52,7 +54,8 @@ def step_occurrences(manifest, name, cell, profile):
     rows = [{"scenario": s, "cell": cell} for s in bundle["scenarios"]
             if cell in catalog[s]["cells"] and profile_of(manifest, s) == profile]
     # Cell-less scenarios and controls are recorded once per slice rotation, on its first step.
-    rows += [{"scenario": s, "cell": None} for s in bundle["scenarios"] if first and not catalog[s]["cells"]]
+    rows += [{"scenario": s, "cell": None} for s in bundle["scenarios"]
+             if first and not set(CELLS) & set(catalog[s]["cells"])]
     rows += [{"scenario": c, "cell": cell} for c in bundle.get("control_occurrences", [])
              if profile == "default" and cell_of(manifest["control_occurrences"][c]) == cell]
     return rows
@@ -80,7 +83,6 @@ def gate(manifest, row, capabilities):
     keys = [scenario]
     if cell is not None:
         provider, host = cell.split("-")
-        host = "tmux" if host == "tui" else host
         keys += [f"{scenario}/{host}", f"{provider}/{host}"]
     for key in keys:
         # A capability named for this scenario on this host lifts the provider-wide gap for it alone.

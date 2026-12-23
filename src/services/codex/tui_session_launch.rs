@@ -1,231 +1,13 @@
 //! Tui session launch.
 
-#[cfg(unix)]
-pub mod first_input;
 pub mod launch_policy;
 mod project_trust;
 #[cfg(unix)]
-pub use launch_policy::prepare_codex_herdr_launch;
-#[cfg(unix)]
-pub(super) use launch_policy::{
-    preflight_codex_tui_turn_with_policy, prepare_codex_tui_incarnation_with_policy,
-    tui_preflight_with_policy,
-};
-#[cfg(unix)]
-pub use launch_policy::{successor_hooks_ready, validate_herdr_fresh_argv};
+pub use launch_policy::{prepare_codex_herdr_launch, validate_herdr_fresh_argv};
 
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
-#[cfg(unix)]
-#[derive(Debug, PartialEq, Eq)]
-pub enum CodexTuiLaunchRefused {
-    SourceModeInvalid(&'static str),
-    HooksUnavailable,
-    CliMissing,
-    UnprovedPane,
-    ResumeUnavailable,
-    PreparationUnavailable(String),
-    HerdrNotAdmitted,
-}
-
-#[cfg(unix)]
-impl std::fmt::Display for CodexTuiLaunchRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::SourceModeInvalid(reason) => write!(f, "CodexTuiNotAttempted:{reason}"),
-            Self::PreparationUnavailable(reason) => write!(f, "CodexTuiNotAttempted:{reason}"),
-            Self::HerdrNotAdmitted => {
-                f.write_str(crate::services::herdr_launch::HERDR_NOT_ADMITTED)
-            }
-            other => write!(f, "CodexTuiNotAttempted:{other:?}"),
-        }
-    }
-}
-
-/// Read-only eligibility, reused immediately before each pane effect.
-#[cfg(unix)]
-pub fn tui_preflight(
-    tmux: &str,
-    channel: Option<u64>,
-    options: &CodexLaunchOptions,
-    resume_root: Option<&std::path::Path>,
-) -> Result<&'static str, CodexTuiLaunchRefused> {
-    tui_preflight_with_policy(tmux, channel, options, resume_root, false)
-}
-
-/// A warm incarnation keeps its verified policy when the next launch mode changes.
-#[cfg(unix)]
-pub fn verified_warm_preflight<'a>(
-    options: &CodexLaunchOptions,
-    context: &'a crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-) -> Result<VerifiedWarmEligibility<'a>, CodexTuiLaunchRefused> {
-    let resume_root = (context.launch_mode == "resume"
-        && context.expected_native_session_id.as_deref() == options.resume_session_id.as_deref())
-    .then_some(context.provider_root.as_deref())
-    .flatten();
-    let eligibility = VerifiedWarmEligibility {
-        resume_root,
-        hooks: verified_eligibility(options, resume_root)?,
-    };
-    eligibility.recheck()?;
-    Ok(eligibility)
-}
-
-#[cfg(unix)]
-pub struct VerifiedWarmEligibility<'a> {
-    resume_root: Option<&'a std::path::Path>,
-    hooks: bool,
-}
-
-#[cfg(unix)]
-impl VerifiedWarmEligibility<'_> {
-    /// Cheap live reads follow the external probe and the other effect guards.
-    pub(crate) fn recheck(&self) -> Result<(), CodexTuiLaunchRefused> {
-        if verified_hook_eligibility(self.resume_root)? != self.hooks {
-            return Err(CodexTuiLaunchRefused::HooksUnavailable);
-        }
-        Ok(())
-    }
-}
-
-#[cfg(unix)]
-fn verified_hook_eligibility(
-    resume_root: Option<&std::path::Path>,
-) -> Result<bool, CodexTuiLaunchRefused> {
-    let hooks = codex_direct_tui_hook_overrides_enabled();
-    if (!hooks && resume_root.is_none()) || (hooks && current_hook_endpoint().is_none()) {
-        return Err(CodexTuiLaunchRefused::HooksUnavailable);
-    }
-    Ok(hooks)
-}
-
-#[cfg(unix)]
-fn verified_eligibility(
-    options: &CodexLaunchOptions,
-    resume_root: Option<&std::path::Path>,
-) -> Result<bool, CodexTuiLaunchRefused> {
-    if let Some(root) = resume_root {
-        use crate::services::codex_tui::session::source_observation::{
-            CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,
-        };
-        let id = options
-            .resume_session_id
-            .as_deref()
-            .filter(|id| exact_codex_resume_id(id))
-            .ok_or(CodexTuiLaunchRefused::ResumeUnavailable)?;
-        verify_codex_hook_source(
-            root,
-            &CodexHookSourceClaim {
-                session_id: id,
-                transcript_path: None,
-                expected_source: CodexRolloutSource::Cli,
-            },
-        )
-        .map_err(|_| CodexTuiLaunchRefused::ResumeUnavailable)?;
-    }
-    let hooks = verified_hook_eligibility(resume_root)?;
-    let resolution = resolve_codex_binary();
-    let binary = resolution
-        .resolved_path
-        .as_deref()
-        .ok_or(CodexTuiLaunchRefused::CliMissing)?;
-    if hooks && !codex_resume_supports_hook_trust_bypass(binary, &resolution) {
-        return Err(CodexTuiLaunchRefused::HooksUnavailable);
-    }
-    Ok(hooks)
-}
-
-#[cfg(unix)]
-fn exact_codex_resume_id(id: &str) -> bool {
-    uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
-}
-
-#[cfg(unix)]
-fn codex_tui_home(
-    overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
-) -> Result<(Option<PathBuf>, bool), String> {
-    crate::config::test_instance::environment::validate_overlay(
-        "codex",
-        &overlay.profile_id,
-        overlay.home.as_deref(),
-        &overlay.env,
-    )?;
-    let pinned = overlay.env.get("CODEX_HOME").map(PathBuf::from);
-    let unpinned = pinned.is_none() && !overlay.unset.contains("CODEX_HOME");
-    let home = match pinned {
-        Some(home) => Some(home),
-        None if unpinned => crate::services::codex_tui::rollout_tail::default_codex_home(),
-        None => dirs::home_dir().map(|home| home.join(".codex")),
-    };
-    Ok((home, unpinned))
-}
-
-#[cfg(all(test, unix))]
-pub(super) fn preflight_codex_tui_turn(
-    tmux: &str,
-    channel: Option<u64>,
-    options: &CodexLaunchOptions,
-    selection: &crate::services::codex_tui::session::CodexTuiSessionSelection,
-    existing: (bool, bool),
-    overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
-) -> Result<(Option<PreparedIncarnation>, Option<PathBuf>), CodexTuiLaunchRefused> {
-    let permit = TeardownClearance::require_tmux(None, channel, ProviderKind::Codex)
-        .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
-    preflight_codex_tui_turn_with_policy(
-        tmux, &permit, options, selection, existing, overlay, false,
-    )
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-thread_local! {
-    pub(super) static BEFORE_PANE_EFFECT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn prepare_codex_tui_launch_script(
-    tmux: &str,
-    session_id: Option<&str>,
-    prompt: &str,
-    options: &CodexLaunchOptions,
-    report: (Option<u64>, Option<ProviderKind>),
-    warm: bool,
-    overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
-) -> Result<CodexTuiLaunchScript, String> {
-    let (home, _) = codex_tui_home(overlay)?;
-    let resume_root = options
-        .resume_session_id
-        .as_deref()
-        .filter(|id| exact_codex_resume_id(id))
-        .and_then(|_| home.map(|home| home.join("sessions")));
-    let permit = TeardownClearance::require_tmux(None, report.0, ProviderKind::Codex)?;
-    let prepared = prepare_codex_tui_incarnation_with_policy(
-        tmux,
-        &permit,
-        options,
-        overlay,
-        resume_root.as_deref(),
-        false,
-    )
-    .map_err(|error| error.to_string())?;
-    publish_codex_tui_launch_script(
-        tmux,
-        session_id,
-        prompt,
-        options,
-        report,
-        warm,
-        (
-            overlay,
-            prepared,
-            crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire(tmux)?,
-            permit,
-        ),
-    )
-}
-
-#[cfg(unix)]
-pub(super) use first_input::publish_codex_tui_launch_script;
 /// Why a Codex Herdr launch is refused, judged from reads before its Pending row.
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,14 +116,6 @@ pub(super) fn codex_herdr_home(
     }
 }
 
-fn codex_resume_supports_hook_trust_bypass(
-    codex_bin: &str,
-    resolution: &crate::services::platform::BinaryResolution,
-) -> bool {
-    codex_resume_help(codex_bin, resolution)
-        .is_some_and(|help| codex_resume_help_mentions_hook_trust_bypass(&help))
-}
-
 /// `codex resume --help` within two seconds, when it exits successfully.
 fn codex_resume_help(
     codex_bin: &str,
@@ -405,162 +179,219 @@ fn codex_resume_help(
     }
 }
 
-/// Hook overrides enter the argv only together with the trust bypass; trust hashes alone never do.
-fn add_codex_tui_hooks(
-    args: &mut Vec<String>,
-    capability: crate::services::claude_tui::hook_bundle::CodexHookCapability,
-    overrides: impl FnOnce() -> Vec<String>,
-) -> bool {
-    if !capability.hooks_available() {
-        return false;
-    }
-    let overrides = overrides();
-    if overrides.is_empty() {
-        return false;
-    }
-    append_codex_config_overrides(args, overrides);
-    insert_codex_resume_option_before_other_options(args, "--dangerously-bypass-hook-trust");
-    true
-}
-
-/// Publishes a tail handoff only after cancellation, source and readiness checks.
-#[cfg(unix)]
-pub fn emit_codex_tui_post_tail_handoff(
-    tail_result: crate::services::codex_tui::rollout_tail::CodexTuiTailResult,
-    sender: Sender<StreamMessage>,
-    cancel_token_for_post_tail: Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-) -> Result<(), String> {
-    let cancel_observed =
-        || crate::services::provider::cancel_requested(cancel_token_for_post_tail.as_deref());
-
-    let read_result = tail_result.read_result.clone();
-    if matches!(
-        read_result,
-        crate::services::provider::ReadOutputResult::Cancelled { .. }
-    ) {
-        tracing::info!(
-            tmux_session = tmux_session_name,
-            "Codex Direct TUI tail returned Cancelled; suppressing post-tail StreamMessage emission"
-        );
-        return Ok(());
-    }
-    if cancel_observed() {
-        tracing::info!(
-            tmux_session = tmux_session_name,
-            "Codex Direct TUI launch observed cancel after tail returned; suppressing post-tail StreamMessage emission"
-        );
-        return Ok(());
-    }
-    if !crate::services::tui_prompt_dedupe::codex_verified_source_allowed(
-        tmux_session_name,
-        &tail_result.rollout_path.display().to_string(),
-        tail_result.session_id.as_deref(),
-    ) {
-        return verified_hold::wait_for_cancel(
-            tmux_session_name,
-            cancel_token_for_post_tail.as_ref(),
-        );
-    }
-    if let crate::services::provider::ReadOutputResult::SessionDied { offset } = read_result {
-        record_codex_tmux_termination(
-            tmux_session_name,
-            "codex_tui_provider",
-            "session_died_before_response",
-            "codex tui session ended before producing a response",
-            Some(offset),
-        );
-        let _ = sender.send(StreamMessage::Done {
-            result: "⚠ Codex TUI session ended before producing a response.".to_string(),
-            session_id: None,
-        });
-    } else {
-        if !register_codex_tui_idle_relay_binding(tmux_session_name, &tail_result) {
-            return Ok(());
-        }
-
-        match crate::services::codex_tui::input::wait_until_codex_tui_input_ready(
-            tmux_session_name,
-            crate::services::codex_tui::input::PromptReadinessKind::PostTurnHandoff,
-            cancel_token_for_post_tail.as_ref(),
-        ) {
-            Ok(()) => {
-                #[cfg(any(test, feature = "test-support"))]
-                if let Some(seam) = AFTER_READINESS_WAIT.with_borrow_mut(Option::take) {
-                    seam();
-                }
-                let ready = StreamMessage::RuntimeReady {
-                    handoff: RuntimeHandoff::CodexTui {
-                        rollout_path: tail_result.rollout_path.display().to_string(),
-                        thread_id: tail_result.session_id.clone(),
-                        tmux_session_name: tmux_session_name.to_string(),
-                        last_offset: tail_result.final_offset,
-                    },
-                };
-                if !codex_direct_tui_hook_overrides_enabled() {
-                    let _ = sender.send(ready);
-                } else if !crate::services::tui_prompt_dedupe::publish_unless_codex_tail_retired(
-                    &codex_tui_idle_relay_binding(tmux_session_name, &tail_result),
-                    tmux_session_name,
-                    || drop(sender.send(ready)),
-                ) {
-                    tracing::info!(
-                        tmux_session = tmux_session_name,
-                        "Codex tail source was replaced during the readiness wait; suppressing RuntimeReady"
-                    );
-                }
-            }
-            Err(error)
-                if crate::services::codex_tui::input::is_prompt_ready_cancelled_error(&error) =>
-            {
-                tracing::info!(
-                    tmux_session = tmux_session_name,
-                    "Codex TUI input readiness wait cancelled post-turn; suppressing RuntimeReady"
-                );
-                return Ok(());
-            }
-            Err(error) if crate::services::codex_tui::input::is_session_dead_error(&error) => {
-                tracing::warn!(
-                    tmux_session = tmux_session_name,
-                    error = %error,
-                    "Codex TUI session died before becoming input-ready; suppressing RuntimeReady"
-                );
-                record_codex_tmux_termination(
-                    tmux_session_name,
-                    "codex_tui_provider",
-                    "session_died_before_input_ready",
-                    "codex tui session ended before becoming input-ready",
-                    Some(tail_result.final_offset),
-                );
-                let _ = sender.send(StreamMessage::Done {
-                    result: "⚠ Codex TUI session ended before becoming input-ready.".to_string(),
-                    session_id: tail_result.session_id.clone(),
-                });
-            }
-            Err(error) => {
-                tracing::warn!(
-                    tmux_session = tmux_session_name,
-                    error = %error,
-                    "Codex TUI composer not yet input-ready inside post-turn probe budget; suppressing RuntimeReady to avoid republishing a non-ready handoff (#2399 HIGH 2)"
-                );
-            }
-        }
-    }
-
-    Ok(())
-}
-
-#[cfg(test)]
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_instance_codex_tmux_and_herdr_refuse_unpinned_and_foreign_home() {
+    fn herdr_launch_requires_cli_bypass_and_daemon_isolation_and_exports_selected_home() {
+        use crate::config::TestEnvVarGuard as Guard;
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let (root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
+        let dir = root.path();
+        let _endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
+            "http://127.0.0.1:9".into(),
+        );
+        let _hooks = Guard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
+            std::ffi::OsStr::new("1"),
+        );
+        let _mode = Guard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE",
+            std::ffi::OsStr::new("legacy"),
+        );
+        let server_home = dir.join("server");
+        let profile_home = dir.join("profile");
+        std::fs::create_dir_all(&server_home).unwrap();
+        std::fs::create_dir_all(&profile_home).unwrap();
+        let _home = Guard::set_path_after_shared_test_env_lock("CODEX_HOME", &server_home);
+        let cli = dir.join("codex");
+        let _cli = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &cli);
+        let logical = "test-native-launch";
+        let path = crate::services::session_host::session_temp_path(logical, "sh");
+        let publish_cli = |help: &str| {
+            std::fs::write(&cli, format!(
+                "#!/bin/sh\ncase \"$*\" in\n--version) echo 'codex-cli 0.157.1';;\n'resume --help') echo '{help}';;\n*) exit 77;;\nesac\n"
+            )).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        for (help, refusal) in [
+            ("--no-daemon", CodexHerdrLaunchRefused::HooksUnavailable),
+            (
+                "--dangerously-bypass-hook-trust",
+                CodexHerdrLaunchRefused::DaemonIsolationUnavailable,
+            ),
+        ] {
+            publish_cli(help);
+            assert!(matches!(codex_herdr_launch_admissible(), Err(actual) if actual == refusal));
+            assert!(!std::path::Path::new(&path).exists());
+        }
+        publish_cli("--dangerously-bypass-hook-trust --no-daemon");
+        {
+            let _hooks_disabled = Guard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
+                std::ffi::OsStr::new("0"),
+            );
+            assert!(matches!(
+                codex_herdr_launch_admissible(),
+                Err(CodexHerdrLaunchRefused::HooksUnavailable)
+            ));
+            assert!(!std::path::Path::new(&path).exists());
+        }
+        let launchable = codex_herdr_launch_admissible().unwrap();
+        let options = CodexLaunchOptions {
+            cwd: Some(dir.display().to_string()),
+            ..CodexLaunchOptions::new("prompt must not enter launch argv")
+        };
+        for selected in [&server_home, &profile_home] {
+            let mut overlay =
+                crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
+                    ProviderKind::Codex,
+                );
+            if selected == &profile_home {
+                overlay
+                    .env
+                    .insert("CODEX_HOME".into(), profile_home.display().to_string());
+            }
+            let home = codex_herdr_home(&overlay).unwrap();
+            assert_eq!(&home, selected);
+            let prepared = PreparedIncarnation::prepare_at(
+                "codex",
+                logical,
+                Some(1),
+                None,
+                false,
+                Some(home.join("sessions")),
+            )
+            .unwrap();
+            let context_before = std::fs::read(&prepared.path).unwrap();
+            let command =
+                prepare_codex_herdr_launch(&prepared, &launchable, &options, &overlay, &home)
+                    .unwrap();
+            assert_eq!(command.cwd, dir);
+            let script = std::fs::read_to_string(&path).unwrap();
+            let exec = script
+                .lines()
+                .find(|line| line.starts_with("exec "))
+                .unwrap();
+            assert!(exec.contains("--dangerously-bypass-hook-trust"));
+            assert!(exec.contains("--no-daemon"));
+            assert!(exec.contains("hooks"));
+            assert!(!exec.contains("prompt must not enter launch argv"));
+            assert!(
+                script
+                    .lines()
+                    .filter(|line| line.starts_with("export CODEX_HOME="))
+                    .next_back()
+                    .unwrap()
+                    .contains(home.to_str().unwrap())
+            );
+            assert_eq!(std::fs::read(&prepared.path).unwrap(), context_before);
+        }
+    }
+
+    #[test]
+    fn source_mode_snapshot_is_immutable_and_invalid_launches_write_nothing() {
+        use crate::config::TestEnvVarGuard as Guard;
+        use crate::services::codex_tui::session::source_observation::{
+            CodexSourceMode, SOURCE_MODE_TEST, codex_source_mode_snapshot,
+        };
+
+        if std::env::var_os("ADK_SOURCE_SNAPSHOT_CHILD").is_some() {
+            assert_eq!(codex_source_mode_snapshot(), CodexSourceMode::Shadow);
+            let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+            let _mode = Guard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE",
+                std::ffi::OsStr::new("legacy"),
+            );
+            assert_eq!(codex_source_mode_snapshot(), CodexSourceMode::Shadow);
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "services::codex::tui_session_launch::tests::source_mode_snapshot_is_immutable_and_invalid_launches_write_nothing"])
+            .env("ADK_SOURCE_SNAPSHOT_CHILD", "1")
+            .env("AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE", "shadow")
+            .output().unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+
+        struct Restore(Option<CodexSourceMode>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                SOURCE_MODE_TEST.set(self.0);
+            }
+        }
+        let _mode = Restore(SOURCE_MODE_TEST.get());
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let (root, _env) =
+            crate::services::tui_prompt_dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
+        for text in ["typo", "", "SHADOW"] {
+            SOURCE_MODE_TEST.set(Some(CodexSourceMode::parse(Some(text))));
+            assert!(matches!(
+                codex_herdr_launch_admissible(),
+                Err(CodexHerdrLaunchRefused::SourceModeInvalid(
+                    "SourceModeInvalid"
+                ))
+            ));
+            assert!(!root.path().join("runtime/binding_contexts").exists());
+        }
+    }
+
+    #[test]
+    fn verified_launch_archives_the_exact_context_without_prompt_or_binding_authority() {
+        use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext};
+        use std::os::unix::fs::MetadataExt;
+
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let (root, _env) = binding_context::tests::fixture_after_shared_test_env_lock();
+        let prepared = PreparedIncarnation::prepare_pinned(
+            "codex",
+            "test-archived-launch",
+            Some(1),
+            None,
+            false,
+            Some(root.path().join("sessions")),
+            (None, Some("verified".into())),
+        )
+        .unwrap();
+        let archive = root
+            .path()
+            .join("runtime/binding_evidence/codex")
+            .join(format!("{}.json", prepared.context.execution_nonce));
+        let canonical_meta = std::fs::metadata(&prepared.path).unwrap();
+        let archive_meta = std::fs::metadata(&archive).unwrap();
+        assert_eq!(
+            (canonical_meta.dev(), canonical_meta.ino()),
+            (archive_meta.dev(), archive_meta.ino())
+        );
+        let bytes = std::fs::read(&archive).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<BindingContext>(&bytes).unwrap(),
+            prepared.context
+        );
+        assert!(prepared.context.first_prompt_digest.is_none());
+        std::fs::remove_file(&prepared.path).unwrap();
+        assert_eq!(std::fs::read(archive).unwrap(), bytes);
+        let nonce = &prepared.context.execution_nonce;
+        assert!(binding_context::execution_context("codex", nonce).is_err());
+        assert!(binding_context::input_context("codex", nonce).is_none());
+    }
+
+    #[test]
+    fn test_instance_codex_herdr_refuses_unpinned_and_foreign_home() {
         crate::services::provider_auth_profile::instance_env_tests::with_instance(
             concat!(
                 module_path!(),
-                "::test_instance_codex_tmux_and_herdr_refuse_unpinned_and_foreign_home"
+                "::test_instance_codex_herdr_refuses_unpinned_and_foreign_home"
             ),
             || {
                 use crate::services::provider_auth_profile::{
@@ -570,637 +401,17 @@ mod tests {
                 let named =
                     profiles::resolve(ProviderKind::Codex, Some("test-codex"), None, &catalog)
                         .unwrap();
-                let home = named.home.clone().unwrap();
-                assert_eq!(codex_tui_home(&named).unwrap(), (Some(home.clone()), false));
-                assert_eq!(codex_herdr_home(&named), Some(home));
-                for overlay in [ProviderAuthOverlay::default_for(ProviderKind::Codex), {
-                    let mut foreign = named.clone();
-                    foreign
-                        .env
-                        .insert("CODEX_HOME".into(), "/synthetic/foreign/home".into());
-                    foreign
-                }] {
-                    assert!(codex_tui_home(&overlay).is_err());
-                    assert!(codex_herdr_home(&overlay).is_none());
-                    let instance = crate::config::test_instance::current().unwrap().unwrap();
-                    let tmux = format!("{}-codex-scope", instance.tmux.prefix);
-                    let options = CodexLaunchOptions::new("scope prompt");
-                    assert!(
-                        prepare_codex_tui_launch_script(
-                            &tmux,
-                            None,
-                            "scope prompt",
-                            &options,
-                            (None, None),
-                            false,
-                            &overlay
-                        )
-                        .is_err()
-                    );
-                    assert!(!PathBuf::from(session_host::session_temp_path(&tmux, "sh")).exists());
-                }
-            },
-        );
-    }
-
-    #[test]
-    fn exact_verified_resume_with_hooks_off_requires_unique_file_proof_and_pins_the_child_home() {
-        use crate::config::TestEnvVarGuard as Guard;
-        use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
-        use crate::services::codex_tui::session::resolve_codex_tui_session;
-        use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
-        use std::os::unix::fs::PermissionsExt;
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _state = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let (root, _env) = binding_context::tests::fixture_after_shared_test_env_lock();
-        let _tmux = binding_context::tests::fake_tmux(root.path());
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-        let home = root.path().join("codex-home");
-        let sessions = home.join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
-        let _home = Guard::set_path_after_shared_test_env_lock("CODEX_HOME", &home);
-        let id = uuid::Uuid::new_v4().hyphenated().to_string();
-        let native = sessions.join(format!("rollout-{id}.jsonl"));
-        let header = serde_json::json!({"type":"session_meta", "timestamp":chrono::Utc::now().to_rfc3339(),
-            "payload":{"id":id, "timestamp":chrono::Utc::now().to_rfc3339(), "cwd":root.path(), "source":"cli", "originator":"codex_cli_rs"}});
-        std::fs::write(&native, format!("{header}\n")).unwrap();
-        let before = std::fs::read(&native).unwrap();
-        let cli = root.path().join("codex");
-        std::fs::write(&cli, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.157.1'; elif [ \"$1 $2\" = 'resume --help' ]; then echo unsupported; else printf 'home=%s\\n' \"$CODEX_HOME\"; printf 'arg=%s\\n' \"$@\"; fi\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let _cli = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &cli);
-        let _hooks = Guard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
-            std::ffi::OsStr::new("0"),
-        );
-        let selection = resolve_codex_tui_session(Some(&id), root.path(), None, false);
-        assert_eq!(selection.candidate_count, 1);
-        let options =
-            CodexLaunchOptions::new("new resume prompt").with_resume_session_id(Some(&id));
-        let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-            ProviderKind::Codex,
-        );
-        SOURCE_MODE_TEST.with(|m| m.set(Some(CodexSourceMode::Verified)));
-        let (prepared, resume_root) = preflight_codex_tui_turn(
-            CANARY_TMUX,
-            Some(CANARY_CHANNEL),
-            &options,
-            &selection,
-            (true, false),
-            &overlay,
-        )
-        .unwrap();
-        let prepared = prepared.unwrap();
-        assert_eq!(resume_root, Some(sessions.clone()));
-        assert_eq!(
-            prepared.context.expected_native_session_id.as_deref(),
-            Some(id.as_str())
-        );
-        assert_eq!(prepared.context.launch_mode, "resume");
-        verified_warm_preflight(&options, &prepared.context)
-            .unwrap()
-            .recheck()
-            .unwrap();
-        let mut fresh = prepared.context.clone();
-        fresh.launch_mode = "fresh".into();
-        assert!(matches!(
-            verified_warm_preflight(&options, &fresh),
-            Err(CodexTuiLaunchRefused::HooksUnavailable)
-        ));
-        fresh.launch_mode = "resume".into();
-        fresh.expected_native_session_id = Some(uuid::Uuid::new_v4().to_string());
-        assert!(matches!(
-            verified_warm_preflight(&options, &fresh),
-            Err(CodexTuiLaunchRefused::HooksUnavailable)
-        ));
-        assert!(
-            binding_context::codex_context_candidate(&prepared.context, &prepared.context, None)
-                .is_err(),
-            "unused prepared evidence grants no current binding"
-        );
-        let script = publish_codex_tui_launch_script(
-            CANARY_TMUX,
-            Some(&id),
-            "new resume prompt",
-            &options,
-            (Some(CANARY_CHANNEL), None),
-            false,
-            (
-                &overlay,
-                prepared,
-                crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire(
-                    CANARY_TMUX,
-                )
-                .unwrap(),
-                TeardownClearance::require_tmux(None, Some(CANARY_CHANNEL), ProviderKind::Codex)
-                    .unwrap(),
-            ),
-        )
-        .unwrap();
-        let output = std::process::Command::new("/bin/bash")
-            .arg(&script.script_path)
-            .env("CODEX_HOME", root.path().join("foreign-home"))
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(stdout.contains(&format!("home={}\n", home.display())));
-        assert!(stdout.contains(&format!("arg={id}\n")));
-        assert!(!stdout.contains("--dangerously-bypass-hook-trust"));
-        assert_eq!(std::fs::read(&native).unwrap(), before);
-        let duplicate = sessions.join("duplicate");
-        std::fs::create_dir(&duplicate).unwrap();
-        std::fs::write(duplicate.join(format!("rollout-{id}.jsonl")), &before).unwrap();
-        assert!(matches!(
-            tui_preflight(CANARY_TMUX, Some(CANARY_CHANNEL), &options, Some(&sessions)),
-            Err(CodexTuiLaunchRefused::ResumeUnavailable)
-        ));
-        let mut ambiguous = selection.clone();
-        ambiguous.candidate_count = 2;
-        assert!(
-            preflight_codex_tui_turn(
-                CANARY_TMUX,
-                Some(CANARY_CHANNEL),
-                &options,
-                &ambiguous,
-                (true, false),
-                &overlay
-            )
-            .is_err()
-        );
-        let mismatch = CodexLaunchOptions::new("unused").with_resume_session_id(Some("not-a-uuid"));
-        assert!(
-            preflight_codex_tui_turn(
-                CANARY_TMUX,
-                Some(CANARY_CHANNEL),
-                &mismatch,
-                &selection,
-                (true, false),
-                &overlay
-            )
-            .is_err()
-        );
-        SOURCE_MODE_TEST.with(|m| m.set(None));
-        dedupe::reset_state_for_tests();
-    }
-    #[test]
-    fn verified_launch_archives_the_exact_context_without_prompt_or_binding_authority() {
-        use crate::config::TestEnvVarGuard as Guard;
-        use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
-        use crate::services::tui_prompt_dedupe::binding_context;
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let (root, _env) = binding_context::tests::fixture_after_shared_test_env_lock();
-        let _tmux = binding_context::tests::fake_tmux(root.path());
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-        let _endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
-            "http://127.0.0.1:9".into(),
-        );
-        let binary = root.path().join("codex");
-        std::fs::write(&binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.157.1'; else echo '--dangerously-bypass-hook-trust'; fi\n").unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &binary);
-        let _hooks = Guard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
-            std::ffi::OsStr::new("1"),
-        );
-        SOURCE_MODE_TEST.with(|m| m.set(Some(CodexSourceMode::Verified)));
-        let script = prepare_codex_tui_launch_script(
-            CANARY_TMUX,
-            None,
-            "secret raw prompt",
-            &CodexLaunchOptions::new("secret raw prompt"),
-            (Some(CANARY_CHANNEL), None),
-            false,
-            &crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-                ProviderKind::Codex,
-            ),
-        )
-        .unwrap();
-        SOURCE_MODE_TEST.with(|m| m.set(None));
-        let p = script.prepared;
-        let archive = root
-            .path()
-            .join("runtime/binding_evidence/codex")
-            .join(format!("{}.json", p.context.execution_nonce));
-        assert!(
-            archive.is_file(),
-            "verified launch must durably archive before publication"
-        );
-        let canonical_meta = std::fs::metadata(&p.path).unwrap();
-        let archive_meta = std::fs::metadata(&archive).unwrap();
-        assert_eq!(
-            (canonical_meta.dev(), canonical_meta.ino()),
-            (archive_meta.dev(), archive_meta.ino())
-        );
-        let bytes = std::fs::read(&archive).unwrap();
-        assert!(!String::from_utf8_lossy(&bytes).contains("secret raw prompt"));
-        assert_eq!(
-            serde_json::from_slice::<binding_context::BindingContext>(&bytes).unwrap(),
-            p.context
-        );
-        std::fs::remove_file(&p.path).unwrap();
-        assert_eq!(
-            std::fs::read(&archive).unwrap(),
-            bytes,
-            "old binary canonical sweep leaves archive intact"
-        );
-        assert!(binding_context::execution_context("codex", &p.context.execution_nonce).is_err());
-        assert!(binding_context::input_context("codex", &p.context.execution_nonce).is_none());
-    }
-    #[test]
-    fn actual_launch_pins_verified_only_for_exact_canary_and_keeps_policy_after_rollback() {
-        use crate::config::TestEnvVarGuard as Guard;
-        use crate::services::codex_tui::canary::{self, CANARY_CHANNEL, CANARY_TMUX};
-        use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
-        use std::os::unix::fs::PermissionsExt;
-
-        struct SourceModeRestore(Option<CodexSourceMode>);
-        impl Drop for SourceModeRestore {
-            fn drop(&mut self) {
-                SOURCE_MODE_TEST.with(|slot| slot.set(self.0));
-            }
-        }
-        let _mode = SourceModeRestore(SOURCE_MODE_TEST.with(|slot| slot.get()));
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
-            "http://127.0.0.1:9".into(),
-        );
-        let _state = dedupe::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let (root, _env) = binding_context::tests::fixture_after_shared_test_env_lock();
-        let _tmux = binding_context::tests::fake_tmux(root.path());
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-        let binary = root.path().join("codex");
-        std::fs::write(&binary, "#!/bin/bash\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.157.1'; else echo '--dangerously-bypass-hook-trust'; fi\n").unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &binary);
-        let _hooks = Guard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
-            std::ffi::OsStr::new("0"),
-        );
-
-        for mode in [
-            CodexSourceMode::Legacy,
-            CodexSourceMode::Shadow,
-            CodexSourceMode::Verified,
-        ] {
-            SOURCE_MODE_TEST.with(|slot| slot.set(Some(mode)));
-            assert!(matches!(
-                codex_herdr_launch_admissible(),
-                Err(CodexHerdrLaunchRefused::HooksUnavailable)
-            ));
-            for (tmux, channel) in [
-                (CANARY_TMUX, Some(CANARY_CHANNEL)),
-                (CANARY_TMUX, Some(CANARY_CHANNEL + 1)),
-                (CANARY_TMUX, None),
-                ("AgentDesk-codex-another-channel", Some(CANARY_CHANNEL)),
-                ("AgentDesk-codex-another-channel", Some(CANARY_CHANNEL + 1)),
-            ] {
-                let expected = match mode {
-                    CodexSourceMode::Verified
-                        if tmux == CANARY_TMUX && channel == Some(CANARY_CHANNEL) =>
-                    {
-                        "verified"
-                    }
-                    CodexSourceMode::Shadow => "shadow",
-                    _ => "legacy",
-                };
-                let _verified_hooks = (expected == "verified").then(|| {
-                    Guard::set_value_after_shared_test_env_lock(
-                        "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
-                        std::ffi::OsStr::new("1"),
-                    )
-                });
-                let script = prepare_codex_tui_launch_script(
-                    tmux,
-                    None,
-                    "actual first prompt",
-                    &CodexLaunchOptions::new("actual first prompt"),
-                    (channel, None),
-                    false,
-                    &crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-                        ProviderKind::Codex,
-                    ),
-                )
-                .unwrap();
-                let context = script.prepared.context.clone();
-                assert_eq!(context.source_policy.as_deref(), Some(expected));
-                assert_eq!(context.channel_id, channel);
-                assert_eq!(context.tmux_session, tmux);
-                let launch_script = std::fs::read_to_string(&script.script_path).unwrap();
-                assert!(launch_script.contains(&format!(
-                    "export AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE={}\n",
-                    shell_escape(expected),
-                )));
-                SOURCE_MODE_TEST.with(|slot| slot.set(Some(CodexSourceMode::Legacy)));
-                assert_eq!(
-                    binding_context::execution_context("codex", &context.execution_nonce).unwrap(),
-                    context
+                assert_eq!(codex_herdr_home(&named), named.home);
+                let mut foreign = named;
+                foreign
+                    .env
+                    .insert("CODEX_HOME".into(), "/synthetic/foreign/home".into());
+                assert!(codex_herdr_home(&foreign).is_none());
+                assert!(
+                    codex_herdr_home(&ProviderAuthOverlay::default_for(ProviderKind::Codex))
+                        .is_none()
                 );
-                SOURCE_MODE_TEST.with(|slot| slot.set(Some(mode)));
-            }
-            assert_eq!(
-                canary::enabled_for(CANARY_TMUX),
-                mode == CodexSourceMode::Verified
-            );
-            assert!(!canary::enabled_for("AgentDesk-codex-another-channel"));
-        }
-        SOURCE_MODE_TEST.with(|slot| slot.set(Some(CodexSourceMode::Invalid)));
-        assert_eq!(
-            canary::launch_policy(CANARY_TMUX, Some(CANARY_CHANNEL)),
-            Err("SourceModeInvalid")
-        );
-        assert_eq!(
-            CodexSourceMode::Verified.launch_policy(),
-            Err("SourceModeVerifiedNotLanded")
-        );
-    }
-
-    #[test]
-    fn source_mode_snapshot_is_immutable_and_invalid_launches_write_nothing() {
-        if std::env::var_os("ADK_SOURCE_SNAPSHOT_CHILD").is_some() {
-            assert_eq!(codex_source_mode_snapshot(), CodexSourceMode::Shadow);
-            unsafe {
-                std::env::set_var("AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE", "legacy");
-            }
-            assert_eq!(codex_source_mode_snapshot(), CodexSourceMode::Shadow);
-            return;
-        }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "services::codex::tui_session_launch::tests::source_mode_snapshot_is_immutable_and_invalid_launches_write_nothing"])
-            .env("ADK_SOURCE_SNAPSHOT_CHILD","1").env("AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE","shadow").output().unwrap();
-        assert!(
-            child.status.success(),
-            "{}",
-            String::from_utf8_lossy(&child.stdout)
-        );
-        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
-        use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::tests};
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _state = dedupe::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (root, _guards) = tests::fixture_after_shared_test_env_lock();
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-        for (value, reason) in [
-            (Some("typo"), "SourceModeInvalid"),
-            (Some(""), "SourceModeInvalid"),
-            (Some("SHADOW"), "SourceModeInvalid"),
-        ] {
-            let mode = CodexSourceMode::parse(value);
-            SOURCE_MODE_TEST.with(|m| m.set(Some(mode)));
-            let result = prepare_codex_tui_launch_script(
-                "source-mode-held",
-                None,
-                "unused",
-                &CodexLaunchOptions::new("actual argv"),
-                (None, None),
-                false,
-                &crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-                    ProviderKind::Codex,
-                ),
-            );
-            SOURCE_MODE_TEST.with(|m| m.set(None));
-            assert_eq!(result.err(), Some(format!("CodexTuiNotAttempted:{reason}")));
-            assert!(!std::path::Path::new(&tmux_owner_path("source-mode-held")).exists());
-            assert!(
-                !std::path::Path::new(&session_host::session_temp_path("source-mode-held", "sh"))
-                    .exists()
-            );
-            assert!(!root.path().join("runtime/binding_contexts").exists());
-        }
-        assert_eq!(CodexSourceMode::parse(None).launch_policy(), Ok("legacy"));
-        assert_eq!(
-            CodexSourceMode::parse(Some("legacy")).launch_policy(),
-            Ok("legacy")
-        );
-        assert_eq!(
-            CodexSourceMode::Verified.launch_policy(),
-            Err("SourceModeVerifiedNotLanded")
-        );
-    }
-
-    #[test]
-    fn binding_context_t7_codex_launch_fails_before_tmux() {
-        use super::prepare_codex_tui_launch_script as launch;
-        let options = CodexLaunchOptions::new("");
-        crate::services::tui_prompt_dedupe::binding_context::tests::launch_failures(
-            |t| {
-                launch(
-                    t,
-                    None,
-                    "",
-                    &options,
-                    (None, None),
-                    false,
-                    &crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-                        ProviderKind::Codex,
-                    ),
-                )
-                .map(|_| ())
             },
-            "sh",
         );
-    }
-
-    // A channel configured for Herdr is refused before the owner marker, launch script or tmux.
-    #[test]
-    fn codex_launch_writes_nothing_for_a_herdr_configured_channel() {
-        use crate::services::herdr_launch::HERDR_NOT_ADMITTED;
-        use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::tests};
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _lock = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let (root, _env) = tests::fixture_after_shared_test_env_lock();
-        let _tmux = tests::fake_tmux(root.path());
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[(51, "mac-mini")]);
-        let tmux = "AgentDesk-codex-herdr-configured";
-        let refused = prepare_codex_tui_launch_script(
-            tmux,
-            None,
-            "",
-            &CodexLaunchOptions::new(""),
-            (Some(51), None),
-            false,
-            &crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-                ProviderKind::Codex,
-            ),
-        );
-        assert_eq!(refused.err().as_deref(), Some(HERDR_NOT_ADMITTED));
-        assert!(!std::path::Path::new(&tmux_owner_path(tmux)).exists());
-        let script = session_host::session_temp_path(tmux, "sh");
-        assert!(!std::path::Path::new(&script).exists());
-        assert!(!root.path().join("tmux.calls").exists());
-    }
-
-    #[test]
-    fn codex_tui_hooks_need_the_advertised_bypass_not_trust_hashes() {
-        use crate::services::claude_tui::hook_bundle::codex_hook_capability;
-        let base = build_codex_tui_args(&CodexLaunchOptions::new(""));
-        let overrides = || vec!["hooks.SessionStart=[]".to_string()];
-        for version in [Some("codex-cli 0.157.1"), Some("codex-cli 0.130.0"), None] {
-            let mut args = base.clone();
-            let mut built = false;
-            let injected =
-                add_codex_tui_hooks(&mut args, codex_hook_capability(version, false), || {
-                    built = true;
-                    overrides()
-                });
-            assert!(!injected && !built, "{version:?}");
-            assert_eq!(
-                args, base,
-                "no hook override or trust hash without the bypass"
-            );
-        }
-
-        let mut args = base.clone();
-        assert!(!add_codex_tui_hooks(
-            &mut args,
-            codex_hook_capability(None, true),
-            Vec::new
-        ));
-        assert_eq!(args, base, "no bypass without hook overrides");
-
-        let mut args = base.clone();
-        assert!(add_codex_tui_hooks(
-            &mut args,
-            codex_hook_capability(Some("codex-cli 0.157.1"), true),
-            overrides
-        ));
-        assert_eq!(args[0], "--dangerously-bypass-hook-trust");
-        assert!(args.iter().any(|arg| arg == "hooks.SessionStart=[]"));
-    }
-
-    #[test]
-    fn codex_launch_home_follows_the_auth_profile_and_hooks_pin_only_an_unprofiled_home() {
-        use crate::config::TestEnvVarGuard as Guard;
-        use crate::services::provider_auth_profile::ProviderAuthOverlay;
-        use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::tests};
-        use std::os::unix::fs::PermissionsExt;
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _lock = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let (root, _env) = tests::fixture_after_shared_test_env_lock();
-        let _tmux = tests::fake_tmux(root.path());
-        let _endpoint = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let dir = root.path();
-        let codex = dir.join("codex");
-        std::fs::write(
-            &codex,
-            "#!/bin/bash\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.157.1'\n\
-             elif [ \"$1 $2\" = 'resume --help' ]; then echo '--dangerously-bypass-hook-trust'\n\
-             else printf 'home=%s\\n' \"$CODEX_HOME\"; printf 'arg=%s\\n' \"$@\"; fi\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &codex);
-        let _server = Guard::set_path_after_shared_test_env_lock("CODEX_HOME", &dir.join("server"));
-        let mut baseline = std::collections::HashMap::new();
-        for mode in [
-            CodexSourceMode::parse(None),
-            CodexSourceMode::parse(Some("legacy")),
-            CodexSourceMode::Shadow,
-        ] {
-            SOURCE_MODE_TEST.with(|m| m.set(Some(mode)));
-            for (flag, hooks) in [(Some("0"), false), (Some("1"), true), (None, true)] {
-                let _flag =
-                    Guard::capture_after_shared_test_env_lock("AGENTDESK_CODEX_DIRECT_TUI_HOOKS");
-                match flag {
-                    Some(value) => unsafe {
-                        std::env::set_var("AGENTDESK_CODEX_DIRECT_TUI_HOOKS", value)
-                    },
-                    None => unsafe { std::env::remove_var("AGENTDESK_CODEX_DIRECT_TUI_HOOKS") },
-                }
-                let _published = hooks.then(|| {
-                    crate::services::claude_tui::hook_server::publish_hook_endpoint(
-                        "http://127.0.0.1:9".to_string(),
-                    )
-                });
-                for profile in [false, true] {
-                    let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Codex);
-                    if profile {
-                        let home = dir.join("profile").display().to_string();
-                        overlay.env.insert("CODEX_HOME".into(), home);
-                    }
-                    let tmux = format!("codex-home-{}-{profile}", flag.unwrap_or("unset"));
-                    let options = CodexLaunchOptions::new("actual argv\n한글");
-                    let script = prepare_codex_tui_launch_script(
-                        &tmux,
-                        None,
-                        "",
-                        &options,
-                        (None, None),
-                        false,
-                        &overlay,
-                    )
-                    .unwrap();
-                    assert_eq!(
-                        script.prepared.context.source_policy.as_deref(),
-                        mode.launch_policy().ok()
-                    );
-                    use sha2::{Digest, Sha256};
-                    assert_eq!(
-                        script.prepared.context.first_prompt_digest,
-                        Some(format!(
-                            "sha256:{:x}",
-                            Sha256::digest(options.prompt.as_bytes())
-                        ))
-                    );
-                    assert_eq!(
-                        crate::services::tui_prompt_dedupe::binding_context::input_context(
-                            "codex",
-                            &script.prepared.context.execution_nonce
-                        ),
-                        Some(script.prepared.context.clone())
-                    );
-                    let output = std::process::Command::new("/bin/bash")
-                        .arg(&script.script_path)
-                        .env("CODEX_HOME", dir.join("tmux"))
-                        .output()
-                        .unwrap();
-                    let stdout = String::from_utf8(output.stdout).unwrap();
-                    let expected = match (profile, hooks) {
-                        (true, _) => dir.join("profile"),
-                        (false, false) => dir.join("tmux"),
-                        (false, true) => dir.join("server"),
-                    };
-                    let case = format!("flag={flag:?} profile={profile}");
-                    assert!(
-                        stdout.contains("arg=actual argv\n한글\n"),
-                        "exact argv bytes: {stdout}"
-                    );
-                    if let Some(old) = baseline.get(&case) {
-                        assert_eq!(&stdout, old, "mode must not change native argv/home/hooks");
-                    } else {
-                        baseline.insert(case.clone(), stdout.clone());
-                    }
-
-                    assert!(
-                        stdout.contains(&format!("home={}\n", expected.display())),
-                        "child must run under the auth profile home, else the hook-verified one: {case}\n{stdout}"
-                    );
-                    assert_eq!(
-                        stdout.contains("arg=--dangerously-bypass-hook-trust\n"),
-                        hooks,
-                        "hook argv follows the flag: {case}"
-                    );
-                    if hooks || profile {
-                        assert_eq!(
-                            script.prepared.context.provider_root,
-                            Some(expected.join("sessions")),
-                            "recorded root must be the child's home: {case}"
-                        );
-                    }
-                }
-            }
-            dedupe::reset_state_for_tests();
-        }
-        SOURCE_MODE_TEST.with(|m| m.set(None));
     }
 }

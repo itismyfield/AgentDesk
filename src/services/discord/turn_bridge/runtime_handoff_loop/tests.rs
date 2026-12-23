@@ -2,6 +2,7 @@ pub(in crate::services::discord) use super::handoff_fixture_test_support::{
     dispatch_process_handoff, runtime_seed,
 };
 use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::inflight::{GuardedSaveOutcome, save_inflight_state};
 
 #[tokio::test]
@@ -97,7 +98,6 @@ async fn assert_reowned_watcher_handoff_has_no_side_effects(
             .is_some_and(GuardedSaveOutcome::is_identity_mismatch_legacy)
     );
     assert!(observed.retry_message.is_none());
-    assert_eq!(observed.watcher_slots, 0);
     assert!(!state_dirty);
 }
 
@@ -130,8 +130,6 @@ async fn claude_tui_runtime_ready_keeps_terminal_with_bridge_and_starts_no_watch
     let mut state = runtime_seed(provider.clone(), 76_510_013);
     save_inflight_state(&state).expect("seed managed row");
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let spawned =
-        crate::services::discord::task_supervisor::watcher_spawn_observation::Scope::new(&shared);
     let _rest = crate::services::discord::shared_state::test_rest::install(Arc::new(
         serenity::Http::new("test-token"),
     ));
@@ -154,15 +152,7 @@ async fn claude_tui_runtime_ready_keeps_terminal_with_bridge_and_starts_no_watch
         true,
     )
     .await;
-    let watcher_starts = spawned.submissions();
-    spawned.cancel_and_join_all().await;
-
     assert_eq!(observed.outcome, Some(GuardedSaveOutcome::Saved));
-    assert_eq!(
-        watcher_starts, 0,
-        "RuntimeReady started a legacy output watcher"
-    );
-    assert_eq!(observed.watcher_slots, 0);
     assert!(
         !shared
             .turn_finalizer

@@ -1602,6 +1602,11 @@ mod fake_discord {
         .await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_thread_new_session_twice_pg() {
+        await_within(Scenario::agy_thread_http_clear_twice(), WAIT_CAP).await;
+    }
+
     async fn native_delivery_retires_held_input(provider: &'static str) {
         use crate::discord_mock::CHANNEL_ID;
         use adk_runtime::utils::discord::discord_token_hash;
@@ -1642,7 +1647,7 @@ mod fake_discord {
         let channel = CHANNEL_ID.to_string();
         let session = async || {
             let body: Value = client
-                .get(format!("{endpoint}/api/sessions?restart_gate=1"))
+                .get(format!("{endpoint}/api/sessions"))
                 .header(reqwest::header::ORIGIN, endpoint)
                 .send()
                 .await
@@ -2266,6 +2271,13 @@ mod fake_discord {
                 })
                 .await;
                 t.assert_inputs(&["in1-9969", "in2-9969"]);
+                let receipts = t.receipts("inputs");
+                for key in ["session_id", "source"] {
+                    let first = receipts[0][key].as_str().unwrap();
+                    assert!(!first.is_empty());
+                    assert_eq!(receipts[1][key], first);
+                }
+                assert_eq!(receipts[1]["transcript_exists"], true);
                 assert_eq!(t.count("out1-9969"), 1);
                 assert_eq!(t.count("out2-9969"), 1);
                 for event in &inputs {
@@ -2285,11 +2297,7 @@ mod fake_discord {
                     .collect();
                 let wire =
                     std::fs::read_to_string(t.evidence.join("fake-discord-events.jsonl")).unwrap();
-                json!([
-                    t.assert_observed_binding(bundle),
-                    delivered,
-                    replay_writes(&wire, &inputs)
-                ])
+                json!([delivered, replay_writes(&wire, &inputs)])
             },
             WAIT_CAP,
         )

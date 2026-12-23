@@ -27,6 +27,25 @@ use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
 use crate::services::turn_summary_line::quota::Quota;
 
+const SPEECH_PIECE: usize = 1 << 31;
+
+fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedActivity> {
+    if text.trim().is_empty() || crate::utils::format::is_no_reply_only(text) {
+        return Vec::new();
+    }
+    crate::domain::message_split::split_with_source_ranges(&discord_body(text))
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (payload, _))| !payload.trim().is_empty())
+        .map(|(index, (payload, _))| RenderedActivity {
+            ordinal,
+            piece: SPEECH_PIECE + index,
+            body_offset,
+            payload,
+        })
+        .collect()
+}
+
 fn discord_body(body: &str) -> String {
     use pulldown_cmark::{Event, LinkType, Parser, Tag};
 
@@ -467,7 +486,16 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Stop(stop) => stop,
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
-        let mut body = discord_body(&prompt.output.body);
+        let full = &prompt.output.body;
+        let reply = self
+            .cards()
+            .iter()
+            .rev()
+            .find(|card| card.piece >= SPEECH_PIECE)
+            .and_then(|card| full.get(card.body_offset..))
+            .filter(|tail| !tail.trim().is_empty())
+            .unwrap_or(full);
+        let mut body = discord_body(reply);
         if !body.trim().is_empty()
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
         {
@@ -964,7 +992,7 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let cards = output.render_activity(finished);
+    let cards = output.render_with_speech(finished, speech_cards);
     if cards.is_empty() {
         return Vec::new();
     }
@@ -975,9 +1003,11 @@ pub(super) fn visible_cards(
     cards
         .into_iter()
         .map(|activity| {
-            let thought = matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
+            let speech = activity.piece >= SPEECH_PIECE;
+            let thought =
+                !speech && matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
             VisibleCard {
-                show: if thought { thoughts } else { tools },
+                show: speech || if thought { thoughts } else { tools },
                 thought,
                 activity,
             }

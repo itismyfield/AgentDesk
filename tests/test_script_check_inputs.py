@@ -249,7 +249,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn("script_check_files", select(filters, [path]))
         self.assertEqual(changes["outputs"]["script_check_files"],
-                         "${{ steps.filter.outputs.script_check_files_files }}")
+                         "${{ fromJSON(steps.filter.outputs.script_check_files_count || '0') > 500 && '[]' || steps.filter.outputs.script_check_files_files }}")
         for job_id in SCRIPT_JOBS:
             job = jobs[job_id]
             self.assertEqual(job["needs"], "changes")

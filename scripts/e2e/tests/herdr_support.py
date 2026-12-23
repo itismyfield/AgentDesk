@@ -18,7 +18,7 @@ def health():
 
 
 def row():
-    return dict(channel="41", provider="claude", state="bound", nonce="same", pane="provider_running",
+    return dict(channel="41", provider="claude", state="bound", nonce="same", pane="provider_running", pane_id="test-pane",
                 launch_evidence="recorded", input_hold=None)
 
 
