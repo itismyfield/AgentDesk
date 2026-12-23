@@ -30,11 +30,7 @@ pub(super) async fn consumes(
         || message.message_reference.is_some()
         || !message.attachments.is_empty()
         || text.is_empty()
-        || !health::turn_deliver::author_allowed_for_human_input(
-            settings.owner_user_id,
-            &settings.allowed_user_ids,
-            author,
-        )
+        || !settings.allows_human_input(author)
         || !settings::bot_settings_allow_channel(&settings, channel)
         || should_skip_for_missing_required_mention(&settings, channel, text, bot)
         || turn_message_rejection(

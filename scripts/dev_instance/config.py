@@ -433,7 +433,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "host": "127.0.0.1", "port": api_port,
             "allow_insecure_nonloopback_bind": False,
         },
-        # Remote human input needs an explicit owner as well as the allow list (`author_allowed_for_human_input`).
+        # Remote human input needs an explicit owner as well as the allow list (`DiscordBotSettings::allows_human_input`).
         "discord": {"bots": bots, **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {})},
         "agents": agents,
         "providers": {

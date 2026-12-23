@@ -11,6 +11,7 @@ use super::super::{
 pub(crate) fn router(state: AppState) -> ApiRouter {
     let router = protected_api_domain(
         Router::new()
+            .route("/discord/card", post(health_api::card_handler))
             .route("/discord/send", post(health_api::send_handler))
             // Destructive E2E routes are conditionally mounted in the enabled branch below.
             .route(
