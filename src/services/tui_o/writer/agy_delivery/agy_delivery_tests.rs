@@ -824,6 +824,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         },
         None,
         Some("-# 완료".into()),
+        None,
     )
     .unwrap();
     Journal::live_recorded(root, lease, (execution, &[], None), None, false)
@@ -1015,6 +1016,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             },
             None,
             Some(super::plan::FAILED_FOOTER.into()),
+            None,
         )
         .unwrap();
         drop(
@@ -1977,6 +1979,7 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
         },
         None,
         Some(DONE_FOOTER.into()),
+        None,
     )
     .unwrap();
     assert_eq!(plan.body.len(), 20);
@@ -2163,6 +2166,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
         },
         None,
         Some(footer.into()),
+        None,
     )
     .unwrap();
     let mut store = fixture.open_store();

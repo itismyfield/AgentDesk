@@ -59,6 +59,8 @@ pub(crate) struct Recorded {
     pub output_origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::db::turns::TurnTokenUsage>,
 }
 
 pub(crate) struct PlanStamp<'a> {

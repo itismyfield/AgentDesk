@@ -161,9 +161,7 @@ pub trait Projection {
         &self,
         _: TurnLease,
         _: (uuid::Uuid, &[String], Option<&TranscriptSource>),
-        _: crate::db::turns::TerminalOutcome,
-        _: Option<&str>,
-        _: (&[u64], [u8; 32]),
+        _: &Plan,
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
@@ -342,9 +340,7 @@ impl<'a> Replay<'a> {
                                 .confirm_delivery(
                                     lease,
                                     (*execution, inputs, transcript.as_ref()),
-                                    plan.outcome(),
-                                    plan.done_body(),
-                                    (&plan.stamp().recorded.steered[..], plan.fingerprint),
+                                    plan,
                                 )
                                 .await?;
                         }

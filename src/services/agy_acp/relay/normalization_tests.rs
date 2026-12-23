@@ -728,9 +728,12 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert!(open.responses.is_empty());
     assert_eq!(open.usage.as_ref().unwrap().used, 1);
     assert_eq!(open.model.as_ref().unwrap().name.as_deref(), Some("First"));
+    let steered = rpc::response(&json!(3), json!({"stopReason":"end_turn","usage":{
+        "inputTokens":20,"outputTokens":7,"totalTokens":27,"cachedReadTokens":3,"cachedWriteTokens":2}}));
     let turn = log.append(&[
         prompt(3),
-        done(3),
+        steered.clone(),
+        steered,
         chunk("agent_message_chunk", "after usage"),
         update(json!({"sessionUpdate":"config_option_update","configOptions":options("two")})),
         update(json!({"sessionUpdate":"usage_update","used":24,"size":100,
@@ -753,7 +756,7 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert_eq!(
         turn.token_usage(),
         Some(crate::db::turns::TurnTokenUsage {
-            input_tokens: 4, output_tokens: 5, ..Default::default()
+            input_tokens: 19, cache_read_tokens: 3, cache_create_tokens: 2, output_tokens: 12,
         })
     );
     assert_eq!(turn.model.as_ref().unwrap().id, "two");
@@ -772,30 +775,6 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert!(next.responses[&2].1.is_none());
     assert_eq!(next.token_usage(), None);
     assert_eq!(next.model.as_ref().unwrap().id, "two");
-}
-
-#[test]
-fn acp_token_usage_counts_unique_prompt_responses_and_not_context_or_thoughts() {
-    use crate::db::turns::TurnTokenUsage;
-    let mut log = Recording::new();
-    let reply = |id, input, output, read, write| rpc::response(
-        &json!(id),
-        json!({"stopReason":"end_turn","usage": {
-            "inputTokens":input,"outputTokens":output,"totalTokens":input+output,
-            "thoughtTokens":2,"cachedReadTokens":read,"cachedWriteTokens":write
-        }}),
-    );
-    let first = reply(1, 12, 5, 3, 2);
-    let turn = log.append(&[
-        prompt(1), prompt(2), prompt(3),
-        update(json!({"sessionUpdate":"usage_update","used":500,"size":1000})),
-        first.clone(), first,
-        reply(2, 20, 7, 10, 1), done(3),
-    ]);
-    assert_eq!(turn.token_usage(), Some(TurnTokenUsage {
-        input_tokens: 16, cache_read_tokens: 13, cache_create_tokens: 3, output_tokens: 12,
-    }));
-    assert_eq!(log.append(&[prompt(4), done(4)]).token_usage(), None);
 }
 
 #[test]
