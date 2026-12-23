@@ -988,7 +988,8 @@ mod tests {
 
         for at in 0..20 {
             let (id, turn) = (format!("race-{at}"), format!("discord:1:race-{at}"));
-            let (saved, stored) = tokio::join!(run(&id, 1), registered(&turn, "1", &[&id]));
+            let ids = [id.as_str()];
+            let (saved, stored) = tokio::join!(run(&id, 1), registered(&turn, "1", &ids));
             saved?;
             assert_eq!(stored?, NativeTranscriptWrite::Committed);
         }
