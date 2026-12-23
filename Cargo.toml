@@ -177,7 +177,7 @@ opt-level = 3
 strip = false
 
 [profile.release]
-opt-level = "z"
+opt-level = 3
 lto = "thin"
 # #5147: hang dumps captured by `health::recovery::spawn_watchdog` rendered
 # every one of our own frames as a bare `load address 0x… + 0x…` offset while
