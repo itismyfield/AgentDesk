@@ -10,13 +10,13 @@ use uuid::Uuid;
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::{
-    Control, Project, ProjectStatus, Workspaces, conflict, control, find, invalid, lock, missing,
-    pipelines, share, write,
+    Control, Project, ProjectStatus, StopMode, Workspaces, conflict, control, find, invalid, lock,
+    missing, pipelines, share, write,
 };
 use crate::config::WorkspaceConfig;
 use crate::domain::pipeline::{
     Candidate, Case, Definition, Desk, Executor, ItemStatus, Owner, Plan, Run, Stage, StageView,
-    State, digest,
+    State,
 };
 use crate::error::AppResult;
 
@@ -46,7 +46,7 @@ pub struct Open {
     pub case: Case,
     pub needs: Vec<String>,
     pub notes: Vec<(&'static str, Value)>,
-    equipped: bool,
+    workspace: Option<WorkspaceConfig>,
     blocked: bool,
     before: Item,
     stored: Vec<Run>,
@@ -156,7 +156,7 @@ pub(super) async fn load(
             project: project.clone(),
             needs: mine.clone().map(|(_, id, _)| id.clone()).collect(),
             notes: Vec::new(),
-            equipped: workspace.is_some(),
+            workspace: workspace.cloned(),
             blocked: mine.into_iter().any(|(_, _, unmet)| *unmet),
             before: item.clone(),
             item,
@@ -204,7 +204,7 @@ impl Open {
         if !live || held || self.item.eval.is_some() {
             return Plan::default();
         }
-        if !self.equipped {
+        if self.workspace.is_none() {
             let reason = json!([{"reason": "workspace_missing"}]);
             self.item.status_reason = Some(json!({"waiting": reason}));
             return Plan::default();
@@ -255,9 +255,10 @@ impl Open {
                 Executor::Agent(by) => by.lane.as_ref(),
                 Executor::Decision => None,
             };
-            let tool = call.and_then(|tool| self.case.tools.get(tool));
-            if let Some(tool) = tool.filter(|_| !known.contains_key(&run.id)) {
-                run.evidence[TOOL_HASH] = json!(digest(tool));
+            let hash = call.zip(self.workspace.as_ref());
+            let hash = hash.and_then(|(name, by)| by.tool_hash(name));
+            if let Some(hash) = hash.filter(|_| !known.contains_key(&run.id)) {
+                run.evidence[TOOL_HASH] = json!(hash);
             }
         }
         let runs = self.case.runs.iter();
@@ -452,6 +453,10 @@ pub async fn change<T>(
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, whole, workspaces).await?;
     let done = act(&mut open)?;
+    if open.project.control == Control::Stopping {
+        let immediate = open.project.stop_mode == Some(StopMode::Immediate);
+        open.case.halt(immediate);
+    }
     let plan = open.replan(NO_SEAT);
     open.save(&mut tx, actor).await?;
     tx.commit().await?;
@@ -518,7 +523,8 @@ async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> AppResult<Vec<
          JOIN project_pipeline_revisions lv ON lv.id = l.pipeline_revision_id
          JOIN projects lw ON lw.id = lv.project_id
          WHERE r.id = $1 OR (CASE WHEN l.resource_held THEN r.batch_id = l.batch_id
-             ELSE NOT r.resource_held AND r.kind = l.kind AND r.executor = l.executor
+             ELSE NOT r.resource_held AND r.owner = l.owner AND r.kind = l.kind
+                  AND r.executor = l.executor
                   AND r.evidence->'tool_hash' = l.evidence->'tool_hash'
                   AND w.workspace_id = lw.workspace_id AND i.repo IS NOT DISTINCT FROM li.repo END
              AND ",
@@ -538,6 +544,10 @@ pub async fn consume(
 ) -> AppResult<Vec<Run>> {
     let mut tx = pool.begin().await?;
     let lead = one(&mut tx, id).await?;
+    if lead.owner != Owner::Server {
+        let refused = conflict("stage_owned_by_coord", "이 실행은 코디가 맡습니다.");
+        return Err(refused.with_context("stage", lead.stage_id));
+    }
     let (name, lane) = match &lead.executor {
         Executor::Tool(call) => (Some(&call.tool), false),
         Executor::Agent(by) => (by.lane.as_ref(), true),
@@ -551,9 +561,11 @@ pub async fn consume(
     .fetch_one(&mut *tx)
     .await?;
     let definition = pipelines::parse(&definition)?;
-    let tool = workspaces.get(&workspace).zip(name);
-    let tool = tool.and_then(|(workspace, name)| workspace.tools.get(name));
-    let tool = tool.filter(|tool| lead.evidence[TOOL_HASH] == json!(digest(tool)));
+    let tool = workspaces.get(&workspace).zip(name).filter(|(by, name)| {
+        let hash = by.tool_hash(name);
+        hash.is_some_and(|hash| lead.evidence[TOOL_HASH] == json!(hash))
+    });
+    let tool = tool.and_then(|(by, name)| by.tools.get(name));
     if tool.is_none() && name.is_some() {
         let refused = conflict("tool_changed", "등록 도구가 예약할 때와 다릅니다.");
         return Err(refused.with_context("tool", name));

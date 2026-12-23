@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::events::record;
-use super::{Project, fresh, invalid, lock, missing, write};
+use super::{Project, conflict, invalid, lock, missing, write};
 use crate::domain::pipeline::{Definition, Problem};
 use crate::error::{AppError, AppResult};
 
@@ -85,7 +85,7 @@ pub async fn history(pool: &PgPool, project: &str) -> AppResult<Vec<Revision>> {
 pub async fn save(
     pool: &PgPool,
     project: &str,
-    expected: i64,
+    (expected, dry_run): (i64, bool),
     definition: &Value,
     actor: &str,
     reason: &str,
@@ -93,7 +93,20 @@ pub async fn save(
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, project).await?;
     project.editable()?;
-    fresh(expected, project.pipeline_revision)?;
+    if expected != project.pipeline_revision {
+        let current = get(&mut tx, &project.id, project.pipeline_revision).await?;
+        let changed = conflict(
+            "pipeline_revision_conflict",
+            "정의가 그사이 바뀌었습니다. 다시 읽고 고치세요.",
+        );
+        return Err(changed
+            .with_context("expected_revision", expected)
+            .with_context("current_revision", current.revision)
+            .with_context("current_actor", current.actor));
+    }
+    if dry_run {
+        return Ok(project);
+    }
     project.pipeline_revision += 1;
     insert(&mut tx, &project, definition, actor, reason).await?;
     write(&mut tx, &project).await?;

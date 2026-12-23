@@ -235,16 +235,13 @@ pub async fn save(
     let body = strict_body(body)?;
     let project = projects::find(&mut *scope.pool.acquire().await?, &id).await?;
     scope.check(&project.workspace_id, &body.definition).await?;
-    if body.dry_run {
-        let revision = project.pipeline_revision;
-        return Ok(ok(json!({"dry_run": true, "revision": revision})));
-    }
     let reason = explained(&body.reason)?;
-    let (expected, definition) = (body.expected_revision, &body.definition);
-    let saved = pipelines::save(&scope.pool, &id, expected, definition, &actor, reason).await?;
-    Ok(ok(
-        json!({"dry_run": false, "revision": saved.pipeline_revision}),
-    ))
+    let (wanted, definition) = ((body.expected_revision, body.dry_run), &body.definition);
+    let saved = pipelines::save(&scope.pool, &id, wanted, definition, &actor, reason).await?;
+    Ok(ok(json!({
+        "dry_run": body.dry_run, "revision": saved.pipeline_revision,
+        "moved_items": 0, "repinned_items": 0,
+    })))
 }
 
 fn explained(reason: &str) -> AppResult<&str> {

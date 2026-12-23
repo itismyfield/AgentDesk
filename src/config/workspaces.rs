@@ -5,7 +5,7 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use super::Config;
-use crate::domain::pipeline::Tool;
+use crate::domain::pipeline::{Tool, digest};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -56,6 +56,11 @@ impl Default for JudgeEval {
 }
 
 impl WorkspaceConfig {
+    pub fn tool_hash(&self, name: &str) -> Option<String> {
+        let tool = self.tools.get(name)?;
+        Some(digest(&(&self.tools_dir, tool)))
+    }
+
     pub fn executable(&self, tool: &Tool) -> Option<PathBuf> {
         let program = Path::new(tool.argv.first()?);
         let plain = |part| matches!(part, Component::Normal(_));

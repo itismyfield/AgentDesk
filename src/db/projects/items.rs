@@ -8,8 +8,11 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::events::{Place, record};
-use super::{Project, conflict, find, fresh, invalid, lock, missing, named, overlaid, pipelines};
-use crate::domain::pipeline::{Criterion, ItemStatus, Spec};
+use super::{
+    Project, Workspaces, conflict, find, fresh, invalid, lock, missing, named, overlaid, pipelines,
+    runs,
+};
+use crate::domain::pipeline::{Criterion, Executor, ItemStatus, Spec};
 use crate::error::{AppError, AppResult};
 use crate::utils::dag::{self, DagError};
 
@@ -349,6 +352,7 @@ pub async fn create(
 
 pub async fn patch(
     pool: &PgPool,
+    workspaces: &Workspaces,
     (project, id): (&str, &str),
     expected: i64,
     patch: Map<String, Value>,
@@ -374,6 +378,11 @@ pub async fn patch(
     write(&mut tx, &next).await?;
     record(&mut tx, item.at(), "item_changed", actor, changes).await?;
     refresh(&mut tx, &[uid], actor).await?;
+    if rewired {
+        let mut open = runs::open(&mut tx, uid, true, workspaces).await?;
+        open.case.release(|run| run.executor == Executor::Decision);
+        open.save(&mut tx, actor).await?;
+    }
     let next = locked(&mut tx, &project.id, &[uid]).await?.remove(0);
     tx.commit().await?;
     Ok(next)

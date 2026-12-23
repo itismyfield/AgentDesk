@@ -9,7 +9,7 @@ async fn a_dependency_in_another_project_is_refused_with_the_way_out_pg() {
     let sound = lab.add("audio", "sound", &[]).await.unwrap();
     let needs = json!({"depends_on": ["storyboard"]});
     let needs = needs.as_object().unwrap().clone();
-    let refused = items::patch(&lab.pool, ("audio", "sound"), 1, needs, ME).await;
+    let refused = items::patch(&lab.pool, &lab.workspaces, ("audio", "sound"), 1, needs, ME).await;
     let refused = refused.unwrap_err();
     assert_eq!(refused.status().as_u16(), 422);
     let body = refused.to_json_value();
@@ -60,7 +60,7 @@ async fn items_added_at_once_are_all_kept_and_wait_for_their_predecessor_pg() {
         assert_eq!(added.unwrap().status, ItemStatus::Waiting);
     }
     let cycle = json!({"depends_on": ["n00"]}).as_object().unwrap().clone();
-    let refused = items::patch(&lab.pool, ("code", "first"), 1, cycle, ME).await;
+    let refused = items::patch(&lab.pool, &lab.workspaces, ("code", "first"), 1, cycle, ME).await;
     assert_eq!(reason(&refused.unwrap_err()), "dependency_cycle");
     assert!(lab.plan(first.uid).await.0.reserved.len() == 1);
     lab.finish(first.uid, "land", "", made(json!({"pr": 1})))
@@ -165,11 +165,11 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
     lab.finish(uid, "make", "", made(json!({"doc": 1}))).await;
     let mut edited = lab.pipelines["checked"].clone();
     edited["stages"][1]["pass"][0]["value"] = json!(7);
-    pipelines::save(&lab.pool, "doc", 1, &edited, ME, "합격선")
+    pipelines::save(&lab.pool, "doc", (1, false), &edited, ME, "합격선")
         .await
         .unwrap();
     let body = json!({"body": "새 본문"}).as_object().unwrap().clone();
-    items::patch(&lab.pool, ("doc", "a"), 1, body, ME)
+    items::patch(&lab.pool, &lab.workspaces, ("doc", "a"), 1, body, ME)
         .await
         .unwrap();
     let old = lab.view("doc", "a").await.item;
@@ -184,5 +184,72 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
     let makes = lab.runs(uid).await;
     let makes = makes.iter().filter(|run| run.stage_id == "make");
     assert_eq!(makes.count(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_predecessor_moved_along_stays_attached_in_either_uid_order_pg() {
+    let lab = Lab::new().await;
+    for (round, uids) in [[1, 2], [12, 11]].into_iter().enumerate() {
+        let (from, to) = (format!("src{round}"), format!("dst{round}"));
+        lab.project(&from, "batched").await;
+        lab.project(&to, "batched").await;
+        lab.add(&to, "extra", &[]).await.unwrap();
+        for (id, uid) in ["b", "a"].into_iter().zip(uids) {
+            let made = lab.add(&from, id, &[]).await.unwrap();
+            sqlx::query("UPDATE project_items SET uid = $1 WHERE uid = $2")
+                .bind(Uuid::from_u128(uid))
+                .bind(made.uid)
+                .execute(&lab.pool)
+                .await
+                .unwrap();
+        }
+        let needs = json!({"depends_on": ["a"]}).as_object().unwrap().clone();
+        let at = (&*from, "b");
+        items::patch(&lab.pool, &lab.workspaces, at, 1, needs, ME)
+            .await
+            .unwrap();
+        for dry_run in [true, false] {
+            let wanted = Move {
+                to_project: to.clone(),
+                with: vec!["a".to_owned()],
+                depends_on: vec!["extra".to_owned()],
+                expected_revision: Some(2),
+                reason: "시험".to_owned(),
+                dry_run,
+            };
+            let moved = transfer(&lab.pool, &lab.workspaces, at, &wanted, ME).await;
+            assert_eq!(moved.unwrap().items, ["a", "b"]);
+        }
+        assert_eq!(lab.view(&to, "b").await.depends_on, ["a", "extra"]);
+    }
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_new_unmet_predecessor_takes_back_a_reservation_but_not_a_running_run_pg() {
+    let lab = Lab::new().await;
+    lab.project("film", "video").await;
+    lab.add("film", "first", &[]).await.unwrap();
+    let later = lab.add("film", "later", &[]).await.unwrap().uid;
+    let reserved = lab.plan(later).await.1.remove(0);
+    let busy = lab.add("film", "busy", &[]).await.unwrap().uid;
+    let running = lab.start(busy, "story", "").await;
+    for id in ["later", "busy"] {
+        let needs = json!({"depends_on": ["first"]})
+            .as_object()
+            .unwrap()
+            .clone();
+        items::patch(&lab.pool, &lab.workspaces, ("film", id), 1, needs, ME)
+            .await
+            .unwrap();
+    }
+    let taken = get(&lab.pool, reserved.id).await.unwrap().outcome;
+    assert_eq!(taken, Some(Outcome::NotStarted));
+    let refused = lab.take(reserved.id).await.unwrap_err();
+    assert_eq!(reason(&refused), "run_not_ready");
+    let kept = get(&lab.pool, running.id).await.unwrap().state;
+    assert_eq!(kept, State::Consumed);
+    assert!(lab.plan(later).await.0.reserved.is_empty());
     lab.close().await;
 }

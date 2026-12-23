@@ -172,7 +172,7 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     assert_eq!(site.done("PUT", path, save.clone()).await["revision"], 2);
     site.send("PUT", path, save)
         .await
-        .refused(409, "revision_conflict");
+        .refused(409, "pipeline_revision_conflict");
     let revisions = site.get("/projects/doc/pipeline/revisions").await;
     assert_eq!(revisions["revisions"].as_array().unwrap().len(), 2);
     let first = site.get("/projects/doc/pipeline/revisions/1").await;
@@ -180,6 +180,52 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     let tools = site.get("/workspaces/lab/tools").await;
     assert_eq!(tools["tools"]["paint"]["paid"]["usd"], 2.0);
     assert_eq!(site.get("/workspaces").await["workspaces"][0]["id"], "lab");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
+    let site = Site::open().await;
+    let project = json!({"id": "doc", "workspace_id": "lab", "name": "문서", "status": "active"});
+    let body = json!({"project": project, "pipeline": pipeline("checked")});
+    site.done("POST", "/projects", body).await;
+    let path = "/projects/doc/pipeline";
+    let save = |revision, dry_run| {
+        json!({
+            "definition": pipeline("batched"), "expected_revision": revision, "reason": "교체",
+            "dry_run": dry_run,
+        })
+    };
+    let preview = site.done("PUT", path, save(1, true)).await;
+    let impact = json!({"dry_run": true, "revision": 1, "moved_items": 0, "repinned_items": 0});
+    assert_eq!(preview, impact);
+    site.send("PUT", path, save(0, true))
+        .await
+        .refused(409, "pipeline_revision_conflict");
+    let (one, two) = tokio::join!(
+        site.send("PUT", path, save(1, false)),
+        site.send("PUT", path, save(1, false))
+    );
+    let (won, lost) = match one.status {
+        StatusCode::OK => (one, two),
+        _ => (two, one),
+    };
+    assert_eq!(won.json()["revision"], 2);
+    let lost = lost.refused(409, "pipeline_revision_conflict");
+    let current = json!({
+        "reason": "pipeline_revision_conflict", "expected_revision": 1, "current_revision": 2,
+        "current_actor": "lab-agent",
+    });
+    assert_eq!(lost["context"], current);
+    sqlx::query("UPDATE projects SET control = 'stopping'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    site.send("PUT", path, save(2, true))
+        .await
+        .refused(409, "project_stopping");
+    let revisions = site.get("/projects/doc/pipeline/revisions").await;
+    assert_eq!(revisions["revisions"].as_array().unwrap().len(), 2);
     site.close().await;
 }
 
