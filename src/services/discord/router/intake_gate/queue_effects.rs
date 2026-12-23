@@ -43,6 +43,17 @@ async fn queued_interventions(
     mailbox_snapshot(shared, channel).await.intervention_queue
 }
 
+pub(in crate::services::discord::router) async fn original_still_queued(
+    shared: &SharedData,
+    channel: serenity::ChannelId,
+    message: serenity::MessageId,
+) -> bool {
+    queued_interventions(shared, channel)
+        .await
+        .iter()
+        .any(|item| item.message_id == message || item.source_message_ids.contains(&message))
+}
+
 /// #3182: add the queue-pending reaction (📬 standalone / ➕ merged) and
 /// self-heal the late-add race.
 ///
@@ -84,15 +95,7 @@ pub(super) async fn add_queue_pending_reaction_self_healing(
     if !delivered {
         return false;
     }
-    let still_queued = {
-        queued_interventions(&data.shared, channel_id)
-            .await
-            .iter()
-            .any(|intervention| {
-                intervention.message_id == user_msg_id
-                    || intervention.source_message_ids.contains(&user_msg_id)
-            })
-    };
+    let still_queued = original_still_queued(&data.shared, channel_id, user_msg_id).await;
     if !still_queued {
         crate::services::discord::queue_marker::note_removed_current(
             &data.shared,
@@ -243,11 +246,6 @@ async fn repair_queued_source_pending_reaction_from_mailbox(
         intervention.message_id == message_id
             || intervention.source_message_ids.contains(&message_id)
     })?;
-    let first_source = intervention
-        .source_message_ids
-        .first()
-        .copied()
-        .unwrap_or(intervention.message_id);
     let queued_generation = intervention
         .source_message_queued_generations()
         .into_iter()
@@ -255,11 +253,7 @@ async fn repair_queued_source_pending_reaction_from_mailbox(
         .queued_generation;
     let emoji = match policy {
         super::super::intake_queue_transaction::IntakeQueuePendingReactionPolicy::QueueState => {
-            if first_source == message_id {
-                crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION
-            } else {
-                crate::services::discord::queue_reactions::QUEUE_MERGED_PENDING_REACTION
-            }
+            crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION
         }
         super::super::intake_queue_transaction::IntakeQueuePendingReactionPolicy::Static(emoji) => {
             emoji
@@ -276,14 +270,7 @@ async fn repair_queued_source_pending_reaction_from_mailbox(
     )
     .await;
     if delivered {
-        let still_queued =
-            queued_interventions(shared, channel_id)
-                .await
-                .iter()
-                .any(|intervention| {
-                    intervention.message_id == message_id
-                        || intervention.source_message_ids.contains(&message_id)
-                });
+        let still_queued = original_still_queued(shared, channel_id, message_id).await;
         if !still_queued {
             crate::services::discord::queue_marker::note_removed_queued_generation(
                 shared,

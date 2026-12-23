@@ -1,7 +1,6 @@
 use super::{LaunchEffort, append_claude_mcp_config_arg};
 
 pub(super) fn args(
-    dispatch_type: Option<&str>,
     fast_mode: Option<bool>,
     model: Option<&str>,
     system_prompt: Option<&str>,
@@ -16,7 +15,7 @@ pub(super) fn args(
     ]
     .map(String::from)
     .to_vec();
-    append_claude_mcp_config_arg(&mut args, dispatch_type);
+    append_claude_mcp_config_arg(&mut args);
     let mut settings = serde_json::Map::new();
     if let Some(fast_mode) = fast_mode {
         settings.insert("fastMode".into(), fast_mode.into());
