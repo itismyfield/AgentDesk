@@ -26,7 +26,7 @@ report_failed_tests() {
 # Keep the unittest command lines intact for callers that extract their modules.
 # The child keeps its original traps and stdout; wait for tee before reading the log.
 capture_script_check_stderr() {
-  script_check_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-script-checks.XXXXXX")
+  script_check_dir=$(mktemp -d "${TMPDIR:-/tmp}/sc.XXXXXX")
   trap 'rm -rf -- "$script_check_dir"' EXIT
   local -a stages
   if SCRIPT_CHECK_CAPTURE_PARENT=$$ SCRIPT_CHECK_CAPTURE_DIR="$script_check_dir" \
@@ -368,12 +368,12 @@ script_check_groups_busy() {
 
 start_check_worker() {
   local dir="$script_check_dir/w-$1" summary=""
-  mkdir -p "$dir/tmp"
+  mkdir -p "$dir/t"
   : > "$dir/stdout"
   : > "$dir/stderr"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || summary="$dir/summary"
   set -m
-  TMPDIR="$dir/tmp" GITHUB_STEP_SUMMARY="$summary" SCRIPT_CHECK_WORKER_PARENT=$$ \
+  TMPDIR="$dir/t" GITHUB_STEP_SUMMARY="$summary" SCRIPT_CHECK_WORKER_PARENT=$$ \
     SCRIPT_CHECK_SHARD="$SCRIPT_CHECK_SHARD" "$BASH" \
     -c 'source "$1" "$2" "$3" "$4"' script-check-worker "${BASH_SOURCE[0]}" \
     "${check_queue[$1]}" "$dir" "${check_shards[$1]}" \
