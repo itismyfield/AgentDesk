@@ -23,6 +23,7 @@ fn codex_actual_composer_entry_preserves_modal_busy_and_capture_failure() {
         runtime_root: "test".into(),
     };
     let record = HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: nonce.into(),
