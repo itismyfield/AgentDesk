@@ -1440,3 +1440,4 @@ agentdesk services::discord::tui_prompt_relay::tests::retired_pending_start_clai
 agentdesk services::discord::tui_prompt_relay::tests::task_notification_repeat_lease_clear_preserves_newer_turn | removed | #10158: task notifications never record the lease tested by the retired relay wrapper; live exact-match and generation guards remain.
 agentdesk services::discord::turn_teardown_clearance::tests::a_snapshot_turn_is_judged_by_its_own_row_only_pg | removed | #8705 T3: The teardown clearance guarded only a tmux relaunch.
 agentdesk services::discord::turn_teardown_clearance::tests::a_turn_is_cleared_only_by_the_row_its_writer_posted_pg | removed | #8705 T3: The teardown clearance guarded only a tmux relaunch.
+agentdesk::e2e smoke_test::fake_discord::fake_discord_approval_dialog_holds_followup_pg | removed | #8081 Claude 일반 입력의 승인 대기 경로가 삭제되어 승인 창에서 후속 입력을 한 번 전달하는 E2E로 교체했다.
