@@ -79,7 +79,7 @@ def incident_sources(directory: Path, early_prompt_hook: bool = False) -> list[s
         system("2026-12-20T14:52:15.210000Z", "turn_duration"),
     ]
     def reaction(at, created, elapsed, channel=CHANNEL, stage="hourglass"):
-        return (f"2026-12-20T{at}Z  INFO intake_stage msg_id={snowflake('2026-12-20T' + created + 'Z')} "
+        return (f"\x1b[2m2026-12-20T{at}Z\x1b[0m  INFO intake_stage msg_id={snowflake('2026-12-20T' + created + 'Z')} "
                 f"stage={stage} since_created_ms={elapsed} channel_id={channel} target_channel_id={channel} "
                 "emoji=⏳ result=success")
 
@@ -89,7 +89,7 @@ def incident_sources(directory: Path, early_prompt_hook: bool = False) -> list[s
         f"2026-12-20T14:48:00.000Z  INFO [tui_o] tool card edited channel={CHANNEL} "
         f"msg_id={snowflake('2026-12-20T14:47:58.000Z')}",
         reaction("14:49:00.000", "14:48:59.000", 1000, stage="reaction_ack"),
-        reaction("14:52:10.020", "14:52:10.000", 20),
+        reaction("14:52:10.020", "14:52:10.000", 20).replace("stage=", "\x1b[3;1mstage\x1b[0m="),
         reaction("14:55:01.000", "14:54:59.000", 2000),
     ]
     paths = [directory / name for name in ("binding.log", "transcript.jsonl", "dcserver.log")]
