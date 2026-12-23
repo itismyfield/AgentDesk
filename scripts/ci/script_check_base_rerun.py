@@ -10,20 +10,18 @@ import sys
 import tempfile
 import time
 
-from script_check_inputs import COMMON_INPUTS, SCRIPT_TEST_INPUTS
+from script_check_inputs import COMMON_INPUTS, SCRIPT_TEST_INPUTS, SELF_TEST_INPUTS, SOURCE_SCAN_INPUTS
 
 
 def git(*args):
     return subprocess.check_output(["git", *args], timeout=30).decode()
 
 
-def single_source(fragment, body):
+def single_source(fragment):
     if fragment.name.startswith("0997"):
         return False
-    commands = [line.strip() for line in body.splitlines()[1:-1]
+    commands = [line.strip() for line in fragment.read_text().splitlines()[1:-1]
                 if line.strip() and not line.lstrip().startswith("#")]
-    if len(commands) == 3 and commands[0] == 'if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then' and commands[2] == "fi":
-        commands = commands[1:2]
     return bool(commands and re.fullmatch(r'[\w"$./= -]+', commands[0])
                 and all(re.fullmatch(r'"\$PYTHON" -m unittest [\w. -]+', line) for line in commands[1:]))
 
@@ -52,18 +50,18 @@ def rerun(root, env, title, deadline):
 
 
 def compare(title, fragment, capture):
-    env = os.environ
+    env = {key: value for key, value in os.environ.items() if key != "GITHUB_STEP_SUMMARY"}
     if env.get("GFP_EVENT_NAME") != "pull_request" or env.get("GITHUB_EVENT_NAME") != "pull_request":
         return False
     base = env["GFP_BASE_SHA"]
     if git("rev-list", "--parents", "-n1", "HEAD").split() != [
             env["GFP_CANDIDATE_SHA"], base, env["GFP_HEAD_SHA"]]:
         return False
-    body = fragment.read_text()
-    if not single_source(fragment, body):
+    inputs = (SELF_TEST_INPUTS | SOURCE_SCAN_INPUTS).get(title)
+    if not inputs or not single_source(fragment):
         return False
     changed = git("diff", "--name-only", "--no-renames", "-z", base, "HEAD").split("\0")[:-1]
-    patterns = COMMON_INPUTS + SCRIPT_TEST_INPUTS + ("giant_file_registry.toml",)
+    patterns = COMMON_INPUTS + SCRIPT_TEST_INPUTS + inputs
     if any(fnmatchcase(path, pattern) for path in changed for pattern in patterns):
         return False
     budget = capture / "deadline"
@@ -84,7 +82,7 @@ def compare(title, fragment, capture):
         root, event = Path(tmp) / "base", Path(tmp) / "push.json"
         event.write_text(json.dumps({"before": parent[1]}))
         clean = {key: value for key, value in env.items() if not key.startswith(("GFP_", "SCRIPT_CHECK_"))
-                 and key not in {"GITHUB_STEP_SUMMARY", "ADK_LIB_TEST_ARTIFACT", "GITHUB_BASE_REF",
+                 and key not in {"ADK_LIB_TEST_ARTIFACT", "GITHUB_BASE_REF",
                                  "GITHUB_HEAD_REF", "CARGO_TARGET_DIR"}}
         clean.update(GITHUB_EVENT_NAME="push", GITHUB_SHA=base, GITHUB_REF="refs/heads/main",
                      GITHUB_WORKSPACE=str(root), GITHUB_EVENT_PATH=str(event))
@@ -93,10 +91,7 @@ def compare(title, fragment, capture):
             prior = rerun(root, clean, title, deadline)
         finally:
             git("worktree", "remove", "--force", root)
-    if not prior or not head <= prior or not original <= prior or time.monotonic() > deadline:
-        return False
-    text = "\n".join([body, *prior])
-    return not any(path in text or Path(path).stem in text for path in changed)
+    return bool(prior and head <= prior and original <= prior and time.monotonic() <= deadline)
 
 
 if __name__ == "__main__":

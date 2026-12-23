@@ -28,7 +28,8 @@ class ScriptChecks(unittest.TestCase):
                 self.assertEqual(sweep.invoke("pr"), "")
 
     def check(self, changed="notes.md", command="echo 'FAIL: src/large.rs 948>943' >&2",
-              fragment="0006-cap.sh", extra="", inputs="src/large.rs migrations/postgres/**", **override):
+              fragment="0006-cap.sh", extra='"$PYTHON" -m unittest tests.test_unused\n',
+              inputs="src/large.rs migrations/postgres/**", **override):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         env = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull}
 
@@ -90,7 +91,7 @@ class ScriptChecks(unittest.TestCase):
                                 inputs="@script-tests", GITHUB_STEP_SUMMARY=str(summary))
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn("BASE_FAIL_WAIVED: Cap", summary.read_text())
-            self.assertNotIn("FAIL", summary.read_text().replace("BASE_FAIL_WAIVED", ""))
+            self.assertNotRegex(summary.read_text(), r"(?m)^FAIL(:|ED_)")
 
     def test_production_cap(self):
         result = self.check("src/new.rs", SCRIPT_CHECK_SHARD="census")
@@ -108,9 +109,9 @@ class ScriptChecks(unittest.TestCase):
     def test_unmatched_failure(self):
         for args in (dict(command="test -f notes.md || exit 0; echo FAIL"),
                      dict(command="echo FAIL; git rev-parse HEAD"),
-                     dict(command='test "$GITHUB_EVENT_NAME" = pull_request || exit 0; echo FAIL'),
+                     dict(extra="", command='test "$GITHUB_EVENT_NAME" = pull_request || exit 0; echo FAIL'),
                      dict(command="echo FAIL; test -z \"$SCRIPT_CHECK_SHARD\" || echo original >&2"),
-                     dict(fragment="0997-network.sh"), dict(extra="bash scripts/second.sh\n"),
+                     dict(fragment="0997-network.sh"), dict(extra='bash scripts/second.sh\n"$PYTHON" -m unittest tests.test_unused\n'),
                      dict(command="echo silent"), dict(GFP_BASE_SHA=""), dict(GFP_HEAD_SHA="0" * 40),
                      dict(GFP_EVENT_NAME="push", GITHUB_EVENT_NAME="push")):
             with self.subTest(args=args):

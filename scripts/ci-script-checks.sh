@@ -311,6 +311,12 @@ script_check_guard() {
   exit 1
 }
 
+summarize_failed_check() {
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf 'FAIL: %s\n' "${1//[$'\r\n']/ }" >> "$GITHUB_STEP_SUMMARY" || true
+  fi
+}
+
 report_script_check_failure() {
   local status="$1"
   if [ "$BASH_SUBSHELL" -eq 0 ]; then
@@ -325,9 +331,11 @@ report_script_check_failure() {
     return "$status"
   fi
   trap - ERR EXIT
-  local check="${CURRENT_CHECK:-unknown}" message title summary
+  local check="${CURRENT_CHECK:-unknown}" message title
   if [[ -n "$script_check_worker" && -n "$script_check_active" ]]; then
     printf '%s\n' "$check" > "$script_check_dir/failed"
+  else
+    summarize_failed_check "$check"
   fi
   # GitHub workflow command data escapes %, CR, LF; properties also escape : ,.
   message="${check//%/%25}"
@@ -336,11 +344,6 @@ report_script_check_failure() {
   title="${message//:/%3A}"
   title="${title//,/%2C}"
   printf '::error title=%s::FAIL: %s\n' "$title" "$message" || true
-  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    summary="${check//$'\r'/ }"
-    summary="${summary//$'\n'/ }"
-    printf 'FAIL: %s\n' "$summary" >> "$GITHUB_STEP_SUMMARY" || true
-  fi
   exit "$status"
 }
 
@@ -379,7 +382,6 @@ run_single_check_file() {
     trap - ERR EXIT
     exit "$rc"
   fi
-  report_failed_tests "$script_check_dir/check_stderr"
   if [[ -n "$SCRIPT_CHECK_SHARD" && ${GFP_EVENT_NAME:-} == pull_request ]] &&
      "$PYTHON" scripts/ci/script_check_base_rerun.py "$failed" "$1" "$script_check_dir"; then
     local notice="BASE_FAIL_WAIVED: $failed · above error reproduced on base $GFP_BASE_SHA"
@@ -388,6 +390,8 @@ run_single_check_file() {
     waivers=$((waivers + 1))
     return 0
   fi
+  summarize_failed_check "$failed"
+  report_failed_tests "$script_check_dir/check_stderr"
   [ "$first_rc" -ne 0 ] || first_rc=$rc
   failures+="${failures:+ | }$failed"
 }
