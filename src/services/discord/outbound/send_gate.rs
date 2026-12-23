@@ -19,6 +19,7 @@ use super::send_target::{
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::outbound::shared_outbound_deduper;
 use crate::services::discord::session_notice::ChannelRuntimeHttp;
+use crate::services::discord::session_runtime::timed_channel_read;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::provider::ProviderKind;
 
@@ -307,8 +308,8 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         // `byChannelId` entries; a channel registered with `byChannelName`
         // only was previously blocked even though it is legitimately mapped.
         let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await;
-        if let Ok(http) = http.as_deref() {
-            let channel_info = channel_id.to_channel(http).await;
+        if let Ok(http) = &http {
+            let channel_info = timed_channel_read(http, channel_id, "send_http_target").await;
             if retry_routine_preflight && let Err(error) = &channel_info {
                 target_read_error = Some(match error {
                     serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
@@ -331,62 +332,49 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
                     ));
                 }
                 target_channel_accessible = true;
-                // `Channel::guild` consumes the value, so derive the target
-                // channel name first via `clone()`; the original `channel`
-                // is then consumed by the thread/parent walk below.
-                let target_name = channel.clone().guild().map(|gc| gc.name.clone());
-                // First: byChannelName retry on the *target* channel itself.
-                if crate::services::discord::settings::resolve_role_binding(
+                let guild = channel.guild();
+                authorized = crate::services::discord::settings::resolve_role_binding(
                     channel_id,
-                    target_name.as_deref(),
+                    guild.as_ref().map(|target| target.name.as_str()),
                 )
-                .is_some()
+                .is_some();
+                discord_parent = guild.and_then(|target| target.parent_id);
+                if let (Some(actual), Some(expected)) = (discord_parent, routine_parent_hint)
+                    && actual != expected
                 {
-                    authorized = true;
-                }
-                if let Some(guild_channel) = channel.guild() {
-                    if let Some(parent_id) = guild_channel.parent_id {
-                        discord_parent = Some(parent_id);
-                        if let Some(expected_parent) = routine_parent_hint {
-                            if expected_parent != parent_id {
-                                tracing::warn!(
-                                    target_channel_id = channel_id.get(),
-                                    actual_parent_id = parent_id.get(),
-                                    expected_parent_id = expected_parent.get(),
-                                    "routine thread parent hint did not match Discord parent"
-                                );
-                            }
-                        }
-                        // Resolve parent channel name for byChannelName configs
-                        let parent_name = if let Ok(parent_ch) = parent_id.to_channel(http).await {
-                            parent_ch.guild().map(|pg| pg.name.clone())
-                        } else {
-                            None
-                        };
-                        if crate::services::discord::settings::resolve_role_binding(
-                            parent_id,
-                            parent_name.as_deref(),
-                        )
-                        .is_some()
-                        {
-                            authorized = true;
-                        }
-                    }
+                    tracing::warn!(
+                        target_channel_id = channel_id.get(),
+                        actual_parent_id = actual.get(),
+                        expected_parent_id = expected.get(),
+                        "routine thread parent hint did not match Discord parent"
+                    );
                 }
             }
         }
-        let hint_name = match (discord_parent, routine_parent_hint, http.as_deref().ok()) {
-            (None, Some(parent), Some(http)) if !authorized => parent
-                .to_channel(http)
+        let parent_name = match (
+            discord_parent.or(routine_parent_hint.filter(|_| !authorized)),
+            &http,
+        ) {
+            (Some(parent), Ok(http)) => timed_channel_read(http, parent, "send_http_parent")
                 .await
                 .ok()
-                .and_then(|parent| parent.guild())
-                .map(|parent| parent.name),
+                .and_then(|value| value.guild())
+                .map(|guild| guild.name),
             _ => None,
         };
-        if !authorized
-            && routine_hint_authorizes(discord_parent, routine_parent_hint, hint_name.as_deref())
+        if let Some(parent) = discord_parent {
+            authorized |= crate::services::discord::settings::resolve_role_binding(
+                parent,
+                parent_name.as_deref(),
+            )
+            .is_some();
+        } else if !authorized
+            && let Some(parent) = routine_parent_hint
+            && routine_hint_authorizes(discord_parent, routine_parent_hint, parent_name.as_deref())
         {
+            crate::services::channel_roles::config_projection::remember_thread_parent(
+                channel_id, parent,
+            );
             authorized = true;
         }
         if !authorized

@@ -400,7 +400,7 @@ impl Tail {
 
     async fn apply_event(
         &mut self,
-        http: &serenity::Http,
+        http: &Arc<serenity::Http>,
         channel: ChannelId,
         path: &Path,
         event: Event,
@@ -628,15 +628,15 @@ impl Agent {
 
     async fn post(
         &self,
-        http: &serenity::Http,
+        http: &Arc<serenity::Http>,
         source: ChannelId,
         launched: DateTime<Utc>,
     ) -> serenity::Result<(ChannelId, MessageId, SharedView)> {
-        let mut target = http.get_channel(source).await?;
+        let mut target = timed_channel_read(http, source, "subagent_card_source").await?;
         if let serenity::Channel::Guild(channel) = &target
             && let Some(parent) = super::thread_api::card_parent(channel)
         {
-            let candidate = http.get_channel(parent).await?;
+            let candidate = timed_channel_read(http, parent, "subagent_card_parent").await?;
             if matches!(&candidate, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News))
             {
                 target = candidate;
@@ -673,6 +673,7 @@ fn connect_row(id: impl Into<String>, connected: bool) -> Value {
 }
 
 async fn join(http: &serenity::Http, id: CardId, thread: ChannelId, user: serenity::UserId) {
+    crate::services::channel_roles::config_projection::remember_thread_parent(thread, id.0);
     let view = CARDS.get(&id.1).map(|entry| entry.2.clone());
     let joined = async {
         thread.add_thread_member(http, user).await?;

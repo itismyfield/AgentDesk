@@ -80,7 +80,7 @@ pub trait TurnGateway: Send + Sync {
         channel_id: ChannelId,
         content: &'a str,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
-        TurnGateway::send_message(self, channel_id, content, true)
+        TurnGateway::send_message(self, channel_id, content, false)
     }
 
     /// Send guidance with a Discord nonce when the gateway supports it.

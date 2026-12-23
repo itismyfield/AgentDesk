@@ -117,21 +117,13 @@ pub fn remember_channel_identity(channel: &GuildChannel) {
         channel.kind,
         PublicThread | PrivateThread | NewsThread | Unknown(_)
     ) {
-        if crate::config::snapshot().is_some_and(|config| {
-            find_channel_binding(&config, channel.id, Some(&channel.name))
-                .is_some_and(|(_, _, binding)| binding.channel_id().is_none())
-        }) {
-            CHANNEL_IDENTITIES.entry(channel.id.get()).or_default().name =
-                Some(channel.name.clone());
-        } else {
-            CHANNEL_IDENTITIES
-                .remove_if(&channel.id.get(), |_, identity| identity.parent.is_none());
-        }
+        CHANNEL_IDENTITIES.entry(channel.id.get()).or_default().name = Some(channel.name.clone());
     }
 }
 
 pub fn channel_link_previews_enabled(channel_id: ChannelId) -> bool {
     let Some(config) = crate::config::snapshot()
+        .or_else(|| crate::config::runtime_config_optional().map(std::sync::Arc::new))
         .filter(|config| config.agents.iter().any(|agent| agent.link_previews))
     else {
         return false;

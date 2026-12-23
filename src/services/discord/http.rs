@@ -252,21 +252,16 @@ pub(in crate::services::discord) async fn send_agent_text(
     request(channel, channel.send_message(http, message)).await
 }
 
-pub(in crate::services::discord) async fn send_channel_message_with_reference(
+pub(in crate::services::discord) async fn send_notice_with_reference(
     http: &serenity::Http,
     channel: ChannelId,
     content: &str,
     reference_channel: ChannelId,
     message: MessageId,
 ) -> serenity::Result<Message> {
-    send_agent_text(
-        http,
-        channel,
-        content,
-        Some((reference_channel, message)),
-        None,
-    )
-    .await
+    let notice = channel_message_builder(None, content, Some((reference_channel, message)), None)
+        .map_err(serenity::Error::Other)?;
+    request(channel, channel.send_message(http, notice)).await
 }
 
 pub(in crate::services::discord) async fn send_channel_message_with_required_reference(
@@ -420,7 +415,7 @@ mod tests {
         DISCORD_EMPTY_MESSAGE_SENTINEL, channel_edit_builder, channel_message_builder,
         discord_content_or_zwsp, edit_channel_message, edit_channel_message_with_components,
         is_unknown_required_reference_response, send_agent_text, send_channel_message,
-        send_channel_message_with_components, send_channel_message_with_reference,
+        send_channel_message_with_components, send_notice_with_reference,
     };
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::services::discord::formatting::{discord_message_units, needs_multiple_messages};
@@ -475,8 +470,7 @@ mod tests {
                 ),
                 (
                     "send with reference",
-                    send_channel_message_with_reference(&http, channel, &content, channel, message)
-                        .await,
+                    send_notice_with_reference(&http, channel, &content, channel, message).await,
                 ),
                 (
                     "send with reference and nonce",
@@ -979,6 +973,23 @@ mod tests {
                                 assert_eq!(payload["flags"], flags, "{write}");
                             }
                         }
+                        let channel = ChannelId::new(43);
+                        send_notice_with_reference(&mock.http, channel, text, channel, id)
+                            .await
+                            .unwrap();
+                        let notices = mock
+                            .requests_for(channel.get())
+                            .into_iter()
+                            .filter_map(|write| {
+                                serde_json::from_str::<serde_json::Value>(
+                                    write.splitn(3, ' ').nth(2)?,
+                                )
+                                .ok()
+                            })
+                            .filter(|payload| payload["message_reference"]["message_id"] == "7")
+                            .collect::<Vec<_>>();
+                        assert!(!notices.is_empty());
+                        assert!(notices.iter().all(|payload| payload["flags"] == 4));
                         for slash in [
                             serde_json::to_value(text_reply::response()).unwrap(),
                             serde_json::to_value(text_reply::followup()).unwrap(),
