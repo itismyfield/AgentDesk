@@ -42,7 +42,6 @@ with (p / "calls.jsonl").open("a") as out:
 sources = {
     "repos/offline/repo/actions/runs/7/attempts/1": "attempt.json",
     "repos/offline/repo/actions/runs/7/attempts/1/jobs?per_page=100": "jobs.json",
-    "repos/offline/repo/check-runs/812/annotations?per_page=100": "annotations.json",
     "repos/offline/repo/actions/jobs/901/logs": "job.log",
     "repos/offline/repo/actions/jobs/902/logs": "worker.log",
     "repos/offline/repo/actions/runs/7": "latest.json",
@@ -205,12 +204,11 @@ except KeyboardInterrupt:
         self.jobs.append(dict(self.job))
         self.assertIn("decision=no-op:unknown", self.run_classifier())
 
-    def test_cancelled_windows_retry_requires_timeout_annotation(self):
+    def test_cancelled_windows_retry_requires_actions_timeout_evidence(self):
         self.job.update(name="Script checks runner (windows)",
                         check_run_url="https://api.github.com/repos/offline/repo/check-runs/812")
-        self.write("annotations.json", [dict(annotation_level="failure", message="The operation was canceled.")])
         self.assertIn("decision=no-op:unknown", self.run_classifier())
-        self.write("annotations.json", [dict(annotation_level="failure", message=TIMEOUT.replace("45m", "12m"))])
+        self.log += "##[error]The job exceeded the maximum execution time of 12 minutes.\n"
         self.assertIn("decision=rerun-requested:infra", self.run_classifier(dry_run=False))
         self.log += "FAILED (failures=1)\n"
         self.assertIn("decision=no-op:regression", self.run_classifier())
@@ -255,7 +253,6 @@ except KeyboardInterrupt:
     def test_workflow_allows_only_retryable_initial_runs(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci-pr-infra-retry.yml").read_text())
         self.assertNotIn("checks", workflow["permissions"])
-        self.assertEqual(workflow["jobs"]["retry"]["permissions"]["checks"], "read")
         condition = workflow["jobs"]["retry"]["if"]
         for conclusion in ("failure", "cancelled", "timed_out", "success", "skipped"):
             for attempt in (1, 2):
