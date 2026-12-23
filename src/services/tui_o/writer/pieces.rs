@@ -377,6 +377,13 @@ impl UnitDeriver {
         derived
     }
 
+    pub(super) fn close_turn(&mut self, source: &SourceId) {
+        self.classifier_prompts.remove(&Some(source.clone()));
+        if let Some(summary) = &mut self.summary {
+            summary.physical_end(&source.path);
+        }
+    }
+
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
         if let Some(boot) = &mut self.boot_backlog {
             boot.physical_end(&ended.source, ended.record.end);
@@ -384,16 +391,13 @@ impl UnitDeriver {
         if self.source.as_ref() == Some(&ended.source) {
             self.user_uploads = UserUploads::default();
         }
-        self.classifier_prompts.remove(&Some(ended.source.clone()));
+        self.close_turn(&ended.source);
         let bodies = self.seals.end_announced(&ended.source, &ended.release);
         let mut out = self
             .cards
             .as_mut()
             .map(|cards| cards.end_keys(&ended.release))
             .unwrap_or_default();
-        if let Some(summary) = &mut self.summary {
-            summary.physical_end(&ended.source.path);
-        }
         for (key, body) in bodies {
             let bound = ReplyRef::At(Coord {
                 source: ended.source.clone(),
