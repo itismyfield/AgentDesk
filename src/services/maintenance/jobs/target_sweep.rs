@@ -1,14 +1,14 @@
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::services::process::{configure_child_process_group, kill_pid_tree};
-use tokio::io::AsyncReadExt;
+use crate::services::process::{configure_child_process_group, output_within};
 
 use anyhow::Result;
 
 use crate::utils::format::safe_prefix;
 pub const DISK_THRESHOLD_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+const CARGO_SWEEP_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -62,12 +62,10 @@ pub async fn run(config: Config) -> Result<()> {
 }
 
 pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
-    let timeout = Duration::from_secs(if cfg!(test) { 1 } else { 300 });
-    collect_and_sweep_within(config, timeout).await
+    collect_and_sweep_within(config, CARGO_SWEEP_TIMEOUT).await
 }
 
 async fn collect_and_sweep_within(config: Config, timeout: Duration) -> Result<SweepReport> {
-    let deadline = tokio::time::Instant::now() + timeout;
     let target_dir = config.workspace_root.join("target");
     let disk_threshold_bytes = config.disk_threshold_bytes;
     let dry_run = config.dry_run;
@@ -113,8 +111,8 @@ async fn collect_and_sweep_within(config: Config, timeout: Duration) -> Result<S
         "cargo sweep child started"
     );
     let started = Instant::now();
-    let mut command = tokio::process::Command::new("cargo");
-    configure_child_process_group(command.as_std_mut());
+    let mut command = Command::new("cargo");
+    configure_child_process_group(&mut command);
     command
         .arg("sweep")
         .arg("--time")
@@ -122,42 +120,11 @@ async fn collect_and_sweep_within(config: Config, timeout: Duration) -> Result<S
         .current_dir(&config.workspace_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let output: std::io::Result<Output> = async {
-        let mut child = command.spawn()?;
-        let mut out = child.stdout.take().expect("piped cargo stdout");
-        let mut err = child.stderr.take().expect("piped cargo stderr");
-        let collect = async {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            tokio::try_join!(out.read_to_end(&mut stdout), err.read_to_end(&mut stderr))?;
-            let status = child.wait().await?;
-            Ok(Output {
-                status,
-                stdout,
-                stderr,
-            })
-        };
-        match tokio::time::timeout_at(deadline, collect).await {
-            Ok(result) => result,
-            Err(_) => {
-                let mut child = tokio::task::spawn_blocking(move || {
-                    if let Some(pid) = child.id() {
-                        kill_pid_tree(pid);
-                    }
-                    child
-                })
-                .await?;
-                child.kill().await?;
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!("cargo sweep timed out after {timeout:?}"),
-                ))
-            }
-        }
-    }
-    .await;
+        .stderr(Stdio::piped());
+    let output = tokio::task::spawn_blocking(move || {
+        output_within(command.spawn()?, timeout, "cargo sweep")
+    })
+    .await?;
     let elapsed_ms = started.elapsed().as_millis();
     match &output {
         Ok(output) => tracing::info!(
