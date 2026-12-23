@@ -30,14 +30,9 @@ pub(super) enum PreAdmission {
 /// completable inputs leave session state untouched until classification passes.
 pub(super) fn route(
     provider: &ProviderKind,
-    dispatch_reset: (bool, bool),
     has_preloaded_uploads: bool,
     user_text: &str,
 ) -> PreAdmissionRoute {
-    // 1. A reset/recreate dispatch is never classified as a control.
-    if dispatch_reset.0 || dispatch_reset.1 {
-        return PreAdmissionRoute::Continue;
-    }
     if has_preloaded_uploads {
         return PreAdmissionRoute::Continue;
     }
@@ -162,18 +157,14 @@ pub(super) async fn resolve(
         bool,
     ),
     channels: (ChannelId, MessageId),
-    input: (&str, Option<&str>),
-    dispatch_reset: (bool, bool),
+    user_text: &str,
 ) -> PreAdmission {
     let (http, shared, provider, has_preloaded_uploads) = runtime;
     let (channel_id, user_msg_id) = channels;
-    let (user_text, dispatch_id_for_thread) = input;
-    match route(provider, dispatch_reset, has_preloaded_uploads, user_text) {
+    match route(provider, has_preloaded_uploads, user_text) {
         PreAdmissionRoute::Continue => PreAdmission::Continue,
         control => {
-            if should_add_turn_pending_reaction(dispatch_id_for_thread)
-                && !super::super::super::is_internal_message_id(user_msg_id)
-            {
+            if !super::super::super::is_internal_message_id(user_msg_id) {
                 tv_clear_current(
                     shared,
                     http,
@@ -195,14 +186,12 @@ pub(super) async fn resolve(
 pub(super) mod pre_admission_control_tests {
     use super::*;
 
-    const NO_RESET: (bool, bool) = (false, false);
-
     fn cont() -> PreAdmissionRoute {
         PreAdmissionRoute::Continue
     }
 
     fn codex(text: &str) -> PreAdmissionRoute {
-        route(&ProviderKind::Codex, NO_RESET, false, text)
+        route(&ProviderKind::Codex, false, text)
     }
 
     #[test]
@@ -214,7 +203,7 @@ pub(super) mod pre_admission_control_tests {
         let reject = |raw: &str| PreAdmissionRoute::RejectControl {
             raw_name: raw.to_string(),
         };
-        let carried = |text: &str| route(&ProviderKind::Codex, NO_RESET, true, text);
+        let carried = |text: &str| route(&ProviderKind::Codex, true, text);
         assert_eq!(codex("/model"), model(""));
         assert_eq!(codex("/model gpt-5.6-codex"), model("gpt-5.6-codex"));
         assert_eq!(codex("/tmp 용량을 설명해줘"), cont());

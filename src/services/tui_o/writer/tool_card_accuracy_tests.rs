@@ -116,3 +116,52 @@ fn tool_cards_prefer_safe_first_line_descriptions_and_keep_long_shell_targets() 
         assert_eq!(bash(command).as_deref(), Some(expected));
     }
 }
+
+#[test]
+fn unread_code_mode_calls_show_first_line_description_or_literal_executable() {
+    let cards = ToolCardRun::new(ToolCardInputs {
+        known: BTreeSet::new(),
+        recorded_cards: BTreeSet::new(),
+        switch: Arc::new(|| true),
+    });
+    let shown = |input: &str| {
+        let event = json!({"payload":{"type":"custom_tool_call","name":"exec","input":input}});
+        let meta = cards.tools(ShadowProvider::Codex, &event).pop().unwrap();
+        let row = Line {
+            meta: &meta,
+            status: '?',
+        };
+        render_payload(std::iter::once(row), false)
+    };
+    for (code, executable) in [
+        ("eval(load('run'))(`cargo test --lib`)", Some("cargo")),
+        (
+            "const cmd = 'git status'; text(await tools.exec_command({cmd}));",
+            Some("git"),
+        ),
+        (
+            "text(await tools.exec_command({cmd:`cd ${dir} && rg ${needle} src`}));",
+            Some("rg"),
+        ),
+        (r"eval(load('run'))(`\nsed -n \$p file`)", Some("sed")),
+        ("eval(load('run'))(`gh auth login ${host}`)", None),
+        ("eval(load('run'))(`TOKEN=${value} cargo test`)", None),
+        ("eval(load('run'))(`private-tool ${value}`)", None),
+        ("eval(load('run'))(command); text('git status')", None),
+    ] {
+        let fallback = executable.map_or("-# ▸ Bash  ?".into(), |name| {
+            format!("-# ▸ Bash  {name}  ?")
+        });
+        assert_eq!(shown(code), fallback, "{code}");
+        assert_eq!(
+            shown(&format!("// TOKEN=FixtureValue 확인\n{code}")),
+            fallback,
+            "{code}"
+        );
+        assert_eq!(
+            shown(&format!("// 결과 확인\n{code}")),
+            "-# ▸ Bash  결과 확인  ?",
+            "{code}"
+        );
+    }
+}
