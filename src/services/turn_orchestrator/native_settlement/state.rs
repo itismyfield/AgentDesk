@@ -1428,18 +1428,29 @@ impl Budget {
             .values()
             .flat_map(Attempt::originals)
             .collect();
-        let fence = &mut state.input_fence;
-        state.inputs.retain(|input, _| {
-            let kept = live.contains(input);
-            if !kept {
-                *fence = (*fence).max(*input);
+        let State {
+            attempts,
+            inputs,
+            input_fence,
+            controls,
+            ..
+        } = state;
+        inputs.retain(|&input, record| {
+            if live.contains(&input) {
+                return true;
             }
-            kept
+            if !record.sent() {
+                return !controls.cancelled(input);
+            }
+            if is_synthetic_headless_message_id_raw(input) {
+                controls.refuse_replay(input);
+            } else {
+                *input_fence = (*input_fence).max(input);
+            }
+            false
         });
-        let inputs = &state.inputs;
-        let attempts = &state.attempts;
-        state.controls.retain(
-            state.input_fence,
+        controls.retain(
+            *input_fence,
             |input| inputs.contains_key(&input),
             |attempt| attempts.contains_key(attempt),
         );
@@ -1898,7 +1909,7 @@ impl ChannelStore {
                 .committed
                 .inputs
                 .get(&input)
-                .is_some_and(|held| held.may_have_sent || held.delivered.is_some())
+                .is_some_and(InputRecord::sent)
             {
                 return Err(StoreError::Refused(Refusal::KeyAlreadyIssued));
             }

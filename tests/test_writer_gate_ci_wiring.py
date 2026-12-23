@@ -25,7 +25,6 @@ sys.modules[SPEC.name] = guard
 SPEC.loader.exec_module(guard)
 
 EXPECTED_COMMANDS = (
-    '"$PYTHON" scripts/check_delivery_journal_raw_writer.py',
     '"$PYTHON" scripts/check_durable_frontier_writer_call_sites.py',
     '"$PYTHON" -m unittest tests.test_durable_frontier_writer_call_sites',
     '"$PYTHON" scripts/check_intake_outbox_done_writer_call_sites.py',
@@ -269,11 +268,11 @@ class WriterGateCiWiringTests(unittest.TestCase):
         self.assertTrue(separator)
         result = self.run_process(before + after)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(EXPECTED_COMMANDS[5], result.stderr)
+        self.assertIn(EXPECTED_COMMANDS[4], result.stderr)
         self.assertIn("found 0", result.stderr)
 
     def test_process_rejects_each_destructive_ratchet_invocation_deletion(self) -> None:
-        for command in EXPECTED_COMMANDS[5:8]:
+        for command in EXPECTED_COMMANDS[4:7]:
             with self.subTest(command=command):
                 result = self.run_process(self.fixture_text().replace(f"{command}\n", "", 1))
                 self.assertNotEqual(result.returncode, 0)
@@ -294,7 +293,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 self.assertTrue(any("found 0" in error for error in errors), errors)
 
     def test_duplicate_invocation_fails(self) -> None:
-        for command in (*EXPECTED_COMMANDS[5:8], EXPECTED_COMMANDS[1]):
+        for command in (*EXPECTED_COMMANDS[4:7], EXPECTED_COMMANDS[0]):
             errors = guard.check_text(self.fixture_text() + f"{command}\n")
             self.assertTrue(any("found 2" in error for error in errors), errors)
 
@@ -302,8 +301,8 @@ class WriterGateCiWiringTests(unittest.TestCase):
         baseline = self.fixture_text()
         variants = (
             baseline.replace(
-                EXPECTED_COMMANDS[5],
-                EXPECTED_COMMANDS[5].replace("--check", "--write-baseline") + "\n" + EXPECTED_COMMANDS[5],
+                EXPECTED_COMMANDS[4],
+                EXPECTED_COMMANDS[4].replace("--check", "--write-baseline") + "\n" + EXPECTED_COMMANDS[4],
                 1,
             ),
             baseline + "# --write-baseline\n",
@@ -314,7 +313,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 self.assertTrue(any("must not contain" in error for error in errors), errors)
 
     def test_each_tested_gate_must_precede_its_unittest(self) -> None:
-        pairs = ((1, 2), (3, 4), (5, 7), (8, 9))
+        pairs = ((0, 1), (2, 3), (4, 6), (7, 8))
         for gate_index, test_index in pairs:
             with self.subTest(gate=EXPECTED_COMMANDS[gate_index]):
                 commands = list(EXPECTED_COMMANDS)
@@ -326,7 +325,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 self.assertTrue(any("must run before" in error for error in errors), errors)
 
     def test_dirty_worktree_guard_must_immediately_follow_check(self) -> None:
-        for gate, dirty in ((5, 6),):
+        for gate, dirty in ((4, 5),):
             with self.subTest(gate=EXPECTED_COMMANDS[gate]):
                 mutated = self.fixture_text().replace(
                     EXPECTED_COMMANDS[gate] + "\n" + EXPECTED_COMMANDS[dirty],
@@ -344,7 +343,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
             passing.stdout,
         )
 
-        command = EXPECTED_COMMANDS[4]
+        command = EXPECTED_COMMANDS[3]
         failing = self.run_process(self.fixture_text().replace(f"{command}\n", "", 1))
         self.assertNotEqual(failing.returncode, 0)
         self.assertIn("found 0", failing.stderr)

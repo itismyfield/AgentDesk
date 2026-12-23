@@ -195,6 +195,11 @@ async fn sweep_settles_stale_spawned_as_unknown_pg() {
 }
 
 #[tokio::test]
+async fn sweep_settles_stale_dispatched_as_unknown_pg() {
+    settlement_case(D, "stale-dispatched").await;
+}
+
+#[tokio::test]
 async fn sweep_skips_rows_not_strictly_stale_pg() {
     let (db, pool) = setup().await;
     let now = Utc::now();

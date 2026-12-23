@@ -221,8 +221,7 @@ vocabulary다. 진행 중인 `fix/i7755-owned-input-stop`과 겹치는
 `services::tui_o`의 channel 선택·cutover·turn admission·alarm 제어는 discord다.
 기존 writer·repost·store 규칙은 유지한다. shadow 값·설정 계약은 vocabulary,
 파일 capture·binding reader는 adapter, identity·seal·unit plan 계산은 foundation이다.
-`exact_episode`는 DTO뿐 아니라 `resolve_strict`의 authority·settlement 업무 정책을
-소유하므로 application이다. exact_pg·exact_submission·ownership 실행은 adapter로 둔다.
+ownership 실행은 adapter로 둔다.
 `services::tui_prompt_control`의 문자열 판독은 foundation이고, 실제 입력을 실행하는
 `tui_steering`과 JSONL 파일을 관측하는 `tui_turn_state` 및 두 자식은 adapter다.
 
@@ -356,7 +355,7 @@ transcript catalog 탐색은 adapter override로 둔다.
 그 후손을 포함한 15개 논리 모듈을 각각 명시적 미분류로 유지한다. 그 아래 새 known
 규칙을 두지 않는다. Claude owner_input은 live owner/writer lease/payload callback의
 adapter로 분류하며, 기존 Discord·Codex owner_input 분류와 history 7개 보류는 유지한다.
-C2 hook_server adapter, C3 exact_episode application 및 C4·C5 분류도 유지한다.
+C2 hook_server adapter 및 C4·C5 분류도 유지한다.
 
 M1 뒤 논리 모듈 105개를 규칙 42개로 편입한 증거는
 [`module-layer-c6-admission.tsv`](module-layer-c6-admission.tsv)에 기록한다.
