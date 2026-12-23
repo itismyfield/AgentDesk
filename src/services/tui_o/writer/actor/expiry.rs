@@ -61,20 +61,20 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if self.writer.is_stopped() || self.writer.store().ledger().violation().is_some() {
             return;
         }
-        let undecided = self.sources.undecided(self.writer.store(), now);
-        if !undecided.is_empty() {
-            let mut held: HashSet<_> = self.unposted_of(&undecided).into_keys().collect();
-            let notices = unsettled_notices(self.writer.store().ledger(), &undecided);
-            held.extend(notices.filter_map(|evidence| evidence.unit_key.clone()));
-            self.writer.undecided = held;
-            return;
-        }
-        let expired = self
+        let expired = match self
             .sources
-            .expire_turns(&mut self.deriver, self.writer.store(), now);
-        if expired.is_empty() {
-            return;
-        }
+            .expire_turns(&mut self.deriver, self.writer.store(), now)
+        {
+            Ok(expired) if expired.is_empty() => return,
+            Ok(expired) => expired,
+            Err(undecided) => {
+                let mut held: HashSet<_> = self.unposted_of(&undecided).into_keys().collect();
+                let notices = unsettled_notices(self.writer.store().ledger(), &undecided);
+                held.extend(notices.filter_map(|evidence| evidence.unit_key.clone()));
+                self.writer.undecided = held;
+                return;
+            }
+        };
         let bodies = self.unposted_of(&expired);
         let bodies = bodies
             .into_iter()

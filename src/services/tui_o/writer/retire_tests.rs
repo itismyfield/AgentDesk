@@ -1453,14 +1453,19 @@ async fn an_answer_an_ended_session_left_unposted_is_not_posted_after_seven_days
         let sources = [&a, &b];
         let [retained, _] =
             reopened_with(&harness, ShadowProvider::Claude, &bindings, sources).await;
-        let mut posts = answers(&harness);
+        let mut posts = harness.port.posts();
         posts.retain(|post| post != "tail answer");
+        let omitted = |n| format!("응답 복구 중 이미 끝난 턴의 진행 표시 {n}건을 생략했습니다.");
         let closed = closed_as(&harness, &unit("old:0"));
         if days == 6 {
-            assert_eq!(posts, ["old answer", "latest answer"], "{case}");
+            assert_eq!(
+                posts,
+                ["old answer", "latest answer", &omitted(2)],
+                "{case}"
+            );
             assert_eq!(closed, None, "{case}");
         } else {
-            assert_eq!(posts, ["latest answer"], "{case}");
+            assert_eq!(posts, ["latest answer", &omitted(1)], "{case}");
             assert_eq!(closed.as_deref(), Some(EXPIRED), "{case}");
         }
         if days == 8 && !grown {
@@ -1476,18 +1481,22 @@ async fn stale_binding_must_not_expire_a_resumed_source() {
     let (mut sources, mut writer, mut deriver, _owed) =
         reader_engine(&harness, bindings.clone(), None);
     let now = std::time::SystemTime::now();
-    let expired = sources.expire_turns(&mut deriver, writer.store(), now);
-    assert!(expired.contains(&a), "[setup] b is the latest source");
+    let judged = sources.expire_turns(&mut deriver, writer.store(), now);
+    assert!(
+        judged.unwrap().contains(&a),
+        "[setup] b is the latest source"
+    );
 
     bindings.commit(rotate(3, &b, &a, BindingCause::Resume));
     assert!(!sources.retention_caught_up());
-    let expired = sources.expire_turns(&mut deriver, writer.store(), now);
-    assert!(!expired.contains(&a), "the log already names a again");
+    let judged = sources.expire_turns(&mut deriver, writer.store(), now);
+    let undecided = judged.expect_err("the log already names a again");
+    assert!(undecided.contains(&a));
 
     sources.follow(&mut writer).unwrap();
     assert!(sources.retention_caught_up());
-    let expired = sources.expire_turns(&mut deriver, writer.store(), now);
-    assert!(!expired.contains(&a), "a is the latest source");
+    let judged = sources.expire_turns(&mut deriver, writer.store(), now);
+    assert!(!judged.unwrap().contains(&a), "a is the latest source");
 }
 
 #[tokio::test(start_paused = true)]

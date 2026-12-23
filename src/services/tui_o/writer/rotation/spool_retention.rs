@@ -45,49 +45,34 @@ impl<B: BindingEvents> Sources<B> {
                 .is_none_or(|end| end <= cursor.captured_through)
     }
 
-    pub(in crate::services::tui_o::writer) fn undecided(
-        &self,
-        store: &ChannelStore,
-        now: SystemTime,
-    ) -> HashSet<SourceId> {
-        if self.retention_caught_up() {
-            return HashSet::new();
-        }
-        let spools = store.retained_spools();
-        spools
-            .filter(|(.., expiry)| expiry.is_some_and(|at| at <= now))
-            .map(|(cursor, ..)| cursor.source.clone())
-            .collect()
-    }
-
     pub(in crate::services::tui_o::writer) fn expire_turns(
         &self,
         deriver: &mut UnitDeriver,
         store: &ChannelStore,
         now: SystemTime,
-    ) -> HashSet<SourceId> {
-        let mut expired = HashSet::new();
-        if !self.retention_caught_up() {
-            return expired;
-        }
+    ) -> Result<HashSet<SourceId>, HashSet<SourceId>> {
+        let decided = self.retention_caught_up();
         let pins = self.spool_pins();
+        let mut outlived = HashSet::new();
         for (cursor, _, expiry) in store.retained_spools() {
             let source = &cursor.source;
-            if expiry.is_none_or(|at| at > now) || !self.current.historical(source) {
+            let latest = decided && !self.current.historical(source);
+            if latest || expiry.is_none_or(|at| at > now) {
                 continue;
             }
-            expired.insert(source.clone());
+            outlived.insert(source.clone());
             let reader = self.readers.iter().find(|r| r.source == *source);
             let unread = reader
                 .and_then(Reader::backlog_end)
                 .is_some_and(|end| end > cursor.captured_through);
-            if !unread && !pins.contains(source) && self.drained_history(cursor, reader) {
+            let drained = !pins.contains(source) && self.drained_history(cursor, reader);
+            if decided && !unread && drained {
                 let path_is_live =
                     matches!(&self.current, Current::Known(live) if live.path == source.path);
                 deriver.expire_turn(source, path_is_live);
             }
         }
-        expired
+        if decided { Ok(outlived) } else { Err(outlived) }
     }
 
     pub(in crate::services::tui_o::writer) fn collectable(
