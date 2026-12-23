@@ -64,7 +64,8 @@ impl<B: BindingEvents> Sources<B> {
             if historical && let Some(at) = expiry.filter(|at| *at > now) {
                 next = Some(next.map_or(at, |earlier: SystemTime| earlier.min(at)));
             }
-            let archive = caught_up && historical
+            let archive = caught_up
+                && historical
                 && (cursor.retired || expiry.is_some_and(|at| at <= now))
                 && (cursor.retired || !deriver.has_unsealed())
                 && reader.is_none_or(|r| {
