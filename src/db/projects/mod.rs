@@ -1,5 +1,6 @@
 pub mod artifacts;
 pub mod control;
+mod error;
 pub mod evals;
 pub mod events;
 pub mod items;
@@ -16,10 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
 
 use crate::config::WorkspaceConfig;
-use crate::domain::pipeline::{Owner, Refusal};
-use crate::error::{AppError, AppResult};
+use crate::domain::pipeline::Owner;
+use error::Result;
+pub use error::{Cause, ProjectError, conflict, invalid, missing};
 use events::{Place, record};
 
 pub type Workspaces = BTreeMap<String, WorkspaceConfig>;
@@ -95,39 +98,7 @@ impl Default for ProjectInput {
     }
 }
 
-impl From<sqlx::Error> for AppError {
-    fn from(error: sqlx::Error) -> Self {
-        let broken = error.as_database_error();
-        if let Some(broken) = broken.filter(|broken| broken.is_unique_violation()) {
-            let index = broken.constraint().unwrap_or_default().to_owned();
-            return conflict("already_exists", "같은 값이 이미 있습니다.")
-                .with_context("index", index);
-        }
-        tracing::error!(%error, "project store failed");
-        AppError::database("project store failed")
-    }
-}
-
-impl From<Refusal> for AppError {
-    fn from(refusal: Refusal) -> Self {
-        invalid(refusal.code, refusal.detail)
-    }
-}
-
-pub fn invalid(reason: &str, message: impl Into<String>) -> AppError {
-    AppError::unprocessable(message).with_context("reason", reason)
-}
-
-pub fn conflict(reason: &str, message: impl Into<String>) -> AppError {
-    AppError::conflict(message).with_context("reason", reason)
-}
-
-pub fn missing(what: &str, id: impl std::fmt::Display) -> AppError {
-    AppError::not_found(format!("{what} {id} 없음"))
-        .with_context("reason", format!("{what}_missing"))
-}
-
-fn named(id: &str) -> AppResult<()> {
+fn named(id: &str) -> Result<()> {
     let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
     if (1..=64).contains(&id.len()) && id.bytes().all(plain) {
         return Ok(());
@@ -135,7 +106,7 @@ fn named(id: &str) -> AppResult<()> {
     Err(invalid("id_invalid", "ID는 영문 소문자, 숫자, -, _ 1~64자입니다.").with_context("id", id))
 }
 
-fn fresh(expected: i64, stored: i64) -> AppResult<()> {
+fn fresh(expected: i64, stored: i64) -> Result<()> {
     if expected == stored {
         return Ok(());
     }
@@ -146,7 +117,7 @@ fn fresh(expected: i64, stored: i64) -> AppResult<()> {
     Err(changed.with_context("revision", stored))
 }
 
-fn parsed<T: DeserializeOwned>(fields: Map<String, Value>) -> AppResult<T> {
+fn parsed<T: DeserializeOwned>(fields: Map<String, Value>) -> Result<T> {
     let parsed = serde_json::from_value(Value::Object(fields));
     parsed.map_err(|error| invalid("invalid_body", error.to_string()))
 }
@@ -158,7 +129,7 @@ fn fields(source: &impl Serialize) -> Map<String, Value> {
     }
 }
 
-fn overlaid<I, T>(row: &impl Serialize, patch: Map<String, Value>) -> AppResult<(I, T)>
+fn overlaid<I, T>(row: &impl Serialize, patch: Map<String, Value>) -> Result<(I, T)>
 where
     I: Default + DeserializeOwned + Serialize,
     T: DeserializeOwned,
@@ -174,7 +145,7 @@ where
 }
 
 impl Project {
-    pub fn editable(&self) -> AppResult<()> {
+    pub fn editable(&self) -> Result<()> {
         if self.control == Control::Stopping {
             return Err(conflict(
                 "project_stopping",
@@ -193,7 +164,7 @@ impl Project {
     }
 }
 
-async fn one<T>(conn: &mut PgConnection, sql: &'static str, id: &str) -> AppResult<Option<T>>
+async fn one<T>(conn: &mut PgConnection, sql: &'static str, id: &str) -> Result<Option<T>>
 where
     T: DeserializeOwned + Send + Unpin + 'static,
 {
@@ -204,30 +175,30 @@ where
     Ok(row.map(|row| row.0))
 }
 
-pub async fn find(conn: &mut PgConnection, id: &str) -> AppResult<Project> {
+pub async fn find(conn: &mut PgConnection, id: &str) -> Result<Project> {
     let found = one(conn, "SELECT to_jsonb(p) FROM projects p WHERE id = $1", id).await?;
     found.ok_or_else(|| missing("project", id))
 }
 
-pub async fn list(pool: &PgPool) -> AppResult<Vec<Project>> {
+pub async fn list(pool: &PgPool) -> Result<Vec<Project>> {
     let rows = sqlx::query_scalar("SELECT to_jsonb(p) FROM projects p ORDER BY id");
     let rows: Vec<Json<Project>> = rows.fetch_all(pool).await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
-pub(super) async fn share(conn: &mut PgConnection, id: &str) -> AppResult<Project> {
+pub(super) async fn share(conn: &mut PgConnection, id: &str) -> Result<Project> {
     let sql = "SELECT to_jsonb(p) FROM projects p WHERE id = $1 FOR SHARE";
     let found = one(conn, sql, id).await?;
     found.ok_or_else(|| missing("project", id))
 }
 
-pub(super) async fn lock(conn: &mut PgConnection, id: &str) -> AppResult<Project> {
+pub(super) async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
     let sql = "SELECT to_jsonb(p) FROM projects p WHERE id = $1 FOR UPDATE";
     let found = one(conn, sql, id).await?;
     found.ok_or_else(|| missing("project", id))
 }
 
-async fn write(conn: &mut PgConnection, project: &Project) -> AppResult<()> {
+async fn write(conn: &mut PgConnection, project: &Project) -> Result<()> {
     sqlx::query(
         "UPDATE projects p
          SET (name, repo, umbrella_issue, status, control, stop_mode, control_epoch, stage_owners,
@@ -243,7 +214,29 @@ async fn write(conn: &mut PgConnection, project: &Project) -> AppResult<()> {
     Ok(())
 }
 
-fn valid(input: &ProjectInput) -> AppResult<()> {
+async fn revise(
+    conn: &mut PgConnection,
+    project: &Project,
+    definition: &Value,
+    actor: &str,
+    reason: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO project_pipeline_revisions (id, project_id, revision, definition, actor, reason)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&project.id)
+    .bind(project.pipeline_revision)
+    .bind(definition)
+    .bind(actor)
+    .bind(reason)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+fn valid(input: &ProjectInput) -> Result<()> {
     named(&input.id)?;
     if input.name.trim().is_empty() || !(1..=100).contains(&input.max_active_items) {
         let rule = "이름이 있어야 하고 max_active_items는 1~100입니다.";
@@ -257,7 +250,7 @@ pub async fn create(
     input: &ProjectInput,
     definition: &Value,
     actor: &str,
-) -> AppResult<Project> {
+) -> Result<Project> {
     valid(input)?;
     let project = Project {
         id: input.id.clone(),
@@ -281,7 +274,7 @@ pub async fn create(
         .bind(Json(&project))
         .execute(&mut *tx)
         .await?;
-    pipelines::insert(&mut tx, &project, definition, actor, "create").await?;
+    revise(&mut tx, &project, definition, actor, "create").await?;
     record(
         &mut tx,
         project.at(),
@@ -300,7 +293,7 @@ pub async fn patch(
     expected: i64,
     patch: Map<String, Value>,
     actor: &str,
-) -> AppResult<Project> {
+) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, id).await?;
     project.editable()?;

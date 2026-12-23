@@ -33,7 +33,8 @@ use crate::services::discord::decisions::ask_for_run;
 use crate::services::discord::internal_api::with_scoped_for_tests;
 use crate::services::discord::pg_wakeup::{Topic, subscribe};
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
-use crate::services::project_engine::{Engine, Runner, planner_loop, runner_loop};
+use crate::services::project_engine::planner::{planner_loop, runner_loop};
+use crate::services::project_engine::{Engine, tool::Runner};
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
     RoutineTurnStartRequest, RoutineTurnStartStatus,

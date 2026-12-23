@@ -6,23 +6,22 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{ACTOR, end, excused, lane, work};
-use crate::config::Config;
+use super::{WHY_LIMIT, end, excused, lane, submit, work};
+use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::runs::{self, Open, TOOL_HASH};
-use crate::domain::pipeline::{Executor, Outcome, Run, State, digest};
-use crate::error::{AppError, AppResult};
+use crate::domain::pipeline::{Executor, Outcome, Run, State};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
-use crate::utils::format::{safe_prefix, safe_suffix};
+use crate::utils::format::safe_suffix;
 
 const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
-const WHY_LIMIT: usize = 1024;
 
 pub struct Runner {
     pub pool: PgPool,
@@ -62,7 +61,7 @@ impl Runner {
     pub async fn round(
         self: &Arc<Self>,
         config: &Arc<Config>,
-    ) -> AppResult<(Option<DateTime<Utc>>, Vec<JoinHandle<()>>)> {
+    ) -> Result<(Option<DateTime<Utc>>, Vec<JoinHandle<()>>)> {
         let mut calls = Vec::new();
         let mut called = BTreeSet::new();
         let mut cancelled = BTreeSet::new();
@@ -112,7 +111,7 @@ impl Runner {
         })
     }
 
-    async fn call(self: Arc<Self>, config: &Config, workspace: &str, lead: &Run) -> AppResult<()> {
+    async fn call(self: Arc<Self>, config: &Config, workspace: &str, lead: &Run) -> Result<()> {
         let name = lead.batch_id.unwrap_or(lead.id);
         std::fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(format!("{name}.log"));
@@ -148,9 +147,7 @@ impl Runner {
         let answer = tokio::task::spawn_blocking(move || {
             run_tool(command, &input, || !whole && runner.stopped(&ids))
         });
-        let answer = answer
-            .await
-            .map_err(|error| AppError::internal(error.to_string()))?;
+        let answer = answer.await?;
         log.unlock()?;
         for (open, run) in &opened {
             let report = match &answer {
@@ -165,19 +162,10 @@ impl Runner {
             };
             self.settle(config, open, run, report).await?;
         }
-        let left: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM stage_runs WHERE (id = $1 OR batch_id = $1) AND state <> 'settled'",
-        )
-        .bind(name)
-        .fetch_one(&self.pool)
-        .await?;
-        if left == 0 {
-            std::fs::remove_file(&path)?;
-        }
         Ok(())
     }
 
-    async fn input(&self, opened: &[(Open, Run)], resumed: bool) -> AppResult<Value> {
+    async fn input(&self, opened: &[(Open, Run)], resumed: bool) -> Result<Value> {
         let mut entries = Vec::new();
         for (open, run) in opened {
             let mut entry = match run.agent() {
@@ -220,7 +208,7 @@ impl Runner {
         open: &Open,
         run: &Run,
         report: Result<Option<&Value>, (Outcome, String)>,
-    ) -> AppResult<()> {
+    ) -> Result<()> {
         let why = match report {
             Err((outcome, why)) => return end(&self.pool, config, run, outcome, &why).await,
             Ok(report) if run.agent().is_some() => {
@@ -236,27 +224,26 @@ impl Runner {
     }
 }
 
-fn command(config: &Config, workspace: &str, run: &Run, log: File) -> AppResult<Command> {
+fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Command> {
     let name = match &run.executor {
         Executor::Tool(call) => Some(&call.tool),
         _ => run.agent().and_then(|by| by.lane.as_ref()),
     };
-    let workspace = config.workspaces.get(workspace);
-    let tool = workspace
-        .zip(name)
-        .and_then(|(workspace, name)| workspace.tools.get(name));
-    let tool = tool.filter(|tool| run.evidence[TOOL_HASH] == json!(digest(tool)));
-    let program = workspace
-        .zip(tool)
-        .and_then(|(workspace, tool)| workspace.executable(tool));
-    let (Some(program), Some(tool)) = (program, tool) else {
-        return Err(AppError::internal(format!(
-            "{name:?} is not registered as reserved"
-        )));
+    let registered = config.workspaces.get(workspace).zip(name);
+    let same = |(by, name): &(&WorkspaceConfig, &String)| {
+        let hash = by.tool_hash(name);
+        hash.is_some_and(|hash| run.evidence[TOOL_HASH] == json!(hash))
+    };
+    let program = registered.filter(same).and_then(|(by, name)| {
+        let tool = by.tools.get(name)?;
+        Some((by.executable(tool)?, &tool.argv[1..]))
+    });
+    let Some((program, args)) = program else {
+        bail!("{name:?} is not registered as reserved");
     };
     let mut command = Command::new(program);
     command
-        .args(&tool.argv[1..])
+        .args(args)
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
         .envs(std::env::var_os("HOME").map(|home| ("HOME", home)))
@@ -265,22 +252,4 @@ fn command(config: &Config, workspace: &str, run: &Run, log: File) -> AppResult<
         .stderr(Stdio::from(log));
     configure_child_process_group(&mut command);
     Ok(command)
-}
-
-pub(super) async fn submit(
-    pool: &PgPool,
-    config: &Config,
-    run: &Run,
-    report: &Value,
-) -> AppResult<Option<String>> {
-    let token = run.evidence["token"].as_str();
-    match runs::submit(pool, &config.workspaces, run.id, token, report, ACTOR).await {
-        Ok(_) => Ok(None),
-        Err(error) if error.status().is_client_error() => {
-            let code = error.context().get("reason").and_then(Value::as_str);
-            let why = format!("{}: {error}", code.unwrap_or("refused"));
-            Ok(Some(safe_prefix(&why, WHY_LIMIT).to_owned()))
-        }
-        Err(error) => Err(error),
-    }
 }

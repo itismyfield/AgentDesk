@@ -6,13 +6,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::error::{ProjectError, Result};
 use super::events::{self, record};
 use super::items::{self, Item, ItemInput};
 use super::runs::{self, Open};
 use super::{Workspaces, conflict, find, invalid, lock, pipelines};
 use crate::config::JudgeEval;
 use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Kind, Outcome, Run, Stage};
-use crate::error::{AppError, AppResult};
 
 const EVALUATED: &str = "judge_evaluated";
 const TRIES: usize = 4;
@@ -68,7 +68,7 @@ pub async fn create(
     project: &str,
     input: EvalInput,
     actor: &str,
-) -> AppResult<Uuid> {
+) -> Result<Uuid> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
     project.editable()?;
@@ -91,7 +91,7 @@ pub async fn create(
     };
     let (batch, of) = (Uuid::new_v4(), input.samples.len());
     for (index, sample) in input.samples.into_iter().enumerate() {
-        let at = |error: AppError| error.with_context("sample", index);
+        let at = |error: ProjectError| error.with_context("sample", index);
         let known = answers.contains(&&*sample.expected);
         let proven = sample.expected != "pass" || sample.proof.holds();
         if !known || !proven || sample.stuck.is_some() != (role == "triage") {
@@ -152,7 +152,7 @@ pub fn unasked(open: &Open) -> Option<(&str, &str)> {
     place.filter(|_| !busy && answer(open).is_none())
 }
 
-pub async fn conclude(pool: &PgPool, opened: &[Open]) -> AppResult<()> {
+pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
     let mut batches: BTreeMap<&str, Vec<(&Value, &Open)>> = BTreeMap::new();
     for open in opened {
         let eval = open.item.eval.as_ref();
@@ -198,7 +198,7 @@ pub async fn conclude(pool: &PgPool, opened: &[Open]) -> AppResult<()> {
     Ok(())
 }
 
-pub async fn trusted(pool: &PgPool, rule: &JudgeEval) -> AppResult<BTreeSet<String>> {
+pub async fn trusted(pool: &PgPool, rule: &JudgeEval) -> Result<BTreeSet<String>> {
     let judges: Vec<String> = sqlx::query_scalar(
         "SELECT judge FROM (
              SELECT DISTINCT ON (payload->>'judge') payload->>'judge' AS judge, payload AS p
@@ -217,7 +217,7 @@ pub async fn trusted(pool: &PgPool, rule: &JudgeEval) -> AppResult<BTreeSet<Stri
     Ok(judges.into_iter().collect())
 }
 
-pub async fn proven(pool: &PgPool, rule: &JudgeEval, project: &str, stage: &str) -> AppResult<()> {
+pub async fn proven(pool: &PgPool, rule: &JudgeEval, project: &str, stage: &str) -> Result<()> {
     let mut conn = pool.acquire().await?;
     let project = find(&mut conn, project).await?;
     let definition = pipelines::current(&mut conn, &project).await?;
@@ -236,7 +236,7 @@ pub async fn proven(pool: &PgPool, rule: &JudgeEval, project: &str, stage: &str)
     Err(conflict("judge_not_evaluated", rule).with_context("stage", stage))
 }
 
-pub async fn report(pool: &PgPool, project: &str) -> AppResult<Value> {
+pub async fn report(pool: &PgPool, project: &str) -> Result<Value> {
     let results = events::list(pool, project, Some(EVALUATED), 0).await?;
     let overruled: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('stage', j.stage_id,

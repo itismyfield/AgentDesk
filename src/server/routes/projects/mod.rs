@@ -15,58 +15,85 @@ use axum::{Extension, Json};
 use poise::serenity_prelude::ChannelId;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
+use sqlx::pool::PoolConnection;
+use sqlx::{PgPool, Postgres};
 
 use adk_discord::services::discord::session_runtime::resolve_channel_category;
 
-use super::AppState;
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
 use super::respond::{Reply, ok, strict_body};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::{
-    self, ProjectInput, StopMode, conflict, control, evals, events, invalid, missing, pipelines,
+    self, Cause, Project, ProjectError, ProjectInput, StopMode, conflict, control, evals, events,
+    invalid, missing, pipelines,
 };
 use crate::domain::pipeline::{Catalog, Owner};
-use crate::error::{AppError, AppResult};
-use crate::services::discord::health::HealthRegistry;
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,
 };
 
 pub type Body<T> = Result<Json<T>, JsonRejection>;
+type Bots = Option<Arc<dyn RoutineBotHttpPort>>;
+
+#[derive(Clone)]
+pub struct Site {
+    pool: Option<PgPool>,
+    config: Arc<Config>,
+    dashboard: DashboardState,
+    node: String,
+    bots: Bots,
+}
+
+impl Site {
+    pub fn new(
+        pool: Option<PgPool>,
+        config: Arc<Config>,
+        node: Option<String>,
+        bots: Bots,
+    ) -> Self {
+        let dashboard = DashboardState::new(pool.clone(), config.discord.owner_id);
+        let node = node.unwrap_or_default();
+        Self {
+            pool,
+            config,
+            dashboard,
+            node,
+            bots,
+        }
+    }
+}
 
 pub struct Scope {
     pool: PgPool,
     config: Arc<Config>,
-    bots: Option<Arc<HealthRegistry>>,
+    bots: Bots,
 }
 
-impl FromRequestParts<AppState> for Scope {
+impl FromRequestParts<Site> for Scope {
     type Rejection = AppError;
 
-    async fn from_request_parts(_: &mut Parts, state: &AppState) -> AppResult<Self> {
-        Ok(Self {
-            pool: state.database_pool()?.clone(),
-            config: crate::config::snapshot().unwrap_or_else(|| state.config.clone()),
-            bots: state.health_registry.clone(),
-        })
+    async fn from_request_parts(_: &mut Parts, site: &Site) -> AppResult<Self> {
+        let pool = site.pool.clone();
+        let pool = pool.ok_or_else(|| AppError::database("postgres pool unavailable"))?;
+        let config = crate::config::snapshot().unwrap_or_else(|| site.config.clone());
+        let bots = site.bots.clone();
+        Ok(Self { pool, config, bots })
     }
 }
 
 pub struct Author(String);
 
-impl FromRequestParts<AppState> for Author {
+impl FromRequestParts<Site> for Author {
     type Rejection = AppError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
-        let owner = state.config.discord.owner_id;
-        let dashboard = DashboardState::new(state.pg_pool.clone(), owner);
-        match resolve(&dashboard, &parts.headers).await? {
+    async fn from_request_parts(parts: &mut Parts, site: &Site) -> AppResult<Self> {
+        match resolve(&site.dashboard, &parts.headers).await? {
             RequestActor::Agent(id) => Ok(Self(id)),
             RequestActor::User(user) => {
                 let Extension(origin): Extension<OriginRule> =
-                    Extension::from_request_parts(parts, state)
+                    Extension::from_request_parts(parts, site)
                         .await
                         .map_err(|error| AppError::internal(error.body_text()))?;
                 same_origin(&origin, &parts.headers)?;
@@ -76,10 +103,34 @@ impl FromRequestParts<AppState> for Author {
     }
 }
 
+fn error(error: impl Into<ProjectError>) -> AppError {
+    let error = error.into();
+    let (status, code) = match error.cause {
+        Cause::Invalid => (StatusCode::UNPROCESSABLE_ENTITY, ErrorCode::Validation),
+        Cause::Conflict => (StatusCode::CONFLICT, ErrorCode::Conflict),
+        Cause::Missing => (StatusCode::NOT_FOUND, ErrorCode::NotFound),
+        Cause::Database => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Database),
+    };
+    let answer = AppError::new(status, code, error.message);
+    let context = error.context.into_iter();
+    context.fold(answer, |answer, (key, value)| {
+        answer.with_context(key, value)
+    })
+}
+
 impl Scope {
+    async fn conn(&self) -> AppResult<PoolConnection<Postgres>> {
+        self.pool.acquire().await.map_err(error)
+    }
+
+    async fn project(&self, id: &str) -> AppResult<Project> {
+        let found = projects::find(&mut *self.conn().await?, id).await;
+        found.map_err(error)
+    }
+
     fn workspace(&self, id: &str) -> AppResult<&WorkspaceConfig> {
         let found = self.config.workspaces.get(id);
-        found.ok_or_else(|| missing("workspace", id))
+        found.ok_or_else(|| error(missing("workspace", id)))
     }
 
     async fn channels(&self, agent: &str) -> AppResult<Option<AgentProviderChannels>> {
@@ -92,7 +143,7 @@ impl Scope {
 
     async fn check(&self, workspace: &str, source: &Value) -> AppResult<()> {
         let tools = &self.workspace(workspace)?.tools;
-        let definition = pipelines::parse(source)?;
+        let definition = pipelines::parse(source).map_err(error)?;
         let mut threads = BTreeSet::new();
         for by in definition.roles.values().flatten() {
             let Some(agent) = &by.agent else {
@@ -111,7 +162,7 @@ impl Scope {
         let problems = definition.check(&Catalog { tools, threads });
         match problems.is_empty() {
             true => Ok(()),
-            false => Err(pipelines::refused(problems)),
+            false => Err(error(pipelines::refused(problems))),
         }
     }
 
@@ -124,8 +175,8 @@ impl Scope {
         let found = match (&route, &self.bots) {
             (Some((provider, channel)), Some(bots)) => {
                 let target = bots.input_target(provider.as_str(), *channel, false).await;
-                let unknown = |error| conflict("decision_target_unknown", format!("{error}"));
-                let target = target.map_err(unknown)?;
+                let unknown = |by| conflict("decision_target_unknown", format!("{by}"));
+                let target = target.map_err(|by| error(unknown(by)))?;
                 let (http, channel) = (&target.owner_http, ChannelId::new(*channel));
                 resolve_channel_category(http, None, channel)
                     .await
@@ -141,7 +192,7 @@ impl Scope {
             "decision_target_missing",
             "결정을 올릴 채널과 그 채널의 카테고리가 있어야 합니다.",
         );
-        Err(refused.with_context("decision_agent", agent))
+        Err(error(refused.with_context("decision_agent", agent)))
     }
 }
 
@@ -162,13 +213,12 @@ pub async fn tools(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
 }
 
 pub async fn list(scope: Scope) -> AppResult<Reply> {
-    let listed = projects::list(&scope.pool).await?;
+    let listed = projects::list(&scope.pool).await.map_err(error)?;
     Ok(ok(json!({"projects": listed})))
 }
 
 pub async fn get(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
-    let project = projects::find(&mut *scope.pool.acquire().await?, &id).await?;
-    Ok(ok(json!({"project": project})))
+    Ok(ok(json!({"project": scope.project(&id).await?})))
 }
 
 #[derive(Deserialize)]
@@ -186,14 +236,15 @@ pub async fn create(scope: Scope, Author(actor): Author, body: Body<Create>) -> 
         (None, Some(from)) => current(&scope, &from).await?.definition,
         _ => {
             let rule = "pipeline과 pipeline_from 가운데 하나만 적으세요.";
-            return Err(invalid("pipeline_missing", rule));
+            return Err(error(invalid("pipeline_missing", rule)));
         }
     };
     let workspace = &body.project.workspace_id;
     scope.check(workspace, &definition).await?;
     let agent = body.project.decision_agent.as_deref();
     scope.asks(workspace, agent).await?;
-    let project = projects::create(&scope.pool, &body.project, &definition, &actor).await?;
+    let project = projects::create(&scope.pool, &body.project, &definition, &actor).await;
+    let project = project.map_err(error)?;
     Ok((StatusCode::CREATED, Json(json!({"project": project}))))
 }
 
@@ -212,18 +263,18 @@ pub async fn patch(
 ) -> AppResult<Reply> {
     let body = strict_body(body)?;
     if let Some(agent) = body.fields.get("decision_agent") {
-        let project = projects::find(&mut *scope.pool.acquire().await?, &id).await?;
+        let project = scope.project(&id).await?;
         scope.asks(&project.workspace_id, agent.as_str()).await?;
     }
     let expected = body.expected_revision;
-    let project = projects::patch(&scope.pool, &id, expected, body.fields, &actor).await?;
-    Ok(ok(json!({"project": project})))
+    let project = projects::patch(&scope.pool, &id, expected, body.fields, &actor).await;
+    Ok(ok(json!({"project": project.map_err(error)?})))
 }
 
 async fn current(scope: &Scope, id: &str) -> AppResult<pipelines::Revision> {
-    let mut conn = scope.pool.acquire().await?;
-    let project = projects::find(&mut conn, id).await?;
-    pipelines::get(&mut conn, id, project.pipeline_revision).await
+    let project = scope.project(id).await?;
+    let current = pipelines::get(&mut *scope.conn().await?, id, project.pipeline_revision).await;
+    current.map_err(error)
 }
 
 pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
@@ -231,13 +282,13 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> 
 }
 
 pub async fn revisions(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
-    let listed = pipelines::history(&scope.pool, &id).await?;
+    let listed = pipelines::history(&scope.pool, &id).await.map_err(error)?;
     Ok(ok(json!({"revisions": listed})))
 }
 
 pub async fn revision(scope: Scope, Path((id, n)): Path<(String, i64)>) -> AppResult<Reply> {
-    let found = pipelines::get(&mut *scope.pool.acquire().await?, &id, n).await?;
-    Ok(ok(json!({"pipeline": found})))
+    let found = pipelines::get(&mut *scope.conn().await?, &id, n).await;
+    Ok(ok(json!({"pipeline": found.map_err(error)?})))
 }
 
 #[derive(Deserialize)]
@@ -257,23 +308,20 @@ pub async fn save(
     body: Body<Save>,
 ) -> AppResult<Reply> {
     let body = strict_body(body)?;
-    let project = projects::find(&mut *scope.pool.acquire().await?, &id).await?;
+    let project = scope.project(&id).await?;
     scope.check(&project.workspace_id, &body.definition).await?;
-    if body.dry_run {
-        let revision = project.pipeline_revision;
-        return Ok(ok(json!({"dry_run": true, "revision": revision})));
-    }
     let reason = explained(&body.reason)?;
-    let (expected, definition) = (body.expected_revision, &body.definition);
-    let saved = pipelines::save(&scope.pool, &id, expected, definition, &actor, reason).await?;
-    Ok(ok(
-        json!({"dry_run": false, "revision": saved.pipeline_revision}),
-    ))
+    let (wanted, definition) = ((body.expected_revision, body.dry_run), &body.definition);
+    let saved = pipelines::save(&scope.pool, &id, wanted, definition, &actor, reason).await;
+    Ok(ok(json!({
+        "dry_run": body.dry_run, "revision": saved.map_err(error)?.pipeline_revision,
+        "moved_items": 0, "repinned_items": 0,
+    })))
 }
 
 fn explained(reason: &str) -> AppResult<&str> {
     match reason.trim() {
-        "" => Err(invalid("reason_missing", "이유를 적으세요.")),
+        "" => Err(error(invalid("reason_missing", "이유를 적으세요."))),
         reason => Ok(reason),
     }
 }
@@ -294,8 +342,9 @@ pub async fn stop(
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
     let workspaces = &scope.config.workspaces;
-    let stopped = control::stop(&scope.pool, workspaces, &id, body.mode, &actor, reason).await?;
-    Ok(ok(json!({"project": stopped.0, "cancel": stopped.1})))
+    let stopped = control::stop(&scope.pool, workspaces, &id, body.mode, &actor, reason).await;
+    let (project, cancel) = stopped.map_err(error)?;
+    Ok(ok(json!({"project": project, "cancel": cancel})))
 }
 
 #[derive(Deserialize)]
@@ -312,8 +361,8 @@ pub async fn resume(
 ) -> AppResult<Reply> {
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
-    let project = control::resume(&scope.pool, &id, &actor, reason).await?;
-    Ok(ok(json!({"project": project})))
+    let project = control::resume(&scope.pool, &id, &actor, reason).await;
+    Ok(ok(json!({"project": project.map_err(error)?})))
 }
 
 #[derive(Deserialize)]
@@ -333,11 +382,12 @@ pub async fn own(
     let reason = explained(&body.reason)?;
     let to = (&*stage, body.owner);
     if body.owner == Owner::Server {
-        evals::proven(&scope.pool, &scope.config.projects.judge_eval, &id, &stage).await?;
+        let proven = evals::proven(&scope.pool, &scope.config.projects.judge_eval, &id, &stage);
+        proven.await.map_err(error)?;
     }
     let workspaces = &scope.config.workspaces;
-    let project = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await?;
-    Ok(ok(json!({"project": project})))
+    let project = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await;
+    Ok(ok(json!({"project": project.map_err(error)?})))
 }
 
 #[derive(Deserialize)]
@@ -351,6 +401,6 @@ pub async fn shadow(
     Path(id): Path<String>,
     Query(query): Query<After>,
 ) -> AppResult<Reply> {
-    let listed = events::list(&scope.pool, &id, Some("would_start"), query.after).await?;
-    Ok(ok(json!({"events": listed})))
+    let listed = events::list(&scope.pool, &id, Some("would_start"), query.after).await;
+    Ok(ok(json!({"events": listed.map_err(error)?})))
 }

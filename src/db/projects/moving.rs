@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
 
+use super::error::Result;
 use super::events::record;
 use super::items::{self, Item};
 use super::runs::open;
 use super::{Control, Workspaces, conflict, fresh, invalid, lock, write};
 use crate::domain::pipeline::Executor;
-use crate::error::AppResult;
 use crate::utils::dag;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -40,7 +40,7 @@ fn split(
     released: &BTreeSet<&str>,
     ended: &BTreeSet<&str>,
     moved: &BTreeSet<&str>,
-) -> AppResult<Vec<(String, String)>> {
+) -> Result<Vec<(String, String)>> {
     let mut pulls: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut detached = Vec::new();
     for (item, needs) in edges {
@@ -72,7 +72,7 @@ pub async fn transfer(
     (from, id): (&str, &str),
     wanted: &Move,
     actor: &str,
-) -> AppResult<Moved> {
+) -> Result<Moved> {
     let to = &*wanted.to_project;
     if from == to || !wanted.dry_run && wanted.reason.trim().is_empty() {
         let rule = "다른 프로젝트와 옮기는 이유를 적으세요.";
@@ -138,6 +138,7 @@ pub async fn transfer(
         .execute(&mut *tx)
         .await?;
     let parents = sides.each_ref().map(|side| side.umbrella_issue);
+    let mut lead = None;
     for item in rows {
         let parent = item.issue_number.filter(|_| item.closes_issue).map(|issue| {
             json!({"repo": item.repo, "issue": issue, "from": parents[0], "to": parents[1]})
@@ -162,12 +163,13 @@ pub async fn transfer(
             return Err(refused.with_context("item", next.id));
         }
         open.save(&mut tx, actor).await?;
-        if next.id == id && !wanted.depends_on.is_empty() {
-            let mut needs = edges[id].clone();
-            needs.retain(|need| moved.contains(&**need));
-            needs.extend(wanted.depends_on.iter().cloned());
-            items::depend(&mut tx, &next, true, &needs).await?;
-        }
+        lead = lead.or((next.id == id).then_some(next));
+    }
+    if let Some(lead) = lead.filter(|_| !wanted.depends_on.is_empty()) {
+        let mut needs = edges[id].clone();
+        needs.retain(|need| moved.contains(&**need));
+        needs.extend(wanted.depends_on.iter().cloned());
+        items::depend(&mut tx, &lead, true, &needs).await?;
     }
     items::refresh(&mut tx, &uids, actor).await?;
     let moved: Vec<_> = moved.into_iter().map(str::to_owned).collect();

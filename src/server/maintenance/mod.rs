@@ -202,7 +202,7 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
             DAY,
             80,
             WorkerLocal,
-            crate::services::project_engine::sweep,
+            crate::services::project_engine::retention::sweep,
         ),
         job(
             "campaign.land_node_prune",

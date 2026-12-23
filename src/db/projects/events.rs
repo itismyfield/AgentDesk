@@ -5,7 +5,7 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::error::AppResult;
+use super::error::Result;
 
 const PAGE: i64 = 200;
 
@@ -33,7 +33,7 @@ pub async fn record(
     kind: &str,
     actor: &str,
     payload: Value,
-) -> AppResult<()> {
+) -> Result<()> {
     sqlx::query(
         "INSERT INTO project_events (project_id, item_uid, run_id, kind, actor, payload)
          VALUES ($1, $2, $3, $4, $5, $6)",
@@ -54,7 +54,7 @@ pub async fn list(
     project: &str,
     kind: Option<&str>,
     after: i64,
-) -> AppResult<Vec<Event>> {
+) -> Result<Vec<Event>> {
     let rows: Vec<Json<Event>> = sqlx::query_scalar(
         "SELECT to_jsonb(e) FROM project_events e
          WHERE project_id = $1 AND ($2::TEXT IS NULL OR kind = $2) AND seq > $3

@@ -9,9 +9,11 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::super::{AppState, domains};
+use super::error;
 use crate::config::{Config, set_agentdesk_root_for_test};
+use crate::db::projects::{conflict, invalid, missing};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::project_engine::sweep;
+use crate::services::project_engine::retention::sweep;
 
 #[cfg(unix)]
 mod loops;
@@ -83,7 +85,7 @@ impl Site {
             health_registry: None,
             cluster_instance_id: Some("here".into()),
         };
-        let app = domains::projects::router(state.clone()).with_state(state.clone());
+        let app = domains::admin::router(state.clone()).with_state(state.clone());
         Self {
             db,
             pool,
@@ -136,6 +138,29 @@ impl Site {
     }
 }
 
+#[test]
+fn a_store_error_answers_with_its_own_reason_and_context() {
+    for (refused, status, code) in [
+        (invalid("odd", "안 됩니다."), 422, "validation"),
+        (conflict("busy", "겹칩니다."), 409, "conflict"),
+        (missing("item", "a"), 404, "not_found"),
+    ] {
+        let refused = refused.with_context("move", json!({"with": ["a"]}));
+        let body = json!({"error": refused.message, "code": code, "context": refused.context});
+        let answer = error(refused);
+        assert_eq!(
+            (answer.status().as_u16(), answer.to_json_value()),
+            (status, body)
+        );
+    }
+    let answer = error(sqlx::Error::PoolClosed);
+    let body = json!({"error": "project store failed", "code": "database", "context": {}});
+    assert_eq!(
+        (answer.status().as_u16(), answer.to_json_value()),
+        (500, body)
+    );
+}
+
 #[tokio::test]
 async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     let site = Site::open().await;
@@ -186,7 +211,7 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     assert_eq!(site.done("PUT", path, save.clone()).await["revision"], 2);
     site.send("PUT", path, save)
         .await
-        .refused(409, "revision_conflict");
+        .refused(409, "pipeline_revision_conflict");
     let revisions = site.get("/projects/doc/pipeline/revisions").await;
     assert_eq!(revisions["revisions"].as_array().unwrap().len(), 2);
     let first = site.get("/projects/doc/pipeline/revisions/1").await;
@@ -194,6 +219,52 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     let tools = site.get("/workspaces/lab/tools").await;
     assert_eq!(tools["tools"]["paint"]["paid"]["usd"], 2.0);
     assert_eq!(site.get("/workspaces").await["workspaces"][0]["id"], "lab");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
+    let site = Site::open().await;
+    let project = json!({"id": "doc", "workspace_id": "lab", "name": "문서", "status": "active"});
+    let body = json!({"project": project, "pipeline": pipeline("checked")});
+    site.done("POST", "/projects", body).await;
+    let path = "/projects/doc/pipeline";
+    let save = |revision, dry_run| {
+        json!({
+            "definition": pipeline("batched"), "expected_revision": revision, "reason": "교체",
+            "dry_run": dry_run,
+        })
+    };
+    let preview = site.done("PUT", path, save(1, true)).await;
+    let impact = json!({"dry_run": true, "revision": 1, "moved_items": 0, "repinned_items": 0});
+    assert_eq!(preview, impact);
+    site.send("PUT", path, save(0, true))
+        .await
+        .refused(409, "pipeline_revision_conflict");
+    let (one, two) = tokio::join!(
+        site.send("PUT", path, save(1, false)),
+        site.send("PUT", path, save(1, false))
+    );
+    let (won, lost) = match one.status {
+        StatusCode::OK => (one, two),
+        _ => (two, one),
+    };
+    assert_eq!(won.json()["revision"], 2);
+    let lost = lost.refused(409, "pipeline_revision_conflict");
+    let current = json!({
+        "reason": "pipeline_revision_conflict", "expected_revision": 1, "current_revision": 2,
+        "current_actor": "lab-agent",
+    });
+    assert_eq!(lost["context"], current);
+    sqlx::query("UPDATE projects SET control = 'stopping'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    site.send("PUT", path, save(2, true))
+        .await
+        .refused(409, "project_stopping");
+    let revisions = site.get("/projects/doc/pipeline/revisions").await;
+    assert_eq!(revisions["revisions"].as_array().unwrap().len(), 2);
     site.close().await;
 }
 
@@ -217,6 +288,21 @@ async fn an_item_goes_from_creation_to_done_over_http_pg() {
     assert_eq!(
         (&ready["item"]["status"], &ready["item"]["board_stage"]),
         (&json!("ready"), &json!("land"))
+    );
+    let other = json!({"id": "docs", "workspace_id": "lab", "name": "문서"});
+    let other = json!({"project": other, "pipeline": pipeline("batched")});
+    site.done("POST", "/projects", other).await;
+    let guide = json!({"id": "guide", "title": "안내"});
+    site.done("POST", "/projects/docs/items", guide).await;
+    let needs = json!({"expected_revision": 2, "depends_on": ["guide"]});
+    let refused = site.send("PATCH", "/projects/code/items/fix", needs).await;
+    let refused = refused.refused(422, "dependency_in_other_project");
+    let way = json!({
+        "method": "POST", "path": "/api/projects/code/items/fix/move",
+        "body": {"to_project": "docs", "with": [], "dry_run": true}});
+    assert_eq!(
+        (&refused["code"], &refused["context"]["move"]),
+        (&json!("validation"), &way)
     );
     let next = site.get("/projects/code/next?owner=coord").await;
     assert_eq!(next["next"][0]["stage_id"], "land");

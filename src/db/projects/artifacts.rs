@@ -1,7 +1,7 @@
 use serde::Serialize;
 use sqlx::{FromRow, PgPool};
 
-use crate::error::AppResult;
+use super::error::Result;
 
 #[derive(Clone, Debug, FromRow, Serialize)]
 pub struct Stored {
@@ -12,7 +12,7 @@ pub struct Stored {
     pub name: String,
 }
 
-pub async fn put(pool: &PgPool, new: &Stored) -> AppResult<Stored> {
+pub async fn put(pool: &PgPool, new: &Stored) -> Result<Stored> {
     let stored = sqlx::query_as(
         "INSERT INTO artifacts (hash, node_id, bytes, media_type, name) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (hash) DO UPDATE SET created_at = NOW()
@@ -28,14 +28,14 @@ pub async fn put(pool: &PgPool, new: &Stored) -> AppResult<Stored> {
     Ok(stored)
 }
 
-pub async fn get(pool: &PgPool, hash: &str) -> AppResult<Option<Stored>> {
+pub async fn get(pool: &PgPool, hash: &str) -> Result<Option<Stored>> {
     let stored = sqlx::query_as(
         "SELECT hash, node_id, bytes, media_type, name FROM artifacts WHERE hash = $1",
     );
     Ok(stored.bind(hash).fetch_optional(pool).await?)
 }
 
-pub async fn forget(pool: &PgPool, days: i32) -> AppResult<()> {
+pub async fn forget(pool: &PgPool, days: i32) -> Result<()> {
     sqlx::query(
         "WITH kept AS (
              SELECT DISTINCT hash #>> '{}' AS hash
@@ -53,7 +53,7 @@ pub async fn forget(pool: &PgPool, days: i32) -> AppResult<()> {
     Ok(())
 }
 
-pub async fn known(pool: &PgPool, hashes: &[String]) -> AppResult<Vec<String>> {
+pub async fn known(pool: &PgPool, hashes: &[String]) -> Result<Vec<String>> {
     let known = sqlx::query_scalar("SELECT hash FROM artifacts WHERE hash = ANY($1)");
     Ok(known.bind(hashes).fetch_all(pool).await?)
 }

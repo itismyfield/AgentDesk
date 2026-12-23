@@ -1,3 +1,4 @@
+use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Duration, Utc};
 use poise::serenity_prelude::{
     AutoArchiveDuration, ChannelId, ChannelType, CreateThread, EditThread, Error, Http, StatusCode,
@@ -7,11 +8,10 @@ use sqlx::PgPool;
 
 use super::{Engine, end, excused, mark, work};
 use crate::config::Config;
+use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
-use crate::db::projects::{Control, invalid};
 use crate::db::turns;
 use crate::domain::pipeline::{Candidate, Kind, Outcome, Run, State};
-use crate::error::{AppError, AppResult};
 use crate::services::discord::internal_api;
 use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
 use crate::services::routines::provider_choice::{
@@ -20,7 +20,6 @@ use crate::services::routines::provider_choice::{
 
 pub(super) const THREADS: &str = "threads";
 const START_MINUTES: i64 = 10;
-const NO_TURN: &str = "no active turn found";
 
 fn origin(run: &Run) -> String {
     match run.evidence["turn"].as_u64().unwrap_or_default() {
@@ -33,43 +32,36 @@ fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
 }
 
-fn failed(error: impl std::fmt::Display) -> AppError {
-    invalid("thread_unavailable", error.to_string())
-}
-
 pub(super) async fn parent_of(
     pool: &PgPool,
     agent: &str,
     by: Option<&str>,
-) -> AppResult<(String, u64)> {
+) -> Result<(String, u64)> {
     let choice = ProviderChoice {
         provider: by.map(str::to_owned),
         ..ProviderChoice::default()
     };
-    let channels = AgentProviderChannels::load(pool, agent)
-        .await
-        .map_err(failed)?;
-    let route = channels.route(agent, &choice).map_err(failed)?;
-    let parent = channel_snowflake(&route.channel).ok_or_else(|| failed(&route.channel))?;
+    let channels = AgentProviderChannels::load(pool, agent).await?;
+    let route = channels.route(agent, &choice)?;
+    let parent = channel_snowflake(&route.channel).with_context(|| route.channel.clone())?;
     Ok((route.provider.as_str().to_owned(), parent))
 }
 
-async fn opened(http: &Http, parent: ChannelId, known: Option<u64>, name: &str) -> AppResult<u64> {
+async fn opened(http: &Http, parent: ChannelId, known: Option<u64>, name: &str) -> Result<u64> {
     if let Some(known) = known {
         let awake = EditThread::new().archived(false).locked(false);
         match ChannelId::new(known).edit_thread(http, awake).await {
             Ok(_) => return Ok(known),
             Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => {}
-            Err(error) => return Err(failed(error)),
+            Err(error) => return Err(error.into()),
         }
     }
     let new = CreateThread::new(name.chars().take(100).collect::<String>())
         .kind(ChannelType::PublicThread)
         .auto_archive_duration(AutoArchiveDuration::OneDay);
-    let thread = parent.create_thread(http, new).await.map_err(failed)?;
-    if thread.parent_id != Some(parent) || thread.kind != ChannelType::PublicThread {
-        return Err(failed("thread does not match its parent and public type"));
-    }
+    let thread = parent.create_thread(http, new).await?;
+    let ours = thread.parent_id == Some(parent) && thread.kind == ChannelType::PublicThread;
+    ensure!(ours, "thread does not match its parent and public type");
     Ok(thread.id.get())
 }
 
@@ -95,7 +87,7 @@ impl Engine {
         run: &Run,
         by: &Candidate,
         slots: &mut usize,
-    ) -> AppResult<()> {
+    ) -> Result<()> {
         let evidence = &run.evidence;
         if evidence["cancel"] == true {
             return self.hush(config, run, by).await;
@@ -141,21 +133,18 @@ impl Engine {
         .await
     }
 
-    async fn over(&self, run: &Run, by: &Candidate) -> AppResult<bool> {
+    async fn over(&self, run: &Run, by: &Candidate) -> Result<bool> {
         let agent = by.agent.as_deref().unwrap_or_default();
         let threads: Vec<_> = thread_of(run).iter().map(u64::to_string).collect();
         let receipt = turns::find_origin_receipt(&self.pool, &origin(run), agent, &threads).await;
-        Ok(receipt.map_err(failed)?.is_some())
+        Ok(receipt?.is_some())
     }
 
-    async fn hush(&self, config: &Config, run: &Run, by: &Candidate) -> AppResult<()> {
+    async fn hush(&self, config: &Config, run: &Run, by: &Candidate) -> Result<()> {
         let over = match thread_of(run) {
             None => true,
             Some(_) if self.over(run, by).await? => true,
-            Some(thread) => {
-                let cancelled = internal_api::cancel_channel_turn(&thread.to_string()).await;
-                cancelled.is_err_and(|error| error.starts_with(NO_TURN))
-            }
+            Some(thread) => internal_api::end_channel_turn(thread).await == Ok(false),
         };
         match over {
             true => end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await,
@@ -163,21 +152,12 @@ impl Engine {
         }
     }
 
-    async fn speak(
-        &self,
-        config: &Config,
-        open: &Open,
-        run: &Run,
-        by: &Candidate,
-    ) -> AppResult<()> {
+    async fn speak(&self, config: &Config, open: &Open, run: &Run, by: &Candidate) -> Result<()> {
         let (Some(bots), Some(agent)) = (&self.bots, by.agent.as_deref()) else {
             return Ok(());
         };
         let (provider, parent) = parent_of(&self.pool, agent, Some(&by.provider)).await?;
-        let target = bots
-            .input_target(&provider, parent, true)
-            .await
-            .map_err(failed)?;
+        let target = bots.input_target(&provider, parent, true).await?;
         let mut run = run.clone();
         if run.state == State::Reserved {
             let (workspaces, seats) = (&config.workspaces, &config.projects.resources);

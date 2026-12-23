@@ -143,19 +143,13 @@ fn owned<T>(
     send(&format!("/api/decisions/{id}"), &capability)
 }
 
-pub(super) fn read_body(path: &str) -> Result<Value, String> {
-    let text = match path {
-        "-" => std::io::read_to_string(std::io::stdin()),
-        path => std::fs::read_to_string(path),
-    };
-    let text = text.map_err(|error| format!("decision ask: cannot read {path}: {error}"))?;
-    let mut body: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("decision ask: {path} is not JSON: {error}"))?;
+fn read_body(path: &str) -> Result<Value, String> {
+    let mut body = super::utils::read_json(path, "decision ask")?;
     crate::services::discord::decisions::images::upload(&mut body, std::path::Path::new("."))?;
     Ok(body)
 }
 
-pub(super) fn print(reply: &Value) {
+fn print(reply: &Value) {
     let pretty = serde_json::to_string_pretty(reply).unwrap_or_else(|_| reply.to_string());
     println!("{pretty}");
 }

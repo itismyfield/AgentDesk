@@ -27,8 +27,8 @@ struct Lab {
     pipelines: Value,
 }
 
-fn reason(error: &AppError) -> &str {
-    error.context()["reason"].as_str().unwrap()
+fn reason(error: &ProjectError) -> &str {
+    error.context["reason"].as_str().unwrap()
 }
 
 fn made(value: Value) -> Value {
@@ -68,7 +68,7 @@ impl Lab {
             .unwrap()
     }
 
-    async fn add(&self, project: &str, id: &str, needs: &[&str]) -> AppResult<Item> {
+    async fn add(&self, project: &str, id: &str, needs: &[&str]) -> Result<Item> {
         let input = json!({
             "id": id, "title": id, "body": "본문", "priority": "1", "depends_on": needs,
             "acceptance": [{"id": "done", "text": "된다"}],
@@ -109,7 +109,7 @@ impl Lab {
         runs
     }
 
-    async fn take(&self, id: Uuid) -> AppResult<Vec<Run>> {
+    async fn take(&self, id: Uuid) -> Result<Vec<Run>> {
         consume(&self.pool, &self.workspaces, &self.seats, id, "node").await
     }
 

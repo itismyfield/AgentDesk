@@ -57,7 +57,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | `target/` (Cargo build outputs)           | 30 days since last access                   | `cargo sweep --time 30`; 50 GB escape hatch                  | `storage.target_sweep`            | Monthly  |
 | `~/.adk/release/worktrees/<id>/`          | While a live host pane or the channel's latest resumable session (30 days) uses it | `git worktree remove --force` + `rm -rf` on orphans           | `storage.worktree_orphan_sweep`   | Hourly   |
 | `artifacts/` files and PG `artifacts` rows of project runs | 14 days after the last upload, and only while no run or item input of a project that is not archived names the hash | Delete the row, then files without a row | `storage.project_files` | Daily |
-| `project-runs/*.log` (lock and stderr of a project tool call) | Until the run settles; 14 days when its server died | Delete files older than the window | `storage.project_files` | Daily |
+| `project-runs/*.log` (lock and stderr of a project tool call) | 14 days after the last call | Delete files older than the window | `storage.project_files` | Daily |
 | `logs/adk-hang-*.txt` (hang diagnostics)  | 14 days                                     | Delete files older than the window                           | `storage.hang_dump_cleanup`       | Weekly   |
 | `runtime/doctor/startup/<boot>.{json,lock}` | 7 days, and only once written before the body census window (`coverage_start` of the published journal header); an unreadable window keeps every record | Delete files other than the current boot's | `storage.tmp_pipeline_sweep` | Daily |
 | PG `message_outbox` (status='sent')       | 7 days                                      | `DELETE`                                                     | `storage.db_retention`            | Weekly   |
@@ -231,7 +231,7 @@ and link it from the tracking issue.
 ```
 # Storage Retention Observation Report — <YYYY-MM-DD>
 
-- Host: <mac-mini | mac-book | ...>
+- Host: <node-a | node-b | ...>
 - Deploy commit: <sha>
 - Initial cleanup commit: <sha>
 - Report window start: <YYYY-MM-DD HH:MM KST>

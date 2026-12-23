@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use anyhow::{Error, Result, bail};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -7,12 +8,10 @@ use sqlx::PgPool;
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use super::{GhLabel, parse_repo_owner_name};
 use crate::db::projects::control::{self, Action};
 use crate::db::projects::items::{self, Item, ItemInput, Priority};
 use crate::db::projects::{self, Project, ProjectStatus, Workspaces, pipelines};
 use crate::domain::pipeline::{Criterion, ItemStatus, Stage};
-use crate::error::{AppError, AppResult};
 use crate::github::GitHubAdapter;
 
 const ACTOR: &str = "github-sync";
@@ -47,7 +46,7 @@ struct Child {
     body: String,
     state: String,
     repository: Repository,
-    labels: Nodes<GhLabel>,
+    labels: Nodes<Value>,
     comments: Nodes<Comment>,
     timeline_items: Nodes<Change>,
 }
@@ -79,10 +78,10 @@ impl Child {
         self.labels
             .nodes
             .iter()
-            .find_map(|label| match &*label.name {
-                "priority:P0" => Some(Priority::Now),
-                "priority:P1" => Some(Priority::Normal),
-                "priority:P2" => Some(Priority::Later),
+            .find_map(|label| match label["name"].as_str() {
+                Some("priority:P0") => Some(Priority::Now),
+                Some("priority:P1") => Some(Priority::Normal),
+                Some("priority:P2") => Some(Priority::Later),
                 _ => None,
             })
     }
@@ -108,7 +107,7 @@ async fn graphql(
     adapter: &dyn GitHubAdapter,
     query: &str,
     fields: &[(&str, String)],
-) -> AppResult<Value> {
+) -> Result<Value> {
     let mut args = vec!["api".to_owned(), "graphql".to_owned(), "-f".to_owned()];
     args.push(format!("query={query}"));
     for (name, value) in fields {
@@ -116,22 +115,16 @@ async fn graphql(
         args.extend([flag.to_owned(), format!("{name}={value}")]);
     }
     let late = "github sub-issue call timed out".to_owned();
-    let answer = adapter.run_async(args, CALL_LIMIT, late).await?;
-    let mut answer: Value =
-        serde_json::from_str(&answer).map_err(|error| AppError::internal(error.to_string()))?;
+    let answer = adapter.run_async(args, CALL_LIMIT, late).await;
+    let mut answer: Value = serde_json::from_str(&answer.map_err(Error::msg)?)?;
     match answer.get("errors") {
-        Some(errors) => Err(AppError::internal(errors.to_string())),
+        Some(errors) => bail!("{errors}"),
         None => Ok(answer["data"].take()),
     }
 }
 
-async fn issue(
-    adapter: &dyn GitHubAdapter,
-    query: &str,
-    repo: &str,
-    number: i64,
-) -> AppResult<Value> {
-    let (owner, name) = parse_repo_owner_name(repo)?;
+async fn issue(adapter: &dyn GitHubAdapter, query: &str, repo: &str, number: i64) -> Result<Value> {
+    let (owner, name) = repo.split_once('/').unwrap_or_default();
     let fields = [
         ("owner", owner.to_owned()),
         ("name", name.to_owned()),
@@ -146,7 +139,7 @@ pub(super) async fn sync_sub_issues(
     repo: &str,
     adapter: &dyn GitHubAdapter,
     workspaces: &Workspaces,
-) -> AppResult<()> {
+) -> Result<()> {
     move_parents(pool, repo, adapter).await?;
     for project in projects::list(pool).await? {
         let here = project
@@ -158,8 +151,7 @@ pub(super) async fn sync_sub_issues(
             continue;
         };
         let mut listed = issue(adapter, CHILDREN, repo, umbrella).await?;
-        let children: Nodes<Child> = serde_json::from_value(listed["subIssues"].take())
-            .map_err(|error| AppError::internal(error.to_string()))?;
+        let children: Nodes<Child> = serde_json::from_value(listed["subIssues"].take())?;
         for child in children.nodes {
             if let Err(error) = follow(pool, workspaces, &project, &child).await {
                 let (project, issue) = (&project.id, child.number);
@@ -175,7 +167,7 @@ async fn follow(
     workspaces: &Workspaces,
     project: &Project,
     child: &Child,
-) -> AppResult<()> {
+) -> Result<()> {
     let repo = &child.repository.name_with_owner;
     let items: Vec<Json<Item>> = sqlx::query_scalar(
         "SELECT to_jsonb(i) FROM project_items i
@@ -198,9 +190,8 @@ async fn follow(
             priority: child.priority(),
             ..ItemInput::default()
         };
-        return items::create(pool, &project.id, input, ACTOR)
-            .await
-            .map(drop);
+        items::create(pool, &project.id, input, ACTOR).await?;
+        return Ok(());
     }
     for Json(item) in items {
         let at = (&*item.project_id, &*item.id);
@@ -222,7 +213,8 @@ async fn follow(
             _ if item.id == own => {
                 let changes = changes(&item, child);
                 if !changes.is_empty() {
-                    items::patch(pool, at, item.revision, changes, ACTOR).await?;
+                    let from = item.revision;
+                    control::patch(pool, workspaces, at, from, changes, ACTOR).await?;
                 }
                 continue;
             }
@@ -251,7 +243,7 @@ fn changes(item: &Item, child: &Child) -> Map<String, Value> {
     changes
 }
 
-async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> AppResult<bool> {
+async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> Result<bool> {
     let closed = child
         .changed("ClosedEvent")
         .filter(|by| by.closer.is_none());
@@ -270,12 +262,7 @@ async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> AppResult<bool>
     Ok(!calling)
 }
 
-async fn restart(
-    pool: &PgPool,
-    workspaces: &Workspaces,
-    item: &Item,
-    child: &Child,
-) -> AppResult<()> {
+async fn restart(pool: &PgPool, workspaces: &Workspaces, item: &Item, child: &Child) -> Result<()> {
     let Some(reopened) = child.changed("ReopenedEvent") else {
         return Ok(());
     };
@@ -306,12 +293,11 @@ async fn restart(
     };
     let at = (&*item.project_id, &*item.id);
     control::act(pool, workspaces, at, &redo, ACTOR).await?;
-    control::repin(pool, workspaces, at, ACTOR, REOPENED)
-        .await
-        .map(drop)
+    control::repin(pool, workspaces, at, ACTOR, REOPENED).await?;
+    Ok(())
 }
 
-async fn move_parents(pool: &PgPool, repo: &str, adapter: &dyn GitHubAdapter) -> AppResult<()> {
+async fn move_parents(pool: &PgPool, repo: &str, adapter: &dyn GitHubAdapter) -> Result<()> {
     let moved: Vec<(Uuid, Value, Option<String>, Option<i64>)> = sqlx::query_as(
         "SELECT i.uid, i.pending_parent, p.repo, p.umbrella_issue
          FROM project_items i JOIN projects p ON p.id = i.project_id

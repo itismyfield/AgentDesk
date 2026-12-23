@@ -184,3 +184,64 @@ async fn only_the_holder_of_a_run_settles_it_once_pg() {
     );
     lab.close().await;
 }
+
+#[tokio::test]
+async fn a_server_batch_leaves_out_what_the_coordinator_holds_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    lab.project("help", "batched").await;
+    let (pool, workspaces) = (&lab.pool, &lab.workspaces);
+    own(pool, workspaces, "help", ("land", Owner::Coord), ME, "시험")
+        .await
+        .unwrap();
+    let theirs = lab.add("help", "b", &[]).await.unwrap().uid;
+    let theirs = claim(pool, workspaces, theirs, ("land", ""), ME).await;
+    let theirs = theirs.unwrap().id;
+    let ours = lab.add("code", "a", &[]).await.unwrap().uid;
+    let ours = lab.plan(ours).await.1.remove(0).id;
+    let batch = lab.take(ours).await.unwrap();
+    assert_eq!(batch.iter().map(|run| run.id).collect::<Vec<_>>(), [ours]);
+    let refused = lab.take(theirs).await.unwrap_err();
+    assert_eq!(reason(&refused), "stage_owned_by_coord");
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_wait_reported_after_a_stop_closes_instead_of_holding_the_stop_pg() {
+    let lab = Lab::new().await;
+    lab.project("film", "video").await;
+    let (pool, workspaces) = (&lab.pool, &lab.workspaces);
+    for (index, mode) in [StopMode::Finish, StopMode::Immediate]
+        .into_iter()
+        .enumerate()
+    {
+        let uid = lab
+            .add("film", &format!("ep{index}"), &[])
+            .await
+            .unwrap()
+            .uid;
+        let running = lab.start(uid, "story", "").await;
+        stop(pool, workspaces, "film", mode, ME, "시험")
+            .await
+            .unwrap();
+        let later = json!({"status": "pending", "started": false, "check_after_s": 0});
+        lab.report(&running, later).await;
+        let closed = get(pool, running.id).await.unwrap().outcome;
+        assert_eq!(closed, Some(Outcome::Cancelled));
+        resume(pool, "film", ME, "시험").await.unwrap();
+    }
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_tool_whose_folder_moved_is_not_started_from_an_old_reservation_pg() {
+    let mut lab = Lab::new().await;
+    lab.project("film", "video").await;
+    let uid = lab.add("film", "ep", &[]).await.unwrap().uid;
+    let reserved = lab.plan(uid).await.1.remove(0);
+    let lab_tools = lab.workspaces.get_mut("lab").unwrap();
+    lab_tools.tools_dir = "~/tools/elsewhere".to_owned();
+    let refused = lab.take(reserved.id).await.unwrap_err();
+    assert_eq!(reason(&refused), "tool_changed");
+    lab.close().await;
+}

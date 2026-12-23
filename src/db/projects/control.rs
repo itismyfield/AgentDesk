@@ -1,24 +1,16 @@
-use serde_json::json;
-use sqlx::{PgConnection, PgPool};
+use serde_json::{Map, Value, json};
+use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::error::Result;
 use super::events::record;
-use super::runs::{Open, change, open};
+use super::items::{Item, ItemInput};
+use super::runs::{Open, busy, change, close_down, open};
 use super::{
-    Control, Project, StopMode, Workspaces, conflict, find, invalid, items, lock, missing,
-    pipelines, write,
+    Control, Project, StopMode, Workspaces, conflict, find, fresh, invalid, items, lock, missing,
+    overlaid, pipelines, write,
 };
 use crate::domain::pipeline::{Executor, ItemStatus, Owner, Plan, Run};
-use crate::error::AppResult;
-
-async fn busy(conn: &mut PgConnection, project: &str) -> AppResult<Vec<Uuid>> {
-    let rows = sqlx::query_scalar(
-        "SELECT uid FROM project_items i WHERE project_id = $1 AND EXISTS (
-             SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
-         ORDER BY uid",
-    );
-    Ok(rows.bind(project).fetch_all(conn).await?)
-}
 
 pub async fn stop(
     pool: &PgPool,
@@ -27,7 +19,7 @@ pub async fn stop(
     mode: StopMode,
     actor: &str,
     reason: &str,
-) -> AppResult<(Project, Vec<Uuid>)> {
+) -> Result<(Project, Vec<Uuid>)> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
     let hurried = (project.stop_mode, mode) == (Some(StopMode::Finish), StopMode::Immediate);
@@ -54,42 +46,7 @@ pub async fn stop(
     Ok((find(&mut *pool.acquire().await?, id).await?, cancel))
 }
 
-pub async fn sessions(conn: &mut PgConnection, project: &str) -> AppResult<Vec<String>> {
-    let rows = sqlx::query_scalar(
-        "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
-         JOIN sessions s ON r.evidence->>'thread_id' IN (s.thread_channel_id, s.channel_id)
-         WHERE i.project_id = $1 AND s.status NOT IN ('disconnected', 'aborted')",
-    );
-    Ok(rows.bind(project).fetch_all(conn).await?)
-}
-
-pub async fn close_down(pool: &PgPool, id: &str) -> AppResult<()> {
-    let project = find(&mut *pool.acquire().await?, id).await?;
-    if project.control != Control::Stopping {
-        return Ok(());
-    }
-    let mut tx = pool.begin().await?;
-    let mut project = lock(&mut tx, id).await?;
-    let busy = busy(&mut tx, id).await?;
-    let sessions = sessions(&mut tx, id).await?;
-    if project.control != Control::Stopping || !busy.is_empty() || !sessions.is_empty() {
-        return Ok(());
-    }
-    project.control = Control::Stopped;
-    write(&mut tx, &project).await?;
-    record(
-        &mut tx,
-        project.at(),
-        "project_stopped",
-        "server",
-        json!({}),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-pub async fn resume(pool: &PgPool, id: &str, actor: &str, reason: &str) -> AppResult<Project> {
+pub async fn resume(pool: &PgPool, id: &str, actor: &str, reason: &str) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
     if project.control != Control::Stopped {
@@ -118,7 +75,7 @@ pub async fn own(
     (stage, owner): (&str, Owner),
     actor: &str,
     reason: &str,
-) -> AppResult<Project> {
+) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
     project.editable()?;
@@ -147,6 +104,44 @@ pub async fn own(
     Ok(project)
 }
 
+pub async fn patch(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    (project, id): (&str, &str),
+    expected: i64,
+    patch: Map<String, Value>,
+    actor: &str,
+) -> Result<Item> {
+    let mut tx = pool.begin().await?;
+    let project = lock(&mut tx, project).await?;
+    project.editable()?;
+    let uid = items::uid(&mut tx, &project.id, id).await?;
+    let item = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);
+    fresh(expected, item.revision)?;
+    let changes = json!({"changes": patch, "pinned": item.pinned_spec.is_some()});
+    let rewired = patch.contains_key("depends_on");
+    let (input, mut next): (ItemInput, Item) = overlaid(&item, patch)?;
+    items::valid(&mut tx, &project, &input).await?;
+    if input.id != item.id {
+        return Err(invalid("item_invalid", "ID는 만든 뒤에 바꾸지 않습니다."));
+    }
+    if rewired {
+        items::depend(&mut tx, &item, true, &input.depends_on).await?;
+    }
+    next.revision += 1;
+    items::write(&mut tx, &next).await?;
+    record(&mut tx, item.at(), "item_changed", actor, changes).await?;
+    items::refresh(&mut tx, &[uid], actor).await?;
+    if rewired {
+        let mut open = open(&mut tx, uid, true, workspaces).await?;
+        open.case.release(|run| run.executor == Executor::Decision);
+        open.save(&mut tx, actor).await?;
+    }
+    let next = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);
+    tx.commit().await?;
+    Ok(next)
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -171,7 +166,7 @@ impl Action {
         }
     }
 
-    fn apply(&self, open: &mut Open) -> AppResult<Vec<Uuid>> {
+    fn apply(&self, open: &mut Open) -> Result<Vec<Uuid>> {
         open.project.editable()?;
         let started = open.item.pipeline_revision_id.is_some();
         match self {
@@ -202,7 +197,7 @@ pub async fn act(
     (project, item): (&str, &str),
     action: &Action,
     actor: &str,
-) -> AppResult<Vec<Uuid>> {
+) -> Result<Vec<Uuid>> {
     if action.reason().trim().is_empty() {
         return Err(invalid("reason_missing", "이유를 적으세요."));
     }
@@ -221,7 +216,7 @@ pub async fn repin(
     (project, item): (&str, &str),
     actor: &str,
     reason: &str,
-) -> AppResult<Plan> {
+) -> Result<Plan> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
     project.editable()?;

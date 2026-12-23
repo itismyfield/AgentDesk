@@ -5,10 +5,10 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use super::error::{ProjectError, Result};
 use super::events::record;
-use super::{Project, fresh, invalid, lock, missing, write};
+use super::{Project, conflict, invalid, lock, missing, revise, write};
 use crate::domain::pipeline::{Definition, Problem};
-use crate::error::{AppError, AppResult};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Revision {
@@ -22,38 +22,16 @@ pub struct Revision {
     pub created_at: DateTime<Utc>,
 }
 
-pub fn refused(problems: Vec<Problem>) -> AppError {
+pub fn refused(problems: Vec<Problem>) -> ProjectError {
     let refused = invalid("pipeline_invalid", "정의에 고칠 곳이 있습니다.");
     refused.with_context("problems", problems)
 }
 
-pub fn parse(source: &Value) -> AppResult<Definition> {
+pub fn parse(source: &Value) -> Result<Definition> {
     Definition::parse(source).map_err(refused)
 }
 
-pub(super) async fn insert(
-    conn: &mut PgConnection,
-    project: &Project,
-    definition: &Value,
-    actor: &str,
-    reason: &str,
-) -> AppResult<()> {
-    sqlx::query(
-        "INSERT INTO project_pipeline_revisions (id, project_id, revision, definition, actor, reason)
-         VALUES ($1, $2, $3, $4, $5, $6)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(&project.id)
-    .bind(project.pipeline_revision)
-    .bind(definition)
-    .bind(actor)
-    .bind(reason)
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-pub async fn get(conn: &mut PgConnection, project: &str, revision: i64) -> AppResult<Revision> {
+pub async fn get(conn: &mut PgConnection, project: &str, revision: i64) -> Result<Revision> {
     let row: Option<Json<Revision>> = sqlx::query_scalar(
         "SELECT to_jsonb(r) FROM project_pipeline_revisions r
          WHERE project_id = $1 AND revision = $2",
@@ -66,12 +44,12 @@ pub async fn get(conn: &mut PgConnection, project: &str, revision: i64) -> AppRe
         .ok_or_else(|| missing("revision", revision))
 }
 
-pub(super) async fn current(conn: &mut PgConnection, project: &Project) -> AppResult<Definition> {
+pub(super) async fn current(conn: &mut PgConnection, project: &Project) -> Result<Definition> {
     let row = get(conn, &project.id, project.pipeline_revision).await?;
     parse(&row.definition)
 }
 
-pub async fn history(pool: &PgPool, project: &str) -> AppResult<Vec<Revision>> {
+pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
     let rows: Vec<Json<Revision>> = sqlx::query_scalar(
         "SELECT to_jsonb(r) - 'definition' FROM project_pipeline_revisions r
          WHERE project_id = $1 ORDER BY revision DESC",
@@ -85,17 +63,30 @@ pub async fn history(pool: &PgPool, project: &str) -> AppResult<Vec<Revision>> {
 pub async fn save(
     pool: &PgPool,
     project: &str,
-    expected: i64,
+    (expected, dry_run): (i64, bool),
     definition: &Value,
     actor: &str,
     reason: &str,
-) -> AppResult<Project> {
+) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, project).await?;
     project.editable()?;
-    fresh(expected, project.pipeline_revision)?;
+    if expected != project.pipeline_revision {
+        let current = get(&mut tx, &project.id, project.pipeline_revision).await?;
+        let changed = conflict(
+            "pipeline_revision_conflict",
+            "정의가 그사이 바뀌었습니다. 다시 읽고 고치세요.",
+        );
+        return Err(changed
+            .with_context("expected_revision", expected)
+            .with_context("current_revision", current.revision)
+            .with_context("current_actor", current.actor));
+    }
+    if dry_run {
+        return Ok(project);
+    }
     project.pipeline_revision += 1;
-    insert(&mut tx, &project, definition, actor, reason).await?;
+    revise(&mut tx, &project, definition, actor, reason).await?;
     write(&mut tx, &project).await?;
     let saved = json!({"revision": project.pipeline_revision, "reason": reason});
     record(&mut tx, project.at(), "pipeline_saved", actor, saved).await?;

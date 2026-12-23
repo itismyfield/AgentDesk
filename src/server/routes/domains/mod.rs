@@ -5,5 +5,4 @@ pub(super) mod analytics;
 pub(super) mod integrations;
 pub(super) mod onboarding;
 pub(super) mod ops;
-pub(super) mod projects;
 pub(super) mod runtime;

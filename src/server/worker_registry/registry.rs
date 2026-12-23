@@ -415,7 +415,8 @@ impl SupervisedWorkerRegistry {
             }
             ServerWorkerId::ProjectPlanner | ServerWorkerId::ProjectRunner => {
                 use crate::services::discord::{decisions, pg_wakeup};
-                use crate::services::project_engine::{Engine, Runner, planner_loop, runner_loop};
+                use crate::services::project_engine::planner::{planner_loop, runner_loop};
+                use crate::services::project_engine::{Engine, tool::Runner};
                 use crate::services::routines::discord_port::RoutineBotHttpPort;
 
                 let Some(pool) = self.pg_pool.as_deref().cloned() else {

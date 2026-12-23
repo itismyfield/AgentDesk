@@ -5,9 +5,8 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::client::{LOCAL_POST_READ, api_base, get_local_with, post_local_with, put_local_file};
-use super::decision::{print, read_body};
-use super::utils::{encode_url_component, reply_error};
+use super::client::transport::{LOCAL_POST_READ, get_local_with, post_local_with, put_local_file};
+use super::utils::{encode_url_component, read_json, reply_error};
 
 const AGENT: &str = "x-agent-id";
 
@@ -67,9 +66,9 @@ enum ArtifactCommand {
     },
 }
 
-pub(crate) fn run(args: ProjectArgs) -> Result<(), String> {
-    let (status, reply) = send(&api_base(), args)?;
-    print(&reply);
+pub(crate) fn run(base: &str, args: ProjectArgs) -> Result<(), String> {
+    let (status, reply) = send(base, args)?;
+    println!("{reply:#}");
     match status {
         200..300 => Ok(()),
         status => Err(reply_error(&reply, "project", status)),
@@ -90,7 +89,7 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
             file,
         }) => {
             let path = format!("/api/project-runs/{id}/result");
-            let body = json!({"token": token, "report": read_body(&file)?});
+            let body = json!({"token": token, "report": read_json(&file, "project run")?});
             post_local_with(base, &path, &body, read, Some((AGENT, &agent)))
         }
         ProjectCommand::Artifact(ArtifactCommand::Put { agent, media, file }) => {
@@ -113,7 +112,7 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
         } => {
             let [project, item] = [&project, &item].map(|id| encode_url_component(id));
             let path = format!("/api/projects/{project}/items/{item}/ask");
-            let mut body = read_body(&file)?;
+            let mut body = read_json(&file, "project ask")?;
             body["stage"] = stage.into();
             body["key"] = key.into();
             post_local_with(base, &path, &body, read, Some((AGENT, &agent)))

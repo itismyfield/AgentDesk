@@ -1,12 +1,12 @@
+use anyhow::Result;
 use chrono::Duration;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{end, mark, tool, work};
+use super::{end, mark, submit, work};
 use crate::config::Config;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{Case, Outcome, OutputKind, Run, State, Work};
-use crate::error::AppResult;
 
 const UNREACHED_S: i64 = 60;
 
@@ -23,7 +23,7 @@ fn base<'a>(case: &'a Case, run: &'a Run) -> Option<&'a str> {
     own.or_else(|| run.input.refs.iter().find_map(|by| given(by.run_id)))
 }
 
-pub(super) async fn input(pool: &PgPool, open: &Open, run: &Run) -> AppResult<Value> {
+pub(super) async fn input(pool: &PgPool, open: &Open, run: &Run) -> Result<Value> {
     let (case, item, by) = (&open.case, &open.item, run.agent());
     let accounts: Value = sqlx::query_scalar(
         "SELECT jsonb_build_object(
@@ -68,7 +68,7 @@ pub(super) async fn settle(
     open: &Open,
     run: &Run,
     report: Option<&Value>,
-) -> AppResult<()> {
+) -> Result<()> {
     let Some(report) = report else {
         return mark(pool, config, run, |run, now| {
             run.state = State::Unknown;
@@ -106,7 +106,7 @@ pub(super) async fn settle(
         })
         .await?;
     }
-    match tool::submit(pool, config, run, report).await? {
+    match submit(pool, config, run, report).await? {
         None => Ok(()),
         Some(why) if cancel => end(pool, config, run, Outcome::Cancelled, &why).await,
         Some(why) if asked => end(pool, config, run, Outcome::Errored, &why).await,

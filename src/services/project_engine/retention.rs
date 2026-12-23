@@ -4,6 +4,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 
 use crate::db::projects::artifacts;
+use crate::runtime_layout::remove_file_if_present;
 
 const KEPT_DAYS: u32 = 14;
 
@@ -29,7 +30,7 @@ pub async fn sweep(pool: PgPool) -> anyhow::Result<()> {
         old.remove(&hash);
     }
     for path in old.values() {
-        std::fs::remove_file(path)?;
+        remove_file_if_present(path)?;
     }
     Ok(())
 }

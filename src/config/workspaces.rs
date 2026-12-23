@@ -4,8 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
-use super::Config;
-use crate::domain::pipeline::Tool;
+use crate::domain::pipeline::{Tool, digest};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -58,6 +57,11 @@ impl Default for JudgeEval {
 }
 
 impl WorkspaceConfig {
+    pub fn tool_hash(&self, name: &str) -> Option<String> {
+        let tool = self.tools.get(name)?;
+        Some(digest(&(&self.tools_dir, tool)))
+    }
+
     pub fn executable(&self, tool: &Tool) -> Option<PathBuf> {
         let program = Path::new(tool.argv.first()?);
         let plain = |part| matches!(part, Component::Normal(_));
@@ -67,8 +71,11 @@ impl WorkspaceConfig {
     }
 }
 
-pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
-    let eval = &config.projects.judge_eval;
+pub(super) fn validate(
+    projects: &ProjectsConfig,
+    workspaces: &BTreeMap<String, WorkspaceConfig>,
+) -> anyhow::Result<()> {
+    let eval = &projects.judge_eval;
     for (field, share) in [
         ("min_agreement", eval.min_agreement),
         ("max_false_pass", eval.max_false_pass),
@@ -76,10 +83,10 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
         let fits = (0.0..=1.0).contains(&share);
         ensure!(fits, "projects.judge_eval.{field} takes 0 to 1");
     }
-    for (name, seats) in &config.projects.resources {
+    for (name, seats) in &projects.resources {
         ensure!(*seats > 0, "projects.resources.{name} takes 1 or more");
     }
-    for (id, workspace) in &config.workspaces {
+    for (id, workspace) in workspaces {
         for (field, value) in [
             ("name", &workspace.name),
             ("decision_agent", &workspace.decision_agent),
@@ -93,7 +100,7 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
             let inside = workspace.executable(tool).is_some();
             ensure!(inside, "{at}.argv must start with a file under tools_dir");
             if let Some(resource) = &tool.resource {
-                let known = config.projects.resources.contains_key(resource);
+                let known = projects.resources.contains_key(resource);
                 ensure!(
                     known,
                     "{at}.resource {resource} is not in projects.resources"
@@ -115,6 +122,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::config::Config;
 
     fn load(edit: impl FnOnce(&mut Value)) -> anyhow::Result<Config> {
         let text = include_str!("../../tests/fixtures/pipeline/workspaces.yaml");
@@ -122,7 +130,7 @@ mod tests {
         source["server"] = json!({});
         edit(&mut source);
         let config: Config = serde_json::from_value(source)?;
-        validate(&config)?;
+        validate(&config.projects, &config.workspaces)?;
         Ok(config)
     }
 

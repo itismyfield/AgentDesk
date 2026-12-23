@@ -1,35 +1,21 @@
-use futures::future::BoxFuture;
+use anyhow::{Error, Result};
 use uuid::Uuid;
 
-use super::{ACTOR, Engine, agent, end, work};
+use super::{ACTOR, Engine, Question, agent, end, work};
 use crate::config::Config;
 use crate::db::decisions::discussion::{Ending, end_if_decided};
 use crate::db::projects::runs::{self, Open};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::decision_options::{self, AskOption};
+use crate::domain::decision_options;
 use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{Artifact, Draft, Outcome, Run};
-use crate::error::{AppError, AppResult};
 use crate::services::discord::internal_api;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_ttl;
 
 const IMAGES: usize = 4;
 const IMAGE_BYTES: usize = 2 << 20;
 const ALERT_EVERY_S: i64 = 24 * 60 * 60;
-
-pub struct Question {
-    pub run_id: Uuid,
-    pub agent_id: String,
-    pub channel_id: u64,
-    pub title: String,
-    pub context: String,
-    pub options: Vec<AskOption>,
-    pub images: Vec<(String, Vec<u8>)>,
-}
-
-pub type PostDecision =
-    Box<dyn Fn(Question) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 fn asker<'a>(config: &'a Config, open: &'a Open) -> &'a str {
     let workspace = config.workspaces.get(&open.project.workspace_id);
@@ -58,7 +44,7 @@ impl Engine {
         config: &Config,
         open: &Open,
         run: &Run,
-    ) -> AppResult<()> {
+    ) -> Result<()> {
         let bound: Option<Uuid> =
             sqlx::query_scalar("SELECT request_id FROM decision_requests WHERE stage_run_id = $1")
                 .bind(run.id)
@@ -83,7 +69,8 @@ impl Engine {
                 let (workspaces, choice) = (&config.workspaces, key.unwrap_or(label));
                 let note = note.as_deref();
                 let chosen = runs::choose(&self.pool, workspaces, run.id, &choice, note, ACTOR);
-                return chosen.await.map(drop);
+                chosen.await?;
+                return Ok(());
             }
             Some(Ending::PostFailed) => (Outcome::Errored, "결정 글을 올리지 못했습니다."),
             Some(Ending::Closed) => (Outcome::Stopped, "고르지 않고 닫았습니다."),
@@ -91,7 +78,7 @@ impl Engine {
         end(&self.pool, config, run, outcome, why).await
     }
 
-    async fn ask(&self, config: &Config, open: &Open, run: &Run) -> AppResult<()> {
+    async fn ask(&self, config: &Config, open: &Open, run: &Run) -> Result<()> {
         let ask = run.input.ask.clone().unwrap_or_default();
         let agent_id = asker(config, open).to_owned();
         let (_, channel_id) = agent::parent_of(&self.pool, &agent_id, None).await?;
@@ -133,7 +120,7 @@ impl Engine {
             options,
             images,
         };
-        (self.post)(question).await.map_err(AppError::internal)
+        (self.post)(question).await.map_err(Error::msg)
     }
 
     pub(super) async fn alert(&self, config: &Config, open: &Open, about: &str, text: &str) {
@@ -160,7 +147,7 @@ impl Engine {
     }
 }
 
-pub(super) async fn close_ended(pool: &sqlx::PgPool) -> AppResult<()> {
+pub(super) async fn close_ended(pool: &sqlx::PgPool) -> Result<()> {
     sqlx::query(
         "WITH ended AS (
              UPDATE decision_requests q

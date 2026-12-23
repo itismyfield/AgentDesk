@@ -7,19 +7,19 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use super::error::Result;
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::{
-    Control, Project, ProjectStatus, Workspaces, conflict, control, find, invalid, lock, missing,
+    Control, Project, ProjectStatus, StopMode, Workspaces, conflict, find, invalid, lock, missing,
     pipelines, share, write,
 };
 use crate::config::WorkspaceConfig;
 use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::{
     Candidate, Case, Definition, Desk, Executor, ItemStatus, Owner, Plan, Run, Stage, StageView,
-    State, digest,
+    State,
 };
-use crate::error::AppResult;
 
 const TOKEN: &str = "token";
 pub const TOOL_HASH: &str = "tool_hash";
@@ -47,7 +47,7 @@ pub struct Open {
     pub case: Case,
     pub needs: Vec<String>,
     pub notes: Vec<(&'static str, Value)>,
-    equipped: bool,
+    workspace: Option<WorkspaceConfig>,
     blocked: bool,
     before: Item,
     stored: Vec<Run>,
@@ -86,7 +86,7 @@ pub(super) async fn load(
     project: &Project,
     items: Vec<Item>,
     workspaces: &Workspaces,
-) -> AppResult<Vec<Open>> {
+) -> Result<Vec<Open>> {
     let uids: Vec<_> = items.iter().map(|item| item.uid).collect();
     let pins: Vec<_> = items
         .iter()
@@ -157,7 +157,7 @@ pub(super) async fn load(
             project: project.clone(),
             needs: mine.clone().map(|(_, id, _)| id.clone()).collect(),
             notes: Vec::new(),
-            equipped: workspace.is_some(),
+            workspace: workspace.cloned(),
             blocked: mine.into_iter().any(|(_, _, unmet)| *unmet),
             before: item.clone(),
             item,
@@ -172,7 +172,7 @@ pub(super) async fn open(
     uid: Uuid,
     whole: bool,
     workspaces: &Workspaces,
-) -> AppResult<Open> {
+) -> Result<Open> {
     let project = sqlx::query_scalar("SELECT project_id FROM project_items WHERE uid = $1");
     let project: Option<String> = project.bind(uid).fetch_optional(&mut *conn).await?;
     let project = project.ok_or_else(|| missing("item", uid))?;
@@ -205,7 +205,7 @@ impl Open {
         if !live || held || self.item.eval.is_some() && seat.only.is_none() {
             return Plan::default();
         }
-        if !self.equipped {
+        if self.workspace.is_none() {
             let reason = json!([{"reason": "workspace_missing"}]);
             self.item.status_reason = Some(json!({"waiting": reason}));
             return Plan::default();
@@ -241,7 +241,7 @@ impl Open {
         plan
     }
 
-    pub(super) async fn save(&mut self, conn: &mut PgConnection, actor: &str) -> AppResult<()> {
+    pub(super) async fn save(&mut self, conn: &mut PgConnection, actor: &str) -> Result<()> {
         self.item.cap_usd = self.case.cap_usd;
         if self.project.paid_cap_usd != self.case.paid_cap_usd {
             self.project.paid_cap_usd = self.case.paid_cap_usd;
@@ -256,9 +256,10 @@ impl Open {
                 Executor::Agent(by) => by.lane.as_ref(),
                 Executor::Decision => None,
             };
-            let tool = call.and_then(|tool| self.case.tools.get(tool));
-            if let Some(tool) = tool.filter(|_| !known.contains_key(&run.id)) {
-                run.evidence[TOOL_HASH] = json!(digest(tool));
+            let hash = call.zip(self.workspace.as_ref());
+            let hash = hash.and_then(|(name, by)| by.tool_hash(name));
+            if let Some(hash) = hash.filter(|_| !known.contains_key(&run.id)) {
+                run.evidence[TOOL_HASH] = json!(hash);
             }
         }
         let runs = self.case.runs.iter();
@@ -321,7 +322,7 @@ fn row(run: &&Run) -> Value {
     row
 }
 
-pub(super) async fn store(conn: &mut PgConnection, old: &[&Run], new: &[&Run]) -> AppResult<()> {
+async fn store(conn: &mut PgConnection, old: &[&Run], new: &[&Run]) -> Result<()> {
     if !old.is_empty() {
         sqlx::query(
             "UPDATE stage_runs r
@@ -354,14 +355,14 @@ pub async fn views(
     project: &str,
     item: Option<&str>,
     workspaces: &Workspaces,
-) -> AppResult<Vec<ItemView>> {
+) -> Result<Vec<ItemView>> {
     let items = items::all(conn, project, item).await?;
     let project = find(conn, project).await?;
     let opened = load(conn, &project, items, workspaces).await?;
     Ok(opened.into_iter().map(Open::view).collect())
 }
 
-pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> AppResult<Vec<Open>> {
+pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> Result<Vec<Open>> {
     let mut conn = pool.acquire().await?;
     let mut opened = Vec::new();
     for project in super::list(pool).await? {
@@ -387,7 +388,7 @@ pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> AppResult<Vec<Open>
     Ok(opened)
 }
 
-pub async fn look(pool: &PgPool, workspaces: &Workspaces, run: Uuid) -> AppResult<Open> {
+pub async fn look(pool: &PgPool, workspaces: &Workspaces, run: Uuid) -> Result<Open> {
     let uid = item_of(pool, run).await?;
     let mut tx = pool.begin().await?;
     let open = open(&mut tx, uid, false, workspaces).await?;
@@ -395,7 +396,7 @@ pub async fn look(pool: &PgPool, workspaces: &Workspaces, run: Uuid) -> AppResul
     Ok(open)
 }
 
-pub async fn callable(pool: &PgPool, node: &str) -> AppResult<Vec<(Run, String)>> {
+pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
     let rows: Vec<(Json<Run>, String)> = sqlx::query_as(concat!(
         "SELECT to_jsonb(r) || jsonb_build_object('input_digest', encode(r.input_digest, 'hex')),
                 w.workspace_id
@@ -421,7 +422,7 @@ pub async fn plan(
     uid: Uuid,
     seat: Seat<'_>,
     actor: &str,
-) -> AppResult<(Plan, Vec<Run>)> {
+) -> Result<(Plan, Vec<Run>)> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, false, workspaces).await?;
     let plan = open.replan(seat);
@@ -437,7 +438,7 @@ pub async fn next(
     workspaces: &Workspaces,
     project: &str,
     owner: Owner,
-) -> AppResult<Vec<Run>> {
+) -> Result<Vec<Run>> {
     let items = items::all(&mut *pool.acquire().await?, project, None).await?;
     let mut runs = Vec::new();
     for item in items {
@@ -463,7 +464,7 @@ pub async fn claim(
     uid: Uuid,
     (stage, key): (&str, &str),
     actor: &str,
-) -> AppResult<Run> {
+) -> Result<Run> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, false, workspaces).await?;
     let owners = &open.project.stage_owners;
@@ -502,15 +503,19 @@ pub async fn change<T>(
     uid: Uuid,
     whole: bool,
     actor: &str,
-    act: impl FnOnce(&mut Open) -> AppResult<T>,
-) -> AppResult<(T, Plan)> {
+    act: impl FnOnce(&mut Open) -> Result<T>,
+) -> Result<(T, Plan)> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, whole, workspaces).await?;
     let done = act(&mut open)?;
+    if open.project.control == Control::Stopping {
+        let immediate = open.project.stop_mode == Some(StopMode::Immediate);
+        open.case.halt(immediate);
+    }
     let plan = open.replan(NO_SEAT);
     open.save(&mut tx, actor).await?;
     tx.commit().await?;
-    control::close_down(pool, &open.project.id).await?;
+    close_down(pool, &open.project.id).await?;
     Ok((done, plan))
 }
 
@@ -530,7 +535,7 @@ pub async fn ask(
     uid: Uuid,
     asked: Asked,
     actor: &str,
-) -> AppResult<Run> {
+) -> Result<Run> {
     let ask = |open: &mut Open| {
         open.project.editable()?;
         let place = (&*asked.stage, &*asked.key);
@@ -540,7 +545,51 @@ pub async fn ask(
     get(pool, id).await
 }
 
-async fn item_of(pool: &PgPool, run: Uuid) -> AppResult<Uuid> {
+pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<Uuid>> {
+    let rows = sqlx::query_scalar(
+        "SELECT uid FROM project_items i WHERE project_id = $1 AND EXISTS (
+             SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
+         ORDER BY uid",
+    );
+    Ok(rows.bind(project).fetch_all(conn).await?)
+}
+
+pub async fn sessions(conn: &mut PgConnection, project: &str) -> Result<Vec<String>> {
+    let rows = sqlx::query_scalar(
+        "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
+         JOIN sessions s ON r.evidence->>'thread_id' IN (s.thread_channel_id, s.channel_id)
+         WHERE i.project_id = $1 AND s.status NOT IN ('disconnected', 'aborted')",
+    );
+    Ok(rows.bind(project).fetch_all(conn).await?)
+}
+
+pub async fn close_down(pool: &PgPool, id: &str) -> Result<()> {
+    let project = find(&mut *pool.acquire().await?, id).await?;
+    if project.control != Control::Stopping {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    let mut project = lock(&mut tx, id).await?;
+    let busy = busy(&mut tx, id).await?;
+    let sessions = sessions(&mut tx, id).await?;
+    if project.control != Control::Stopping || !busy.is_empty() || !sessions.is_empty() {
+        return Ok(());
+    }
+    project.control = Control::Stopped;
+    write(&mut tx, &project).await?;
+    record(
+        &mut tx,
+        project.at(),
+        "project_stopped",
+        "server",
+        json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn item_of(pool: &PgPool, run: Uuid) -> Result<Uuid> {
     let uid = sqlx::query_scalar("SELECT item_uid FROM stage_runs WHERE id = $1");
     let uid = uid.bind(run).fetch_optional(pool).await?;
     uid.ok_or_else(|| missing("run", run))
@@ -553,7 +602,7 @@ pub async fn submit(
     token: Option<&str>,
     report: &Value,
     actor: &str,
-) -> AppResult<(bool, Plan)> {
+) -> Result<(bool, Plan)> {
     let uid = item_of(pool, id).await?;
     change(pool, workspaces, uid, false, actor, |open| {
         let run = open.case.runs.iter().find(|run| run.id == id);
@@ -575,7 +624,7 @@ pub async fn choose(
     choice: &str,
     note: Option<&str>,
     actor: &str,
-) -> AppResult<(bool, Plan)> {
+) -> Result<(bool, Plan)> {
     let uid = item_of(pool, id).await?;
     let choose = |open: &mut Open| Ok(open.case.choose(id, choice, note)?);
     change(pool, workspaces, uid, true, actor, choose).await
@@ -588,7 +637,7 @@ struct Mate {
     project_id: String,
 }
 
-async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> AppResult<Vec<Mate>> {
+async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mate>> {
     let mates = sqlx::query_as(concat!(
         "SELECT r.id, r.item_uid, i.project_id
          FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
@@ -599,7 +648,8 @@ async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> AppResult<Vec<
          JOIN project_pipeline_revisions lv ON lv.id = l.pipeline_revision_id
          JOIN projects lw ON lw.id = lv.project_id
          WHERE r.id = $1 OR (CASE WHEN l.resource_held THEN r.batch_id = l.batch_id
-             ELSE NOT r.resource_held AND r.kind = l.kind AND r.executor = l.executor
+             ELSE NOT r.resource_held AND r.owner = l.owner AND r.kind = l.kind
+                  AND r.executor = l.executor
                   AND r.evidence->'tool_hash' = l.evidence->'tool_hash'
                   AND w.workspace_id = lw.workspace_id AND i.repo IS NOT DISTINCT FROM li.repo END
              AND ",
@@ -616,9 +666,13 @@ pub async fn consume(
     seats: &BTreeMap<String, u32>,
     id: Uuid,
     node: &str,
-) -> AppResult<Vec<Run>> {
+) -> Result<Vec<Run>> {
     let mut tx = pool.begin().await?;
     let lead = one(&mut tx, id).await?;
+    if lead.owner != Owner::Server {
+        let refused = conflict("stage_owned_by_coord", "이 실행은 코디가 맡습니다.");
+        return Err(refused.with_context("stage", lead.stage_id));
+    }
     let (name, lane) = match &lead.executor {
         Executor::Tool(call) => (Some(&call.tool), false),
         Executor::Agent(by) => (by.lane.as_ref(), true),
@@ -632,9 +686,11 @@ pub async fn consume(
     .fetch_one(&mut *tx)
     .await?;
     let definition = pipelines::parse(&definition)?;
-    let tool = workspaces.get(&workspace).zip(name);
-    let tool = tool.and_then(|(workspace, name)| workspace.tools.get(name));
-    let tool = tool.filter(|tool| lead.evidence[TOOL_HASH] == json!(digest(tool)));
+    let tool = workspaces.get(&workspace).zip(name).filter(|(by, name)| {
+        let hash = by.tool_hash(name);
+        hash.is_some_and(|hash| lead.evidence[TOOL_HASH] == json!(hash))
+    });
+    let tool = tool.and_then(|(by, name)| by.tools.get(name));
     if tool.is_none() && name.is_some() {
         let refused = conflict("tool_changed", "등록 도구가 예약할 때와 다릅니다.");
         return Err(refused.with_context("tool", name));
@@ -722,7 +778,7 @@ pub async fn consume(
     Ok(runs)
 }
 
-async fn one(conn: &mut PgConnection, id: Uuid) -> AppResult<Run> {
+async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {
     let run: Option<Json<Run>> = runs!("WHERE id = $1").bind(id).fetch_optional(conn).await?;
     run.map(|run| run.0).ok_or_else(|| missing("run", id))
 }
@@ -734,7 +790,7 @@ fn redacted(mut run: Run) -> Run {
     run
 }
 
-pub async fn get(pool: &PgPool, id: Uuid) -> AppResult<Run> {
+pub async fn get(pool: &PgPool, id: Uuid) -> Result<Run> {
     one(&mut *pool.acquire().await?, id).await.map(redacted)
 }
 
@@ -742,7 +798,7 @@ pub async fn since(
     pool: &PgPool,
     stage: Option<&str>,
     since: Option<DateTime<Utc>>,
-) -> AppResult<Vec<Run>> {
+) -> Result<Vec<Run>> {
     let runs: Vec<Json<Run>> = runs!(
         "WHERE ($1::TEXT IS NULL OR stage_id = $1)
            AND ($2::TIMESTAMPTZ IS NULL OR reserved_at >= $2)
