@@ -31,10 +31,10 @@ if run_check guards "TUI relay e2e harness unit tests (#5065/#5997)"; then
   scripts.e2e.tests.test_continuous_runner \
   scripts.e2e.tests.test_continuous_release_host \
   scripts.e2e.tests.test_agy_cell \
+  scripts.e2e.tests.test_agy_smoke_contract \
   scripts.e2e.tests.test_agy_stop_command \
   tests.test_e2e_continuous_manifest \
   scripts.e2e.tui_relay.test_restart_queued_inputs \
-  scripts.e2e.tui_relay.test_midturn_kill \
   scripts.e2e.tui_relay.test_surface_assertions
 "$PYTHON" -m unittest tests.test_e2e_scenario_lane_wiring
 fi

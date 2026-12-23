@@ -87,12 +87,11 @@ enum Writer {
     AnchorBind,
     DeliveryRewind,
     IdentityRefresh,
-    RebindAdoption,
     RestartPatch,
 }
 
 impl Writer {
-    const ALL: [Writer; 14] = [
+    const ALL: [Writer; 13] = [
         Writer::StreamMerge,
         Writer::StreamMergeDivergentBody,
         Writer::StrictFence,
@@ -105,7 +104,6 @@ impl Writer {
         Writer::AnchorBind,
         Writer::DeliveryRewind,
         Writer::IdentityRefresh,
-        Writer::RebindAdoption,
         Writer::RestartPatch,
     ];
 
@@ -229,15 +227,6 @@ impl Writer {
                 saved(
                     save_inflight_state_if_identity_matches_allow_output_restamp(
                         &*local, &expected, CALLER,
-                    ),
-                )
-            }
-            Writer::RebindAdoption => {
-                local.full_response.push_str(" and more");
-                let root = inflight_runtime_root().expect("runtime root");
-                saved(
-                    save_existing_inflight_rebind_adoption_if_matches_identity_in_root(
-                        &root, local, &expected, offset,
                     ),
                 )
             }

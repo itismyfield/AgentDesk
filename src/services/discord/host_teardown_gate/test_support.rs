@@ -179,18 +179,6 @@ pub async fn turn_kept(shared: &SharedData, channel_id: ChannelId, token: &Cance
         && inflight::load_inflight_state(&ProviderKind::Claude, channel_id.get()).is_some()
 }
 
-/// Whether a turn stop was recorded for `channel_id`, the first change a force-kill makes.
-#[cfg(unix)]
-pub fn stop_recorded(channel_id: ChannelId) -> bool {
-    crate::services::discord::tmux::recent_turn_stop_for_channel(channel_id).is_some()
-}
-
-#[cfg(unix)]
-pub fn stop_generation(channel_id: ChannelId) -> Option<i64> {
-    crate::services::discord::tmux::recent_turn_stop_for_channel(channel_id)?
-        .stop_generation_mtime_ns
-}
-
 /// A busy mailbox turn on `channel_id` whose token holds no tmux binding and which stores no
 /// inflight row: the shape of a process-backend turn.
 pub async fn nameless_turn(shared: &SharedData, channel_id: ChannelId) -> Arc<CancelToken> {
@@ -232,7 +220,6 @@ pub async fn running_session(
     if busy {
         busy_turn(shared, channel_id, tmux_name).await;
     }
-    crate::services::discord::register_resume_watcher_for_tests(shared, channel_id, tmux_name);
     let base = tmux_name
         .strip_prefix("AgentDesk-claude-")
         .expect("a claude name");
@@ -279,8 +266,6 @@ pub async fn runtime_state(shared: &SharedData, channel_id: ChannelId) -> String
     let token = snapshot.cancel_token.as_ref();
     let cancelled = token.map(|token| token.cancelled.load(SeqCst));
     let active = shared.restart.global_active.load(SeqCst);
-    let watcher = shared.tmux_watchers.channel_binding(&channel_id);
-    let watcher = watcher.map(|binding| binding.tmux_session_name);
     let data = shared.core.lock().await;
     let session = data.sessions.get(&channel_id);
     let session = session.map(|session| (session.session_id.clone(), session.channel_name.clone()));
@@ -288,5 +273,5 @@ pub async fn runtime_state(shared: &SharedData, channel_id: ChannelId) -> String
     let path = inflight::inflight_state_path(&root, &ProviderKind::Claude, channel_id.get());
     let bytes = std::fs::read(path).ok();
     let mailbox = (snapshot.active_user_message_id, cancelled);
-    format!("{:?}", (mailbox, active, watcher, session, bytes))
+    format!("{:?}", (mailbox, active, session, bytes))
 }

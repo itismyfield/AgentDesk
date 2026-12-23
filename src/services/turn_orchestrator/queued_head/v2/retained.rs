@@ -437,7 +437,6 @@ impl Owner {
         if self.routine_delivery_closed(key) {
             return self.refuse_not_sent(key, proof);
         }
-        let cold_pane = proof.cold_pane_held();
         proof.into_reason(&serde_json::to_value(key).map_err(|e| e.to_string())?)?;
         let mut next = self.snapshot.clone();
         let head = next
@@ -447,21 +446,11 @@ impl Owner {
         let message = head.original.message_id;
         if wait == HeldWait::Readiness {
             use crate::services::claude_tui::input::PreparationHold;
-            let cause = if cold_pane {
-                PreparationHold::COLD_PANE_UNOBSERVED
-            } else {
-                PreparationHold::IDLE_EVIDENCE_PENDING
-            };
-            let hold = next.remember_readiness_hold(head.members(), cause, now)?;
-            if cold_pane {
-                let pane = hold.cold_pane.get_or_insert_with(|| ColdPaneHold {
-                    attempt: key.attempt.clone(),
-                    epoch: None,
-                });
-                if pane.epoch.is_none() {
-                    pane.epoch = head.resolved_target.clone();
-                }
-            }
+            next.remember_readiness_hold(
+                head.members(),
+                PreparationHold::IDLE_EVIDENCE_PENDING,
+                now,
+            )?;
         }
         if pre_key_hold
             && head
@@ -668,14 +657,16 @@ impl Owner {
                 )
             }) == Disposition::SkipAndWarn
         };
+        let reason = format!("known_not_sent: {reason}");
         if permanent {
-            next.owe_attempt(&input, TerminalOutcome::Failed, super::origin::now_ms());
+            let now = super::origin::now_ms();
+            next.owe_attempt_with_reason(&input, TerminalOutcome::Failed, now, Some(&reason));
         }
         let members: Vec<PendingQueueItem> = input.members().cloned().collect();
         next.retained_inputs.push(RetainedInput {
             input,
             reason: RetainedReason::Rejected {
-                reason: format!("known_not_sent: {reason}"),
+                reason,
                 start_failure: None,
             },
             disposition: Some(RetainedDisposition::KnownNotSent),
@@ -737,7 +728,12 @@ impl Owner {
         let known = matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent));
         let input = entry.input.clone();
         if known && !permanently_refused(entry) {
-            next.owe_attempt(&input, TerminalOutcome::Failed, super::origin::now_ms());
+            let reason = match &entry.reason {
+                RetainedReason::Rejected { reason, .. } => Some(reason.clone()),
+                _ => None,
+            };
+            let now = super::origin::now_ms();
+            next.owe_attempt_with_reason(&input, TerminalOutcome::Failed, now, reason.as_deref());
         }
         if known {
             // A told proven-unsent continuation is never resubmitted either: its barrier closes.

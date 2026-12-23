@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, OnceLock};
 
@@ -45,6 +46,7 @@ static PROCESS: LazyLock<Arc<Readers>> = LazyLock::new(|| {
 #[derive(Clone, Default)]
 pub(super) struct Overrides {
     pub(super) readers: Option<Arc<Readers>>,
+    #[cfg(test)]
     pub(super) forced: Option<(InjectMode, PathBuf)>,
     pub(super) queued_head: Option<bool>,
     pub(super) codex: bool,
@@ -53,6 +55,7 @@ pub(super) struct Overrides {
 pub(super) struct Channel {
     pub(super) id: u64,
     pub(super) settings: Overrides,
+    #[cfg(test)]
     pub(super) program: fn(Option<PathBuf>) -> PathBuf,
 }
 
@@ -63,7 +66,8 @@ pub(super) fn channel(id: u64) -> Channel {
             readers: Some(PROCESS.clone()),
             ..Overrides::default()
         },
-        program: |_| "tmux".into(),
+        #[cfg(test)]
+        program: |_| "agentdesk-no-tmux".into(),
     };
     #[cfg(test)]
     let channel = super::test_hook::isolate(channel);
@@ -72,6 +76,7 @@ pub(super) fn channel(id: u64) -> Channel {
 
 impl Channel {
     pub(super) fn mode(&self) -> InjectMode {
+        #[cfg(test)]
         if let Some((mode, _)) = self.settings.forced {
             return mode;
         }
@@ -90,6 +95,7 @@ impl Channel {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn program(self) -> PathBuf {
         (self.program)(self.settings.forced.map(|(_, path)| path))
     }

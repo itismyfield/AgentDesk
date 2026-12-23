@@ -312,6 +312,9 @@ mod node {
             let evidence = record.expected.as_ref().map_or("none", |_| "recorded");
             execution["launch_evidence"] = evidence.into();
             execution["pane"] = pane_text(read_pane(record).await.as_ref(), record).into();
+            if let Some(location) = &record.location {
+                execution["pane_id"] = location.pane_id.clone().into();
+            }
             shown.push(execution);
         }
         let other: Vec<Value> = holds

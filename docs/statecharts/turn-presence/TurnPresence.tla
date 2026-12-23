@@ -213,14 +213,14 @@ HistoryInitAt(initial) ==
                    host |-> IF initial = "empty" THEN "absent" ELSE "herdr",
                    rowNonce |-> IF initial = "empty" THEN 0 ELSE 1,
                    diskNonce |-> IF initial = "empty" THEN 0 ELSE 1,
-                   tmuxProbe |-> "missing", liveProcess |-> FALSE,
+                   liveProcess |-> FALSE,
                    settled |-> FALSE, up |-> TRUE, reconciled |-> TRUE,
                    restarted |-> FALSE, evaluated |-> FALSE, activity |-> "unknown",
                    input |-> FALSE, started |-> FALSE, markerChanged |-> FALSE,
                    cleanupNonce |-> IF initial = "empty" THEN 0 ELSE 1, removedLive |-> FALSE, removedForeign |-> FALSE,
                    sweepEligible |-> FALSE]
 HistoryInit == HistoryInitAt("empty")
-HistoryQuiet == history.tmuxProbe = "missing" /\ ~history.liveProcess
+HistoryQuiet == ~history.liveProcess
 MarkerReadable == history.runtime # "unreadable" /\ history.legacyRuntime # "unreadable"
 ExpectedMarker == history.runtime \in {"none", "codex_tui"}
     /\ history.legacyRuntime \in {"none", "codex_tui"}
@@ -327,7 +327,7 @@ StartNewInput ==
 \* Enum values, decode failures, nonce changes and local live slots are distinct witnesses.
 ForeignRuntimeMarker ==
     /\ history.row \in {"retired", "pending"} /\ ~history.markerChanged /\ ~history.started
-    /\ \E kind \in {"process_backend", "claude_tui", "legacy_tmux_wrapper", "unrecognized", "unreadable"}, location \in {"current", "legacy"}:
+    /\ \E kind \in {"process_backend", "claude_tui", "unrecognized", "unreadable"}, location \in {"current", "legacy"}:
         history' = [history EXCEPT !.runtime = IF location = "current" THEN kind ELSE @,
                      !.legacyRuntime = IF location = "legacy" THEN kind ELSE @,
                      !.markerChanged = TRUE, !.evaluated = FALSE]
@@ -344,9 +344,8 @@ SuccessorNonce ==
     /\ UNCHANGED coreVars
 LiveSlotAppears ==
     /\ history.row = "retired" /\ ~history.markerChanged /\ ~history.started
-    /\ \E slot \in {"tmux", "probe-failed", "process"}:
-        history' = [history EXCEPT !.tmuxProbe = IF slot = "tmux" THEN "present" ELSE IF slot = "probe-failed" THEN "failed" ELSE "missing",
-                     !.liveProcess = slot = "process",
+    /\ \E isLive \in BOOLEAN:
+        history' = [history EXCEPT !.liveProcess = isLive,
                      !.markerChanged = TRUE, !.evaluated = FALSE]
     /\ ~HistoryQuiet'
     /\ UNCHANGED coreVars
@@ -406,8 +405,8 @@ RetiredOnlyQuietNotUnknown ==
      /\ history.diskNonce = history.rowNonce /\ history.evaluated) => history.activity = "idle"
 NoForeignMarkerAbsence ==
     (history.row = "retired" /\ history.evaluated
-     /\ (history.host = "process" \/ history.runtime \in {"process_backend", "claude_tui", "legacy_tmux_wrapper", "unrecognized", "unreadable"}
-          \/ history.legacyRuntime \in {"process_backend", "claude_tui", "legacy_tmux_wrapper", "unrecognized", "unreadable"}))
+     /\ (history.host = "process" \/ history.runtime \in {"process_backend", "claude_tui", "unrecognized", "unreadable"}
+          \/ history.legacyRuntime \in {"process_backend", "claude_tui", "unrecognized", "unreadable"}))
     => history.activity = "unknown"
 NoLiveMarkerRemoval == ~history.removedLive
 NoForeignMarkerRemoval == ~history.removedForeign

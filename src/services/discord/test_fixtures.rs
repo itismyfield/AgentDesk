@@ -1,24 +1,8 @@
 //! Discord runtime test fixtures shared by the crate's tests.
 
-#[cfg(unix)]
-use super::tmux;
-pub use super::tmux_watcher_registry::TestOverrideGuard;
-use super::{Arc, ChannelId, SharedData, TmuxWatcherHandle, tmux_watcher_now_ms};
+use super::{Arc, ChannelId, SharedData};
 #[cfg(unix)]
 use super::{ProviderKind, queue_dispatch, serenity, shared_state};
-
-#[cfg(unix)]
-pub fn claim_cross_channel_tmux_watcher_for_high_risk_test(
-    requested_channel_id: ChannelId,
-    existing_channel_id: ChannelId,
-    thread_parent_channel_id: Option<ChannelId>,
-) {
-    tmux::claim_cross_channel_tmux_watcher_for_test(
-        requested_channel_id,
-        existing_channel_id,
-        thread_parent_channel_id,
-    );
-}
 
 #[cfg(unix)]
 pub fn input_mailbox_for_test(
@@ -180,37 +164,6 @@ pub fn input_queue_path_for_test(shared: &SharedData, channel: u64) -> std::path
     crate::services::turn_orchestrator::v2_queue(&context, channel)
         .unwrap()
         .0
-}
-
-pub fn register_resume_watcher_for_tests(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-) {
-    shared.tmux_watchers.insert(
-        channel_id,
-        TmuxWatcherHandle {
-            tmux_session_name: tmux_session_name.to_string(),
-            output_path: format!("/runtime/{tmux_session_name}.jsonl"),
-            paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            resume_offset: Arc::new(std::sync::Mutex::new(None)),
-            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            pause_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            last_heartbeat_ts_ms: Arc::new(
-                std::sync::atomic::AtomicI64::new(tmux_watcher_now_ms()),
-            ),
-        },
-    );
-}
-
-pub fn resume_owner_channel_for_tests(
-    shared: &SharedData,
-    tmux_session_name: &str,
-) -> Option<ChannelId> {
-    shared
-        .tmux_watchers
-        .owner_channel_for_tmux_session(tmux_session_name)
 }
 
 /// Moves a file's mtime into the past so any rewrite is visible as an mtime change.

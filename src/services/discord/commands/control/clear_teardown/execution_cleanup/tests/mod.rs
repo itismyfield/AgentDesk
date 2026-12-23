@@ -33,7 +33,7 @@ fn native_for(channel: u64, provider: &str) -> serde_json::Value {
     let marker = session_host::session_temp_path(&owner, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &nonce).unwrap();
-    json!({"host":"tmux","endpoint":"mac-a","owner":owner,"root":root,"execution_nonce":nonce})
+    json!({"host":"process","endpoint":"mac-a","owner":owner,"root":root,"execution_nonce":nonce})
 }
 #[tokio::test]
 async fn owner_cleanup_exact_native_rejects_successor_and_preserves_transition_pin_pg() {
@@ -228,68 +228,41 @@ async fn owner_cleanup_actual_normal_end_retries_and_retires_only_exact_launch_f
     )) {
         return;
     }
-    use crate::services::provider_teardown::test_support::FakeTmux;
     let _root = crate::config::TestRuntimeRootGuard::new();
     for (channel, absent) in [(73369305, true), (73369306, false)] {
         let binding = native(channel);
         let owner = binding["owner"].as_str().unwrap();
         let fx = Fixture::with_native(channel, Some(binding.clone())).await;
         let shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
-        let fake = FakeTmux::install(owner);
-        if absent {
-            fake.mark_missing()
-        } else {
-            fake.fail_kills()
+        let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        if !absent {
+            crate::services::session_backend::insert_process_session(
+                owner,
+                crate::services::session_backend::SessionHandle::TestProcess {
+                    pid: 7_336_906,
+                    alive: alive.clone(),
+                },
+            );
         }
         let row = cleanup::claim(&fx.pool, &fx.row().await)
             .await
             .unwrap()
             .unwrap();
-        let result = run(&shared, &row).await;
-        if absent {
-            assert_eq!(result, Response::Ended);
-            assert!(
-                !fake
-                    .take_calls()
-                    .iter()
-                    .any(|call| call.starts_with("kill-session")),
-                "confirmed absence needs no signal"
-            );
-        } else {
-            assert_eq!(result, Response::Retry, "failed normal end is not success");
-            assert!(cleanup::respond(&fx.pool, &row, result).await.unwrap());
-            assert!(!cleanup::advance(&fx.pool, row.id).await.unwrap());
-            assert_eq!(fx.row().await.routing_cleanup_attempts, 1);
-            let recovered = FakeTmux::install(owner);
-            recovered.become_missing_after_kill();
-            fx.wake().await;
-            let retry = cleanup::claim(&fx.pool, &fx.row().await)
+        assert_eq!(run(&shared, &row).await, Response::Ended);
+        assert_eq!(alive.load(std::sync::atomic::Ordering::SeqCst), absent);
+        assert!(
+            cleanup::respond(&fx.pool, &row, Response::Ended)
                 .await
                 .unwrap()
-                .unwrap();
-            assert_eq!(
-                retry.routing_cleanup.operation,
-                row.routing_cleanup.operation
-            );
-            assert_eq!(run(&shared, &retry).await, Response::Ended);
-            assert!(
-                cleanup::respond(&fx.pool, &retry, Response::Ended)
-                    .await
-                    .unwrap()
-            );
-            assert_eq!(
-                recovered
-                    .take_calls()
-                    .iter()
-                    .filter(|call| call.starts_with("kill-session"))
-                    .count(),
-                1
-            );
-        }
+        );
         assert_eq!(
             binding_context::observe_spawn_nonce_marker(owner),
-            SpawnNonceMarker::Absent,
-            "confirmed end releases old launch evidence under its source pin"
+            if absent {
+                SpawnNonceMarker::Absent
+            } else {
+                SpawnNonceMarker::Known(binding["execution_nonce"].as_str().unwrap().to_owned())
+            },
+            "only source with no process handle is discarded on this pass"
         );
         fx.pool.close().await;
     }
@@ -304,15 +277,12 @@ async fn owner_cleanup_normal_end_rechecks_source_at_physical_boundary_pg() {
     )) {
         return;
     }
-    use crate::services::provider_teardown::test_support::FakeTmux;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 73369307;
     let binding = native(channel);
     let owner = binding["owner"].as_str().unwrap();
     let fx = Fixture::with_native(channel, Some(binding.clone())).await;
     let shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
-    let fake = FakeTmux::install(owner);
-    fake.become_missing_after_kill();
     let row = cleanup::claim(&fx.pool, &fx.row().await)
         .await
         .unwrap()
@@ -330,13 +300,6 @@ async fn owner_cleanup_normal_end_rechecks_source_at_physical_boundary_pg() {
         Response::IdentityChanged
     );
     assert_eq!(std::fs::read_to_string(marker).unwrap(), successor);
-    assert!(
-        !fake
-            .take_calls()
-            .iter()
-            .any(|call| call.starts_with("kill-session")),
-        "late old cleanup must not signal a successor"
-    );
     fx.pool.close().await;
 }
 
@@ -349,15 +312,12 @@ async fn owner_cleanup_completed_inflight_restart_archives_exact_source_before_f
     )) {
         return;
     }
-    use crate::services::provider_teardown::test_support::FakeTmux;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 73369308;
     let binding = native(channel);
     let owner = binding["owner"].as_str().unwrap();
     let fx = Fixture::with_native(channel, Some(binding.clone())).await;
     let shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
-    let fake = FakeTmux::install(owner);
-    fake.mark_missing();
     let receipt:i64=sqlx::query_scalar("SELECT r.id FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.channel_id=$1 AND d.owner_generation=0 ORDER BY d.id LIMIT 1").bind(channel.to_string()).fetch_one(&fx.pool).await.unwrap();
     let text: String = sqlx::query_scalar("SELECT user_text FROM intake_outbox WHERE id=$1")
         .bind(receipt)
@@ -424,7 +384,13 @@ async fn owner_cleanup_completed_inflight_restart_archives_exact_source_before_f
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    fake.mark_present();
+    crate::services::session_backend::insert_process_session(
+        owner,
+        crate::services::session_backend::SessionHandle::TestProcess {
+            pid: 7_336_908,
+            alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        },
+    );
     assert_eq!(native_completed(&shared, &observed), Ok(true));
     let completed = inflight_ready(&shared, &row).await;
     assert!(
@@ -436,7 +402,7 @@ async fn owner_cleanup_completed_inflight_restart_archives_exact_source_before_f
         matches!(inflight_ready(&shared, &row).await, Err(Response::Busy)),
         "no strict completion still retains the old turn"
     );
-    fake.mark_missing();
+    crate::services::session_backend::remove_process_session(owner);
     sqlx::query("UPDATE intake_session_owners SET status='active' WHERE id=$1")
         .bind(row.id)
         .execute(&fx.pool)
@@ -534,12 +500,6 @@ async fn owner_cleanup_completed_inflight_restart_archives_exact_source_before_f
         std::fs::read(&archives[0]).unwrap(),
         bytes,
         "raw source data is retained, never cleared or rewritten"
-    );
-    assert!(
-        !fake
-            .take_calls()
-            .iter()
-            .any(|line| line.starts_with("kill-session"))
     );
     fx.pool.close().await;
 }

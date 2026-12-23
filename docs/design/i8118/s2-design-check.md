@@ -25,10 +25,10 @@
 | F2 | `end_herdr`가 미확인에도 false를 돌려 tmux teardown으로 떨어진다(Q11①) | `clear_teardown.rs:148`; 미확인 `:160-164`(풀·키 없음), `:187-191`(행 Unknown/Conflict). 둘 다 `end_unconfirmed = true` 뒤 `return false`. 호출부 `:78`에서 false면 `:90` managed teardown으로 진행 | 확인 | Legacy·Missing(`:179,:182`)도 같은 false다. 설계가 요구한 "처리됨 / Legacy·Missing 확인 / 미확인" 3분이 반환형에 없다 |
 | F3 | `resume_fence::set_channel`이 `.is_herdr()` 하나에 기댄다 | `clear_teardown/resume_fence.rs:23-26` | 확인 | — |
 | F4 | `recorded_execution`이 gate 거절을 검증 없이 `Some(true)`로 기록한다(Q11②, P2-2) | `turn_host.rs:171-187`; 기록 `:165`; 검증 함수 `is_live_thread_endpoint` `:255-277` | 확인 | `for_turn`은 `resolve` 결과만 받는다. verified_bound는 `resolve`에서 위로 올려야 한다(`:224`에서 계산됨) |
-| F5 | `herdr_codex`는 자기 boot(`has_herdr_endpoint`)를 보고, `herdr_now`가 이미 읽힌다(Q11③) | `discord/commands/config/effort.rs:135-142`(`herdr_now`), `:146-158`(`herdr_codex`), `:186`(capability가 `herdr_now` 읽음), `:199`, `:258-262`; `discord/commands/tui_passthrough.rs:94,98` | 확인 | prod 호출부 3곳(`effort.rs:199,262`, `tui_passthrough.rs:94`). 시험 `effort_settings_tests.rs`이 `herdr_codex(provider, channel)` 시그니처를 직접 부른다 → 시그니처를 바꾸면 fixture 적응이 필요하다(FILES_AUTO 대상) |
+| F5 | `herdr_codex`는 자기 boot(`has_herdr_endpoint`)를 보고, `herdr_now`가 이미 읽힌다(Q11③) | `discord/commands/config/effort.rs:135-142`(`herdr_now`), `:146-158`(`herdr_codex`), `:186`(capability가 `herdr_now` 읽음), `:199`, ; `discord/commands/tui_passthrough.rs:94,98` | 확인 | prod 호출부 3곳(`effort.rs:199,262`, `tui_passthrough.rs:94`). 시험 `effort_settings_tests.rs`이 `herdr_codex(provider, channel)` 시그니처를 직접 부른다 → 시그니처를 바꾸면 fixture 적응이 필요하다(FILES_AUTO 대상) |
 | F6 | `HostedObservation` 조회에 selector가 없다. 같은 snapshot에 넣을 수 있다(Q2) | `src/db/dispatched_sessions/hosted_execution.rs:204-209`(구조체), `:248-312`(`load_hosted_execution_pg`: id 해석 뒤 `:278-281` 단일 SELECT) | 확인 | `claude_session_id`를 `:279` SELECT에 더하면 hosted 상태와 같은 행 snapshot이 된다. 구조체를 만드는 곳은 prod `:308,:379`과 시험 helper 4곳이다 |
 | F7 | 기존 selector 삭제는 `hosted_execution IS NULL` 행만 대상이다(Q2) | `src/db/dispatched_sessions.rs,2112-2124` | 확인 | — |
-| F8 | FreshSubstitution 위치(Q2·C2) | `claude/tui_session_launch/prepared.rs:119-151` | 확인 | — |
+| F8 | FreshSubstitution 위치(Q2·C2) | `claude/tui_session_launch/prepared.rs` | 확인 | — |
 | F9 | 스레드 입력 판정 | `session_host/host_decision.rs:136` | 변경 | 입력도 ThreadLaunch 판정을 사용한다. |
 | F10 | 스레드의 tmux 관측 | `session_host/thread_launch.rs:92` | 삭제 | 기존 selector와 tmux 생존 여부는 기동 권한을 주지 않는다. |
 | F11 | `turn_host`는 행만 읽고 tmux 생존을 보지 않는다(Q1 상태표의 전제) | `turn_host.rs:200-252`(tmux 관련은 `return_plan`의 marker `:133`뿐) | 확인 | 활성화만 하면 살아 있는 tmux에서 selector가 없는 스레드도 Herdr로 간다. 모델 `S2ExecNaive` `LiveTmuxStaysTmux` RED. S2a "관측 공통화"가 이 공백을 메운다 |
@@ -46,12 +46,12 @@
 | F23 | clear의 동의 정산이 own endpoint로 문을 연다(E47) | `commands/control/clear_report.rs:136-170`(`:147`) | 확인 | — |
 | F24 | server-replaced endpoint가 동의 endpoint(own)다(E74) | `recovery_engine/herdr_server_replaced.rs:27-31`; `demand`·`ensure_server` `:33-44` | 확인 | — |
 | F25 | preclaim이 부모 정책을 본 뒤 own `local_endpoint`를 쓴다(E56) | `discord/herdr_terminate/root_replaced/preclaim.rs:23-26`(부모), `:49-55`(`replaced::local_endpoint`) | 확인 | F24를 고치면 preclaim은 파일 변경 없이 따라온다 |
-| F26 | 생성 gate는 자기 boot만 보는 bool이다(E17~E19) | `herdr_launch.rs:64-66,75-77`; 호출부 `claude/tui_session_launch.rs:93,108`, [`claude.rs`의 tmux 생성 가드](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/claude.rs#L2602), `codex.rs:1435,1536`, `codex/absence_launch.rs:80,297`, `codex/tui_session_launch/first_input.rs:265`, `codex/tui_session_launch/launch_policy.rs:70`, `discord/codex_absence.rs:31`, `busy_inject.rs:90`, `tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs:67` | 확인·주의 | 이 launch 함수들은 동기 함수이고 `TurnHost`가 내려가지 않는다(`claude.rs:598-616` 인자에 없음). 이미 내려가는 판정 통로는 `teardown: Option<&TeardownClearance>`(`provider_teardown.rs:7-18`, `provider_dispatch.rs:68-71`)뿐이다. typed 판정을 쓰려면 이 통로를 확장하거나 인자를 하나 더 내려야 한다. 그러면 giant `claude.rs`(4108)·`codex.rs`(3051)에서 인자 전달 줄이 늘어난다 |
+| F26 | 생성 gate는 자기 boot만 보는 bool이다(E17~E19) | `herdr_launch.rs:64-66,75-77`; 호출부 `claude/tui_session_launch.rs:93,108`, [`claude.rs`의 tmux 생성 가드](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/claude.rs#L2602), `codex.rs,1536`, `absence_launch (T3 이전),297`, [T3 이전 first input](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/tui_session_launch/first_input.rs#L265), `codex/tui_session_launch/launch_policy.rs:70`, [T3 이전 codex absence](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/codex_absence.rs#L31), `busy_inject.rs:90`, [T3 이전 absent open](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs#L67) | 확인·주의 | 이 launch 함수들은 동기 함수이고 `TurnHost`가 내려가지 않는다(`claude.rs:598-616` 인자에 없음). 이미 내려가는 판정 통로는 `teardown: Option<&TeardownClearance>`([T3 이전 provider teardown](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/provider_teardown.rs#L7-L18), `provider_dispatch.rs:68-71`)뿐이다. typed 판정을 쓰려면 이 통로를 확장하거나 인자를 하나 더 내려야 한다. 그러면 giant `claude.rs`(4108)·`codex.rs`(3051)에서 인자 전달 줄이 늘어난다 |
 | F27 | dispatch가 provider를 바꿀 수 있다(Q9) | `discord/router/message_handler/intake_turn.rs:788-797` | 확인 | — |
-| F28 | Codex absence 분류가 생성 gate bool을 쓴다(E20) | `discord/codex_absence.rs:28-48` | 확인 | — |
+| F28 | Codex absence 분류가 생성 gate bool을 쓴다(E20) | [T3 이전 codex absence](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/codex_absence.rs#L28-L48) | 확인 | — |
 | F29 | 부모 Bound는 동의 proof를 생략한다(Q15) | `discord/router/herdr_consent/admission.rs:150-159` | 확인 | S2c(redirect) 범위 |
 | F30 | 자식 입력 동의는 `relation` Child면 부모 endpoint + `input_runs_herdr`(E33) | `herdr_consent/admission.rs:36-50` | 확인 | — |
-| F31 | 슬롯 후단 gate는 확정 legacy 행만 통과시킨다(E79, S2b) | `auto_queue/runtime.rs:553-595` → `discord/host_teardown_gate.rs:223-251` | 확인 | S2b 범위. 모델 근거로만 썼다 |
+| F31 | 슬롯 후단 gate는 확정 legacy 행만 통과시킨다(E79, S2b) | `auto_queue/runtime.rs:553-595` → `discord/host_teardown_gate.rs` | 확인 | S2b 범위. 모델 근거로만 썼다 |
 | F32 | ordinary fresh는 owner WRITER_HELD로 기다린다(Q3) | `discord/router/message_handler/provider_dispatch/owner_input.rs:192-224` | 확인 | 모델 `OrdinaryReady` 근거 |
 | F33 | Bind는 source·nonce 확인 뒤 `bind_pg`(C6) | `discord/tui_prompt_relay/herdr_source.rs:185,267` | 확인 | S2b·S2c 범위. 모델 근거 |
 | F34 | 재생 불명은 Unconfirmed로 보관된다(Q12) | `turn_orchestrator/queued_head/v2/retained.rs:77` | 확인 | 모델 `Restart2` 근거 |
@@ -98,9 +98,9 @@
 | S2a-2 | `discord/router/intake_dispatch.rs`, `commands/control/clear_report.rs`, `recovery_engine/herdr_server_replaced.rs` | 호출 교체(E35·E47·E74). preclaim(E56)은 파일 변경 없음 |
 | S2a-2 | `discord/router/intake_gate/busy_inject.rs`, `discord/turn_presence/activity/unbound/completed_scheduled.rs` | provider를 구별하는 next 판정 호출(E37·E83) |
 | S2a-3 | `herdr_launch.rs` | `herdr_configured_for_tui_launch` → provider 명시 typed gate |
-| S2a-3 | `claude/tui_session_launch.rs`, `claude.rs`(호출만), `codex.rs`(호출만), `codex/absence_launch.rs`, `codex/tui_session_launch/first_input.rs`, `codex/tui_session_launch/launch_policy.rs` | gate 호출 교체 |
-| S2a-3 | `provider_teardown.rs` 또는 `discord/router/message_handler/provider_dispatch.rs` | typed 판정을 sync launch까지 전달하는 통로(F26, 하나만 고른다) |
-| S2a-3(검토) | `discord/codex_absence.rs` | E20: 분류 predicate를 생성 gate와 분리(남김/S4. 파일 변경이 없을 수 있음) |
+| S2a-3 | `claude/tui_session_launch.rs`, `claude.rs`(호출만), `codex.rs`(호출만), [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs), [T3 이전 first input](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/tui_session_launch/first_input.rs), `codex/tui_session_launch/launch_policy.rs` | gate 호출 교체 |
+| S2a-3 | [T3 이전 provider teardown](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/provider_teardown.rs) 또는 `discord/router/message_handler/provider_dispatch.rs` | typed 판정을 sync launch까지 전달하는 통로(F26, 하나만 고른다) |
+| S2a-3(검토) | [T3 이전 codex absence](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/codex_absence.rs) | E20: 분류 predicate를 생성 gate와 분리(남김/S4. 파일 변경이 없을 수 있음) |
 
 ### 3.2 교집합(`s2a-overlap-files.txt`)
 
@@ -120,8 +120,8 @@
 | 〃 | `claude.rs` (+22/−22) | 가시성만 | S2a-3: `:2602` 호출(+ 판정 전달 시 인자) |
 | 〃 | `codex.rs` (+28/−28) | 가시성만 | S2a-3: `:1435,:1536` 호출 |
 | 〃 | `codex/tui_session_launch/launch_policy.rs` (+10/−10) | 가시성만 | S2a-3: `:70` 호출 |
-| 〃 | `discord/codex_absence.rs` (+5/−5) | 가시성만 | S2a-3(검토): `local_tui` |
-| 〃 | `provider_teardown.rs` (+5/−2) | 가시성만 | S2a-3(후보): `TeardownClearance` 통로 |
+| 〃 | [T3 이전 codex absence](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/codex_absence.rs) (+5/−5) | 가시성만 | S2a-3(검토): `local_tui` |
+| 〃 | [T3 이전 provider teardown](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/provider_teardown.rs) (+5/−2) | 가시성만 | S2a-3(후보): `TeardownClearance` 통로 |
 | 〃 | `discord/router/message_handler/provider_dispatch.rs` (+2/−2) | 경로: `UnplacedLease` 경로, `shared.as_ref()` | S2a-3(후보): `StreamingTurn` 판정 전달 |
 | `refs/review/i7353-rxb-d-w8` (`259ec832e2`, mb `8bdeaace4c`) | `discord/router/message_handler/provider_dispatch.rs` (+5/−5) | import 경로: `HerdrEndpointId` 등을 `recovery_engine::host_reconcile`에서 `session_host`로 | 위와 같음 |
 | `refs/review/i8430-s1-w1`, `refs/review/i8399-s3b2-w4`, `refs/review/i8432-fix-w1` | 없음 | — | — |
@@ -147,8 +147,8 @@
   - `claude.rs` — `execute_streaming_local_tmux` gate 한 곳(+ 판정 인자 전달).
   - `codex.rs` — gate 두 곳.
   - `codex/tui_session_launch/launch_policy.rs` — gate 한 곳.
-  - `discord/codex_absence.rs` — `local_tui`(분류 분리, 변경이 없을 수 있음).
-  - `provider_teardown.rs`(`TeardownClearance`) 또는 `provider_dispatch.rs`(`StreamingTurn`·`drive` 전달) 중 하나.
+  - [T3 이전 codex absence](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/codex_absence.rs) — `local_tui`(분류 분리, 변경이 없을 수 있음).
+  - [T3 이전 provider teardown](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/provider_teardown.rs)(`TeardownClearance`) 또는 `provider_dispatch.rs`(`StreamingTurn`·`drive` 전달) 중 하나.
 
 ## 4. S2a 구현 계획
 

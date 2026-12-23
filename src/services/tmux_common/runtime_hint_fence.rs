@@ -231,59 +231,6 @@ impl Entry {
     }
 }
 
-#[cfg(unix)]
-pub struct TmuxPublisherObservation {
-    session: String,
-    entries: Vec<Entry>,
-    witnesses: Vec<Vec<Option<Witness>>>,
-    source: crate::services::tui_prompt_dedupe::RuntimeObservation,
-}
-
-#[cfg(unix)]
-impl TmuxPublisherObservation {
-    pub(crate) fn capture(session: &str) -> Result<Self, String> {
-        let _ = agentdesk_temp_dir();
-        Self::capture_current(session)
-    }
-
-    fn capture_current(session: &str) -> Result<Self, String> {
-        let entries = RuntimeHintFence::paths(session)
-            .into_iter()
-            .map(Entry::open)
-            .collect::<Result<Vec<_>, _>>()?;
-        let owner = current_tmux_owner_marker();
-        let witnesses = entries
-            .iter()
-            .map(|entry| entry.snapshot(&owner))
-            .collect::<Result<Vec<_>, _>>()?;
-        let source = source_snapshot(session, false).ok_or("runtime hint source unavailable")?;
-        Ok(Self {
-            session: session.into(),
-            entries,
-            witnesses,
-            source,
-        })
-    }
-
-    pub(crate) fn acquire(self) -> Result<RuntimeHintFence, String> {
-        self.entries.iter().try_for_each(Entry::validate)?;
-        let fence = RuntimeHintFence::acquire_initialized(&self.session, false)?;
-        let current = Self::capture_current(&self.session)?;
-        if self
-            .entries
-            .iter()
-            .zip(&current.entries)
-            .any(|(old, fresh)| old.key != fresh.key)
-            || self.witnesses != current.witnesses
-            || self.source != current.source
-        {
-            return Err("tmux publisher authority changed after its initial observation".into());
-        }
-        fence.validate_tmux_publisher(&self.session)?;
-        Ok(fence)
-    }
-}
-
 #[derive(Debug)]
 pub struct RuntimeHintFence {
     #[cfg(unix)]
@@ -509,16 +456,6 @@ impl RuntimeHintFence {
         {
             let _ = session;
             Err("runtime hint fence is unavailable on this platform".into())
-        }
-    }
-
-    #[cfg(unix)]
-    pub fn validate_tmux_publisher(&self, session: &str) -> Result<(), String> {
-        self.validate(session)?;
-        use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
-        match read_host_kind_marker(session) {
-            HostKindMarker::Absent | HostKindMarker::Known(session_host::HostKind::Tmux) => Ok(()),
-            _ => Err("runtime hint publisher is no longer tmux hosted".into()),
         }
     }
 
@@ -867,22 +804,6 @@ mod tests {
         assert_eq!(std::fs::read(&paths[0]).unwrap(), b"codex_tui");
     }
 
-    #[test]
-    fn tmux_publisher_rejects_a_current_herdr_host_and_accepts_only_tmux_or_absence() {
-        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let session = "fence-publisher-host";
-        let fence = RuntimeHintFence::acquire(session).unwrap();
-        fence.validate_tmux_publisher(session).unwrap();
-        let host = session_temp_path(session, "host_kind");
-        for value in ["herdr", "process", "unknown"] {
-            std::fs::write(&host, value).unwrap();
-            assert!(fence.validate_tmux_publisher(session).is_err());
-            assert_eq!(std::fs::read(&host).unwrap(), value.as_bytes());
-        }
-        std::fs::write(&host, "tmux").unwrap();
-        fence.validate_tmux_publisher(session).unwrap();
-    }
-
     fn runtime_binding(output: &Path) -> TuiRuntimeBinding {
         TuiRuntimeBinding {
             runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
@@ -1058,26 +979,27 @@ mod tests {
             let _ = agentdesk_temp_dir();
             let marker = session_temp_path(&session, "codex-tui-rollout.json");
             std::fs::write(&marker, value.to_string()).unwrap();
-            let observation = TmuxPublisherObservation::capture(&session).unwrap();
-            match change {
-                "nonce" => value["codex_ownership"]["execution_nonce"] = "successor".into(),
-                "proof_seq" => value["codex_ownership"]["proof_seq"] = 8.into(),
-                "path" => {
-                    value["rollout_path"] =
-                        root.path().join("other.jsonl").display().to_string().into()
+            let alternative = root.path().join("other.jsonl");
+            before_lock(move || {
+                match change {
+                    "nonce" => value["codex_ownership"]["execution_nonce"] = "successor".into(),
+                    "proof_seq" => value["codex_ownership"]["proof_seq"] = 8.into(),
+                    "path" => value["rollout_path"] = alternative.display().to_string().into(),
+                    "session" => value["session_id"] = "successor".into(),
+                    "declared_source" => {
+                        value["codex_ownership"]["ino"] = (metadata.ino() + 1).into()
+                    }
+                    "source" => {
+                        std::fs::rename(&source, source.with_extension("previous")).unwrap();
+                        std::fs::write(&source, "same transcript").unwrap();
+                        assert_ne!(std::fs::metadata(&source).unwrap().ino(), metadata.ino());
+                    }
+                    _ => unreachable!(),
                 }
-                "session" => value["session_id"] = "successor".into(),
-                "declared_source" => value["codex_ownership"]["ino"] = (metadata.ino() + 1).into(),
-                "source" => {
-                    std::fs::rename(&source, source.with_extension("previous")).unwrap();
-                    std::fs::write(&source, "same transcript").unwrap();
-                    assert_ne!(std::fs::metadata(&source).unwrap().ino(), metadata.ino());
-                }
-                _ => unreachable!(),
-            }
-            std::fs::write(&marker, value.to_string()).unwrap();
-            let error = observation.acquire().unwrap_err();
-            assert!(error.contains("initial observation"), "{change}: {error}");
+                std::fs::write(&marker, value.to_string()).unwrap();
+            });
+            let error = RuntimeHintFence::acquire(&session).unwrap_err();
+            assert!(error.contains("authority changed"), "{change}: {error}");
         }
     }
 
@@ -1085,13 +1007,11 @@ mod tests {
     fn publisher_initial_observation_rejects_a_successor_published_before_acquire() {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let session = "fence-preflight-successor";
-        let observation = TmuxPublisherObservation::capture(session).unwrap();
-        let successor = RuntimeHintFence::acquire(session).unwrap();
         let nonce = session_temp_path(session, "spawn_nonce");
-        std::fs::write(&nonce, "successor").unwrap();
-        drop(successor);
-        let error = observation.acquire().unwrap_err();
-        assert!(error.contains("initial observation"), "{error}");
+        let published = nonce.clone();
+        before_lock(move || std::fs::write(published, "successor").unwrap());
+        let error = RuntimeHintFence::acquire(session).unwrap_err();
+        assert!(error.contains("authority changed"), "{error}");
         assert_eq!(std::fs::read(nonce).unwrap(), b"successor");
     }
 }
