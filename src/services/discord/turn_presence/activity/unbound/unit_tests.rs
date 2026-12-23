@@ -70,6 +70,7 @@ fn scope(
         exact,
         canonical,
         legacy_absence: false,
+        ended_legacy: false,
         evidence,
         marker,
     })
