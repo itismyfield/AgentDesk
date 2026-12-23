@@ -1007,7 +1007,7 @@ host_parity:
   - feature_id: null
     scope: '퇴역한 `GET /api/sessions?restart_gate=1` projection'
     tmux: 로컬 legacy tmux 활성 턴에만 restart_gate_local_tmux=true 표시
-    herdr: Herdr 세션과 배포 판정은 이 삭제된 projection을 사용하지 않는다.
+    herdr: tmux 표시는 삭제됐다. `GET /api/sessions`의 모든 행이 `channel_id`를 싣고 배포 smoke가 이 값으로 대상 채널의 세션을 찾는다.
     verdict: 다름
     owner: '#8128·#8709 raw tmux projection 퇴역. 배포·수동 재시작은 현재 hosted evidence를 사용'
     evidence: '`src/server/routes/domains/runtime.rs:145`, `src/server/routes/agents_crud.rs`.

@@ -48,6 +48,7 @@ pub(crate) struct SessionListResponse {
 pub(crate) struct SessionListItem {
     pub(super) active_dispatch_id: Option<String>,
     pub(super) agent_id: Option<String>,
+    pub(super) channel_id: Option<String>,
     pub(super) cwd: Option<String>,
     pub(super) id: i64,
     pub(super) instance_id: Option<String>,

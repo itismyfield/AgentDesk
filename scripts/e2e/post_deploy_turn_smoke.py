@@ -541,7 +541,7 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root:
     clearable = {"inflight_state_present=true", "queue_holds_input=true"}
     if any(reason.removeprefix(f"mailbox {provider}:{channel_id} ") not in clearable for reason in reasons):
         raise ValueError("live work or unreadable queue; !clear refused")
-    sessions = cell_driver._read_api_json(base_url, "/api/sessions?restart_gate=1")[1]
+    sessions = cell_driver._read_api_json(base_url, "/api/sessions")[1]
     active = cell_session_busy_reasons(cell=cell, channel_id=channel_id, sessions_payload=sessions, base_url=base_url)
     if not reasons and not active:
         log("reset not needed: preserve warm session")
@@ -591,7 +591,7 @@ def _reset_smoke_cells(args: argparse.Namespace) -> int:
     relay = results[args.cell[0]]
     try:
         # E-1 must read observations made after !clear, rather than its earlier API probes.
-        for output, path in ((args.health_detail_output, "/api/health/detail"), (args.sessions_output, "/api/sessions?restart_gate=1")):
+        for output, path in ((args.health_detail_output, "/api/health/detail"), (args.sessions_output, "/api/sessions")):
             if output and relay["status"] == "ready":
                 _, payload = cell_driver._read_api_json(args.base_url, path)  # noqa: SLF001
                 Path(output).write_text(json.dumps(payload), encoding="utf-8")
@@ -733,7 +733,7 @@ def main(argv: list[str] | None = None) -> int:
             writer = observe_writer(detail, provider=cell_driver.cell_provider(args.cell), channel_id=args.channel_id)
             active = cell_session_busy_reasons(
                 cell=args.cell, channel_id=args.channel_id, base_url=args.base_url,
-                sessions_payload=cell_driver._read_api_json(args.base_url, "/api/sessions?restart_gate=1")[1],
+                sessions_payload=cell_driver._read_api_json(args.base_url, "/api/sessions")[1],
             )
             busy = []
             if writer is None or not args.require_writer_ready:

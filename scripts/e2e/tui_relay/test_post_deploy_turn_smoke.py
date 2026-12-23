@@ -886,7 +886,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
                         for provider, channel in (("claude", "222"), ("codex", "333"))
                         if channel not in fixture.absent_mailboxes
                     ], "persisted_queues": fixture.persisted_queues})
-                elif self.path == "/api/sessions?restart_gate=1":
+                elif self.path == "/api/sessions":
                     self.reply({"sessions": fixture.sessions})
                 elif self.path == "/api/rate-limits?channel_id=333" and fixture.codex_exhausted:
                     self.reply({"channel_profiles": {"codex": ["default"]}, "providers": [
@@ -1125,7 +1125,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.assertEqual(json.loads(sessions.read_text()), {"sessions": []})
         self.assertTrue(all(row["agent_turn_status"] == "idle" for row in json.loads(detail.read_text())["mailboxes"]))
         self.assertEqual(self.calls[-2][1:], ("/api/health/detail", None))
-        self.assertEqual(self.calls[-1][1:], ("/api/sessions?restart_gate=1", None))
+        self.assertEqual(self.calls[-1][1:], ("/api/sessions", None))
 
     def test_cli_unreadable_allowlist_fails_closed(self):
         for text in ("[", "{}", "agents: []"):

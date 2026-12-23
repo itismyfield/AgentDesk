@@ -608,6 +608,7 @@ pub(super) async fn list_sessions(
                 session_key: text("session_key"),
                 instance_id,
                 agent_id: text("agent_id"),
+                channel_id: text("channel_id"),
                 provider: text("provider"),
                 status: text("status"),
                 active_dispatch_id: text("active_dispatch_id"),

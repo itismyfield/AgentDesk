@@ -1626,7 +1626,7 @@ mod fake_discord {
         let channel = CHANNEL_ID.to_string();
         let session = async || {
             let body: Value = client
-                .get(format!("{endpoint}/api/sessions?restart_gate=1"))
+                .get(format!("{endpoint}/api/sessions"))
                 .header(reqwest::header::ORIGIN, endpoint)
                 .send()
                 .await
