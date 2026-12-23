@@ -1419,6 +1419,124 @@
   },
   {
     "category": "agents",
+    "description": "Time an agent spent in each state over a rolling window, with a 60s cache and ETag. window_end is the start of the current minute. Overlapping turns count once and the states are exclusive in the order tool_calls, working, waiting_human, idle, so the four states plus unknown_ms equal window_ms. tool_calls_ms covers only tool calls with a recorded execution time; other calls stay in working_ms and are counted in coverage.tool_untimed_count. waiting_human_ms is an open Decision until its selection or close, excluding record-only Decisions and time covered by turns. idle_ms is recorded session time outside the other states; unknown_ms has no record. Coverage counts describe the turns and Decisions that overlap the window. 404 when the agent does not exist, 400 for another window.",
+    "example": {
+      "request": {
+        "path": {
+          "id": "project-agentdesk"
+        },
+        "query": {
+          "window": "24h"
+        }
+      },
+      "response": {
+        "agent_id": "project-agentdesk",
+        "as_of": "2026-12-03T10:30:12Z",
+        "coverage": {
+          "decisions_count": 1,
+          "tool_timed_count": 2,
+          "tool_untimed_count": 140,
+          "turns_count": 18
+        },
+        "idle_ms": 30600000,
+        "source": "turns+session_transcripts+decision_requests+sessions",
+        "timezone": "Asia/Seoul",
+        "tool_calls_ms": 1200000,
+        "unknown_ms": 36000000,
+        "waiting_human_ms": 3600000,
+        "window": "24h",
+        "window_end": "2026-12-03T10:30:00Z",
+        "window_ms": 86400000,
+        "window_start": "2026-12-02T10:30:00Z",
+        "working_ms": 15000000
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "window": {
+        "description": "24h (default) or 7d",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/time-split"
+  },
+  {
+    "category": "agents",
+    "description": "Daily call counts of the agent's 20 most used tools or skills over Asia/Seoul days, with a 60s cache and ETag. dates runs oldest to today and every daily array matches it, with 0 for days without calls. tool counts tool_use events of stored transcripts on the day the transcript was stored; skill counts recorded skill usage. 404 when the agent does not exist, 400 for another kind.",
+    "example": {
+      "request": {
+        "path": {
+          "id": "project-agentdesk"
+        },
+        "query": {
+          "days": "3",
+          "kind": "tool"
+        }
+      },
+      "response": {
+        "agent_id": "project-agentdesk",
+        "as_of": "2026-12-03T10:30:12Z",
+        "dates": [
+          "2026-12-01",
+          "2026-12-02",
+          "2026-12-03"
+        ],
+        "days": 3,
+        "kind": "tool",
+        "series": [
+          {
+            "daily": [
+              41,
+              0,
+              12
+            ],
+            "name": "Bash",
+            "today_calls": 12,
+            "total_calls": 53
+          }
+        ],
+        "source": "session_transcripts.events_json",
+        "timezone": "Asia/Seoul"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "days": {
+        "default": 14,
+        "description": "Number of days including today, clamped to 1-90",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "kind": {
+        "description": "tool (default) or skill",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/tool-activity"
+  },
+  {
+    "category": "agents",
     "description": "List dispatched sessions for agent. Rows are de-duplicated by (channel_id, agent_id) so the same agent never appears twice for the same Discord channel even when stale provider snapshots linger. Each row carries Discord deeplink fields the dashboard can drop straight into an anchor `href`: `channel_id`, `deeplink_url` (web — https://discord.com/channels/{guild}/{channel}), plus thread aliases `thread_id` and `thread_deeplink_url` (Discord app — discord://discord.com/channels/{guild}/{channel}). Legacy fields `thread_channel_id`, `channel_web_url`, `channel_deeplink_url` are preserved for backwards compatibility with existing dashboard code paths.",
     "example": {
       "request": {
