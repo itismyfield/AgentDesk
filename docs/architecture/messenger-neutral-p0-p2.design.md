@@ -475,7 +475,7 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | `src/services/discord/health/recovery/leak_recovery_ledger.rs` | `leak_recovery_fetch_continuation_contents:342` (343) | P → P2-G |
 | `src/services/discord/monitoring_status.rs` | `render_channel_monitoring_from_store:244` (245) | A |
 | `src/services/discord/outbound/o_delivery_evidence.rs` | `tail:384` (385) | C2 보류 |
-| `src/services/discord/outbound/transport.rs` | `post_serenity_message_with_nonce:22` (23) | A |
+| `src/services/discord/outbound/transport.rs` | `SerenityOutboundClient:42` (43) | A |
 | `src/services/discord/placeholder_sweeper.rs` | `edit_placeholder_safe:146` (147); `probe_placeholder_state:209` (210); `run_placeholder_sweep_pass:325` (326); `sweep_orphan_status_panel:773` (774) | A |
 | `src/services/discord/placeholder_sweeper/tick.rs` | `run_placeholder_sweeper_tick:77` (78) | A |
 | `src/services/discord/queue_io/auto_queue_eligibility.rs` | `queued_reach:46` (47) | P → P2-G |
