@@ -12,7 +12,7 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 66
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 65
 - Platform and third-party variables: 31
 
 ## AgentDesk variables
@@ -71,7 +71,6 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_REPORT_CHANNEL_ID` | `src/services/provider/restart_report_env.rs`, `src/services/discord/restart_report.rs` |  |
 | `AGENTDESK_REPORT_PROVIDER` | `src/services/provider/restart_report_env.rs`, `src/services/discord/restart_report.rs` |  |
 | `AGENTDESK_REPO_DIR` | `src/services/git/repo_resolver.rs` | Priority: `AGENTDESK_REPO_DIR` env -> scan all known roots for a git workspace -> `~/AgentDesk`. |
-| `AGENTDESK_REVIEW_MCP_ALLOWLIST` | `src/services/mcp_config.rs` |  |
 | `AGENTDESK_ROOT_DIR` | `src/cli/dcserver.rs`, `src/config.rs`, `src/config/runtime_root_guard.rs`, `src/config/test_instance.rs`, `src/services/codex.rs` | Write a debug message to a specific log file under $AGENTDESK_ROOT_DIR/debug/. |
 | `AGENTDESK_SCHEMA_AHEAD_HOLD` | `src/cli/dcserver_pg_bootstrap.rs` | Whether the launchd environment leaves the schema-ahead hold on (default on). |
 | `AGENTDESK_SELF_WATCHDOG_MODE` | `src/services/discord/health/recovery/self_watchdog.rs` |  |
@@ -103,7 +102,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `GEMINI_API_KEY` | `src/services/decision_gate/runtime/key_initial_env.rs` | # Safety Call only before the binary starts threads or children. |
 | `GEMINI_API_KEY_FALLBACK` | `src/services/decision_gate/runtime/key_initial_env.rs` | # Safety Call only before the binary starts threads or children. |
 | `HERDR_CONFIG_PATH` | `src/services/session_host/herdr/observe.rs` | The ping connection names the server; its version, env, config and start are checked; a last connection that carries no request must still reach that same serv… |
-| `HOME` | `src/cli/doctor/orchestrator/fd_headroom.rs`, `src/cli/herdr.rs`, `src/config/session_hosts.rs`, `src/services/observability/events.rs`, `src/services/routines/trigger.rs`, `src/services/session_host/herdr/autostart/spawn.rs`, `src/utils/home_path.rs` | Absolute socket path; defaults to $HOME/.config/herdr/herdr.sock |
+| `HOME` | `src/cli/doctor/orchestrator/fd_headroom.rs`, `src/cli/herdr.rs`, `src/config/session_hosts.rs`, `src/services/observability/events.rs`, `src/services/project_engine/tool.rs`, `src/services/routines/trigger.rs`, `src/services/session_host/herdr/autostart/spawn.rs`, `src/utils/home_path.rs` | Absolute socket path; defaults to $HOME/.config/herdr/herdr.sock |
 | `HOSTNAME` | `src/server/outbox_worker.rs`, `src/services/session_host/source_fence.rs` |  |
 | `LOCALAPPDATA` | `src/services/platform/binary_resolver.rs`, `src/services/stream_json_cli/dialects/agy.rs` |  |
 | `MEMENTO_WORKSPACE` | `src/server/routes/memory_api.rs`, `src/services/memory/runtime_state.rs` |  |

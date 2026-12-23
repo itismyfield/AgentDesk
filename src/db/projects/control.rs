@@ -175,6 +175,7 @@ impl Action {
             Self::Cancel { .. } => {
                 open.item.status = ItemStatus::Cancelled;
                 open.item.status_reason = Some(json!({"cancelled": self.reason()}));
+                open.case.release(|run| run.agent().is_none());
                 return Ok(open.case.halt(true));
             }
             Self::Redo { stage, key, reason } => {
@@ -213,6 +214,7 @@ pub async fn repin(
     pool: &PgPool,
     workspaces: &Workspaces,
     (project, item): (&str, &str),
+    redo: Option<&Action>,
     actor: &str,
     reason: &str,
 ) -> Result<Plan> {
@@ -220,6 +222,12 @@ pub async fn repin(
     let project = lock(&mut tx, project).await?;
     project.editable()?;
     let uid = items::uid(&mut tx, &project.id, item).await?;
+    if let Some(redo) = redo {
+        let mut open = open(&mut tx, uid, true, workspaces).await?;
+        open.notes.push(("item_action", json!(redo)));
+        redo.apply(&mut open)?;
+        open.save(&mut tx, actor).await?;
+    }
     let mut item = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);
     if item.pipeline_revision_id.is_none() {
         return Err(conflict(

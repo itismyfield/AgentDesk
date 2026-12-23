@@ -685,9 +685,9 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
             sqlx::query(
                 "INSERT INTO decision_input_events (event_id, kind, source_key, origin,
                      requester_agent_id, logical_channel_id, actor_user_id, text_sha256,
-                     request_id, option_ordinal)
+                     request_id, option_ordinals)
                  SELECT request_id, 'selection', request_id::TEXT, request_id::TEXT,
-                        'decision-agent', '6553001', '1', 's', request_id, $2
+                        'decision-agent', '6553001', '1', 's', request_id, ARRAY[$2]
                  FROM decision_requests JOIN routine_runs ON decision_request_id = request_id
                  WHERE id = $1",
             )

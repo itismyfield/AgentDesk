@@ -131,7 +131,6 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
         session_key.as_deref(),
         None,
         thread_id.as_deref(),
-        dispatch_id.as_deref(),
         Some(channel_id),
     )
     .await;
@@ -473,6 +472,16 @@ async fn find_completed_turn_ids(
     .fetch_all(pool)
     .await
     .map_err(|e| anyhow!("read turn completion failed: {e}"))
+}
+
+pub async fn discord_input_recorded(pool: &PgPool, channel: u64, message: u64) -> Result<bool> {
+    let key = discord_turn_id(channel, message);
+    let delivered = delivery_origin(&key);
+    let origins = [key.as_str(), delivered.as_str()];
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id = $1 OR consumed_origin_ids && $2::TEXT[]
+         UNION ALL SELECT 1 FROM turns_archive WHERE turn_id = $1 OR consumed_origin_ids && $2::TEXT[])",
+    ).bind(&key).bind(&origins[..]).fetch_one(pool).await?)
 }
 
 pub fn discord_turn_id(channel_id: u64, message_id: u64) -> String {

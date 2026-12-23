@@ -5,8 +5,10 @@ use uuid::Uuid;
 
 use super::board::Case;
 use super::definition::{ChoiceResult, Work, refused};
-use super::run::{Ask, Executor, Failure, Kind, Outcome, Run, State, Verdict};
+use super::plan::Step;
+use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, Verdict};
 use super::verdict::{Refusal, Report, Status};
+use crate::domain::decision_options::AskOption;
 
 const CHECK_S: u32 = 60;
 
@@ -106,12 +108,15 @@ impl Case {
     }
 
     fn defer(&self, run: &mut Run, report: &Report) -> Option<Outcome> {
-        let wait = report.check_after_s.unwrap_or(CHECK_S);
-        run.check_after = Some(self.now + Duration::seconds(wait.into()));
+        let lane = run.agent().is_some_and(|by| by.lane.is_some());
+        let unheard = lane && !run.evidence["say"].is_null();
+        let stopping = run.evidence["cancel"] == true;
+        let wait = report.check_after_s.filter(|by| !stopping || *by < CHECK_S);
+        let wait = Duration::seconds(wait.unwrap_or(CHECK_S).into());
+        run.check_after = (!unheard).then(|| self.now + wait);
         if report.started == Some(false) {
             run.resource_held = false;
             run.batch_id = None;
-            let lane = run.agent().is_some_and(|by| by.lane.is_some());
             let leaves = lane || run.evidence["released"] == true;
             return (leaves && run.started_at.is_none()).then_some(Outcome::NotStarted);
         }
@@ -216,7 +221,7 @@ impl Case {
     pub fn end(&mut self, id: Uuid, outcome: Outcome, reason: &str) -> Result<bool, Refusal> {
         let index = self.index(id)?;
         let run = &mut self.runs[index];
-        let open = run.open();
+        let open = run.open() && (outcome != Outcome::NotStarted || run.state == State::Reserved);
         if open {
             run.evidence["error"] = json!(reason);
             let skip = run.kind == Kind::Skip && outcome == Outcome::Errored;
@@ -234,6 +239,35 @@ impl Case {
         let run = &mut self.runs[made];
         run.revoked_at = run.accepted_by.map(|_| self.now);
         Ok(run.id)
+    }
+
+    pub fn ask(
+        &mut self,
+        (stage, key): (&str, &str),
+        question: String,
+        options: Vec<AskOption>,
+    ) -> Result<Uuid, Refusal> {
+        if let Some(code) = refused(&question, &options) {
+            return Err(Refusal::new(code, question));
+        }
+        let board = self.board();
+        let known = self.definition.stage(stage);
+        let known = known.is_some_and(|stage| !self.skipped(stage));
+        let listed = board.slots(stage);
+        let listed = listed.is_none_or(|slots| slots.contains_key(key));
+        let begun = |run: &Run| run.at(stage, key) && (run.open() || run.worked());
+        if !known || !listed || self.runs.iter().any(begun) {
+            return Err(Refusal::new("stage_not_waiting", stage));
+        }
+        let step = Step {
+            kind: Kind::Ask,
+            ask: Some(Ask::new(question, options)),
+            ..Step::default()
+        };
+        let run = self.reserve((stage, key), step, "", Input::default(), Executor::Decision);
+        let id = run.id;
+        self.runs.push(run);
+        Ok(id)
     }
 
     pub fn reopen(&mut self) -> Result<(), Refusal> {

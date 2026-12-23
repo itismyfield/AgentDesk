@@ -166,14 +166,20 @@ pub async fn recover_custody(
                 }
             }
             if let Some(prompt) = prompt {
-                activity
-                    .capture(root, &prompt.output, prompt.terminal.as_ref())
-                    .map_err(failed("activity capture held"))?;
                 if prompt.terminal.is_none() {
+                    activity
+                        .capture(root, &prompt.output, None)
+                        .map_err(failed("activity capture held"))?;
                     activity
                         .apply_translations(&mut translations)
                         .map_err(failed("thinking edit held"))?;
                 } else {
+                    let (cards, thoughts) =
+                        resumed_cards(root, channel, &prompt, &mut activity.changes());
+                    activity
+                        .record(cards)
+                        .map_err(failed("activity capture held"))?;
+                    translations.start(thoughts);
                     let source = live.transcript.as_ref();
                     let times = source
                         .and_then(|source| {
@@ -293,21 +299,33 @@ impl RecordedObserver for ResumedTurn<'_> {
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
-        let terminal = prompt.terminal.as_ref();
-        let mut cards = visible_cards(self.root, self.channel, &prompt.output, terminal);
-        cards.retain_mut(|card| self.changes.retain(card));
+        let (cards, thoughts) = resumed_cards(self.root, self.channel, prompt, &mut self.changes);
         if cards.is_empty() {
             return Ok(());
         }
-        let thoughts = cards
-            .iter()
-            .filter(|card| card.thought && card.show)
-            .map(|card| &card.activity)
-            .map(|card| (card.ordinal, card.piece, card.payload.clone()))
-            .collect();
         self.translations.start(thoughts);
         self.hand_over(ResumedStep::Cards(cards))
     }
+}
+
+fn resumed_cards(
+    root: &Path,
+    channel: u64,
+    prompt: &RecordedPrompt,
+    changes: &mut CardChanges,
+) -> (Vec<VisibleCard>, Vec<ThoughtPiece>) {
+    let terminal = prompt.terminal.as_ref();
+    let mut cards = visible_cards(root, channel, &prompt.output, terminal);
+    let mut thoughts = Vec::new();
+    cards.retain_mut(|card| {
+        let changed = changes.retain(card);
+        if changed && card.thought && card.show {
+            let activity = &card.activity;
+            thoughts.push((activity.ordinal, activity.piece, activity.payload.clone()));
+        }
+        changed || terminal.is_some()
+    });
+    (cards, thoughts)
 }
 
 async fn deliver_resumed(

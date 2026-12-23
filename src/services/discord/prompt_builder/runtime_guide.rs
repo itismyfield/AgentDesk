@@ -11,7 +11,7 @@ use super::SharedPromptProfile;
 use super::manifest::prompt_manifest_layer;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifestLayer};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::discord::response_sanitizer::PromptSection;
+use crate::services::discord::response_sanitizer::{PromptSection, RUNTIME_GUIDE_HEADER};
 use crate::utils::discord::discord_token_hash;
 use adk_runtime::credential::{is_valid_bot_name, resolved_config_bot_name};
 pub(in crate::services::discord) use binding::Bindings;
@@ -134,27 +134,23 @@ pub(super) fn append(
     let sendfile_key =
         (!view_model.token.trim().is_empty()).then(|| discord_token_hash(view_model.token));
     let profile = profile.as_str();
-    let values = view_model
-        .bindings()
-        .clone()
-        .value("sendfile_key", sendfile_key);
-    let Some(mut guide) = profile_template(&root, GUIDE_FILE, profile, &values) else {
-        return;
-    };
     let logical =
         crate::services::discord::session_runtime::known_thread_parent(view_model.channel_id)
             .map(ChannelId::new)
             .unwrap_or(view_model.channel_id);
-    if crate::services::channel_roles::config_projection::channel_a2ui_enabled(logical, None) {
-        guide
-            .text
-            .push_str("\nInteractive Discord cards are enabled here. See `agentdesk guide cards`.");
-    }
-    guide.text.insert(0, '\n');
-    guide.text.insert_str(
-        0,
-        crate::services::discord::response_sanitizer::RUNTIME_GUIDE_HEADER,
-    );
+    let values = view_model
+        .bindings()
+        .clone()
+        .value("sendfile_key", sendfile_key)
+        .flag(
+            "channel.cards",
+            crate::services::channel_roles::config_projection::channel_a2ui_enabled(logical, None),
+        );
+    let Some(mut guide) = profile_template(&root, GUIDE_FILE, profile, &values) else {
+        return;
+    };
+    guide.text =
+        PromptSection::RuntimeGuide.frame(&format!("{RUNTIME_GUIDE_HEADER}\n{}", guide.text));
     guide.append_to(
         system_prompt,
         manifest_layers,
@@ -193,7 +189,10 @@ pub(in crate::services::discord) mod template_fixtures {
         let source = Path::new(crate::runtime_layout::REPO_ROOT).join("prompts");
         let target = root.join("prompts");
         fs::create_dir_all(&target).unwrap();
-        for section in PromptSection::ALL {
+        for section in PromptSection::ALL
+            .into_iter()
+            .filter(|section| !matches!(section, PromptSection::RuntimeGuide))
+        {
             let (file, _) = super::templates::section_template(section);
             fs::copy(source.join(file), target.join(file)).unwrap();
         }

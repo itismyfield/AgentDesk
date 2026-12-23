@@ -155,7 +155,7 @@ pub enum Op {
     Equal,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Criteria {
     Acceptance,
@@ -250,6 +250,7 @@ pub(super) fn option(key: &str, label: impl Into<String>) -> AskOption {
         key: Some(key.to_owned()),
         detail: String::new(),
         recommendation_percent: None,
+        recommended: false,
     }
 }
 
@@ -258,7 +259,7 @@ pub(super) fn refused(question: &str, options: &[AskOption]) -> Option<&'static 
         return Some("question_missing");
     }
     let long = !decision_options::fits([question, "", "", ""], options);
-    let refused = decision_options::stored_options(options).err();
+    let refused = decision_options::stored_options(options, false).err();
     refused.or(long.then_some("decision_too_long"))
 }
 
@@ -378,6 +379,24 @@ impl Stage {
         self.judge().map(|judge| &*judge.judges)
     }
 
+    pub fn sends_back(&self) -> Option<&str> {
+        self.on_fail.get(DEFAULT_CLASS).map(String::as_str)
+    }
+
+    pub fn gate(&self, role: &str, by: &Candidate) -> Option<String> {
+        let who = match &by.agent {
+            Some(agent) => json!([agent, by.provider]),
+            None => json!([by.provider, by.model, by.effort]),
+        };
+        match &self.run {
+            Work::Agent { agent, brief } if agent == role => {
+                let judge = self.judge();
+                judge.map(|judge| digest(&(brief, &judge.criteria, who)))
+            }
+            _ => Some(digest(&(role, who))),
+        }
+    }
+
     pub(super) fn blames(&self) -> BTreeSet<&str> {
         let targets = self.on_fail.values().map(String::as_str);
         let judges = self.judges();
@@ -432,6 +451,10 @@ impl Definition {
 
     pub(super) fn made_by<'a>(&'a self, stage: &'a Stage) -> Option<&'a Stage> {
         stage.judges().map_or(Some(stage), |id| self.stage(id))
+    }
+
+    pub fn by_draft(&self, stage: &Stage) -> bool {
+        self.made_by(stage).is_some_and(|maker| maker.drafts() > 1)
     }
 
     pub(super) fn each<'a>(&'a self, stage: &'a Stage) -> Option<(&'a str, &'a str)> {

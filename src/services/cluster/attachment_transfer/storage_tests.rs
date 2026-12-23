@@ -32,9 +32,9 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let validated = bundle();
-    let reference = store::put(&pool, &validated).await.unwrap();
+    let reference = store::put_checked(&pool, &validated).await.unwrap();
     assert_eq!(
-        store::put(&pool, &validated).await.unwrap(),
+        store::put_checked(&pool, &validated).await.unwrap(),
         reference,
         "redelivery is idempotent"
     );
@@ -42,9 +42,10 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
     changed.entries[0].filename = "changed".into();
     let changed = validate_attachment_bundle_v1(changed, &reference.identity).unwrap();
     assert!(
-        store::put(&pool, &changed)
+        store::put_checked(&pool, &changed)
             .await
             .unwrap_err()
+            .to_string()
             .contains("different bytes")
     );
 

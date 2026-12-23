@@ -1190,8 +1190,8 @@ mod agent_telemetry {
                 sqlx::query(
                     "INSERT INTO decision_input_events (event_id, kind, source_key, origin,
                          requester_agent_id, logical_channel_id, actor_user_id, text_sha256,
-                         request_id, option_ordinal, created_at)
-                     VALUES ($1, 'selection', $2, $2, $3, '1', '1', '', $1, 1, $4)",
+                         request_id, option_ordinals, created_at)
+                     VALUES ($1, 'selection', $2, $2, $3, '1', '1', '', $1, '{1}', $4)",
                 )
                 .bind(request)
                 .bind(key)

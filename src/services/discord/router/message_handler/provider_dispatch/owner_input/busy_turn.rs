@@ -34,7 +34,6 @@ pub(super) fn build<'a>(
         compact_percent: None,
         compact_lower_bound_tokens: 0,
         compact_token_limit: None,
-        dispatch_type: None,
         force_fresh: false,
         submission: None,
     }

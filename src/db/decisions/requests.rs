@@ -39,10 +39,12 @@ pub struct NewRequest<'a> {
     pub images: &'a [Image],
     pub uploads: &'a [Vec<u8>],
     pub options: &'a [OptionRow],
+    pub multiple: bool,
     pub record_only: bool,
     pub expires_at: Option<DateTime<Utc>>,
     pub campaign_wait: Option<&'a CampaignWait>,
     pub recipient: Option<&'a str>,
+    pub stage_run_id: Option<Uuid>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -94,8 +96,8 @@ pub async fn create_on_tx(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
              title, context, record_only, images, uploads, expires_at, campaign_wait,
-             recipient_user_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+             recipient_user_id, stage_run_id, multiple)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
@@ -114,6 +116,8 @@ pub async fn create_on_tx(
     .bind(new.expires_at)
     .bind(new.campaign_wait.map(sqlx::types::Json))
     .bind(new.recipient)
+    .bind(new.stage_run_id)
+    .bind(new.multiple)
     .execute(&mut **tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -122,8 +126,8 @@ pub async fn create_on_tx(
     for (index, option) in new.options.iter().enumerate() {
         sqlx::query(
             "INSERT INTO decision_options (request_id, ordinal, label, option_key, detail,
-                 recommendation_percent)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+                 recommendation_percent, recommended)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(request_id)
         .bind(index as i16 + 1)
@@ -131,6 +135,7 @@ pub async fn create_on_tx(
         .bind(&option.key)
         .bind(&option.detail)
         .bind(option.recommendation_percent)
+        .bind(option.recommended)
         .execute(&mut **tx)
         .await?;
     }
@@ -281,6 +286,7 @@ pub struct RequestRow {
     pub title: String,
     pub context: String,
     pub record_only: bool,
+    pub multiple: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
@@ -291,6 +297,7 @@ pub struct RequestRow {
     pub publication: Publication,
     pub lifecycle: Lifecycle,
     pub selected_option: Option<i16>,
+    pub selected_options: Option<Vec<i16>>,
     pub selected_at: Option<chrono::DateTime<chrono::Utc>>,
     pub delivery: Option<String>,
     pub delivery_detail: Option<String>,
@@ -299,7 +306,7 @@ pub struct RequestRow {
     pub conclusion: Option<String>,
     pub moderated_at: Option<chrono::DateTime<chrono::Utc>>,
     pub moderation_error: Option<String>,
-    #[sqlx(skip)]
+    #[sqlx(json)]
     pub options: Vec<OptionRow>,
     #[serde(skip)]
     #[sqlx(json)]
@@ -312,6 +319,8 @@ pub struct RequestRow {
     pub provider_application_id: Option<String>,
     #[serde(skip)]
     pub button_handles: Vec<String>,
+    #[serde(skip)]
+    pub draft: Vec<i16>,
     #[serde(skip)]
     pub rendered: Option<String>,
     #[serde(skip)]
@@ -355,29 +364,35 @@ async fn read(
     pool: &PgPool,
     (request_id, capability_sha256, thread): (Option<Uuid>, Option<&str>, Option<u64>),
 ) -> Result<Option<RequestRow>, sqlx::Error> {
-    let request: Option<RequestRow> = sqlx::query_as(concat!(
+    sqlx::query_as(concat!(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
-                r.target_channel_id, r.request_ref, r.title, r.context, r.images, r.uploads, r.record_only, r.created_at, r.expires_at,
+                r.target_channel_id, r.request_ref, r.title, r.context, r.images, r.uploads, r.record_only, r.multiple, r.created_at, r.expires_at,
                 r.recipient_user_id AS recipient,
                 r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
                 p.forum_thread_id, p.forum_message_id, p.error AS publication_error,
                 p.provider_bot_id, p.provider_application_id, p.rendered, p.scan_cursor,
                 p.moderated_at, p.moderation_error,
-                COALESCE(p.button_handles, '{}') AS button_handles,
+                COALESCE(p.button_handles, '{}') AS button_handles, COALESCE(p.draft, '{}') AS draft,
                 COALESCE(p.scanned_at < NOW() - INTERVAL '60 seconds', TRUE) AS scan_due,
                 COALESCE(p.moderation_tried_at < NOW() - INTERVAL '10 minutes', TRUE)
                     AS moderation_due,
                 ",
         lifecycle!(),
         ",
-                s.option_ordinal AS selected_option, s.created_at AS selected_at,
+                CASE WHEN NOT r.multiple THEN s.option_ordinals[1] END AS selected_option,
+                s.option_ordinals AS selected_options, s.created_at AS selected_at,
                 a.state AS delivery, a.detail AS delivery_detail,
                 (SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
                             'message_id', o.source_message_id, 'delivery', w.state,
                             'text', CASE WHEN r.record_only THEN o.pending_text END))
                             ORDER BY o.admission_sequence), '[]')
                  FROM decision_input_events o LEFT JOIN decision_delivery_attempts w USING (event_id)
-                 WHERE o.request_id = r.request_id AND o.kind = 'opinion') AS opinions
+                 WHERE o.request_id = r.request_id AND o.kind = 'opinion') AS opinions,
+                (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                            'label', o.label, 'key', o.option_key, 'detail', o.detail,
+                            'recommendation_percent', o.recommendation_percent,
+                            'recommended', o.recommended) ORDER BY o.ordinal), '[]')
+                 FROM decision_options o WHERE o.request_id = r.request_id) AS options
          FROM decision_requests r
          LEFT JOIN decision_publications p USING (request_id)
          LEFT JOIN decision_input_events s
@@ -391,23 +406,5 @@ async fn read(
     .bind(capability_sha256)
     .bind(thread.map(|id| id.to_string()))
     .fetch_optional(pool)
-    .await?;
-    let Some(mut request) = request else {
-        return Ok(None);
-    };
-    let options: Vec<(String, Option<String>, String, Option<i16>)> = sqlx::query_as(
-        "SELECT label, option_key, detail, recommendation_percent FROM decision_options
-         WHERE request_id = $1 ORDER BY ordinal",
-    )
-    .bind(request.request_id)
-    .fetch_all(pool)
-    .await?;
-    let option = |(label, key, detail, recommendation_percent)| OptionRow {
-        label,
-        key,
-        detail,
-        recommendation_percent,
-    };
-    request.options = options.into_iter().map(option).collect();
-    Ok(Some(request))
+    .await
 }

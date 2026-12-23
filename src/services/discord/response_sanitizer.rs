@@ -72,10 +72,11 @@ pub enum PromptSection {
     LongtermMemory,
     SecretaryDelegation,
     ToolOutputEfficiency,
+    RuntimeGuide,
 }
 
 impl PromptSection {
-    fn boundary(self) -> (&'static str, &'static str) {
+    pub fn boundary(self) -> (&'static str, &'static str) {
         match self {
             Self::Base => ("<adk:base>", "</adk:base>"),
             Self::Compression => ("<adk:compression>", "</adk:compression>"),
@@ -96,6 +97,7 @@ impl PromptSection {
                 "<adk:tool-output-efficiency>",
                 "</adk:tool-output-efficiency>",
             ),
+            Self::RuntimeGuide => ("<adk:runtime-guide>", "</adk:runtime-guide>"),
         }
     }
 
@@ -104,7 +106,7 @@ impl PromptSection {
         format!("{open}\n{body}\n{close}")
     }
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Base,
         Self::Compression,
         Self::Rules,
@@ -119,6 +121,7 @@ impl PromptSection {
         Self::LongtermMemory,
         Self::SecretaryDelegation,
         Self::ToolOutputEfficiency,
+        Self::RuntimeGuide,
     ];
 
     fn closing_marker(line: &str) -> Option<&'static str> {

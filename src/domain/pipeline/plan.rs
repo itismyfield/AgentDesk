@@ -19,7 +19,7 @@ pub struct Desk<'a> {
     pub owners: &'a BTreeMap<String, Owner>,
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
-    pub load: &'a dyn Fn(&Stage, &Candidate) -> Result<usize, &'static str>,
+    pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -50,6 +50,7 @@ pub struct StageView {
     pub thread: Option<Value>,
 }
 
+#[derive(Default)]
 pub(super) struct Step {
     pub kind: Kind,
     pub ask: Option<Ask>,
@@ -118,7 +119,7 @@ impl Case {
         };
         let targets = run.input.ask.as_ref().and_then(|ask| ask.targets.as_ref());
         slots.get(&run.instance_key).is_none_or(|slot| {
-            let moved = slot.input.is_some() && slot.digest != run.input_digest;
+            let moved = slot.input.is_some() && !run.fits(&slot.digest);
             moved || slot.exempt || targets.is_some() && targets != slot.appeal.as_ref()
         })
     }
@@ -184,6 +185,10 @@ impl Case {
         if let Some(stage) = left.filter(|_| quiet) {
             plan.wait((&stage.id, ""), "stuck", None);
         }
+        let idle = |run: &&Run| run.state == State::Reserved && run.evidence["idle"] == true;
+        for run in self.runs.iter().filter(idle) {
+            plan.wait((&run.stage_id, &run.instance_key), "no_node", None);
+        }
     }
 
     fn next(
@@ -196,7 +201,7 @@ impl Case {
     ) -> Option<Step> {
         let place = (&*stage.id, key);
         let open = |id: &str| self.runs.iter().find(|run| run.at(id, key) && run.open());
-        let current = |run: &Run| run.at(&stage.id, key) && run.input_digest == slot.digest;
+        let current = |run: &Run| run.at(&stage.id, key) && run.fits(&slot.digest);
         let history: Vec<_> = self.runs.iter().filter(|run| current(run)).collect();
         if let Some(run) = open(&stage.id) {
             let watches = |by: &Run| by.open() && by.target_run_id == Some(run.id);
@@ -233,8 +238,7 @@ impl Case {
         }
         let ask = match &stage.run {
             Work::Decision { decision } => {
-                let maker = self.definition.made_by(stage);
-                let several = maker.is_some_and(|maker| maker.drafts() > 1);
+                let several = self.definition.by_draft(stage);
                 let names = slot.input.iter().flat_map(|input| &input.candidates);
                 let options = decision.options(names.filter(|_| several));
                 Some(Ask::new(decision.ask.clone(), options))
@@ -353,7 +357,7 @@ impl Case {
             let failed = |run: &Run| run.ended(Outcome::Errored) && run.input_digest == slot.digest;
             let other = previous.is_some_and(|previous| previous != by);
             let near = makers.iter().any(|maker| maker.provider == by.provider);
-            match (desk.load)(stage, by) {
+            match (desk.load)(stage, role, by) {
                 _ if mine().any(full) => reason = "lane_full",
                 Ok(load) => ranked.push(((mine().any(failed), other, near, load), by)),
                 Err(blocked) => reason = blocked,
@@ -371,11 +375,7 @@ impl Case {
         input: Input,
         executor: Executor,
     ) -> Run {
-        let tool = match &executor {
-            Executor::Tool(call) => Some(&call.tool),
-            Executor::Agent(by) => by.lane.as_ref(),
-            Executor::Decision => None,
-        };
+        let tool = executor.tool().and_then(|name| self.tools.get(name));
         let work = self.definition.stage(stage);
         let work = work.filter(|_| step.kind == Kind::Work);
         Run {
@@ -393,7 +393,7 @@ impl Case {
                 ask: step.ask,
                 ..input
             },
-            resource: tool.and_then(|tool| self.tools.get(tool)?.resource.clone()),
+            resource: tool.and_then(|tool| tool.resource.clone()),
             executor,
             control_epoch: self.control_epoch,
             evidence: json!({}),

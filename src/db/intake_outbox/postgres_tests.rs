@@ -439,7 +439,7 @@ async fn issue_5057_pr1_skips_oldest_unsupported_family_for_capable_family() {
     .await
     .expect("fail capable family"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
 
-    let outcome = sweep_failed_pre_accept_once(&pool, "leader-1", 5, 60, None)
+    let outcome = sweep_failed_pre_accept_once(&pool, 5, 60, None)
         .await
         .expect("sweep capable family"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
     let FailedPreAcceptSweepOutcome::Retried {
@@ -539,9 +539,8 @@ async fn issue_5057_pr1_capability_loss_rotates_source_then_next_tick_progresses
     .expect("remove claude capability without committing"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
 
     let sweep_pool = pool.clone();
-    let sweep = tokio::spawn(async move {
-        sweep_failed_pre_accept_once(&sweep_pool, "leader-1", 5, 60, None).await
-    });
+    let sweep =
+        tokio::spawn(async move { sweep_failed_pre_accept_once(&sweep_pool, 5, 60, None).await });
     // The old FOR UPDATE NOWAIT probe could lock rotated_id, making the sweep's
     // FOR UPDATE ... SKIP LOCKED pick later_id. Observe the held worker row instead.
     let wait_for_worker_lock = async {
@@ -599,7 +598,7 @@ async fn issue_5057_pr1_capability_loss_rotates_source_then_next_tick_progresses
         "fairness rotation must advance updated_at"
     );
 
-    let next = sweep_failed_pre_accept_once(&pool, "leader-1", 5, 60, None)
+    let next = sweep_failed_pre_accept_once(&pool, 5, 60, None)
         .await
         .expect("run next sweep tick"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
     assert!(
@@ -698,7 +697,7 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
         .expect("race source"); // agentdesk-audit: allow-unwrap — owner-transfer regression
     sqlx::query("UPDATE intake_outbox SET status='failed_pre_accept',admission_kind='forwarded',owner_instance_id='fresh-owner',owner_generation=NULL,completed_at=NOW() WHERE id=$1").bind(race_id).execute(&pool).await.expect("partial stamp"); // agentdesk-audit: allow-unwrap — malformed owner regression
     assert_eq!(
-        sweep_failed_pre_accept_once(&pool, "leader", 5, 5, Some(300))
+        sweep_failed_pre_accept_once(&pool, 5, 5, Some(300))
             .await
             .expect("partial sweep"), // agentdesk-audit: allow-unwrap — malformed owner regression
         FailedPreAcceptSweepOutcome::NoCapableTarget { source_id: race_id }
@@ -751,7 +750,7 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
     sqlx::query("UPDATE intake_outbox SET status='failed_pre_accept',admission_kind='local',completed_at=NOW()-INTERVAL '301 seconds' WHERE id=$1")
         .bind(expired).execute(&pool).await.expect("expire source"); // agentdesk-audit: allow-unwrap — PG production-entry regression
     assert_eq!(
-        sweep_failed_pre_accept_once(&pool, "leader-1", 5, 5, Some(300))
+        sweep_failed_pre_accept_once(&pool, 5, 5, Some(300))
             .await
             .expect("bounded sweep"), // agentdesk-audit: allow-unwrap — PG production-entry regression
         FailedPreAcceptSweepOutcome::Empty
@@ -1647,7 +1646,7 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
         .execute(&pool)
         .await?;
         assert_eq!(
-            sweep_failed_pre_accept_once(&pool, "leader-1", 5, 300, None).await?,
+            sweep_failed_pre_accept_once(&pool, 5, 300, None).await?,
             FailedPreAcceptSweepOutcome::Empty,
             "historical stamp never becomes an automatic retry"
         );

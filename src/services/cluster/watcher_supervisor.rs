@@ -455,8 +455,6 @@ mod tests {
         let entry = RegisteredSession {
             matched: m.clone(),
             instance_id: Some("mac-mini".into()),
-            first_seen_at: chrono::Utc::now(),
-            last_seen_at: chrono::Utc::now(),
         };
         let producers = RelayProducerRegistry::new();
         let to_shutdown1 = apply_change(
