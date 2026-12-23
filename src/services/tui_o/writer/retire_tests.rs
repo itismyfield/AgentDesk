@@ -803,8 +803,5 @@ async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
     for item in owed {
         writer.deliver(&item).await;
     }
-    assert_eq!(
-        harness.port.posts(),
-        ["Claude의 응답이 안전 분류기에 의해 중단되었습니다."]
-    );
+    assert_eq!(harness.port.posts(), [SAFETY_CLASSIFIER_NOTICE]);
 }
