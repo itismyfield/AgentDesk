@@ -90,6 +90,12 @@ class WriterGateCiWiringTests(unittest.TestCase):
                     self.assertRegex(jobs[job]["uses"], r"^\./\.github/workflows/[\w-]+\.yml$")
                     steps = [step for called in reusable[jobs[job]["uses"]]["jobs"].values() for step in called["steps"]]
                 for step in steps:
+                    if job == "scripts" and step == {
+                        "name": "Enable remote sccache on exact archive hit",
+                        "if": "steps.cargo_cache.outputs.cache-hit == 'true' && env.RUSTC_WRAPPER == 'sccache'",
+                        "run": 'echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"',
+                    }:
+                        continue
                     run = step.get("run", "").strip()
                     if not run or re.fullmatch(r'\./scripts/ci-script-checks\.sh(?: --check "[^"]+")?', run):
                         continue

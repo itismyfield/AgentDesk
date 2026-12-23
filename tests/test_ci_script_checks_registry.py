@@ -129,7 +129,6 @@ SPLIT_INVENTORY = (
     ('cargo', 'Decision ask recommendation helper tests (#8211)'),
     ('cargo', 'Remote agent mailbox sidecar contracts'),
     ('cargo', 'Tracker usage ingest adapter'),
-    ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 
 
