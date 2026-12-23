@@ -254,7 +254,7 @@ pub(crate) fn is_discord_relayed_user_prompt(prompt: &str) -> bool {
         return false;
     };
     let header = &prompt[user_at..];
-    if human_frame::opens_inject(header) {
+    if human_frame::opens_inject(prompt) {
         return false;
     }
     let Some((inner, _)) = header["[User: ".len()..].split_once(']') else {
