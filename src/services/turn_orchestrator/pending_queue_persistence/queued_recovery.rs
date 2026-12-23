@@ -140,7 +140,7 @@ pub fn v2_held_sources(
     }
 }
 
-fn read_channel_queue(
+pub fn read_channel_queue(
     provider: &ProviderKind,
     token_hash: &str,
     channel: ChannelId,

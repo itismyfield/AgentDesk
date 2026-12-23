@@ -247,6 +247,60 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn finished_notice_is_not_recovered_by_the_sweep() {
+    use crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin;
+
+    let finished = prepend_inline_operational_alert_origin("-# ✅ 끝남 · 빌드");
+    for phase2 in [false, true] {
+        let root = scoped_runtime_root();
+        let shared = super::super::make_shared_data_for_tests();
+        shared
+            .settings
+            .write()
+            .await
+            .allowed_bot_ids
+            .push(INFO_BOT_ID);
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(8_714_001 + u64::from(phase2));
+        let anchor = message_id_with_age(1, Duration::from_secs(3_700));
+        let stale = message_id_with_age(2, Duration::from_secs(3_600));
+        let fresh = message_id_with_age(3, Duration::from_secs(60));
+        let request = message_id_with_age(4, Duration::from_secs(30));
+        write_checkpoint(root.path(), &provider, channel, anchor.get());
+        let mut messages = vec![
+            discord_message(channel, request, INFO_BOT_ID, true, "빌드 결과 확인해 줘"),
+            discord_message(channel, fresh, INFO_BOT_ID, true, &finished),
+            discord_message(channel, stale, INFO_BOT_ID, true, &finished),
+        ];
+        let api = if phase2 {
+            messages.push(discord_message(
+                channel,
+                anchor,
+                CURRENT_BOT_ID,
+                true,
+                "이전 응답",
+            ));
+            TestCatchUpApi::new(Vec::new()).with_phase2_messages(messages)
+        } else {
+            TestCatchUpApi::new(messages)
+        };
+
+        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+
+        assert_eq!(
+            queued_sources(&shared, channel).await,
+            [request],
+            "phase2={phase2}"
+        );
+        assert!(
+            api.dead_letters.lock().unwrap().is_empty(),
+            "phase2={phase2}"
+        );
+        assert!(api.expired.lock().unwrap().is_empty(), "phase2={phase2}");
+    }
+}
+
 type ScopedRuntimeRoot = crate::config::TestRuntimeRootGuard;
 
 pub(super) fn scoped_runtime_root() -> ScopedRuntimeRoot {
