@@ -27,7 +27,7 @@ fn completed_item_span(
     }
     Some(SessionTranscriptEvent {
         tool_name: Some(kind.to_owned()),
-        span_id: Some(payload["item"]["id"].as_str()?.to_owned()),
+        span_id: Some(tool_id(&payload["item"]["id"])?.to_owned()),
         offset_ms,
         exec_ms: Some(u64::try_from(ran).ok()?),
         ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Task)

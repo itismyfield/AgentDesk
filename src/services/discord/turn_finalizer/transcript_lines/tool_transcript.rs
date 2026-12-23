@@ -84,7 +84,7 @@ fn child_id(record: &Value) -> Option<&str> {
         .or_else(|| record["agent_id"].as_str())
 }
 
-fn tool_id(value: &Value) -> Option<&str> {
+pub(super) fn tool_id(value: &Value) -> Option<&str> {
     value
         .as_str()
         .filter(|id| !id.trim().is_empty() && id.trim() == *id)
