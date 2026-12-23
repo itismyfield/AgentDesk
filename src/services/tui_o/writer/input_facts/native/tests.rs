@@ -665,3 +665,56 @@ fn native_8487_an_executed_front_input_is_not_withdrawn_without_a_receipt() {
         assert_eq!(evidence.membership_row.as_deref(), Some(row));
     }
 }
+
+#[test]
+fn native_8487_an_unfinished_slot_does_not_hide_an_executed_input() {
+    for (case, earlier) in [
+        (
+            "bookkeeping row after the dequeue",
+            vec![
+                queue("enqueue", "lost"),
+                queue("enqueue", "first"),
+                queue("dequeue", ""),
+                json!({"type":"api-request-route"}),
+            ],
+        ),
+        (
+            "earlier enqueue without content",
+            vec![
+                json!({"type":"queue-operation","operation":"enqueue"}),
+                queue("dequeue", ""),
+                user("u0", "pasted"),
+                close(),
+                queue("enqueue", "first"),
+            ],
+        ),
+        (
+            "earlier input without an open ticket",
+            vec![
+                queue("enqueue", "typed"),
+                user("u0", "typed"),
+                close(),
+                queue("enqueue", "first"),
+            ],
+        ),
+    ] {
+        let f = Fixture::new();
+        let first = f.register_as("first", "first", true);
+        let second = f.register("second", "second");
+        f.append(&earlier);
+        f.append(&[
+            user("u1", "first"),
+            close(),
+            queue("enqueue", "second"),
+            queue("dequeue", ""),
+            user("u2", "second"),
+            close(),
+        ]);
+        let results = f.read();
+        for (ticket, row) in [(first, "u1"), (second, "u2")] {
+            let evidence = results.iter().find(|e| e.ticket == ticket).unwrap();
+            assert_eq!(evidence.disposition, Disposition::Executed, "{case}");
+            assert_eq!(evidence.membership_row.as_deref(), Some(row), "{case}");
+        }
+    }
+}
