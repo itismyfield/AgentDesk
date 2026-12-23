@@ -654,7 +654,7 @@ mod config_secret_write_tests {
             ),
             (None, pinned, vec![], [None, Some("pinned")], true),
         ] {
-            let loaded = load(default, explicit, tmux).unwrap();
+            let loaded = load(default, explicit, tmux).expect("valid Herdr and tmux assignments must load before audit");
             let boot = BootSessionHosts::from_config(&loaded.config).unwrap();
             let endpoint = |id| {
                 boot.herdr_endpoint(id)

@@ -670,11 +670,6 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                     "{notice}"
                 );
                 let sends = rig.sends();
-                assert_eq!(
-                    sends.len() - sent,
-                    2,
-                    "one native /fast and Enter: {sends:?}"
-                );
                 let command = if enabled { "/fast off" } else { "/fast on" };
                 assert_eq!(typed(&sends[sent..]), [command, "enter"]);
                 assert!(sends[sent..].iter().all(|p| p["pane_id"] == PANE));
@@ -702,7 +697,7 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                 )
                 .await;
             assert_eq!(changed, "true");
-            assert_eq!(rig.sends().len() - sent, 2);
+            assert_eq!(typed(&rig.sends()[sent..]), ["/fast on", "enter"]);
             fx.assert_fast_preserved(rig, keys, CHANNEL, true).await;
             // The initial fresh receipt is not a post-toggle confirmation, even when ACK succeeds.
             let sent = rig.sends().len();
@@ -719,11 +714,7 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                 !notice.contains("적용했습니다"),
                 "ACK is not application: {notice}"
             );
-            assert_eq!(
-                rig.sends().len() - sent,
-                2,
-                "no retry after unconfirmed ACK"
-            );
+            assert_eq!(typed(&rig.sends()[sent..]), ["/fast on", "enter"]);
             fx.assert_fast_preserved(rig, keys, CHANNEL, true).await;
             fx.finish().await;
         })
