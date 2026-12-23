@@ -375,6 +375,11 @@ fn a_recorded_paste_is_proven_by_its_own_nonce_after_its_offset_in_its_own_file(
         proven(recorded(&transcript, NONCE, len)).is_none(),
         "records before the paste"
     );
+    assert_eq!(
+        proven(recorded(&transcript, NONCE, offset)).map(|proof| proof.nonce).as_deref(),
+        Some(NONCE),
+        "a new read starts at its own recorded offset even after a later empty read"
+    );
     let mut elsewhere = recorded(&transcript, NONCE, offset);
     elsewhere.transcript = "/elsewhere.jsonl".into();
     assert!(
