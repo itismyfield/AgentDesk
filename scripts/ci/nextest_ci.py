@@ -29,6 +29,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nextest_archives  # noqa: E402
 import nextest_required  # noqa: E402
+import nextest_base_rerun
 import pr_nextest  # noqa: E402
 from nextest_removal import (  # noqa: E402
     PLATFORMS, PlanError, check_id as _check_id, judge_justifications, load_justifications, row_text, warn_stale,
@@ -548,7 +549,7 @@ def _reported_cases(path):
         yield (binary_id, case.get("name")), *classify(case, retry_children), *case_seconds(case, retry_children)
 
 
-def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
+def audit_worker(plan, index, wdir, policy_ids, run_attempts=None, base_sha=None):
     """Problems, executed-case details and summary row for one planned worker."""
     problems, planned = [], {tuple(t) for t in plan["workers"][index]["tests"]}
     row = {"index": index, "planned": len(planned), "executed": 0, "exit_code": None, "seconds": 0.0,
@@ -621,10 +622,12 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
         bad("extra", "executed but not planned for this worker", test_id)
     row["seconds"] = round(row["seconds"], 3)
     row["total_attempt_seconds"] = round(row["total_attempt_seconds"], 3)
+    if base_sha and "pr_scope" in plan:
+        nextest_base_rerun.adjudicate(_SELF, plan["identity"], base_sha, wdir, meta, problems, cases, row)
     return problems, cases, row
 
 
-def audit(plan, results, all_cases=None, run_attempts=None):
+def audit(plan, results, all_cases=None, run_attempts=None, base_sha=None):
     policy = {(e["binary_id"], e["test"]): e for e in plan["retry_policy"]}
     mode = retry_mode(plan)
     problems, rows, retry_pass, totals = [], [], [], {"planned": plan["universe_count"], "executed": 0,
@@ -635,7 +638,7 @@ def audit(plan, results, all_cases=None, run_attempts=None):
         problems.append({"worker": None, "kind": "unplanned-artifact", "detail": f"{name} is not in the plan"})
     for worker in plan["workers"]:
         found, cases, row = audit_worker(plan, worker["index"], results / f"worker-{worker['index']}",
-                                         set(policy), run_attempts)
+                                         set(policy), run_attempts, base_sha)
         problems += found
         if all_cases is not None:
             all_cases.extend(cases)
@@ -667,6 +670,7 @@ def render_summary(verdict, limit=50):
     lines += [f"| {r['index']} | {r['planned']} | {r['executed']} | {r['exit_code']} | {r['seconds']} "
               f"| {r['total_attempt_seconds']} |"
               for r in verdict["workers"]]
+    lines += nextest_base_rerun.summary(verdict["workers"])
     if verdict["retry_pass"]:
         lines += ["", "### FLAKY: passed only on retry", "", "| test | attempts | seconds | all attempts | issue | expires |",
                   "|---|---|---|---|---|---|"]
@@ -690,7 +694,7 @@ def cmd_audit(args):
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
     cases, run_attempts = [], {}
-    verdict = audit(plan, Path(args.results), cases, run_attempts)
+    verdict = audit(plan, Path(args.results), cases, run_attempts, os.environ.get("BASE_SHA") if args.pr_scope_out else None)
     Path(args.json_out).write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
     if args.pr_scope_out:
         if "pr_scope" not in plan:
@@ -856,7 +860,7 @@ def cmd_base_diff(args):
 
 
 # The plan and JUnit readers that nextest_required reuses.
-_SELF = argparse.Namespace(load_plan=load_plan, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
+_SELF = argparse.Namespace(load_plan=load_plan, _reported_cases=_reported_cases, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
                            classify=classify, lpt=lpt, audit_worker=audit_worker, load_universe=load_universe,
                            _sha256_file=_sha256_file)
 

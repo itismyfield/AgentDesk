@@ -6,7 +6,7 @@ import subprocess
 import sys
 from unittest import mock
 
-from tests.test_nextest_ci import BASE_CONFIG, BIN, Fixture, ROOT, nci
+from tests.test_nextest_ci import BASE_CONFIG, BIN, Fixture, ROOT, junit, nci
 
 
 class BaseRerun(Fixture):
@@ -59,7 +59,10 @@ run = {'id': 42, 'event': 'push', 'path': '.github/workflows/ci-main.yml', 'head
        'conclusion': 'failure', 'head_sha': os.environ['BASE_SHA'],
        'head_repository': {'full_name':'owner/repo'}, 'repository': {'full_name':'owner/repo'}}
 if sys.argv[1] == 'api':
+    (root/'queried').touch()
     assert 'repos/owner/repo/actions/workflows/ci-main.yml/runs?' in sys.argv[2]
+    if (root/'api-failure').exists(): sys.exit(1)
+    if (root/'foreign').exists(): run['head_repository'] = {'full_name':'other/repo'}
     print(json.dumps({'workflow_runs': [run]}))
 else:
     args = sys.argv[1:]
@@ -89,6 +92,7 @@ cases = ''.join('<testcase name="%s" time="1">%s</testcase>' % (n, '<failure/>' 
 out = Path(args[args.index('--extract-to')+1])/'nextest/ci/junit.xml'
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text('<testsuites><testsuite name="agentdesk">'+cases+'</testsuite></testsuites>')
+if phase == 'pr' and os.environ.get('FIXTURE_RUN_EXIT'): sys.exit(int(os.environ['FIXTURE_RUN_EXIT']))
 sys.exit(100 if bad else 0)
 """)
         self.result = self.dir / "nextest-result"
@@ -102,9 +106,9 @@ sys.exit(100 if bad else 0)
         plan["plan_digest"] = nci._plan_digest(plan)
         self.write(f"{folder}/plan/plan.json", plan)
 
-    def worker(self, index, base_failed, infra=False):
+    def worker(self, index, base_failed, infra=False, head_failed=2):
         names = sorted(self.worker_tests(self.plan_doc, index))
-        self.write("failure", {"pr": names[:2], "base": names[:base_failed], "pr_sha": self.sha, "base_sha": self.base})
+        self.write("failure", {"pr": names[:head_failed], "base": names[:base_failed], "pr_sha": self.sha, "base_sha": self.base})
         verified, error = self.run_cli("verify-archive", "--plan", self.plan_path, "--worker", index,
                                        "--archive", self.archive, "--config", self.plan_path.parent/f"worker-{index}.toml",
                                        "--sha", self.sha, "--record", self.result)
@@ -113,10 +117,10 @@ sys.exit(100 if bad else 0)
             self.write("missing", "")
         proc = subprocess.run(["bash", "scripts/ci/nextest-pr-worker.sh", str(index), "scope" if not index else "full"],
                               cwd=self.repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        return proc, names[:2]
+        return proc, names[:head_failed]
 
     def test_scope_and_full_workers_admit_only_complete_base_failure_evidence(self):
-        results = self.dir / "results"
+        results = self.dir / "nextest-results"
         results.mkdir()
         for index in (0, 1):
             proc, failed = self.worker(index, 2)
@@ -142,12 +146,22 @@ sys.exit(100 if bad else 0)
         self.assertEqual(json.loads(scope.read_text())["scope_state"], "passed")
         self.assertEqual(json.loads(scope.read_text())["full_state"], "complete")
         self.assertEqual(nci.audit(self.plan_doc, results)["verdict"], "fail")
+        import reuse_pr_sweep
+        with mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(self.write("event", {"number": 7, "pull_request": {}})),
+                                          "FULL_SCRIPT_CHECKS": "true"}):
+            with self.assertRaisesRegex(ValueError, "not reusable"):
+                reuse_pr_sweep.record()
         proof = results/"worker-0/base-failed-tests.json"
         evidence = json.loads(proof.read_text())
-        for key, value in (("base_sha", self.sha), ("tests", []), ("base_run_id", "bogus")):
+        for key, value in (("base_sha", self.sha), ("tests", []), ("base_run_id", "bogus"), ("base_run_id", 999)):
             proof.write_text(json.dumps({**evidence, key: value}))
             self.assertEqual(nci.audit(self.plan_doc, results, base_sha=self.base)["verdict"], "fail")
         proof.write_text(json.dumps(evidence))
+        base_plan = results/"worker-0/base-plan.json"
+        raw = base_plan.read_bytes()
+        base_plan.unlink()
+        self.assertEqual(nci.audit(self.plan_doc, results, base_sha=self.base)["verdict"], "fail")
+        base_plan.write_bytes(raw)
         (results/"worker-0/base-junit.xml").unlink()
         self.assertEqual(nci.audit(self.plan_doc, results, base_sha=self.base)["verdict"], "fail")
 
@@ -160,8 +174,10 @@ sys.exit(100 if bad else 0)
         self.assertNotEqual(rc, 0)
 
     def test_missing_or_invalid_artifact_never_excuses_a_failure(self):
-        for damage in ("missing", "digest", "scope", "run", "sha"):
+        for damage in ("missing", "api-failure", "foreign", "digest", "scope", "run", "sha"):
             with self.subTest(damage=damage):
+                if damage in ("api-failure", "foreign"):
+                    self.write(damage, "")
                 if damage == "digest":
                     (self.dir/"artifact"/self.archive.name).write_bytes(b"wrong")
                 else:
@@ -172,7 +188,25 @@ sys.exit(100 if bad else 0)
                     self.update_plan("artifact", self.base_plan)
                 proc, _ = self.worker(1, 2, infra=damage == "missing")
                 self.assertNotEqual(proc.returncode, 0)
-                self.assertIn("base", proc.stdout.lower())
+                self.assertIn("Cannot verify base rerun", proc.stdout)
                 self.assertFalse((self.result/"base-failed-tests.json").exists())
                 self.assertNotIn('["base",', (self.dir/"calls").read_text())
-                (self.dir/"missing").unlink(missing_ok=True)
+                for marker in ("missing", "api-failure", "foreign"):
+                    (self.dir/marker).unlink(missing_ok=True)
+
+    def test_base_junit_rejects_missing_extra_duplicate_skipped_retried_or_inconsistent_results(self):
+        from nextest_base_rerun import reproduced
+        wanted = {(BIN, "a"), (BIN, "b")}
+        a, b = ("a", "<failure/>", 1), ("b", "", 1)
+        for items, code in (([a], 100), ([a, b, ("c", "", 1)], 100), ([a, a], 100), ([a, ("b", "<skipped/>", 1)], 100),
+                            ([a, ("b", '<rerunFailure time="1"/>', 1)], 100), ([a, b], 0), ([a, b], 1)):
+            with self.subTest(items=items, code=code), self.assertRaises(nci.PlanError):
+                reproduced(self.write("replay.xml", junit(items)), nci._reported_cases, wanted, code)
+
+    def test_clean_head_and_runner_errors_do_not_fetch_a_base(self):
+        for head_failed, code in ((0, 0), (0, 100), (2, 102)):
+            with self.subTest(code=code), mock.patch.dict(os.environ, {"FIXTURE_RUN_EXIT": str(code)}):
+                proc, _ = self.worker(1, 2, head_failed=head_failed)
+                self.assertEqual(proc.returncode, code, proc.stdout)
+                self.assertFalse((self.dir/"queried").exists())
+                self.assertFalse((self.result/"base-failed-tests.json").exists())
