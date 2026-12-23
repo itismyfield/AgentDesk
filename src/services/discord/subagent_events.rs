@@ -55,19 +55,20 @@ pub fn read_events(
     };
     let start = match offset {
         None if len > BATCH_BYTES => {
-            let mut boundary = None;
+            let (mut boundary, mut first) = (None, None);
             find_last_complete_line(&mut file, len, |end, line| {
+                first.get_or_insert(end);
                 let (row, at) = timed(line)?;
                 if at >= since {
+                    first = Some(end - line.len() as u64 - 1);
                     boundary = None;
-                    return None;
+                } else if matches!(row["type"].as_str(), Some("assistant" | "user")) {
+                    let last = *boundary.get_or_insert(end);
+                    return (last - end >= BATCH_BYTES / 4).then_some(last);
                 }
-                let last = *boundary.get_or_insert(end);
-                (matches!(row["type"].as_str(), Some("assistant" | "user"))
-                    && last - end >= BATCH_BYTES / 4)
-                    .then_some(last)
+                None
             })?
-            .or(boundary)
+            .or(boundary.or(first))
             .unwrap_or(0)
             .saturating_sub(BATCH_BYTES / 4)
         }

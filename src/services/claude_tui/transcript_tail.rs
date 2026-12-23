@@ -349,9 +349,7 @@ fn read_code_mode(
         }
         interactive_turn |=
             record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
-        (record.kind == "repl-mode")
-            .then_some(record.repl_mode)
-            .flatten()
+        (record.kind == "repl-mode").then_some(record.repl_mode)?
     })?;
     Ok(mode.or(interactive_turn.then_some(false)))
 }
