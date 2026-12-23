@@ -24,10 +24,7 @@ async fn a_refused_input_without_a_placeholder_learns_why_as_a_reply() {
         apply_tui_busy_enqueue_refusal(
             &shared,
             &mock.http,
-            &crate::services::provider::ProviderKind::Claude,
             (channel_id, user, placeholder),
-            None,
-            None,
             None,
         )
         .await;

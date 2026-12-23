@@ -154,22 +154,8 @@ fn prelaunch_inflight_runtime_seed_from_paths(
     prelaunch_runtime_kind: Option<RuntimeHandoffKind>,
     codex_raw_seed: Option<(String, u64)>,
 ) -> (Option<String>, Option<String>, Option<String>, u64) {
-    if prelaunch_runtime_kind == Some(RuntimeHandoffKind::CodexTui) {
-        // Without exact raw-seed evidence, fall back to what the general branch below
-        // would have produced for this wrapper transcript, session_exists gate included.
-        // Seeding 0 unconditionally makes an existing wrapper transcript look entirely
-        // unrelayed, which replays it to Discord. `codex_raw_seed` is absent whenever the
-        // binding lags the rollout EOF or the process-local binding map is empty, e.g.
-        // after a dcserver restart with the Codex tmux session still alive.
-        let (path, end) = match codex_raw_seed {
-            Some(seed) => seed,
-            None => {
-                let end = std::fs::metadata(&output_path)
-                    .map(|metadata| metadata.len())
-                    .unwrap_or(0);
-                (output_path, session_exists.then_some(end).unwrap_or(0))
-            }
-        };
+    if prelaunch_runtime_kind == Some(RuntimeHandoffKind::CodexTui)
+        && let Some((path,end)) = codex_raw_seed {
         return (
             Some(tmux_name.to_string()),
             session_exists.then_some(path),

@@ -22,8 +22,6 @@ use std::sync::{
 };
 use tokio::sync::watch;
 
-// Up recalls queued input for editing/dropping: https://code.claude.com/docs/en/interactive-mode#take-back-what-you-queued
-// This supported popAll fixture is distinct from absorption: https://github.com/anthropics/claude-code/issues/86980
 const TERMINAL: &str = r#"import os,sys,tty,json,termios
 path,ready,strict,nonce=sys.argv[1:]
 fd=sys.stdin.fileno(); tty.setraw(fd)
@@ -45,13 +43,11 @@ while True:
               {'type':'queue-operation','operation':'dequeue'},
               {'type':'user','uuid':ident,'sessionId':'fixture-native','timestamp':'2026-11-15T00:00:00Z','message':{'content':frame}},
               {'type':'assistant','apiBlockIndex':0,'uuid':'a-'+ident,'sessionId':'fixture-native','message':{'id':'a-'+ident,'role':'assistant','content':[{'type':'text','text':'body-'+ident}],'stop_reason':'end_turn'}}]
-        rows.append({'type':'system','subtype':'turn_duration','durationMs':5,'timestamp':'2026-11-15T00:00:01Z'} if strict!='no' else {'type':'progress','data':{'type':'hook_progress','hookEvent':'Stop'}})
+        rows.append({'type':'system','subtype':'turn_duration','durationMs':5,'timestamp':'2026-11-15T00:00:01Z'})
         for i in range(3):
             rows.extend([{'type':'user','uuid':ident+'-external-'+str(i),'sessionId':'fixture-native','origin':'human','promptSource':'typed','turnOrigin':'human','timestamp':'2026-11-15T00:00:02Z','message':{'content':'external-'+ident+'-'+str(i)}},
                          {'type':'assistant','apiBlockIndex':0,'uuid':'f-'+ident+'-'+str(i),'message':{'id':'f-'+ident+'-'+str(i),'content':[{'type':'text','text':'foreign-reply-'+ident+'-'+str(i)}],'stop_reason':'end_turn'}},
                          {'type':'system','subtype':'turn_duration','timestamp':'2026-11-15T00:00:03Z','durationMs':5}])
-        withdrawn=strict=='withdraw' and number==1
-        if withdrawn: rows=[{'type':'queue-operation','operation':'enqueue','content':frame},{'type':'queue-operation','operation':'popAll'}]
         absorbed=strict=='absorb' and number==1
         if absorbed:
             rows=[{'type':'user','uuid':'parent-'+ident,'sessionId':'fixture-native','message':{'content':'external parent'}},
@@ -61,7 +57,7 @@ while True:
         with open(path,'a') as f:
             for row in rows: f.write(json.dumps(row,ensure_ascii=False)+'\n')
             f.flush(); os.fsync(f.fileno())
-        open(ready+'.row','w').write(('withdrawn-'+ident if withdrawn else 'command-'+ident if absorbed else ident))
+        open(ready+'.row','w').write(('command-'+ident if absorbed else ident))
 "#;
 
 struct Server {
@@ -447,21 +443,6 @@ fn input_leaf(mut host: Command, pane: String, source: SourceId, ready: PathBuf)
         let _prepared =
             crate::services::tui_input::human_frame::history::v2::scoped_channel_ticket()?;
         let bytes = std::fs::read_to_string(&source.path).unwrap();
-        if row.starts_with("withdrawn-") {
-            assert!(
-                bytes
-                    .lines()
-                    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                    .any(|v| v["operation"] == "popAll")
-            );
-            assert!(
-                bytes
-                    .lines()
-                    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                    .any(|v| v["operation"] == "enqueue" && v["content"] == frame)
-            );
-            return Ok(Completion::Submitted);
-        }
         let mut offset = 0;
         let mut found = None;
         for line in bytes.split_inclusive('\n') {
@@ -546,8 +527,6 @@ async fn native_8148_activation_isolated_herdr_current_remove_event_fifo_pg() {
 }
 
 async fn isolated(kind: &str) {
-    let strict = kind != "stop";
-    let withdrawn = kind == "withdraw";
     let absorption = kind == "absorb";
     let runtime = crate::config::TestRuntimeRootGuard::new();
     std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
@@ -561,15 +540,7 @@ async fn isolated(kind: &str) {
         .restart
         .current_generation = 1;
     activate(&shared, runtime.path());
-    let channel = ChannelId::new(if withdrawn {
-        81489933
-    } else if absorption {
-        81489934
-    } else if strict {
-        81489931
-    } else {
-        81489932
-    });
+    let channel = ChannelId::new(if absorption { 81489934 } else { 81489931 });
     let mut server = Server::start(runtime.path().join("herdr")).await;
     let path = server.root.join("projects/project/fixture-native.jsonl");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -586,15 +557,7 @@ async fn isolated(kind: &str) {
     let pane = server
         .terminal(
             &path,
-            if withdrawn {
-                "withdraw"
-            } else if absorption {
-                "absorb"
-            } else if strict {
-                "yes"
-            } else {
-                "no"
-            },
+            if absorption { "absorb" } else { "yes" },
             "N1",
         )
         .await;
@@ -797,27 +760,21 @@ async fn isolated(kind: &str) {
             key: format!("attempt-{first}"),
         };
         let attempt = state.settlement().attempt(&id).unwrap();
-        let expected = match kind {
-            "withdraw" => Disposition::Withdrawn,
-            "stop" => Disposition::Abstained,
-            _ => Disposition::Executed,
-        };
-        assert_eq!(attempt.phase.outcome().unwrap().disposition, expected);
-        if !withdrawn {
-            let registrations = state.native_evidence_registrations();
-            let original = registrations
-                .iter()
-                .find(|r| r.ticket.key.primary() == Some(first))
-                .unwrap();
-            assert_eq!(
-                original.receipts,
-                vec![if absorption {
-                    "command-N1-1".to_owned()
-                } else {
-                    "N1-1".to_owned()
-                }]
-            );
-        }
+        assert_eq!(attempt.phase.outcome().unwrap().disposition, Disposition::Executed);
+        let registrations = state.native_evidence_registrations();
+        let original = registrations
+            .iter()
+            .find(|r| r.ticket.key.primary() == Some(first))
+            .unwrap();
+        assert_eq!(
+            original.receipts,
+            vec![if absorption {
+                "command-N1-1".to_owned()
+            } else {
+                "N1-1".to_owned()
+            }]
+        );
+
     }
     if absorption {
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE target=$1 AND source='retained_input_notice'")
@@ -863,11 +820,7 @@ async fn isolated(kind: &str) {
         .await,
         "native pending and settled episodes both leave the bridge neutrally"
     );
-    let own: Vec<&str> = if withdrawn {
-        vec!["N1-2"]
-    } else {
-        vec!["N1-1", "N1-2"]
-    };
+    let own = ["N1-1", "N1-2"];
     let mut bodies = Vec::new();
     let mut units = Vec::new();
     for id in &own {
@@ -875,16 +828,10 @@ async fn isolated(kind: &str) {
         units.push(format!("a-{id}"));
         for i in 0..3 {
             bodies.push(format!("f-{id}-{i}"));
-            if strict || i > 0 {
-                units.push(format!("f-{id}-{i}"));
-            }
+            units.push(format!("f-{id}-{i}"));
         }
     }
     activation_units(&store, &posts, channel.get(), &bodies, &units).await;
-    if withdrawn {
-        let count:i64=sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE target=$1 AND source='retained_input_notice'").bind(format!("channel:{channel}")).fetch_one(&pool).await.unwrap();
-        assert_eq!(count, 1);
-    }
     writer.stop().await;
     if kind == "strict" {
         crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(

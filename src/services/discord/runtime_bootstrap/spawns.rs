@@ -420,17 +420,7 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                         );
                         continue;
                     }
-                    let ids: std::collections::HashMap<u64, u64> = shared_for_deferred
-                        .last_message_ids
-                        .iter()
-                        .map(|entry| (entry.key().get(), *entry.value()))
-                        .collect();
-                    if !ids.is_empty() {
-                        runtime_store::save_all_last_message_ids(
-                            provider_for_deferred.as_str(),
-                            &ids,
-                        );
-                    }
+                    bot_runtime::persist_last_message_checkpoints(&shared_for_deferred, &provider_for_deferred);
                     if cancellation_guard.cancelled() {
                         continue;
                     }

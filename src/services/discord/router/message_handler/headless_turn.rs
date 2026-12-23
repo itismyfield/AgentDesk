@@ -72,7 +72,7 @@ async fn start_reserved_headless_turn_admitted(
         channel_id.get(),
         user_msg_id.get(),
     )
-    .await
+    .await.map_err(|error| HeadlessTurnStartError::Internal(error.to_string()))?
     {
         return Err(HeadlessTurnStartError::InvalidTarget(
             crate::config::remote_agents::LOCAL_BLOCKED.into(),
@@ -1131,7 +1131,6 @@ async fn start_reserved_headless_turn_admitted(
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
-                                dispatch_type: None,
                                 force_fresh: expired_provider_session,
                                 submission: submission.as_ref(),
                             },

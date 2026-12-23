@@ -282,7 +282,7 @@ pub(super) async fn admit_after_remote_check(
         reply_to_user_message: request.reply_to_user_message,
         defer_watcher_resume: request.defer_watcher_resume,
         wait_for_completion: request.wait_for_completion,
-        preserve_on_cancel: submission.preserve_on_cancel,
+        preserve_on_cancel: request.preserve_on_cancel,
         node_override_instance_id: node_override.as_deref(),
         has_nonportable_uploads: submission.has_nonportable_uploads
             || submission
@@ -316,8 +316,9 @@ pub(super) async fn admit_after_remote_check(
         authority_channel_opt_in,
         &decision,
     );
-    let stale_recovery = match &decision {
+    let retained_fence = match &decision {
         IntakeRouterDecision::DeferredOpenRoute {
+            target_instance_id,
             open_route_id: Some(route_id),
             open_route_status,
             open_route_age_secs: Some(age_secs),
@@ -337,30 +338,18 @@ pub(super) async fn admit_after_remote_check(
                 )
                 .await
             {
-                Ok(retired) => retired,
+                Ok(true) => None,
+                Ok(false) => Some(target_instance_id.clone()),
                 Err(error) => {
                     tracing::warn!(%error, route_id, "[intake_dispatch] stale route retirement failed; retaining fence");
-                    false
+                    Some(target_instance_id.clone())
                 }
             }
         }
-        _ => true,
+        _ => None,
     };
-    let mut admission = if !stale_recovery {
-        match decision {
-            IntakeRouterDecision::DeferredOpenRoute {
-                target_instance_id, ..
-            } => IntakeAdmission::DeferredOpenRoute {
-                target_instance_id,
-                prepared_uploads: Vec::new(),
-            },
-            other => admission_for_decision(
-                authority_channel_opt_in,
-                effective_config.forward_pre_claim_timeout_secs,
-                other,
-                submission,
-            ),
-        }
+    let mut admission = if let Some(target_instance_id) = retained_fence {
+        IntakeAdmission::DeferredOpenRoute { target_instance_id, prepared_uploads: Vec::new() }
     } else {
         admission_for_decision(
             authority_channel_opt_in,

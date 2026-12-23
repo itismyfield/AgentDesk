@@ -12,7 +12,7 @@ pub(crate) use super::turn_start::{
 };
 use super::turn_start::{
     emit_planned_session_strategy, log_session_strategy_diagnostic, put_back_session_retry_context,
-    put_back_turn_end_wip_warning, refresh_session_strategy_after_pending_reset,
+    refresh_session_strategy_after_pending_reset,
     release_mailbox_after_hosted_tui_busy_pre_submit,
     release_mailbox_after_placeholder_post_failure, take_and_merge_wip_warning,
     take_session_retry_context, try_intake_runtime_transition_after_redirect,
@@ -106,7 +106,7 @@ pub(in crate::services::discord) fn thread_inheritance_for_tests(
 use self::tui_followup::*;
 pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
 use self::turn_lifecycle::{
-    cleanup_terminal_delivery_marker_after_turn_start, should_add_turn_pending_reaction,
+    cleanup_terminal_delivery_marker_after_turn_start,
 };
 use self::watchdog::*;
 
@@ -255,7 +255,6 @@ pub(in crate::services::discord) use self::tui_followup::set_hosted_tui_promote_
 pub(super) async fn finish_admitted_local(
     deps: &IntakeDeps<'_>,
     request: IntakeRequest,
-    preserve_on_cancel: bool,
     queued: (
         Option<std::time::Instant>,
         Option<crate::services::turn_orchestrator::QueuedRoute>,
@@ -266,7 +265,6 @@ pub(super) async fn finish_admitted_local(
 ) -> Result<IntakeExecution, Error> {
     intake_turn::handle_text_message(
         deps,
-        preserve_on_cancel,
         request,
         queued,
         preloaded_uploads,

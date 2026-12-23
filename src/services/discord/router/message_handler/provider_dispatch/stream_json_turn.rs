@@ -252,7 +252,7 @@ fn acp_eligible(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool 
         && crate::services::agy_acp::plan::allows_input(
             true,
             turn.provider,
-            turn.dispatch_type.is_some(),
+            false,
         )
 }
 

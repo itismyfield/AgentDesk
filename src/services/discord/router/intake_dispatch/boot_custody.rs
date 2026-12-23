@@ -944,7 +944,6 @@ async fn commit_writer_custody(
         provider,
         request,
         origin: super::IntakeOrigin::LiveMessage,
-        preserve_on_cancel: false,
         has_nonportable_uploads: false,
         attachments: Vec::new(),
         preloaded_uploads: Vec::new(),

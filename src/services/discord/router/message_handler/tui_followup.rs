@@ -27,10 +27,8 @@ pub(super) use busy_notice::claude_tui_busy_followup_refusal_notice;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ClaudeTuiBusyFollowupDiagnostic {
     pub(super) tmux_session_name: String,
-    pub(super) prompt_marker_detected: bool,
     pub(super) previous_tui_turn_still_running: bool,
     pub(super) tmux_pane_alive: bool,
-    pub(super) capture_available: bool,
     pub(super) watcher_state: &'static str,
     pub(super) watcher_owner_channel_id: Option<u64>,
     pub(super) inflight_state: &'static str,
@@ -43,10 +41,10 @@ impl ClaudeTuiBusyFollowupDiagnostic {
     pub(super) fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "tmux_session_name": self.tmux_session_name,
-            "prompt_marker_detected": self.prompt_marker_detected,
+            "prompt_marker_detected": false,
             "previous_tui_turn_still_running": self.previous_tui_turn_still_running,
             "tmux_pane_alive": self.tmux_pane_alive,
-            "capture_available": self.capture_available,
+            "capture_available": false,
             "watcher_state": self.watcher_state,
             "watcher_owner_channel_id": self.watcher_owner_channel_id,
             "inflight_state": self.inflight_state,
@@ -104,10 +102,8 @@ pub(super) fn classify_claude_tui_followup_submission(
     }
     Some(ClaudeTuiBusyFollowupDiagnostic {
         tmux_session_name: tmux_session_name.to_string(),
-        prompt_marker_detected: false,
         previous_tui_turn_still_running: structured_turn_busy,
         tmux_pane_alive: true,
-        capture_available: false,
         watcher_state,
         watcher_owner_channel_id,
         inflight_state,
@@ -116,38 +112,13 @@ pub(super) fn classify_claude_tui_followup_submission(
     })
 }
 
-/// #3212: identity-aware resolver. `runtime_binding` is the strongest per-session
-/// identity (the live watcher output transcript path); `launch_mtime_cutoff`
-/// floors the cwd-mtime fallback so a finished prior session's transcript is
-/// never adopted; `exclude` drops transcripts already claimed by OTHER live
-/// sessions. Production wrappers supply these from the tmux runtime binding
-/// table; tests drive them directly. The bare 4-arg wrapper above keeps the
-/// previous call sites compiling (with the legacy permissive behaviour) but is
-/// no longer used on the production follow-up path.
-///
-/// #3212 (codex P1-1): `launch_mtime_cutoff` is `Option`:
-///   - `Some(t)` — only cwd-fallback transcripts modified at/after `t` (this
-///     session's launch) qualify. A stale prior-session transcript is rejected.
-///   - `None` — the launch time could NOT be reliably obtained. The cwd-mtime
-///     fallback is then DISABLED entirely (we never adopt an unverified
-///     candidate). Stronger identities (runtime binding, exact UUID) still
-///     resolve; otherwise we return `None` (source unresolved) and accept the
-///     minor false-busy over the false-ready of adopting an unverifiable
-///     transcript.
-///
-/// #3212 (codex P1-2): the ambiguity guard is a HARD stop. Candidates from BOTH
-/// `pane_cwd` AND `current_path` are collected into one set; if more than one
-/// qualifies (after cutoff + exclude) with no stronger identity, we return
-/// `None` rather than fall through and adopt a single `current_path` candidate.
 #[cfg(unix)]
 pub(super) fn resolve_claude_followup_transcript_path_with_identity(
     current_path: Option<&str>,
     session_id: Option<&str>,
     pane_cwd: Option<&std::path::Path>,
-    claude_home: Option<&std::path::Path>,
     runtime_binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
     launch_mtime_cutoff: Option<std::time::SystemTime>,
-    exclude: &std::collections::HashSet<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
     // 1. Strongest identity: the live runtime binding's output transcript for
     //    THIS tmux session. This is the only path we carry that is bound to the
@@ -166,7 +137,7 @@ pub(super) fn resolve_claude_followup_transcript_path_with_identity(
         && let Ok(path) = crate::services::claude_tui::transcript_tail::claude_transcript_path(
             std::path::Path::new(current_path),
             session_id,
-            claude_home,
+            None,
         )
         && path.exists()
     {
@@ -180,12 +151,6 @@ pub(super) fn resolve_claude_followup_transcript_path_with_identity(
     let Some(launch_mtime_cutoff) = launch_mtime_cutoff else {
         return None;
     };
-    // P1-2: collect candidates across BOTH cwds into ONE set, then apply a HARD
-    // ambiguity guard. Picking newest-mtime among >1 candidate is exactly the
-    // false-ready / false-busy bug; a per-cwd `continue` could fall through and
-    // adopt a single `current_path` candidate while pane_cwd was ambiguous —
-    // that is forbidden. Only a single unambiguous candidate across all cwds
-    // (at/after launch, after exclude) may be adopted.
     let mut candidate_cwds: Vec<std::path::PathBuf> = Vec::new();
     if let Some(pane_cwd) = pane_cwd {
         candidate_cwds.push(pane_cwd.to_path_buf());
@@ -202,8 +167,8 @@ pub(super) fn resolve_claude_followup_transcript_path_with_identity(
         for path in crate::services::claude_tui::transcript_tail::claude_transcripts_for_cwd_since(
             &cwd,
             launch_mtime_cutoff,
-            claude_home,
-            exclude,
+            None,
+            &std::collections::HashSet::new(),
         ) {
             if seen.insert(path.clone()) {
                 all_candidates.push(path);
@@ -251,10 +216,8 @@ pub(super) fn claude_followup_transcript(
         current_path,
         session_id,
         pane_cwd.as_deref(),
-        None,
         runtime_binding.as_ref(),
         claude_session_launch_mtime_cutoff(tmux_session_name),
-        &std::collections::HashSet::new(),
     )
 }
 
@@ -290,10 +253,8 @@ pub(super) fn tui_busy_followup_diagnostic(
     if nameless_gate::named_blocked(provider, channel_id, tmux_session_name) {
         return Some(ClaudeTuiBusyFollowupDiagnostic {
             tmux_session_name: tmux_session_name.to_owned(),
-            prompt_marker_detected: false,
             previous_tui_turn_still_running: false,
             tmux_pane_alive: false,
-            capture_available: false,
             watcher_state: "verified_source_unavailable",
             watcher_owner_channel_id: None,
             inflight_state: "not_probed",
@@ -678,35 +639,12 @@ pub(super) fn recapture_inflight_offset_after_successful_busy_wait(
         .unwrap_or(previous_offset)
 }
 
-/// #4139: the enqueue-refusal branch restores the taken recovery context and
-/// rewrites the placeholder into the refusal notice. Lives here (non-baselined
-/// sibling) so the baselined intake root carries only the call.
 pub(super) async fn apply_tui_busy_enqueue_refusal(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
-    provider: &crate::services::provider::ProviderKind,
     (channel_id, user_msg_id, placeholder_msg_id): (ChannelId, MessageId, Option<MessageId>),
-    session_retry_context: Option<
-        &crate::services::discord::router::turn_start::FormattedSessionRetryContext,
-    >,
-    wip_warning: Option<&str>,
     refusal_reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
 ) {
-    put_back_session_retry_context(
-        shared,
-        channel_id,
-        session_retry_context,
-        refusal_reason.map(|reason| reason.as_str()),
-    )
-    .await;
-    put_back_turn_end_wip_warning(
-        shared,
-        provider,
-        channel_id,
-        wip_warning,
-        refusal_reason.map(|reason| reason.as_str()),
-    )
-    .await;
     let notice = claude_tui_busy_followup_refusal_notice(refusal_reason);
     let Some(placeholder_msg_id) = placeholder_msg_id else {
         // Without a placeholder the dropped input still learns why, as a reply to it.

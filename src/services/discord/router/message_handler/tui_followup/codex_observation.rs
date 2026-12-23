@@ -10,28 +10,12 @@ pub(in crate::services::discord::router::message_handler) fn observe_codex_tui_r
         return crate::services::tui_turn_state::TuiTurnState::Unknown;
     }
     let runtime_binding = tmux_session_name.and_then(codex_binding);
-    observe_codex_tui_rollout_state_for_cwd_with_sessions(
-        current_path,
-        provider_session_id,
-        None,
-        runtime_binding.as_ref(),
-    )
-}
-
-#[cfg(unix)]
-pub(in crate::services::discord::router::message_handler) fn observe_codex_tui_rollout_state_for_cwd_with_sessions(
-    current_path: Option<&str>,
-    provider_session_id: Option<&str>,
-    sessions_dir: Option<&std::path::Path>,
-    runtime_binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
-) -> crate::services::tui_turn_state::TuiTurnState {
     use crate::services::codex_tui::rollout_tail::observe_rollout_turn_state;
     use crate::services::tui_turn_state::TuiTurnState;
     match select_rollout(
         current_path,
         provider_session_id,
-        sessions_dir,
-        runtime_binding,
+        runtime_binding.as_ref(),
     ) {
         Rollout::Named(path) => observe_rollout_turn_state(&path),
         Rollout::Newest(path) => match observe_rollout_turn_state(&path) {
@@ -83,7 +67,6 @@ enum Rollout {
 fn select_rollout(
     current_path: Option<&str>,
     provider_session_id: Option<&str>,
-    sessions_dir: Option<&std::path::Path>,
     runtime_binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
 ) -> Rollout {
     let Some(current_path) = current_path else {
@@ -100,10 +83,7 @@ fn select_rollout(
         }
         return Rollout::Named(rollout_path.to_path_buf());
     }
-    let resolved = sessions_dir
-        .map(std::path::Path::to_path_buf)
-        .or_else(|| crate::services::codex_tui::rollout_tail::default_codex_sessions_dir());
-    let Some(sessions_dir) = resolved else {
+    let Some(sessions_dir) = crate::services::codex_tui::rollout_tail::default_codex_sessions_dir() else {
         return Rollout::Unresolved;
     };
     if let Some(provider_session_id) = provider_session_id

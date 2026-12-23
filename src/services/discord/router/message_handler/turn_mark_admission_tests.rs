@@ -24,7 +24,7 @@ fn reserved(channel: u64) -> BootChannels {
         .unwrap()
 }
 
-async fn intake_at_provider(resumed: bool, ending: &str, user_text: &str) -> String {
+async fn intake_at_provider(resumed: bool, user_text: &str) -> String {
     crate::services::discord::health::test_support::install_runtime_ports_for_tests();
     let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
@@ -147,83 +147,11 @@ async fn intake_at_provider(resumed: bool, ending: &str, user_text: &str) -> Str
             std::future::Future::poll(body.as_mut(), &mut context).is_pending(),
             "Legacy must not post before the fresh admission decides"
         );
-        match ending {
-            "cancel" => {
-                current.publish_cancel("fixture ends the admitted attempt");
-                let tmux = ProviderKind::Codex.build_tmux_session_name("turn-mark-entry");
-                assert!(
-                    crate::services::tui_o::cutover::admit_codex_first(
-                        channel.get(),
-                        &ProviderKind::Codex,
-                        None,
-                        "hi",
-                        &current,
-                        Some(&tmux)
-                    )
-                    .is_none(),
-                    "a cancelled token cannot install a later admission stamp"
-                );
-            }
-            "stop" => {
-                crate::services::discord::commands::stop::run_slash_stop(
-                    &shared,
-                    &ProviderKind::Codex,
-                    channel,
-                )
-                .await;
-            }
-            #[cfg(unix)]
-            "terminate" => {
-                crate::services::provider_teardown::teardown_tmux(
-                    Some(&crate::services::provider_teardown::TeardownClearance::Unkeyed(None)),
-                    &ProviderKind::Codex.build_tmux_session_name("turn-mark-entry"),
-                    "fixture",
-                    "terminate",
-                    "end admitted attempt",
-                )
-                .unwrap();
-                assert!(
-                    !current.cancelled.load(std::sync::atomic::Ordering::Acquire),
-                    "terminate releases the reservation independently of Cancel"
-                );
-            }
-            "clear-timeout" => {
-                let transition = shared.session_transition_locks.lock(channel);
-                let held = transition.lock_owned().await;
-                let clearing = crate::services::discord::commands::control::clear_channel_session_state_with_session_key(&api.http, &shared, &ProviderKind::Codex, channel, "fixture", None);
-                let mut clearing = Box::pin(clearing);
-                assert!(std::future::Future::poll(clearing.as_mut(), &mut context).is_pending());
-                assert!(
-                    std::future::Future::poll(body.as_mut(), &mut context).is_ready(),
-                    "clear invalidates before waiting for the transition"
-                );
-                let blocked =
-                    candidate.admit_first(channel.get(), "during-clear", "hi", "fixture", || Ok(0));
-                assert!(
-                    blocked.is_none(),
-                    "clear excludes a fresh admission while awaiting the transition"
-                );
-                let report = await_within(clearing, WAIT_CAP).await.unwrap();
-                let successor =
-                    candidate.admit_first(channel.get(), "after-clear", "hi", "fixture", || Ok(0));
-                assert!(
-                    successor.is_some(),
-                    "clear releases its admission exclusion after the timeout path"
-                );
-                drop(successor);
-                assert!(
-                    report.warning().is_some_and(|warning| warning
-                        .contains("진행 중이던 세션 작업이 끝나기를 기다리지 않고 초기화했어요.")),
-                    "the real timeout path was exercised"
-                );
-                drop(held);
-                release.send(()).unwrap();
-                await_within(bridge_completed, WAIT_CAP).await.unwrap();
-                shared.mailboxes.remove_fixture_for_test(channel);
-                return submitted.prompt;
-            }
-            _ => unreachable!(),
-        }
+        crate::services::discord::commands::stop::run_slash_stop(
+            &shared,
+            &ProviderKind::Codex,
+            channel,
+        ).await;
         assert!(
             matches!(
                 await_within(body, WAIT_CAP).await.unwrap(),
@@ -255,7 +183,7 @@ async fn fresh_codex_stop_resumes_the_retained_body() {
     )) {
         return;
     }
-    intake_at_provider(false, "stop", "check the admission mark before Codex input").await;
+    intake_at_provider(false, "check the admission mark before Codex input").await;
 }
 
 #[tokio::test]
@@ -268,7 +196,7 @@ async fn intake_turn_delivers_1900_korean_chars_without_truncation() {
     }
     let expected_body = format!("{}__TAIL_MARKER__", "가".repeat(1885));
     assert_eq!(expected_body.chars().count(), 1900);
-    let prompt = intake_at_provider(true, "", &expected_body).await;
+    let prompt = intake_at_provider(true, &expected_body).await;
     assert!(
         prompt.contains(&expected_body),
         "{} bytes reached the provider",

@@ -361,7 +361,7 @@ impl Rig {
         ) -> T,
     ) -> T {
         let host = TurnHost::Tmux;
-        let turn = tmux_test_turn(self.pool.get(), provider, &host, self.channel, pane, PROMPT);
+        let turn = StreamingTurn::test_fixture(self.pool.get(), provider, &host, self.channel, pane, PROMPT);
         let (sender, _receiver) = std::sync::mpsc::channel();
         let _entered = self.runtime.enter();
         run(turn, sender)
@@ -834,7 +834,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
             None,
         )
         .unwrap();
-        let turn = tmux_test_turn(None, &provider, &host, channel, Some(&name), PROMPT);
+        let turn = StreamingTurn::test_fixture(None, &provider, &host, channel, Some(&name), PROMPT);
         let state = turn.cancel.prepare_herdr_interrupt(
             provider.clone(),
             &HostedOwner {
@@ -924,46 +924,6 @@ mod start_failure;
 #[path = "owner_input_settled_front_tests.rs"]
 mod settled_front;
 
-fn tmux_test_turn<'a>(
-    pool: Option<&'a sqlx::PgPool>,
-    provider: &'a ProviderKind,
-    host: &'a TurnHost,
-    channel: u64,
-    pane: Option<&'a str>,
-    prompt: &'a str,
-) -> StreamingTurn<'a> {
-    StreamingTurn {
-        #[cfg(unix)]
-        native_context: None,
-        pool,
-        registration_origin: None,
-        agy_foreground: None,
-        shared: None,
-        provider,
-        prompt,
-        session_id: None,
-        working_dir: "/tmp",
-        system_prompt: None,
-        allowed_tools: &[],
-        cancel: Arc::new(CancelToken::new()),
-        codex_observation: None,
-
-        tmux_session_name: pane,
-        teardown: None,
-        host,
-        channel_id: channel,
-        model: None,
-        native_fast_mode: None,
-        effort: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
-        compact_token_limit: None,
-        dispatch_type: None,
-        force_fresh: false,
-        submission: None,
-    }
-}
-
 async fn execute_cold_retry_for_test(
     mailbox: ChannelMailboxHandle,
     claim: FrontClaim,
@@ -977,7 +937,7 @@ async fn execute_cold_retry_for_test(
     let task = tokio::task::spawn_blocking(move || {
         let prompt = claim.front().1.text.clone();
         let host = TurnHost::Tmux;
-        let mut turn = tmux_test_turn(
+        let mut turn = StreamingTurn::test_fixture(
             None,
             &ProviderKind::Claude,
             &host,
