@@ -96,7 +96,7 @@ pub struct ConfirmedDeliveryReceipt {
 }
 
 impl ConfirmedDeliveryReceipt {
-    pub(super) fn is_authoritative(&self) -> bool {
+    pub(in crate::services::discord::outbound) fn is_authoritative(&self) -> bool {
         self.source.is_authoritative()
             && self.delivery_channel_id == self.source.delivery_channel_id
             && self.message_id != 0
@@ -286,15 +286,6 @@ pub(super) fn append_confirmed_receipt(
     }
 }
 #[derive(Clone, Copy)]
-pub(super) enum EqualRangeAnchorPolicy {
-    PreserveExisting,
-    ReplaceProvenGone {
-        expected_panel_channel_id: u64,
-        expected_panel_msg_id: u64,
-    },
-}
-
-#[derive(Clone, Copy)]
 /// The identity a watcher/sink delivery is allowed to write under, revalidated
 /// after the record flock. #4911 R10: the load-bearing authority is the
 /// lease-time source generation plus the reset incarnation — deliberately NOT the
@@ -314,31 +305,11 @@ pub struct WatcherDeliveryRecordAuthority {
     pub(in crate::services::discord) ledger_user_msg_id: Option<u64>,
 }
 
-pub(super) fn write_confirmed_frontier_guarded_at_with_before_lock(
-    path: &Path,
-    tmux_session_name: &str,
-    frontier: DeliveredCommit,
-    receipt: Option<ConfirmedDeliveryReceipt>,
-    equal_range_anchor_policy: EqualRangeAnchorPolicy,
-    before_lock: impl FnOnce(),
-) -> Result<(), String> {
-    write_confirmed_frontier_guarded_at_with_lock_authority(
-        path,
-        tmux_session_name,
-        frontier,
-        receipt,
-        equal_range_anchor_policy,
-        None,
-        before_lock,
-    )
-}
-
 pub(super) fn write_confirmed_frontier_guarded_at_with_lock_authority(
     path: &Path,
     tmux_session_name: &str,
     frontier: DeliveredCommit,
     receipt: Option<ConfirmedDeliveryReceipt>,
-    equal_range_anchor_policy: EqualRangeAnchorPolicy,
     lock_authority: Option<WatcherFrontierLockAuthority<'_>>,
     before_lock: impl FnOnce(),
 ) -> Result<(), String> {
@@ -384,46 +355,10 @@ pub(super) fn write_confirmed_frontier_guarded_at_with_lock_authority(
     }
 
     let mut record = read_record_at(path).unwrap_or_default();
-    match equal_range_anchor_policy {
-        EqualRangeAnchorPolicy::PreserveExisting => {
-            record.delivered_frontier = Some(merge_confirmed_frontier(
-                record.delivered_frontier.as_ref(),
-                frontier,
-            ));
-        }
-        EqualRangeAnchorPolicy::ReplaceProvenGone {
-            expected_panel_channel_id,
-            expected_panel_msg_id,
-        } => {
-            let expected_anchor_still_current =
-                record.delivered_frontier.as_ref().is_some_and(|existing| {
-                    existing.generation_mtime_ns == frontier.generation_mtime_ns
-                        && existing.range == frontier.range
-                        && existing.panel_channel_id == Some(expected_panel_channel_id)
-                        && existing.panel_msg_id == Some(expected_panel_msg_id)
-                });
-            if expected_anchor_still_current
-                && frontier.panel_msg_id.is_some()
-                && frontier.panel_channel_id.is_some()
-            {
-                // The exact anchor proved gone is still current under this lock.
-                // Any concurrent re-anchor makes the comparison fail and leaves
-                // that newer whole commit untouched.
-                record.delivered_frontier = Some(frontier);
-            } else {
-                tracing::warn!(target: "agentdesk::services::discord::outbound::delivery_record",
-                    record_path = %path.display(),
-                    expected_generation_mtime_ns = frontier.generation_mtime_ns,
-                    expected_range = ?frontier.range,
-                    expected_panel_channel_id,
-                    expected_panel_msg_id,
-                    current_frontier = ?record.delivered_frontier,
-                    outcome = "preserved_current_frontier",
-                    "recovery proven-gone frontier CAS did not match"
-                );
-            }
-        }
-    }
+    record.delivered_frontier = Some(merge_confirmed_frontier(
+        record.delivered_frontier.as_ref(),
+        frontier,
+    ));
 
     if let Some(receipt) = receipt {
         // A delayed, lower-range receipt remains exact proof for its own restored
@@ -439,12 +374,12 @@ pub(super) fn write_delivered_frontier_guarded_at_with_before_lock(
     frontier: DeliveredCommit,
     before_lock: impl FnOnce(),
 ) -> Result<(), String> {
-    write_confirmed_frontier_guarded_at_with_before_lock(
+    write_confirmed_frontier_guarded_at_with_lock_authority(
         path,
         tmux_session_name,
         frontier,
         None,
-        EqualRangeAnchorPolicy::PreserveExisting,
+        None,
         before_lock,
     )
 }
@@ -466,46 +401,18 @@ pub fn write_delivered_frontier(
     )
 }
 
-#[cfg(all(test, unix))]
-pub(super) fn write_proven_gone_equal_range_frontier_at_with_before_lock(
-    path: &Path,
-    tmux_session_name: &str,
-    expected_gone_anchor: (u64, u64),
-    frontier: DeliveredCommit,
-    before_lock: impl FnOnce(),
-) -> Result<(), String> {
-    write_confirmed_frontier_guarded_at_with_before_lock(
-        path,
-        tmux_session_name,
-        frontier,
-        None,
-        EqualRangeAnchorPolicy::ReplaceProvenGone {
-            expected_panel_channel_id: expected_gone_anchor.0,
-            expected_panel_msg_id: expected_gone_anchor.1,
-        },
-        before_lock,
-    )
-}
-
 pub(super) fn write_confirmed_delivery_at(
     path: &Path,
     frontier: DeliveredCommit,
     receipt: ConfirmedDeliveryReceipt,
 ) -> Result<(), String> {
-    write_confirmed_delivery_at_with_lock_authority(
-        path,
-        frontier,
-        receipt,
-        EqualRangeAnchorPolicy::PreserveExisting,
-        None,
-    )
+    write_confirmed_delivery_at_with_lock_authority(path, frontier, receipt, None)
 }
 
 pub(super) fn write_confirmed_delivery_at_with_lock_authority(
     path: &Path,
     frontier: DeliveredCommit,
     receipt: ConfirmedDeliveryReceipt,
-    equal_range_anchor_policy: EqualRangeAnchorPolicy,
     lock_authority: Option<WatcherFrontierLockAuthority<'_>>,
 ) -> Result<(), String> {
     if !receipt.is_authoritative()
@@ -522,7 +429,6 @@ pub(super) fn write_confirmed_delivery_at_with_lock_authority(
         &tmux_session_name,
         frontier,
         Some(receipt),
-        equal_range_anchor_policy,
         lock_authority,
         || {},
     )

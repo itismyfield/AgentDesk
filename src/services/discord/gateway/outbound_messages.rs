@@ -200,7 +200,7 @@ pub async fn send_intake_placeholder(
     await_answer_flush_if_queued_notice(&shared.answer_flush_barrier, channel_id, is_queued_notice)
         .await;
 
-    let client = SerenityTurnOutboundClient { http, shared };
+    let client = SerenityOutboundClient { http, shared };
     let placeholder = super::super::formatting::build_processing_status_block("⠋");
     let mut msg = gateway_outbound_message(channel_id, &placeholder);
     if let Some((reference_channel, reference_message)) = reference {
@@ -209,7 +209,7 @@ pub async fn send_intake_placeholder(
             reference_message,
         ));
     }
-    outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)
+    outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
         .and_then(|id| id.ok_or_else(|| "intake placeholder delivery was skipped".to_string()))
 }
 
@@ -219,9 +219,9 @@ pub async fn send_outbound_message(
     channel_id: ChannelId,
     content: &str,
 ) -> Result<MessageId, String> {
-    let client = SerenityTurnOutboundClient { http, shared };
+    let client = SerenityOutboundClient { http, shared };
     let msg = gateway_outbound_message(channel_id, content);
-    outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)?
+    outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg).await)?
         .ok_or_else(|| "message delivery was skipped".to_string())
 }
 
@@ -254,9 +254,9 @@ pub async fn send_outbound_message_with_nonce_classified(
     content: &str,
     nonce: &str,
 ) -> Result<MessageId, ClassifiedOutboundPostError> {
-    let client = SerenityTurnOutboundClient { http, shared };
+    let client = SerenityOutboundClient { http, shared };
     let msg = task_card_outbound_message(channel_id, content, nonce);
-    let result = deliver_outbound(&client, shared_outbound_deduper(), msg, None).await;
+    let result = deliver_outbound(&client, shared_outbound_deduper(), msg).await;
     if let Some(error) = classify_terminal_post_result(&result) {
         return Err(error);
     }
@@ -274,7 +274,9 @@ pub async fn send_outbound_message_with_nonce_classified(
 #[cfg(test)]
 mod classified_post_tests {
     use super::*;
-    use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
+    use crate::domain::outbound::port::{
+        DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind,
+    };
     use crate::services::discord::outbound::OutboundDeduper;
 
     #[tokio::test]
@@ -283,12 +285,12 @@ mod classified_post_tests {
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
         let mock = fixture::Mock::start(vec![fixture::message(9001)]).await;
-        let client = SerenityTurnOutboundClient {
+        let client = SerenityOutboundClient {
             http: Arc::new(fixture::client(&mock)),
             shared: crate::services::discord::make_shared_data_for_tests_with_storage(None),
         };
         let error = await_within(
-            client.post_message_with_nonce("0", "body", "nonce", true),
+            client.post_message_with_nonce("0", "body", "nonce"),
             WAIT_CAP,
         )
         .await
@@ -331,7 +333,6 @@ mod classified_post_tests {
             &FailingPostClient { status },
             &OutboundDeduper::new(),
             task_card_outbound_message(ChannelId::new(4055), "task card", "adktest4055"),
-            None,
         )
         .await;
         classify_terminal_post_result(&result).expect("failed POST must remain classified")
@@ -416,12 +417,10 @@ pub async fn edit_outbound_message_classified(
     message_id: MessageId,
     content: &str,
 ) -> Result<(), ClassifiedOutboundEditError> {
-    let client = SerenityTurnOutboundClient { http, shared };
+    let client = SerenityOutboundClient { http, shared };
     let msg = gateway_outbound_message(channel_id, content)
         .with_operation(OutboundOperation::Edit { message_id });
-    classify_outbound_edit_result(
-        deliver_outbound(&client, shared_outbound_deduper(), msg, None).await,
-    )
+    classify_outbound_edit_result(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
 }
 
 #[cfg(test)]

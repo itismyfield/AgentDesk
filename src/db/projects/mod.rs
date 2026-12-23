@@ -1,6 +1,7 @@
 pub mod artifacts;
 pub mod control;
 mod error;
+pub mod evals;
 pub mod events;
 pub mod items;
 pub mod moving;
@@ -152,6 +153,10 @@ impl Project {
             ));
         }
         Ok(())
+    }
+
+    fn live(&self) -> bool {
+        self.status == ProjectStatus::Active && self.control == Control::Running
     }
 
     fn at(&self) -> Place<'_> {

@@ -1,0 +1,663 @@
+use std::fs::Permissions;
+use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::routing::post;
+use chrono::{DateTime, Utc};
+use clap::Parser;
+use futures::future::BoxFuture;
+use poise::serenity_prelude::Http;
+use tokio::net::TcpListener;
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use super::*;
+use crate::cli::args::Commands;
+use crate::cli::project::send;
+use crate::config::TestEnvVarGuard;
+use crate::config::test_env_lock::acquire_shared_test_env_lock;
+use crate::config_live_reload::{TestLiveGuard, install, test_live_guard};
+use crate::db::decisions::discussion::{Admission, Source, admit};
+use crate::db::decisions::requests::{
+    PublicationOutcome, RequestRow, begin_publication, load, settle_publication,
+};
+use crate::db::postgres::connect_test_pool_with_max_connections;
+use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
+use crate::github::GitHubAdapter;
+use crate::github::sync::sync_github_issues_for_repo_pg_with_adapter;
+use crate::server::routes::queue_api;
+use crate::services::discord::decisions::{ask_for_run, followup};
+use crate::services::discord::internal_api::with_scoped_for_tests;
+use crate::services::discord::pg_wakeup::{Topic, subscribe};
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::services::project_engine::planner::{planner_loop, runner_loop};
+use crate::services::project_engine::{Engine, tool::Runner};
+use crate::services::routines::discord_port::{
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
+    RoutineTurnStartRequest, RoutineTurnStartStatus,
+};
+use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+const LOOP: &str = include_str!("../../../../../tests/fixtures/pipeline/loop.yaml");
+const WORKER: &str = include_str!("../../../../../tests/fixtures/pipeline/worker.py");
+const REPO: &str = "Owner/Repo";
+const ASKED: &str = "SELECT request_id FROM decision_requests WHERE stage_run_id = $1";
+pub(super) const SOON: Duration = Duration::from_secs(1);
+pub(super) const PASSED: [&str; 4] = [
+    "make passed",
+    "check passed",
+    "land passed",
+    "verify passed",
+];
+
+#[derive(Parser)]
+struct Typed {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+pub(super) struct Turn {
+    pub origin: String,
+    pub provider: String,
+    pub parent: u64,
+    pub channel: u64,
+    pub prompt: String,
+}
+
+impl Turn {
+    fn told(&self, command: &str) -> &str {
+        let mut quoted = self.prompt.split('`').skip(1).step_by(2);
+        quoted.find(|line| line.contains(command)).unwrap()
+    }
+
+    pub fn run(&self) -> String {
+        let id = self.told("run show").split_whitespace().last().unwrap();
+        format!("/project-runs/{id}")
+    }
+}
+
+struct Bots {
+    http: Arc<Http>,
+    started: UnboundedSender<Turn>,
+    busy: Arc<AtomicBool>,
+    held: watch::Sender<bool>,
+    stalled: watch::Sender<bool>,
+}
+
+impl RoutineBotHttpPort for Bots {
+    fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
+        Box::pin(async { Ok(self.http.clone()) })
+    }
+
+    fn input_target<'a>(
+        &'a self,
+        _: &'a str,
+        _: u64,
+        _: bool,
+    ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
+        let owner_http = self.http.clone();
+        Box::pin(async { Ok(RoutineInputTarget { owner_http }) })
+    }
+
+    fn post_notice<'a>(
+        &'a self,
+        _: &'a RoutineInputTarget,
+        _: u64,
+        _: String,
+    ) -> BoxFuture<'a, anyhow::Result<u64>> {
+        Box::pin(async { anyhow::bail!("the engine posts no notices") })
+    }
+
+    fn start_agent_turn<'a>(
+        &'a self,
+        _: &'a RoutineInputTarget,
+        request: RoutineTurnStartRequest,
+    ) -> BoxFuture<'a, anyhow::Result<RoutineTurnStartOutcome>> {
+        Box::pin(async move {
+            let mut held = self.held.subscribe();
+            held.wait_for(|held| !held).await?;
+            request.admission.check().await?;
+            anyhow::ensure!(
+                !self.busy.swap(false, Ordering::SeqCst),
+                "the thread is busy"
+            );
+            let (turn_id, status) = (request.origin_id.clone(), RoutineTurnStartStatus::Accepted);
+            self.started.send(Turn {
+                origin: request.origin_id,
+                provider: request.provider,
+                parent: request.parent_channel_id,
+                channel: request.channel_id,
+                prompt: request.prompt,
+            })?;
+            let mut stalled = self.stalled.subscribe();
+            stalled.wait_for(|stalled| !stalled).await?;
+            Ok(RoutineTurnStartOutcome { turn_id, status })
+        })
+    }
+}
+
+struct GitHub {
+    child: Value,
+    parent: Option<u64>,
+    changed: Mutex<Vec<String>>,
+}
+
+impl GitHubAdapter for GitHub {
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn run(&self, _: &[&str]) -> Result<String, String> {
+        Err("sub-issues are read through GraphQL".to_owned())
+    }
+
+    fn run_async<'a>(
+        &'a self,
+        args: Vec<String>,
+        _: Duration,
+        _: String,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        let field = |name: &str| {
+            let mut args = args.iter();
+            let found = args.find_map(|by| by.strip_prefix(name));
+            found.unwrap_or_default().to_owned()
+        };
+        let known = field("number=") != "1";
+        let Some(parent) = self.parent.filter(|_| known) else {
+            let lost = json!({"errors": [{"message": "try again"}]});
+            return Box::pin(async move { Ok(lost.to_string()) });
+        };
+        let query = field("query=");
+        for change in ["addSubIssue", "removeSubIssue"] {
+            if query.contains(change) {
+                let change = format!("{change} {} {}", field("parent="), field("child="));
+                self.changed.lock().unwrap().push(change);
+            }
+        }
+        let parent = json!({"id": format!("I{parent}"), "number": parent});
+        let issue = json!({
+            "id": format!("I{}", field("number=")), "parent": parent,
+            "subIssues": {"nodes": [self.child]}});
+        let reply = json!({"data": {"repository": {"issue": issue}}});
+        Box::pin(async move { Ok(reply.to_string()) })
+    }
+}
+
+pub(super) struct Server(Option<Runtime>);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+pub(super) struct World {
+    pub site: Site,
+    pub tools: tempfile::TempDir,
+    pub node: &'static str,
+    pub held: watch::Sender<bool>,
+    pub stalled: watch::Sender<bool>,
+    pub busy: Arc<AtomicBool>,
+    pub deleted: Arc<AtomicU64>,
+    pub parent: Option<u64>,
+    pub closer: Value,
+    pub event_at: Option<DateTime<Utc>>,
+    pub body: &'static str,
+    discord: MockDiscord,
+    started: UnboundedSender<Turn>,
+    turns: UnboundedReceiver<Turn>,
+    port: u16,
+    _root: TestEnvVarGuard,
+    _live: TestLiveGuard,
+}
+
+pub(super) fn thread() -> Value {
+    json!({"agent": "lab-agent", "provider": "claude"})
+}
+
+pub(super) fn headless() -> Value {
+    json!({"lane": "lane", "provider": "claude", "model": "claude-opus-5-6", "effort": "max"})
+}
+
+pub(super) fn draft(id: &str, writer: Value) -> Value {
+    let mut pipeline = serde_yaml::from_str::<Value>(LOOP).unwrap()["pipeline"].take();
+    pipeline["roles"]["writer"] = json!([writer]);
+    let project = json!({
+        "id": id, "workspace_id": "lab", "name": id, "status": "active", "repo": REPO,
+        "umbrella_issue": id.len()});
+    json!({"project": project, "pipeline": pipeline})
+}
+
+pub(super) fn pending(handle: Value) -> Value {
+    json!({"status": "pending", "check_after_s": 1, "handle": handle})
+}
+
+pub(super) fn reasons(work: &Value) -> Vec<&str> {
+    let failures = work["feedback"].as_array().unwrap().iter();
+    let reasons = failures.flat_map(|by| by["reasons"].as_array().unwrap());
+    reasons.map(|by| by.as_str().unwrap()).collect()
+}
+
+fn id_of(run: &Value) -> Uuid {
+    run["id"].as_str().unwrap().parse().unwrap()
+}
+
+async fn close_session(State(state): State<AppState>, Path(key): Path<String>) -> Json<Value> {
+    let closed = "UPDATE sessions SET status = 'disconnected' WHERE session_key = $1";
+    let pool = state.database_pool().unwrap();
+    sqlx::query(closed).bind(key).execute(pool).await.unwrap();
+    Json(json!({"ok": true}))
+}
+
+impl World {
+    pub async fn open() -> Self {
+        Self::with(|_| ()).await
+    }
+
+    pub async fn with(edit: impl FnOnce(&mut Value)) -> Self {
+        let live = test_live_guard(acquire_shared_test_env_lock());
+        let tools = tempfile::tempdir().unwrap();
+        let root = "AGENTDESK_ROOT_DIR";
+        let root = TestEnvVarGuard::set_path_after_shared_test_env_lock(root, tools.path());
+        let worker = tools.path().join("worker.py");
+        std::fs::write(&worker, WORKER).unwrap();
+        std::fs::set_permissions(&worker, Permissions::from_mode(0o755)).unwrap();
+        let mut source: Value = serde_yaml::from_str(LOOP).unwrap();
+        source["workspaces"]["lab"]["tools_dir"] = json!(tools.path());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        source["server"] = json!({"port": port});
+        edit(&mut source);
+        let site = Site::of(&source).await;
+        install((*site.config).clone());
+        let sessions = Router::new()
+            .route("/turns/{channel_id}/cancel", post(queue_api::cancel_turn))
+            .route("/sessions/{key}/force-kill", post(close_session))
+            .with_state(site.state.clone());
+        let api = Router::new()
+            .nest("/api", site.app.clone().merge(sessions))
+            .into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+        let threads = AtomicU64::new(5000);
+        let deleted: Arc<AtomicU64> = Arc::default();
+        let gone = deleted.clone();
+        let discord = MockDiscord::start_with(Arc::new(move |method, path| {
+            let path = path.strip_prefix("/api/v10/channels/")?;
+            let (id, kind, parent) = match path.strip_suffix("/threads") {
+                Some("4040") => {
+                    return Some((
+                        403,
+                        json!({"code": 50013, "message": "Missing Permissions"}),
+                    ));
+                }
+                Some(parent) => {
+                    let thread = threads.fetch_add(1, Ordering::SeqCst).to_string();
+                    (thread, 11, Some(parent))
+                }
+                None if path == gone.load(Ordering::SeqCst).to_string() => {
+                    return Some((404, json!({"code": 10003, "message": "Unknown Channel"})));
+                }
+                None if *method == Method::PATCH => (path.to_owned(), 11, Some("4242")),
+                None if path == "9000" => (path.to_owned(), 4, None),
+                None => (path.to_owned(), 0, Some("9000").filter(|_| path == "4242")),
+            };
+            let channel = json!({
+                "id": id, "type": kind, "name": "일감", "guild_id": "1234", "parent_id": parent});
+            Some((200, channel))
+        }));
+        let (started, turns) = unbounded_channel();
+        Self {
+            site,
+            tools,
+            node: "here",
+            held: watch::Sender::new(false),
+            stalled: watch::Sender::new(false),
+            busy: Arc::default(),
+            deleted,
+            parent: Some(4),
+            closer: Value::Null,
+            event_at: None,
+            body: "## DoD\n- [ ] 눌린다",
+            discord: discord.await,
+            started,
+            turns,
+            port,
+            _root: root,
+            _live: live,
+        }
+    }
+
+    pub async fn close(self, server: Server) {
+        drop(server);
+        self.site.close().await;
+    }
+
+    pub fn bots(&self) -> Arc<dyn RoutineBotHttpPort> {
+        Arc::new(Bots {
+            http: self.discord.http.clone(),
+            started: self.started.clone(),
+            busy: self.busy.clone(),
+            held: self.held.clone(),
+            stalled: self.stalled.clone(),
+        })
+    }
+
+    pub fn serve(&self, most: Duration) -> Server {
+        let mut runtime = Builder::new_multi_thread();
+        let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
+        let (url, port) = (self.site.db.database_url.clone(), self.port);
+        let (node, dir) = (self.node.to_owned(), self.tools.path().join("runs"));
+        let bots = self.bots();
+        let loops = async move {
+            let pool = connect_test_pool_with_max_connections(&url, "project loops", 4).await;
+            let (pool, asking) = (pool.clone().unwrap(), pool.unwrap());
+            let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
+            let engine = Engine {
+                pool: pool.clone(),
+                bots: Some(bots),
+                post: Box::new(move |question| {
+                    let pool = asking.clone();
+                    Box::pin(async move { ask_for_run(&pool, question).await })
+                }),
+            };
+            let runner = Runner {
+                pool: pool.clone(),
+                node,
+                dir,
+                api: format!("http://127.0.0.1:{port}"),
+                cancelled: Default::default(),
+                called: Default::default(),
+            };
+            let runner = runner_loop(Arc::new(runner), woken(), most);
+            tokio::join!(planner_loop(engine, woken(), most), runner);
+        };
+        runtime.spawn(with_scoped_for_tests(port, None, loops));
+        Server(Some(runtime))
+    }
+
+    pub async fn project(&self, id: &str, writer: Value) {
+        self.shaped(id, writer, |_| ()).await;
+    }
+
+    pub async fn shaped(&self, id: &str, writer: Value, edit: impl FnOnce(&mut Value)) {
+        let mut body = draft(id, writer);
+        edit(&mut body);
+        self.site.done("POST", "/projects", body).await;
+    }
+
+    pub async fn add(&self, project: &str, id: &str, title: &str) {
+        self.rank(project, id, title, "1").await;
+    }
+
+    pub async fn rank(&self, project: &str, id: &str, title: &str, priority: &str) {
+        let item = json!({
+            "id": id, "title": title, "priority": priority,
+            "acceptance": [{"id": "done", "text": "된다"}]});
+        let path = format!("/projects/{project}/items");
+        self.site.done("POST", &path, item).await;
+    }
+
+    pub async fn until(&self, path: &str, what: &str, holds: impl Fn(&Value) -> bool) -> Value {
+        let read = async || {
+            let found = self.site.get(path).await[what].take();
+            match holds(&found) {
+                true => Ok(found),
+                false => Err(format!("{found} {}", self.site.get("/project-runs").await)),
+            }
+        };
+        poll_within(read, WAIT_CAP, path).await.unwrap()
+    }
+
+    pub async fn status(&self, project: &str, id: &str, status: &str) -> Value {
+        let path = format!("/projects/{project}/items/{id}");
+        let reached = |item: &Value| item["status"] == status;
+        self.until(&path, "item", reached).await
+    }
+
+    pub async fn waits(&self, project: &str, id: &str, reason: &str) -> Value {
+        let path = format!("/projects/{project}/items/{id}");
+        let waits = |item: &Value| {
+            let listed = item["status_reason"]["waiting"].as_array();
+            listed.is_some_and(|listed| listed.iter().any(|by| by["reason"] == reason))
+        };
+        self.until(&path, "item", waits).await
+    }
+
+    pub async fn runs(&self, item: &Value) -> Vec<Value> {
+        let mut runs = self.site.get("/project-runs").await["runs"].take();
+        let runs = runs.as_array_mut().unwrap();
+        runs.retain(|run| run["item_uid"] == item["uid"]);
+        runs.reverse();
+        std::mem::take(runs)
+    }
+
+    pub async fn trace(&self, project: &str, id: &str, status: &str) -> Vec<String> {
+        let item = self.status(project, id, status).await;
+        let runs = self.runs(&item).await.into_iter();
+        let word = |by: &Value| by.as_str().unwrap_or("open").to_owned();
+        runs.map(|run| format!("{} {}", word(&run["stage_id"]), word(&run["outcome"])))
+            .collect()
+    }
+
+    pub async fn steps(&self, project: &str, id: &str) -> Vec<String> {
+        self.trace(project, id, "done").await
+    }
+
+    pub async fn question(&self, project: &str, id: &str) -> Value {
+        let item = self.status(project, id, "needs_decision").await;
+        let asks = |run: &Value| run["outcome"].is_null() && run["executor"]["type"] == "decision";
+        let runs = self.runs(&item).await;
+        let run = runs.into_iter().rfind(asks).unwrap();
+        let stored = async || {
+            let stored = sqlx::query_scalar::<_, Uuid>(ASKED).bind(id_of(&run));
+            let stored = stored.fetch_optional(&self.site.pool).await.unwrap();
+            stored.ok_or_else(|| "not stored".to_owned())
+        };
+        poll_within(stored, WAIT_CAP, "a stored question")
+            .await
+            .unwrap();
+        run
+    }
+
+    async fn asked(&self, run: &Value) -> Uuid {
+        let asked = sqlx::query_scalar(ASKED).bind(id_of(run));
+        let asked: Vec<Uuid> = asked.fetch_all(&self.site.pool).await.unwrap();
+        let [id] = asked[..] else { panic!("{asked:?}") };
+        id
+    }
+
+    pub async fn request(&self, run: &Value) -> RequestRow {
+        let request = load(&self.site.pool, self.asked(run).await).await;
+        request.unwrap().unwrap()
+    }
+
+    pub async fn choose(&self, run: &Value, choice: &str) -> Admission {
+        let mut options = run["input"]["ask"]["options"].as_array().unwrap().iter();
+        let named = |by: &Value| by["key"].as_str().unwrap().starts_with(choice);
+        let ordinal = options.position(named).unwrap() as i16 + 1;
+        let (pool, request) = (&self.site.pool, self.request(run).await);
+        let input = Source::Dashboard {
+            idempotency_key: None,
+        };
+        let said = admit(pool, &request, (1, input), Some(ordinal), "").await;
+        said.unwrap()
+    }
+
+    pub async fn decide(&self, run: &Value, choice: Option<&str>) {
+        let (pool, id) = (&self.site.pool, self.asked(run).await);
+        assert!(begin_publication(pool, id, 1, 1, 1, &[]).await.unwrap());
+        let posted = match choice {
+            Some(_) => PublicationOutcome::Disabled {
+                thread_id: id.as_u64_pair().1,
+                message_id: 1,
+            },
+            None => PublicationOutcome::Rejected("the forum is gone"),
+        };
+        assert!(settle_publication(pool, id, posted).await.unwrap());
+        if let Some(choice) = choice {
+            let said = self.choose(run, choice).await;
+            assert!(matches!(said, Admission::Recorded(_)), "{said:?}");
+        }
+    }
+
+    pub async fn dismiss(&self, run: &Value) {
+        let (pool, id) = (&self.site.pool, self.asked(run).await);
+        let owner = "SELECT capability_sha256 FROM decision_requests WHERE request_id = $1";
+        let owner = sqlx::query_scalar(owner).bind(id).fetch_one(pool).await;
+        let owner: String = owner.unwrap();
+        let closed = followup::close(pool, (id, &owner), "고르지 않음").await;
+        assert!(closed.unwrap());
+    }
+
+    pub async fn sql(&self, change: &'static str, run: &Value) {
+        let change = sqlx::query(change).bind(id_of(run));
+        let changed = change.execute(&self.site.pool).await.unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+    }
+
+    pub async fn channels(&self, channels: Value) {
+        sqlx::query("UPDATE agents SET provider_channels = $1 WHERE id = 'lab-agent'")
+            .bind(channels)
+            .execute(&self.site.pool)
+            .await
+            .unwrap();
+    }
+
+    pub async fn turn(&mut self) -> Turn {
+        let next = async || match self.turns.try_recv() {
+            Ok(turn) => Ok(turn),
+            Err(_) => Err(self.site.get("/project-runs").await.to_string()),
+        };
+        poll_within(next, WAIT_CAP, "an agent turn").await.unwrap()
+    }
+
+    pub fn quiet(&mut self) -> bool {
+        self.turns.try_recv().is_err()
+    }
+
+    pub async fn cli(&self, line: &str) -> (u16, Value) {
+        let typed = Typed::try_parse_from(line.split_whitespace()).unwrap();
+        let Commands::Project(args) = typed.command else {
+            panic!("{line}")
+        };
+        let base = format!("http://127.0.0.1:{}", self.port);
+        let sent = tokio::task::spawn_blocking(move || send(&base, args));
+        sent.await.unwrap().unwrap()
+    }
+
+    pub fn file(&self, name: &str, text: &str) -> String {
+        let path = self.tools.path().join(name);
+        let draft = path.with_extension("draft");
+        std::fs::write(&draft, text).unwrap();
+        std::fs::rename(draft, &path).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    pub async fn work(&self, turn: &Turn) -> Value {
+        let (_, mut shown) = self.cli(turn.told("run show")).await;
+        shown["work"].take()
+    }
+
+    pub async fn report(&self, turn: &Turn, report: Value) {
+        let report = self.file("report.json", &report.to_string());
+        let line = turn.told("run submit").replace("<JSON 파일>", &report);
+        let (status, reply) = self.cli(&line).await;
+        assert_eq!((status, &reply["accepted"]), (200, &json!(true)), "{reply}");
+    }
+
+    pub async fn write(&self, turn: &Turn) -> Value {
+        let work = self.work(turn).await;
+        let text = [vec!["초안"], reasons(&work)].concat().join(" ");
+        let report = json!({"status": "ok", "outputs": {"doc": {"text": text}}});
+        self.report(turn, report).await;
+        work
+    }
+
+    pub async fn leave(&self, turn: &Turn) {
+        let (channel, origins) = (turn.channel.to_string(), [turn.origin.clone()]);
+        let receipt = TurnReceipt {
+            turn_id: &discord_turn_id(turn.channel, Utc::now().timestamp_micros() as u64),
+            channel_id: &channel,
+            agent_id: Some("lab-agent"),
+            provider: "claude",
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &origins,
+            outcome: TerminalOutcome::Completed,
+            confirmed_at: Utc::now(),
+        };
+        let left = record_turn_receipt(&self.site.pool, &receipt);
+        left.await.unwrap();
+    }
+
+    pub async fn pass(&mut self, project: &str, id: &str) {
+        self.add(project, id, "초안").await;
+        let turn = self.turn().await;
+        assert!(turn.prompt.contains(id), "{}", turn.prompt);
+        self.write(&turn).await;
+        assert_eq!(self.steps(project, id).await, PASSED);
+        assert!(self.quiet());
+    }
+
+    pub fn flag(&self, name: &str) {
+        self.file(name, "");
+    }
+
+    pub fn answers(&self, name: &str, answer: &Value) {
+        self.file(&format!("{name}.answer"), &answer.to_string());
+    }
+
+    pub fn lift(&self, name: &str) {
+        std::fs::remove_file(self.tools.path().join(name)).unwrap();
+    }
+
+    pub fn calls(&self, name: &str) -> Vec<Value> {
+        let path = self.tools.path().join(format!("{name}.calls"));
+        let calls = std::fs::read_to_string(path).unwrap_or_default();
+        let calls = calls.lines().map(serde_json::from_str);
+        calls.map(Result::unwrap).collect()
+    }
+
+    pub async fn reached(&self, name: &str, times: usize) -> Vec<Value> {
+        let read = async || match self.calls(name) {
+            calls if calls.len() < times => Err(format!("{name}: {calls:?}")),
+            calls => Ok(calls),
+        };
+        poll_within(read, WAIT_CAP, name).await.unwrap()
+    }
+
+    pub async fn called(&self, name: &str, times: usize) -> Vec<Value> {
+        let calls = self.reached(name, times).await;
+        assert_eq!(calls.len(), times, "{name}");
+        calls
+    }
+
+    pub async fn sync(&self, state: &str, event: &str, said: &str) -> Vec<String> {
+        let now = Utc::now();
+        let at = self.event_at.unwrap_or(now);
+        let child = json!({
+            "number": 7, "title": "초안", "body": self.body, "state": state,
+            "repository": {"nameWithOwner": REPO},
+            "labels": {"nodes": [{"name": "priority:P1"}]},
+            "comments": {"nodes": [{"createdAt": now, "body": said}]},
+            "timelineItems": {"nodes": [
+                {"__typename": event, "createdAt": at, "closer": self.closer}]}});
+        let github = GitHub {
+            child,
+            parent: self.parent,
+            changed: Mutex::default(),
+        };
+        let synced =
+            sync_github_issues_for_repo_pg_with_adapter(&self.site.pool, REPO, &[], &github);
+        synced.await.unwrap();
+        github.changed.into_inner().unwrap()
+    }
+}

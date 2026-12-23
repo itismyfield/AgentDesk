@@ -45,7 +45,7 @@ fn code(settled: Result<bool, Refusal>) -> &'static str {
 
 #[test]
 fn a_provider_never_reviews_its_own_commit_even_from_another_host() {
-    let mut flow = ready_to_review(|_, by| match &*by.provider {
+    let mut flow = ready_to_review(|_, _, by| match &*by.provider {
         "codex" => Ok(0),
         _ => Err("provider_limit"),
     });
@@ -65,7 +65,7 @@ fn a_provider_never_reviews_its_own_commit_even_from_another_host() {
     );
     assert_eq!(flow.works("review"), 0);
 
-    flow.load = |_, _| Ok(0);
+    flow.load = |_, _, _| Ok(0);
     flow.plan();
     let review = flow.only("review");
     let Executor::Agent(reviewer) = &flow.run(review).executor else {
@@ -145,7 +145,7 @@ fn a_failure_names_only_scenes_the_judge_saw() {
 
 #[test]
 fn every_reason_of_a_judge_reaches_the_maker_in_one_round() {
-    let mut flow = ready_to_review(|_, _| Ok(0));
+    let mut flow = ready_to_review(|_, _, _| Ok(0));
     let review = flow.only("review");
     let mut report = flow.bad(review, "default", &[]);
     report["failures"] = json!([{"reasons": ["잠금이 없다"]}, {"reasons": ["시험이 없다"]}]);
@@ -228,7 +228,7 @@ fn a_late_result_never_touches_the_new_round() {
 
 #[test]
 fn a_new_commit_behind_the_same_pr_runs_ci_again() {
-    let mut flow = ready_to_review(|_, _| Ok(0));
+    let mut flow = ready_to_review(|_, _, _| Ok(0));
     for round in 1..=2 {
         let land = flow.only("land");
         let landed = json!({"status": "ok", "outputs": {"pr": {"pr": 123}}});
@@ -431,9 +431,9 @@ fn people_are_asked_at_once_when_no_agent_may_triage() {
     let deploy = flow.only("deploy");
     let slow = json!({"status": "exception", "reason": "두 시간이 지났다"});
     flow.settle(deploy, slow).unwrap();
-    flow.load = |_, _| Err("provider_limit");
+    flow.load = |_, _, _| Err("provider_limit");
     assert_eq!(flow.plan().waiting[0].reason, "provider_limit");
-    flow.load = |_, _| Err("judge_not_evaluated");
+    flow.load = |_, _, _| Err("judge_not_evaluated");
     assert_eq!(flow.plan().status, ItemStatus::NeedsDecision);
     let watch = flow.case.runs.last().unwrap();
     assert_eq!(
@@ -932,12 +932,12 @@ fn full_lane() -> Value {
 
 #[test]
 fn a_top_item_waits_for_its_own_candidates() {
-    let flow = implementing(Some("top"), |_, by| match by.lane.as_deref() {
+    let flow = implementing(Some("top"), |_, _, by| match by.lane.as_deref() {
         Some("lane_wsl") => Err("lane_full"),
         _ => Ok(0),
     });
     assert_eq!(implementer(&flow), lane("lane_mac", "claude"));
-    let mut flow = implementing(Some("top"), |_, by| match &*by.provider {
+    let mut flow = implementing(Some("top"), |_, _, by| match &*by.provider {
         "claude" => Err("provider_limit"),
         _ => Ok(0),
     });
@@ -945,7 +945,7 @@ fn a_top_item_waits_for_its_own_candidates() {
     assert_eq!((waiting.len(), waiting[0].reason), (1, "provider_limit"));
     assert_eq!(flow.works("implement"), 0);
 
-    let mut flow = implementing(Some("top"), |_, _| Ok(0));
+    let mut flow = implementing(Some("top"), |_, _, _| Ok(0));
     for name in ["lane_wsl", "lane_mac"] {
         assert_eq!(implementer(&flow), lane(name, "claude"));
         let full = flow.only("implement");
@@ -962,9 +962,9 @@ fn a_top_item_waits_for_its_own_candidates() {
 
 #[test]
 fn repairs_stay_with_the_first_candidate_until_it_errs() {
-    let mut flow = implementing(None, |_, by| Ok(usize::from(by.provider == "codex")));
+    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
     assert_eq!(implementer(&flow), lane("lane_wsl", "claude"));
-    flow.load = |_, by| Ok(usize::from(by.provider == "claude"));
+    flow.load = |_, _, by| Ok(usize::from(by.provider == "claude"));
     flow.pass("implement");
     flow.miss("precheck", "default", &[]);
     assert_eq!(implementer(&flow), lane("lane_wsl", "claude"));
@@ -977,7 +977,7 @@ fn repairs_stay_with_the_first_candidate_until_it_errs() {
 
 #[test]
 fn a_full_lane_gives_the_work_away_and_a_waiting_tool_gives_up_its_resource() {
-    let mut flow = implementing(None, |_, by| Ok(usize::from(by.provider == "codex")));
+    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
     let first = flow.only("implement");
     flow.case.runs.last_mut().unwrap().started_at = None;
     flow.settle(first, full_lane()).unwrap();
@@ -997,6 +997,19 @@ fn a_full_lane_gives_the_work_away_and_a_waiting_tool_gives_up_its_resource() {
     let run = flow.run(deploy);
     assert!(run.open() && !run.resource_held && run.batch_id.is_none());
     assert_eq!(run.handle, Some(json!(7)));
+}
+
+#[test]
+fn a_run_asked_to_stop_is_looked_at_again_within_a_minute() {
+    let mut flow = until(Flow::new("code", 0), "deploy");
+    let deploy = flow.only("deploy");
+    let resting = json!({"status": "pending", "check_after_s": 3_600});
+    for (asked, seconds) in [(Value::Null, 3_600), (json!(true), 60)] {
+        flow.case.runs.last_mut().unwrap().evidence["cancel"] = asked;
+        flow.settle(deploy, resting.clone()).unwrap();
+        let again = flow.run(deploy).check_after.unwrap();
+        assert_eq!(again - flow.case.now, Duration::seconds(seconds));
+    }
 }
 
 #[test]
@@ -1086,7 +1099,7 @@ fn only_the_owner_reserves_a_stage() {
         owners: &owners,
         only: None,
         seat: true,
-        load: &|_, _| Ok(0),
+        load: &|_, _, _| Ok(0),
     };
     let plan = case.plan(&server);
     assert_eq!(plan.shadow, [("design".to_owned(), String::new())]);

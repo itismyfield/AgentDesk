@@ -2,17 +2,14 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 
-use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_match};
 use crate::services::tui_o::store::spool::Cursor;
 
-/// Whole-file bound for Codex and per-record bound for Claude.
 pub(in crate::services::tui_o::writer) const MAX_BYTES: u64 = 32 << 20;
 const MIN_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -22,35 +19,10 @@ pub(in crate::services::tui_o::writer) enum ClaudeAge {
     Unverified,
 }
 
-/// Runs on the actor's blocking worker; unknown ages always retain the source.
 #[cfg(all(test, unix))]
 pub(super) fn last_dialogue(cursor: &Cursor) -> Option<SystemTime> {
-    last_dialogue_for(cursor, ShadowProvider::Claude, None)
-}
-
-pub(in crate::services::tui_o::writer) fn last_dialogue_for(
-    cursor: &Cursor,
-    provider: ShadowProvider,
-    provider_root: Option<&Path>,
-) -> Option<SystemTime> {
-    match provider {
-        ShadowProvider::Claude => match claude_age(cursor, None) {
-            ClaudeAge::Dialogue(last) => Some(last),
-            _ => None,
-        },
-        // Native activity is an upper bound on dialogue; the audit field remains compatible.
-        ShadowProvider::Codex if cursor.captured_through <= MAX_BYTES => {
-            let (file, before) = open_cursor(cursor)?;
-            let mut bytes = Vec::new();
-            (&file).take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
-            if bytes.len() as u64 != cursor.captured_through
-                || bytes.last() != Some(&b'\n')
-                || !verified(cursor, &file, &before, Sha256::digest(&bytes))
-            {
-                return None;
-            }
-            super::codex_age::last_dialogue(&bytes, &cursor.source, provider_root?)
-        }
+    match claude_age(cursor, None) {
+        ClaudeAge::Dialogue(last) => Some(last),
         _ => None,
     }
 }
