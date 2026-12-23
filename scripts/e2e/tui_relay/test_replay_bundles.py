@@ -15,6 +15,8 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 
 import extract_replay_bundle as extractor  # noqa: E402
 
+from person_origin_trace import trace
+
 BUNDLES = ROOT / "tests" / "fixtures" / "e2e_replay"
 INCIDENT = BUNDLES / "incident_20261220_2343_native_receipt.json"
 CHANNEL = 9969000000000001
@@ -146,6 +148,22 @@ class ReplayBundleLeakContract(unittest.TestCase):
         found = extractor.leaks(bundle)
         self.assertIn("$.source.cli_version: required metadata missing", found)
         self.assertIn("$.steps.please check the relay: step key is not a marker", found)
+
+
+class PersonOriginTraceContract(unittest.TestCase):
+    def test_path_follows_edges_not_dump_order_or_state_ids(self):
+        graph = '\n'.join([
+            '17 [label="ownTurns = 1"];',
+            '-2 -> 17 [label="Idle",color="black"];',
+            '-2 [label="ownTurns = 0",style = filled]',
+        ])
+        self.assertEqual(json.loads(trace(graph)), [
+            {"step": "Init", "ownTurns": 0}, {"step": "Idle", "ownTurns": 1},
+        ])
+        with self.assertRaisesRegex(ValueError, "not a single path"):
+            trace(graph + '\n-2 -> 18 [label="Idle",color="black"];')
+        with self.assertRaisesRegex(ValueError, "incomplete TLC path"):
+            trace(graph + '\n18 [label="ownTurns = 0"];')
 
 
 class ReplayBundleExtractorContract(unittest.TestCase):

@@ -347,7 +347,7 @@ def ready(answer=""):
         text = answer + "\r\n" + line + "\r\n❯ \r\n" + line + "\r\n  🤖 Opus(H) │ 7% │ MCP: 2"
     os.write(1, ("\x1b[2J\x1b[H\x1b[?2004h" + text).encode())
 
-def background_turn(modal):
+def background_turn(options):
     wait_file(CASE / "background")
     turn = str(uuid.uuid4())
     def message(role, text, stop=None):
@@ -356,11 +356,11 @@ def background_turn(modal):
             body.update(id=str(uuid.uuid4()), stop_reason=stop, content=[{"type": "text", "text": text}])
         append(source, {"timestamp": stamp(), "sessionId": session, "type": role,
             "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": body})
-    message("user", "<task-notification>background complete</task-notification>")
+    message("user", options.get("prompt", "<task-notification>background complete</task-notification>"))
     message("assistant", "working9884")
     ready("✻ Working… (esc to interrupt)")
     atomic(CASE / "streaming.json", {"turn": turn})
-    if modal:
+    if options.get("modal"):
         os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
         atomic(CASE / "blocked.json", {"turn": turn})
         wait_dialog_release(CASE / "release")
@@ -581,7 +581,7 @@ def run(events):
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
             atomic(CASE / "blocked.json", {"turn": turn})
         elif kind == "mark":
-            atomic(CASE / event["mark"], {"turn": turn})
+            atomic(CASE / event["mark"], {"turn": turn, "at": stamp()})
         elif kind == "move":
             destination = (ROOT / event["move"]).resolve(strict=True)
             assert destination.is_relative_to(ROOT)
@@ -593,7 +593,7 @@ def run(events):
             ready(event.get("ready", answer))
         else:
             assert kind == "background", kind
-            background_turn((event.get("background") or {}).get("modal"))
+            background_turn(event.get("background") or {})
 
 original = termios.tcgetattr(0)
 tty.setraw(0, termios.TCSANOW)

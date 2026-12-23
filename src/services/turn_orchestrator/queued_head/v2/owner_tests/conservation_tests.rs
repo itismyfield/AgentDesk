@@ -170,3 +170,50 @@ fn directory_sync_failure_issues_no_permit_and_recovery_requires_sync() {
         "recovery never recreates the lost permit"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn person_origin_queue_replays_the_tlc_path() {
+    let _root = TestRuntimeRootGuard::new();
+    let mut queue = owner(727282);
+    let names = ["machine", "first", "second"];
+    let trace: Vec<Value> = serde_json::from_str(include_str!("../../../../../../docs/statecharts/input-single-path/PersonOriginQueue.trace.json")).unwrap();
+    let mut delivered = Vec::new();
+    let mut own_turns = 0;
+    for row in &trace {
+        match row["step"].as_str().unwrap() {
+            "Init" => {
+                for (index, name) in names.iter().copied().enumerate() {
+                    let original = item(index as u64 + 1);
+                    let ticket = Ticket::new(name).unwrap();
+                    let result = if name == "machine" {
+                        queue.admit_with_context(&original, ticket, json!({"origin":"headless","source":"http"}))
+                    } else {
+                        Custody::with_ticket(&original, ticket).advance(&mut queue)
+                    };
+                    assert_eq!(result, Ok(Admitted::Queued));
+                }
+            }
+            "Promote" => {
+                let front = queue.front().unwrap();
+                assert!(queue.prefer_person(&front).unwrap());
+            }
+            "Join" | "Idle" => {
+                let id = queue.front().unwrap().1.message_id;
+                let name = names[id as usize - 1];
+                let key = queue.reserve(attempt(id, "person-origin-trace"), payload()).unwrap();
+                drop(queue.arm(&key, 100).unwrap());
+                queue.settle(&key, true, 101).unwrap();
+                assert!(queue.exact_turn(&Ticket::new(name).unwrap(), &item(id)).unwrap().settled());
+                if name == "machine" { own_turns += 1; } else { delivered.push(name); }
+            }
+            other => panic!("unexpected TLC step {other}"),
+        }
+        let items = &queue.snapshot.items;
+        let actual: Vec<_> = items.iter().map(|i| names[i.message_id as usize - 1]).collect();
+        let binds: Vec<_> = (0..items.len()).flat_map(|i| queue.snapshot.queued_binds(i))
+            .map(|b| b.receipt.split(':').nth(1).unwrap()).collect();
+        assert_eq!(json!([actual,binds,delivered,own_turns]), json!([row["queue"],row["binds"],row["delivered"],row["ownTurns"]]), "{row}");
+    }
+    assert_eq!((trace.len(), own_turns), (6, 1));
+}
