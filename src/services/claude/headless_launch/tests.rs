@@ -63,7 +63,6 @@ echo '{"type":"result","subtype":"success","result":"ok","session_id":"fixture"}
                     effort,
                     Some(60),
                     300_000,
-                    None,
                 );
                 if driver == "managed" {
                     let error = result.unwrap_err();

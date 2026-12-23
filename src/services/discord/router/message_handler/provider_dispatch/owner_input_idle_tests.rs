@@ -629,34 +629,17 @@ fn start_tmux_turn(
     }
     let (host, provider) = (TurnHost::Tmux, ProviderKind::Claude);
     let turn = StreamingTurn {
-        #[cfg(unix)]
-        native_context: None,
-        pool: None,
-        registration_origin: None,
-        agy_foreground: None,
-        shared: None,
-        provider: &provider,
-        prompt: &front.1.text,
         session_id: Some(session),
         working_dir: dir.to_str().unwrap(),
-        system_prompt: None,
-        allowed_tools: &[],
         cancel,
-        codex_observation: None,
-
-        tmux_session_name: Some(&rig.name),
-        teardown: None,
-        host: &host,
-        channel_id: rig.channel,
-        model: None,
-        native_fast_mode: None,
-        effort: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
-        compact_token_limit: None,
-        dispatch_type: None,
-        force_fresh: false,
-        submission: None,
+        ..StreamingTurn::test_fixture(
+            None,
+            &provider,
+            &host,
+            rig.channel,
+            Some(&rig.name),
+            &front.1.text,
+        )
     };
     let (sender, receiver) = std::sync::mpsc::channel();
     if let Some(driver) = driver(&sender) {

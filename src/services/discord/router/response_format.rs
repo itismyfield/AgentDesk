@@ -144,7 +144,7 @@ pub(super) fn wrap_user_prompt_with_author(
 pub(super) fn build_race_requeued_intervention(
     request_owner: UserId,
     user_msg_id: MessageId,
-    user_text: &str,
+    user_text: impl Into<String>,
     preserve_on_cancel: bool,
     reply_context: Option<String>,
     has_reply_boundary: bool,
@@ -171,7 +171,7 @@ pub(super) fn build_race_requeued_intervention(
         source_message_ids: vec![user_msg_id],
         source_message_queued_generations: vec![source_generation],
         source_text_segments: Vec::new(),
-        text: user_text.to_string(),
+        text: user_text.into(),
         mode: super::super::InterventionMode::Soft,
         created_at: std::time::Instant::now(),
         reply_context,
