@@ -60,6 +60,9 @@ where
             utc.unwrap_or_else(chrono::Utc::now),
         ),
     };
+    if actor.verified.is_none() {
+        actor.deriver.track_owed_coords();
+    }
     let selection = actor.writer.suspension.clone();
     let mut boot_backlog = Some(writer::restart_end::BootBacklog::new(
         actor.writer.store(),
