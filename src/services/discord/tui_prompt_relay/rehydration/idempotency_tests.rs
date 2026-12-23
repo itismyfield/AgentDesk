@@ -158,6 +158,7 @@ fn rehydrate_mirror_timeout_warns_once_per_pass_pg() {
     use super::super::source_tick::rehydrate_codex_source_bindings;
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
+    use crate::services::tmux_common::spawn_markers::write_spawn_nonce;
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     fixture(|root| {
@@ -225,7 +226,10 @@ fn rehydrate_mirror_timeout_warns_once_per_pass_pg() {
 
             drop(held);
             assert!(tick().await.is_empty());
-            assert_mirrors(None); // A recovered lookup admits eviction of the dead pane.
+            assert_mirrors(None);
+            for name in names {
+                write_spawn_nonce(name).unwrap();
+            }
             register();
             let held = await_within(pool.acquire(), WAIT_CAP).await.unwrap();
             assert_summary(tick().await);

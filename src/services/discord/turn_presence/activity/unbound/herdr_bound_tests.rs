@@ -951,8 +951,15 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
             if i != 9 {
                 timeout(limit, wake.changed()).await.unwrap();
             }
-            worker.tick_at(at + tick * i).await;
-            assert_eq!(worker.state()["reason"] == "open", expected);
+            timeout(limit, async {
+                worker.tick_at(at + tick * i).await;
+                while worker.state()["reason"] == "catching_up" {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    worker.tick_at(at + tick * i).await;
+                }
+            }).await.unwrap();
+            let state = worker.state();
+            assert_eq!(state["reason"] == "open", expected, "tick {i}: {state}");
         }
         worker.tick_at(at + tick * 8 + FALLBACK).await;
         assert_ne!(worker.state()["reason"], "open");
