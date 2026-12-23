@@ -1,8 +1,6 @@
 use super::*;
 use crate::config::TestEnvVarGuard;
-use crate::services::discord::{
-    mailbox_snapshot, mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
-};
+use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*};
@@ -11,15 +9,6 @@ use poise::serenity_prelude::{MessageId, UserId};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-pub(crate) fn pin_verified_execution(
-    tmux: &str,
-    channel: u64,
-    provider_root: &Path,
-) -> BindingContext {
-    prepare_execution(tmux, channel, provider_root, "verified")
-}
 
 fn prepare_execution(
     tmux: &str,
@@ -86,15 +75,6 @@ pub(crate) async fn seed_accepted_queue(shared: &Arc<SharedData>, channel: Chann
     .unwrap();
 }
 
-pub(crate) fn pending_dispatch_bytes(shared: &SharedData, channel: ChannelId) -> Vec<u8> {
-    let path = super::super::runtime_store::discord_pending_queue_root()
-        .unwrap()
-        .join("codex")
-        .join(&shared.token_hash)
-        .join(format!("{}.dispatch", channel.get()));
-    fs::read(path).unwrap()
-}
-
 pub(crate) async fn use_codex_settings_for_reset(shared: &SharedData) {
     shared.settings.write().await.provider = ProviderKind::Codex;
 }
@@ -105,7 +85,6 @@ struct Fixture {
     channel: ChannelId,
     name: String,
     tmux: String,
-    files: Vec<(PathBuf, Vec<u8>)>,
     _dedupe_lock: std::sync::MutexGuard<'static, ()>,
     _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
 }
@@ -122,19 +101,14 @@ impl Fixture {
         let tmux = ProviderKind::Codex.build_tmux_session_name(&name);
         let nonce_path = session_host::session_temp_path(&tmux, "spawn_nonce");
         fs::create_dir_all(Path::new(&nonce_path).parent().unwrap()).unwrap();
-        let mut files: Vec<_> = [
+        for extension in [
             "out",
             "jsonl",
             session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-        ]
-        .into_iter()
-        .map(|extension| {
+        ] {
             let path = PathBuf::from(session_host::session_temp_path(&tmux, extension));
-            let bytes = format!("retained-{extension}\n").into_bytes();
-            fs::write(&path, &bytes).unwrap();
-            (path, bytes)
-        })
-        .collect();
+            fs::write(path, format!("retained-{extension}\n")).unwrap();
+        }
         let upload = root
             .path()
             .join("runtime/discord_uploads")
@@ -142,14 +116,12 @@ impl Fixture {
             .join("retained.txt");
         fs::create_dir_all(upload.parent().unwrap()).unwrap();
         fs::write(&upload, b"retained upload artifact").unwrap();
-        files.push((upload, b"retained upload artifact".to_vec()));
         Self {
             root,
             _env: env,
             channel,
             name,
             tmux,
-            files,
             _dedupe_lock: dedupe_lock,
             _env_lock: env_lock,
         }
@@ -157,13 +129,12 @@ impl Fixture {
 
     async fn runtime(
         &self,
-        pool: Option<sqlx::PgPool>,
     ) -> (
         Arc<SharedData>,
         super::super::health::HealthRegistry,
         Arc<CancelToken>,
     ) {
-        let shared = make_shared_data_for_tests_with_storage(pool);
+        let shared = make_shared_data_for_tests();
         use_codex_settings_for_reset(&shared).await;
         shared.core.lock().await.sessions.insert(
             self.channel,
@@ -212,51 +183,6 @@ impl Fixture {
         registry.register("codex".into(), shared.clone()).await;
         (shared, registry, token)
     }
-
-    fn queue_path(&self, shared: &SharedData) -> PathBuf {
-        self.root
-            .path()
-            .join("runtime/discord_pending_queue/codex")
-            .join(&shared.token_hash)
-            .join(format!("{}.json", self.channel.get()))
-    }
-
-    async fn assert_unchanged(
-        &self,
-        shared: &SharedData,
-        token: &CancelToken,
-        queue_bytes: &[u8],
-        dispatch_bytes: &[u8],
-    ) {
-        let snapshot = mailbox_snapshot(shared, self.channel).await;
-        assert!(snapshot.cancel_token.is_some(), "the active turn survives");
-        assert_eq!(snapshot.active_turn_nonce.as_deref(), token.turn_nonce());
-        assert!(!token.cancelled.load(Ordering::SeqCst));
-        assert_eq!(snapshot.intervention_queue.len(), 1);
-        assert_eq!(fs::read(self.queue_path(shared)).unwrap(), queue_bytes);
-        assert_eq!(pending_dispatch_bytes(shared, self.channel), dispatch_bytes);
-        let data = shared.core.lock().await;
-        let session = data.sessions.get(&self.channel).unwrap();
-        assert_eq!(session.session_id.as_deref(), Some("retained-session"));
-        assert_eq!(session.history.len(), 1);
-        assert_eq!(session.history[0].content, "retained history");
-        let upload = self
-            .root
-            .path()
-            .join("runtime/discord_uploads")
-            .join(self.channel.get().to_string())
-            .join("retained.txt")
-            .to_string_lossy()
-            .into_owned();
-        assert_eq!(
-            session.pending_uploads,
-            vec![crate::services::cluster::attachment_transfer::uploads::Upload::Local(upload)]
-        );
-        assert!(!session.cleared);
-        for (path, bytes) in &self.files {
-            assert_eq!(fs::read(path).unwrap(), *bytes);
-        }
-    }
 }
 
 fn binding_context_fixture() -> (tempfile::TempDir, [TestEnvVarGuard; 2]) {
@@ -278,57 +204,6 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn verified_health_clear_rechecks_late_pin_after_host_validation_pg() {
-    let fixture = Fixture::new();
-    runtime().block_on(async {
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-        let (shared, registry, token) = fixture.runtime(Some(pool.clone())).await;
-        assert!(
-            super::super::commands::control::verified_codex_reset_refusal_for_target(
-                &shared,
-                &ProviderKind::Codex,
-                fixture.channel,
-                Some(&fixture.tmux),
-            )
-            .await
-            .is_none()
-        );
-        let tmux = fixture.tmux.clone();
-        let channel = fixture.channel.get();
-        let root = fixture.root.path().to_owned();
-        let visited = Arc::new(AtomicBool::new(false));
-        let callback_visited = visited.clone();
-        before_verified_clear_recheck_for_tests(channel, move || {
-            callback_visited.store(true, Ordering::SeqCst);
-            pin_verified_execution(&tmux, channel, &root);
-        });
-        let queue_bytes = fs::read(fixture.queue_path(&shared)).unwrap();
-        let dispatch_bytes = pending_dispatch_bytes(&shared, fixture.channel);
-        let result = super::super::health::clear_provider_channel_runtime(
-            &registry,
-            "codex",
-            fixture.channel,
-            None,
-        )
-        .await;
-        assert!(
-            visited.load(Ordering::SeqCst),
-            "the isolated store showed no hosted execution before the pin"
-        );
-        assert!(
-            matches!(result, Some(ManagedReset::Refused(reason)) if reason.contains("검증된 Codex"))
-        );
-        fixture
-            .assert_unchanged(&shared, &token, &queue_bytes, &dispatch_bytes)
-            .await;
-        pool.close().await;
-        db.drop().await;
-    });
-}
-
-#[test]
 fn verified_startup_reset_hold_is_limited_to_the_exact_trial_target() {
     use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
     use crate::services::codex_tui::session::source_observation::{
@@ -344,7 +219,7 @@ fn verified_startup_reset_hold_is_limited_to_the_exact_trial_target() {
     let _mode =
         ModeRestore(SOURCE_MODE_TEST.with(|mode| mode.replace(Some(CodexSourceMode::Verified))));
     runtime().block_on(async {
-        let (shared, _, _) = fixture.runtime(None).await;
+        let (shared, _, _) = fixture.runtime().await;
         let channel = ChannelId::new(CANARY_CHANNEL);
         {
             let mut core = shared.core.lock().await;

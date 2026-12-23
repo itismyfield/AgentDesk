@@ -80,19 +80,6 @@ pub async fn stop_active_turn_with_outcome(
     stop_active_turn_on(&target, provider, token, cleanup_policy, reason).await
 }
 
-pub async fn stop_approved_turn(
-    provider: &ProviderKind,
-    token: &Arc<CancelToken>,
-    approved: Option<Option<&str>>,
-    cleanup_policy: TmuxCleanupPolicy,
-    reason: &str,
-) -> bool {
-    let target = StopTarget::judge(token.tmux_session_name(), approved);
-    stop_active_turn_on(&target, provider, token, cleanup_policy, reason)
-        .await
-        .termination_recorded
-}
-
 pub async fn stop_active_turn_on(
     target: &StopTarget,
     provider: &ProviderKind,
@@ -124,14 +111,6 @@ pub async fn stop_active_turn_on(
         termination_recorded: cleanup.termination_confirmed(),
         settlement: target.settlement(cleanup.host_refused),
     }
-}
-
-pub fn cancel_active_token(
-    token: &Arc<CancelToken>,
-    cleanup_policy: TmuxCleanupPolicy,
-    reason: &str,
-) -> bool {
-    cancel_active_token_on(None, token, cleanup_policy, reason).termination_confirmed()
 }
 
 fn cancel_active_token_on(

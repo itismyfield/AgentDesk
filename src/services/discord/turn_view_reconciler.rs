@@ -16,9 +16,6 @@ use serenity::{ChannelId, MessageId};
 
 use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store, settings};
 
-// #4278: descendant module owns orphan-`⏳` defense while retaining access to
-// the reconciler's private target store and persistence helpers.
-mod orphan_sweep;
 // #4554: mailbox-truth repair is isolated to keep this giant module net-zero.
 #[cfg(unix)]
 mod accept_pending;
@@ -32,8 +29,6 @@ mod reaction_hook_test_support;
 mod reaction_set;
 mod resolution;
 mod store;
-// The TUI-direct prompt anchor `⏳ → ✅` completers the relay and the watcher call.
-pub use orphan_sweep::sweep_orphan_tui_anchor_reactions;
 
 const CONSUMED: &str = "native_consumed";
 const TURN_VIEW_REACTIONS: [char; 7] = ['📬', '📥', '🔄', '⏳', '✅', '⚠', '🛑'];
@@ -349,7 +344,6 @@ pub struct TurnViewReconciler {
     injected: injected::Pending,
     targets: DashMap<TurnViewTarget, AppliedTarget>,
     target_locks: std::sync::Mutex<HashMap<TurnViewTarget, Arc<tokio::sync::Mutex<()>>>>,
-    intake_deferral_logs: std::sync::Mutex<HashMap<TurnViewTarget, (&'static str, time::Instant)>>,
     next_start_attempt: AtomicU64,
     // Bounded history for late notifications. Cold cleanup preserves successful
     // intake reactions when the original view can no longer be loaded.

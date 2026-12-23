@@ -11,7 +11,6 @@ const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
 
 #[path = "tui_turn_state/claude_meta.rs"]
 mod claude_meta;
-pub use claude_meta::native_notification_turn_open;
 pub(crate) use claude_meta::{
     CompactionStep, IdleCompaction, claude_idle_without_marker, claude_interrupt_text,
     closed_compactions as claude_closed_compactions,
@@ -31,7 +30,7 @@ pub use self::completion_scan::{
 use self::completion_scan::{is_interactive_mode_housekeeping_type, is_torn_trailing_fragment};
 #[path = "tui_turn_state/tool_open.rs"]
 mod tool_open;
-pub use self::tool_open::{ToolCalls, latest_provider_record_unix_nanos, provider_tool_calls};
+pub use self::tool_open::latest_provider_record_unix_nanos;
 
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,21 +248,6 @@ pub fn jsonl_ready_for_input(
     Some(TuiReadyState::from_turn_state(
         observe_provider_jsonl_turn_state(provider, path),
     ))
-}
-
-pub fn runtime_binding_turn_state(
-    provider: &ProviderKind,
-    binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-) -> Option<TuiTurnState> {
-    if !provider_runtime_has_structured_jsonl_turn_state(provider, Some(binding.runtime_kind)) {
-        return None;
-    }
-    let path = match binding.runtime_kind {
-        RuntimeHandoffKind::ClaudeTui => Path::new(binding.relay_output_path()),
-        RuntimeHandoffKind::CodexTui => Path::new(&binding.output_path),
-        RuntimeHandoffKind::LegacyTmuxWrapper | RuntimeHandoffKind::ProcessBackend => return None,
-    };
-    Some(observe_provider_jsonl_turn_state(provider, path))
 }
 
 pub fn observe_claude_jsonl_turn_state(path: &Path) -> TuiTurnState {

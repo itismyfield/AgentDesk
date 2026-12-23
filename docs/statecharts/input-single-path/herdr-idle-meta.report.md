@@ -161,7 +161,7 @@ stateDiagram-v2
 | `ContinuationOpener` | `tui_turn_state/claude_meta.rs:346`의 `hook_additional_context`가 다음 턴을 연다. |
 | `ContinuationFinishes` | `tui_turn_state/claude_meta.rs:375`, `claude_tui/readiness/evidence.rs:197`에서 다음 완료 응답을 증명한다. |
 | `OwnerInput` | `discord/queue_io/input_owner/drive.rs:126`, `:146`에서 front를 handoff한다. |
-| `CheckAdmits` | 표준 관측은 `tui_turn_state/claude_meta.rs:9`, `:25`, `:128`과 `tool_open.rs:72`를 거친다. Herdr는 `claude_tui/host_input/busy/herdr/observation.rs:9`, `:62`에서 readiness와 running 관측을 읽고 `claude_tui/host_input/busy.rs:309`에서 source와 admission을 재검사한다. |
+| `CheckAdmits` | 표준 관측은 `tui_turn_state/claude_meta.rs:9`, `:25`, `:128`과 `tool_open.rs`의 `widen`를 거친다. Herdr는 `claude_tui/host_input/busy/herdr/observation.rs:9`, `:62`에서 readiness와 running 관측을 읽고 `claude_tui/host_input/busy.rs:309`에서 source와 admission을 재검사한다. |
 | `HeldWatch` | `claude_tui/host_input/busy.rs:270`의 probe와 `discord/queue_io/input_owner/held_watch.rs:119`, `:214`의 동일 front `Keep`/`Wake`다. |
 | `OwnerRetry` | `discord/queue_io/input_owner/held_watch.rs:227`에서 drive를 깨우고 `discord/router/message_handler/intake_turn/owned_busy.rs:123`, `:135`에서 재관측 후 Idle 경로를 선택한다. |
 | `IdlePaste` | `claude/herdr_turn/composer.rs:183`, `:217`, `:249`, `:253`에서 proof 예약과 현재성 검사 뒤 보낸다. |
@@ -250,7 +250,7 @@ stateDiagram-v2
 | `HerdrIdleMetaMonitorForeign.cfg` | ⑥ | GREEN. 이전 턴, 다른 source, 다른 도구 ID, 결과 누락 분기에서 모두 보류된다. |
 | `monitor_parent_settles_before_followup_pg` | ①·② | Herdr 캡처 실패 중 Stop 직후부터 첫 owner pass의 전달 결과, 원본별 paste·Enter, native `Executed`와 응답 게시 횟수를 확인한다. |
 
-Monitor 판독은 `src/services/tui_turn_state/claude_meta.rs:573`에서 첫 64 KiB를 읽고 증거가 미결이면 `src/services/tui_turn_state/tool_open.rs:69`의 `widen`으로 최대 4 MiB까지 다시 읽는다. 턴 또는 source 경계에 닿으면 판독을 끝낸다. Rust 회귀는 Monitor 결과 뒤 같은 턴에 64 KiB보다 큰 Read 결과를 추가한다. #3277 경고는 watcher reconciler의 terminal probe 경로에서 발생한다. 이 회귀는 native writer 정산을 실행하므로, 운영 watcher의 경고 미발생은 배포 검증 항목이다.
+Monitor 판독은 [claude_meta (Monitor 구현 당시 L573-586)](https://github.com/itismyfield/AgentDesk/blob/7d373887f520bcf166c118d5c49b51cc7cd104bd/src/services/tui_turn_state/claude_meta.rs#L573-L586)에서 첫 64 KiB를 읽고 증거가 미결이면 [tool_open (Monitor 구현 당시 L69)](https://github.com/itismyfield/AgentDesk/blob/7d373887f520bcf166c118d5c49b51cc7cd104bd/src/services/tui_turn_state/tool_open.rs#L69)의 `widen`으로 최대 4 MiB까지 다시 읽는다. 턴 또는 source 경계에 닿으면 판독을 끝낸다. Rust 회귀는 Monitor 결과 뒤 같은 턴에 64 KiB보다 큰 Read 결과를 추가한다. #3277 경고는 watcher reconciler의 terminal probe 경로에서 발생한다. 이 회귀는 native writer 정산을 실행하므로, 운영 watcher의 경고 미발생은 배포 검증 항목이다.
 
 ## #8512 재개 꼬리와 유휴 입력의 전달
 

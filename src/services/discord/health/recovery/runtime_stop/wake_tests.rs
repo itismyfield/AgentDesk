@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use super::super::stop_judgement::judged_finish_tests::{Channel, claude, force_kill, run};
-use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::test_support::WakeHook;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
@@ -51,10 +50,6 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
     for (id, case) in cases {
         run(async move {
             let shared = discord::make_shared_data_for_tests();
-            let registry = Arc::new(HealthRegistry::new());
-            registry
-                .register("claude".to_string(), shared.clone())
-                .await;
             let channel = ChannelId::new(id);
             let judged = Arc::new(CancelToken::new());
             let user_msg = MessageId::new(id + 1);
@@ -100,7 +95,7 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
             let mut events =
                 discord::turn_completion_events::subscribe_turn_completion_events(&shared);
 
-            let result = force_kill(&registry, channel).await;
+            let result = force_kill(&shared, channel).await;
             assert_eq!(
                 result.lifecycle_path, "runtime-fallback",
                 "{case:?}: the judged turn was stopped"

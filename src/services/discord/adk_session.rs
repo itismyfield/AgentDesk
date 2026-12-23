@@ -217,19 +217,6 @@ pub use super::session_status_hook::{
     TurnTerminalStatus, post_turn_terminal as post_adk_turn_terminal_status,
 };
 
-/// Delete a session row from the DB by session_key.
-/// Used to clean up thread sessions after dispatch completion.
-pub async fn delete_adk_session(session_key: &str, _api_port: u16) {
-    if let Err(err) = super::internal_api::delete_session(session_key).await {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::warn!("  [{ts}] ⚠ ADK session DELETE failed: {err}");
-    }
-
-    if let Some(legacy_key) = legacy_session_key_from_namespaced(session_key) {
-        let _ = super::internal_api::delete_session(&legacy_key).await;
-    }
-}
-
 #[path = "adk_session_selector.rs"]
 mod selector;
 pub(super) use selector::save_headless_selector;

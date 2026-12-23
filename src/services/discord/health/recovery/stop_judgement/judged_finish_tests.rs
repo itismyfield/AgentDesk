@@ -11,9 +11,10 @@ use std::sync::atomic::Ordering;
 use futures::FutureExt;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
+use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::recovery::{
-    HardStopRuntimeResult, RuntimeTurnStopResult, TOKEN_SUPERSEDED_PATH, runtime_stop,
+    HardStopRuntimeResult, RuntimeTurnStopResult, TOKEN_SUPERSEDED_PATH, stop_channel_runtime,
     stop_result::FINISH_UNOBSERVED_PATH, stop_runtime_turn_preserving_watcher,
 };
 use crate::services::discord::{self as discord, SharedData, inflight};
@@ -188,7 +189,7 @@ impl Channel {
     }
 
     pub(crate) async fn force_kill(&self) -> RuntimeTurnStopResult {
-        force_kill(&self.registry, self.channel).await
+        force_kill(&self.shared, self.channel).await
     }
 
     async fn lookup_stop(&self) -> HardStopRuntimeResult {
@@ -199,13 +200,14 @@ impl Channel {
 }
 
 pub(crate) async fn force_kill(
-    registry: &HealthRegistry,
+    shared: &Arc<SharedData>,
     channel: ChannelId,
 ) -> RuntimeTurnStopResult {
-    let kill = runtime_stop::force_kill_provider_channel_runtime;
-    kill(registry, claude().as_str(), channel, "rs13", "rs13_force")
-        .await
-        .expect("the channel's runtime")
+    let policy = TmuxCleanupPolicy::CleanupSession {
+        termination_reason_code: Some("rs13_force"),
+    };
+    let nameless = (Some(None), None);
+    stop_channel_runtime(shared, &claude(), channel, "rs13", policy, nameless).await
 }
 
 /// Ends the channel's turn, if any, and admits `Y` in one step, as a turn ending while a queued

@@ -20,7 +20,7 @@ pub mod session_probe;
 pub mod session_prompt;
 pub mod session_source;
 pub use output_reader::herdr_provider_terminal_only;
-pub use output_reader::{fold_read_output_result, poll_output_file_until_result};
+pub use output_reader::poll_output_file_until_result;
 #[cfg(any(test, feature = "test-support"))]
 pub mod read_fault;
 pub use cancel_watchdog::{CancelWatchdog, spawn_cancel_watchdog};

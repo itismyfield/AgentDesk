@@ -141,6 +141,7 @@ stateDiagram-v2
     Scanning --> Scanning: 후보와 다음 조회 위치로 계속 조회
     Scanning --> Settled: 하한까지 고유 ID 한 건 확인
     Scanning --> Held: 읽기 실패 또는 일치가 0건이나 복수
+    Held --> Prepared: 이력 이중 조회로 0건이 증명되면 한 번
     Scanning --> HandedOff: 소유권 상실 뒤 저널 재열기
     Held --> HandedOff: 저널 재열기 뒤 다시 조회
 ```
@@ -156,7 +157,7 @@ stateDiagram-v2
 
 ## 하한과 같은 밀리초의 역순 첫 게시
 
-Discord snowflake는 같은 밀리초 안에서 숫자 순서가 게시 순서와 다를 수 있다. 첫 POST 직전에 저장한 최신 ID가 하한일 때, 같은 밀리초에 생성됐지만 숫자가 더 작은 첫 조각은 `id > 하한` 조회에서 빠져 `Held`로 멈췄다. 확인 조회는 이제 하한이 속한 밀리초의 시작(`id >> 22 << 22`)부터 포함하고, 가장 오래된 ID가 그 시작보다 작아질 때까지 페이지를 이어 읽는다. 같은 페이지에서 일치를 찾았더라도 하한의 밀리초 구간을 끝까지 확인한다. 대상·봇·correlation·본문 해시가 일치하는 후보가 정확히 한 건일 때만 영수증을 저장하고, 0건·복수·조회 실패는 `Held`로 남겨 다시 POST하지 않는다. 저널 형식은 바꾸지 않고 기존 `HandedOffWithHistory { floor, bot }`를 그대로 읽는다. 시간 비교는 `src/services/tui_o/store/ledger.rs:443`의 `>> 22` 밀리초 해석과 같다.
+Discord snowflake는 같은 밀리초 안에서 숫자 순서가 게시 순서와 다를 수 있다. 첫 POST 직전에 저장한 최신 ID가 하한일 때, 같은 밀리초에 생성됐지만 숫자가 더 작은 첫 조각은 `id > 하한` 조회에서 빠져 `Held`로 멈췄다. 확인 조회는 이제 하한이 속한 밀리초의 시작(`id >> 22 << 22`)부터 포함하고, 가장 오래된 ID가 그 시작보다 작아질 때까지 페이지를 이어 읽는다. 같은 페이지에서 일치를 찾았더라도 하한의 밀리초 구간을 끝까지 확인한다. 대상·봇·correlation·본문 해시가 일치하는 후보가 정확히 한 건일 때만 영수증을 저장하고, 복수·조회 실패는 `Held`로 남겨 다시 POST하지 않는다. 0건은 이력 이중 조회로 부재가 증명될 때만 한 번 다시 올린다([부재 증명 재게시](agy-absence-repost.report.md)). 저널 형식은 바꾸지 않고 기존 `HandedOffWithHistory { floor, bot }`를 그대로 읽는다. 시간 비교는 `src/services/tui_o/store/ledger.rs:443`의 `>> 22` 밀리초 해석과 같다.
 
 모델은 `AgyHistoryCases`에 `sameMs`(하한보다 숫자가 작은 같은 밀리초의 첫 조각)를 더한다. `AgyHistoryPage`가 조회 하한을 `confirmation.lower`에 기록하고, `AgyHistoryBoundary`는 하한이 `floorMillisecond`일 때만 `sameMs` 표본을 일치로 센다. `AgyReceipt`는 확정한 표본 종류를 `history.receipt`에 남긴다. `Mut = "strictFloor"`는 수정 전 `id > 하한` 조회를 표현한다.
 
@@ -184,7 +185,7 @@ TLC 1.7.4에서 `WriterAdoption.tla`에 걸린 81개 설정이 `docs/statecharts
 
 ## 직전 영수증과 같은 밀리초의 후속 조각
 
-첫 조각 영수증이 저장된 뒤, 두 번째 이후 조각이나 footer의 POST 응답 또는 영수증 저장 결과가 불명이면 `confirm`은 직전 영수증 ID를 검색 경계로 쓴다. 이전에는 `직전 영수증 + 1`부터 찾았기 때문에 같은 밀리초에 숫자가 더 작게 발급된 후속 조각이 후보에서 빠져 `Held`로 멈췄다. 이제 직전 영수증이 속한 밀리초의 시작(`snowflake_millisecond_start`)부터 찾는다. 영수증이 없는 옛 원장(`HandedOff`, 하한 없음)은 기존 `턴 ID + 1` 경계를 그대로 쓴다. 채널·봇·조각 correlation·본문 해시 일치와 유일성 검사는 바뀌지 않는다. 앞 조각의 메시지는 correlation이 달라 후보가 되지 않고, 같은 ID가 다시 나와도 `deliver`의 기존 영수증 재사용 검사가 보류한다. 일치 0건·복수·읽기 오류는 기존대로 `Held`이고 POST를 되풀이하지 않는다.
+첫 조각 영수증이 저장된 뒤, 두 번째 이후 조각이나 footer의 POST 응답 또는 영수증 저장 결과가 불명이면 `confirm`은 직전 영수증 ID를 검색 경계로 쓴다. 이전에는 `직전 영수증 + 1`부터 찾았기 때문에 같은 밀리초에 숫자가 더 작게 발급된 후속 조각이 후보에서 빠져 `Held`로 멈췄다. 이제 직전 영수증이 속한 밀리초의 시작(`snowflake_millisecond_start`)부터 찾는다. 영수증이 없는 옛 원장(`HandedOff`, 하한 없음)은 기존 `턴 ID + 1` 경계를 그대로 쓴다. 채널·봇·조각 correlation·본문 해시 일치와 유일성 검사는 바뀌지 않는다. 앞 조각의 메시지는 correlation이 달라 후보가 되지 않고, 같은 ID가 다시 나와도 `deliver`의 기존 영수증 재사용 검사가 보류한다. 일치 복수·읽기 오류는 기존대로 `Held`이고 POST를 되풀이하지 않는다. 0건은 [부재 증명 재게시](agy-absence-repost.report.md)를 따른다.
 
 모델은 `Fix = "historyLong"`(본문 두 조각)을 더한다. `AgyCasePiece`는 표본 종류(`historyCase`)를 마지막 조각에 적용하고 앞 조각은 고유한 늦은 일치로 둔다. `AgyLower`는 첫 조각이면 하한의 밀리초(`floorMillisecond`), 이후 조각이면 직전 영수증의 밀리초(`receiptMillisecond`)를 조회 하한으로 기록한다. `AgyReceipt`는 조각마다 확인 상태를 초기화하고 고유 확인 횟수 `history.uniques`를 센다. `AgyHistoryReceiptIsUnique`는 `uniques = offset`(모든 영수증이 유일한 일치에서 나옴)을 검사한다. `Mut = "strictReceipt"`는 수정 전 `id > 직전 영수증` 조회를 표현한다.
 

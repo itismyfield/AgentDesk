@@ -65,7 +65,7 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 
 | Transition or entry | Code |
 |---|---|
-| `RecoveryBody` owned / typed TUI / settle | `health/recovery.rs:452` peek and `:613` claim; `:460` → `recovery/leak_recovery_ledger.rs` `leak_recovery_tui_resend_cut` returns before any Discord call; a fully confirmed ledger settles at `health/recovery.rs` |
+| `RecoveryBody` owned / typed TUI / settle | [recovery (W33 L453)](https://github.com/itismyfield/AgentDesk/blob/6a0231e6a88c9a526a5ff2a37e8bd87271bb1f23/src/services/discord/health/recovery.rs#L453) peek and [recovery (W33 L601)](https://github.com/itismyfield/AgentDesk/blob/6a0231e6a88c9a526a5ff2a37e8bd87271bb1f23/src/services/discord/health/recovery.rs#L601) claim; [recovery (W33 L460)](https://github.com/itismyfield/AgentDesk/blob/6a0231e6a88c9a526a5ff2a37e8bd87271bb1f23/src/services/discord/health/recovery.rs#L460) → `recovery/leak_recovery_ledger.rs` `leak_recovery_tui_resend_cut` returns before any Discord call; a fully confirmed ledger settles at [recovery (W33 L836)](https://github.com/itismyfield/AgentDesk/blob/6a0231e6a88c9a526a5ff2a37e8bd87271bb1f23/src/services/discord/health/recovery.rs#L836) |
 | `HeadlessTerminal` | non-TUI or untyped rows keep the W33 EDIT `:634` and POST `:666` |
 | Watchdog, wake | `runtime_bootstrap/framework_setup.rs:166` → `recovery/stall_watchdog_task.rs:12` → `recovery/watchdog_pass.rs` (`run_stall_watchdog_pass`); woken by `stream_loop/provider_recovery.rs:85`, `message_handler/foreign_row.rs:93` |
 | Boot, manual | restart-mode and rebind-origin rows return at `health/recovery.rs:396`; W33 has no manual caller |

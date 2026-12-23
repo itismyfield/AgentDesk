@@ -273,14 +273,6 @@ pub(super) fn watcher_terminal_relay_plan(kind: ReplaceOutcomeKind) -> WatcherTe
     }
 }
 
-/// Did the relay COMMIT the response for this outcome? `EditedOriginal` and the
-/// preserved `SentFallbackAfterEditFailure` are committed; the partial-send and
-/// transport failures are not. Shared by the surfaces' "delivered?" decisions
-/// (standby's bool return, the watcher's `relay_ok`).
-pub fn relay_outcome_is_committed(kind: ReplaceOutcomeKind) -> bool {
-    watcher_terminal_relay_plan(kind).relay_ok
-}
-
 /// #2757 disposition for the `SentFallbackAfterEditFailure` arm shared by
 /// session_relay_sink and standby_relay: after a fallback send the original
 /// msg_id is preserved (never deleted) and the turn is still treated as
@@ -300,10 +292,6 @@ pub fn edit_fail_fallback_disposition() -> EditFailFallbackDisposition {
 }
 
 impl EditFailFallbackDisposition {
-    /// Must the original placeholder be deleted? (#2757: NEVER for the fallback
-    /// arm.) The committed/delivered status of the fallback is decided by
-    /// [`relay_outcome_is_committed`]; this disposition's sole job is the
-    /// preserve-vs-delete datum.
     pub fn deletes_original(self) -> bool {
         match self {
             Self::DeliveredPreserveOriginal => false,
@@ -325,9 +313,8 @@ mod a0_replace_outcome_policy_tests {
     use super::{
         EditFailFallbackDisposition, ReplaceOutcomeKind, WatcherSendFailureClass,
         classify_watcher_send_failure_message, classify_watcher_send_failure_status,
-        edit_fail_fallback_disposition, relay_outcome_is_committed,
-        strip_watcher_send_failure_class_marker, watcher_send_failure_classified_message,
-        watcher_terminal_relay_plan,
+        edit_fail_fallback_disposition, strip_watcher_send_failure_class_marker,
+        watcher_send_failure_classified_message, watcher_terminal_relay_plan,
     };
 
     fn partial_continuation() -> ReplaceLongMessageOutcome {
@@ -567,7 +554,7 @@ mod a0_replace_outcome_policy_tests {
     // -- High 2: sink/standby #2757 preserve arm ------------------------------
 
     #[test]
-    fn a0_edit_fail_fallback_preserves_original_and_reports_delivered() {
+    fn a0_edit_fail_fallback_preserves_original() {
         let disposition = edit_fail_fallback_disposition();
         assert_eq!(
             disposition,
@@ -576,24 +563,6 @@ mod a0_replace_outcome_policy_tests {
         assert!(
             !disposition.deletes_original(),
             "#2757: a cutover MUST NOT re-introduce the original-msg delete"
-        );
-        // The fallback IS a committed delivery (sink returns Delivered, standby
-        // returns true). Both surfaces read this via `relay_outcome_is_committed`.
-        assert!(
-            relay_outcome_is_committed(ReplaceOutcomeKind::SentFallbackAfterEditFailure),
-            "#2757: the preserved fallback copy is the successful delivery"
-        );
-        assert!(
-            relay_outcome_is_committed(ReplaceOutcomeKind::EditedOriginal),
-            "an edited original is committed"
-        );
-        assert!(
-            !relay_outcome_is_committed(ReplaceOutcomeKind::PartialContinuationFailure),
-            "a partial send is not committed"
-        );
-        assert!(
-            !relay_outcome_is_committed(ReplaceOutcomeKind::TransportError),
-            "a transport error is not committed"
         );
     }
 }

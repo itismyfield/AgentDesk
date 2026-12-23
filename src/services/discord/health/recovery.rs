@@ -3,9 +3,7 @@ use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude::ChannelId;
 
-use crate::services::discord::admin_host_guard::ManagedReset;
 use crate::services::discord::mailbox_finish::legacy_restitution_refusal;
-use crate::services::discord::session_identity::tmux_name_from_session_key;
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::registry_purge::MailboxRefusal;
@@ -20,7 +18,6 @@ mod stop_result;
 use stop_judgement::host_guard_preserved;
 pub(crate) use stop_judgement::{
     judge_provider_channel_stop, stop_channel_runtime, stop_judged_provider_channel,
-    stop_provider_channel_runtime_with_policy,
 };
 #[cfg(test)]
 pub use stop_result::TOKEN_SUPERSEDED_PATH;
@@ -41,7 +38,6 @@ pub use runtime_lookup::{
     stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
     stop_runtime_turn_preserving_watcher,
 };
-pub use runtime_stop::force_kill_provider_channel_runtime;
 use runtime_stop::stop_judged_channel_runtime;
 
 #[derive(Clone, Debug, Default)]
@@ -125,79 +121,6 @@ async fn apply_runtime_hard_stop_cleanup(
     }
 
     runtime_session_cleared
-}
-
-/// Best-effort runtime-side equivalent of `/clear` for an existing Discord channel session.
-/// Used by auto-queue slot recycling so pooled unified-thread slots start the next group fresh
-/// without killing the shared thread itself. `None` when the provider or its runtime is absent;
-/// a session not confirmed on legacy tmux is refused before anything changes.
-pub async fn clear_provider_channel_runtime(
-    registry: &HealthRegistry,
-    provider_name: &str,
-    channel_id: ChannelId,
-    session_key: Option<&str>,
-) -> Option<ManagedReset> {
-    let provider = ProviderKind::from_str(provider_name)?;
-
-    let shared = {
-        let providers = registry.providers.lock().await;
-        providers
-            .iter()
-            .find(|entry| entry.name.eq_ignore_ascii_case(provider.as_str()))
-            .map(|entry| entry.shared.clone())
-    };
-    let shared = shared?;
-
-    let tmux_name = {
-        let data = shared.core.lock().await;
-        data.sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.as_ref())
-            .map(|channel_name| provider.build_tmux_session_name(channel_name))
-            .or_else(|| session_key.and_then(tmux_name_from_session_key))
-    };
-    let refusal = discord::admin_host_guard::managed_reset_refusal;
-    if let Some(reason) = refusal(&shared, &provider, channel_id, true, false, session_key).await {
-        return Some(ManagedReset::Refused(reason));
-    }
-
-    #[cfg(all(test, unix))]
-    discord::admin_host_guard::run_before_verified_clear_recheck_for_tests(channel_id.get());
-    if let Some(reason) = discord::commands::control::verified_codex_reset_refusal_for_target(
-        &shared,
-        &provider,
-        channel_id,
-        tmux_name.as_deref(),
-    )
-    .await
-    {
-        return Some(ManagedReset::Refused(reason.to_owned()));
-    }
-
-    let cleared = discord::mailbox_clear_channel(&shared, &provider, channel_id).await;
-    if let Some(token) = cleared.removed_token {
-        discord::turn_stop::stop_active_turn(
-            &provider,
-            &token,
-            crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
-            "auto-queue slot clear",
-        )
-        .await;
-        discord::saturating_decrement_global_active(&shared);
-    }
-
-    {
-        let mut data = shared.core.lock().await;
-        if let Some(session) = data.sessions.get_mut(&channel_id) {
-            discord::settings::cleanup_channel_uploads(channel_id);
-            session.clear_provider_session();
-            session.history.clear();
-            session.pending_uploads.clear();
-            session.cleared = true;
-        }
-    }
-
-    Some(ManagedReset::Applied(tmux_name))
 }
 
 #[cfg(test)]

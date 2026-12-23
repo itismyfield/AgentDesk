@@ -55,29 +55,6 @@ pub async fn mailbox_try_start_turn_behind_queue(
     .started
 }
 
-/// Recovery re-mint of a persisted episode: refused by the mailbox actor, in
-/// the same step as the claim, when that episode did not start after the last
-/// exact release.
-pub async fn mailbox_try_start_turn_unless_released(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    cancel_token: Arc<CancelToken>,
-    request_owner: UserId,
-    user_message_id: MessageId,
-) -> TryStartTurnResult {
-    let episode_nonce = cancel_token.turn_nonce().map(str::to_owned);
-    mailbox_try_start_turn_adopting(
-        shared,
-        channel_id,
-        cancel_token,
-        request_owner,
-        user_message_id,
-        ActiveTurnKind::UserOrAgent,
-        episode_nonce,
-    )
-    .await
-}
-
 /// Row -> lease re-adoption: the claim's own step refuses the ROW's episode unless it
 /// started after the last exact release, and records the installed token as started.
 pub async fn mailbox_try_start_turn_adopting(
