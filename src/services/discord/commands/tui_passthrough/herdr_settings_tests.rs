@@ -1129,7 +1129,7 @@ fn herdr_effort_on_long_history_names_read_failure_and_closes_dialog_pg() {
         crate::services::claude_tui::readiness::test_support::pre_source(&logical, &source);
         let next = tokio::task::spawn_blocking(move || {
             crate::services::claude::herdr_turn::composer::run_ready(
-                &logical, &source, &target, &plan, None,
+                true, &logical, &source, &target, &plan, None,
             )
         });
         let next = await_within(next, WAIT_CAP).await.unwrap();

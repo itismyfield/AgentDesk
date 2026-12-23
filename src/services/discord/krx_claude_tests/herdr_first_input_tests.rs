@@ -53,6 +53,7 @@ fn herdr_composer_refusal_keeps_real_owner_proof_and_wake_then_submits_once() {
     let (_, attached) = regression_attached(&rig, logical, &transcript);
     let writer = format!("{}#{}", rig.socket().display(), PANE);
     let leaf = effect::created(
+        true,
         Box::new(move |frame: String| {
             guarded_outcome::capture_preparation(|| {
                 let (sender, receiver) = std::sync::mpsc::channel();
@@ -110,6 +111,7 @@ fn herdr_composer_refusal_keeps_real_owner_proof_and_wake_then_submits_once() {
 })).unwrap();
     let (_, attached) = regression_attached(&rig, logical, &transcript);
     let leaf = effect::created(
+        true,
         Box::new(move |frame: String| {
             guarded_outcome::capture_preparation(|| {
                 let (sender, receiver) = std::sync::mpsc::channel();

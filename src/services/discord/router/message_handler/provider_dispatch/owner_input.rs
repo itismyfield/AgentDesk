@@ -1561,7 +1561,7 @@ fn created(
                 sources: r.sources,
                 attempt,
             };
-            let leaf = effect::created(submit_created, writer);
+            let leaf = effect::created(r.origin.is_person(), submit_created, writer);
             let result = submit((&r.mailbox, r.clock), front, prepared, leaf, r.native);
             reply(&result);
             result

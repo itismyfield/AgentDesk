@@ -209,6 +209,7 @@ fn run(case: Case) {
     let writer = format!("{}#{PANE}", rig.socket().display());
     let watched_path = source.path.clone();
     let leaf = effect::created(
+        true,
         Box::new(move |frame| {
             guarded_outcome::capture_preparation(|| {
                 let (sender, _receiver) = std::sync::mpsc::channel();
@@ -278,6 +279,7 @@ fn run(case: Case) {
                 })
                 .await?;
                 let leaf = effect::created(
+                    true,
                     Box::new(move |frame| {
                         guarded_outcome::capture_preparation(|| {
                             let (sender, _receiver) = std::sync::mpsc::channel();

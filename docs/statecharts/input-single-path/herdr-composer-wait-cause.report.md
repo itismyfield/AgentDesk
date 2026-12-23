@@ -14,7 +14,7 @@ Code path: `claude/herdr_turn/composer.rs` `when_idle` → `claude_tui/readiness
 | `ProviderWaitFixed` | GREEN | 두 초기 조건 모두 창을 닫지 않고 `Attempt`에서 한 번 전송 |
 | `MenuFixed` | GREEN | 메뉴가 계속 열려 있으면 키를 보내지 않고 보류 사유를 유지 |
 
-`claude/herdr_turn/composer.rs`의 `screen_refusal`을 첫 입력과 재시도에 적용한다. 진행 중인 턴에서는 `claude_tui/host_input/busy/herdr.rs`가 사용자 메시지에 같은 보호 조건을 적용한다. 자동 입력의 승인 보호와 Codex의 입력 정책은 유지한다. 기존 S0b의 권한 창 사례는 당시 동작을 기록한 것이다.
+`claude_tui/owner_input.rs`의 `screen_refusal`을 첫 입력과 재시도, 진행 중인 턴의 입력에 함께 적용한다. 자동 입력은 권한·질문 창이 열려 있으면 유휴와 진행 중 모두 보류하고, 창이 닫히면 전달한다. 모델은 사용자 메시지만 다루며 입력 출처를 구분하지 않는다. Codex의 입력 정책은 유지한다. 기존 S0b의 권한 창 사례는 당시 동작을 기록한 것이다.
 
 TLC 1.7.4에서 변경된 모델의 97개 설정이 모두 기대 결과와 일치했다. 이 중 48개는 `HerdrComposerWaitCause` 설정이다.
 

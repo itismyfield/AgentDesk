@@ -10,7 +10,12 @@ use std::{
     },
 };
 
-pub(crate) fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Screen> {
+pub(crate) fn screen_refusal(
+    person: bool,
+    session: &str,
+    path: &Path,
+    pane: Option<&str>,
+) -> Option<Screen> {
     use crate::services::claude_tui::{
         busy_inject::screen::ModalScan, dialog::session_dialog_kind,
         startup_dialog::startup_dialog_at_bottom,
@@ -27,7 +32,7 @@ pub(crate) fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> 
             ("startup_dialog_at_bottom", line)
         } else {
             let controls = ModalScan::Submit.measured_controls(pane);
-            if !controls.selector {
+            if person && !controls.selector {
                 return None;
             }
             ("measured_controls", controls.matched_line?)
@@ -53,6 +58,7 @@ struct Scope {
     hold: Hold,
     allowed: AtomicBool,
     known_before: AtomicBool,
+    person: AtomicBool,
     keyed: AtomicBool,
     /// A stop took the writer token's first-key gate, so no earlier refusal asks for a resend.
     stopped: AtomicBool,
@@ -85,6 +91,19 @@ pub(crate) fn herdr_input_closed() {
         scope.herdr_stop.store(true, Ordering::SeqCst);
     }
 }
+
+#[cfg(unix)]
+pub fn admit_person() {
+    if let Some(scope) = current() {
+        scope.person.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn person() -> bool {
+    current().is_some_and(|scope| scope.person.load(Ordering::SeqCst))
+}
+
 pub fn key_attempted() -> Option<bool> {
     Some(current()?.keyed.load(Ordering::SeqCst))
 }
@@ -390,6 +409,7 @@ pub fn capture_owner_scope<R>(
         hold,
         allowed: AtomicBool::new(false),
         known_before: AtomicBool::new(false),
+        person: AtomicBool::new(false),
         keyed: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
         herdr_stop: AtomicBool::new(false),

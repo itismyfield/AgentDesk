@@ -56,11 +56,7 @@ impl Adapter {
             ));
         }
         let blocked = move |session: &str, transcript: &std::path::Path, pane: &str| {
-            if person {
-                owner_input::screen_refusal(session, transcript, Some(pane)).is_some()
-            } else {
-                busy_inject::modal(pane)
-            }
+            owner_input::screen_refusal(person, session, transcript, Some(pane)).is_some()
         };
         if self
             .target

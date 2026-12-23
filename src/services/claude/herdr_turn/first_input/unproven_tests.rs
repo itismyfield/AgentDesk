@@ -234,6 +234,7 @@ fn owner_outcome(cases: &[(Case, u64)]) {
         );
         let session = logical.clone();
         let leaf = effect::created(
+            true,
             Box::new(move |frame: String| {
                 // The readiness budget runs out on the leaf's own thread.
                 let budget = Some(Duration::from_millis(450));
@@ -486,6 +487,7 @@ fn held_front_wakes_once_cleared(proven: bool) {
     let writer = format!("{socket}#{PANE}");
     let session = logical.clone();
     let leaf = effect::created(
+        true,
         Box::new(move |frame: String| {
             guarded_outcome::capture_preparation(|| {
                 let (sender, _receiver) = std::sync::mpsc::channel();
@@ -544,6 +546,7 @@ fn held_front_wakes_once_cleared(proven: bool) {
                 })
                 .await?;
                 let leaf = effect::created(
+                    true,
                     Box::new(move |frame| {
                         guarded_outcome::capture_preparation(|| {
                             let (sender, _receiver) = std::sync::mpsc::channel();

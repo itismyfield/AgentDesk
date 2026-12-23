@@ -243,7 +243,7 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
         .cancelled
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
-        run_ready(logical, &path, &target, &plan, Some(&cancel)),
+        run_ready(true, logical, &path, &target, &plan, Some(&cancel)),
         InputRun::Cancelled { confirmed: 0 },
         "cancel_before_composer_capture_contract"
     );
@@ -280,7 +280,7 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
         std::fs::write(completed, "{\"type\":\"assistant\",\"message\":{\"content\":\"done\"}}\n{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n").unwrap();
     });
     assert_eq!(
-        run_ready(logical, &path, &target, &plan, Some(&cancel)),
+        run_ready(true, logical, &path, &target, &plan, Some(&cancel)),
         InputRun::Applied,
         "busy_then_ready_composer_applies_contract"
     );
@@ -346,7 +346,7 @@ fn herdr_ready_revalidates_a_source_changed_by_the_capture_before_any_key() {
         TuiInputAction::PasteBuffer("one original".into()),
         TuiInputAction::Enter,
     ];
-    let result = run_ready(logical, &path, &target, &plan, None);
+    let result = run_ready(true, logical, &path, &target, &plan, None);
     eprintln!(
         "changed_source_got_keys={} outcome={result:?}",
         rig.sends().len()
@@ -456,7 +456,7 @@ fn a_resumed_execution_takes_its_first_input_before_any_new_turn_ends() {
             TuiInputAction::Enter,
         ];
         assert_eq!(
-            run_ready(&logical, &path, &target, &plan, None),
+            run_ready(true, &logical, &path, &target, &plan, None),
             InputRun::Applied,
             "{name}: a resumed idle execution takes the queued input"
         );
@@ -493,6 +493,7 @@ fn a_current_terminal_authorizes_one_input_without_a_capture() {
     let mut submissions = 0;
     READY_WAIT_FOR_TESTS.with(|wait| wait.set(Some(Duration::from_millis(300))));
     let result = when_idle(
+        true,
         session,
         &path,
         || None,
@@ -623,7 +624,7 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
             TuiInputAction::Enter,
         ];
         READY_WAIT_FOR_TESTS.with(|wait| wait.set(Some(Duration::from_millis(600))));
-        let result = run_ready(&logical, &path, &target, &plan, None);
+        let result = run_ready(true, &logical, &path, &target, &plan, None);
         READY_WAIT_FOR_TESTS.with(|wait| wait.set(None));
         match refused {
             None => {
@@ -756,7 +757,7 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
             TuiInputAction::Enter,
         ];
         READY_WAIT_FOR_TESTS.with(|wait| wait.set(Some(Duration::from_millis(600))));
-        let result = run_ready(&logical, &path, &target, &plan, None);
+        let result = run_ready(true, &logical, &path, &target, &plan, None);
         READY_WAIT_FOR_TESTS.with(|wait| wait.set(None));
         let Some(refused) = refused else {
             assert_eq!(result, InputRun::Applied, "{name}");
@@ -941,7 +942,7 @@ Sonnet 5.5's safeguards flagged this session.
                 .unwrap_or_default()
         };
         let recheck = super::super::first_input::held_input_screen(
-            &logical, &target, false, false, NONCE, &path,
+            true, &logical, &target, false, false, NONCE, &path,
         );
         let kept = if kind == Some(DialogKind::SessionPaused) {
             vec![screen.clone()]
@@ -950,6 +951,7 @@ Sonnet 5.5's safeguards flagged this session.
         };
         assert_eq!(captures(), kept, "{name}: kept screen");
         let result = run_ready(
+            true,
             &logical,
             &path,
             &target,
@@ -1013,7 +1015,7 @@ Sonnet 5.5's safeguards flagged this session.
             for (screen, count) in [("✻ Baked for 2s", 1), (paused, 2)] {
                 rig.answer("pane.read", read("recent_unwrapped", screen));
                 super::super::first_input::held_input_screen(
-                    &logical, &target, false, false, NONCE, &path,
+                    true, &logical, &target, false, false, NONCE, &path,
                 );
                 assert_eq!(captures().len(), count, "{name}: re-entry after {screen:?}");
             }
@@ -1045,9 +1047,10 @@ fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
             matched_line,
         })
     };
-    let refusal =
-        |clear: &std::path::Path, capture: &str| screen_refusal("held-stop", clear, Some(capture));
-    assert_eq!(screen_refusal("held-stop", &path, None), None);
+    let refusal = |clear: &std::path::Path, capture: &str| {
+        screen_refusal(true, "held-stop", clear, Some(capture))
+    };
+    assert_eq!(screen_refusal(true, "held-stop", &path, None), None);
     assert_eq!(refusal(&path, "Press Enter to confirm"), None);
     assert_eq!(refusal(&active, "Press Enter to confirm"), None);
     assert_eq!(refusal(&path, EFFORT_SELECTOR), held("Effort"));
@@ -1067,7 +1070,8 @@ fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
 fn only_live_modal_controls_hold_the_first_key() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let path = root.path().join("idle.jsonl");
-    let refusal = |capture: &str| screen_refusal("composer", &path, Some(capture));
+    let refusal = |capture: &str| screen_refusal(true, "composer", &path, Some(capture));
+    let automatic = |capture: &str| screen_refusal(false, "composer", &path, Some(capture));
     for done in [
         "✻ Cogitated for 42s · done 7:49 AM",
         "✻ Worked for 2m 10s · done 5:19 PM · 1 shell",
@@ -1077,6 +1081,7 @@ fn only_live_modal_controls_hold_the_first_key() {
         );
         assert_eq!(refusal(&pane(&history, "")), None);
         assert_eq!(refusal(&history), None);
+        assert_eq!(automatic(&history), None);
     }
     assert_eq!(
         refusal("Allow and deny rules differ.\n● high · /effort\n→ adjust"),
@@ -1089,6 +1094,10 @@ fn only_live_modal_controls_hold_the_first_key() {
         "Which language?\n❯ 1. Rust\n  2. Go\nEnter to select",
     ] {
         assert_eq!(refusal(capture), None, "{capture}");
+        assert!(
+            matches!(automatic(capture), Some(Screen::Modal { .. })),
+            "{capture}"
+        );
     }
     let windows =
         include_str!("../../../../tests/fixtures/tui_input/claude-2.1.357-narrow-windows.txt");
@@ -1171,7 +1180,7 @@ fn idle_compaction_actual_preparation_submits_one_original() {
         TuiInputAction::Enter,
     ];
     assert_eq!(
-        run_ready(&ready.session, &ready.path, &target, &plan, None),
+        run_ready(true, &ready.session, &ready.path, &target, &plan, None),
         InputRun::Applied
     );
     let sends = rig.sends();

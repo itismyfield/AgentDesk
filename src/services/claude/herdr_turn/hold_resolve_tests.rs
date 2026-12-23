@@ -516,6 +516,7 @@ fn hold_resolve_enter_refused_from_real_reserve_clears_paste_settles_reservation
     let sends = Cell::new(0);
     assert_eq!(
         when_idle(
+            true,
             "hold-session",
             &path,
             || screen(""),
@@ -585,6 +586,7 @@ fn a_frame_left_at_release_is_cleared_before_the_next_input_submits_once() {
     assert_eq!(hold_record::read_leftover("left"), Ok(None));
     let sends = Cell::new(0);
     let run = when_idle(
+        true,
         "hold-session",
         &path,
         || screen(""),

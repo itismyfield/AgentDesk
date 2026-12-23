@@ -81,6 +81,7 @@ pub(super) fn wait_for_clear(
 }
 
 fn check_ready<Proof, Ready>(
+    person: bool,
     session: &str,
     path: &Path,
     proof: impl FnOnce() -> Option<Proof>,
@@ -90,11 +91,12 @@ fn check_ready<Proof, Ready>(
     let proof = proof()?;
     let pane = capture();
     let ready = admit(proof)?;
-    let screen = screen_refusal(session, path, pane.as_deref()).unwrap_or(Screen::Ready);
+    let screen = screen_refusal(person, session, path, pane.as_deref()).unwrap_or(Screen::Ready);
     Some((ready, screen, pane))
 }
 
 pub(super) fn retry_screen(
+    person: bool,
     session: &str,
     path: &Path,
     awaiting_clear: Option<&str>,
@@ -106,11 +108,12 @@ pub(super) fn retry_screen(
         None if bound => readiness::followup_target(session, Some(path)).then_some(()),
         None => readiness::observe_restored(session, Some(path)).map(drop),
     };
-    check_ready(session, path, proof, capture, Some)
+    check_ready(person, session, path, proof, capture, Some)
         .map_or(Screen::Unknown, |((), screen, _)| screen)
 }
 
 pub(super) fn run_followup(
+    person: bool,
     session: &str,
     path: &Path,
     target: &HerdrTarget,
@@ -127,13 +130,14 @@ pub(super) fn run_followup(
         return InputRun::Refused(InputRefusal::Unknown);
     };
     let pane = target.capture_ansi(-80);
-    let screen = screen_refusal(session, path, pane.as_deref()).unwrap_or(Screen::Ready);
+    let screen = screen_refusal(person, session, path, pane.as_deref()).unwrap_or(Screen::Ready);
     submit_reserved(reservation, screen, pane, session, || {
         run_herdr(target, plan, cancel)
     })
 }
 
 pub fn run_ready(
+    person: bool,
     session: &str,
     path: &Path,
     target: &HerdrTarget,
@@ -146,6 +150,7 @@ pub fn run_ready(
         let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
     }
     when_idle(
+        person,
         session,
         path,
         || target.capture_ansi(-80),
@@ -156,6 +161,7 @@ pub fn run_ready(
 
 /// Readiness comes from the current source; the capture only protects a person's composer.
 pub(crate) fn when_idle(
+    person: bool,
     session: &str,
     path: &Path,
     mut capture: impl FnMut() -> Option<String>,
@@ -169,6 +175,7 @@ pub(crate) fn when_idle(
     let (reservation, screen, pane) = loop {
         match wait_for(cancel, budget, || {
             check_ready(
+                person,
                 session,
                 path,
                 || readiness::observe_restored(session, Some(path)),
