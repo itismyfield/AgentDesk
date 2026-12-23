@@ -391,6 +391,24 @@ fn native_9054_fifo_terminal_boundary() {
             None,
         ),
         (
+            "missing dequeue for an anonymous input",
+            "first",
+            vec![
+                empty.clone(),
+                user("a", "earlier"),
+                close(),
+                enqueue(),
+                dequeue(),
+                prompt(),
+                close(),
+                queue("enqueue", "later"),
+                dequeue(),
+                user("c", "later"),
+                close(),
+            ],
+            None,
+        ),
+        (
             "second dequeue",
             "first",
             vec![empty, enqueue(), dequeue(), dequeue(), prompt(), close()],
@@ -809,6 +827,8 @@ fn native_8487_rejected_prompt_keeps_the_next_ticket_queued() {
     let f = Fixture::new();
     let first = f.register_as("first", "first", true);
     let second = f.register("second", "second");
+    let ns = "native-b1";
+    f.history.note_native_any_key(ns, &second).unwrap();
     f.receipt(&first, "u1", "first");
     f.append(&[
         queue("enqueue", "first"),
@@ -825,4 +845,32 @@ fn native_8487_rejected_prompt_keeps_the_next_ticket_queued() {
     let evidence = results.iter().find(|e| e.ticket == second).unwrap();
     assert_eq!(evidence.disposition, Disposition::Executed);
     assert_eq!(evidence.membership_row.as_deref(), Some("u2"));
+    let projection = f.reopen();
+    let registrations = f.history.native_classification_registrations().unwrap();
+    let receipts = projection.receipts(&registrations);
+    let receipt = receipts
+        .iter()
+        .find(|r| r.identity() == (ns, &second))
+        .unwrap();
+    let (kind, row, range, hash) = receipt.record();
+    assert_eq!(row, "u2");
+    f.history
+        .try_native_receipt(
+            ns,
+            &second,
+            (kind, row, range, projection.through(), hash),
+            &registrations_fingerprint(&registrations).unwrap(),
+        )
+        .unwrap();
+    let registrations = f.history.native_classification_registrations().unwrap();
+    let analysis = projection
+        .analyze_for_settlement(&registrations, None)
+        .unwrap();
+    let settled = analysis
+        .evidence
+        .iter()
+        .find(|e| e.ticket == second)
+        .unwrap();
+    assert_eq!(settled.disposition, Disposition::Executed);
+    assert_eq!(settled.membership_row.as_deref(), Some("u2"));
 }
