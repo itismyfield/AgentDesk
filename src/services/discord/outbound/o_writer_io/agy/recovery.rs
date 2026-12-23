@@ -3,7 +3,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::tui_o::writer::agy_delivery::boot_recovery;
 use std::sync::Arc;
 
-pub(crate) fn wake_timer(http: &Arc<Http>, shared: &Arc<SharedData>, channel: u64) {
+pub fn wake_timer(http: &Arc<Http>, shared: &Arc<SharedData>, channel: u64) {
     if shared.restart.timer_woken.insert(channel, true).is_some() {
         return;
     }
