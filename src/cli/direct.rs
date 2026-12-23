@@ -178,9 +178,9 @@ mod runner_config_tests {
     fn cluster_join_installs_config_loadable_with_server_defaults() {
         let config = RunnerJoin {
             hub_id: "hub".into(),
-            hub_origin: "https://hub.example.ts.net".into(),
+            hub_origin: "https://node-a.tail1234.ts.net".into(),
             runner_id: "runner".into(),
-            runner_origin: "https://runner.example.ts.net".into(),
+            runner_origin: "https://100.64.0.5".into(),
             postgres: PostgresTarget::new("db.example.test", 5433, "runner_test").unwrap(),
         }
         .prepare()
