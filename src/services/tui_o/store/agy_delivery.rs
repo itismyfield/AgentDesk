@@ -13,7 +13,7 @@ pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
 pub const READABLE_VERSIONS: [u32; 5] = [1, 2, 3, 4, 5];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TurnKey {
     pub destination: NonZeroU64,
     pub id: NonZeroU64,
@@ -236,6 +236,14 @@ impl State {
             .filter(|live| !self.sealed() && self.last_seq == 0 && live.cards.is_empty())
     }
 
+    #[cfg(unix)]
+    pub(crate) fn unsent_failure(&self) -> bool {
+        self.sealed()
+            && self.last_seq == 0
+            && self.ended == Some(Stage::Complete)
+            && self.live.as_ref().is_some_and(|live| live.cards.is_empty())
+    }
+
     pub(crate) fn cards_settled(&self) -> bool {
         self.live
             .as_ref()
@@ -310,14 +318,15 @@ impl State {
             _ => return Err(damage("agy delivery version or source mismatch")),
         };
         let full = self.receipts.len() == plan.pieces;
+        let no_footer = plan.recorded.footer.as_deref() == Some("");
         let valid_stage = match self.ended {
             None => {
                 self.footer.is_none()
                     && (self.receipts.len() < plan.pieces || (full && self.attempt.is_none()))
             }
-            Some(Stage::Footer) => full && self.footer.is_none(),
+            Some(Stage::Footer) => full && self.footer.is_none() && !no_footer,
             Some(Stage::Cleared) => false,
-            Some(_) => full && self.footer.is_some() && self.attempt.is_none(),
+            Some(_) => full && self.footer.is_none() == no_footer && self.attempt.is_none(),
         };
         if self.key != plan.key
             || self.fingerprint != fingerprint
@@ -481,6 +490,7 @@ impl<'a> Journal<'a> {
         only_new: bool,
     ) -> Result<Self, StoreError> {
         let (path, lock, saved) = Self::locked(dir, lease.key)?;
+        let saved = saved.filter(|state| !(only_new && state.unsent_failure()));
         let fresh = saved.is_none();
         if only_new && !fresh {
             return Err(StoreError::Rejected(

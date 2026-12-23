@@ -656,3 +656,34 @@ fn parse_status_code(s: &str) -> StatusCode {
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
+
+pub async fn card_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let registry = match discord_control_registry(&state, peer, &headers) {
+        Ok(registry) => registry,
+        Err(response) => return *response,
+    };
+    let Some(pool) = state.pg_pool_ref() else {
+        return standalone_rejection();
+    };
+    let channel = ChannelId::deserialize(&body["channel_id"]).ok();
+    let Some(id) = channel.filter(|id| id.get() <= i64::MAX as u64) else {
+        let error = serde_json::json!({"error":"invalid_channel"});
+        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+    };
+    match crate::services::discord::chat_cards::post(registry, pool, id, &body["card"]).await {
+        Ok(receipt) => Json(receipt).into_response(),
+        Err(status) => {
+            let error = match status {
+                StatusCode::FORBIDDEN => "card_channel_disabled",
+                StatusCode::BAD_REQUEST => "invalid_card",
+                _ => "card_post_failed",
+            };
+            (status, Json(serde_json::json!({"ok":false,"error":error}))).into_response()
+        }
+    }
+}

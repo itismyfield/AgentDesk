@@ -6,9 +6,10 @@ use sqlx::{PgPool, Postgres, Transaction};
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 use crate::db::agents::AgentChannelBindings;
-use crate::domain::agent_handoff::AgentHandoffChannelKind;
+use crate::domain::agent_handoff::{AgentHandoffChannelKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
+use crate::services::agents::delegation::DelegationTerms;
 use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, send_message_with_backends_and_delivery_options,
@@ -394,10 +395,16 @@ pub(crate) async fn start_agent_handoff_turn(
     expect_reply: Option<bool>,
     source: Option<String>,
     metadata: Option<Value>,
-    parent_turn_id: Option<&str>,
+    terms: &DelegationTerms,
     delegation_route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
     super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
+        .map_err(AgentHandoffError::bad_request)?;
+    let expect_reply = terms
+        .expect_reply(expect_reply)
+        .map_err(AgentHandoffError::bad_request)?;
+    let metadata = InterruptPolicy::next_turn_unless_set(metadata)
+        .map(Some)
         .map_err(AgentHandoffError::bad_request)?;
     let to_agent_id_trimmed = to_agent_id.trim();
     let bindings = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id_trimmed)
@@ -427,7 +434,7 @@ pub(crate) async fn start_agent_handoff_turn(
         pg_pool,
         metadata.as_ref(),
         target.channel_id_num,
-        parent_turn_id,
+        terms,
         delegation_route,
     )
     .await
@@ -1096,24 +1103,15 @@ mod tests {
             metadata,
             delegation,
             ..
-        } = handoff_origin(&pool, "sec", "worker", true, None, None)
+        } = handoff_origin(&pool, "sec", "worker", true, None, None, None)
             .await
             .unwrap();
         let origin = delegation.unwrap().origin.id();
         let registry = HealthRegistry::new();
         let cdx = AgentHandoffChannelKind::Cdx;
+        let terms = DelegationTerms::default().with_parent(Some("discord:7100001:31"));
         let start = start_agent_handoff_turn(
-            &registry,
-            &pool,
-            "sec",
-            "worker",
-            "prompt",
-            cdx,
-            true,
-            None,
-            None,
-            metadata,
-            Some("discord:7100001:31"),
+            &registry, &pool, "sec", "worker", "prompt", cdx, true, None, None, metadata, &terms,
             None,
         );
         let _ = start.await;

@@ -1115,6 +1115,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
                 provider: &provider,
                 token_hash: "fixture",
             },
+            None,
             std::future::ready(Some(Wire {
                 messages: messages.clone(),
                 ..Wire::default()
@@ -1288,70 +1289,61 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
 
 #[tokio::test]
 async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_input() {
-    for reserved in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let lease = TurnLease {
-            revision: id(1),
-            key: TurnKey {
-                destination: id(7),
-                id: id(100),
-                nonce: Uuid::new_v4(),
-            },
-        };
-        let execution = Uuid::new_v4();
-        let gate = OwnershipGate::default();
-        let epoch = gate.acquired();
-        let effects = Effects::default();
-        effects.session.set(Some(lease));
-        effects.active.set(Some(lease));
-        effects.queued.set(true);
-        let wire = Wire::default();
-        if reserved {
-            let plan = LiveReplay::reserve_recorded(
-                root.path(),
-                &gate,
-                epoch,
-                lease,
-                (execution, &[], None),
-                None,
-            )
-            .unwrap()
-            .seal_unsent()
-            .unwrap();
-            assert!(plan.body.is_empty());
-            let plans = recovery::sealed_plans(root.path(), 7).unwrap();
-            assert_eq!(plans, [plan]);
-            assert!(
-                finish_recorded(
-                    root.path(),
-                    &gate,
-                    epoch,
-                    &plans[0],
-                    &wire,
-                    &Delivery,
-                    &effects
-                )
-                .await
-                .unwrap()
-            );
-            assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
-            assert_eq!(
-                wire.messages.lock().unwrap()[0].content,
-                "-# Antigravity 실행 실패"
-            );
-        } else {
-            finish_unreserved(&gate, epoch, (lease, None), &effects)
-                .await
-                .unwrap();
-            assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
-        }
-        assert_eq!(wire.calls.load(Ordering::Relaxed), usize::from(reserved));
-        assert!(effects.session.get().is_none());
-        assert!(effects.active.get().is_none());
-        assert_eq!(effects.releases.get(), 1);
-        assert_eq!(effects.wake_requests.get(), 1);
-        assert_eq!(effects.claims.get(), 1);
-    }
+    let root = tempfile::tempdir().unwrap();
+    let lease = TurnLease {
+        revision: id(1),
+        key: TurnKey {
+            destination: id(7),
+            id: id(100),
+            nonce: Uuid::new_v4(),
+        },
+    };
+    let execution = Uuid::new_v4();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let effects = Effects::default();
+    effects.session.set(Some(lease));
+    effects.active.set(Some(lease));
+    effects.queued.set(true);
+    let wire = Wire::default();
+    let plan = LiveReplay::reserve_recorded(
+        root.path(),
+        &gate,
+        epoch,
+        lease,
+        (execution, &[], None),
+        None,
+    )
+    .unwrap()
+    .seal_unsent()
+    .unwrap();
+    assert!(plan.body.is_empty());
+    let plans = recovery::sealed_plans(root.path(), 7).unwrap();
+    assert_eq!(plans, [plan]);
+    assert!(
+        finish_recorded(
+            root.path(),
+            &gate,
+            epoch,
+            &plans[0],
+            &wire,
+            &Delivery,
+            &effects
+        )
+        .await
+        .unwrap()
+    );
+    assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
+    assert_eq!(
+        wire.messages.lock().unwrap()[0].content,
+        "-# Antigravity 실행 실패"
+    );
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    assert!(effects.session.get().is_none());
+    assert!(effects.active.get().is_none());
+    assert_eq!(effects.releases.get(), 1);
+    assert_eq!(effects.wake_requests.get(), 1);
+    assert_eq!(effects.claims.get(), 1);
 }
 
 #[tokio::test]
@@ -3066,6 +3058,11 @@ mod pending {
     }
 
     #[test]
+    fn input_interrupted_by_restart_runs_once_and_the_next_input_follows_pg() {
+        pending_recovery_cases(&[10], None);
+    }
+
+    #[test]
     fn session_mismatch_retires_quiet_stale_relay_and_delivers_preserved_input_pg() {
         pending_recovery_cases(&[6], None);
     }
@@ -3274,6 +3271,25 @@ IFS= read -r stop
         };
         let first = key(channel + 10);
         let next = key(channel + 11);
+        if case == 10 {
+            let plan = LiveReplay::reserve_recorded(
+                root,
+                &gate,
+                epoch,
+                key(channel + 10),
+                (Uuid::new_v4(), &[], None),
+                None,
+            )
+            .unwrap()
+            .seal_unsent()
+            .unwrap();
+            let effects = Effects::default();
+            assert!(
+                finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
+        }
         if let Some((server, _)) = sequence {
             let (launch, running) = start(prepare());
             let budget = Duration::from_secs(2);
@@ -3354,13 +3370,13 @@ IFS= read -r stop
             await_within(running, WAIT_CAP).await.unwrap().unwrap();
             return;
         }
-        if case >= 7 {
+        if matches!(case, 7 | 8) {
             let old = prepare();
             let nonce = old.header().execution_nonce;
             record_custody_scan(root, [channel]);
             assert!(matches!(
                 deliver(old.clone(), first, None, false, Duration::from_millis(20)).await,
-                Err(ProduceFailure::SetupUnsettled(_))
+                Err(ProduceFailure::Unsent(_))
             ));
             first
                 .settle_session(pool, &owner.discord_token_hash, Some(nonce))
@@ -3485,10 +3501,10 @@ IFS= read -r stop
         if mismatch {
             assert!(matches!(
                 deliver(reopen.clone(), next, Some(selector.clone()), true, WAIT_CAP).await,
-                Err(ProduceFailure::SetupUnsettled(_))
+                Err(ProduceFailure::Unsent(_))
             ));
             assert!(
-                matches!(producer::inspect_bound(pool,&row,&reopen,Some(&selector)).await,Err(reason) if reason=="session_mismatch")
+                matches!(producer::inspect_bound(pool,&row,&reopen,Some(&selector)).await,Err(ProduceFailure::Unsent(reason)) if reason=="session_mismatch")
             );
         }
         await_within(running, WAIT_CAP).await.unwrap().unwrap();
@@ -3525,6 +3541,26 @@ IFS= read -r stop
         assert_eq!(bound.state, HostedState::Bound);
         assert_eq!(bound.execution_nonce, new.plan().nonce());
         assert_ne!(new.header().execution_nonce, nonce);
+        if case == 10 {
+            assert!(
+                LiveReplay::reserve_recorded(
+                    root,
+                    &gate,
+                    epoch,
+                    key(channel + 10),
+                    (Uuid::new_v4(), &[], None),
+                    None,
+                )
+                .is_err()
+            );
+            let messages = wire.messages.lock().unwrap();
+            let answers: Vec<_> = messages
+                .iter()
+                .map(|message| message.content.as_str())
+                .filter(|content| !content.starts_with("-#"))
+                .collect();
+            assert_eq!(answers, ["initial", "delivered"]);
+        }
         end(&new).await;
         await_within(running, WAIT_CAP).await.unwrap().unwrap();
     }
@@ -3591,6 +3627,7 @@ IFS= read -r stop
                 (6, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (7, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (8, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+                (10, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
 
                 (0_u64, HerdrCreateOutcome::CreatedUnconfirmed {
                     pane_id: "w1:p1".into(), detail: "send reply lost".into(),
@@ -3659,7 +3696,7 @@ IFS= read -r stop
                         retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
                     };
                     let admission = (&transition, (&gate, epoch), port);
-                    available(&pool, &owner, &endpoint, host.clone(), admission).await
+                    available(&pool, &owner, &endpoint, host.clone(), admission, None).await
                 };
                 if stale {
                     let authority = "agy recorded custody held: Authority";
@@ -3787,3 +3824,165 @@ IFS= read -r stop
 }
 
 mod thinking_translation;
+
+#[tokio::test]
+async fn parked_timer_reservation_retries_the_claimed_nonce_without_taking_new_input_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState,
+        ProcessStamp, SourceRef,
+    };
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let root = tempfile::tempdir().unwrap();
+    let execution = Uuid::new_v4();
+    let owner = HostedOwner {
+        provider: "antigravity".into(),
+        channel_id: "7".into(),
+        discord_token_hash: "fixture".into(),
+        logical_key: "timer-boot".into(),
+        owner_node: "fixture-node".into(),
+        runtime_root: root.path().display().to_string(),
+    };
+    let source = SourceRef {
+        channel: owner.channel_id.clone(),
+        provider: owner.provider.clone(),
+        logical_key: owner.logical_key.clone(),
+        runtime_root: owner.runtime_root.clone(),
+        execution_nonce: execution.simple().to_string(),
+        initial_source: Some(format!(
+            "{}:{}",
+            Uuid::new_v4(),
+            root.path().join("relay").display()
+        )),
+        baseline_event_seq: None,
+    };
+    let mut record = HostedExecution::pending(owner, source.execution_nonce.clone(), source);
+    record.state = HostedState::Bound;
+    record.location = Some(HostedLocation {
+        host: "herdr".into(),
+        execution_node: "fixture-node".into(),
+        endpoint_config_key: "fixture".into(),
+        socket_addr: root.path().join("sock").display().to_string(),
+        named_session: "timer-boot".into(),
+        pane_id: "fixture-pane".into(),
+    });
+    let process = ProcessStamp {
+        pid: 11,
+        start: "fixture-start".into(),
+    };
+    record.expected = Some(ExpectedExecution {
+        binding_provider: record.owner.provider.clone(),
+        binding_nonce: record.execution_nonce.clone(),
+        root: process.clone(),
+        provider_process: process,
+        provenance: "fixture".into(),
+    });
+    assert!(matches!(
+        HostedRecord::decode(Some(&serde_json::to_value(&record).unwrap())),
+        HostedRecord::Known(_)
+    ));
+    let next = Uuid::new_v4();
+    let timer = TurnLease {
+        key: TurnKey {
+            destination: id(7),
+            id: id(crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 7),
+            nonce: Uuid::new_v4(),
+        },
+        revision: id(1),
+    };
+    sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,channel_id,discord_token_hash,instance_id,hosted_execution,active_turn_nonce)
+                 VALUES ('timer-boot','antigravity','turn_active','discord_channel','7','fixture','fixture-node',$1,$2)")
+        .bind(sqlx::types::Json(&record)).bind(next.to_string()).execute(&pool).await.unwrap();
+    let claim = || boot_recovery::check_owner(&pool, &record, Some(timer));
+    let read = || {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT active_turn_nonce FROM sessions WHERE session_key='timer-boot'",
+        )
+        .fetch_one(&pool)
+    };
+    assert!(!claim().await.unwrap());
+    assert_eq!(read().await.unwrap(), Some(next.to_string()));
+    sqlx::query(
+        "UPDATE sessions SET active_turn_nonce=NULL,status='idle' WHERE session_key='timer-boot'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(claim().await.unwrap());
+    assert_eq!(read().await.unwrap(), Some(timer.key.nonce.to_string()));
+    assert!(unfinished(root.path(), 7).unwrap().is_empty());
+    assert!(claim().await.unwrap());
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    drop(
+        LiveReplay::reserve_recorded(
+            root.path(),
+            &gate,
+            epoch,
+            timer,
+            (execution, &[], None),
+            None,
+        )
+        .unwrap(),
+    );
+    let restored = unfinished(root.path(), 7).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].lease, timer);
+}
+
+pub(crate) async fn check_timer_settlement(
+    root: &std::path::Path,
+    prompt: &crate::services::agy_acp::relay::output::RecordedPrompt,
+    expected_body: &str,
+) {
+    let (key, execution) = prompt.ownership();
+    let lease = TurnLease {
+        key,
+        revision: id(1),
+    };
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[], None), None)
+            .unwrap();
+    let plan = live.seal(prompt, None, &[], None).unwrap();
+    assert_eq!(plan.done_body(), Some(expected_body));
+    let footer = plan.footer.payload.clone();
+    assert_eq!(footer.is_empty(), expected_body.is_empty());
+    drop(live);
+    let wire = Wire::default();
+    let effects = Effects::default();
+    effects.active.set(Some(lease));
+    effects.session.set(Some(lease));
+    effects.queued.set(true);
+    for _ in 0..16 {
+        let states =
+            crate::services::tui_o::store::agy_delivery::survey(root, key.destination.get())
+                .unwrap();
+        let plan = states
+            .into_iter()
+            .find(|s| s.lease() == lease)
+            .unwrap()
+            .restore_plan()
+            .unwrap();
+        let mut replay = Replay::recover_recorded(root, &gate, epoch, &plan).unwrap();
+        if replay.advance(&wire, &Delivery, &effects).await.unwrap() == Progress::Complete {
+            break;
+        }
+    }
+    assert!(unfinished(root, key.destination.get()).unwrap().is_empty());
+    let expected = if expected_body.is_empty() {
+        vec![]
+    } else {
+        vec![expected_body, footer.as_str()]
+    };
+    let posts = wire.messages.lock().unwrap();
+    assert_eq!(
+        posts
+            .iter()
+            .map(|msg| msg.content.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!((effects.releases.get(), effects.claims.get()), (1, 1));
+}

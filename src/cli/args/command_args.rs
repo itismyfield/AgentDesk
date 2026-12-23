@@ -126,15 +126,6 @@ pub(crate) struct ForceKillArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct CherryMergeArgs {
-    /// Source branch to merge into main
-    pub(crate) branch: String,
-    /// Close the linked GitHub issue when it can be inferred uniquely
-    #[arg(long)]
-    pub(crate) close_issue: bool,
-}
-
-#[derive(Args)]
 pub(crate) struct ClaudeHookRelayArgs {
     /// Hook receiver base endpoint, e.g. http://127.0.0.1:49152
     #[arg(long)]
@@ -164,20 +155,6 @@ pub(crate) struct CodexHookRelayArgs {
     /// TUI session id assigned by AgentDesk
     #[arg(long = "session-id")]
     pub(crate) session_id: String,
-}
-
-#[derive(Args)]
-pub(crate) struct IsmcptoolArgs {
-    /// Tool names to check
-    #[arg(required = true)]
-    pub(crate) tools: Vec<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct AddmcptoolArgs {
-    /// Tool names to add
-    #[arg(required = true)]
-    pub(crate) tools: Vec<String>,
 }
 
 #[derive(Args)]
@@ -216,21 +193,24 @@ pub(crate) struct DoctorArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct ActivityArgs {
-    /// Window start. Accepts RFC3339 (`2026-05-19T23:10:00+09:00`),
-    /// duration suffix (`24h`, `90m`, `7d`), or `since:<sha>` to anchor
-    /// on a commit (commit time becomes the start).
+#[group(required = true, multiple = false)]
+pub(crate) struct CardSource {
     #[arg(long)]
-    pub(crate) since: String,
-    /// Optional window end (RFC3339). Defaults to `now` when omitted.
+    pub(crate) file: Option<std::path::PathBuf>,
     #[arg(long)]
-    pub(crate) until: Option<String>,
-    /// Repository in owner/repo form. Defaults to the current
-    /// repo's `origin` remote when omitted.
+    pub(crate) stdin: bool,
+    #[arg(
+        value_name = "CARD",
+        requires = "json",
+        help = "Inline card supplied with --json <CARD>"
+    )]
+    pub(crate) inline: Option<String>,
+}
+
+#[derive(Args)]
+pub(crate) struct DiscordSendcardArgs {
     #[arg(long)]
-    pub(crate) repo: Option<String>,
-    /// Skip the AgentDesk-side deploy / incident lookup (useful when
-    /// the local API is offline). Pure git + gh report.
-    #[arg(long = "no-agentdesk")]
-    pub(crate) no_agentdesk: bool,
+    pub(crate) channel: u64,
+    #[command(flatten)]
+    pub(crate) source: CardSource,
 }

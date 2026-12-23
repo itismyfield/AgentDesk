@@ -177,6 +177,20 @@ impl HostIo for GatewayHost {
     type Lease = ChannelLeases;
     type Alarms = Arc<AlarmRouter>;
     type Bindings = ChannelBindingLog;
+    fn presence_due(&self) -> impl FnMut() -> bool + Send + 'static {
+        use crate::services::discord::pg_wakeup::{Topic, subscribe};
+        let pool = self.shared.pg_pool.as_ref();
+        let mut wake = pool.map(|p| subscribe(p, Topic::PresenceUnbound));
+        move || {
+            wake.as_mut().is_none_or(|w| {
+                let due = !w.unchanged();
+                if due {
+                    w.begin_read();
+                }
+                due
+            })
+        }
+    }
 
     /// Waits for the context the gateway caches on ready.
     fn port(&self) -> impl Future<Output = Arc<GatewayPort>> + Send {

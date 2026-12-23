@@ -203,7 +203,11 @@ pub fn restore_queued(
         provider: provider.as_str(),
         channel_id: channel,
         author_id: author,
-        source: "imessage",
+        source: if row.origin_id.starts_with("a2ui:") && row.source == "external" {
+            "a2ui_card"
+        } else {
+            "imessage"
+        },
         text,
     };
     if row.person_id != i64::try_from(author).ok()?
@@ -217,7 +221,11 @@ pub fn restore_queued(
     }
     Some(ClaimedInput {
         selection,
-        source: ImessageSource::from_guid(input.origin_id)?,
+        source: if input.source == "a2ui_card" {
+            ImessageSource::from_card(input.origin_id)?
+        } else {
+            ImessageSource::from_guid(input.origin_id)?
+        },
         guid: row.origin_id.clone(),
         author,
         message,

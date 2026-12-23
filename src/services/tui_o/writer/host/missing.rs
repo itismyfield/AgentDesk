@@ -515,8 +515,9 @@ impl Observation {
             && crate::services::tui_prompt_dedupe::codex_verified_channel_requires_proof(
                 host.channel,
             );
-        let wait_binding = require_successor || claude.is_some();
-        let mut bindings = wait_binding.then(|| host.bindings.subscribe(host.channel));
+        let mut bindings = host.bindings.subscribe(host.channel);
+        let mut due = (claude.is_none() && !require_successor).then(|| host.io.presence_due());
+        let mut retry = true;
         let evidence = loop {
             if std::fs::metadata(&source.path).is_ok() {
                 break None;
@@ -547,7 +548,22 @@ impl Observation {
                     ..Self::default()
                 }
             } else {
-                Self::read(host).await
+                let current = binding(host);
+                if due.as_mut().is_some_and(|check| !check())
+                    && !retry
+                    && current.is_some()
+                    && current == self.binding
+                {
+                    unchanged(host, &mut bindings).await;
+                    continue;
+                }
+                let producer = read_missing_producer(host.io, host.channel, host.provider).await;
+                retry = producer.is_none();
+                Self {
+                    binding: current,
+                    producer,
+                    ..Self::default()
+                }
             };
             let presence_changed = match (&self.producer, &next.producer) {
                 (Some(old), Some(new)) => {
@@ -585,18 +601,14 @@ impl Observation {
     }
 }
 
-async fn unchanged<I: HostIo>(host: &Hosted<'_, I>, bindings: &mut Option<watch::Receiver<u64>>) {
+async fn unchanged<I: HostIo>(host: &Hosted<'_, I>, bindings: &mut watch::Receiver<u64>) {
     tracing::trace!(
         channel = host.channel,
         "[tui_o] missing-source retry remains parked"
     );
-    if let Some(bindings) = bindings {
-        tokio::select! {
-            Ok(()) = bindings.changed() => {}
-            () = tokio::time::sleep(actor::POLL_INTERVAL) => {}
-        }
-    } else {
-        tokio::time::sleep(actor::POLL_INTERVAL).await;
+    tokio::select! {
+        Ok(()) = bindings.changed() => {}
+        () = tokio::time::sleep(actor::POLL_INTERVAL) => {}
     }
 }
 

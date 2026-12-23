@@ -719,7 +719,7 @@ pub(super) async fn handle_text_message(
             )
             .await.map(|_| IntakeExecution::Executed);
         }
-
+        Box::pin(async move {
         let defer_busy_view = super::super::intake_gate::busy_inject::defer_owned_busy_view(
             owner.is_some(), &provider, channel_id,
             final_thread_parent.as_ref().map(|(parent, _)| *parent),
@@ -1872,8 +1872,8 @@ pub(super) async fn handle_text_message(
             rx.await
                 .map_err(|_| "queued turn completion wait failed".to_string())?;
         }
-
         Ok(IntakeExecution::Executed)
+        }).await
     })
     .await
 }

@@ -351,13 +351,13 @@ def build_org(root: Path, profile: dict, claude_login=None, agy_login=None) -> d
         "agents": {
             provider: {"display_name": f"Test {provider.title()}", "provider": provider,
                        "prompt_file": str(root / "config/agents" / f"{provider}.md"),
-                       "workspace": str(root / "workspaces" / provider),
+                       "workspace": str(root / "home/workspaces" / provider),
                        "peer_agents": False, "auth_profile": f"test-{provider}"}
             for provider in providers
         },
         "channels": {"by_id": {
             channel: {"agent": provider, "provider": provider, "peer_agents": False,
-                      "workspace": str(root / "workspaces" / provider), "auth_profile": f"test-{provider}"}
+                      "workspace": str(root / "home/workspaces" / provider), "auth_profile": f"test-{provider}"}
             for provider, channel in zip(providers, profile["channels"])
         }},
     }
@@ -406,7 +406,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 "auth_profile": f"test-{provider}",
                 **runtime_entry(provider),
                 "peer_agents": False,
-                "workspace": str(root / "workspaces" / provider),
+                "workspace": str(root / "home/workspaces" / provider),
                 **CHANNEL_MODELS[provider],
                 "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
             }},
@@ -433,7 +433,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "host": "127.0.0.1", "port": api_port,
             "allow_insecure_nonloopback_bind": False,
         },
-        # Remote human input needs an explicit owner as well as the allow list (`author_allowed_for_human_input`).
+        # Remote human input needs an explicit owner as well as the allow list (`DiscordBotSettings::allows_human_input`).
         "discord": {"bots": bots, **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {})},
         "agents": agents,
         "providers": {

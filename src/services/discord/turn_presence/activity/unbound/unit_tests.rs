@@ -49,6 +49,7 @@ fn scope(
     host_scope(HostReads {
         channel: owner.channel_id.parse().unwrap(),
         registration: owner.channel_id.parse().unwrap(),
+        policy_host: &thread_host::parent_policy(owner.channel_id.parse().unwrap()),
         provider: &ProviderKind::Claude,
         token_hash: TOKEN,
         name: &owner.logical_key,

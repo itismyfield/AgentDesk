@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
+use crate::services::channel_roles::config_projection::channel_a2ui_enabled;
 
 const A: &str = "agents:\n  - {id: self, name: Self, provider: claude}\n  - {id: peer-a, name: Peer A, provider: claude}\n";
 const B: &str = "agents:\n  - {id: disk-b, name: Disk B, provider: claude}\n";

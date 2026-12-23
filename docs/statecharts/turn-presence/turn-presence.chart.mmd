@@ -40,4 +40,18 @@ stateDiagram-v2
     QuietUnbound --> SharedDigest: NOTIFY generation changed, reconnect or 60s fallback
     SharedDigest --> QuietUnbound: channel keys unchanged, retain generation sampled before read
     SharedDigest --> CollectBefore: changed evidence or read failure
+    CollectBefore --> QuietHerdrBound: admitted Bound execution
+    QuietHerdrBound --> QuietHerdrBound: judge local transcript every 3s
+    QuietHerdrBound --> SharedDigest: NOTIFY, reconnect or 60s fallback
+    SharedDigest --> QuietHerdrBound: same channel digest and current local admission
+    QuietHerdrBound --> CollectBefore: route or admission changed
+    QuietHerdrBound --> Recheck: input or effect reads PG
+    CollectBefore --> RehydrateQuiet: settled Herdr pass or confirmed tmux mirror
+    RehydrateQuiet --> RehydrateQuiet: local admission and epoch current at 5s
+    RehydrateQuiet --> CollectBefore: local change, NOTIFY, reconnect or 60s fallback
+    RehydrateQuiet --> Recheck: native input or on-demand mirror
+    CollectBefore --> MissingParkedQuiet: missing source and readable producer
+    MissingParkedQuiet --> MissingParkedQuiet: check file and binding every 1s
+    MissingParkedQuiet --> CollectBefore: binding, producer retry, NOTIFY, reconnect or 60s fallback
+    MissingParkedQuiet --> Recheck: source restored
     QuietUnbound --> Recheck: input or effect requires fresh PG evidence

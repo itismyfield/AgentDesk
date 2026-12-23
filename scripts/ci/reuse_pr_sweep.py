@@ -26,7 +26,7 @@ MAX_EXPANDED_BYTES = 4 * MAX_ZIP_BYTES
 MISS = (ValueError, KeyError, TypeError, AttributeError, OSError, BadZipFile,
         subprocess.SubprocessError, nextest.PlanError)
 COMMON_JOBS = {"Rust tests build and plan", "Rust tests evidence", "fake_e2e / Fake Discord and Herdr"}
-SCRIPT_SUFFIXES = ("", " (guards)", " (census)", " (contracts)", " (contracts2)", " (contracts3)", " (e2e)")
+SCRIPT_SUFFIXES = tuple("" if job == "scripts" else f" ({shard})" for job, shard in nextest.nextest_required.SCRIPT_JOBS.items())
 PR_JOBS = COMMON_JOBS | {
     "Rust tests base comparison", "Non-lib tests", "Lint runner", "CI required",
     *(f"Script checks runner{suffix}" for suffix in SCRIPT_SUFFIXES),
@@ -70,7 +70,7 @@ def eligible_run(run, repo):
     return (eligible_event and valid_id(run.get("id")) and valid_sha(run.get("head_sha"))
             and (run.get("repository") or {}).get("full_name") == repo
             and (run.get("head_repository") or {}).get("full_name") == repo
-            and run.get("run_attempt") == 1 and run.get("status") == "completed"
+            and valid_id(run.get("run_attempt")) and run.get("status") == "completed"
             and run.get("conclusion") == "success")
 
 
@@ -84,7 +84,7 @@ def source_artifacts(repo, tree):
 
 
 def verify_jobs(repo, run, plan):
-    jobs = api(repo, f"actions/runs/{run['id']}/attempts/1/jobs?per_page=100")
+    jobs = api(repo, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
     require(jobs["total_count"] == len(jobs["jobs"]), "incomplete Actions job listing")
     completed = [job for job in jobs["jobs"]
                  if job["status"] == "completed" and job["conclusion"] == "success"]
@@ -134,7 +134,7 @@ def verify_source(repo, run_id, proof, tree, base_tree, work):
                 with (bundle.open(f"nextest-results/{name}/{filename}") as source,
                       open(directory / filename, "wb") as target):
                     shutil.copyfileobj(source, target)
-            require(json.loads((directory / "worker.json").read_text())["run_attempt"] == "1",
+            require(json.loads((directory / "worker.json").read_text())["run_attempt"] == str(run["run_attempt"]),
                     "worker evidence came from another attempt")
 
     tested = api(repo, f"git/commits/{tested_sha}")
@@ -149,7 +149,7 @@ def verify_source(repo, run_id, proof, tree, base_tree, work):
     verify_jobs(repo, run, plan)
     require(nextest.audit(plan, results)["verdict"] == "pass", "worker evidence failed the nextest audit")
     latest = api(repo, f"actions/runs/{run_id}")
-    require(eligible_run(latest, repo) and all(latest[key] == run[key] for key in ("id", "head_sha", "path")),
+    require(eligible_run(latest, repo) and all(latest[key] == run[key] for key in ("id", "head_sha", "path", "run_attempt")),
             "source run changed during verification")
     return run, plan, results, context, parents[0]
 

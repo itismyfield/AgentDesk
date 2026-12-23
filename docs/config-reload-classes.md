@@ -66,7 +66,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.channels.*.model` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
 | `agents.*.channels.*.reasoning_effort` | live | `src/services/discord/commands/config/effort.rs` channel_effort_level |
 | `agents.*.channels.*.thread_inherit` | live | `src/services/discord/agentdesk_config.rs` thread_inheritance_enabled (validated snapshot per intake) |
-| `agents.*.channels.*.a2ui_enabled` | live | `src/services/discord/agentdesk_config.rs` channel_a2ui_enabled (validated snapshot per lookup) |
+| `agents.*.channels.*.a2ui_enabled` | live | `src/services/channel_roles/config_projection.rs` channel_a2ui_enabled (validated snapshot per lookup) |
 | `agents.*.channels.*.peer_agents` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
 | `agents.*.channels.*.dispatch_profile` | live | `src/services/discord/agentdesk_config.rs` resolve_dispatch_profile |
 | `agents.*.channels.*.isolate_override` | live | `src/services/discord/agentdesk_config.rs` resolve_worktree_isolation_policy |
@@ -177,4 +177,6 @@ seconds with content comparison, independently of native filesystem notification
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/tui_o/writer/agy_delivery/translate.rs` configured_endpoint (current()) |
 | `session_hosts` | restart | `src/config/session_hosts.rs` install_selected (BOOT OnceLock; bootstrap::install_boot_snapshots) |
+| `projects` | live | `src/server/routes/projects/mod.rs` Scope (validated snapshot per request) |
+| `workspaces` | live | `src/server/routes/projects/mod.rs` Scope (validated snapshot per request) |
 | `config_hot_reload` | restart | `src/bootstrap.rs` prepare_dcserver_boot + `src/launch.rs` after_database_ready (watcher guard owned by bot/server lifetime) |

@@ -3,6 +3,8 @@
 
 mod paste_footer;
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture;
 use crate::services::claude_tui::startup_dialog::detect_claude_startup_dialog;
 use crate::services::tmux_common::claude_footer::{self, BYPASS_FOOTER as FOOTER};
@@ -114,10 +116,8 @@ impl Layout {
         } else {
             MIN_BORDER
         };
-        let bottom = (prompt + 1..rows.len()).find(|&i| {
-            let border = self.line(rows[i].as_ref()).trim_end();
-            border.chars().count() >= min && border.chars().all(|c| c == '─')
-        })?;
+        let bottom =
+            (prompt + 1..rows.len()).find(|&i| ruler(self.line(rows[i].as_ref()), '─', min))?;
         Some((prompt, bottom))
     }
 
@@ -133,10 +133,17 @@ impl Layout {
     }
 }
 
-fn box_bounds(rows: &[Row]) -> Option<(usize, usize)> {
+fn ruler(line: &str, glyph: char, min: usize) -> bool {
+    let line = line.trim_end();
+    line.len() >= min * glyph.len_utf8() && line.chars().all(|c| c == glyph)
+}
+
+fn box_bounds(rows: &[impl AsRef<str>]) -> Option<(usize, usize)> {
     let (prompt, bottom) = Layout::Measured.bounds(rows)?;
-    let top = rows[prompt.checked_sub(1)?].plain.trim_end();
-    (top == rows[bottom].plain.trim_end()).then_some((prompt, bottom))
+    let top = rows[prompt.checked_sub(1)?].as_ref().trim_end();
+    let base = rows[bottom].as_ref().trim_end();
+    (top == base || top.starts_with('─') && top.ends_with(" ─") && top.width() == base.width())
+        .then_some((prompt, bottom))
 }
 
 pub(super) fn read(capture: &str) -> PaneSnapshot {
@@ -185,10 +192,10 @@ pub(super) fn typed_body(capture: &str) -> Option<String> {
         return None;
     }
     let rows: Vec<Row> = capture.lines().map(row).collect();
-    let (prompt, _) = box_bounds(&rows)?;
-    let width = rows[prompt - 1].plain.trim_end().chars().count();
+    let (_, bottom) = box_bounds(&rows)?;
+    let width = rows[bottom].plain.trim_end().width();
     // A row as wide as the box may wrap; trailing blanks never show, so the body drops them.
-    let short = |line: &String| unicode_width::UnicodeWidthStr::width(line.as_str()) + 4 < width;
+    let short = |line: &String| line.as_str().width() + 4 < width;
     let body = lines.iter().map(|line| line.trim_end()).collect::<Vec<_>>();
     lines
         .iter()
@@ -231,14 +238,24 @@ pub(crate) struct Controls {
     pub(crate) matched_line: Option<&'static str>,
 }
 
-static NAVIGATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"(?i)^(?:\S+ to [^·]+·\s*)*esc to (?:close|go back)$").unwrap()
-});
+fn overlay(capture: &str) -> Option<&'static str> {
+    capture.find('▔')?;
+    let plain = strip_ansi_escape_sequences(capture);
+    let rows: Vec<_> = plain.lines().collect();
+    let bar = rows.iter().rposition(|line| ruler(line, '▔', MIN_BORDER))?;
+    box_bounds(&rows)
+        .is_none_or(|(_, bottom)| bottom < bar)
+        .then_some("Overlay panel")
+}
 
 pub(crate) fn controls(capture: &str) -> Controls {
+    read_controls(capture, bottom_rows(capture).map(str::trim))
+}
+
+fn read_controls<'a>(capture: &str, lines: impl Iterator<Item = &'a str>) -> Controls {
     let (mut effort, mut adjust, mut confirm, mut allow, mut deny) =
         (false, false, None, false, false);
-    for line in bottom_rows(capture).map(str::trim) {
+    for line in lines {
         let lower = line.to_lowercase();
         effort |= lower.contains("effort");
         adjust |= lower.contains(['←', '→']) && lower.contains("adjust");
@@ -246,22 +263,18 @@ pub(crate) fn controls(capture: &str) -> Controls {
             confirm = Some("Enter to confirm");
         } else if lower.contains("esc to cancel") {
             confirm = Some("Esc to cancel");
-        } else if NAVIGATION.is_match(line) {
-            confirm = match lower.ends_with("close") {
-                true => Some("Esc to close"),
-                false => Some("Esc to go back"),
-            };
         } else if lower.contains("enter") && lower.contains("select") {
             confirm = Some("Enter to select");
         }
         allow |= lower.contains("allow");
         deny |= lower.contains("deny") || lower.contains("reject");
     }
-    let selector = effort && adjust;
+    let effort = (effort && adjust).then_some("Effort");
+    let overlay = overlay(capture);
     let permission = (allow && deny).then_some("Allow");
-    let matched_line = selector.then_some("Effort").or(confirm).or(permission);
+    let matched_line = effort.or(confirm).or(permission).or(overlay);
     Controls {
-        selector,
+        selector: effort.is_some() || overlay.is_some(),
         modal: matched_line.is_some(),
         matched_line,
     }
@@ -292,7 +305,7 @@ pub(crate) fn submission(plain: &str) -> Submission<'_> {
     };
     let modal = detect_claude_startup_dialog(plain).is_some()
         || ModalScan::Submit
-            .panel_controls(above.iter().chain(below).copied())
+            .panel_controls(plain, above.iter().chain(below).copied())
             .modal;
     Submission {
         lines,
@@ -359,6 +372,7 @@ impl ModalScan {
                 (prompt, below)
             });
         self.panel_controls(
+            capture,
             rows[..prompt]
                 .iter()
                 .chain(&rows[below..])
@@ -366,7 +380,11 @@ impl ModalScan {
         )
     }
 
-    fn panel_controls<'a>(&self, lines: impl DoubleEndedIterator<Item = &'a str>) -> Controls {
+    fn panel_controls<'a>(
+        &self,
+        capture: &str,
+        lines: impl DoubleEndedIterator<Item = &'a str>,
+    ) -> Controls {
         static TURN_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*(?: · done [0-9]{1,2}:[0-9]{2}(?: [AP]M)?(?: · .+)?)?$").unwrap()
         });
@@ -404,11 +422,11 @@ impl ModalScan {
             {
                 continue;
             }
-            if PANEL.is_match(line) || NAVIGATION.is_match(line) {
+            if PANEL.is_match(line) {
                 panel.push(line);
             }
         }
-        controls(&panel.join("\n"))
+        read_controls(capture, panel.into_iter().rev())
     }
 }
 
