@@ -756,6 +756,65 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test]
+    async fn subagent_tool_results_edit_only_their_original_messages() {
+        const CHANNEL: u64 = 828_805;
+        let next_id = std::sync::atomic::AtomicU64::new(101);
+        let mock = await_within(MockDiscord::start_with(Arc::new(move |method, path| {
+            match method.as_str() {
+                "POST" => Some((200, message_json(next_id.fetch_add(1, Ordering::Relaxed), CHANNEL, 44, "", "2026-12-05T14:00:00Z"))),
+                "PATCH" if path.ends_with("/103") => Some((403, json!({"code":50013,"message":"Missing Permissions"}))),
+                _ => None,
+            }
+        })), WAIT_CAP).await;
+        let dir = tempfile::tempdir().unwrap();
+        let children = dir.path().join("parent/subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        let mut file = std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
+        let mut relay = Relay {
+            channel: Some(ChannelId::new(CHANNEL)),
+            parent: dir.path().join("parent.jsonl"),
+            agent: "child".into(),
+            ..Relay::default()
+        };
+        let mut write = |role, content: Value| {
+            writeln!(file, "{}", json!({"type":role,"message":{"content":content}})).unwrap();
+        };
+        write("assistant", json!([
+            {"type":"tool_use","id":"a","name":"Read","input":{"file_path":"source.rs"}},
+            {"type":"tool_use","id":"b","name":"Bash","input":{"command":"ls","description":"list · files"}},
+            {"type":"tool_use","id":"c","name":"Glob","input":{}}
+        ]));
+        await_within(relay.relay(&mock.http, usize::MAX), WAIT_CAP).await;
+        write("user", json!([
+            {"type":"text","text":"not assistant output"},
+            {"type":"tool_result","tool_use_id":"lost","content":"private result"},
+            {"type":"tool_result","tool_use_id":"c"},
+            {"type":"tool_result","tool_use_id":"b","is_error":true,"content":"private error"},
+            {"type":"tool_result","tool_use_id":"a"},
+            {"type":"tool_result","tool_use_id":"a","is_error":true}
+        ]));
+        write("assistant", json!("after failed edit"));
+        await_within(relay.relay(&mock.http, usize::MAX), WAIT_CAP).await;
+
+        let calls = mock.requests_for(CHANNEL);
+        assert_eq!(calls.len(), 7, "{calls:?}");
+        let content = |call: &str| {
+            let body: Value = serde_json::from_str(call.splitn(3, ' ').nth(2).unwrap()).unwrap();
+            body["content"].as_str().unwrap().to_owned()
+        };
+        for (index, mark) in [(2, '✓'), (1, '✗'), (0, '✓')] {
+            let posted = &calls[index];
+            assert!(posted.starts_with("POST /api/v10/channels/828805/messages "));
+            let edited = &calls[5 - index];
+            assert!(edited.starts_with(&format!("PATCH /api/v10/channels/828805/messages/{} ", 101 + index)));
+            assert_eq!(content(edited), format!("{}{mark}", content(posted).strip_suffix('·').unwrap()));
+        }
+        assert!(calls[6].starts_with("POST /api/v10/channels/828805/messages "));
+        assert_eq!(content(&calls[6]), "after failed edit");
+        assert!(!relay.deferred);
+    }
+
+    #[tokio::test]
     async fn quiet_tail_skips_unchanged_and_needs_no_route_for_unrelated_lines() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         let path = file.path().to_owned();
