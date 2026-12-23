@@ -330,15 +330,16 @@ agents:
     provider: claude
     channels:
       claude: {id: '2401'}
-      codex: preview-alias
+      codex: {id: '2403'}
   - id: default
     name: Default
     provider: claude
     channels:
       claude: {id: '2402'}
 "#;
-            let enabled =
-                initial.replace("name: Preview", "name: Preview\n    link_previews: true");
+            let enabled = initial
+                .replace("name: Preview", "name: Preview\n    link_previews: true")
+                .replace("{id: '2403'}", "preview-alias");
             let disabled = enabled.replace("true", "false");
             fixture.install(initial, &enabled);
             let enabled_parent = ChannelId::new(2401);

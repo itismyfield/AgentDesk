@@ -796,6 +796,58 @@ mod tests {
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    #[test]
+    fn reconnected_subagent_output_inherits_parent_previews() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+        isolated(|| {
+            let fixture = Fixture::new();
+            let config = "agents:\n  - id: relay\n    name: Relay\n    link_previews: true\n    channels:\n      claude: {id: '7001'}\n";
+            fixture.install(config, config);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let mock = MockDiscord::start_with(Arc::new(|method, path| {
+                        (method.as_str() == "GET" && path.ends_with("/channels/7009")).then(|| {
+                            (
+                                200,
+                                json!({"id":"7009","parent_id":"7001","type":11,"name":"task"}),
+                            )
+                        })
+                    }))
+                    .await;
+                    let thread = connect_card(
+                        &mock.http,
+                        ChannelId::new(7001),
+                        MessageId::new(7009),
+                        serenity::UserId::new(42),
+                    )
+                    .await
+                    .unwrap();
+                    let mut relay = Relay {
+                        channel: Some(thread),
+                        pending: VecDeque::from([Output::Post(
+                            "https://example.test".into(),
+                            None,
+                        )]),
+                        ..Default::default()
+                    };
+                    relay.flush(&mock.http, 1).await.unwrap();
+                    let channel = thread.get();
+
+                    let post = mock
+                        .requests_for(channel)
+                        .into_iter()
+                        .find(|request| request.starts_with("POST "))
+                        .unwrap();
+                    let payload: serde_json::Value =
+                        serde_json::from_str(post.splitn(3, ' ').nth(2).unwrap()).unwrap();
+                    assert_eq!(payload["flags"], 0, "{post}");
+                });
+        });
+    }
+
     #[tokio::test]
     async fn subagent_tool_results_edit_only_their_original_messages() {
         const CHANNEL: u64 = 828_805;
