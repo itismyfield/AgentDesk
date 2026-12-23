@@ -959,7 +959,7 @@ jobs:
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (guards)
     runs-on: ubuntu-24.04
-    timeout-minutes: 21
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
@@ -990,74 +990,6 @@ jobs:
           GFP_CANDIDATE_SHA: ${{ github.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: guards
-
-  scripts_e2e:
-    needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
-    name: Main script checks (e2e)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 21
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: checkout
-        timeout-minutes: 3
-        continue-on-error: true
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Retry checkout
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 3
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Setup script checks environment
-        uses: ./.github/actions/script-checks-setup
-      - name: Run script checks
-        run: ./scripts/ci-script-checks.sh
-        env:
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REF: ${{ github.ref }}
-          GFP_REF_PROTECTED: ${{ github.ref_protected }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          SCRIPT_CHECK_SHARD: e2e
-
-  scripts_census:
-    needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
-    name: Main script checks (census)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: checkout
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Retry checkout
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 3
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Setup script checks environment
-        uses: ./.github/actions/script-checks-setup
-      - name: Run script checks
-        run: ./scripts/ci-script-checks.sh
-        env:
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REF: ${{ github.ref }}
-          GFP_REF_PROTECTED: ${{ github.ref_protected }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          SCRIPT_CHECK_SHARD: census
       - name: Upload giant-file progress evidence
         if: always()
         timeout-minutes: 10
@@ -1070,7 +1002,7 @@ jobs:
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts)
     runs-on: ubuntu-24.04
-    timeout-minutes: 26
+    timeout-minutes: 53
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
@@ -1115,42 +1047,6 @@ jobs:
           path: target/generated-contracts/user-feature-map/
           if-no-files-found: error
           retention-days: 14
-      - name: Check landed user feature map
-        run: python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD
-
-  scripts_contracts2:
-    needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
-    name: Main script checks (contracts2)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 27
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: checkout
-        timeout-minutes: 3
-        continue-on-error: true
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Retry checkout
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 3
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Setup script checks environment
-        uses: ./.github/actions/script-checks-setup
-      - name: Run script checks
-        run: ./scripts/ci-script-checks.sh
-        env:
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REF: ${{ github.ref }}
-          GFP_REF_PROTECTED: ${{ github.ref_protected }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          SCRIPT_CHECK_SHARD: contracts2
       - name: Upload maintainability audit artifact
         if: always()
         timeout-minutes: 10
@@ -1160,37 +1056,5 @@ jobs:
           path: target/maintainability-audit.yaml
           if-no-files-found: ignore
           retention-days: 14
-
-  scripts_contracts3:
-    needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
-    name: Main script checks (contracts3)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: checkout
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Retry checkout
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 3
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Setup script checks environment
-        uses: ./.github/actions/script-checks-setup
-      - name: Run script checks
-        run: ./scripts/ci-script-checks.sh
-        env:
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REF: ${{ github.ref }}
-          GFP_REF_PROTECTED: ${{ github.ref_protected }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          SCRIPT_CHECK_SHARD: contracts3
+      - name: Check landed user feature map
+        run: python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD
