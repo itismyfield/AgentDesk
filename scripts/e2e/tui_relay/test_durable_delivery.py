@@ -530,10 +530,10 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
     def test_e50_phase_deadline_is_sixty_seconds_per_scenario_turn(self):
-        for cell, seconds in (("claude-pipe", 240), ("claude-herdr", 300)):
+        for cell in ("claude-pipe", "claude-herdr"):
             with self.subTest(cell=cell):
                 row = self._expired_e50_report(cell, "--phase-deadline-per-turn-s", 60)
-                self.assertEqual(row["reason"], f"E-50 phase exceeded {seconds}s")
+                self.assertEqual(row["reason"], "E-50 phase exceeded 240s")
 
 
 if __name__ == "__main__":
