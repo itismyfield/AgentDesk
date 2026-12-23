@@ -563,7 +563,7 @@ async fn build_health_snapshot_inner(
             fully_recovered = false;
         }
         provider_active_turns =
-            provider_active_turns.saturating_add(provider_probe.snapshot.active_turns);
+            provider_active_turns.saturating_add(count_active_turns(&provider_probe));
         degraded_reasons.extend(provider_probe.degraded_reasons);
         provider_entries.push(provider_probe.snapshot);
     }
@@ -573,18 +573,22 @@ async fn build_health_snapshot_inner(
         &mut status,
         &mut degraded_reasons,
     );
-    let (global_active, global_finalizing) = providers.first().map_or((0, 0), |p| {
-        (
-            p.shared
-                .restart
-                .global_active
-                .load(std::sync::atomic::Ordering::Relaxed),
-            p.shared
-                .restart
-                .global_finalizing
-                .load(std::sync::atomic::Ordering::Relaxed),
-        )
-    });
+    let global_active = if let Some(p) = providers.first() {
+        p.shared
+            .restart
+            .global_active
+            .load(std::sync::atomic::Ordering::Relaxed)
+    } else {
+        0
+    };
+    let global_finalizing = if let Some(p) = providers.first() {
+        p.shared
+            .restart
+            .global_finalizing
+            .load(std::sync::atomic::Ordering::Relaxed)
+    } else {
+        0
+    };
     let (global_active, global_counter_degraded_reason) =
         observe_global_active_invariant(global_active, provider_active_turns, global_finalizing);
     if let Some(reason) = global_counter_degraded_reason {
@@ -632,6 +636,10 @@ async fn build_health_snapshot_inner(
         persisted_queues,
     }
     .require_providers()
+}
+
+fn count_active_turns(provider_probe: &provider_probe::ProviderProbe) -> usize {
+    provider_probe.snapshot.active_turns
 }
 
 /// Observe the `global_active` invariant instead of silently papering over it

@@ -773,16 +773,14 @@ impl FrontierResetState {
     pub fn frontier_token(
         &mut self,
         confirmed_end_offset: &AtomicU64,
-        confirmed_end_generation_mtime_ns: &AtomicI64,
+        _confirmed_end_generation_mtime_ns: &AtomicI64,
     ) -> RelayFrontierToken {
-        #[cfg(not(all(any(test, feature = "test-support"), unix)))]
-        let _ = confirmed_end_generation_mtime_ns;
         let committed_offset = confirmed_end_offset.load(Ordering::Acquire);
         #[cfg(all(any(test, feature = "test-support"), unix))]
         if self.certificate.as_ref().is_some_and(|certificate| {
             !certificate.matches(
                 committed_offset,
-                confirmed_end_generation_mtime_ns.load(Ordering::Acquire),
+                _confirmed_end_generation_mtime_ns.load(Ordering::Acquire),
                 self.incarnation,
             )
         }) {

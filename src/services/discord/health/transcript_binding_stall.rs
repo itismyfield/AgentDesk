@@ -329,6 +329,7 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         (Some(bound), Some(adopted)) if !bound.is_empty() => bound != adopted,
         _ => false,
     };
+    let o = o_witness::observe(turn.channel_id);
     let stall = classify_transcript_binding_stall(TranscriptBindingStallView {
         relay_attached: turn.relay_attached,
         // Unknown liveness must not alert: an unprobed pane is not evidence that
@@ -341,7 +342,7 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         }),
         binding_session_is_superseded,
         turn_age_secs: turn.turn_age_secs,
-        o: o_witness::observe(turn.channel_id),
+        o,
     });
     let key = format!(
         "{provider_name}\u{1f}{}\u{1f}{}\u{1f}{}",
@@ -386,7 +387,7 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
             binding_session_is_superseded,
             bound_transcript_idle_secs = bound_transcript_idle_secs.unwrap_or(0),
             turn_age_secs = turn.turn_age_secs.unwrap_or(0),
-            o_witness = ?o.map(|o| o.witness),
+            o_witness = ?o,
             previous,
             transcript_binding_stall = stall.as_str(),
             "{}",

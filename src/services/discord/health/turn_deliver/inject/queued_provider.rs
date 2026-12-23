@@ -13,13 +13,11 @@ pub(super) enum QueuedProvider {
 }
 
 impl QueuedProvider {
-    pub(super) fn select(provider: &ProviderKind, channel: u64) -> Option<Self> {
-        #[cfg(not(test))]
-        let _ = channel;
+    pub(super) fn select(provider: &ProviderKind, _channel: u64) -> Option<Self> {
         match provider {
             ProviderKind::Claude => Some(Self::Claude),
             #[cfg(test)]
-            ProviderKind::Codex if codex_enabled(channel) => Some(Self::Codex),
+            ProviderKind::Codex if codex_enabled(_channel) => Some(Self::Codex),
             _ => None,
         }
     }
@@ -53,11 +51,9 @@ impl QueuedProvider {
         ),
         target: (&str, &Path, Option<&str>),
         turn_id: Option<String>,
-        message: MessageId,
+        _message: MessageId,
         input: &Input,
     ) -> InjectAttempt {
-        #[cfg(not(test))]
-        let _ = message;
         let (session, transcript, _) = target;
         match self {
             Self::Claude => run_claude(
@@ -79,7 +75,7 @@ impl QueuedProvider {
                         checked,
                         (session, transcript, turn),
                         turn_id,
-                        Some(message),
+                        Some(_message),
                         input,
                     ),
                     None => InjectAttempt::NotSent("turn_unknown"),

@@ -200,10 +200,11 @@ fn channels() -> std::sync::MutexGuard<'static, HashMap<u64, Overrides>> {
     CHANNELS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(super) fn isolate(id: u64) -> Channel {
+pub(super) fn isolate(channel: Channel) -> Channel {
     Channel {
-        settings: channels().get(&id).cloned().unwrap_or_default(),
+        settings: channels().get(&channel.id).cloned().unwrap_or_default(),
         program: fixture_program,
+        ..channel
     }
 }
 

@@ -1,15 +1,9 @@
 use std::path::PathBuf;
-#[cfg(test)]
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, OnceLock};
 
-#[cfg(not(test))]
-use super::INJECT_ENV;
-use super::InjectMode;
-#[cfg(not(test))]
+use super::{INJECT_ENV, InjectMode};
 use crate::services::discord::queue_io::queued_head_inject::queued_head_env_enabled;
 
-#[cfg(test)]
 pub(super) struct Readers {
     mode: OnceLock<InjectMode>,
     queued_head: OnceLock<bool>,
@@ -17,7 +11,6 @@ pub(super) struct Readers {
     read_queued_head: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
-#[cfg(test)]
 impl Readers {
     pub(super) fn new(
         mode: impl Fn() -> Option<String> + Send + Sync + 'static,
@@ -42,52 +35,44 @@ impl Readers {
     }
 }
 
-#[cfg(not(test))]
-pub(super) struct Channel;
+static PROCESS: LazyLock<Arc<Readers>> = LazyLock::new(|| {
+    Arc::new(Readers::new(
+        || std::env::var(INJECT_ENV).ok(),
+        queued_head_env_enabled,
+    ))
+});
 
-#[cfg(not(test))]
-pub(super) fn channel(_: u64) -> Channel {
-    Channel
-}
-
-#[cfg(not(test))]
-impl Channel {
-    pub(super) fn mode(&self) -> InjectMode {
-        static MODE: OnceLock<InjectMode> = OnceLock::new();
-        *MODE.get_or_init(|| InjectMode::parse(std::env::var(INJECT_ENV).ok().as_deref()))
-    }
-
-    pub(super) fn queued_head_enabled(&self) -> bool {
-        static QUEUED_HEAD: OnceLock<bool> = OnceLock::new();
-        *QUEUED_HEAD.get_or_init(queued_head_env_enabled)
-    }
-
-    pub(super) fn program(self) -> PathBuf {
-        "tmux".into()
-    }
-}
-
-#[cfg(test)]
 #[derive(Clone, Default)]
 pub(super) struct Overrides {
     pub(super) readers: Option<Arc<Readers>>,
     pub(super) forced: Option<(InjectMode, PathBuf)>,
     pub(super) queued_head: Option<bool>,
+    #[cfg(test)]
     pub(super) codex: bool,
 }
 
-#[cfg(test)]
 pub(super) struct Channel {
+    #[cfg(test)]
+    pub(super) id: u64,
     pub(super) settings: Overrides,
     pub(super) program: fn(Option<PathBuf>) -> PathBuf,
 }
 
-#[cfg(test)]
-pub(super) fn channel(id: u64) -> Channel {
-    super::test_hook::isolate(id)
+pub(super) fn channel(_id: u64) -> Channel {
+    let channel = Channel {
+        #[cfg(test)]
+        id: _id,
+        settings: Overrides {
+            readers: Some(PROCESS.clone()),
+            ..Overrides::default()
+        },
+        program: |_| "tmux".into(),
+    };
+    #[cfg(test)]
+    let channel = super::test_hook::isolate(channel);
+    channel
 }
 
-#[cfg(test)]
 impl Channel {
     pub(super) fn mode(&self) -> InjectMode {
         if let Some((mode, _)) = self.settings.forced {
