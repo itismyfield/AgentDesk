@@ -3,9 +3,12 @@ use std::io;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Action, Direction, Header, State};
+use super::{Action, Direction, Header, Prefix, Record, State};
 use crate::db::turns::discord_turn_id;
-use crate::services::agy_acp::{rpc, wire};
+use crate::services::agy_acp::{
+    rpc::{self, Inbound, RpcError},
+    wire,
+};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 #[derive(Serialize, Deserialize)]
@@ -26,6 +29,70 @@ pub(super) fn intent(key: TurnKey, message: u64) -> Value {
 
 pub(super) fn action_key(key: TurnKey, message: u64) -> String {
     format!("steering-prompt:{}:{message}", key.nonce)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Steered {
+    Absent,
+    Silent,
+    Joined,
+    Declined,
+    Refused,
+}
+
+pub(super) fn steered(outcome: &Result<Value, RpcError>) -> Steered {
+    match outcome.as_ref().map(|reply| reply["outcome"].as_str()) {
+        Ok(Some("injected" | "startedNewTurn")) => Steered::Joined,
+        Ok(Some("promptRequired" | "failed")) => Steered::Declined,
+        _ => Steered::Refused,
+    }
+}
+
+pub(crate) async fn steering_outcome(
+    (dir, header, key): (&std::path::Path, &Header, TurnKey),
+    message: u64,
+    wait: std::time::Duration,
+) -> io::Result<Steered> {
+    let deadline = tokio::time::Instant::now() + wait;
+    let action = action_key(key, message);
+    let mut cursor = Prefix::open(dir, header)?;
+    let mut request = None;
+    loop {
+        let expected = action.clone();
+        let found;
+        (cursor, request, found) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+            let end = cursor.durable_end()?;
+            while let Some(entry) = cursor.next_until(end)? {
+                match &entry.record {
+                    Record::Accepted { action, .. } if action.key == expected => {
+                        request = action.rpc_id.as_ref().and_then(Value::as_u64);
+                    }
+                    Record::Inbound { raw, .. } if request.is_some() => {
+                        if let Some(Inbound::Response { id, outcome }) = rpc::parse(raw)
+                            && request == Some(id)
+                        {
+                            return Ok((cursor, request, Some(steered(&outcome))));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok((cursor, request, None))
+        })
+        .await
+        .map_err(io::Error::other)??;
+        if let Some(outcome) = found {
+            return Ok(outcome);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(if request.is_some() {
+                Steered::Silent
+            } else {
+                Steered::Absent
+            });
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 impl State {
@@ -77,11 +144,9 @@ impl State {
             return Ok(false);
         };
         let message_key = discord_turn_id(key.destination.get(), message);
-        let mut raw = serde_json::to_vec(&rpc::request(
-            id,
-            "session/prompt",
-            wire::prompt_params(&session, &original),
-        ))?;
+        let mut params = wire::prompt_params(&session, &original);
+        let method = self.idle.dialect().steer(&mut params);
+        let mut raw = serde_json::to_vec(&rpc::request(id, method, params))?;
         raw.push(b'\n');
         let cause = self.intent(epoch, intent(key, message))?.start;
         self.accept(
@@ -107,7 +172,7 @@ pub(crate) async fn observe_steering_at_barrier(
     epoch: u64,
     end: u64,
 ) -> io::Result<bool> {
-    use super::{Prefix, Record, invalid};
+    use super::invalid;
     let (dir, header) = (dir.to_owned(), header.clone());
     tokio::task::spawn_blocking(move || {
         let mut cursor = Prefix::open(&dir, &header)?;
