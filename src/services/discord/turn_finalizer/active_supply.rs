@@ -21,7 +21,9 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
-    actor::native_input::{EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal},
+    actor::native_input::{
+        EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal, TicketlessBounds,
+    },
     binding::BindingEvents,
     input_facts::native::terminal::Tail,
     input_facts::native::{
@@ -1117,7 +1119,7 @@ impl EvidencePort for Port {
     fn save_ticketless(
         &self,
         origin: &NoticeOrigin,
-        first_input: Option<u64>,
+        bounds: TicketlessBounds,
         mut runs: Vec<(u64, u64)>,
         saved: &Arc<tokio::sync::Mutex<u64>>,
     ) -> bool {
@@ -1134,8 +1136,7 @@ impl EvidencePort for Port {
         let (shared, channel, origin) = (self.shared.clone(), self.channel, origin.clone());
         tokio::spawn(async move {
             for run in runs {
-                let saved =
-                    persist_ticketless(&shared, &pool, channel, first_input, &origin, run).await;
+                let saved = persist_ticketless(&shared, &pool, channel, bounds, &origin, run).await;
                 if let Err(error) = saved {
                     tracing::warn!(channel_id = channel, %error, "ticketless run transcript pending");
                     tokio::time::sleep(TICKETLESS_RETRY).await;

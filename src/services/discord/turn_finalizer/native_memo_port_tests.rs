@@ -387,7 +387,7 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
 
 mod ticketless_run {
     use super::super::native_redesign_red::r3_boot;
-    use super::super::terminal::{bound_herdr_session, effect_fixture_at};
+    use super::super::terminal::{bound_herdr_session, effect_fixture_on_transcript};
     use super::super::*;
     use super::OwnedRuntimeRoot;
     use crate::db::test_postgres_db::TestPostgresDb;
@@ -560,6 +560,28 @@ mod ticketless_run {
         root: &Path,
         (channel, message): (u64, u64),
     ) -> (Fixture, Script, String) {
+        let script = empty_script(root, channel);
+        joined_after(shared, pool, root, (channel, message), script).await
+    }
+
+    fn empty_script(root: &Path, channel: u64) -> Script {
+        let path = root.join(format!("{channel}.jsonl"));
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(&path, "").unwrap();
+        Script {
+            path,
+            base: Utc::now().trunc_subsecs(0) - chrono::Duration::minutes(10),
+            rows: 0,
+        }
+    }
+
+    async fn joined_after(
+        shared: &Arc<SharedData>,
+        pool: &sqlx::PgPool,
+        root: &Path,
+        (channel, message): (u64, u64),
+        script: Script,
+    ) -> (Fixture, Script, String) {
         let target = json!({"host":"herdr", "owner":"fixture-pane", "root":root, "execution_nonce":"incarnation-1"});
         bound_herdr_session(shared, channel, &target).await;
         sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1)")
@@ -577,16 +599,11 @@ mod ticketless_run {
         .unwrap();
         let path = root.join(format!("{channel}.json"));
         let (fixture, _, _) =
-            effect_fixture_at(shared, &path, channel, message, true, target).await;
+            effect_fixture_on_transcript(shared, &path, channel, message, true, target, None).await;
         b2b_active(&fixture, shared).await;
         let mut row = b2b_row(&fixture);
         row.session_key = Some(key);
         inflight::save_inflight_state(&row).unwrap();
-        let script = Script {
-            path: fixture.ticket.source.as_ref().unwrap().transcript.clone(),
-            base: Utc::now().trunc_subsecs(0) - chrono::Duration::minutes(10),
-            rows: 0,
-        };
         let turn = crate::db::turns::discord_turn_id(channel, row.user_msg_id);
         (fixture, script, turn)
     }
@@ -754,8 +771,7 @@ mod ticketless_run {
         let channel = 10_376_003;
         let sent = Utc::now() - chrono::Duration::minutes(8);
         let message = ((sent.timestamp_millis() - 1_420_070_400_000) as u64) << 22;
-        let (fixture, mut script, user_turn) =
-            joined_turn(&shared, &pool, &dir, (channel, message)).await;
+        let mut script = empty_script(&dir, channel);
         let run = |id: &str| format!("claude-run:{channel}:{id}");
 
         script.row(json!({"type":"user", "uuid":"old", "message":{"content":"이전 입력"}}));
@@ -773,6 +789,8 @@ mod ticketless_run {
         .execute(&pool)
         .await
         .unwrap();
+        let (fixture, mut script, user_turn) =
+            joined_after(&shared, &pool, &dir, (channel, message), script).await;
         script.rows = 240;
         script.own();
         script.notified("notice");

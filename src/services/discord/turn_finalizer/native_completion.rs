@@ -1,6 +1,5 @@
 use crate::db::session_transcripts::{
-    PersistSessionTranscript, SessionTranscriptEvent, discord_message_started_at_millis,
-    persist_ticketless_run_pg,
+    PersistSessionTranscript, SessionTranscriptEvent, persist_ticketless_run_pg,
 };
 use crate::db::turns::TurnTokenUsage;
 use crate::domain::provider::ProviderKind;
@@ -307,11 +306,10 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     shared: &SharedData,
     pool: &sqlx::PgPool,
     channel: u64,
-    first_input: Option<u64>,
+    bounds: crate::services::tui_o::writer::actor::native_input::TicketlessBounds,
     origin: &NoticeOrigin,
     range: (u64, u64),
 ) -> Result<(), String> {
-    let registered_at = discord_message_started_at_millis(first_input.map(MessageId::new));
     let id = &origin.record.source;
     let source = Source {
         target: serde_json::Value::Null,
@@ -327,7 +325,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let opener = read_opener(&mut BufReader::new(&file), range.0, range.1)
             .ok_or("ticketless run opener unavailable")?;
         let opened = claude_transcript_line_timestamp(&opener).map(|at| at.timestamp_millis());
-        if opened < registered_at {
+        if !bounds.includes(range.0, opened) {
             return Ok(None);
         }
         let payload = CompletionPayload::capture_range(&source, Some(range.0), range)?;

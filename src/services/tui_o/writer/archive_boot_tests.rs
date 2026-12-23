@@ -429,7 +429,9 @@ mod retired_native {
     use super::super::super::native_memo::Unregistered;
     use super::*;
     use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
-    use crate::services::tui_o::writer::actor::native_input::{EvidencePort, NativePort, Snapshot};
+    use crate::services::tui_o::writer::actor::native_input::{
+        EvidencePort, NativePort, Snapshot, TicketlessBounds,
+    };
     use crate::services::tui_o::writer::input_facts::native::{
         Observation,
         tests::{
@@ -654,7 +656,7 @@ mod retired_native {
         fn save_ticketless(
             &self,
             origin: &NoticeOrigin,
-            first: Option<u64>,
+            bounds: TicketlessBounds,
             runs: Vec<(u64, u64)>,
             _: &Arc<tokio::sync::Mutex<u64>>,
         ) -> bool {
@@ -664,7 +666,7 @@ mod retired_native {
                     .unwrap()
                     .extend(runs.into_iter().filter(|run| {
                         let opened = if run.0 < self.cut { 1000 } else { 3000 };
-                        first.is_none_or(|id| (id >> 22) <= opened)
+                        bounds.includes(run.0, Some(1_420_070_400_000 + opened))
                     }));
             }
             self.saved.load(std::sync::atomic::Ordering::SeqCst)
@@ -719,6 +721,8 @@ mod retired_native {
             key["identity"]["primary"] = json!(primary);
             own.ticket.key = key.into();
             let bound = own.ticket.source.as_mut().unwrap();
+            bound.target["owner"] = json!("tmux");
+            bound.target["execution_nonce"] = json!("nonce");
             bound.session_id = source.session_id.clone();
             bound.transcript = source.path.clone();
             bound.file = [source.dev, source.ino];

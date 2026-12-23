@@ -2,7 +2,10 @@
 //! the collector that receives the derived work differs.
 
 #[cfg(unix)]
-use super::super::binding::{NativeBindings, OfferLog};
+use super::super::{
+    actor::native_input::TicketlessBounds,
+    binding::{NativeBindings, OfferLog},
+};
 use std::collections::VecDeque;
 
 use super::{
@@ -687,6 +690,7 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(kept) = &*memo
             && kept.tail == tail
         {
+            log.remember(tail, &kept.index);
             return project(&kept.index);
         }
         *memo = None;
@@ -892,32 +896,56 @@ impl<B: BindingEvents> Sources<B> {
                 unsettled.insert(source.clone());
                 continue;
             };
-            let settle = |snapshot: &super::super::actor::native_input::Snapshot| {
+            let settle = |snapshot: &super::super::actor::native_input::Snapshot,
+                          log: &OfferLog| {
                 let registrations = &snapshot.registrations;
                 let generation = (registrations, snapshot.registry_revisions.as_slice());
                 if !native.settle_anchors(scope, &source, generation) {
                     return None;
                 }
                 let seed = native.seeds.get(&source)?;
-                let first = registrations
+                let received = registrations
                     .iter()
                     .filter(|r| !r.receipts.is_empty())
-                    .map(|r| {
-                        let offset = r.ticket.offset_in(&source, &devices).unwrap_or_default();
-                        (offset, anchor_of(&r.ticket))
-                    })
-                    .min();
+                    .map(|r| &r.ticket);
+                let any = received.clone().next().is_some();
                 if registrations
                     .iter()
-                    .any(|r| r.candidate && (r.ticket.source.is_none() || first.is_none()))
+                    .any(|r| r.candidate && (r.ticket.source.is_none() || !any))
                 {
                     return Some(true);
                 }
-                let done = if let Some((offset, anchor)) = first {
-                    let mut runs = native.anchors.ticketless(&source);
-                    runs.retain(|run| run.0 >= offset);
-                    port.inner
-                        .save_ticketless(&origin, anchor, runs, &seed.saved)
+                let done = if any {
+                    let start = received
+                        .clone()
+                        .filter_map(|ticket| ticket.offset_in(&source, &devices))
+                        .min();
+                    let since_ms = received
+                        .filter_map(|ticket| {
+                            if let Some(id) = anchor_of(ticket) {
+                                return Some(
+                                    poise::serenity_prelude::MessageId::new(id)
+                                        .created_at()
+                                        .timestamp_millis(),
+                                );
+                            }
+                            let s = ticket.source.as_ref()?;
+                            let id = SourceId {
+                                session_id: s.session_id.clone(),
+                                path: s.transcript.clone(),
+                                dev: s.file[0],
+                                ino: s.file[1],
+                            };
+                            let event = log.current()?.for_source(&id, Some(&s.target))?;
+                            Some(event.committed_at.timestamp_millis())
+                        })
+                        .min();
+                    port.inner.save_ticketless(
+                        &origin,
+                        TicketlessBounds { start, since_ms },
+                        native.anchors.ticketless(&source),
+                        &seed.saved,
+                    )
                 } else {
                     true
                 };
@@ -934,7 +962,7 @@ impl<B: BindingEvents> Sources<B> {
                 && binding_tail != u64::MAX
                 && self.native_tail() == binding_tail
             {
-                let settled = settle(&kept);
+                let settled = settle(&kept, &log);
                 if settled == Some(false) {
                     unsettled.insert(source.clone());
                 }
@@ -1032,7 +1060,7 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 (observed, barriers) = fresh;
             }
-            if settle(&kept) == Some(false)
+            if settle(&kept, &log) == Some(false)
                 || !observed.evidence.is_empty()
                 || !barriers.is_empty()
                 || (has_open_barrier && self.native_idle(&source))
