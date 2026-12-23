@@ -803,5 +803,5 @@ async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
     let [notice] = posts.as_slice() else {
         panic!("expected one late classifier notice, got {posts:?}");
     };
-    assert_eq!(notice, "Claude의 응답이 안전 분류기에 의해 중단되었습니다.");
+    assert_eq!(notice, SAFETY_REFUSAL_NOTICE);
 }

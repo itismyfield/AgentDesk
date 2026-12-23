@@ -131,6 +131,8 @@ async fn the_actor_posts_each_unit_after_the_switch_once_even_across_a_restart()
 }
 
 #[cfg(unix)]
+const SAFETY_REFUSAL_NOTICE: &str = "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요.";
+
 #[tokio::test(start_paused = true)]
 async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     use crate::services::agent_protocol::NativeTerminalKind;
@@ -145,7 +147,6 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     use serde_json::json;
 
     const QUOTE: &str = "Your response above was stopped by a safety classifier";
-    const NOTICE: &str = "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요.";
 
     let (harness, path, source) = switched_over(b"");
     harness.gate.acquired();
@@ -259,7 +260,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
             Some(NativeTerminalKind::Aborted),
             TurnState::Idle,
             Some(true),
-            vec![NOTICE.to_owned()]
+            vec![SAFETY_REFUSAL_NOTICE.to_owned()]
         ),
     );
     assert!(jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
@@ -289,7 +290,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     append(&path, &row("next-answer", "next answer"));
     polls(3).await;
-    assert_eq!(harness.port.posts(), [NOTICE, "next answer"]);
+    assert_eq!(harness.port.posts(), [SAFETY_REFUSAL_NOTICE, "next answer"]);
     assert!(harness.alarms.taken().is_empty());
     halt(stop, task).await;
 }
