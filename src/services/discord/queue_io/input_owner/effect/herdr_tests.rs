@@ -353,6 +353,29 @@ fn reads_after_first_key(rig: &HerdrRig) -> usize {
 }
 
 #[test]
+fn owner_herdr_submits_once_during_permission_and_question() {
+    for (channel, panel) in [
+        (
+            7_272_536,
+            "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel",
+        ),
+        (
+            7_272_537,
+            "Which language?\n❯ 1. Rust\n  2. Go\nEnter to select · Esc to cancel",
+        ),
+    ] {
+        let (rig, completion, snapshot, nonce) = attempt(channel, true, None, read(panel));
+        assert_eq!(completion, Completion::Submitted, "{snapshot}");
+        let sends = rig.sends();
+        assert_eq!(sends.len(), 2);
+        let frame = busy_inject::frame("discord", "7", "tester", &nonce, PROMPT);
+        assert_eq!(sends[0]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
+        assert_eq!(sends[1]["keys"], json!(["enter"]));
+        assert!(snapshot["head_injection"].is_null());
+    }
+}
+
+#[test]
 fn owner_herdr_pastes_directly_after_a_visible_draft() {
     let (rig, completion, snapshot, nonce) =
         attempt(7_272_534, true, None, draft_screen("half typed"));

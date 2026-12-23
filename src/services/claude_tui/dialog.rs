@@ -4,7 +4,6 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogKind {
     SessionPaused,
-    Numbered,
 }
 
 pub fn dialog_kind(pane: &str) -> Option<DialogKind> {
@@ -25,10 +24,7 @@ pub(crate) fn session_dialog_kind(
 }
 
 fn plain_dialog_kind(plain: &str) -> Option<DialogKind> {
-    if session_paused(plain) {
-        return Some(DialogKind::SessionPaused);
-    }
-    numbered_dialog(plain).then_some(DialogKind::Numbered)
+    session_paused(plain).then_some(DialogKind::SessionPaused)
 }
 
 fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
@@ -119,35 +115,6 @@ fn panel_text(row: &str) -> &str {
 fn esc_to_cancel(row: &str) -> bool {
     row.split('·')
         .any(|hint| hint.trim().eq_ignore_ascii_case("Esc to cancel"))
-}
-
-fn numbered_dialog(plain: &str) -> bool {
-    let lines: Vec<&str> = plain
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let footer = lines
-        .iter()
-        .rposition(|line| line.to_ascii_lowercase().contains("esc to cancel"));
-    let Some(footer) = footer.filter(|at| lines.len() - at <= 2) else {
-        return false;
-    };
-    let above = &lines[footer.saturating_sub(12)..footer];
-    let Some(question) = above.iter().rposition(|line| line.ends_with('?')) else {
-        return false;
-    };
-    let numbers: Vec<&str> = (above[question + 1..].iter())
-        .filter_map(|line| {
-            let line = line.trim_start_matches('\u{276f}').trim_start();
-            let (number, rest) = line.split_once(". ")?;
-            (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && !rest.is_empty())
-                .then_some(number)
-        })
-        .collect();
-    numbers.len() >= 2
-        && numbers[0] == "1"
-        && !(lines[footer + 1..].iter()).any(|line| line.starts_with('\u{276f}'))
 }
 
 #[cfg(test)]

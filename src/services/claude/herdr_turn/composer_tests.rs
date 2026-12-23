@@ -186,7 +186,7 @@ fn herdr_claude_entry_holds_modal_then_submits_once_while_busy() {
             None,
         )
     };
-    let modal = pane("Do you want to proceed?\n❯ 1. Yes\nEnter to confirm", "");
+    let modal = pane(EFFORT_SELECTOR, "");
     assert!(matches!(submit(modal), Err(SubmissionError::Held(hold)) if hold.modal));
     assert!(rig.sends().is_empty());
     assert!(super::super::not_held(NONCE).is_ok());
@@ -520,7 +520,7 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
         json!({"type":"system","subtype":"turn_duration","timestamp":old}),
     ];
     let mcp = "✻ Baked for 2s\n\n ⚠ 1 MCP server needs authentication · run /mcp";
-    use crate::services::claude_tui::host_input::InputRefusal::{Unproven, Waits};
+    use crate::services::claude_tui::host_input::InputRefusal::Unproven;
     let cases = [
         ("idle", true, pane("✻ Baked for 2s", ""), None),
         ("stale MCP auth banner", true, pane(mcp, ""), None),
@@ -538,7 +538,7 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
                 &format!("{mcp}\nDo you want to proceed?\n❯ 1. Yes\nEnter to confirm"),
                 "",
             ),
-            Some(Waits(readiness::WaitCause::Modal)),
+            None,
         ),
         (
             "MCP banner + hook running",
@@ -638,8 +638,6 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
     }
 }
 
-/// A wait that ends names its open cause; an older launch's lost source settles. The dialog, a
-/// background agent's permission prompt over the composer, holds at once as a dialog.
 #[test]
 fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
     use crate::services::claude_tui::host_input::InputRefusal::{Unproven, Waits};
@@ -655,7 +653,7 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
             true,
             true,
             dialog.to_string(),
-            Some(Waits(WaitCause::Modal)),
+            None,
         ),
         (
             "an answer naming Esc to cancel over an empty composer",
@@ -798,13 +796,11 @@ Sonnet 5.5's safeguards flagged this session.
 ❯ 1. Switch to Sonnet 4.6
   2. Edit prompt and retry with Sonnet 5.5";
     let permission = "Bash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
+    let question = "Which language?\n❯ 1. Rust\n  2. Go\nEnter to select · Esc to cancel";
     let cases = [
+        ("question", question.to_owned(), None),
         ("paused", paused.to_owned(), Some(DialogKind::SessionPaused)),
-        (
-            "permission",
-            permission.to_owned(),
-            Some(DialogKind::Numbered),
-        ),
+        ("permission", permission.to_owned(), None),
         ("workspace trust", WORKSPACE_TRUST.to_owned(), None),
         (
             "dismissed workspace trust in scrollback",
@@ -834,11 +830,7 @@ Sonnet 5.5's safeguards flagged this session.
         ("old spinner", spinner, None),
         ("unmeasured hint", hint, None),
         ("permission in scrollback", history, None),
-        (
-            "live permission",
-            permission.to_owned(),
-            Some(DialogKind::Numbered),
-        ),
+        ("live permission", permission.to_owned(), None),
     ];
     let cases = cases
         .into_iter()
@@ -967,7 +959,7 @@ Sonnet 5.5's safeguards flagged this session.
             None,
         );
         let sends = rig.sends();
-        if kind.is_some() || settled {
+        if kind == Some(DialogKind::SessionPaused) || settled {
             let held = InputRun::Refused(InputRefusal::Waits(WaitCause::Modal));
             assert_eq!(result, held, "{name}");
             let Screen::Modal {
@@ -1056,10 +1048,7 @@ fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
         |clear: &std::path::Path, capture: &str| screen_refusal("held-stop", clear, Some(capture));
     assert_eq!(screen_refusal("held-stop", &path, None), None);
     assert_eq!(refusal(&path, "Press Enter to confirm"), None);
-    assert_eq!(
-        refusal(&active, "Press Enter to confirm"),
-        held("Enter to confirm")
-    );
+    assert_eq!(refusal(&active, "Press Enter to confirm"), None);
     assert_eq!(refusal(&path, EFFORT_SELECTOR), held("Effort"));
     assert_eq!(
         refusal(&path, WORKSPACE_TRUST),
@@ -1092,20 +1081,35 @@ fn only_live_modal_controls_hold_the_first_key() {
         refusal("Allow and deny rules differ.\n● high · /effort\n→ adjust"),
         None
     );
+    for capture in [
+        "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel",
+        "❯ 1. Allow once\n  2. Deny",
+        "Allow or Deny",
+        "Which language?\n❯ 1. Rust\n  2. Go\nEnter to select",
+    ] {
+        assert_eq!(refusal(capture), None, "{capture}");
+    }
+    let windows =
+        include_str!("../../../../tests/fixtures/tui_input/claude-2.1.357-narrow-windows.txt");
+    for name in ["w43-status", "w43-resume", "w76-status", "w76-resume"] {
+        let pane = windows
+            .split("=== ")
+            .filter_map(|entry| entry.split_once('\n'))
+            .find(|(key, _)| *key == name)
+            .unwrap()
+            .1;
+        assert!(
+            matches!(refusal(pane), Some(Screen::Modal { .. })),
+            "{name}"
+        );
+    }
     for (capture, branch, matched_line) in [
-        (
-            "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel",
-            "session_dialog_kind",
-            "Esc to cancel",
-        ),
         (
             WORKSPACE_TRUST,
             "startup_dialog_at_bottom",
             "Quick safety check",
         ),
         (EFFORT_SELECTOR, "measured_controls", "Effort"),
-        ("❯ 1. Allow once\n  2. Deny", "measured_controls", "Allow"),
-        ("Allow or Deny", "measured_controls", "Allow"),
     ] {
         assert_eq!(
             refusal(capture),
