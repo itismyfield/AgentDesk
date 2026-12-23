@@ -134,9 +134,11 @@ async fn translated_thought_card_survives_subsequent_capture_and_restart() {
     let end = (40, RecordedTerminal::Stop(StopReason::EndTurn));
     assert!(live.capture(root, &output, Some(&end)).unwrap().is_empty());
     live.drain_all(&port, &Delivery).await.unwrap();
-    assert_eq!(port.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(port.calls.load(Ordering::Relaxed), 2);
     assert_eq!(port.edits.load(Ordering::Relaxed), 1);
-    assert_eq!(messages(&port), [(message, ko)]);
+    let posted = messages(&port);
+    assert_eq!(posted[0], (message, ko));
+    assert_eq!(posted[1].1, "final answer");
 }
 
 #[tokio::test]
@@ -372,7 +374,9 @@ printf '%s\n' '{}'"#,
 
     async fn assert_delivered(self, thoughts: [&str; 2], edits: usize) {
         assert_eq!(self.thoughts(), thoughts);
-        assert_eq!(messages(&self.port)[2].1, "Part one. Part two.");
+        let delivered = messages(&self.port);
+        assert_eq!(delivered[1].1.trim(), "Part one.");
+        assert_eq!(delivered[3].1, "Part two.");
         assert_eq!(self.edits(), edits);
         assert_eq!(self.effects.releases.get(), 1);
         self.running.await.unwrap().unwrap();
@@ -473,7 +477,8 @@ async fn optional_translation_read_failure_is_consumed_before_terminal_delivery(
         await_within(turn.settle(), READ_TIMEOUT).await;
         let delivered = messages(&turn.port);
         assert_eq!(delivered[0].1, thought(ENGLISH));
-        assert_eq!(delivered[2].1, "Part one. Part two.");
+        assert_eq!(delivered[1].1.trim(), "Part one.");
+        assert_eq!(delivered[3].1, "Part two.");
         assert_eq!(turn.effects.releases.get(), 1);
         turn.running.await.unwrap().unwrap();
     }
@@ -540,7 +545,7 @@ async fn completed_turn_releases_next_input_before_last_thought_translation_edit
             "re-requested first thought"
         );
         turn.shows(SECOND).await;
-        let original = messages(&turn.port)[1].0;
+        let original = messages(&turn.port)[2].0;
         turn.proceed();
         original
     };
@@ -550,8 +555,9 @@ async fn completed_turn_releases_next_input_before_last_thought_translation_edit
     assert_eq!(turn.edits(), 1);
     assert_eq!(turn.thoughts(), [KOREAN, SECOND]);
     let mut expected = messages(&turn.port);
-    assert_eq!(expected[1], (original, thought(SECOND)));
-    assert_eq!(expected[2].1, "Part one. Part two.");
+    assert_eq!(expected[2], (original, thought(SECOND)));
+    assert_eq!(expected[1].1.trim(), "Part one.");
+    assert_eq!(expected[3].1, "Part two.");
     let state = survey(turn.turn.root.path(), 7).unwrap().remove(0);
     assert_eq!(state.ended, Some(Stage::Complete));
     assert_eq!(
@@ -563,7 +569,7 @@ async fn completed_turn_releases_next_input_before_last_thought_translation_edit
     let translated = thought(SECOND_KO);
     let applied = turn.live().apply_translation(1, 0, translated.clone());
     assert!(!applied.unwrap());
-    expected[1].1 = translated;
+    expected[2].1 = translated;
     let decoy = Evidence {
         id: id(2000),
         channel: 7,
@@ -627,7 +633,7 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
             let unconfirmed = slow == SECOND;
             if unconfirmed {
                 turn.write_second().await;
-                *turn.port.next.lock().unwrap() = Some(Post::Unknown("ack missing".into()));
+                *turn.port.lose_ack_for.lock().unwrap() = Some(thought(SECOND));
                 *turn.port.minted.lock().unwrap() = Some(id(1001));
                 turn.port.messages.lock().unwrap().push(Evidence {
                     id: id(999),
@@ -661,12 +667,12 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
                     turn.write_second().await;
                 }
                 turn.proceed();
+                turn.settle().await;
                 turn.port
                     .messages
                     .lock()
                     .unwrap()
                     .retain(|message| message.id != id(999));
-                turn.settle().await;
                 turn.shows(translated).await;
                 assert!(Arc::try_unwrap(owner).is_ok());
             } else {
