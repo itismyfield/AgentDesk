@@ -8,6 +8,9 @@
 # Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
 # Rows that match no loss or continuing platform exclusion warn on every platform.
 # Python ProdTestSplitTest.test_routine_runtime_leader_calls_dedicated_module | removed | #8484: 6범주 밖 — 유지·실행 루프 분리로 폐기한 routine_runtime_loop 이름과 리더 등록 구문을 소스 정규식으로 고정했다.
+# Python TurnSmokeFromCollectedEvidence.test_codex_launch_options_fallback_names_changed_fields_in_fail_reason | removed | #10158: 6범주 밖 — 실패 사유 문자열의 변경 필드 표기만 고정했다. cold resume이 FAIL이 되는 결과는 test_codex_warm_followup_kill_fails_even_when_every_body_arrived가 본다.
+# Python ProviderAuthorDelivery.test_timeout_diagnostic_keeps_the_input_refusal_beyond_recent_rows | removed | #10158: 6범주 밖 — 비공개 진단 수집 helper 단위 시험이다. 거절 사유가 결과에 남는 것은 test_t1_timeout_leaves_later_markers_not_run이 본다.
+# Python StepTimings.test_report_and_verdict_name_each_step_duration | removed | #10158: 6범주 밖 — 진단용 단계 시간 목록의 내부 모양만 고정했다. 멈춘 단계 보고는 test_a_hung_read_shows_as_the_step_the_run_ended_in이 본다.
 # Python Census.test_all_release_paths_remain_in_the_census (aggregate count) | removed | #8705: 내부 고정 — relay_recovery/apply.rs 삭제로 무효가 된 합계 10 단언만 제거하고 실제 매핑 연산과 해제 호출의 경로별 대조는 유지한다.
 # Python RelayRecoveryCiWiringTest::* | removed | #8705: 시험 전용 relay_recovery 삭제로 #4423 비PG 실행 대상이 사라졌으며 두 시험은 명령 문자열과 횟수만 고정했다.
 # Python WaitTimeoutClassification.test_e51_report_events_classify_as_queue_blocked_not_started (partial replays) | removed | keep-essential-tests-1202 (#8476): keep the complete incident replay and use the dedicated health-only and watcher-only tests for isolated evidence.
