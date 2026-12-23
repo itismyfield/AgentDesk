@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDispatchedSessions } from "../../api/agentActivity";
 import type { Agent, DispatchedSession } from "../../types";
 import HomePageView from "./HomePageView";
-import { cleanupStaleIdleSession, loadHomeCampaigns, loadHomeHealth, loadHomeRoutines, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
+import { loadHomeCampaigns, loadHomeHealth, loadHomeRoutines, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
 
 const setSessionsMock = vi.fn();
 let mockSessions: DispatchedSession[] = [];
@@ -36,7 +36,6 @@ vi.mock("./useHomeData", async (importOriginal) => {
     ...actual,
     usePolled: (load: unknown) => usePolledMock(load),
     useAgentTurns: () => new Map(),
-    cleanupStaleIdleSession: vi.fn(async () => ({ disconnected: true })),
     reconcileStaleSessionTurn: vi.fn(async () => ({ ok: true, reconciled: false, reason: "still live" })),
     stopAgentTurn: vi.fn(async () => ({ ok: true, session_key: "s1" })),
   };
@@ -56,7 +55,7 @@ describe("HomePageView stale session cleanup", () => {
     document.body.innerHTML = "";
   });
 
-  it("cleans up a 7+ day idle unlinked session via the idle cleanup route and refreshes live sessions", async () => {
+  it("leaves an unlinked session that has rested for 10 days out of the home page", async () => {
     const agKey = "antigravity/discord_fb5/MacBook-Pro-14:AgentDesk-antigravity-게임-ag";
     mockSessions = [{
       id: "144925",
@@ -79,13 +78,9 @@ describe("HomePageView stale session cleanup", () => {
       );
     });
 
-    const btn = Array.from(container.querySelectorAll("button")).find((el) => el.textContent?.trim() === "정리");
-    expect(btn).toBeTruthy();
-    await act(async () => { btn!.click(); });
-
-    expect(cleanupStaleIdleSession).toHaveBeenCalledWith(agKey);
-    expect(reconcileStaleSessionTurn).not.toHaveBeenCalled();
-    expect(getDispatchedSessions).toHaveBeenCalledWith("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false });
+    expect(container.querySelector('[data-testid="home-todo"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="home-triage-stale-session"]')).toBeNull();
+    expect(container.textContent).not.toContain("게임-ag");
     await act(async () => root.unmount());
   });
 
@@ -129,7 +124,7 @@ describe("HomePageView stale session cleanup", () => {
 
     it.each([
       ["hides the row that was reconciled", {}, 0],
-      ["warns about the same session left idle for 7+ days", { refetched: row({ status: "idle" }) }, 1],
+      ["stays quiet about the same session once it rests", { refetched: row({ status: "idle" }) }, 0],
       ["warns about a new stalled session with the same key", { refetched: row({ id: "100" }) }, 1],
       ["keeps a signal that arrived before the response", { during: row({ last_seen_at: ONE_DAY_AGO }) }, 1],
     ] as Array<[string, { refetched?: DispatchedSession; during?: DispatchedSession }, number]>)("%s", async (_name, { refetched, during }, alerts) => {
