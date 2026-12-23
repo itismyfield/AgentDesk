@@ -36,16 +36,17 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
-verify_helper_hash scripts/ci/actions_supply_chain.rb 22cccaab780e3934388c4236891b8d9bf932bfd798a4cd6f1d750addebcd0223 || exit 1
+verify_helper_hash scripts/ci/actions_supply_chain.rb 4b92249ff433d818b55f3b3211cba1f3ba679ec8d653371ccf09da70f38feb9a || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 66dc5c7c693903f15b6a039d8948cb63262568a7042c53eb913da94aaa2eba85 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb f195524e28ebbb870a692704fc3764de541622fbfac7bfab7414a97926fe0f7f || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py 2cc2376ab69f3726b7f311b8d0c452dc3507240e2895846828ae67a68f728b1d || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py defbaed1dd2a9f25b71a6e079e68a04c40e3d42f2c81a76aa0b6436afe7abb5f || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 1a4fe65b387e9ec3ace5511d1729e946a390d2d199e9b51558bbefbe5dbebb88 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 8c4a63cf7c6e80ad7b221241c593bf5ef4dddeb575a3438842920ecb3cbcead6 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
-verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
+verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
+verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py a4e039d1c55bafbb6b4582b41f904db9310adfdd8c2d9d2708609f9c92eb7638 || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 7b3a2ee32d6dcbe60a7f480fce10acdd53543824efe714ea15ce49148252d4b2 || exit 1
 
@@ -849,6 +850,7 @@ targets.each do |job_id, spec|
     errors << "PR rust_build must retain the exact swap step" unless swaps == [expected_swap]
   end
   if %w[rust_scope rust_tests].include?(job_id)
+    errors << "#{label} must use read-only actions and contents permissions" unless job["permissions"] == {"actions" => "read", "contents" => "read"}
     expected_strategy = PrNextestWiring.matrix(job_id)
     errors << "#{label} must use the validated sweep matrix without fail-fast" unless job["strategy"] == expected_strategy
   end

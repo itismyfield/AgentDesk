@@ -241,7 +241,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   relay** — the harm is watcher/pane churn plus the misleading conflation of
   *conversation-reuse* with *pane-recreate* in the logs.
 - The original incident's reason string (`stale local session cleanup before
-  recreate`) is the **wrapper** path (`codex.rs:2008`), which only kills when
+  recreate`) is the **wrapper** path (`codex.rs`), which only kills when
   `session_usable == false` (jsonl/input FIFO/`.sh` unresolvable for a live
   pane). When the files *are* resolvable the wrapper warm-follows-up with no
   kill.

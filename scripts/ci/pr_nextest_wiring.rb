@@ -246,7 +246,7 @@ module PrNextestWiring
       "rust_scope" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
         "needs" => %w[changes rust_build] + FAST_CHECKS, "if" => SCOPE_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "848c44988e9cf20b31b499a7da25cb4f90f6517275ce880d71b159fa04963c1f", "require_debug_env" => false,
+        "job_timeout_minutes" => 75, "job_sha256" => "d3abd7443e1a56f42927cfd72a712b7cad82ba86c74e0a4984823d620c8606bd", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -254,14 +254,15 @@ module PrNextestWiring
           },
           "Run planned tests" => {
             "commands" => ['bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }} scope'],
-            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HERDR_BIN" => "${{ steps.setup.outputs.herdr-bin }}"},
+            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HERDR_BIN" => "${{ steps.setup.outputs.herdr-bin }}",
+              "BASE_SHA" => "${{ github.event.pull_request.base.sha }}", "GH_TOKEN" => "${{ github.token }}"},
           },
         },
       },
       "rust_tests" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
         "needs" => %w[changes rust_build rust_scope] + FAST_CHECKS, "if" => SWEEP_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "5a4fdcb1d057dd78b1d73d24afafe91388ecd9a5d664f59a92dd83107b5e1360", "require_debug_env" => false,
+        "job_timeout_minutes" => 75, "job_sha256" => "c6622cf93535690087eaa7305989706ea671906c142bf5b01d8ea9398d667a55", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -269,14 +270,15 @@ module PrNextestWiring
           },
           "Run planned tests" => {
             "commands" => ['bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }}'],
-            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HERDR_BIN" => "${{ steps.setup.outputs.herdr-bin }}"},
+            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HERDR_BIN" => "${{ steps.setup.outputs.herdr-bin }}",
+              "BASE_SHA" => "${{ github.event.pull_request.base.sha }}", "GH_TOKEN" => "${{ github.token }}"},
           },
         },
       },
       "test_evidence" => {
         "label" => "nextest evidence job", "name" => "Rust tests evidence",
         "needs" => %w[changes rust_build rust_scope rust_tests], "if" => EVIDENCE_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 15, "job_sha256" => "74304488bce2a7c99ed47e623031a2719a1c8f0f010905bc535fc7cda189c825", "require_debug_env" => false,
+        "job_timeout_minutes" => 15, "job_sha256" => "8143f9b0515ac9962475017cdd4d60a45d71c11eb660d4d2379c7c479f2ad0d8", "require_debug_env" => false,
         "cargo_steps" => {
           "Audit worker results" => {
             "commands" => [
@@ -291,7 +293,8 @@ module PrNextestWiring
               'cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"', 'exit "$status"',
             ],
             "timeout_minutes" => nil, "if_condition" => "${{ !cancelled() && steps.plan.outcome == 'success' }}",
-            "env" => {"BASH_ENV" => "/dev/null", "SCOPE_RESULT" => "${{ needs.rust_scope.result }}",
+            "env" => {"BASH_ENV" => "/dev/null", "BASE_SHA" => "${{ github.event.pull_request.base.sha }}",
+                      "SCOPE_RESULT" => "${{ needs.rust_scope.result }}",
                       "FULL_RESULT" => "${{ needs.rust_tests.result }}"},
           },
           "Record unavailable Rust evidence" => {

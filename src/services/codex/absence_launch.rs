@@ -39,7 +39,6 @@ pub(super) struct LocalTuiTurn<'a> {
     pub model: Option<&'a str>,
     pub fast_mode_enabled: Option<bool>,
     pub effort: Option<&'a str>,
-    pub goals_enabled: Option<bool>,
     pub working_dir: &'a str,
     pub sender: Sender<StreamMessage>,
     pub cancel_token: Option<std::sync::Arc<CancelToken>>,
@@ -59,14 +58,12 @@ impl CodexLaunchOptions {
         effort: Option<&str>,
         compact_token_limit: Option<u64>,
         fast_mode: Option<bool>,
-        goals: Option<bool>,
         working_dir: &str,
     ) -> Self {
         self.with_model(model)
             .with_reasoning_effort(effort::resolve(effort, None).as_deref())
             .with_compact_token_limit(compact_token_limit)
             .with_fast_mode_enabled(fast_mode)
-            .with_goals_enabled(goals)
             .with_cwd(Some(working_dir))
     }
 }
@@ -82,7 +79,6 @@ pub(super) fn execute_observed(
         model,
         fast_mode_enabled,
         effort,
-        goals_enabled,
         working_dir,
         sender,
         cancel_token,
@@ -137,7 +133,6 @@ pub(super) fn execute_observed(
             effort,
             compact_token_limit,
             fast_mode_enabled,
-            goals_enabled,
             working_dir,
         );
     if reason.preserves_existing(tmux_session_name)
