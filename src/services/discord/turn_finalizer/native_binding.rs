@@ -18,7 +18,10 @@ use crate::services::turn_orchestrator::PreKeyPin;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, SourceBinding, SourceGrant, SourceRelease,
 };
-use crate::services::{session_host, tui_input::human_frame::history::v2::Source};
+use crate::services::{
+    session_host,
+    tui_input::human_frame::history::v2::{Expected, Source},
+};
 use serenity::model::id::ChannelId;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
@@ -35,7 +38,7 @@ fn verified_pin<'a>(
     ticket: &Ticket,
     events: &'a [BindingEvent],
 ) -> Result<(PreKeyPin, &'a BindingEvent), NoKey> {
-    let target = &ticket.key["attempt"]["target"];
+    let target = ticket.key.target();
     let (event, new) = events
         .iter()
         .rev()
@@ -76,7 +79,7 @@ fn verified_pin<'a>(
         }
         (source.offset, Some(source.file))
     } else {
-        let expected = &ticket.key["attempt"]["source"];
+        let expected = ticket.key.to_value()["attempt"]["source"].take();
         if expected["kind"] != "pre_source"
             || expected["expected_session_id"]
                 .as_str()
@@ -189,7 +192,7 @@ pub(in crate::services::discord) async fn pin_channel_source(
     owner: &ChannelOwner,
 ) -> Result<(), NoKey> {
     if namespace != format!("{}/{}", shared.provider.as_str(), shared.token_hash)
-        || ticket.key["attempt"]["provider"] != shared.provider.as_str()
+        || ticket.key.provider() != Some(shared.provider.as_str())
     {
         return Err("native source domain changed".into());
     }
@@ -208,7 +211,7 @@ pub(in crate::services::discord) async fn pin_channel_source(
     let pin = {
         let events = bindings.binding_history(ticket.channel_id)?;
         let (pin, event) = verified_pin(ticket, &events)?;
-        if ticket.key["attempt"]["target"]["host"] == "tmux"
+        if ticket.key.host() == Some("tmux")
             && !crate::services::tui_o::cutover::owns_output(ticket.channel_id)
             && let Some(episode) = &ticket.owning_episode
         {
@@ -240,8 +243,9 @@ pub(in crate::services::discord::turn_finalizer) fn channel_attempt(
     namespace: &str,
     ticket: &Ticket,
 ) -> Result<AttemptId, String> {
-    let key = ticket.key["attempt"]["nonce"]
-        .as_str()
+    let key = ticket
+        .key
+        .nonce()
         .filter(|nonce| !nonce.is_empty())
         .ok_or("native source attempt missing")?;
     Ok(AttemptId {
@@ -258,7 +262,7 @@ async fn bind_codex(
     before_key: bool,
 ) -> Result<(), String> {
     let channel = ticket.channel_id;
-    let target = &ticket.key["attempt"]["target"];
+    let target = ticket.key.target();
     let logical = target["owner"]
         .as_str()
         .ok_or("Codex source owner missing")?;
@@ -271,7 +275,7 @@ async fn bind_codex(
         return Err("Codex launch owner changed".into());
     }
     if before_key && ticket.source.is_none() {
-        if ticket.key["attempt"]["source"]["kind"] != "pre_source" {
+        if !matches!(ticket.key.expected(), Some(Expected::PreSource { .. })) {
             return Err("Codex source expectation missing".into());
         }
         return Ok(());
@@ -395,15 +399,18 @@ pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
         let verified = bound_source(&events, &intent.ticket, &intent.pin)?;
         verify_source(&verified)?;
         let source = Source {
-            target: intent.ticket.key["attempt"]["target"].clone(),
+            target: intent.ticket.key.target(),
             provider: "claude".into(),
             session_id: verified.session_id,
             transcript: verified.path,
             file: [verified.dev, verified.ino],
             offset: intent.pin.offset,
-            binding_watermark: intent.ticket.key["attempt"]["source"]["binding_watermark"]
-                .as_str()
-                .map(str::to_owned),
+            binding_watermark: match intent.ticket.key.expected() {
+                Some(Expected::PreSource {
+                    binding_watermark, ..
+                }) => binding_watermark.map(str::to_owned),
+                _ => None,
+            },
         };
         let (selected, wanted) = (source.clone(), intent.ticket.clone());
         mailbox
@@ -464,7 +471,7 @@ pub(in crate::services::discord::turn_finalizer) fn resolve_pending(
     if bound_source(&events, ticket, pin).is_ok() {
         return Ok(());
     }
-    let target = &ticket.key["attempt"]["target"];
+    let target = ticket.key.target();
     let logical = target["owner"].as_str().ok_or("cold source owner absent")?;
     let nonce = target["execution_nonce"]
         .as_str()
@@ -512,15 +519,11 @@ pub(in crate::services::discord::turn_finalizer) fn resolve_pending(
         ) else {
             return Err("cold pending exact transcript not verified".into());
         };
-        let binding = dedupe::TuiRuntimeBinding {
-            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-            output_path: pin.transcript.display().to_string(),
-            session_id: Some(pin.session_id.clone()),
-            last_offset: pin.offset,
-            relay_output_path: None,
-            input_fifo_path: None,
-            relay_last_offset: None,
-        };
+        let binding = dedupe::TuiRuntimeBinding::claude(
+            pin.transcript.display().to_string(),
+            Some(pin.session_id.clone()),
+            pin.offset,
+        );
         let published = dedupe::pane_registration::register_claude_pane_under_source_authority(
             authority,
             channel,
@@ -555,7 +558,7 @@ pub(in crate::services::discord::turn_finalizer) fn bound_source(
     ticket: &Ticket,
     pin: &PreKeyPin,
 ) -> Result<SourceId, String> {
-    let target = &ticket.key["attempt"]["target"];
+    let target = ticket.key.target();
     let bound = events
         .iter()
         .find(|e| e.seq == pin.binding_seq)

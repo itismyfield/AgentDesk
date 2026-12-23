@@ -71,7 +71,7 @@ pub(super) fn foreign_prompt(
     };
     let target = &owner.ticket.source.as_ref().ok_or(())?.target;
     let same_execution = |r: &&Registration| {
-        r.ticket.channel_id == binding.channel_id && r.ticket.key["attempt"]["target"] == *target
+        r.ticket.channel_id == binding.channel_id && r.ticket.key.targets(target)
     };
     if registrations.iter().filter(same_execution).any(|r| {
         r.matches(binding)
@@ -132,33 +132,6 @@ pub fn raw_closer(binding: &SourceBinding, bytes: &[u8]) -> Result<bool, String>
         return Err("native tail is not a strict closer".into());
     }
     Ok(value["type"] == "user")
-}
-
-impl Evidence {
-    pub fn matches_classifier_closer(&self, bytes: &[u8]) -> bool {
-        if self.disposition != Disposition::Cancelled
-            || self.supersedes.is_some()
-            || self.raw.is_some()
-        {
-            return false;
-        }
-        let (Some(prompt), Some(source), Some(line)) = (
-            self.run.as_ref().and_then(|run| run.native_id.as_deref()),
-            self.ticket.source.as_ref(),
-            bytes
-                .strip_suffix(b"\n")
-                .filter(|line| !line.contains(&b'\n')),
-        ) else {
-            return false;
-        };
-        let Ok(value) = serde_json::from_slice(line) else {
-            return false;
-        };
-        crate::services::tui_turn_state::TuiTurnState::claude_classifier_target(
-            &value,
-            Some(&source.session_id),
-        ) == Some(prompt)
-    }
 }
 
 /// Whether the evidence ends inside what the observation authenticated.

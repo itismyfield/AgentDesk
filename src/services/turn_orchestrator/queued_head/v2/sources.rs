@@ -112,7 +112,7 @@ fn validate_source_bindings(snapshot: &SnapshotV2) -> Result<(), String> {
     let mut keys = std::collections::HashSet::new();
     for intent in &snapshot.source_bindings {
         let key: AttemptRef =
-            serde_json::from_value(intent.ticket.key.clone()).map_err(|e| e.to_string())?;
+            serde_json::from_value(intent.ticket.key.to_value()).map_err(|e| e.to_string())?;
         if !keys.insert(serde_json::to_string(&intent.ticket.key).map_err(|e| e.to_string())?)
             || intent.ticket.source.is_some()
             || key.attempt.provider != "claude"
@@ -121,7 +121,7 @@ fn validate_source_bindings(snapshot: &SnapshotV2) -> Result<(), String> {
             || intent.pin.session_id.is_empty()
             || intent.pin.owner_root.is_empty()
             || intent.selected.as_ref().is_some_and(|s| {
-                s.target != intent.ticket.key["attempt"]["target"]
+                !intent.ticket.key.targets(&s.target)
                     || s.provider != "claude"
                     || s.session_id != intent.pin.session_id
                     || s.transcript != intent.pin.transcript

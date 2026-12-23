@@ -681,7 +681,7 @@ mod message_outbox_retry_tests {
     }
 }
 
-use outbox_worker::claim::claim_pending_message_outbox_batch_pg;
+use outbox_worker::claim::{claim_pending_message_outbox_batch_pg, holds_claim_lease_pg};
 
 async fn drain_message_outbox_batch_once<F, Fut, Attempt>(
     pg_pool: &PgPool,
@@ -701,27 +701,6 @@ where
     }
 
     for row in &pending {
-        // Re-check delivery authority under the claim lease. A fence error defers the send.
-        use crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome;
-        match outbox_worker::fence_delivery(pg_pool, row).await {
-            Ok(DeliveryFenceOutcome::Cleared) => {}
-            Ok(DeliveryFenceOutcome::LeaseLost) => {
-                tracing::warn!(
-                    outbox_id = row.id,
-                    claim_owner = %row.claim_owner,
-                    "[outbox] delivery fence: stale lease, skipping send"
-                );
-                continue;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    outbox_id = row.id,
-                    %error,
-                    "[outbox] delivery fence db error, deferring send this cycle"
-                );
-                continue;
-            }
-        }
         if crate::services::message_outbox::routine_incident::is_fenced(
             &row.source,
             row.reason_code.as_deref(),
@@ -742,6 +721,16 @@ where
                 }
             })
             .await;
+            continue;
+        }
+        let lease = holds_claim_lease_pg(pg_pool, row).await;
+        if !matches!(lease, Ok(true)) {
+            tracing::warn!(
+                outbox_id = row.id,
+                claim_owner = %row.claim_owner,
+                error = ?lease.err(),
+                "[outbox] claim lease not confirmed, skipping send"
+            );
             continue;
         }
         let (status, err_text) = match &row.attachment {

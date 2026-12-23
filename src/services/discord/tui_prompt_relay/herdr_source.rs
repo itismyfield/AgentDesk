@@ -172,15 +172,11 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
         }
     }
     // The tmux launch handoff's registration, naming the launched native session.
-    let binding = TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-        output_path: transcript.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some(session_id.to_owned()),
-        last_offset: std::fs::metadata(transcript).map_or(0, |meta| meta.len()),
-        relay_last_offset: None,
-    };
+    let binding = TuiRuntimeBinding::claude(
+        transcript.display().to_string(),
+        Some(session_id.to_owned()),
+        std::fs::metadata(transcript).map_or(0, |meta| meta.len()),
+    );
     dedupe::register_tmux_channel(logical, channel);
     // A termination that chose this execution publishes and binds nothing of it.
     let child = matches!(
@@ -263,11 +259,32 @@ pub(in crate::services::discord) async fn attach_launched_codex_herdr_source(
         withhold_herdr_execution(logical, Some(nonce));
         return HerdrSourceAttach::Refused(verdict);
     }
-    let live = with_tmux_source_authority(logical, |authority| {
-        runtime_binding_for_tmux_session_under_source_authority(authority)
-    });
-    let live = live.filter(|live| live.runtime_kind == RuntimeHandoffKind::CodexTui);
     let baseline = nonce_baseline(channel, logical, nonce);
+    let order = dedupe::herdr_listing_order(logical);
+    let live = {
+        let _listed = order.lock().unwrap_or_else(|p| p.into_inner());
+        with_tmux_source_authority(logical, |authority| {
+            let current = || runtime_binding_for_tmux_session_under_source_authority(authority);
+            current().or_else(|| {
+                let binding = (baseline.as_ref() == Some(source))
+                    .then(|| codex_restored_binding(logical, source))
+                    .flatten()?;
+                dedupe::admit_herdr_execution_under_source_authority(authority, nonce)
+                    .then(|| {
+                        register_restored_codex_pane_under_source_authority(
+                            authority,
+                            channel,
+                            binding,
+                            source.clone(),
+                        )
+                    })
+                    .flatten()
+                    .filter(|persisted| persisted.published())
+                    .and_then(|_| current())
+            })
+        })
+    };
+    let live = live.filter(|live| live.runtime_kind == RuntimeHandoffKind::CodexTui);
     if baseline.as_ref() != Some(source) || !live.is_some_and(|live| live_is(&live, source)) {
         withhold_herdr_execution(logical, Some(nonce));
         return HerdrSourceAttach::NotPublished;

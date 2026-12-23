@@ -35,10 +35,6 @@ function manualChunks(rawId: string) {
     return "flow";
   }
 
-  if (pkg.startsWith("recharts/") || pkg.startsWith("d3-")) {
-    return "charts";
-  }
-
   return undefined;
 }
 

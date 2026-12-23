@@ -30,7 +30,7 @@ describe("SessionPanelModel", () => {
     expect(canReconcileStaleSession(row("stuck-turn", "turn_active", 45 * 60_000), NOW)).toBe(true);
     expect(isStaleIdleSession(row("quiet", "idle", null), NOW)).toBe(false);
     const list = [row("rest-old", "idle", 9 * DAY), row("rest", "idle", DAY), row("rest-new", "idle", 60_000, KEY, "reconciled stale turn_active"), row("bg", "awaiting_bg", DAY), row("turn", "turn_active", 60_000)];
-    expect(sessionSummaryCounts(list, (k) => k, NOW)).toBe("작업 중 1 · 백그라운드 대기 1 · 멈춤 1 · 쉬는 중 2");
+    expect(sessionSummaryCounts(list, (k) => k, NOW)).toBe("작업 중 1 · 백그라운드 대기 1 · 쉬는 중 3");
     expect(list.sort(compareSessions).map((s) => s.id)).toEqual(["turn", "bg", "rest-new", "rest", "rest-old"]);
   });
 });

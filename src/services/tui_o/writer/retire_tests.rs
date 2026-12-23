@@ -448,3 +448,359 @@ async fn reader_cleanup_25h(restart: bool) {
     assert!(writer.store().cursor(&old).unwrap().retired);
     assert_eq!(harness.port.posts(), ["latest continues"]);
 }
+
+fn turn_end() -> Vec<u8> {
+    codex_line(
+        serde_json::json!({"type": "system", "subtype": "stop_hook_summary",
+        "timestamp": Utc::now().to_rfc3339()}),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_codex_error_posts_from_an_ended_source_whose_turn_was_still_open() {
+    let fixture =
+        include_str!("../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
+    let rows: Vec<_> = fixture
+        .lines()
+        .map(|line| {
+            let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+            row["timestamp"] = Utc::now().to_rfc3339().into();
+            codex_line(row)
+        })
+        .collect();
+    let (harness, a_path, a, bindings) = started(b"");
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings.clone());
+    append(&a_path, &rows[0]);
+    polls(3).await;
+    let meta = serde_json::json!({"type": "event_msg", "payload": {"type": "token_count"}});
+    let (_, b) = transcript(&a_path, "b.jsonl", "s2", &codex_line(meta));
+    bindings.commit(rotate(2, &a, &b, BindingCause::Clear));
+    polls(14).await;
+    halt(stop, task).await;
+    assert!(retired(&harness, &a), "[setup] ended");
+
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings);
+    polls(3).await;
+    append(&a_path, &rows[2]);
+    polls(4).await;
+    let posts = harness.port.posts();
+    assert_eq!(posts.len(), 1, "[i10217:open-turn] {posts:?}");
+    assert!(posts[0].contains("Codex 계정 사용량 한도"));
+    polls(14).await;
+    halt(stop, task).await;
+    assert_eq!(harness.port.posts(), posts, "[i10217:open-turn] once");
+    assert_eq!(harness.channel().retained_segments(&a), 0, "turn closed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn ended_sources_at_the_cap_are_collected_and_stay_settled_across_a_restart() {
+    let body = |id: &str| format!("{id} {}", "x".repeat(1500));
+    let turn = |id: &str| [row(id, &body(id)), turn_end()].concat();
+    let trailing = codex_line(serde_json::json!({"type": "file-history-snapshot"}));
+    let (harness, a_path, a, bindings) = started(b"");
+    let last_post = || harness.port.posts().pop().unwrap();
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    append(&a_path, &turn("a1"));
+    polls(3).await;
+    append(&a_path, &trailing);
+    polls(2).await;
+    let (b_path, b) = transcript(&a_path, "b.jsonl", "s2", &turn("b1"));
+    bindings.commit(rotate(2, &a, &b, BindingCause::Clear));
+    polls(3).await;
+    append(&b_path, &trailing);
+    polls(2).await;
+    let (c_path, c) = transcript(&a_path, "c.jsonl", "s3", &row("c1", "c first"));
+    bindings.commit(rotate(3, &b, &c, BindingCause::Clear));
+    polls(3).await;
+    assert_eq!(last_post(), "c first");
+    halt(stop, task).await;
+
+    let mut writer = harness.writer();
+    let store = writer.store();
+    for ended in [&a, &b] {
+        assert!(!store.cursor(ended).unwrap().retired);
+        assert!(!store.settled_replay_allows_gc(ended), "[setup] proof lag");
+    }
+    let cap = store.spool_bytes();
+    store.set_limits_for_test(u64::MAX, cap);
+    let (stop, task) = spawn_with(writer, ShadowProvider::Claude, bindings.clone());
+    append(&c_path, &row("c2", &body("c2")));
+    polls(14).await;
+    halt(stop, task).await;
+    assert_eq!([&a, &b].map(|ended| retired(&harness, ended)), [true; 2]);
+    assert_eq!(harness.alarms.taken(), [WriterAlarm::SpoolFull]);
+    assert_eq!(last_post(), body("c2"), "[i10217:cap] output continues");
+    let retained = [&a, &b].map(|ended| harness.channel().retained_segments(ended));
+    assert_eq!(retained, [0, 0], "[i10217:retired] no segment stays");
+
+    let mut posts = harness.port.posts();
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    append(&c_path, &row("c3", "next answer"));
+    polls(3).await;
+    append(&a_path, &row("a2", "a late"));
+    polls(4).await;
+    posts.extend(["next answer", "a late"].map(String::from));
+    assert_eq!(harness.port.posts(), posts, "[i10217:restart] once each");
+    assert!(matches!(harness.alarms.taken().as_slice(), [alarm] if grew(alarm)));
+    halt(stop, task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_codex_channel_full_in_mid_sentence_frees_only_settled_ended_sources() {
+    let answer = |id: &str, text: &str| {
+        codex_line(serde_json::json!({"type": "response_item",
+            "timestamp": Utc::now().to_rfc3339(), "payload": {
+                "type": "message", "role": "assistant", "id": id,
+                "content": [{"type": "output_text", "text": text}]}}))
+    };
+    let event = |payload| codex_line(serde_json::json!({"type": "event_msg", "payload": payload}));
+    let announced = |item| event(serde_json::json!({"type": "item_completed", "item": item}));
+    let (mut outcomes, mut runs) = (Vec::new(), Vec::new());
+    for cleared in [false, true] {
+        let (harness, a_path, a, bindings) = started(b"");
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings.clone());
+        append(&a_path, &answer("msg_a", &"a".repeat(1500)));
+        polls(3).await;
+        append(&a_path, &event(serde_json::json!({"type": "token_count"})));
+        let only_copy = announced(serde_json::json!({"type": "AgentMessage", "id": "msg_b",
+            "content": [{"type": "Text", "text": "never sealed"}]}));
+        let (_, b) = transcript(&a_path, "b.jsonl", "s2", &only_copy);
+        bindings.commit(rotate(2, &a, &b, BindingCause::Clear));
+        polls(2).await;
+        harness.lease.busy.store(true, Ordering::SeqCst);
+        let open = announced(serde_json::json!({"type": "AgentMessage", "id": "msg_c2"}));
+        let rows = [answer("msg_c1", "first part"), open].concat();
+        let (mut live, c) = transcript(&a_path, "c.jsonl", "s3", &rows);
+        bindings.commit(rotate(3, &b, &c, BindingCause::Clear));
+        polls(13).await;
+        halt(stop, task).await;
+
+        let mut writer = harness.writer();
+        let store = writer.store();
+        for ended in [&a, &b] {
+            assert!(store.cursor(ended).unwrap().retired, "[setup] ended");
+            assert_eq!(store.retained_segments(ended), 1, "[setup] retained");
+        }
+        assert!(!store.settled_replay_allows_gc(&a), "[setup] proof lag");
+        let cap = store.spool_bytes();
+        store.set_limits_for_test(u64::MAX, cap);
+        append(&live, &answer("msg_c2", "second part"));
+        if cleared {
+            let (path, d) = transcript(&a_path, "d.jsonl", "s4", &answer("msg_d", "new session"));
+            bindings.commit(rotate(4, &c, &d, BindingCause::Clear));
+            live = path;
+        }
+        let (stop, task) = spawn_with(writer, ShadowProvider::Codex, bindings.clone());
+        polls(3).await;
+        harness.lease.busy.store(false, Ordering::SeqCst);
+        polls(6).await;
+        let _ = stop.send(true);
+        task.await.unwrap();
+        let retained = [&a, &b].map(|ended| harness.channel().retained_segments(ended));
+        let posts = harness.port.posts().split_off(1);
+        outcomes.push((posts, harness.alarms.taken(), retained));
+        runs.push((harness, bindings, live));
+    }
+    let expected = |posts: &[&str]| {
+        let posts = posts.iter().map(ToString::to_string).collect::<Vec<_>>();
+        (posts, vec![WriterAlarm::SpoolFull], [0, 1])
+    };
+    let through_the_sentence = expected(&["first part", "second part"]);
+    let through_the_clear = expected(&["first part", "second part", "new session"]);
+    assert_eq!(outcomes, [through_the_sentence, through_the_clear]);
+
+    for (harness, bindings, live) in runs {
+        let mut posts = harness.port.posts();
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings);
+        append(&live, &answer("msg_next", "next answer"));
+        polls(3).await;
+        posts.push("next answer".into());
+        assert_eq!(harness.port.posts(), posts, "[i10217:restart] once each");
+        halt(stop, task).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ended_fork_without_a_settled_proof_and_its_parent_keep_their_spool() {
+    let shared = [row("a1", "shared"), turn_end()].concat();
+    let (harness, a_path, a, bindings) = started(b"");
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    append(&a_path, &shared);
+    polls(3).await;
+    let copied = [shared, row("b1", "fork answer"), turn_end()].concat();
+    let (_, b) = transcript(&a_path, "b.jsonl", "s2", &copied);
+    bindings.commit(rotate(2, &a, &b, BindingCause::Fork));
+    polls(4).await;
+    let (_, c) = transcript(&a_path, "c.jsonl", "s3", &row("c1", "new session"));
+    bindings.commit(rotate(3, &b, &c, BindingCause::Clear));
+    polls(14).await;
+    halt(stop, task).await;
+    let posts = harness.port.posts();
+    for body in ["shared", "fork answer", "new session"] {
+        let delivered = posts.iter().filter(|post| *post == body).count();
+        assert_eq!(delivered, 1, "[setup] {body} once: {posts:?}");
+    }
+    assert_eq!([&a, &b].map(|ended| retired(&harness, ended)), [true; 2]);
+    let retained = [&a, &b].map(|ended| harness.channel().retained_segments(ended));
+    assert_eq!(retained, [1, 1], "[i10217:fork] the child still needs them");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ended_source_with_an_unpublished_notice_keeps_its_spool_until_it_settles() {
+    use crate::services::tui_o::shadow::SourceRange;
+    use crate::services::tui_o::store::ledger::input_notices::{NoticeEntry, NoticeEvidence};
+    use sha2::{Digest, Sha256};
+
+    let prompt = "typed input";
+    let typed = codex_line(serde_json::json!({"type": "user", "uuid": "typed",
+        "message": {"role": "user", "content": prompt}}));
+    let (harness, a_path, a, bindings) = started(b"");
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    append(&a_path, &[typed.clone(), turn_end()].concat());
+    polls(3).await;
+    let (_, b) = transcript(&a_path, "b.jsonl", "s2", &row("b1", "b first"));
+    bindings.commit(rotate(2, &a, &b, BindingCause::Clear));
+    polls(3).await;
+    halt(stop, task).await;
+
+    let unit_key = UnitKey {
+        channel_id: CHANNEL,
+        provider: ShadowProvider::Claude,
+        native_key: "typed".into(),
+        kind: UnitKind::InputNotice,
+    };
+    let evidence = Box::new(NoticeEvidence {
+        record: SourceRange {
+            source: a.clone(),
+            start: 0,
+            end: typed.len() as u64,
+        },
+        raw_record: typed[..typed.len() - 1].to_vec(),
+        prompt: Some(prompt.into()),
+        prompt_sha256: Some(hex::encode(Sha256::digest(prompt))),
+        unit_key: Some(unit_key.clone()),
+        payload: None,
+        origin: None,
+    });
+    let unpublished = LedgerEntry::InputNotice {
+        entry: Box::new(NoticeEntry::Materialized { evidence }),
+    };
+    let settled = LedgerEntry::Excluded {
+        unit_key,
+        reason: "settled by the operator".into(),
+        settled_coord: None,
+    };
+    for (entry, kept) in [(unpublished, 1), (settled, 0)] {
+        let mut writer = harness.writer();
+        writer.record_for_test(entry).unwrap();
+        let (stop, task) = spawn_with(writer, ShadowProvider::Claude, bindings.clone());
+        polls(14).await;
+        halt(stop, task).await;
+        assert!(retired(&harness, &a));
+        let retained = harness.channel().retained_segments(&a);
+        assert_eq!(retained, kept, "[i10217:notice]");
+    }
+    assert_eq!(harness.port.posts(), ["b first"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settled_notice_hole_does_not_reopen_a_closed_retired_turn() {
+    use crate::services::tui_o::writer::{actor::Actor, input_notices::Projection};
+
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let (harness, path, source, bindings) = started(b"");
+    let typed = codex_line(serde_json::json!({"type":"user","uuid":"typed",
+        "message":{"role":"user","content":"typed input"}}));
+    append(&path, &[typed, turn_end()].concat());
+    let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("missing batch")
+    };
+    let mut store = harness.channel();
+    store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+    store.set_retired(&source, true).unwrap();
+    drop(store);
+
+    let resume = || {
+        let provider = ShadowProvider::Claude;
+        let mut actor = Actor::new_for_test(
+            harness.writer(),
+            UnitDeriver::new(CHANNEL, provider)
+                .with_input_notices_for_test(Projection::for_tests()),
+            super::super::super::rotation::Sources::new(CHANNEL, provider, bindings.clone()),
+            bindings.clone(),
+        );
+        actor.resume_sources_for_test().unwrap();
+        actor
+    };
+    let mut actor = resume();
+    let keys = actor.persist_notice_evidence_for_test();
+    assert_eq!(keys.len(), 1);
+    drop(actor);
+
+    let mut actor = resume();
+    assert_eq!(actor.owed_for_test().len(), 1);
+    actor.collect_settled_for_test();
+    let writer = actor.writer_mut_for_test();
+    assert_eq!(writer.store().retained_segments(&source), 1);
+    assert!(!writer.store().settled_replay_allows_gc(&source));
+    writer
+        .record_for_test(LedgerEntry::Excluded {
+            unit_key: keys[0].clone(),
+            reason: "settled by the operator".into(),
+            settled_coord: None,
+        })
+        .unwrap();
+    actor.owed_mut_for_test().clear();
+    actor.collect_settled_for_test();
+    drop(actor);
+    assert_eq!(harness.channel().retained_segments(&source), 0);
+    assert!(resume().owed_for_test().is_empty());
+    assert!(harness.port.posts().is_empty());
+    drop(guard);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
+    let (harness, path, source, bindings) = started(b"");
+    let prompt = codex_line(
+        serde_json::json!({"type":"user","uuid":"typed","sessionId":"s1",
+        "message":{"role":"user","content":"typed input"}}),
+    );
+    let (mut sources, mut writer, mut deriver, mut owed) =
+        reader_engine(&harness, bindings.clone(), None);
+    append(&path, &prompt);
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let scope = sources
+        .replay_scope(&source, deriver.replay_projection(), Some(writer.store()))
+        .unwrap();
+    let range = 0..prompt.len() as u64;
+    writer
+        .store()
+        .backfill_replay(&source, scope, std::slice::from_ref(&range))
+        .unwrap();
+    assert!(!writer.store().settled_replay_allows_gc(&source));
+    drop((sources, writer, deriver, owed));
+
+    let (mut sources, mut writer, mut deriver, mut owed) = reader_engine(&harness, bindings, None);
+    append(
+        &path,
+        &codex_line(
+            serde_json::json!({"type":"system","subtype":"model_refusal_no_fallback",
+        "uuid":"stop","isSidechain":false,"sessionId":"s1","content":"",
+        "refusedUserMessageUuid":"typed"}),
+        ),
+    );
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    for item in owed {
+        writer.deliver(&item).await;
+    }
+    assert_eq!(
+        harness.port.posts(),
+        ["Claude의 응답이 안전 분류기에 의해 중단되었습니다."]
+    );
+}

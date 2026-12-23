@@ -101,6 +101,22 @@ impl<'a> ClaudeRecord<'a> {
             .or_else(|| self.raw["session_id"].as_str())
     }
 
+    pub(crate) fn api_refusal(self) -> bool {
+        crate::services::tui_o::shadow::identity::claude_response::api_refusal(self.raw)
+    }
+
+    pub(crate) fn refusal(self) -> bool {
+        self.api_refusal() || (self.kind == ClaudeKind::Refusal && !self.sidechain)
+    }
+
+    pub(crate) fn refuses(self, prompt: &str, session: Option<&str>) -> bool {
+        self.refusal()
+            && session
+                .zip(self.session_id())
+                .is_none_or(|(prompt, row)| prompt == row)
+            && (self.kind != ClaudeKind::Refusal || self.raw["refusedUserMessageUuid"] == prompt)
+    }
+
     pub(crate) fn compatible_user_role(self) -> bool {
         self.message["role"]
             .as_str()
@@ -121,10 +137,79 @@ impl<'a> ClaudeRecord<'a> {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OpenPrompts {
+    open: Vec<(String, Option<String>)>,
+    companion_due: bool,
+}
+
+impl OpenPrompts {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    pub(crate) fn first(&self) -> Option<&str> {
+        self.open.first().map(|(id, _)| id.as_str())
+    }
+
+    pub(crate) fn refused(&mut self, row: ClaudeRecord<'_>) -> Option<String> {
+        if row.sidechain {
+            return None;
+        }
+        if row.turn_end() {
+            *self = Self::default();
+        } else if let Some(prompt) = row.prompt_id() {
+            let session = row.session_id().map(str::to_owned);
+            self.open.push((prompt.to_owned(), session));
+            self.companion_due = false;
+        } else if row.refusal() {
+            let companion = std::mem::replace(&mut self.companion_due, !row.api_refusal());
+            if companion && row.api_refusal() {
+                return None;
+            }
+            let at = self
+                .open
+                .iter()
+                .rposition(|(prompt, session)| row.refuses(prompt, session.as_deref()))?;
+            return Some(self.open.remove(at).0);
+        }
+        None
+    }
+}
+
 pub fn is_claude_compact_summary(raw: &Value) -> bool {
     raw["isCompactSummary"] == true
 }
 
 pub(crate) fn claude_sidechain_record(raw: &Value) -> bool {
     raw["isSidechain"] == true
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LocalCommand(Option<String>);
+
+impl LocalCommand {
+    pub(crate) fn observe(&mut self, row: &Value, first: bool) -> bool {
+        let parent = self.0.take();
+        if row["type"] == "user"
+            && row["isMeta"] != true
+            && row["message"]["content"]
+                .as_str()
+                .is_some_and(|text| text.trim_start().starts_with('/'))
+        {
+            self.0 = row["uuid"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
+        }
+        Self::output(row) && (first || parent.is_some_and(|id| row["parentUuid"] == id))
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn output(row: &Value) -> bool {
+        row["type"] == "system" && row["subtype"] == "local_command"
+    }
 }

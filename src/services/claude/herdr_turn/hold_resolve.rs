@@ -123,6 +123,16 @@ pub(crate) fn judge(
     ports: &dyn Ports,
     seen: &mut Option<Basis>,
 ) -> Result<Verdict, String> {
+    judge_with(logical, nonce, ports, seen, &delivered)
+}
+
+pub(crate) fn judge_with(
+    logical: &str,
+    nonce: &str,
+    ports: &dyn Ports,
+    seen: &mut Option<Basis>,
+    receipt: &dyn Fn(&HoldRecord) -> bool,
+) -> Result<Verdict, String> {
     if memory().unsynced.contains_key(nonce) {
         hold_record::ensure_absent_durable(nonce).map_err(|error| {
             tracing::warn!(logical, %error, "herdr turn: released hold not yet durable");
@@ -154,7 +164,7 @@ pub(crate) fn judge(
         Held::V2(_) => return Ok(Verdict::Kept),
     };
     warn_in_flight(&record);
-    if delivered(&record) {
+    if receipt(&record) {
         return release(record, Disposition::Delivered);
     }
     if !receipt_elapsed(&record) || !secure_notice(&mut record, ports)? {
@@ -374,6 +384,14 @@ fn unlink(nonce: &str, disposition: Disposition) -> Result<Verdict, String> {
 
 /// A user record after the hold's offset in the same file whose body is the frame.
 fn delivered(record: &HoldRecord) -> bool {
+    transcript_matches(record, |line| {
+        super::is_turn_prompt(line)
+            && prompt_bodies(line)
+                .any(|body| hold_record::sha256_hex(body.as_bytes()) == record.frame_sha256)
+    })
+}
+
+pub(crate) fn transcript_matches(record: &HoldRecord, matches: impl Fn(&str) -> bool) -> bool {
     use std::io::{BufRead, Seek};
     let Ok(mut file) = std::fs::File::open(&record.transcript) else {
         return false;
@@ -400,13 +418,10 @@ fn delivered(record: &HoldRecord) -> bool {
     {
         return false;
     }
-    let lines = std::io::BufReader::new(file).lines().map_while(Result::ok);
-    lines
-        .filter(|line| super::is_turn_prompt(line))
-        .any(|line| {
-            prompt_bodies(&line)
-                .any(|body| hold_record::sha256_hex(body.as_bytes()) == record.frame_sha256)
-        })
+    std::io::BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| matches(&line))
 }
 
 fn prompt_bodies(line: &str) -> impl Iterator<Item = String> {

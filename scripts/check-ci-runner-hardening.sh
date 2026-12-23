@@ -42,7 +42,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a2616
 verify_helper_hash scripts/ci/reuse_pr_sweep.py c39fa376a6aaa2ee443b2d1a5d91b248d034120b7aab0aee5765978441cafe15 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 48ce50e80ab89b6e50df5ff27178ee2141124f9ee8e594334d55cac46d01b9b6 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 8cb3ac74f24db78c349bba9bc7fba147faa2704ab6cc1e5f654bbc5f3f984e1c || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -529,7 +529,6 @@ expected_workflow_env = {
   "CARGO_TERM_COLOR" => "always",
   "RUSTC_WRAPPER" => "sccache",
   "SCCACHE_CACHE_SIZE" => "10G",
-  "SCCACHE_GHA_ENABLED" => "true",
   "SCCACHE_IDLE_TIMEOUT" => "0",
   "SCCACHE_GHA_RW_MODE" => "${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}",
   "POSTGRES_SERVICE_IMAGE" => "${{ vars.AGENTDESK_POSTGRES_SERVICE_IMAGE }}",
@@ -717,7 +716,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "a8fe4c61d66b2c92cdbf6c1efaebbcb82c8c57dc2307c32bb2e86a69d2e036a9",
+    "job_sha256" => "0a39f5f864491c8a8bad448ca9521ac186f0c4697e1cf60d7f3391e82d1ec3aa",
     "cargo_steps" => {
       "cargo check" => {
         "commands" => ["cargo check --workspace --all-targets"],
@@ -731,7 +730,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "52d8a9971b178ccf121f52144ac2731fbb18104478d5ff6e6ab2bf7085e9b1cf",
+    "job_sha256" => "6113059bb043ae1337dfc3cbeffab4a073eac6e6f001e4ef3bfefbe4fc9a08d1",
     "cargo_steps" => {
       "Writer namespace exact Windows targets" => {
         "commands" => ["./scripts/ci/run-writer-namespace-windows-targets.sh"],
@@ -1070,7 +1069,7 @@ errors << "#{warm_path}: push must run on main only, filtered by paths alone" un
 errors << "#{warm_path}: push paths must be exactly #{warm_paths.inspect}" unless push["paths"] == warm_paths
 errors << "#{warm_path}: must keep exactly one daily schedule (cron \"30 16 * * *\")" unless trigger["schedule"] == [{"cron" => "30 16 * * *"}]
 # The PR side is READ_ONLY on purpose, so these are asserted directly rather than compared.
-errors << "#{warm_path}: sccache must write the shared GHA cache" unless warm.dig("env", "SCCACHE_GHA_ENABLED") == "true" && warm.dig("env", "SCCACHE_GHA_RW_MODE") == "READ_WRITE"
+errors << "#{warm_path}: sccache must write the shared GHA cache" unless job.dig("env", "SCCACHE_GHA_ENABLED") == "true" && warm.dig("env", "SCCACHE_GHA_RW_MODE") == "READ_WRITE"
 errors << "#{ci_main_path}: windows_cache_warm moved to #{warm_path}; a second warm would double the Windows minutes" if cached_yaml(ci_main_path).fetch("jobs", {}).key?("windows_cache_warm")
 
 # rust-cache and sccache hash these env prefixes, so both workflows must agree.

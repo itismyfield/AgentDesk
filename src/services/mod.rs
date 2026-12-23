@@ -27,7 +27,6 @@ pub(crate) use adk_engine::services::hang_forensics;
 pub use adk_engine::services::health_diagnostics;
 pub(crate) use adk_engine::services::imsg_reply;
 pub use adk_engine::services::maintenance;
-pub(crate) use adk_engine::services::message_outbox_circuit_authority;
 pub use adk_runtime::services::disk_monitor;
 pub use adk_runtime::services::git;
 pub(crate) use adk_runtime::services::herdr_admission;

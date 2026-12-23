@@ -94,10 +94,9 @@ impl Port {
         let mut matches = Vec::new();
         for registration in store.native_evidence_registrations().iter() {
             let ticket = &registration.ticket;
-            let target = &ticket.key["attempt"]["target"];
             if registration.not_sent
-                || target["owner"] != origin.logical_session
-                || target["execution_nonce"] != origin.execution_nonce
+                || ticket.key.owner() != Some(origin.logical_session.as_str())
+                || ticket.key.execution_nonce() != Some(origin.execution_nonce.as_str())
             {
                 continue;
             }
@@ -354,7 +353,6 @@ pub async fn cancel_captured(
             .as_ref()
             .filter(|e| !e.extra.contains_key("execution"))
     {
-        let target = &ticket.key["attempt"]["target"];
         let source = ticket.source.as_ref();
         let mut row = InflightTurnState::new(
             provider.clone(),
@@ -365,18 +363,19 @@ pub async fn cancel_captured(
             0,
             String::new(),
             source.map(|s| s.session_id.clone()),
-            target["owner"].as_str().map(str::to_owned),
+            ticket.key.owner().map(str::to_owned),
             source.map(|s| s.transcript.display().to_string()),
             None,
             0,
         );
         row.born_generation = episode.generation;
         row.turn_nonce = Some(episode.turn_nonce.clone());
-        let nonce = target["execution_nonce"]
-            .as_str()
+        let nonce = ticket
+            .key
+            .execution_nonce()
             .ok_or("native execution missing")?
             .to_owned();
-        match target["host"].as_str() {
+        match ticket.key.host() {
             Some("herdr") => row.hosted_execution_nonce = Some(nonce),
             Some("tmux") => row.tmux_execution_nonce = Some(nonce),
             _ => return Err("native execution unknown".into()),
@@ -858,6 +857,7 @@ impl Port {
         {
             Ok(Some(deferred)) => deferred,
             Ok(None) => {
+                self.bind_clearing_turn(&owner).await;
                 if let Some(ports) = self
                     .shared
                     .restart
@@ -902,12 +902,7 @@ impl Port {
             (unbound, effects)
         };
         for (id, ticket) in unbound {
-            if let Err(detail) =
-                bind_channel_pending(&self.shared, self.bindings.as_ref(), &id, &ticket, false)
-                    .await
-            {
-                tracing::debug!(channel_id = self.channel, %detail, "native source binding pending");
-            }
+            self.bind_pending(&id, &ticket).await;
         }
         for id in effects {
             if let Err(detail) = NativeEffectPorts::new(&self.shared)
@@ -916,6 +911,39 @@ impl Port {
             {
                 tracing::debug!(channel_id = self.channel, %detail, "native effect pending");
             }
+        }
+    }
+
+    async fn bind_clearing_turn(&self, owner: &ChannelOwner) {
+        let Ok(_driver) = owner.clear_driver.try_lock() else {
+            return;
+        };
+        let state = owner.lock().await;
+        let settlement = state.settlement();
+        let Some(clear) = settlement.clear_fence() else {
+            return;
+        };
+        let fence = clear.fence();
+        if !fence.cancel_after_host() || clear.host_result().is_some() {
+            return;
+        }
+        if let Some(episode) = &fence.episode
+            && settlement
+                .attempt(&episode.attempt)
+                .is_some_and(|input| matches!(input.phase, AttemptPhase::Keyed { .. }))
+            && let Some(ticket) = state.native_ticket(&episode.attempt)
+        {
+            let id = episode.attempt.clone();
+            drop(state);
+            self.bind_pending(&id, &ticket).await;
+        }
+    }
+
+    async fn bind_pending(&self, id: &AttemptId, ticket: &Ticket) {
+        if let Err(detail) =
+            bind_channel_pending(&self.shared, self.bindings.as_ref(), id, ticket, false).await
+        {
+            tracing::debug!(channel_id = self.channel, %detail, "native source binding pending");
         }
     }
 }

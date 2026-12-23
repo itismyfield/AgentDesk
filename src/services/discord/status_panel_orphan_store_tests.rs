@@ -8,6 +8,7 @@ impl StatusPanelOrphanEntry {
             kind: StatusPanelOrphanKind::PendingBind,
             turn_identity,
             pending_bind_drain_cycles: 0,
+            subagent: None,
         }
     }
 }

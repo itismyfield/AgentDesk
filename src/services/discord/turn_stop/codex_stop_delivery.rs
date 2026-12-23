@@ -206,11 +206,7 @@ pub(super) async fn stop_restarted(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return RestartedStop::Refused;
     };
-    let Ok(_lock) = shared
-        .session_transition_locks
-        .lock(channel)
-        .try_lock_owned()
-    else {
+    let Ok(_lock) = shared.session_transition_locks.acquire(channel).await else {
         return RestartedStop::Refused;
     };
     let id = channel.get();

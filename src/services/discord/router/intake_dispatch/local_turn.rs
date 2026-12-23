@@ -1,8 +1,8 @@
 use super::*;
 
 /// Boxed inside a plain function so the turn's large future never sits in the intake frames above it.
-pub(super) fn run<'a, 'b: 'a>(
-    deps: &'a IntakeDeps<'b>,
+pub(super) fn run<'a>(
+    deps: &'a IntakeDeps<'_>,
     submission: IntakeSubmission,
     preserve_on_cancel: bool,
 ) -> BoxedIntake<'a, super::super::IntakeExecution> {

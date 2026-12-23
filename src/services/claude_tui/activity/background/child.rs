@@ -1,5 +1,6 @@
 //! Each exact child rollout is replayed once, then read from its saved cursor.
 use super::super::source::Source;
+use crate::services::agent_protocol::claude_record::LocalCommand;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
@@ -12,6 +13,8 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Cursor {
     identity: (u64, u64),
+    local_command: LocalCommand,
+    open: bool,
     failed: bool,
     modified: SystemTime,
     len: u64,
@@ -88,6 +91,8 @@ fn read_rollout(
     let modified = meta.modified().map_err(|_| ())?;
     let mut cursor = previous.clone().unwrap_or(Cursor {
         identity,
+        local_command: LocalCommand::default(),
+        open: false,
         failed: false,
         modified,
         len: meta.len(),
@@ -141,12 +146,18 @@ fn read_rollout(
         if time.is_none_or(|time| time < at) {
             continue;
         }
-        let terminal = row["type"] == "result"
+        let terminal = cursor.local_command.observe(&row, first)
+            || row["type"] == "result"
             || (row["type"] == "system" && row["subtype"] == "turn_duration")
             || (row["type"] == "assistant" && row["message"]["stop_reason"] == "end_turn");
+        if cursor.open && cursor.local_command.pending() {
+            cursor.local_command = LocalCommand::default();
+        }
         if terminal {
+            cursor.open = false;
             cursor.terminal = Some(row["is_error"] != true);
         } else if matches!(row["type"].as_str(), Some("user" | "assistant")) {
+            cursor.open = true;
             cursor.terminal = None;
         }
     }
@@ -178,6 +189,53 @@ pub struct ChildCompletion {
 }
 
 impl ChildCompletion {
+    pub fn read_output(
+        parent: &Path,
+        native: Option<&str>,
+        agent: &str,
+        start: u64,
+        launched: DateTime<Utc>,
+        mut emit: impl FnMut(&Value),
+    ) -> Option<(u64, bool)> {
+        let (_, mut file) = open_child(parent, agent, "jsonl").ok()?;
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut reader = BufReader::new(file);
+        let mut offset = start;
+        let mut line = Vec::new();
+        while offset - start < 256 * 1024 {
+            line.clear();
+            let limit = crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
+            let n = reader
+                .by_ref()
+                .take(limit as u64)
+                .read_until(b'\n', &mut line)
+                .ok()?;
+            if !line.ends_with(b"\n") {
+                return Some((offset, true));
+            }
+            offset += n as u64;
+            if let Ok(row) = serde_json::from_slice::<Value>(&line)
+                && row["agentId"]
+                    .as_str()
+                    .or_else(|| row["agent_id"].as_str())
+                    .is_none_or(|id| id == agent)
+                && row["sessionId"]
+                    .as_str()
+                    .or_else(|| row["session_id"].as_str())
+                    .zip(native)
+                    .is_none_or(|(id, expected)| id == expected)
+                && row["type"] == "assistant"
+                && row["timestamp"]
+                    .as_str()
+                    .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+                    .is_none_or(|at| at >= launched)
+            {
+                emit(&row["message"]["content"]);
+            }
+        }
+        Some((offset, false))
+    }
+
     pub fn refresh(
         &mut self,
         parent: &Path,
@@ -197,6 +255,30 @@ impl ChildCompletion {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_command_only_completes_an_idle_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent.jsonl");
+        let child = child_path(&parent, "child", "jsonl").unwrap();
+        fs::create_dir_all(child.parent().unwrap()).unwrap();
+        let tool = include_str!("../../../../../tests/fixtures/claude_letter_active_tool.jsonl");
+        let command =
+            include_str!("../../../../../tests/fixtures/claude_letter_local_command.jsonl");
+        for (prefix, expected) in [("", Some(true)), (tool, None)] {
+            fs::write(&child, format!("{prefix}{command}")).unwrap();
+            assert_eq!(
+                read_rollout(
+                    &parent,
+                    "010fc561-79d3-414b-86db-2c86b8acb843",
+                    "child",
+                    DateTime::UNIX_EPOCH,
+                    &mut None
+                ),
+                Ok(expected)
+            );
+        }
+    }
 
     #[test]
     fn source_parent_alias_is_allowed_but_child_symlinks_are_rejected() {
