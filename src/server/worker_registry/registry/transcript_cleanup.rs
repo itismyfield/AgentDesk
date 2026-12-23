@@ -12,6 +12,7 @@ mod kernel;
 
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
 pub(super) use kernel::MAX_AGE;
+pub(super) use transcript_evidence::MAX_IDLE;
 use kernel::TranscriptProtection;
 
 const EVERY: Duration = Duration::from_secs(24 * 3_600);
@@ -95,14 +96,9 @@ async fn protection(
         return (None, None);
     };
     let codex = async {
-        let stored = sqlx::query_scalar::<_, String>(
-            "SELECT DISTINCT hosted_execution->'source_ref'->>'initial_source'
-             FROM sessions WHERE provider = 'codex'
-             AND hosted_execution->'owner'->>'owner_node' = $1
-             AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
+        let stored = crate::db::dispatched_sessions::load_local_codex_retained_sources_pg(
+            pool, local_node, MAX_IDLE,
         )
-        .bind(local_node)
-        .fetch_all(pool)
         .await
         .ok()?;
         local_path_protection(
@@ -315,11 +311,11 @@ mod tests {
         let home = home.path().canonicalize().unwrap();
         let root = home.join(".codex/archived_sessions");
         std::fs::create_dir_all(&root).unwrap();
-        let [closed, recent_closed, fresh, stale, busy, occupied, child] =
+        let [closed, recent_closed, fresh, stale, busy, occupied, hosted, child] =
             std::array::from_fn(|_| Uuid::new_v4());
         let archive = |id: Uuid| root.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl.zst"));
         let now = SystemTime::now();
-        for id in [stale, fresh, busy, occupied, child] {
+        for id in [stale, fresh, busy, occupied, hosted, child] {
             let meta = serde_json::json!({"type":"session_meta","payload":{
                 "id":id,"parent_thread_id":(id == child).then_some(busy)
             }});
@@ -335,6 +331,7 @@ mod tests {
             ("retention-stale", "idle", 8, stale),
             ("retention-busy", "turn_active", 60, busy),
             ("retention-occupied", "idle", 60, occupied),
+            ("retention-hosted", "idle", 60, hosted),
         ] {
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, last_heartbeat, created_at,
@@ -345,9 +342,9 @@ mod tests {
             .bind(status)
             .bind(days)
             .bind(id.to_string())
-            .bind((id == stale).then(|| serde_json::json!({
-                "schema":1,"state":"retired","owner":{"owner_node":"unix-fixture"},
-                "source_ref":{"initial_source":archive(id)}
+            .bind([stale, hosted].contains(&id).then(|| serde_json::json!({
+                "schema":1,"state":if id == hosted { "pending" } else { "retired" },
+                "owner":{"owner_node":"unix-fixture"},"source_ref":{"initial_source":archive(id)}
             })))
             .bind((id == occupied).then_some("fixture-dispatch"))
             .execute(&pool)
@@ -369,7 +366,7 @@ mod tests {
         let report = kernel::cleanup(&home, now, || false, || evidence);
         assert!(!archive(stale).exists(), "expired idle row still protects its archive");
         assert_eq!(report.codex_deleted_files, 1);
-        for id in [fresh, busy, occupied, child] {
+        for id in [fresh, busy, occupied, hosted, child] {
             assert!(archive(id).exists(), "{id}");
         }
         let bound = crate::db::dispatched_sessions::load_live_bound_session_ids_pg(&pool)
