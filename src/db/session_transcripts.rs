@@ -267,7 +267,7 @@ pub async fn persist_ticketless_run_pg(
     lock_transcript_records(&mut tx, &prepared.record_ids).await?;
     let unstored: bool = sqlx::query_scalar(
         "SELECT $2::timestamptz > NOW() - make_interval(days => $3::int)
-             AND NOT EXISTS (SELECT 1 FROM session_transcripts WHERE record_ids && $1::text[])
+             AND (SELECT COUNT(*) FROM session_transcripts WHERE record_ids && $1::text[]) = 0
              AND NOT EXISTS (
                  SELECT 1 FROM session_transcripts
                  WHERE record_ids IS NULL AND created_at >= $2
