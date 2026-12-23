@@ -53,16 +53,9 @@ pub(crate) fn parse_send_to_agent_body(
         .and_then(|value| value.as_str())
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .and_then(UtilityBotRole::from_alias)
-        .unwrap_or(UtilityBotRole::Command);
-    if json
-        .get("mode")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .is_some_and(|value| !value.is_empty() && UtilityBotRole::from_alias(value).is_none())
-    {
-        return Err("mode must be command or notify");
-    }
+        .map_or(Ok(UtilityBotRole::Command), |value| {
+            UtilityBotRole::from_alias(value).ok_or("mode must be command or notify")
+        })?;
 
     Ok(ParsedSendToAgentRequest {
         role_id,

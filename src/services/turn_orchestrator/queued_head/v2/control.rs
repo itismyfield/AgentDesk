@@ -174,6 +174,14 @@ pub(super) fn untried(owner: &Owner) -> usize {
     (owner.snapshot.head_injection.as_ref()).map_or(0, |head| head.members().count())
 }
 
+pub(super) fn attempted(owner: &Owner) -> usize {
+    let head = owner.snapshot.head_injection.as_ref();
+    match head.is_some_and(|head| head.phase == HeadPhase::Reserved) && owner.pending.is_none() {
+        true => 0,
+        false => untried(owner),
+    }
+}
+
 /// Requeues the proven-unsent retained inputs `pick` names in the snapshot a cancel or clear
 /// commits, so neither leaves an original it should have taken to come back later.
 fn requeued(owner: &mut Owner, pick: impl Fn(&RetainedInput) -> bool) -> SnapshotV2 {
@@ -303,7 +311,8 @@ impl Owner {
         selected: Option<u64>,
     ) -> Result<Option<AttemptRef>, String> {
         self.recover()?;
-        let Some(head) = self.snapshot.head_injection.as_ref() else {
+        let head = self.snapshot.head_injection.as_ref();
+        let Some(head) = head.filter(|head| head.phase == HeadPhase::Reserved) else {
             return Ok(None);
         };
         if let Some(id) = selected {
@@ -315,7 +324,7 @@ impl Owner {
                 return Ok(None);
             }
             let outside = self
-                .cancelable_items()
+                .cancelable_behind(untried(self))
                 .filter(|(member, _)| member.message_id == id)
                 .count();
             if inside + outside > 1 {
@@ -330,12 +339,24 @@ impl Owner {
         }
     }
 
+    #[cfg(unix)]
+    pub fn release_cancelled(&mut self, selected: Option<u64>) -> Result<(), String> {
+        match self.native_cancel_reservation(selected)? {
+            Some(key) => self.release_reserved(&key).map(drop),
+            None => Ok(()),
+        }
+    }
+
     fn cancelable_items(&self) -> impl Iterator<Item = (&PendingQueueItem, bool)> {
+        self.cancelable_behind(attempted(self))
+    }
+
+    fn cancelable_behind(&self, first: usize) -> impl Iterator<Item = (&PendingQueueItem, bool)> {
         let queued = self
             .snapshot
             .items
             .iter()
-            .skip(untried(self))
+            .skip(first)
             .map(|item| (item, false));
         let retained = self
             .snapshot
@@ -405,7 +426,7 @@ impl Owner {
 
     /// Whether `clear_waiting` takes an item or retained entry, or closes a pending continuation.
     pub fn clears_anything(&self) -> bool {
-        self.snapshot.items.len() > untried(self)
+        self.snapshot.items.len() > attempted(self)
             || self.snapshot.retained_inputs.iter().any(clears_retained)
             || super::effort_continue::unqueued_continuation(&self.snapshot).is_some()
     }

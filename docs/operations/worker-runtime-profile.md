@@ -28,6 +28,7 @@ cluster:
 | --- | --- | --- |
 | Provider 실행, intake claim, heartbeat | 유지 | 유지 |
 | 세션 출력·취소·복구, provider hook, 종료 대기 | 유지 | 공통 구현 유지 |
+| 프로젝트 실행 조회·결과 제출·질문, 산출물 저장·내려받기 | 제공 | 공통 구현 유지 |
 | Discord gateway lease 획득·재시도·승격 | 기존 역할/lease 정책 | 시작하지 않음 |
 | 허브 담당 scheduler·정책 tick·calendar 등 | 기존 lease 대기/실행 | task/thread 자체를 생성하지 않음 |
 | Dashboard 자산 보충·정적 제공·WebSocket | 제공 | 제공하지 않음 |

@@ -501,12 +501,21 @@ mod held_once_tests {
                 Evidence::None | KeyAttempted | Panicked => {
                     let head = &state["head_injection"];
                     assert_eq!(head["original"]["message_id"], message, "{state}");
-                    let phase = if matches!(evidence, Panicked) {
-                        "may_have_sent"
-                    } else {
-                        "unknown"
-                    };
-                    assert_eq!(head["phase"], phase, "{state}");
+                    let later = chrono::Utc::now().timestamp_millis() as u64 + 60_000;
+                    let ended = mailbox.v2_request(move |slot| {
+                        let owner = slot.as_mut().unwrap();
+                        owner.tick(later)?;
+                        owner.json()
+                    });
+                    let ended = ended.await.unwrap();
+                    assert!(ended["head_injection"].is_null(), "{detail}: {ended}");
+                    assert_eq!(ended["items"], json!([]), "{detail}: {ended}");
+                    let kept = ended["retained_inputs"].as_array().unwrap();
+                    assert_eq!(kept.len(), 1, "{detail}: {ended}");
+                    assert_eq!(kept[0]["input"]["original"]["message_id"], message);
+                    let owed = json!({"kind":"unconfirmed","enqueued":false});
+                    assert_eq!(kept[0]["notice"], owed, "{detail}: {ended}");
+                    assert_eq!(head["phase"], "unknown", "{state}");
                 }
             }
         }
