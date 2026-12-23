@@ -50,22 +50,6 @@ impl BotChannelRoutingGuardFailure {
     pub fn is_expected_cross_bot_skip(self) -> bool {
         matches!(self, Self::ChannelNotAllowed | Self::AgentMismatch)
     }
-
-    /// #3869: does a restart-time routing-validation failure mean an in-flight
-    /// inflight row is GENUINELY ORPHANED (clean up + notify) rather than merely
-    /// re-routable to a sibling bot (preserve)?
-    ///
-    /// `ChannelNotAllowed` / `AgentMismatch` are `is_expected_cross_bot_skip`
-    /// outcomes: another same-provider bot owns that channel/agent and runs its
-    /// own recovery pass over the SAME persisted rows, so this bot must NOT touch
-    /// the row (clearing it would destroy the owning bot's recoverable turn).
-    /// `ProviderMismatch` means the channel was re-bound to a DIFFERENT provider
-    /// entirely — no same-provider sibling can adopt this row and the new
-    /// provider has no row for it, so it is genuinely orphaned and must be
-    /// finalized instead of silently stranded for the placeholder sweeper.
-    pub(crate) fn orphans_inflight_on_restart(self) -> bool {
-        !self.is_expected_cross_bot_skip()
-    }
 }
 
 pub fn validate_bot_channel_routing(
@@ -291,48 +275,6 @@ agents:
         });
     }
 
-    // #3869: the restart recovery engine (`recovery_engine::restore_inflight_turns`)
-    // used to `continue` on EVERY routing-validation failure, silently stranding
-    // an in-flight row whose channel was re-routed while dcserver was down until
-    // the ~1800s placeholder sweeper reaped it. The fix branches on
-    // `orphans_inflight_on_restart`: finalize the genuinely-orphaned row, but
-    // PRESERVE a row that a same-provider sibling bot can still recover. These
-    // tests pin that decision boundary.
-    #[test]
-    fn restart_orphan_classification_separates_provider_rebind_from_cross_bot_skip() {
-        // A ProviderMismatch means the channel was re-bound to a DIFFERENT
-        // provider entirely — no same-provider sibling owns the row, so it is
-        // genuinely orphaned and must be cleaned up + notified.
-        assert!(
-            BotChannelRoutingGuardFailure::ProviderMismatch.orphans_inflight_on_restart(),
-            "a provider-rebound row is orphaned and must be finalized, not stranded",
-        );
-        // ChannelNotAllowed / AgentMismatch are `is_expected_cross_bot_skip`
-        // outcomes: a sibling bot owns the channel/agent and runs its own
-        // recovery pass over the SAME rows, so this bot must PRESERVE the row.
-        assert!(
-            !BotChannelRoutingGuardFailure::ChannelNotAllowed.orphans_inflight_on_restart(),
-            "a not-in-allowlist row is re-routable to a sibling bot and must be preserved",
-        );
-        assert!(
-            !BotChannelRoutingGuardFailure::AgentMismatch.orphans_inflight_on_restart(),
-            "an agent-mismatch row is re-routable to a sibling bot and must be preserved",
-        );
-        // The orphan predicate is exactly the negation of the cross-bot-skip
-        // guard — clearing a re-routable row would destroy a sibling's turn.
-        for failure in [
-            BotChannelRoutingGuardFailure::ChannelNotAllowed,
-            BotChannelRoutingGuardFailure::AgentMismatch,
-            BotChannelRoutingGuardFailure::ProviderMismatch,
-        ] {
-            assert_eq!(
-                failure.orphans_inflight_on_restart(),
-                !failure.is_expected_cross_bot_skip(),
-                "orphan-on-restart must be the complement of the cross-bot-skip guard",
-            );
-        }
-    }
-
     #[test]
     fn restart_routing_change_orphans_provider_rebind_but_preserves_reroutable_and_valid() {
         with_temp_root(|_root| {
@@ -367,10 +309,6 @@ agents:
                 rebind_reason,
                 BotChannelRoutingGuardFailure::ProviderMismatch
             );
-            assert!(
-                rebind_reason.orphans_inflight_on_restart(),
-                "#3869: the provider-rebound row must be cleaned up, not stranded for the sweeper",
-            );
 
             // (3) CROSS-BOT SKIP (re-routable): the channel is simply not in this
             // bot's allowlist; the owning sibling bot recovers the row, so it
@@ -386,10 +324,6 @@ agents:
             assert_eq!(
                 cross_bot_reason,
                 BotChannelRoutingGuardFailure::ChannelNotAllowed
-            );
-            assert!(
-                !cross_bot_reason.orphans_inflight_on_restart(),
-                "a re-routable (cross-bot) row must be preserved for the owning sibling bot",
             );
         });
     }
