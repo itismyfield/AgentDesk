@@ -250,7 +250,8 @@ pub fn forget_completion_cursors_for_tests() {
 /// completions plus the offset just past the last complete record.
 fn read_child_completions(path: &Path, start: u64) -> std::io::Result<(Vec<ChildCompletion>, u64)> {
     let mut completions = Vec::new();
-    let end = read_complete_lines(path, start, u64::MAX, |offset, line| {
+    let file = std::fs::File::open(path)?;
+    let end = read_complete_lines(file, start, u64::MAX, |offset, line| {
         if let Some((tool_use_id, status)) = child_completion_from_record(line) {
             completions.push(ChildCompletion {
                 line_start: offset,

@@ -328,11 +328,9 @@ pub(crate) fn recorded_code_mode(
 #[cfg(unix)]
 fn read_code_mode(
     file: &mut std::fs::File,
-    mut offset: u64,
+    offset: u64,
     session_id: &str,
 ) -> std::io::Result<Option<bool>> {
-    use std::io::{Read, Seek, SeekFrom};
-
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Record {
@@ -343,10 +341,30 @@ fn read_code_mode(
         repl_mode: Option<bool>,
     }
 
+    let mut interactive_turn = false;
+    let mode = find_last_complete_line(file, offset, |_, line| {
+        let record: Record = serde_json::from_slice(line).ok()?;
+        if record.session_id.as_deref() != Some(session_id) {
+            return None;
+        }
+        interactive_turn |=
+            record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
+        (record.kind == "repl-mode").then_some(record.repl_mode)?
+    })?;
+    Ok(mode.or(interactive_turn.then_some(false)))
+}
+
+pub fn find_last_complete_line<T>(
+    file: &mut std::fs::File,
+    mut offset: u64,
+    mut visit: impl FnMut(u64, &[u8]) -> Option<T>,
+) -> std::io::Result<Option<T>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut line_end = offset;
     const BLOCK_BYTES: usize = 64 * 1024;
     let mut block = [0; BLOCK_BYTES];
     let mut reversed_line = Vec::new();
-    let mut interactive_turn = false;
     let mut skipping_tail = true;
     while offset > 0 {
         let len = offset.min(BLOCK_BYTES as u64) as usize;
@@ -363,6 +381,7 @@ fn read_code_mode(
         {
             // Bytes after the last newline may belong to a record still being written.
             if skipping_tail {
+                line_end -= u64::from(byte != b'\n');
                 skipping_tail = byte != b'\n';
                 continue;
             }
@@ -371,24 +390,14 @@ fn read_code_mode(
                 continue;
             }
             reversed_line.reverse();
-            let record = serde_json::from_slice::<Record>(&reversed_line);
+            if let Some(value) = visit(line_end, &reversed_line) {
+                return Ok(Some(value));
+            }
+            line_end -= reversed_line.len() as u64 + 1;
             reversed_line.clear();
-            let Ok(record) = record else {
-                continue;
-            };
-            if record.session_id.as_deref() != Some(session_id) {
-                continue;
-            }
-            if record.kind == "repl-mode"
-                && let Some(mode) = record.repl_mode
-            {
-                return Ok(Some(mode));
-            }
-            interactive_turn |=
-                record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
         }
     }
-    Ok(interactive_turn.then_some(false))
+    Ok(None)
 }
 
 /// True only when the transcript's recorded entrypoint is an SDK one.
