@@ -189,17 +189,20 @@ async fn start_reserved_headless_turn_admitted(
         .as_ref()
         .and_then(|(_, name)| name.as_deref())
         .filter(|_| early_channel_name.is_none());
-    let registered_name = || {
-        super::super::super::adk_session::registered_channel_fallback_name(channel_id, &provider)
-    };
-    let initial_mode = if early_thread_parent.is_some()
-        || early_channel_name.is_some()
-        || channel_name_hint.is_some()
-        || registered_name().is_some()
-    {
-        crate::services::turn_host::ExecutionMode::for_channel(&provider, channel_id.get())
+    let resolved_channel_name_for_session = channel_name_hint
+        .clone()
+        .or(early_channel_name)
+        .or(early_resolved_channel_name)
+        .or_else(|| {
+            super::super::super::adk_session::registered_channel_fallback_name(
+                channel_id, &provider,
+            )
+        });
+    use crate::services::turn_host::ExecutionMode;
+    let initial_mode = if early_thread_parent.is_some() {
+        ExecutionMode::for_channel(&provider, channel_id.get())
     } else {
-        crate::services::turn_host::ExecutionMode::NonTerminal
+        ExecutionMode::for_request(&provider, channel_id.get(), resolved_channel_name_for_session.as_deref())
     };
     let refusal = async || {
         replay_request.host_refusal(
@@ -234,11 +237,6 @@ async fn start_reserved_headless_turn_admitted(
     shared.record_channel_speaker(channel_id, request_owner, request_owner_name, is_dm);
     let live_events = &shared.ui.placeholder_live_events;
     live_events.observe_panel_channel_kind(channel_id, is_dm_hint, None);
-    let resolved_channel_name_for_session = channel_name_hint
-        .clone()
-        .or(early_channel_name)
-        .or_else(|| early_resolved_channel_name.clone())
-        .or_else(registered_name);
     #[cfg(unix)]
     if owner.is_none()
         && custody != StartCustody::Exact
@@ -329,29 +327,11 @@ async fn start_reserved_headless_turn_admitted(
                 .canonicalize()
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|_| workspace.clone());
-            let session = data
-                .sessions
-                .entry(channel_id)
-                .or_insert_with(|| DiscordSession {
-                    session_id: None,
-                    memento_context_loaded: false,
-                    selector_generation: 0,
-                    memento_reflected: false,
-                    current_path: None,
-                    history: Vec::new(),
-                    pending_uploads: Vec::new(),
-                    cleared: false,
-                    channel_name: resolved_channel_name_for_session.clone(),
-                    category_name: None,
-                    channel_id: Some(channel_id.get()),
-                    last_active: tokio::time::Instant::now(),
-                    worktree: None,
-                    born_generation: super::super::super::runtime_store::process_generation(),
-                });
+            let session = data.session_entry(channel_id);
             selector_generation = Some(session.selector_generation);
             session.current_path = Some(canonical.clone());
             if session.channel_name.is_none() {
-                session.channel_name = channel_name_hint.clone();
+                session.channel_name = resolved_channel_name_for_session.clone();
             }
             session.channel_id = Some(channel_id.get());
             session.last_active = tokio::time::Instant::now();
@@ -420,7 +400,7 @@ async fn start_reserved_headless_turn_admitted(
             .sessions
             .get(&channel_id)
             .and_then(|session| session.channel_name.clone())
-            .or_else(|| channel_name_hint.clone());
+            .or(resolved_channel_name_for_session);
         let tmux_session_name = headless_tmux_session_name(&provider, channel_name.as_deref());
         let category_name = data
             .sessions

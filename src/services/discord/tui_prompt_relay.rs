@@ -95,9 +95,9 @@ pub(super) use self::claude_idle_runtime::resolve_known_tmux_channel_id;
 #[cfg(unix)]
 pub(super) use self::claude_idle_runtime::resolve_rehydrated_claude_tmux_channel_id;
 #[cfg(unix)]
-use self::claude_idle_runtime::{
-    claude_tui_rehydrate_start_offset, spawn_claude_idle_transcript_relay,
-};
+use self::claude_idle_runtime::claude_tui_rehydrate_start_offset;
+#[cfg(unix)]
+pub(super) use self::claude_idle_runtime::spawn_claude_idle_transcript_relay;
 #[cfg(unix)]
 pub(in crate::services::discord) use self::claude_source::{
     claude_tui_launch_context, other_session_claimed_transcripts,
@@ -142,7 +142,7 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
         spawn_codex_idle_rollout_relay(shared.clone());
     }
     #[cfg(unix)]
-    if matches!(provider, ProviderKind::Claude) {
+    if matches!(provider, ProviderKind::Claude) && !CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED.swap(true, Ordering::AcqRel) {
         spawn_claude_idle_transcript_relay(shared.clone());
     }
 

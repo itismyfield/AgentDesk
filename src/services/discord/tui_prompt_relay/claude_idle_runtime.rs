@@ -3,10 +3,7 @@ use super::*;
 use super::source_tick::CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES;
 
 #[cfg(unix)]
-pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
-    if CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED.swap(true, Ordering::AcqRel) {
-        return;
-    }
+pub(in crate::services::discord) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
     super::super::subagent_card::start_observing();
     super::super::task_supervisor::spawn_observed(
         "claude_idle_transcript_relay",

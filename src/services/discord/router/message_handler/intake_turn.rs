@@ -220,7 +220,7 @@ pub(super) async fn handle_text_message(
                                         &parent, channel_id,
                                     ))
                                 }
-                                None => ch_name_api,
+                                None => ch_name_api.or_else(|| super::super::super::adk_session::registered_channel_fallback_name(channel_id, &provider)),
                             };
 
                             // Check worktree: always use worktree for thread sessions,

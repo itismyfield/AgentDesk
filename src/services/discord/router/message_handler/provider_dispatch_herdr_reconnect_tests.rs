@@ -736,7 +736,7 @@ fn reconnect_pass_is_shared_across_threads_and_isolated_between_fixtures_pg() {
 
 #[test]
 fn the_running_relay_reconnects_a_pane_its_first_pass_could_not_read_pg() {
-    use crate::services::discord::tui_prompt_relay::spawn_tui_prompt_relay;
+    use crate::services::discord::tui_prompt_relay::spawn_claude_idle_transcript_relay;
     use crate::services::tui_prompt_dedupe as dedupe;
 
     let fx = Fixture::new("relay-reconnect", None);
@@ -753,7 +753,7 @@ fn the_running_relay_reconnects_a_pane_its_first_pass_could_not_read_pg() {
     let before = snapshots();
     let shared = restarted_runtime(&fx);
     let runtime = first_input_runtime(&fx, restart_hosts(&fx, CHANNEL));
-    runtime.block_on(async { spawn_tui_prompt_relay(shared, ProviderKind::Claude) });
+    runtime.block_on(async { spawn_claude_idle_transcript_relay(shared) });
     let ended = AtomicBool::new(false);
     assert!(wait_for(&ended, "the first pass", || snapshots() > before));
     assert!(!dedupe::herdr_execution_listed(fx.logical()));

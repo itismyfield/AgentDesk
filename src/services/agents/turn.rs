@@ -127,7 +127,10 @@ impl AgentTurnSessionRow {
             created_at: pg_timestamp_to_rfc3339(row.try_get("created_at")?),
             thread_channel_id: row.try_get("thread_channel_id")?,
             runtime_channel_id: row.try_get("runtime_channel_id")?,
-            host_unsupported: None,
+            host_unsupported: match HostedLookup::from_session_row(row) {
+                HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => Some("execution identity unverified".into()),
+                _ => None,
+            },
             #[cfg(unix)]
             herdr_stop: AgentHerdrStop::from_row(row, agent_id)?,
         })
@@ -256,13 +259,7 @@ pub async fn load_agent_turn_status_pg(
     let sessions = raw
         .iter()
         .map(|raw| {
-            let mut row = AgentTurnSessionRow::from_pg(raw, agent_id)?;
-            row.host_unsupported = match HostedLookup::from_session_row(raw) {
-                HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => {
-                    Some("execution identity unverified".into())
-                }
-                _ => None,
-            };
+            let row = AgentTurnSessionRow::from_pg(raw, agent_id)?;
             let busy = turn_busy(
                 row.thread_channel_id
                     .as_deref()

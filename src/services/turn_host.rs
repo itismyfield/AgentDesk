@@ -35,7 +35,7 @@ pub enum ExecutionMode {
 
 impl ExecutionMode {
     pub fn for_request(provider: &ProviderKind, channel: u64, logical: Option<&str>) -> Self {
-        if logical.is_some() {
+        if logical.is_some() || !matches!(thread_host::parent_policy(channel), thread_host::PolicyHost::Unconfigured) {
             Self::for_channel(provider, channel)
         } else {
             Self::NonTerminal

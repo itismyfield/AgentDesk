@@ -160,14 +160,9 @@ async fn resolve_channel_runtime_for_launch(
     Option<u64>,
 ) {
     let mut data = shared.core.lock().await;
-    let generation = data
-        .sessions
-        .get(&channel_id)
-        .map(|session| session.selector_generation);
-    let channel_name = data
-        .sessions
-        .get(&channel_id)
-        .and_then(|session| session.channel_name.clone());
+    let session = data.sessions.get(&channel_id);
+    let generation = session.map(|s| s.selector_generation);
+    let channel_name = session.and_then(|s| s.channel_name.clone());
     if let Some(session) = data.sessions.get_mut(&channel_id) {
         let refreshed_path =
             crate::services::discord::session_runtime::validated_path(session, channel_id);
@@ -189,6 +184,7 @@ async fn resolve_channel_runtime_for_launch(
         }
     }
     drop(data);
+    let channel_name = channel_name.or_else(|| super::super::adk_session::registered_channel_fallback_name(channel_id, provider));
     let tmux_session_name = if provider.supports_tui_hosting() {
         channel_name
             .as_ref()
