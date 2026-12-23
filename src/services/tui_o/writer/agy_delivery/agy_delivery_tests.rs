@@ -169,12 +169,10 @@ impl Transport for Wire {
         }
         let message = {
             let mut wire = self.messages.lock().unwrap();
-            let message = self
-                .minted
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap_or(id(1000 + wire.len() as u64));
+            let message = self.minted.lock().unwrap().take().unwrap_or_else(|| {
+                let unused = wire.iter().map(|sent| sent.id.get() + 1);
+                id(unused.fold(1000 + wire.len() as u64, u64::max))
+            });
             wire.push(Evidence {
                 id: message,
                 channel,
