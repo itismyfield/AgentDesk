@@ -817,7 +817,7 @@ fn a_hash_of_digits_still_makes_a_valid_option() {
         let evaluate = flow.only("evaluate");
         let options = flow.run(evaluate).input.ask.clone().unwrap().options;
         assert_eq!(options[0].key.as_deref(), Some("pick-12345678"));
-        crate::domain::decision_options::stored_options(&options).unwrap();
+        crate::domain::decision_options::stored_options(&options, false).unwrap();
         flow.choose("evaluate", "redraw");
     }
     let limit = flow.only("draw");
@@ -827,7 +827,7 @@ fn a_hash_of_digits_still_makes_a_valid_option() {
             .iter()
             .any(|option| option.key.as_deref() == Some("accept-1-12345678"))
     );
-    crate::domain::decision_options::stored_options(&options).unwrap();
+    crate::domain::decision_options::stored_options(&options, false).unwrap();
 }
 
 fn accepted_clip() -> Flow {

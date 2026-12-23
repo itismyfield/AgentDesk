@@ -34,6 +34,8 @@ pub(crate) struct Ask {
     #[serde(default)]
     pub record_only: bool,
     #[serde(default)]
+    multiple: bool,
+    #[serde(default)]
     pub provider_hint: Option<String>,
     #[serde(default)]
     recipient: Option<String>,
@@ -74,7 +76,7 @@ impl Ask {
         if self.request_ref.trim().is_empty() || self.title.trim().is_empty() {
             return Err("ref_and_title_required");
         }
-        decision_options::stored_options(&self.options)
+        decision_options::stored_options(&self.options, self.multiple)
     }
 
     fn bound_wait(&self, options: &[OptionRow]) -> Result<Option<CampaignWait>, &'static str> {
@@ -83,7 +85,7 @@ impl Ask {
         };
         CampaignWait::deserialize(asked)
             .ok()
-            .filter(|_| self.recipient().is_none())
+            .filter(|_| self.recipient().is_none() && !self.multiple)
             .filter(|wait| {
                 validate_id(&wait.campaign_id).is_ok()
                     && validate_id(&wait.node_id).is_ok()
@@ -147,6 +149,9 @@ pub(crate) async fn store(
     if let (Some(id), Some(items)) = (ask.recipient(), payload.as_array_mut()) {
         items.push(serde_json::json!({ "recipient": id }));
     }
+    if let (true, Some(items)) = (ask.multiple, payload.as_array_mut()) {
+        items.push(serde_json::json!({ "multiple": true }));
+    }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let new = NewRequest {
         agent_id: &ask.agent_id,
@@ -161,6 +166,7 @@ pub(crate) async fn store(
         images: &images,
         uploads: &uploads,
         options: &options,
+        multiple: ask.multiple,
         record_only: ask.record_only,
         expires_at: None,
         campaign_wait: campaign_wait.as_ref(),
@@ -190,6 +196,7 @@ pub(crate) async fn ask_for_run(pool: &PgPool, question: Question) -> Result<(),
         agent_id: question.agent_id,
         target: None,
         record_only: true,
+        multiple: false,
         provider_hint: None,
         recipient: None,
         request_ref: question.run_id.to_string(),
