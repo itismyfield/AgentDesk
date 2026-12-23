@@ -1,6 +1,7 @@
 //! The evidence reduction: one pass over a prefix's facts that settles each registered input.
 use super::super::enqueued::{
-    Input, Member, PendingMembership, Stage, match_dequeue, matches_input, settle_removed,
+    Input, Member, PendingMembership, Stage, finish_taken, match_dequeue, matching_inputs,
+    settle_removed,
 };
 use super::*;
 use std::collections::HashMap;
@@ -258,7 +259,9 @@ pub(super) fn reduce(
                     }
                     if partial_refusal.is_none() {
                         last_boundary = range.1;
-                        run = None;
+                        if let Some(closing) = run.take() {
+                            finish_taken(&mut inputs, closing.start);
+                        }
                     }
                 }
             }
@@ -316,7 +319,6 @@ pub(super) fn reduce(
                         &mut inputs[fifo_head..],
                         (body, next.range.1),
                         accepts,
-                        &member,
                         &registered,
                         &mut results,
                     );
@@ -324,13 +326,16 @@ pub(super) fn reduce(
                 if let Some(input) = inputs.get_mut(taken) {
                     input.fifo = false;
                     if input.stage == Stage::Waiting {
-                        input.stage = Stage::Taken;
+                        input.stage = Stage::Taken(record.range.0);
                     }
                 }
             }
             Event::WithdrawAll => {
                 for input in &mut inputs {
-                    if matches!(input.stage, Stage::Waiting | Stage::Taken | Stage::Attached) {
+                    if matches!(
+                        input.stage,
+                        Stage::Waiting | Stage::Taken(_) | Stage::Attached
+                    ) {
                         settle_removed(
                             input,
                             record.range.1,
@@ -350,7 +355,7 @@ pub(super) fn reduce(
                     .filter(|&at| {
                         matches!(
                             inputs[at].stage,
-                            Stage::Waiting | Stage::Taken | Stage::Attached
+                            Stage::Waiting | Stage::Taken(_) | Stage::Attached
                         )
                     })
                     .collect();
@@ -406,11 +411,13 @@ pub(super) fn reduce(
                 {
                     continue;
                 }
-                let matches: Vec<_> = bodies
-                    .candidates(body)
-                    .into_iter()
-                    .filter(|&at| matches_input(&inputs, at, absorption, command, exact(record)))
-                    .collect();
+                let matches = matching_inputs(
+                    &mut inputs,
+                    bodies.candidates(body),
+                    absorption,
+                    command,
+                    exact(record),
+                );
                 let at = (matches.len() == 1).then(|| matches[0]);
                 let owner = receipt
                     .or_else(|| {

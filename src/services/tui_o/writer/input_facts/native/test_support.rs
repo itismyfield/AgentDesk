@@ -3,7 +3,8 @@
 
 use super::super::dequeue_text;
 use super::enqueued::{
-    Input, Member, PendingMembership, Stage, match_dequeue, matches_input, settle_removed,
+    Input, Member, PendingMembership, Stage, finish_taken, match_dequeue, matching_inputs,
+    settle_removed,
 };
 use super::*;
 
@@ -128,7 +129,7 @@ pub(crate) fn analyze_batch(
                     };
                     run = Some(opened.clone());
                     for input in &mut inputs {
-                        if !matches!(input.stage, Stage::Taken | Stage::Attached) {
+                        if input.stage != Stage::Attached {
                             continue;
                         }
                         let Some(owner) = input.owner else { continue };
@@ -171,6 +172,7 @@ pub(crate) fn analyze_batch(
                 Ordered::Closed { range, aborted, .. } => {
                     last_boundary = range.1;
                     if let Some(closing) = run.take() {
+                        finish_taken(&mut inputs, closing.start);
                         for (i, membership) in member.iter().enumerate() {
                             if let Some(owned) = membership
                                 && owned.run == closing
@@ -263,7 +265,6 @@ pub(crate) fn analyze_batch(
                             &mut inputs[head..],
                             (&body, next.range.1),
                             accepts,
-                            &member,
                             &registered,
                             &mut results,
                         );
@@ -271,11 +272,7 @@ pub(crate) fn analyze_batch(
                     let input = &mut inputs[taken];
                     input.fifo = false;
                     if input.stage == Stage::Waiting {
-                        input.stage = Stage::Taken;
-                        input.pending = Some(PendingMembership {
-                            range: record.range,
-                            row: None,
-                        });
+                        input.stage = Stage::Taken(record.range.0);
                     }
                 } else {
                     unmatched_dequeue = true;
@@ -283,7 +280,10 @@ pub(crate) fn analyze_batch(
             }
             QueueRecord::WithdrawAll => {
                 for input in &mut inputs {
-                    if matches!(input.stage, Stage::Waiting | Stage::Taken | Stage::Attached) {
+                    if matches!(
+                        input.stage,
+                        Stage::Waiting | Stage::Taken(_) | Stage::Attached
+                    ) {
                         settle_removed(
                             input,
                             record.range.1,
@@ -305,7 +305,7 @@ pub(crate) fn analyze_batch(
                     .enumerate()
                     .filter(|(_, i)| {
                         i.holds(&body)
-                            && matches!(i.stage, Stage::Waiting | Stage::Taken | Stage::Attached)
+                            && matches!(i.stage, Stage::Waiting | Stage::Taken(_) | Stage::Attached)
                     })
                     .map(|(at, _)| at)
                     .collect();
@@ -342,15 +342,19 @@ pub(crate) fn analyze_batch(
                     continue;
                 }
                 let prompt = dequeue_text(&record.value);
-                let matches: Vec<_> = inputs
+                let candidates = inputs
                     .iter()
                     .enumerate()
-                    .filter(|&(at, i)| {
-                        i.holds(&body)
-                            && matches_input(&inputs, at, absorption, command, prompt.as_deref())
-                    })
+                    .filter(|(_, i)| i.holds(&body))
                     .map(|(at, _)| at)
                     .collect();
+                let matches = matching_inputs(
+                    &mut inputs,
+                    candidates,
+                    absorption,
+                    command,
+                    prompt.as_deref(),
+                );
                 let at = (matches.len() == 1).then(|| matches[0]);
                 let owner = receipt
                     .or_else(|| {

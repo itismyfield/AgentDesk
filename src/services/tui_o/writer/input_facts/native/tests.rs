@@ -323,6 +323,24 @@ fn native_9054_fifo_terminal_boundary() {
                 prompt(),
                 close(),
             ],
+            Some(("user", "b")),
+        ),
+        (
+            "unknown input dequeued before the previous turn closed",
+            "first",
+            vec![
+                user("a", "earlier"),
+                empty.clone(),
+                dequeue(),
+                close(),
+                enqueue(),
+                prompt(),
+                close(),
+                queue("enqueue", "later"),
+                dequeue(),
+                user("c", "later"),
+                close(),
+            ],
             None,
         ),
         (
@@ -616,13 +634,13 @@ fn consecutive_refusals_settle_both_joined_prompts() {
 
 #[test]
 fn native_8487_dequeue_preserves_receipted_execution() {
-    for closed in [true, false] {
+    for (closed, queued) in [(true, "first"), (false, "first"), (true, " first ")] {
         let f = Fixture::new();
         let first = f.register_as("first", "first", true);
         let second = f.register("second", "second");
         f.receipt(&first, "u1", "first");
         f.receipt(&second, "u2", "second");
-        f.append(&[queue("enqueue", "first"), user("u1", "first")]);
+        f.append(&[queue("enqueue", queued), user("u1", "first")]);
         if closed {
             f.append(&[close()]);
         }

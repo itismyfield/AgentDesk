@@ -4,7 +4,7 @@ use Disposition::WithdrawnNotExecuted;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stage {
     Waiting,
-    Taken,
+    Taken(u64),
     Attached,
     Running,
     Removed,
@@ -36,38 +36,61 @@ pub(super) struct Member {
     pub(super) row: Option<String>,
 }
 
-pub(super) fn matches_input<B>(
-    inputs: &[Input<'_, B>],
-    at: usize,
-    absorption: bool,
-    command: bool,
-    body: Option<&str>,
-) -> bool {
-    let input = &inputs[at];
-    match (input.stage, absorption, command) {
-        (Stage::Removed, _, _) => false,
-        (_, true, _) => !input.absorbed,
-        (_, _, true) => !input.command,
-        (Stage::Taken | Stage::Attached, ..) => true,
-        (Stage::Running, ..) => false,
-        (Stage::Waiting, ..) => {
-            let Some((queued, prompt)) = input.exact.as_deref().zip(body) else {
-                return false;
-            };
-            input.owner.is_some()
-                && dequeue_key(queued) == dequeue_key(prompt)
-                && !inputs[..at]
-                    .iter()
-                    .any(|i| i.fifo || i.stage == Stage::Taken)
+pub(super) fn finish_taken<B>(inputs: &mut [Input<'_, B>], opened: u64) {
+    for input in inputs {
+        if matches!(input.stage, Stage::Taken(at) if at < opened) {
+            input.stage = Stage::Removed;
         }
     }
+}
+
+pub(super) fn matching_inputs<B>(
+    inputs: &mut [Input<'_, B>],
+    mut candidates: Vec<usize>,
+    absorption: bool,
+    command: bool,
+    prompt: Option<&str>,
+) -> Vec<usize> {
+    let active = |&at: &usize| {
+        let input = &inputs[at];
+        match (input.stage, absorption, command) {
+            (Stage::Removed, _, _) => false,
+            (_, true, _) => !input.absorbed,
+            (_, _, true) => !input.command,
+            (Stage::Taken(_) | Stage::Attached, ..) => true,
+            _ => false,
+        }
+    };
+    if absorption || command || candidates.iter().any(active) {
+        candidates.retain(active);
+        return candidates;
+    }
+
+    let Some(prompt) = prompt.map(dequeue_key) else {
+        return Vec::new();
+    };
+    candidates.retain(|&at| {
+        let input = &inputs[at];
+        input.fifo
+            && input.stage == Stage::Waiting
+            && input.exact.as_deref().map(dequeue_key) == Some(prompt)
+    });
+    if let [at] = candidates.as_slice() {
+        inputs[*at].fifo = false;
+        if inputs
+            .iter()
+            .any(|i| i.exact.is_none() && matches!(i.stage, Stage::Waiting | Stage::Taken(_)))
+        {
+            candidates.clear();
+        }
+    }
+    candidates
 }
 
 pub(super) fn match_dequeue<B>(
     inputs: &mut [Input<'_, B>],
     (body, end): (&str, u64),
     accepts: impl Fn(usize) -> bool,
-    member: &[Option<Member>],
     registered: &[&Registration],
     results: &mut [Option<Evidence>],
 ) -> usize {
@@ -78,11 +101,9 @@ pub(super) fn match_dequeue<B>(
         return 0;
     }
     for stale in inputs[..at].iter_mut().filter(|i| i.fifo) {
-        stale.owner = stale.owner.filter(|&owner| {
-            member[owner].is_none()
-                && results[owner].is_none()
-                && registered[owner].receipts.is_empty()
-        });
+        stale.owner = stale
+            .owner
+            .filter(|&owner| registered[owner].receipts.is_empty());
         settle_removed(stale, end, registered, results, WithdrawnNotExecuted);
         stale.fifo = false;
     }
