@@ -4,7 +4,9 @@ use poise::serenity_prelude as serenity;
 use sqlx::PgPool;
 
 use crate::services::cluster::intake_router_hook::{SessionOwnerResolution, resolve_session_owner};
-use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+use crate::services::cluster::node_registry::{
+    list_worker_nodes, resolve_self_instance_id_without_config,
+};
 use crate::services::discord::host_defer_gate::host_decision_of;
 use crate::services::discord::shared_data::SharedData;
 use crate::services::provider::ProviderKind;
@@ -72,6 +74,11 @@ async fn reject_foreign_session(
         execution_nodes.push(execution.owner.owner_node);
         execution_nodes.extend(execution.location.map(|location| location.execution_node));
     }
+    execution_nodes.retain(|node| *node != herdr_local);
+    if !execution_nodes.is_empty() {
+        let online = online_nodes(pool).await?;
+        execution_nodes.retain(|node| online.contains(node));
+    }
     reject_foreign_owner(&herdr_local, &execution_nodes, CLEAR_INSTRUCTION)?;
     let owner = session_owner(pool, provider, channel, local).await?;
     reject_live_foreign_owner(&owner, local, "세션 초기화를", CLEAR_INSTRUCTION)
@@ -98,19 +105,40 @@ pub(super) async fn check_settings_row_owner(
     reject_foreign_ledger_owner(pool, provider, channel, local, INSTRUCTION).await
 }
 
+async fn online_nodes(pool: &PgPool) -> io::Result<Vec<String>> {
+    let nodes = list_worker_nodes(pool, worker_lease_ttl())
+        .await
+        .map_err(unread_owner)?;
+    Ok(nodes
+        .iter()
+        .filter(|node| {
+            node["status"]
+                .as_str()
+                .is_some_and(|status| status.eq_ignore_ascii_case("online"))
+        })
+        .filter_map(|node| node["instance_id"].as_str().map(str::to_owned))
+        .collect())
+}
+
+fn worker_lease_ttl() -> u64 {
+    crate::config::runtime_config()
+        .cluster
+        .lease_ttl_secs
+        .max(1)
+}
+
 async fn session_owner(
     pool: &PgPool,
     provider: &ProviderKind,
     channel: serenity::ChannelId,
     local: &str,
 ) -> io::Result<SessionOwnerResolution> {
-    let lease_ttl = crate::config::runtime_config().cluster.lease_ttl_secs;
     resolve_session_owner(
         pool,
         provider.as_str(),
         &channel.get().to_string(),
         local,
-        lease_ttl.max(1),
+        worker_lease_ttl(),
         false,
     )
     .await

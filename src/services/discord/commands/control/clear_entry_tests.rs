@@ -2113,6 +2113,8 @@ async fn host_policy_clear_refuses_foreign_canonical_execution_pg() {
     sqlx::query("UPDATE sessions SET identity_kind='discord_channel', discord_token_hash=$2, channel_id=$3, hosted_execution=$4 WHERE session_key=$1")
         .bind(&key).bind(&owner.discord_token_hash).bind(channel.to_string())
         .bind(serde_json::to_value(execution).unwrap()).execute(&rig.pool).await.unwrap();
+    sqlx::query("INSERT INTO worker_nodes (instance_id, status, last_heartbeat_at) VALUES ($1, 'online', NOW())")
+        .bind(&owner.owner_node).execute(&rig.pool).await.unwrap();
     let mailbox = rig.shared().mailbox(channel);
     let before = mailbox.snapshot().await;
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
