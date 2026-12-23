@@ -34,6 +34,7 @@ if [ -n "${ADK_BUILD_TOKEN_HOLDER:-}" ]; then
         exit 73
     fi
 fi
+# --- macOS: always run detached (decouple from the invoking shell/session) ---
 # On macOS the deploy restarts the release dcserver mid-run. When invoked from a
 # tmux/agent session's shell, that restart can perturb the caller and, worse,
 # tie the deploy's lifetime to a session that is itself being restarted. Re-exec
