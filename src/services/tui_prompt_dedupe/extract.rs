@@ -222,6 +222,7 @@ fn claude_absorbed_input(json: &Value) -> Option<ClaudeWriterInput> {
     let prompt = reject_synthetic_claude_user_prompt(extract_content_text(&json["content"])?)?;
     if starts_with_xmlish_tag(&prompt, "event")
         || starts_with_xmlish_tag(&prompt, "cross-session-message")
+        || starts_with_xmlish_tag(&prompt, "agent-message")
     {
         return None;
     }

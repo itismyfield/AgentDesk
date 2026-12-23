@@ -62,16 +62,8 @@ impl TaskCardPayload {
                     };
                     inline::finish(format!("-# 📡 {detail} · {count}회"))
                 } else {
-                    let detail = if !summary.trim().is_empty() {
-                        summary
-                    } else if !result.trim().is_empty() {
-                        result
-                    } else if status.is_empty() {
-                        "Task notification".to_string()
-                    } else {
-                        format!("Task {status}")
-                    };
-                    inline::subtext(card::status_icon(status), &detail)
+                    let (icon, detail) = card::notice_title(status, summary.trim());
+                    inline::subtext(icon, &detail)
                 }
             }
             Self::Subagent(text) if self.is_completion_card() => {

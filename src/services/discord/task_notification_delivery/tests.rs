@@ -12,46 +12,60 @@ use super::*;
 
 #[test]
 fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
-    for (status, summary, expected) in [
-        (
-            "failed",
-            "Background command failed",
-            "-# ❌ Background command failed",
-        ),
-        ("stopped", "", "-# 🛑 Task stopped"),
-        ("completed", "", "-# ✅ Task completed"),
-        (
-            "completed",
-            "&lt;tool-use-id&gt; private",
-            "-# ✅ Task completed",
-        ),
-        ("", "", "-# 📋 Task notification"),
-        (
-            "completed",
-            "Background command &quot;two\nlines&quot; ``` done",
-            "-# ✅ Background command \"two lines\" ` ` ` done",
-        ),
-    ] {
-        let event = TaskCardEvent::from_task_prompt(
+    let event = |status: &str, summary: &str| {
+        TaskCardEvent::from_task_prompt(
             4912,
             "claude",
             "fixture",
             &format!(
                 "<task-notification><task-id>one</task-id><status>{status}</status><summary>{summary}</summary></task-notification>"
             ),
-        );
-        assert_eq!(event.footer_only_marker_content(), expected);
-    }
-    let event = TaskCardEvent::from_task_prompt(
-        4912,
-        "claude",
-        "fixture",
-        &format!(
-            "<task-notification><status>failed</status><summary>{}</summary></task-notification>",
-            "🦀".repeat(3000),
+        )
+    };
+    for (status, summary, expected) in [
+        (
+            "failed",
+            "Background command failed",
+            "-# ❌ Background command failed",
         ),
-    );
-    let marker = event.footer_only_marker_content();
+        (
+            "completed",
+            r#"Background command "빌드" completed (exit code 0)"#,
+            "-# ✅ 끝남 · 빌드",
+        ),
+        ("stopped", "", "-# 🛑 작업 멈춤"),
+        ("completed", "", "-# ✅ 작업 완료"),
+        (
+            "completed",
+            "&lt;tool-use-id&gt; private",
+            "-# ✅ 작업 완료",
+        ),
+        ("", "", "-# 📋 작업 알림"),
+        (
+            "completed",
+            "Background command &quot;two\nlines&quot; ``` done",
+            "-# ✅ Background command \"two lines\" ` ` ` done",
+        ),
+    ] {
+        assert_eq!(
+            event(status, summary).footer_only_marker_content(),
+            expected
+        );
+    }
+    for (code, expected) in [
+        (1, "❌ 실패 · 빌드 (코드 1)"),
+        (139, "❌ 실패 · 빌드 (코드 139)"),
+        (130, "🛑 멈춤 · 빌드"),
+        (137, "🛑 멈춤 · 빌드"),
+        (143, "🛑 멈춤 · 빌드"),
+        (144, "🛑 멈춤 · 빌드"),
+    ] {
+        let summary = format!(r#"Background command "빌드" failed with exit code {code}"#);
+        let event = event("failed", &summary);
+        assert_eq!(event.footer_only_marker_content(), format!("-# {expected}"));
+        assert_eq!(event.payload.render(1), format!("-# {expected}"));
+    }
+    let marker = event("failed", &"🦀".repeat(3000)).footer_only_marker_content();
     assert!(marker.starts_with("-# ❌ "));
     assert_eq!(marker.lines().count(), 1);
     assert!(marker.chars().count() <= 603);
