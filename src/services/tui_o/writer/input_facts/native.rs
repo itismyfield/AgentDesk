@@ -192,6 +192,7 @@ mod projection {
     mod fold;
     mod membership;
     use super::*;
+    use crate::services::agent_protocol::claude_record::OpenPrompts;
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
@@ -225,6 +226,7 @@ mod projection {
         Closed {
             range: (u64, u64),
             aborted: bool,
+            partial_refusal: Option<String>,
         },
     }
     struct Fact {
@@ -244,6 +246,7 @@ mod projection {
         facts: Vec<Fact>,
         local_command: super::super::LocalCommand,
         tracker: TurnTracker,
+        prompts: OpenPrompts,
         awaiting_first_reply: Option<usize>,
         state: super::super::TurnState,
         through: u64,
@@ -291,6 +294,7 @@ mod projection {
             facts: Vec::new(),
             local_command: Default::default(),
             tracker: TurnTracker::starting_at(0),
+            prompts: OpenPrompts::default(),
             awaiting_first_reply: None,
             state: super::super::TurnState::Idle,
             through: offset,
@@ -346,20 +350,21 @@ mod projection {
                         .is_some_and(|blocks| {
                             blocks.iter().any(|block| block["type"] == "tool_use")
                         });
-                let facts = if summary {
-                    Vec::new()
+                let (facts, partial) = if summary {
+                    (Vec::new(), None)
                 } else if completed_reply
                     && value["message"]["content"]
                         .as_array()
                         .is_some_and(Vec::is_empty)
                 {
-                    vec![RecordFact::Assistant]
+                    (vec![RecordFact::Assistant], None)
                 } else {
                     super::super::scoped_facts(
                         &projection.binding,
                         &projection.state,
                         &value,
                         &mut projection.local_command,
+                        &mut projection.prompts,
                         record.start == 0,
                     )
                 };
@@ -379,7 +384,7 @@ mod projection {
                 alternate_end |= abnormal;
                 let range = (record.start, record.end);
                 projection
-                    .read_value(range, &value, &record.line, facts)
+                    .read_value(range, &value, &record.line, facts, partial)
                     .ok()?;
                 let edges = projection
                     .facts
@@ -453,6 +458,7 @@ mod projection {
                     facts: Vec::new(),
                     local_command: Default::default(),
                     tracker: TurnTracker::starting_at(0),
+                    prompts: OpenPrompts::default(),
                     awaiting_first_reply: None,
                     state: super::super::TurnState::Unknown,
                     through: 0,
@@ -540,6 +546,7 @@ mod projection {
                 boundaries: vec![Edge::Closed {
                     range: raw.range(),
                     aborted: raw.aborted,
+                    partial_refusal: None,
                 }],
                 receipt: None,
                 notice_absorption: None,
@@ -679,14 +686,15 @@ mod projection {
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
-            let facts = super::super::scoped_facts(
+            let (facts, partial) = super::super::scoped_facts(
                 &self.binding,
                 &self.state,
                 &value,
                 &mut self.local_command,
+                &mut self.prompts,
                 range.0 == 0,
             );
-            self.read_value(range, &value, line, facts)
+            self.read_value(range, &value, line, facts, partial)
         }
         fn read_value(
             &mut self,
@@ -694,6 +702,7 @@ mod projection {
             value: &Value,
             line: &[u8],
             facts: Vec<RecordFact>,
+            partial: Option<String>,
         ) -> Result<(), String> {
             let row = row_key(value);
             let mut boundaries = Vec::new();
@@ -736,6 +745,11 @@ mod projection {
                 };
                 if let Some(next) = next {
                     match &next {
+                        _ if partial.is_some() => boundaries.push(Edge::Closed {
+                            range,
+                            aborted: true,
+                            partial_refusal: partial.clone(),
+                        }),
                         super::super::TurnState::Open { native_turn_id } => {
                             boundaries.push(Edge::Opened {
                                 range,
@@ -746,6 +760,7 @@ mod projection {
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, value),
+                                partial_refusal: None,
                             })
                         }
                         _ => {}

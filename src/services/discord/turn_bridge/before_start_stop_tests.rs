@@ -136,6 +136,7 @@ pub(super) async fn actual_fresh_exit(
                     system_prompt: None,
                     model: None,
                     effort: None,
+                    fast_mode: None,
                     hook_endpoint: None,
                     cancel: Some(actor.clone()),
                 },

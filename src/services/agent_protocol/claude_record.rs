@@ -101,6 +101,22 @@ impl<'a> ClaudeRecord<'a> {
             .or_else(|| self.raw["session_id"].as_str())
     }
 
+    pub(crate) fn api_refusal(self) -> bool {
+        crate::services::tui_o::shadow::identity::claude_response::api_refusal(self.raw)
+    }
+
+    pub(crate) fn refusal(self) -> bool {
+        self.api_refusal() || (self.kind == ClaudeKind::Refusal && !self.sidechain)
+    }
+
+    pub(crate) fn refuses(self, prompt: &str, session: Option<&str>) -> bool {
+        self.refusal()
+            && session
+                .zip(self.session_id())
+                .is_none_or(|(prompt, row)| prompt == row)
+            && (self.kind != ClaudeKind::Refusal || self.raw["refusedUserMessageUuid"] == prompt)
+    }
+
     pub(crate) fn compatible_user_role(self) -> bool {
         self.message["role"]
             .as_str()
@@ -118,6 +134,46 @@ impl<'a> ClaudeRecord<'a> {
         self.blocks()
             .iter()
             .filter(move |block| block["type"] == kind)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OpenPrompts {
+    open: Vec<(String, Option<String>)>,
+    companion_due: bool,
+}
+
+impl OpenPrompts {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    pub(crate) fn first(&self) -> Option<&str> {
+        self.open.first().map(|(id, _)| id.as_str())
+    }
+
+    pub(crate) fn refused(&mut self, row: ClaudeRecord<'_>) -> Option<String> {
+        if row.sidechain {
+            return None;
+        }
+        if row.turn_end() {
+            *self = Self::default();
+        } else if let Some(prompt) = row.prompt_id() {
+            let session = row.session_id().map(str::to_owned);
+            self.open.push((prompt.to_owned(), session));
+            self.companion_due = false;
+        } else if row.refusal() {
+            let companion = std::mem::replace(&mut self.companion_due, !row.api_refusal());
+            if companion && row.api_refusal() {
+                return None;
+            }
+            let at = self
+                .open
+                .iter()
+                .rposition(|(prompt, session)| row.refuses(prompt, session.as_deref()))?;
+            return Some(self.open.remove(at).0);
+        }
+        None
     }
 }
 

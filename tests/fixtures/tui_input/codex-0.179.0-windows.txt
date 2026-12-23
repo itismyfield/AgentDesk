@@ -1,0 +1,151 @@
+=== approval
+
+  >_ OpenAI Codex (v0.179.0)
+     /fixture
+
+
+› please runcmd
+
+
+    ▸ Running touch /tmp/fixture-approval
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Would you like to run the following command?
+
+  Environment: local
+
+  Reason: Allow creating the fixture file?
+
+  $ touch /tmp/fixture-approval
+
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `touch /tmp/fixture-approval` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel
+=== trust
+
+  Folder access
+  /fixture
+
+  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings
+  can run code automatically, even without a model request. Continue only if you trust these files. Your trust
+  decision will be saved.
+
+› 1. Trust and continue
+  2. Back to Agent Command Center
+
+  enter continue · esc back · ^c quit
+=== idle
+
+  >_ OpenAI Codex (v0.179.0)
+     /fixture
+
+
+› please runcmd
+
+
+▸ Worked for 5s • 23:00
+
+✔ You approved codex to run touch /tmp/fixture-approval this time
+
+• FIXTURE_DONE
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6-Sol medium fast · /fixture · please runcmd
+  ← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view
+=== busy
+
+  >_ OpenAI Codex (v0.179.0)
+     /fixture
+
+
+› please runcmd
+
+
+▸ Worked for 5s • 23:00
+
+✔ You approved codex to run touch /tmp/fixture-approval this time
+
+• FIXTURE_DONE
+
+
+› slowturn
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+◦ Working (1s • esc to interrupt)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6-Sol medium fast · /fixture · please runcmd
+  ← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view

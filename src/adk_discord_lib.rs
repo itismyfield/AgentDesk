@@ -294,6 +294,7 @@ pub mod services {
             pub const RESTORE_END: &str = "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
         }
         pub mod routine_presentation;
+        pub mod safety_refusal_card;
         pub mod semantic_boundaries;
         pub mod session_banner;
         pub mod session_canonical_identity;
@@ -308,6 +309,7 @@ pub mod services {
         pub mod skills_scan;
         pub mod status_panel_orphan_store;
         pub mod status_panel_singleton_store;
+        pub mod subagent_events;
         pub mod task_notification_delivery;
         pub mod task_supervisor;
         pub mod terminal_delivery_custody;

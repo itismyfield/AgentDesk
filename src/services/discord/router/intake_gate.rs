@@ -134,7 +134,9 @@ pub(in crate::services::discord) async fn handle_event(
                 .as_message_component()
                 .filter(|component| component.guild_id.is_some())
             {
-                if component_events::handle_component_if_applicable(ctx, component, data).await? {
+                if super::message_handler::handle_refusal_choice(ctx, component, data).await?
+                    || component_events::handle_component_if_applicable(ctx, component, data).await?
+                {
                     return Ok(());
                 }
                 if super::super::commands::is_node_picker_custom_id(&component.data.custom_id) {
@@ -198,6 +200,12 @@ pub(in crate::services::discord) async fn handle_event(
             } else {
                 "no_thread_proof"
             });
+            #[cfg(unix)]
+            if let Some(parent) = forum
+                && super::super::subagent_card::has_output_starter(ctx, parent, new_message.channel_id).await
+            {
+                return Ok(());
+            }
             let decision = Span::start(message, "decision_forum");
             let consumed = super::super::decisions::ingress::consumes(
                 ctx,
@@ -958,11 +966,11 @@ pub(in crate::services::discord) async fn handle_event(
                     checkpoint();
                 }
             } else if settle_checkpoint {
-                super::dispatch_live_text_intake(&deps, submission, checkpoint)
+                super::dispatch_live_text_intake(&deps, submission, Box::new(checkpoint))
                     .instrument(trace)
                     .await?;
             } else if o_selected {
-                super::intake_dispatch::dispatch_o_hold_intake(&deps, submission, checkpoint)
+                super::intake_dispatch::dispatch_o_hold_intake(&deps, submission, Box::new(checkpoint))
                     .instrument(trace)
                     .await?;
             } else {

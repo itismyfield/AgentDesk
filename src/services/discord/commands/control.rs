@@ -619,7 +619,7 @@ async fn clear_channel_session_state_with_audit(
                 report
             }
         };
-        return clear_teardown::finish(channel_id.get(), report).await;
+        return clear_teardown::finish(shared, channel_id, report).await;
     }
     let mut report = ClearReport {
         channel_id: channel_id.get(),
@@ -664,7 +664,7 @@ async fn clear_channel_session_state_with_audit(
         ))
         .await
     {
-        return clear_teardown::finish(channel_id.get(), report).await;
+        return clear_teardown::finish(shared, channel_id, report).await;
     }
     if let Some(audit) = audit.as_deref_mut() {
         // Stage only in-memory target info before queue discard so a sessions lock cannot block clear.
@@ -728,7 +728,7 @@ async fn clear_channel_session_state_with_audit(
     .await;
 
     drop(first_pause);
-    clear_teardown::finish(channel_id.get(), report).await
+    clear_teardown::finish(shared, channel_id, report).await
 }
 
 /// /stop — Cancel in-progress AI request
