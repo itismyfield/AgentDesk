@@ -7,14 +7,54 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
-use serenity::{CreateEmbed, CreateEmbedFooter, CreateMessage};
+use serenity::{ButtonStyle, CreateActionRow, CreateButton, CreateMessage};
 use sha2::{Digest, Sha256};
 
 /// Discord rejects a longer nonce.
 const NONCE_LEN: usize = 25;
-/// Discord's embed footer limit, which the note and marker share.
-const FOOTER_MAX_CHARS: usize = 2048;
-const REPOST_NOTE: &str = "재확인 후 추가 전달";
+const MAX_NOTE_CHARS: usize = 2048;
+pub const REPOST_NOTE: &str = "재확인 후 추가 전달";
+const BUTTON_PREFIX: &str = "adk:repost:v1:";
+
+fn is_repost_nonce(text: &str) -> bool {
+    text.len() == NONCE_LEN
+        && text.strip_prefix('r').is_some_and(|hash| {
+            hash.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+pub(crate) fn names_a_piece(footer: &str) -> bool {
+    footer
+        .strip_prefix(REPOST_NOTE)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .is_some_and(is_repost_nonce)
+}
+
+pub fn component_footer(
+    components: &serde_json::Value,
+    received_nonce: Option<&str>,
+) -> Option<String> {
+    let button = components
+        .as_array()?
+        .iter()
+        .flat_map(|row| row["components"].as_array().into_iter().flatten())
+        .find(|item| {
+            item["label"] == REPOST_NOTE
+                || item["custom_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(BUTTON_PREFIX))
+        })?;
+    let nonce = button["custom_id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix(BUTTON_PREFIX))
+        .filter(|nonce| is_repost_nonce(nonce))
+        .filter(|nonce| received_nonce.is_none_or(|received| received == *nonce));
+    Some(match nonce {
+        Some(nonce) => format!("{REPOST_NOTE} {nonce}"),
+        None => REPOST_NOTE.to_owned(),
+    })
+}
 
 /// The identifiers every send of one piece carries: the full marker, and a nonce derived from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +67,7 @@ impl RepostIds {
     /// `None` when the marker cannot travel intact; there is no re-post without one.
     pub fn for_piece(marker: &str) -> Option<Self> {
         let footer_chars = REPOST_NOTE.chars().count() + 1 + marker.chars().count();
-        if marker.trim().is_empty() || footer_chars > FOOTER_MAX_CHARS {
+        if marker.trim().is_empty() || footer_chars > MAX_NOTE_CHARS {
             return None;
         }
         let mut nonce = String::from("r");
@@ -42,8 +82,21 @@ impl RepostIds {
         &self.nonce
     }
 
-    pub(crate) fn marker(&self) -> &str {
-        &self.marker
+    pub(crate) fn names(&self, footer: &str) -> bool {
+        [&self.marker, &self.nonce].into_iter().any(|id| {
+            footer
+                .strip_suffix(id.as_str())
+                .is_some_and(|rest| rest.ends_with(' '))
+        })
+    }
+
+    fn button(&self) -> CreateActionRow {
+        CreateActionRow::Buttons(vec![
+            CreateButton::new(format!("{BUTTON_PREFIX}{}", self.nonce))
+                .label(REPOST_NOTE)
+                .style(ButtonStyle::Secondary)
+                .disabled(true),
+        ])
     }
 }
 
@@ -92,7 +145,6 @@ impl RepostEnvelope {
         Self::additional(channel, content, ids)
     }
 
-    /// A re-post: the same content and nonce, with the note and marker in an embed footer.
     pub(crate) fn additional(channel: u64, content: String, ids: RepostIds) -> Self {
         Self {
             additional: true,
@@ -108,6 +160,7 @@ impl RepostEnvelope {
         let nonce = serenity::model::channel::Nonce::String(self.ids.nonce.clone());
         let message = CreateMessage::new()
             .content(self.content.clone())
+            .flags(crate::services::discord_http::NO_LINK_PREVIEWS)
             .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions())
             .nonce(nonce)
             .enforce_nonce(true);
@@ -121,11 +174,11 @@ impl RepostEnvelope {
             ),
             None => message,
         };
-        if !self.additional {
-            return message;
+        if self.additional {
+            message.components(vec![self.ids.button()])
+        } else {
+            message
         }
-        let footer = format!("{REPOST_NOTE} {}", self.ids.marker);
-        message.embed(CreateEmbed::new().footer(CreateEmbedFooter::new(footer)))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -135,11 +188,7 @@ impl RepostEnvelope {
 
     /// A re-post counts as identified only when the created message kept its marker.
     pub(crate) fn carries_marker(&self, created: &CreatedMessage) -> bool {
-        !self.additional
-            || created
-                .footers
-                .iter()
-                .any(|footer| footer.ends_with(&self.ids.marker))
+        !self.additional || created.footers.iter().any(|footer| self.ids.names(footer))
     }
 }
 

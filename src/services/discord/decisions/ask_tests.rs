@@ -333,7 +333,10 @@ mod forum {
     ) -> Response {
         let mut forum = mock.lock().unwrap();
         let clears = body.get("content").is_some_and(Value::is_null);
-        if body["flags"] == 1 << 15 && !forum.messages[0].2.is_empty() && !clears {
+        if body["flags"].as_u64().unwrap_or_default() & (1 << 15) != 0
+            && !forum.messages[0].2.is_empty()
+            && !clears
+        {
             return refused(StatusCode::BAD_REQUEST);
         }
         forum.messages[0].2.clear();
@@ -944,7 +947,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 )));
             }
             let message = &forum.initial;
-            assert_eq!(message["flags"], 1 << 15);
+            assert_eq!(message["flags"], (1 << 15) | 4);
             assert!(message.get("content").is_none());
             assert_eq!(message["components"][0]["type"], 17);
             let parts = &message["components"][0]["components"];
@@ -1353,7 +1356,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             let forum = rig.mock.lock().unwrap();
             assert!(forum.initial.get("content").is_none());
             assert_eq!(forum.starter.get("content"), Some(&Value::Null));
-            assert_eq!(forum.starter["flags"], 1 << 15);
+            assert_eq!(forum.starter["flags"], (1 << 15) | 4);
             assert_eq!(forum.messages[0].2, "");
             assert_eq!((forum.archived, forum.locked), (true, true));
         }

@@ -114,6 +114,8 @@ pub struct TranscriptSource {
     pub user_text: String,
     pub started_at: String,
     pub channel_context: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_usage_profile: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
