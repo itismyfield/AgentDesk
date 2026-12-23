@@ -5,7 +5,7 @@ use tower::ServiceExt;
 
 use crate::services::discord::host_teardown_fixture_test_host::runtime;
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, channel_key, nameless_turn, seed, turn_kept,
+    Stored, busy_turn, channel_key, seed, turn_kept,
 };
 
 async fn post_repair(
@@ -66,7 +66,7 @@ async fn stale_mailbox_repair_refuses_live_actor_without_execution_end_proof_pg(
         .await
         .unwrap();
         let before = session_status(&pool, &key).await;
-        let token = nameless_turn(&shared, channel).await;
+        let token = busy_turn(&shared, channel, &name).await;
         let (status, json) = post_repair(registry.clone(), &pool, channel).await;
         let case = format!("{stored:?} {json}");
         assert_eq!(status, StatusCode::CONFLICT, "{case}");

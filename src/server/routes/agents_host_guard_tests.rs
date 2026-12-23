@@ -306,7 +306,7 @@ async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (pg_db, pool) = postgres().await;
     let agent = "turn-agent";
-    let channel = 1_479_671_303_006_000_000;
+    let channel: u64 = 1_479_671_303_006_000_000;
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         agent,
