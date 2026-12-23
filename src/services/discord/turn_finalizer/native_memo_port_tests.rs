@@ -797,24 +797,28 @@ mod ticketless_run {
         rig.close().await;
     }
 
-    #[tokio::test]
-    async fn an_answer_after_sixteen_mebibytes_of_progress_is_stored_pg() {
+    async fn large_run_is_stored(
+        channel: u64,
+        input: &str,
+        (progress, open_for): (&[usize], i64),
+        reply: &str,
+    ) {
         let rig = Rig::new().await;
         let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
         let shared = rig.boot(1);
-        let channel = 10_376_004;
         let (fixture, mut script, _) =
             joined_turn(&shared, &pool, &dir, (channel, channel + 1)).await;
         script.own();
-        script.notice("long");
-        for second in 0..17 {
+        script.row(json!({"type":"user", "uuid":"long", "message":{"content":input}}));
+        for (second, size) in progress.iter().enumerate() {
             script.row(json!({
                 "type":"progress", "uuid":format!("progress-{second}"),
                 "parentToolUseID":"toolu_long", "data":{"type":"bash_progress", "output":"",
-                    "fullOutput":"x".repeat(1 << 20), "elapsedTimeSeconds":second}
+                    "fullOutput":"x".repeat(*size), "elapsedTimeSeconds":second}
             }));
         }
-        script.answer("long-answer", "long reply");
+        script.rows += open_for;
+        script.answer("long-answer", reply);
         script.close();
         let mut capture = SupplyCapture::new(&fixture, &dir.join("long-writer"), true);
         for _ in 0..20 {
@@ -822,10 +826,42 @@ mod ticketless_run {
         }
         let turn = format!("claude-run:{channel}:long");
         poll_until_stored(&mut capture, &shared, &pool, &turn).await;
-        let rows = stored(&pool).await;
-        let row = rows.iter().find(|row| row.0 == turn).unwrap();
-        assert_eq!((row.1.as_str(), row.2.as_str()), ("", "long reply"));
+        let (stored_input, stored_reply, whole): (String, String, String) = sqlx::query_as(
+            "SELECT user_message, assistant_message, events_json->0->>'content'
+             FROM session_transcripts WHERE turn_id = $1",
+        )
+        .bind(&turn)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let searched = |text: &str| text[..text.len().min(128 * 1024)].to_string();
+        assert!(stored_input == searched(input) && stored_reply == searched(reply));
+        assert!(whole == reply, "the event keeps the whole reply");
         rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_after_sixteen_mebibytes_of_progress_is_stored_pg() {
+        large_run_is_stored(10_376_004, "input", (&[1 << 20; 17], 0), "reply").await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_after_a_row_over_the_partial_limit_is_stored_pg() {
+        large_run_is_stored(10_376_006, "input", (&[33 << 19], 0), "reply").await;
+    }
+
+    #[tokio::test]
+    async fn more_words_than_the_search_column_takes_are_stored_pg() {
+        let words = |mark: &str| {
+            let words: Vec<_> = (0..60_000).map(|n| format!("{mark}{n}")).collect();
+            words.join(" ")
+        };
+        large_run_is_stored(10_376_007, &words("i"), (&[], 0), &words("r")).await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_thirty_days_after_its_run_opened_is_stored_pg() {
+        large_run_is_stored(10_376_008, "input", (&[], 30 * 86_400), "reply").await;
     }
 
     #[tokio::test]
