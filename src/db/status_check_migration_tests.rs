@@ -425,18 +425,20 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every migration after 0161 needs its own migrations/postgres/expectations/<version>.json"
     );
-    let kakao_index_version = 177;
-    Migrator::with_migrations(
-        embedded
-            .iter()
-            .filter(|m| m.version <= kakao_index_version)
-            .cloned()
-            .collect(),
-    )
-    .run(&pool)
-    .await
-    .unwrap();
-    assert_schema_objects(&pool, kakao_index_version, &expected[&kakao_index_version]).await;
+    let intermediate_versions = [177, 208];
+    for version in intermediate_versions {
+        Migrator::with_migrations(
+            embedded
+                .iter()
+                .filter(|m| m.version <= version)
+                .cloned()
+                .collect(),
+        )
+        .run(&pool)
+        .await
+        .unwrap();
+        assert_schema_objects(&pool, version, &expected[&version]).await;
+    }
 
     postgres::migrate(&pool).await.unwrap();
     let after = sqlx::query_as::<_, MigrationRow>(RECORDS)
@@ -456,7 +458,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         assert_eq!(row.1.as_slice(), migration.checksum.as_ref());
     }
     for (version, objects) in &expected {
-        if *version != kakao_index_version {
+        if !intermediate_versions.contains(version) {
             assert_schema_objects(&pool, *version, objects).await;
         }
     }
