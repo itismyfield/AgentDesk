@@ -168,7 +168,6 @@ github:
   sync_interval_minutes: 0
 data:
   dir: "{data}"
-  db_name: "test.sqlite"
 database:
   enabled: true
 "#,
