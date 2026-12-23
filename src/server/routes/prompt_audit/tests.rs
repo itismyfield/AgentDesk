@@ -188,8 +188,7 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('audit-fixture','Fixture','claude','400642'), ('canon-fixture','Canon','claude','400643'), ('agy-fixture','ACP','antigravity','400645')")
         .execute(&pool).await.unwrap();
     let mut saved = snapshot();
-    let guide =
-        "[AgentDesk Runtime Guide]\n안내 🧭: sendfile --key fixture-runtime-key\n[... truncated]";
+    let guide = "<adk:runtime-guide>\n[AgentDesk Runtime Guide]\n안내 🧭: sendfile --key fixture-runtime-key\n[... truncated]\n</adk:runtime-guide>";
     saved.system_prompt = saved.system_prompt.replace(
         "[Memento anchor context]",
         &format!("{guide}\n\n[Memento anchor context]"),
@@ -285,7 +284,7 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
         ("role_prompt", "canon_file", json!("agents/role.prompt.md"), "Role guidance.", 0),
         ("review_rules", "conditional", Value::Null, "[Review Rules]\nTest the result.", 0),
         ("runtime", "runtime", Value::Null, "\n\nOrdinary instructions.\nAPI_TOKEN=*** --key ***\n\n", 2),
-        ("agentdesk_runtime_guide", "runtime", json!("prompts/agentdesk-runtime-guide.md"), "[AgentDesk Runtime Guide]\n안내 🧭: sendfile --key ***\n[... truncated]", 1),
+        ("agentdesk_runtime_guide", "runtime", json!("prompts/agentdesk-runtime-guide.md"), "<adk:runtime-guide>\n[AgentDesk Runtime Guide]\n안내 🧭: sendfile --key ***\n[... truncated]\n</adk:runtime-guide>", 1),
         ("memento_anchors", "memento", Value::Null, memento, 1),
     ]
     .into_iter()
@@ -299,7 +298,7 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     let mut ambiguous = saved.clone();
     ambiguous
         .system_prompt
-        .push_str("\n\n[AgentDesk Runtime Guide]\nUnrelated text.");
+        .push_str("\n\n<adk:runtime-guide>\n[AgentDesk Runtime Guide]\nUnrelated text.");
     let ambiguous_response = to_value(projection::prompt_response(
         "audit-fixture",
         &ProviderKind::Claude,
