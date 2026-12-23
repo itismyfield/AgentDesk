@@ -13,6 +13,8 @@ use serde_json::Value;
 #[cfg(unix)]
 mod codex;
 #[cfg(unix)]
+mod enqueued;
+#[cfg(unix)]
 mod receipt;
 #[cfg(unix)]
 pub(crate) mod receipt_note;
@@ -68,6 +70,72 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
             }
         }
         "user" => body(&value["message"]["content"]).map(QueueRecord::Prompt),
+        _ => None,
+    }
+}
+
+pub(super) fn exact_body(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) if !blocks.is_empty() => blocks
+            .iter()
+            .map(|b| (b["type"] == "text").then(|| b["text"].as_str()).flatten())
+            .collect::<Option<Vec<_>>>()
+            .map(|texts| texts.join("\n")),
+        _ => None,
+    }
+}
+
+pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {
+    if ["isMeta", "isSidechain"].iter().any(|k| value[*k] == true) {
+        return None;
+    }
+    let (kind, body) = match value["type"].as_str()? {
+        "user" => ("user", exact_body(&value["message"]["content"])?),
+        "queue-operation" if value["operation"] == "enqueue" => {
+            ("enqueue", exact_body(&value["content"])?)
+        }
+        "queue-operation" if value["operation"] == "remove" && value.get("reason").is_none() => {
+            ("remove", exact_body(&value["content"])?)
+        }
+        "attachment"
+            if value["attachment"]["type"] == "queued_command"
+                && value["attachment"]["commandMode"] == "prompt"
+                && (value["attachment"]["origin"]["kind"] == "human"
+                    || value["attachment"].get("origin").is_none()) =>
+        {
+            ("command", exact_body(&value["attachment"]["prompt"])?)
+        }
+        _ => return None,
+    };
+    let row = if matches!(kind, "enqueue" | "remove") {
+        ""
+    } else {
+        value["uuid"].as_str().filter(|r| !r.is_empty())?
+    };
+    Some((kind, row, body))
+}
+
+fn dequeue_key(body: &str) -> &str {
+    crate::services::claude_tui::busy_inject::pasted_inner(body).unwrap_or(body)
+}
+
+pub(super) fn dequeue_target<I>(
+    inputs: &[I],
+    body: &str,
+    queued: impl Fn(&I) -> bool,
+    exact: impl Fn(&I) -> Option<&str>,
+) -> Option<usize> {
+    let body = dequeue_key(body);
+    if dequeue_key(exact(inputs.first()?)?) == body {
+        return Some(0);
+    }
+    let mut possible = inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| queued(i) && exact(i).is_none_or(|key| dequeue_key(key) == body));
+    match (possible.next(), possible.next()) {
+        (Some((at, i)), None) if exact(i).is_some() => Some(at),
         _ => None,
     }
 }

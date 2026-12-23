@@ -1,6 +1,8 @@
 //! The reference fold the native-input tests and upper-crate finalizer tests compare against (KRX-TS).
 //! The unit tests in `tests` import it from here.
 
+use super::super::dequeue_text;
+use super::enqueued::{Input, Member, PendingMembership, Stage, match_dequeue, settle_removed};
 use super::*;
 
 impl Evidence {
@@ -31,41 +33,7 @@ impl Evidence {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    Waiting,
-    Taken,
-    Attached,
-    Running,
-    Removed,
-}
-struct Input {
-    body: Option<String>,
-    owner: Option<usize>,
-    start: u64,
-    stage: Stage,
-    fifo: bool,
-    command: bool,
-    absorbed: bool,
-    absorbed_range: Option<(u64, u64)>,
-    pending: Option<PendingMembership>,
-}
-
-#[derive(Clone)]
-struct PendingMembership {
-    range: (u64, u64),
-    row: Option<String>,
-}
-
-#[derive(Clone)]
-struct Member {
-    absorbed_range: Option<(u64, u64)>,
-    run: Run,
-    range: (u64, u64),
-    row: Option<String>,
-}
-
-impl Input {
+impl Input<'_, Option<String>> {
     fn holds(&self, body: &str) -> bool {
         self.body
             .as_deref()
@@ -100,7 +68,7 @@ pub(crate) fn analyze_batch(
         .iter()
         .filter(|r| r.candidate && r.matches(binding))
         .collect();
-    let mut inputs: Vec<Input> = vec![];
+    let mut inputs: Vec<Input<'_, Option<String>>> = vec![];
     let mut run: Option<Run> = None;
     let mut last_boundary = 0;
     let mut member: Vec<Option<Member>> = vec![None; registered.len()];
@@ -108,7 +76,7 @@ pub(crate) fn analyze_batch(
     let mut ambiguous = vec![false; registered.len()];
     let mut barriers = vec![None; registered.len()];
     let mut unmatched_dequeue = false;
-    for record in records {
+    for (index, record) in records.iter().enumerate() {
         if let Some(QueueRecord::Prompt(body)) = classify_queued_record(&record.value)
             && record.value["isMeta"] != true
             && record.value["isCompactSummary"] != true
@@ -268,6 +236,7 @@ pub(crate) fn analyze_batch(
                         .filter(|r| matches!(classify_queued_record(&r.value), Some(QueueRecord::Enqueue(Some(ref b))) if same_body(b, body))).count() == 1
                 }));
                 inputs.push(Input {
+                    exact: dequeue_text(&record.value).map(Into::into),
                     body,
                     owner,
                     start: record.range.0,
@@ -280,7 +249,24 @@ pub(crate) fn analyze_batch(
                 });
             }
             QueueRecord::Dequeue => {
-                if let Some(input) = inputs.iter_mut().find(|input| input.fifo) {
+                if let Some(head) = inputs.iter().position(|i| i.fifo) {
+                    let mut taken = head;
+                    if let Some(next) = records.get(index + 1)
+                        && next.range.0 == record.range.1
+                        && next.value["type"] == "user"
+                        && let Some(body) = dequeue_text(&next.value)
+                    {
+                        let accepts = |owner: usize| accepts_row(registered[owner], &next.value);
+                        taken += match_dequeue(
+                            &mut inputs[head..],
+                            (&body, next.range.1),
+                            accepts,
+                            &member,
+                            &registered,
+                            &mut results,
+                        );
+                    }
+                    let input = &mut inputs[taken];
                     input.fifo = false;
                     if input.stage == Stage::Waiting {
                         input.stage = Stage::Taken;
@@ -431,6 +417,7 @@ pub(crate) fn analyze_batch(
                     && run.is_none()
                 {
                     inputs.push(Input {
+                        exact: None,
                         body: Some(body.clone()),
                         owner: Some(owner),
                         start: record.range.0,
@@ -492,7 +479,7 @@ pub(crate) fn analyze_batch(
 fn exact_frame(registration: &Registration, value: &Value) -> bool {
     value["isMeta"] != true
         && value["isSidechain"] != true
-        && receipt::exact_body(&value["content"]).is_some_and(|body| {
+        && exact_body(&value["content"]).is_some_and(|body| {
             receipt::exact_hashes(&body).contains(&registration.exact_frame_hash)
         })
 }
@@ -515,29 +502,4 @@ fn accepts_row(registration: &Registration, value: &Value) -> bool {
         || value["uuid"]
             .as_str()
             .is_some_and(|uuid| registration.receipts.iter().any(|known| known == uuid))
-}
-
-fn settle_removed(
-    input: &mut Input,
-    end: u64,
-    registered: &[&Registration],
-    results: &mut [Option<Evidence>],
-    disposition: Disposition,
-) {
-    if let Some(owner) = input.owner {
-        results[owner] = Some(Evidence {
-            namespace: registered[owner].namespace.clone(),
-            ticket: registered[owner].ticket.clone(),
-            run: None,
-            range: (input.start, end),
-            absorbed_range: None,
-            membership_range: None,
-            membership_row: None,
-            closer_range: None,
-            disposition,
-            supersedes: None,
-            raw: None,
-        });
-    }
-    input.stage = Stage::Removed;
 }

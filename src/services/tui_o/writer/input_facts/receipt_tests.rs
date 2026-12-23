@@ -231,3 +231,71 @@ fn an_absorption_after_a_close_is_owed_until_its_turn_opens() {
     let ran = closed_with(&[&rows[..], &next[..]].concat());
     assert_eq!((ran.pending_receipt(), ran.owed_inputs()), (false, 0));
 }
+
+#[test]
+fn a_dequeue_pairs_only_with_one_adjacent_exact_prompt_across_polls() {
+    for (pending, busy, prompt, owed) in [
+        (vec!["lost", "answer", "later"], false, "answer", 1),
+        (vec!["lost", "answer", "later"], true, "answer", 1),
+        (
+            vec!["lost", "answer", "later"],
+            true,
+            "<pasted_content id=\"abcd\">\nanswer\n</pasted_content id=\"abcd\">",
+            1,
+        ),
+        (vec!["lost", "answer", "answer"], false, "answer", 2),
+        (vec!["answer", "answer", "later"], false, "answer", 2),
+        (vec!["lost", " answer ", "later"], false, "answer", 2),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (path, mut facts) = reader(&root);
+        let first = pending[0];
+        let mut rows: Vec<_> = pending.into_iter().map(enqueue).collect();
+        if busy {
+            rows.insert(0, user("previous", "ongoing"));
+        }
+        rows.push(queue("dequeue", None, None));
+        append(&path, &rows);
+        facts.poll(u64::MAX).unwrap();
+        assert_eq!(facts.owed_inputs(), 3);
+        append(&path, &[user("right", prompt), idle()]);
+        facts.poll(u64::MAX).unwrap();
+        assert_eq!(facts.owed_inputs(), owed);
+        append(
+            &path,
+            &[queue("remove", Some(first), Some("delivered_to_agent"))],
+        );
+        facts.poll(u64::MAX).unwrap();
+        assert_eq!(facts.owed_inputs(), owed - usize::from(first == "answer"));
+    }
+}
+
+#[test]
+fn busy_dequeue_fallback_settles_one_matching_prompt() {
+    let trimmed = closed_with(&[
+        user("previous", "ongoing"),
+        enqueue("lost"),
+        enqueue(" answer "),
+        queue("dequeue", None, None),
+        user("right", "answer"),
+        idle(),
+        queue("remove", Some("lost"), Some("delivered_to_agent")),
+    ]);
+    let duplicate = closed_with(&[
+        user("previous", "ongoing"),
+        enqueue("lost"),
+        enqueue("answer"),
+        enqueue("answer"),
+        queue("dequeue", None, None),
+        user("right", "answer"),
+        idle(),
+    ]);
+    assert_eq!(
+        (
+            trimmed.pending_receipt(),
+            trimmed.owed_inputs(),
+            duplicate.owed_inputs()
+        ),
+        (false, 0, 2)
+    );
+}

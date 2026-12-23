@@ -222,6 +222,41 @@ fn native_8487_an_enqueue_without_content_keeps_its_fifo_slot_for_a_later_absorp
 }
 
 #[test]
+fn native_8487_an_adjacent_unique_prompt_retires_only_the_missed_prefix() {
+    let f = Fixture::new();
+    let stale = f.register_as("stale", "lost", true);
+    let actual = f.register("actual", "answer this");
+    f.append(&[
+        queue("enqueue", "lost"),
+        queue("enqueue", "answer this"),
+        queue("dequeue", ""),
+    ]);
+    let registrations = f.history.native_classification_registrations().unwrap();
+    assert!(f.reopen().evidence(&registrations).unwrap().is_empty());
+    f.append(&[user("right", "answer this"), close()]);
+    let projection = f.reopen();
+    let mut foreign = registrations.clone();
+    let bound = foreign.iter_mut().find(|r| r.ticket == actual).unwrap();
+    std::sync::Arc::make_mut(bound)
+        .receipts
+        .push("elsewhere".into());
+    assert!(projection.evidence(&foreign).unwrap().is_empty());
+    let receipts = projection.receipts(&registrations);
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].identity().1, &actual);
+    assert_eq!(receipts[0].record().1, "right");
+    f.receipt(&actual, "right", "answer this");
+    let results = f.read();
+    assert_eq!(results.len(), 2);
+    let stale = results.iter().find(|e| e.ticket == stale).unwrap();
+    let actual = results.iter().find(|e| e.ticket == actual).unwrap();
+    assert_eq!(stale.disposition, Disposition::WithdrawnNotExecuted);
+    assert!(stale.run.is_none());
+    assert_eq!(actual.disposition, Disposition::Executed);
+    assert_eq!(actual.membership_row.as_deref(), Some("right"));
+}
+
+#[test]
 fn native_9054_fifo_terminal_boundary() {
     const NS: &str = "native-b1";
     let dequeue = || queue("dequeue", "");
@@ -253,12 +288,38 @@ fn native_9054_fifo_terminal_boundary() {
             None,
         ),
         (
-            "unconfirmed head",
+            "two identical queued bodies behind another head",
+            "first",
+            vec![
+                queue("enqueue", "first"),
+                enqueue(),
+                enqueue(),
+                dequeue(),
+                prompt(),
+                close(),
+            ],
+            None,
+        ),
+        (
+            "class hash without an exact body",
+            "first",
+            vec![
+                queue("enqueue", "first"),
+                queue("enqueue", " second "),
+                dequeue(),
+                prompt(),
+                close(),
+            ],
+            None,
+        ),
+        (
+            "unconfirmed nonadjacent head",
             "first",
             vec![
                 queue("enqueue", "first"),
                 enqueue(),
                 dequeue(),
+                json!({"type":"progress"}),
                 prompt(),
                 close(),
             ],
@@ -551,4 +612,34 @@ fn consecutive_refusals_settle_both_joined_prompts() {
         posted(&f, &rows, IDENTITY_VERSION),
         ["u1#safety_classifier", "u2#safety_classifier"]
     );
+}
+
+#[test]
+fn native_8487_dequeue_preserves_receipted_execution() {
+    for closed in [true, false] {
+        let f = Fixture::new();
+        let first = f.register_as("first", "first", true);
+        let second = f.register("second", "second");
+        f.receipt(&first, "u1", "first");
+        f.receipt(&second, "u2", "second");
+        f.append(&[queue("enqueue", "first"), user("u1", "first")]);
+        if closed {
+            f.append(&[close()]);
+        }
+        f.append(&[
+            queue("enqueue", "second"),
+            queue("dequeue", ""),
+            user("u2", "second"),
+        ]);
+        assert!(
+            !f.read().iter().any(|e| {
+                e.ticket == first && e.disposition == Disposition::WithdrawnNotExecuted
+            })
+        );
+        f.append(&[close()]);
+        let results = f.read();
+        let evidence = results.iter().find(|e| e.ticket == first).unwrap();
+        assert_eq!(evidence.disposition, Disposition::Executed);
+        assert_eq!(evidence.membership_row.as_deref(), Some("u1"));
+    }
 }

@@ -1,4 +1,7 @@
 //! The evidence reduction: one pass over a prefix's facts that settles each registered input.
+use super::super::enqueued::{
+    Input, Member, PendingMembership, Stage, match_dequeue, settle_removed,
+};
 use super::*;
 use std::collections::HashMap;
 
@@ -29,40 +32,6 @@ impl BodyIndex {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    Waiting,
-    Taken,
-    Attached,
-    Running,
-    Removed,
-}
-struct Input {
-    body: Vec<String>,
-    owner: Option<usize>,
-    start: u64,
-    stage: Stage,
-    fifo: bool,
-    command: bool,
-    absorbed: bool,
-    absorbed_range: Option<(u64, u64)>,
-    pending: Option<PendingMembership>,
-}
-
-#[derive(Clone)]
-struct PendingMembership {
-    range: (u64, u64),
-    row: Option<String>,
-}
-
-#[derive(Clone)]
-struct Member {
-    absorbed_range: Option<(u64, u64)>,
-    run: Run,
-    range: (u64, u64),
-    row: Option<String>,
-}
-
 impl Member {
     fn close(
         &self,
@@ -84,6 +53,10 @@ impl Member {
             raw: None,
         }
     }
+}
+
+fn exact(record: &Fact) -> Option<&str> {
+    record.receipt.as_ref()?.hashes.last().map(String::as_str)
 }
 
 fn replacement(record: &Fact) -> Option<&[String]> {
@@ -147,7 +120,7 @@ pub(super) fn reduce(
     }
     let mut bodies = BodyIndex::default();
     let mut fifo_head = 0;
-    let mut inputs: Vec<Input> = vec![];
+    let mut inputs: Vec<Input<'_, Vec<String>>> = vec![];
     let mut run: Option<Run> = None;
     let mut last_boundary = 0;
     let mut member: Vec<Option<Member>> = vec![None; registered.len()];
@@ -318,6 +291,7 @@ pub(super) fn reduce(
                     .filter(|&i| windows[i].unique_enqueue(records, &enqueues, body));
                 bodies.push(inputs.len(), body);
                 inputs.push(Input {
+                    exact: exact(record).map(Into::into),
                     body: body.clone(),
                     owner,
                     start: record.range.0,
@@ -334,7 +308,24 @@ pub(super) fn reduce(
                 while inputs.get(fifo_head).is_some_and(|input| !input.fifo) {
                     fifo_head += 1;
                 }
-                if let Some(input) = inputs.get_mut(fifo_head) {
+                let mut taken = fifo_head;
+                if let Some(next) = records.get(index + 1)
+                    && next.range.0 == record.range.1
+                    && matches!(next.event, Some(Event::Prompt { .. }))
+                    && let Some(body) = exact(next)
+                {
+                    let accepts =
+                        |owner: usize| windows[owner].accepts_row(registered[owner], next);
+                    taken += match_dequeue(
+                        &mut inputs[fifo_head..],
+                        (body, next.range.1),
+                        accepts,
+                        &member,
+                        &registered,
+                        &mut results,
+                    );
+                }
+                if let Some(input) = inputs.get_mut(taken) {
                     input.fifo = false;
                     if input.stage == Stage::Waiting {
                         input.stage = Stage::Taken;
@@ -514,6 +505,7 @@ pub(super) fn reduce(
                     // A confirmed command may be the only input row before the run starts.
                     bodies.push(inputs.len(), body);
                     inputs.push(Input {
+                        exact: None,
                         body: body.clone(),
                         owner: Some(owner),
                         start: record.range.0,
@@ -611,29 +603,4 @@ pub(super) fn reduce(
         .filter_map(|(i, proof)| proof.filter(|_| registered[i].candidate))
         .collect();
     Ok(Analysis { evidence, barriers })
-}
-
-fn settle_removed(
-    input: &mut Input,
-    end: u64,
-    registered: &[&Registration],
-    results: &mut [Option<Evidence>],
-    disposition: Disposition,
-) {
-    if let Some(owner) = input.owner {
-        results[owner] = Some(Evidence {
-            namespace: registered[owner].namespace.clone(),
-            ticket: registered[owner].ticket.clone(),
-            run: None,
-            range: (input.start, end),
-            absorbed_range: None,
-            membership_range: None,
-            membership_row: None,
-            closer_range: None,
-            disposition,
-            supersedes: None,
-            raw: None,
-        });
-    }
-    input.stage = Stage::Removed;
 }
