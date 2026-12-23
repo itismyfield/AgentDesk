@@ -48,7 +48,7 @@ RED가 예상대로 나온 것은 checker 성공이며 production의 liveness PA
 
 ## 7일 만료 (#10394)
 
-코드 SHA: 수정 전 `181d01422ba627ced0bbe37ac4465af8d20d7929`, 수정 후 `364ce495fbf77363ad67631d15b9f9b51dc29d07`.
+코드 SHA: 수정 전 `181d01422ba627ced0bbe37ac4465af8d20d7929`, 수정 후 `b858c5811c7a5d38a2a6cc0b0de115ac87248931`.
 `RowAges`는 행이 7일을 넘기는 일, `SourceQuiets`는 원본의 마지막 사본 기록이 7일을 넘기는 일이다. `retention`으로 시작하는
 모드에서만 일어나므로 위 구성의 `NoExpireOwedDirect`, `NoQuietLoss`, `DirectEventuallyPosted`는 그 7일 안의 규칙이다.
 만료는 의무가 없다는 증명(`expired`)과 구분하려고 `lapsed`라는 별도 종결로 둔다.

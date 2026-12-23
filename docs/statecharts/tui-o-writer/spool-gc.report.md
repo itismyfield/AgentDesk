@@ -1,7 +1,7 @@
 # 끝난 세션 출력 사본 정리 (#10217)
 
 코드 SHA: 수정 전 `2c2b2332da33d0ead5070e2326eb42d0b5754d6a`, 수정 후 `234f7cfdd3f1675a181a42a61ea420d2ef7ef53d`.
-7일 만료(#10394)의 코드 SHA: 수정 전 `181d01422ba627ced0bbe37ac4465af8d20d7929`, 수정 후 `364ce495fbf77363ad67631d15b9f9b51dc29d07`.
+7일 만료(#10394)의 코드 SHA: 수정 전 `181d01422ba627ced0bbe37ac4465af8d20d7929`, 수정 후 `b858c5811c7a5d38a2a6cc0b0de115ac87248931`.
 
 채널의 출력 사본(spool)은 64 MiB 조각으로 쌓이고 1 GiB에서 새 기록을 거절한다.
 수정 전에는 끝난 원본도 마지막 조각을 하나씩 남겼고, 봉인되지 않은 문장이 하나라도 있으면
@@ -29,8 +29,8 @@
 | `Restart` | `store/spool.rs`의 `recover_source`, `writer/rotation/readers.rs`의 `resume` |
 | `Bind`, `Resolve`, `Follow` | 바인딩 로그의 커밋과 `writer/rotation.rs`의 `follow`. 아직 이름 없는 `Pending` 앞에서 멈춘다. |
 | `Quiet` | `store/spool.rs`의 `retained_spools`가 주는 마지막 기록 시각에 `SPOOL_RETENTION`을 더한 시각이 지남 |
-| `Postable` | `writer/rotation/spool_retention.rs`의 `undecided`. 적용하지 않은 바인딩이 있으면 7일이 지난 원본의 글만 보류한다. |
-| `Expire`, `Shut` | `writer/actor/expiry.rs`의 `expire_sources`. `retention_caught_up`과 `historical`을 모두 만족하는 원본의 알림(`Settled::Retention`), 본문(`output_expired`), 열린 턴을 닫는다. |
+| `Postable` | `writer/rotation/spool_retention.rs`의 `expire_turns`. 적용하지 않은 바인딩이 있으면 7일이 지난 원본을 `Err`로 돌려주고, `expire_sources`가 그 원본의 글만 보류한다. |
+| `Expire`, `Shut` | `writer/actor/expiry.rs`의 `expire_sources`. `retention_caught_up`과 `historical`을 모두 만족하는 원본의 알림(`Settled::Retention`), 본문(`output_expired`), 열린 턴을 닫는다. `expire_turns`가 바인딩 위치를 한 번만 읽어, 보류와 만료 가운데 정확히 하나를 고른다. |
 | `Release`의 7일 조건 | `writer/input_notices/admission.rs`. 7일이 지난 행은 게시만 거절한다. |
 | `Key` | `store/ledger/input_notices/settlement.rs`의 `apply`. 늦게 온 UUID도 이미 닫힌 기록을 따른다. |
 
