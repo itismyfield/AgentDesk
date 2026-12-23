@@ -745,8 +745,11 @@ mod tests {
         let internal = dir.join("internal");
         fs::write(&internal, b"inside").unwrap();
         fs::hard_link(&internal, nested.join("internal-link")).unwrap();
+        let other = brain.join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&other).unwrap();
+        fs::hard_link(&internal, other.join("shared")).unwrap();
         let now = SystemTime::now();
-        for path in [&external, &internal, &nested, &dir] {
+        for path in [&external, &internal, &nested, &dir, &other] {
             stamp(path, now - Duration::from_secs(31 * 86_400));
         }
         let report = cleanup(
@@ -756,12 +759,12 @@ mod tests {
             || both(TranscriptProtection::default()),
         );
         assert!(
-            !dir.exists(),
+            !dir.exists() && !other.exists(),
             "old conversation with hardlinks still exists"
         );
         assert_eq!(fs::read(&external).unwrap(), b"outside stays");
         assert_eq!(fs::metadata(external).unwrap().nlink(), 1);
-        assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (1, 6));
+        assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (2, 6));
     }
 
     #[test]

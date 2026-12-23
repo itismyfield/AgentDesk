@@ -318,11 +318,21 @@ mod tests {
             busy,
             occupied,
             hosted,
+            closed_hosted,
             child,
         ] = std::array::from_fn(|_| Uuid::new_v4());
         let archive = |id: Uuid| root.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl.zst"));
         let now = SystemTime::now();
-        for id in [closed, stale, fresh, busy, occupied, hosted, child] {
+        for id in [
+            closed,
+            stale,
+            fresh,
+            busy,
+            occupied,
+            hosted,
+            closed_hosted,
+            child,
+        ] {
             let meta = serde_json::json!({"type":"session_meta","payload":{
                 "id":id,"parent_thread_id":(id == child).then_some(busy)
             }});
@@ -345,6 +355,7 @@ mod tests {
             ("retention-busy", "turn_active", 60, busy),
             ("retention-occupied", "idle", 60, occupied),
             ("retention-hosted", "idle", 60, hosted),
+            ("retention-closed-hosted", "disconnected", 8, closed_hosted),
         ] {
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, last_heartbeat, created_at,
@@ -355,8 +366,8 @@ mod tests {
             .bind(status)
             .bind(days)
             .bind(id.to_string())
-            .bind([closed, stale, hosted].contains(&id).then(|| serde_json::json!({
-                "schema":1,"state":if id == hosted { "pending" } else { "retired" },
+            .bind([closed, stale, hosted, closed_hosted].contains(&id).then(|| serde_json::json!({
+                "schema":1,"state":if id == hosted { "pending" } else if id == closed_hosted { "bound" } else { "retired" },
                 "owner":{"owner_node":"unix-fixture"},"source_ref":{"initial_source":archive(id)}
             })))
             .bind((id == occupied).then_some("fixture-dispatch"))
@@ -417,7 +428,7 @@ mod tests {
             "expired closed row still protects its archive"
         );
         assert_eq!(report.codex_deleted_files, 2);
-        for id in [fresh, busy, occupied, hosted, child] {
+        for id in [fresh, busy, occupied, hosted, closed_hosted, child] {
             assert!(archive(id).exists(), "{id}");
         }
         let bound = crate::db::dispatched_sessions::load_live_bound_session_ids_pg(&pool)
