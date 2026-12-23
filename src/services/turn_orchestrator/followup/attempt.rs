@@ -126,11 +126,7 @@ pub async fn requeue_claude_tui_followup_pre_submit_timeout(
                         .map(|source| source.queued_generation)
                 })
                 .unwrap_or(shared_owned.restart.current_generation);
-            let queue_marker = if requeue_outcome.merged {
-                super::super::queue_reactions::QUEUE_MERGED_PENDING_REACTION
-            } else {
-                super::super::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION
-            };
+            let queue_marker = super::super::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION;
             let delivered = super::super::queue_marker::note_added_queued_generation(
                 shared_owned,
                 &http,

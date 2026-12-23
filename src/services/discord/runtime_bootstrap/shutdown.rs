@@ -129,18 +129,6 @@ thread_local! {
     pub(super) static SIGTERM_FOR_TEST: std::cell::RefCell<Option<SigtermForTest>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(in crate::services::discord) fn save_last_message_id_snapshot(
-    shared: &SharedData,
-    provider: &ProviderKind,
-) {
-    let snapshot = shared
-        .last_message_ids
-        .iter()
-        .map(|entry| (entry.key().get(), *entry.value()))
-        .collect();
-    runtime_store::save_all_last_message_ids(provider.as_str(), &snapshot);
-}
-
 pub(super) async fn drain_and_save(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -157,7 +145,7 @@ pub(super) async fn drain_and_save(
     if queue_count > 0 {
         tracing::info!(phase, queue_count, "mailbox persisted pending queue items");
     }
-    save_last_message_id_snapshot(shared, provider);
+    bot_runtime::persist_last_message_checkpoints(shared, provider);
     drain
 }
 

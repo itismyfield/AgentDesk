@@ -416,7 +416,7 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                         );
                         continue;
                     }
-                    super::save_last_message_id_snapshot(
+                    bot_runtime::persist_last_message_checkpoints(
                         &shared_for_deferred,
                         &provider_for_deferred,
                     );
