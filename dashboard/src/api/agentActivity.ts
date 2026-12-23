@@ -69,7 +69,7 @@ export async function getAgentDispatchedSessions(
 }
 
 const measurement = z.int().nonnegative().nullish().catch(undefined);
-const eventSchema = z.object({
+const eventSchema = z.preprocess((value) => value, z.object({
   kind: z.enum(["user", "assistant", "thinking", "tool_use", "tool_result", "result", "error", "task", "system"]).catch("system"),
   tool_name: z.string().nullish(),
   summary: z.string().nullish(),
@@ -83,7 +83,7 @@ const eventSchema = z.object({
   tokens: measurement,
   queued_ms: measurement,
   waiting_ms: measurement,
-});
+}));
 const transcriptSchema = z.object({
   id: z.number(),
   turn_id: z.string(),
