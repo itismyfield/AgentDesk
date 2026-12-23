@@ -1103,7 +1103,7 @@ struct MockDiscordHarness {
 
 fn install_test_discord_http_port() {
     adk_runtime::services::discord_http::install(
-        |_conn, _intent, _summary| {
+        |_conn, _intent| {
             Box::pin(async {
                 crate::domain::outbound::DeliveryResult::Skip {
                     reason: "unused in announcement sync tests".to_string(),
