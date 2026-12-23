@@ -256,7 +256,6 @@ fn verification_required(text: &str) -> Option<Option<String>> {
 
 pub(super) const INLINE_MEDIA: &str = "INLINE_MEDIA_BUDGET_EXCEEDED";
 
-#[cfg(unix)]
 pub(super) fn prompt_failure(
     baseline: Option<&PromptBaseline>,
     result: Result<&super::wire::StopReason, &str>,

@@ -15,18 +15,14 @@ pub use idle::{IdleRelay, poll_idle_relay};
 #[cfg(unix)]
 mod model;
 pub mod plan;
-#[cfg(unix)]
 pub mod protocol;
 #[cfg(unix)]
 pub mod relay;
-#[cfg(unix)]
 mod rpc;
 pub mod session_files;
 pub mod steering;
-#[cfg(unix)]
 pub mod support;
 pub mod turn_outcome;
-#[cfg(unix)]
 mod wire;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
