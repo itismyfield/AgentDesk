@@ -6,29 +6,21 @@ use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservati
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::inflight::row_removed;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
+use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure as EffectFailure, Refusal,
 };
-use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
-#[derive(Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum Kind {
-    Opaque,
-    ProviderUnsupported,
-    EndpointNotLocal,
-    ExecutorNotWired,
-    HostedHerdrUnconfigured,
-    ThreadSessionMissing,
-}
+pub(in crate::services::discord) use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind as Kind;
 pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<Kind> {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     match refusal {
         HerdrRefusal::ProviderUnsupported { .. } => Some(Kind::ProviderUnsupported),
         HerdrRefusal::EndpointNotLocal { .. } => Some(Kind::EndpointNotLocal),
         HerdrRefusal::ExecutorNotWired => Some(Kind::ExecutorNotWired),
+        HerdrRefusal::HostUnconfigured => Some(Kind::HostedHerdrUnconfigured),
         HerdrRefusal::HostedHerdrUnconfigured {
             state: Some(HostedState::Pending | HostedState::Bound),
         } => Some(Kind::HostedHerdrUnconfigured),
@@ -273,7 +265,6 @@ impl Failure {
         if self.recovery.repaired() {
             return self.discard(shared, channel, detail).await;
         }
-        let opaque = matches!(kind, Kind::Opaque);
         let (watch, unreadable) = match watch {
             Ok(watch) => (watch, None),
             Err(error) => (None, Some(error)),
@@ -290,9 +281,6 @@ impl Failure {
         let members = self.members.clone();
         let decision = mailbox
             .v2_request(move |slot| {
-                let kind =
-                    serde_json::from_value(serde_json::to_value(kind).map_err(|e| e.to_string())?)
-                        .map_err(|e| e.to_string())?;
                 let owner = slot.as_mut().ok_or("missing owner")?;
                 // A reserve owns every result, even when no failed-wrapper row proof can be read.
                 if !owner.owns_claim(&self.front, self.number) {
@@ -319,13 +307,6 @@ impl Failure {
                     {
                         return Err("failure row does not name the producer episode".into());
                     }
-                }
-                if opaque
-                    && owner.handoff_start_failed(&self.front, self.number, pin.clone(), || {
-                        claude_handoff::retry_now_ms(channel)
-                    })?
-                {
-                    return Ok(Some(false));
                 }
                 owner.start_failed(&self.front, self.number, &self.members, pin, kind, &detail)
             })
@@ -390,13 +371,7 @@ impl Failure {
                         return;
                     }
                 }
-                match claude_handoff::retry_start(&shared, channel).await {
-                    Ok(true) => (),
-                    Ok(false) => super::owner_input::wake(&shared, channel),
-                    Err(error) => {
-                        tracing::warn!(channel_id=channel.get(), %error, "handoff retry remains held");
-                    }
-                }
+                super::owner_input::wake(&shared, channel);
             });
         }
         #[cfg(any(test, feature = "test-support"))]

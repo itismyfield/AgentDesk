@@ -480,7 +480,8 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
         if let Some((actor, ordinal)) = said {
             let request = load(&pool, id).await.unwrap().unwrap();
             let by = (actor, Source::Discord(message_id));
-            let admission = admit(&pool, &request, by, ordinal, "답").await.unwrap();
+            let picks = ordinal.as_ref().map(std::slice::from_ref);
+            let admission = admit(&pool, &request, by, picks, "답").await.unwrap();
             assert!(matches!(admission, Admission::Recorded(_)));
         }
         let phase = if node == "repair" {
@@ -519,6 +520,12 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
         nodes_with(&app, "wait_rejected").await,
         ["rejected", "withdrawn"]
     );
+    let (_, detail) = call(&app, ("GET", "/api/campaigns/gate"), None, &Value::Null).await;
+    let gates = detail["gates"].as_array().unwrap().iter();
+    let waiting: Vec<_> = gates.map(|gate| &gate["node_id"]).collect();
+    let mut undecided: Vec<_> = nodes.iter().map(|node| &node["id"]).collect();
+    undecided.retain(|id| !["approved", "rejected", "withdrawn"].contains(&id.as_str().unwrap()));
+    assert_eq!(waiting, undecided, "a decided wait needs nobody");
 
     for owner in [None, Some(0), Some(APPROVER + 2)] {
         let app = app_owned_by(root.path(), pool.clone(), owner);

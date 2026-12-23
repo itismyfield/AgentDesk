@@ -1323,7 +1323,7 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                     RootRecoveryDriveEvent, install_root_recovery_drive_probe,
                 };
                 let channel = serenity::ChannelId::new(f.channel);
-                let (_probe, handoffs) = install_root_recovery_drive_probe(channel, false);
+                let (_probe, handoffs) = install_root_recovery_drive_probe(channel);
                 ingress::ADOPTS
                     .scope(true, async {
                         assert_eq!(
@@ -1544,10 +1544,9 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                             .await
                             .queue_depth();
                         (effects == 1 && depth == 0).then_some(()).ok_or_else(|| {
-                            results.extend(handoffs.try_iter().filter_map(|event| match event {
-                                RootRecoveryDriveEvent::Handoff(_, result) => Some(result),
-                                RootRecoveryDriveEvent::Launch { .. } => None,
-                            }));
+                            results.extend(handoffs.try_iter().map(
+                                |RootRecoveryDriveEvent::Handoff(_, result)| result,
+                            ));
                             format!("waiting for the original to drain: effects={effects}, depth={depth}, handoffs={results:?}")
                         })
                     },
@@ -1703,7 +1702,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                         .await,
                     Ok(true)
                 );
-                let (_probe, handoffs) = install_root_recovery_drive_probe(channel, false);
+                let (_probe, handoffs) = install_root_recovery_drive_probe(channel);
                 queue_io::schedule_writer_ready_queue_kick(
                     f.shared.clone(),
                     ProviderKind::Claude,

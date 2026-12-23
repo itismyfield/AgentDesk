@@ -49,10 +49,10 @@ impl World {
     }
 
     fn judge(&self, path: &Path) -> Verdict {
-        self.judge_with(path, PaneLiveness::Live, Descendants::NoneObserved)
+        self.judge_with(path, HostLiveness::Live, Descendants::NoneObserved)
     }
 
-    fn judge_with(&self, path: &Path, liveness: PaneLiveness, children: Descendants) -> Verdict {
+    fn judge_with(&self, path: &Path, liveness: HostLiveness, children: Descendants) -> Verdict {
         decide(
             Pane {
                 liveness,
@@ -114,18 +114,7 @@ fn the_captured_0_169_timeline_is_judged_step_by_step() {
             // Turn 1: start record, SessionStart, UserPromptSubmit, Stop, end record.
             // After /clear, turn 2 the same; turn 3 is interrupted and fires no Stop.
             vec![
-                open,
-                open,
-                open,
-                "idle_stop_hook",
-                "idle",
-                open,
-                open,
-                open,
-                "idle_stop_hook",
-                "idle",
-                open,
-                open,
+                open, open, open, "idle", "idle", open, open, open, "idle", "idle", open, open,
                 "idle",
             ],
         ),
@@ -176,7 +165,11 @@ fn the_captured_0_169_timeline_is_judged_step_by_step() {
                     append(&path, &record);
                 }
             }
-            judged.push(world.judge(&path).label());
+            judged.push(match world.judge(&path) {
+                Verdict::Idle(_) => "idle",
+                Verdict::Busy(Busy::OpenTurn(_)) => open,
+                verdict => panic!("{name}: unexpected {verdict:?}"),
+            });
         }
         assert_eq!(judged, labels, "{name}");
     }
@@ -198,10 +191,10 @@ fn what_proves_no_end_is_never_ready() {
     let live = |path: &Path| world.judge(path);
 
     let path = write("ended.jsonl", &ended);
-    assert_eq!(live(&path).label(), "idle");
-    let gone = world.judge_with(&path, PaneLiveness::DeadOrAbsent, Descendants::NoneObserved);
+    assert!(matches!(live(&path), Verdict::Idle(_)));
+    let gone = world.judge_with(&path, HostLiveness::DeadOrAbsent, Descendants::NoneObserved);
     assert_eq!(gone, Verdict::Gone);
-    let unread = world.judge_with(&path, PaneLiveness::ProbeError, Descendants::NoneObserved);
+    let unread = world.judge_with(&path, HostLiveness::ProbeError, Descendants::NoneObserved);
     assert_eq!(unread, Verdict::Unknown(Why::ProbeError));
 
     let missing = world.rollout("missing.jsonl");
@@ -238,7 +231,9 @@ fn stop_hook_survives_foreign_and_non_activity_rows_until_own_activity() {
         Some(&world.ctx),
         Some(at(2)),
     );
-    assert_eq!(world.judge(&path).label(), "idle_stop_hook");
+    assert!(
+        matches!(world.judge(&path), Verdict::Idle(proof) if proof.turn.as_deref() == Some("current"))
+    );
     for record in [
         event(at(3), "agent_message", Some("foreign")),
         json!({"timestamp":stamp(at(3)), "type":"response_item","payload":{"type":"message","internal_chat_message_metadata_passthrough":{"turn_id":"foreign"}}}),
@@ -248,10 +243,19 @@ fn stop_hook_survives_foreign_and_non_activity_rows_until_own_activity() {
         json!({"timestamp":stamp(at(7)), "type":"event_msg","payload":{"type":"agent_message","turn_id":"current","synthetic":true}}),
     ] {
         append(&path, &record);
-        assert_eq!(world.judge(&path).label(), "idle_stop_hook", "{record}");
+        assert!(
+            matches!(world.judge(&path), Verdict::Idle(proof) if proof.turn.as_deref() == Some("current")),
+            "{record}"
+        );
     }
     append(&path, &item(at(8)));
-    assert_eq!(world.judge(&path).label(), "busy_open_turn");
+    assert_eq!(
+        world.judge(&path),
+        Verdict::Busy(Busy::OpenTurn(Some("current".into())))
+    );
     append(&path, &item(at(1)));
-    assert_eq!(world.judge(&path).label(), "busy_open_turn");
+    assert_eq!(
+        world.judge(&path),
+        Verdict::Busy(Busy::OpenTurn(Some("current".into())))
+    );
 }

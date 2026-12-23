@@ -2,8 +2,6 @@
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoff;
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::inflight::GuardedSaveOutcome;
 use guarded_save::{RuntimeLocator, tmux_ready_state_dirty_after_guarded_save};
 use std::sync::Arc;
@@ -112,14 +110,3 @@ pub async fn handle_runtime_handoff_loop_message(
         guarded_save_outcome: Some(outcome),
     }
 }
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[path = "runtime_handoff_loop/codex_replacement_fixture_test_support.rs"]
-mod codex_replacement_fixture_tests;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use codex_replacement_fixture_tests::stamp_codex_replacement_for_test;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[path = "runtime_handoff_loop/read_error_fallback_test_support.rs"]
-mod read_error_fallback_test_support;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use read_error_fallback_test_support::stamp_failed_followup_read_for_test;

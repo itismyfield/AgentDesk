@@ -342,7 +342,7 @@ mod tests {
         let channel_id = ChannelId::new(5_464_321);
         let synthetic = Arc::new(CancelToken::new());
         assert!(
-            crate::services::discord::mailbox_try_start_turn_kinded(
+            crate::services::discord::mailbox_ops::mailbox_try_start_turn_kinded(
                 &shared,
                 channel_id,
                 synthetic,
@@ -385,7 +385,7 @@ mod tests {
 
         let successor = Arc::new(CancelToken::new());
         assert!(
-            crate::services::discord::mailbox_try_start_turn_kinded(
+            crate::services::discord::mailbox_ops::mailbox_try_start_turn_kinded(
                 &shared,
                 channel_id,
                 successor,

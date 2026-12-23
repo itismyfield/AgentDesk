@@ -79,25 +79,6 @@ pub enum DirectoryBuildError {
     },
 }
 
-impl std::fmt::Display for DirectoryBuildError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::SessionNameCollision {
-                expected_session_name,
-                existing_channel_id,
-                conflicting_channel_id,
-            } => write!(
-                f,
-                "session-name collision on {expected_session_name}: \
-                 channel ids '{existing_channel_id}' and '{conflicting_channel_id}' \
-                 sanitize+truncate to the same tmux session name"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for DirectoryBuildError {}
-
 impl ChannelDirectory {
     pub fn new() -> Self {
         Self::default()
@@ -105,7 +86,6 @@ impl ChannelDirectory {
 
     pub fn insert(&mut self, binding: ChannelBinding) -> Result<(), DirectoryBuildError> {
         let key = expected_session_name_for(
-            None,
             &binding.provider,
             binding
                 .tmux_segment
@@ -280,15 +260,7 @@ pub fn match_session_detailed(
     })
 }
 
-/// `agent_id` is not used by the current naming convention — sessions are
-/// identified by `(provider, channel_id)`. It is accepted as a parameter for
-/// forward-compatibility (and for symmetry with [`MatchedChannel`]); callers
-/// may pass `None` when only the session name is needed.
-pub fn expected_session_name_for(
-    _agent_id: Option<&str>,
-    provider: &ProviderKind,
-    channel_id: &str,
-) -> String {
+pub fn expected_session_name_for(provider: &ProviderKind, channel_id: &str) -> String {
     provider.build_tmux_session_name(channel_id)
 }
 
@@ -350,7 +322,6 @@ pub fn detect_provider_from_pane_command(pane_cmd: &str) -> Option<ProviderKind>
         if leaf.starts_with(bin) {
             let next = leaf.as_bytes().get(bin.len()).copied();
             match next {
-                None => return ProviderKind::from_str(entry.id),
                 Some(b) if b == b'-' || b == b'_' || b == b'.' => {
                     return ProviderKind::from_str(entry.id);
                 }
@@ -398,7 +369,6 @@ mod tests {
             let mut directory = Self::new();
             for binding in bindings {
                 let key = expected_session_name_for(
-                    None,
                     &binding.provider,
                     binding
                         .tmux_segment

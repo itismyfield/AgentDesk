@@ -62,19 +62,6 @@ pub(crate) fn wait_for<T>(
         WaitStop::TimedOut,
     )
 }
-fn observation(session: &str, nonce: Option<&str>, capture: Option<&str>) -> ControlFlow<bool> {
-    let Some(pane) = capture else {
-        return ControlFlow::Continue(());
-    };
-    if crate::services::claude_tui::busy_inject::modal(pane) {
-        return ControlFlow::Break(false);
-    }
-    if readiness::control_composer_clear(pane) && readiness::control_ready(session, nonce) {
-        ControlFlow::Break(true)
-    } else {
-        ControlFlow::Continue(())
-    }
-}
 
 pub(super) fn wait_for_clear(
     session: &str,
@@ -293,33 +280,6 @@ fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Scre
         });
     }
     None
-}
-
-pub(crate) fn run_exit(session: &str, target: &HerdrTarget, plan: &[TuiInputAction]) -> InputRun {
-    let capture = || target.capture_ansi(-80);
-    when_ready_to_exit(
-        session,
-        Some(target.execution_nonce()),
-        capture,
-        None,
-        || run_herdr(target, plan, None),
-    )
-}
-
-pub(crate) fn when_ready_to_exit(
-    session: &str,
-    nonce: Option<&str>,
-    mut capture: impl FnMut() -> Option<String>,
-    cancel: Option<&CancelToken>,
-    send: impl FnOnce() -> InputRun,
-) -> InputRun {
-    match wait_for(cancel, COMPOSER_READY_WAIT, || {
-        observation(session, nonce, capture().as_deref())
-    }) {
-        Ok(true) => send(),
-        Err(WaitStop::Cancelled) => InputRun::Cancelled { confirmed: 0 },
-        Ok(false) | Err(WaitStop::TimedOut) => InputRun::Refused(InputRefusal::Unknown),
-    }
 }
 
 #[cfg(test)]

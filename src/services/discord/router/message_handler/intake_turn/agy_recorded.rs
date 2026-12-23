@@ -1308,7 +1308,7 @@ mod tests {
             .await;
             if let Some(source) = &source {
                 let receipt: crate::db::turns::OriginReceipt = sqlx::query_as(
-                    "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at FROM turns WHERE turn_id=$1",
+                    "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM turns WHERE turn_id=$1",
                 )
                 .bind(&turn_id)
                 .fetch_one(&pool)
@@ -1333,6 +1333,10 @@ mod tests {
         if completion_key.is_some() || !answered {
             verify().await;
         }
+        let usage: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT input_tokens, cache_create_tokens, cache_read_tokens, output_tokens FROM turns WHERE turn_id=$1"
+        ).bind(&turn_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(usage, answered.then_some((15, 2, 3, 7)).unwrap_or_default());
         let saved: (String, Option<String>) = sqlx::query_as(
         "SELECT status, active_turn_nonce FROM sessions WHERE session_key='agy-recorded-fixture'",
     )

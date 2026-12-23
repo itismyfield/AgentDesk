@@ -213,7 +213,7 @@ async fn run(turn: Turn) {
         use crate::services::cluster::stream_relay::SourceFileIdentity;
         use crate::services::discord::delivery_lease_cell::source_epoch_observer;
         let file = std::fs::File::open(&source).unwrap();
-        let witness = crate::services::discord::tmux::tmux_output_stream::watcher_source_witness(
+        let witness = crate::services::discord::native_codex::watcher_source_witness(
             &provider,
             session,
             source.to_str().unwrap(),

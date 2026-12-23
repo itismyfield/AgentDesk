@@ -6,7 +6,6 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hos
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::pg_wakeup::{self, FALLBACK, Subscription, Topic};
 use crate::services::discord::{SharedData, runtime_store};
-use crate::services::platform::tmux::session_inventory::{Observation, observe_inventory};
 use crate::services::{
     session_host, tmux_common,
     tui_o::writer::binding::{BindingEvents, ChannelBindingLog},
@@ -366,7 +365,7 @@ impl Snapshot {
             .is_ok_and(|saved| !saved);
         let recoverable = files.nameless_canonical_recoverable(&config, effective);
         let mut canonical_target = if recoverable
-            && registered_endpoint(&policy_host, effective, &canonical) == Ok(None)
+            && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
             && matches!(&canonical, HostedLookup::Found(found) if found.record == HostedRecord::Legacy)
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
@@ -377,7 +376,7 @@ impl Snapshot {
             files.recover(&target.name, &config, effective)?;
         } else if recoverable
             && let HostedLookup::Found(found) = &canonical
-            && let Ok(Some(endpoint)) = registered_endpoint(&policy_host, effective, &canonical)
+            && let Ok(Some(endpoint)) = registered_endpoint(&policy_host, effective)
             && let Some(record) = local_record_at(
                 found,
                 HostedState::Retired,
@@ -465,7 +464,7 @@ impl Snapshot {
         provider: &ProviderKind,
         channel: ChannelId,
         ports: Arc<LivePorts>,
-    ) -> Result<(Box<Self>, Observation, Box<Self>), String> {
+    ) -> Result<(Box<Self>, Box<Self>), String> {
         Self::pair(shared, provider, channel, ports, false).await
     }
     async fn pair(
@@ -474,14 +473,10 @@ impl Snapshot {
         channel: ChannelId,
         ports: Arc<LivePorts>,
         for_poll: bool,
-    ) -> Result<(Box<Self>, Observation, Box<Self>), String> {
+    ) -> Result<(Box<Self>, Box<Self>), String> {
         let membership = ownership::Membership::collect(shared).await?;
-        let epoch = ownership::epoch()?;
         let mut before =
             Box::new(Box::pin(Self::collect(shared, provider, channel, ports.clone())).await?);
-        let inventory = tokio::task::spawn_blocking(move || observe_inventory(channel.get()))
-            .await
-            .map_err(|e| e.to_string())?;
         let mut names: Vec<_> = before
             .files
             .candidates
@@ -491,19 +486,11 @@ impl Snapshot {
             .iter()
             .map(|c| c.name.clone())
             .collect();
-        if let Inventory::Sessions(live) = &inventory.inventory {
-            names.extend(live.iter().cloned());
-        }
         names.sort();
         names.dedup();
-        let first = ownership::OwnerInputs::collect(
-            shared,
-            membership.clone(),
-            epoch,
-            &names,
-            channel.get(),
-        )
-        .await?;
+        let first =
+            ownership::OwnerInputs::collect(shared, membership.clone(), &names, channel.get())
+                .await?;
         before.owners = first.effective_owners(channel.get());
         before.ownership = Some(first);
         if for_poll {
@@ -511,11 +498,10 @@ impl Snapshot {
         }
         let mut after = Box::new(Box::pin(Self::collect(shared, provider, channel, ports)).await?);
         let next =
-            ownership::OwnerInputs::collect(shared, membership, epoch, &names, channel.get())
-                .await?;
+            ownership::OwnerInputs::collect(shared, membership, &names, channel.get()).await?;
         after.owners = next.effective_owners(channel.get());
         after.ownership = Some(next);
-        Ok((before, inventory, after))
+        Ok((before, after))
     }
     pub fn same_inputs(&self, other: &Self) -> bool {
         self.runtime_root == other.runtime_root
@@ -536,29 +522,12 @@ impl Snapshot {
                 _ => false,
             }
     }
-    pub fn verdict(&self, shared: &SharedData, inventory: &Inventory) -> Verdict {
-        let candidates = self.files.candidates.clone();
-        let inventory_names = match inventory {
-            Inventory::Sessions(names) => names.as_slice(),
-            Inventory::Empty(_) | Inventory::ProbeFailed(_) => &[],
-        };
-        let conflict = self.ownership.as_ref().is_some_and(|owners| {
-            inventory_names
-                .iter()
-                .map(String::as_str)
-                .chain(
-                    candidates
-                        .iter()
-                        .flat_map(|c| c.names.iter().map(|c| c.name.as_str())),
-                )
-                .any(|name| owners.local_conflict(name))
-        });
-        let verdict = if conflict {
-            // Conflicting exact claims keep the existing watcher Hold for every consumer.
-            Verdict::Hold("watcher_unbound")
-        } else {
-            decide_unbound(candidates, self.scope(shared), inventory, &self.owners)
-        };
+    pub fn verdict(&self, shared: &SharedData) -> Verdict {
+        let verdict = decide_unbound(
+            self.files.candidates.clone(),
+            self.scope(shared),
+            &self.owners,
+        );
         if matches!(verdict, Verdict::Absent(_))
             && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
             && !self.ownership.as_ref().is_some_and(|owners| {
@@ -580,13 +549,6 @@ impl Snapshot {
     }
     fn memory_current(&self, check: MemoryCheck) -> Result<(), &'static str> {
         let shared = self.shared.upgrade().ok_or("runtime")?;
-        if shared
-            .tmux_watchers
-            .channel_binding(&self.channel)
-            .is_some()
-        {
-            return Err("watcher_installed");
-        }
         if let HostedLookup::Found(row) = &self.canonical
             && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
             && let Some(route) = session_host::thread_host::reattach_route(self.channel.get())
@@ -635,7 +597,7 @@ impl Snapshot {
         }
         Ok(())
     }
-    async fn revalidate(&self, namespace: &Observation) -> bool {
+    async fn revalidate(&self) -> bool {
         use tracing::Instrument as _;
         let Some(shared) = self.shared.upgrade() else {
             return false;
@@ -643,7 +605,7 @@ impl Snapshot {
         if self.memory_current(MemoryCheck::Publication).is_err() {
             return false;
         }
-        let Ok((before, fresh, next)) =
+        let Ok((before, next)) =
             Self::collect_pair(&shared, &self.provider, self.channel, self.ports.clone())
                 .instrument(crate::logging::pg_census::path(
                     "turn_presence.publish.revalidate",
@@ -654,9 +616,6 @@ impl Snapshot {
         };
         before.same_inputs(&next)
             && self.same_inputs(&next)
-            && namespace.same_namespace(&fresh)
-            && namespace.inventory == fresh.inventory
-            && fresh.current()
             && self
                 .publication_files()
                 .is_some_and(|files| self.files.same(&files))
@@ -740,7 +699,6 @@ pub struct Stamp {
     pub generation: u64,
     pub revision: u64,
     pub snapshot: Option<Box<Snapshot>>,
-    pub namespace: Option<Observation>,
     superseded: bool,
     pub(in crate::services::discord) notice: super::super::notice_identity::NoticeObservation,
 }
@@ -933,26 +891,6 @@ pub mod live_snapshot_hook_test_support;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "live_fixture_test_support.rs"]
 pub mod fixture_tests;
-
-impl super::super::Reading {
-    /// Only a revalidated local Legacy absence releases queue admission, never teardown.
-    pub async fn local_legacy_absence_for_start(&self, name: Option<&str>) -> bool {
-        let proved = self
-            .unbound
-            .as_ref()
-            .and_then(|stamp| stamp.snapshot.as_ref())
-            .is_some_and(|snapshot| {
-                matches!(snapshot.legacy_absence, Some(Ok(_)))
-                    && snapshot.files.candidates.as_ref().is_ok_and(|c| {
-                        c.current.is_some()
-                            && name.is_none_or(|name| c.current.as_deref() == Some(name))
-                    })
-            });
-        self.observed == observed(Activity::Idle, "no_session")
-            && proved
-            && self.publish_if_current(|| ()).await.is_some()
-    }
-}
 
 #[cfg(test)]
 #[path = "live_snapshot_tests.rs"]

@@ -43,7 +43,7 @@ verify_helper_hash scripts/ci/reuse_pr_sweep.py 9293188b6e18772ce4da492ef5c243a9
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb e898811574d91e3a39cae99a5b48cdfa95b2120184dd703df8427597aa9c0ab6 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 6bf3d909df31f2b0264bbf17462a9a6e4f697fcfa99f656eed2885a42e6a24a4 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -779,7 +779,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(relay_gate),
     "runs_on" => "ubuntu-24.04",
-    "job_sha256" => "2b78b3bd4aaab26a769319ae04ea87e30ce09bf864ad29b6172397192910dd58",
+    "job_sha256" => "debe5390204f9776d82aaaef42f1d2ade1296d22fd975178729760e65bdc4e69",
     "job_timeout_minutes" => 80,
     "cargo_steps" => {
       "Fetch Cargo dependencies" => {

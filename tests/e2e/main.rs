@@ -119,20 +119,6 @@ mod scenario {
                 let _ = fs::write(self.evidence.join("herdr-pane-screen.txt"), screen);
             }
             self.server.take();
-            let tmp = self.root.path().join("tmp");
-            if let Some(socket) = tmp
-                .metadata()
-                .ok()
-                .map(|meta| tmp.join(format!("tmux-{}/default", meta.uid())))
-                .filter(|socket| socket.exists())
-            {
-                let _ = Command::new("tmux")
-                    .env_clear()
-                    .arg("-S")
-                    .arg(socket)
-                    .arg("kill-server")
-                    .status();
-            }
             self.herdr.take();
             self.transport.abort();
             self.database.drop_database();
@@ -344,7 +330,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .as_object_mut()
                     .unwrap()
                     .remove("default_endpoint");
-                config["session_hosts"]["tmux_channels"] = json!([(CHANNEL_ID + 10).to_string()]);
                 config["agents"][0]["channels"][kind]
                     .as_object_mut()
                     .unwrap()
@@ -1402,6 +1387,46 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.assert_inputs(&["cold9747", "next9747"]);
         }
 
+        pub(crate) async fn agy_thread_http_clear_twice() {
+            let mut t = Self::start_for(
+                "antigravity",
+                "agy-clear",
+                json!({
+                    "first9747": {"answer":"first-ok9747"}, "second9747": {"answer":"second-ok9747"}
+                }),
+            )
+            .await;
+            t.channel = THREAD_ID;
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            let mut previous: Option<(String, String)> = None;
+            for (prompt, answer) in [
+                ("first9747", "first-ok9747"),
+                ("second9747", "second-ok9747"),
+            ] {
+                let turn = t.http_prompt(prompt, prompt, answer, true).await;
+                let event = json!({"d":{"id":turn.rsplit(':').next().unwrap()}});
+                t.until("agy terminal delivered", || {
+                    t.agy_journal(&event)
+                        .is_some_and(|j| j["ended"] == "Complete")
+                })
+                .await;
+                let (pane, session): (String, String) = sqlx::query_as("SELECT hosted_execution->'location'->>'pane_id', raw_provider_session_id FROM sessions WHERE channel_id=$1 AND provider=$2 AND identity_kind='discord_channel'")
+                    .bind(THREAD_ID.to_string()).bind(t.provider).fetch_one(&pool).await.unwrap();
+                let snapshot = t.snapshot();
+                let panes = snapshot["panes"].as_array().unwrap();
+                assert!(panes.iter().any(|p| p["pane_id"] == pane));
+                assert!(!session.is_empty());
+                if let Some((previous_pane, previous_session)) =
+                    previous.replace((pane, session.clone()))
+                {
+                    assert!(panes.iter().all(|p| p["pane_id"] != previous_pane));
+                    assert_ne!(session, previous_session);
+                }
+            }
+            t.assert_inputs(&["first9747", "second9747"]);
+            pool.close().await;
+        }
+
         pub(crate) async fn cold_thread_http_start() {
             let t = Self::start("new-thread", json!({"cold9747":{"answer":"thread-ok9747"}})).await;
             let thread = THREAD_ID.to_string();
@@ -1501,40 +1526,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             (t, events)
         }
 
-        pub(crate) fn assert_observed_binding(&self, bundle: &str) {
-            let bundle: Value = serde_json::from_str(bundle).unwrap();
-            let observed = bundle["observed_binding"].as_array().unwrap();
-            let name = format!("{}.log", self.channel);
-            let log = ["binding_events", "runtime/binding_events"]
-                .iter()
-                .find_map(|dir| fs::read_to_string(self.root.path().join(dir).join(&name)).ok())
-                .unwrap_or_default();
-            let replayed: Vec<Value> = log
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .map(|row| {
-                    let kind = row["new"]
-                        .as_object()
-                        .unwrap()
-                        .keys()
-                        .next()
-                        .unwrap()
-                        .clone();
-                    json!([kind, row["cause"], row["evidence"]["hook_event"]])
-                })
-                .collect();
-            assert!(
-                replayed.len() >= observed.len()
-                    && replayed.iter().zip(observed).all(|(seen, recorded)| {
-                        seen[0] == recorded[0]
-                            && seen[1] == recorded[1]
-                            && (recorded[2].is_null() || seen[2] == recorded[2])
-                    }),
-                "replayed binding chain {replayed:?} differs from the recorded {observed:?}"
-            );
-        }
-
-        fn reaction_changes(&self, event: &Value) -> Vec<(bool, String)> {
+        pub(crate) fn reaction_changes(&self, event: &Value) -> Vec<(bool, String)> {
             let id = event["d"]["id"].as_str().unwrap();
             let prefix = format!("/messages/{id}/reactions/");
             let mut changes = Vec::new();
@@ -1637,26 +1629,62 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             serde_json::from_slice(&fs::read(self.agy_delivery_dir().join(name)).ok()?).ok()
         }
 
-        pub(crate) async fn slash(&self, command: &str, token: &'static str) -> String {
+        fn interaction(&self, token: &'static str, original: Option<Value>) -> (u64, u64) {
             let bot = discord_mock::BOT_ID + u64::from(self.provider == "codex");
             assert_eq!(self.channel, CHANNEL_ID);
+            let interaction = self.mock.message_id();
+            assert!(
+                self.mock
+                    .slash
+                    .lock()
+                    .unwrap()
+                    .insert(
+                        token,
+                        discord_mock::SlashExchange {
+                            bot,
+                            interaction,
+                            channel: self.channel,
+                            deferred: false,
+                            reply: None,
+                            original,
+                        }
+                    )
+                    .is_none()
+            );
+            (bot, interaction)
+        }
+
+        pub(crate) async fn model_component(
+            &self,
+            token: &'static str,
+            card: &Value,
+            data: Value,
+        ) -> Value {
+            let (bot, id) = self.interaction(token, Some(card.clone()));
+            self.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
+                "id":id.to_string(),"application_id":bot.to_string(),"guild_id":GUILD_ID.to_string(),
+                "type":3,"channel_id":self.channel.to_string(),"data":data,
+                "user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
+                "token":token,"version":1,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,"message":card
+            }})).unwrap();
+            self.until("picker update", || {
+                self.mock.slash.lock().unwrap()[token].reply.is_some()
+            })
+            .await;
+            self.mock.slash.lock().unwrap()[token]
+                .original
+                .clone()
+                .unwrap()
+        }
+
+        pub(crate) async fn slash(&self, command: &str, token: &'static str) -> String {
+            let (bot, interaction) = self.interaction(token, None);
             let command_id = match command {
                 "stop" => 98021,
                 "clear" => 98022,
+                "model" => 8688,
                 _ => panic!("unexpected slash command"),
             };
-            let interaction = self.mock.message_id();
-            let replaced = self.mock.slash.lock().unwrap().insert(
-                token,
-                discord_mock::SlashExchange {
-                    bot,
-                    interaction,
-                    channel: self.channel,
-                    deferred: false,
-                    reply: None,
-                },
-            );
-            assert!(replaced.is_none());
             self.mock
                 .dispatch
                 .send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
@@ -1730,9 +1758,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let (port, cert) = line.trim().split_once(' ').expect("attachment proxy ready");
                 test.attachment_proxy =
                     Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
-            }
-            if control["observed_binding"].is_array() {
-                control["binding_channel"] = json!(test.channel);
             }
             control["pane_env"] = json!("HERDR_PANE_ID");
             control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());

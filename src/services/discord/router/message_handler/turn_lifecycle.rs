@@ -1,14 +1,5 @@
 use super::*;
 
-pub(super) fn should_add_turn_pending_reaction(_dispatch_id: Option<&str>) -> bool {
-    // Users stop an active dispatch turn by removing this ⏳, which
-    // intake_gate's classify_removed_control_reaction catches.
-    // (#559 originally skipped this for dispatches to avoid duplicating the
-    // announce bot's ⏳. With the announce-bot path gone, we must re-add it
-    // here so the stop-via-reaction-removal path keeps working.)
-    true
-}
-
 pub(in crate::services::discord) async fn mailbox_try_start_turn_with_terminal_marker_cleanup(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

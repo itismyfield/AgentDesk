@@ -3,7 +3,7 @@ title: Codex /model completes locally, then an ordinary message is admitted at o
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [codex-pipe, codex-tui]
+cells: [codex-pipe]
 isolation: required
 feature_coverage:
   schema: 1

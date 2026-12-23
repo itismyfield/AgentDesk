@@ -19,28 +19,31 @@ AFTER_CLEAR_CAPTURE_INTERVAL_S = 0.25
 
 
 LOCAL_COMMAND_TAGS = ("<command-name>", "<command-message>", "<local-command-")
-CELLS = {"E-50": ["claude-tui", "claude-herdr"], "E-51": ["codex-tui", "codex-herdr"]}
+CELLS = {"E-50": ["claude-herdr"], "E-51": ["codex-herdr"]}
 ASSERTION_OPS = ("provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
-                 "previous_session_reference")
+                 "previous_session_reference", "restored_pairs_reported", "prior_turn_recalled")
+PAIR_COUNT = re.compile(r"\(최근 대화 [1-9]\d*개를 읽어들였습니다\)")
 
 
 def plan(scenario, *, cell):
-    """Apply the YAML's explicit clear checks only to its named TUI/Herdr cells."""
+    """Apply the YAML's explicit clear checks only to its named cells."""
     profile = scenario.get("fresh_session_after_clear")
     if profile is None or scenario.get("_clear_fresh_session_planned"):
         return scenario
     scenario_id = scenario.get("id")
     if (scenario_id not in CELLS or not isinstance(profile, dict)
-            or set(profile) != {"cells", "secret", "remember_prompt", "assertions"}
+            or set(profile) != {"cells", "secret", "remember_prompt", "recall_prompt", "recall_marker", "assertions"}
             or profile["cells"] != CELLS[scenario_id]
             or not isinstance(profile["secret"], str) or not profile["secret"]
             or profile["secret"] not in profile["remember_prompt"]
+            or profile["secret"] in profile["recall_prompt"]
+            or profile["recall_marker"] not in profile["recall_prompt"]
             or any(profile["secret"] in step.get("send_discord_prompt", "") for step in scenario.get("steps") or [])
             or not isinstance(profile["assertions"], list)
             or tuple(next(iter(spec), None) for spec in profile["assertions"]) != ASSERTION_OPS
             or not isinstance(profile["assertions"][2]["restored_context_present"], dict)
             or profile["assertions"][2]["restored_context_present"].get("restored") != profile["secret"]):
-        raise ValueError(f"{scenario_id} fresh checks require explicit cells, a T1-only secret and the four clear assertions")
+        raise ValueError(f"{scenario_id} fresh checks require explicit cells, a T1-only secret and the six clear assertions")
     if cell not in profile["cells"]:
         return scenario
     planned = copy.deepcopy(scenario)
@@ -54,6 +57,8 @@ def plan(scenario, *, cell):
         raise ValueError(f"{scenario_id} fresh checks require one text !clear")
     steps.insert(clear[0], {"capture_provider_session": {"label": "before_clear"}})
     steps.append({"capture_provider_session": {"label": "after_clear"}})
+    steps.append({"send_discord_prompt": profile["recall_prompt"]})
+    steps.append({"wait_for_discord_text": profile["recall_marker"], "relay_author": "provider", "timeout_s": 60})
     planned["assertions"].extend(copy.deepcopy(profile["assertions"]))
     planned["_clear_fresh_session_planned"] = True
     return planned
@@ -124,7 +129,29 @@ def owns_assertion(spec):
     return any(op in spec for op in ASSERTION_OPS)
 
 
-def run_assertion(spec, *, record):
+def provider_rows(window, provider):
+    return [row for row in window.raw_messages if str(row.get("id") or "") not in window.deleted_ids
+            and str((row.get("author") or {}).get("id")) == assertions.provider_bot_id(provider)]
+
+
+def assert_pairs_reported(params, *, record, window):
+    order = assertions._message_order_key
+    rows = provider_rows(window, record["clear_provider_sessions"]["after_clear"]["provider"])
+    first, following = ([row for row in rows if params[key] in (row.get("content") or "")] for key in ("marker", "before"))
+    if not first or not following:
+        raise assertions.AssertionError("restored pair count requires the first and following turn bodies")
+    if not any(PAIR_COUNT.search(row.get("content") or "") for row in rows
+               if order(first[0]) <= order(row) < order(following[0])):
+        raise assertions.AssertionError("first post-clear turn does not report its restored pair count")
+
+
+def assert_recalled(params, *, record, window):
+    rows = provider_rows(window, record["clear_provider_sessions"]["after_clear"]["provider"])
+    if not any(params["marker"] in (row.get("content") or "") and params["secret"] in row["content"] for row in rows):
+        raise assertions.AssertionError("post-clear answer does not recall the pre-clear turn")
+
+
+def run_assertion(spec, *, record, window=None):
     if "provider_session_changed" in spec:
         assert_changed(spec["provider_session_changed"], record=record)
     elif "fresh_session_first_prompt" in spec:
@@ -132,6 +159,10 @@ def run_assertion(spec, *, record):
         if str(params.get("marker") or "") not in first_prompt(params, record=record):
             raise assertions.AssertionError(
                 "clear session's first prompt is not the post-clear turn; the provider session was reused")
+    elif "restored_pairs_reported" in spec:
+        assert_pairs_reported(spec["restored_pairs_reported"], record=record, window=window)
+    elif "prior_turn_recalled" in spec:
+        assert_recalled(spec["prior_turn_recalled"], record=record, window=window)
     elif "previous_session_reference" in spec:
         params = spec["previous_session_reference"]
         before = (record or {}).get("clear_provider_sessions", {}).get(params.get("before"))

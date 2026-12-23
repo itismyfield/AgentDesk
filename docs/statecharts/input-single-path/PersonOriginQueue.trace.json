@@ -1,0 +1,8 @@
+[
+  {"step":"Init","binds":["machine","first","second"],"ownTurns":0,"queue":["machine","first","second"],"delivered":[]},
+  {"step":"Promote","binds":["first","machine","second"],"ownTurns":0,"queue":["first","machine","second"],"delivered":[]},
+  {"step":"Join","binds":["machine","second"],"ownTurns":0,"queue":["machine","second"],"delivered":["first"]},
+  {"step":"Promote","binds":["second","machine"],"ownTurns":0,"queue":["second","machine"],"delivered":["first"]},
+  {"step":"Join","binds":["machine"],"ownTurns":0,"queue":["machine"],"delivered":["first","second"]},
+  {"step":"Idle","binds":[],"ownTurns":1,"queue":[],"delivered":["first","second"]}
+]

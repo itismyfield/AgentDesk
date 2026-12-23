@@ -74,7 +74,7 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | tmux | `src/domain/provider/naming.rs:6`의 고정 `AgentDesk` prefix; `src/services/platform/tmux.rs:30`은 `-u`만 지정 | 공통 command 생성과 raw tmux 진입점 전수 확인. socket·prefix를 launch/scan/attach/cancel/clear/recovery 모두에 전달 |
 | Herdr | `src/services/herdr_launch.rs:59`, `src/config/session_hosts.rs:158`은 host 선택 시 exact channel 조회 | 시험 endpoint 설정과 실제 session host가 일치. 기본 endpoint는 test mode에서 오류 |
 | provider 설정 sync | `src/bootstrap.rs:43`, `src/lib.rs:267`의 일반 RunServer initialize는 MCP sync 수행 | 명시 `dcserver` 경로는 이 initialize를 통과하지 않는 현재 동작 유지. 이를 무조건 발생하는 dcserver 부작용으로 오인하지 않음. HOME·provider home 격리는 별도로 필요 |
-| HOME·host 탐색 | `src/services/provider_auth_profile.rs:189`, `:485`의 profile home; `src/services/codex/tui_session_launch.rs:149`의 HOME fallback; `src/services/cluster/session_discovery.rs:707`의 tmux 스캔 | test HOME 아래 named profile만 허용. 시험 Herdr home은 개인 경로와 겹치지 않는 격리 형제 경로로 배치. [과거 전용 home 보호 근거](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/path.rs#L47) |
+| HOME·host 탐색 | `src/services/provider_auth_profile.rs:189`, `:485`의 profile home; `src/services/codex/tui_session_launch.rs:149`의 HOME fallback; [T3 이전 session discovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/cluster/session_discovery.rs#L707)의 tmux 스캔 | test HOME 아래 named profile만 허용. 시험 Herdr home은 개인 경로와 겹치지 않는 격리 형제 경로로 배치. [과거 전용 home 보호 근거](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/path.rs#L47) |
 | store·Herdr default | `src/services/tui_o/store/mod.rs:182`의 root/o_store; `src/config/session_hosts/user_default.rs:31`의 기본 socket | root와 HOME을 모두 강제. 시험 프로필에서 user_default 빈 endpoint 금지 |
 | launchd·doctor | `src/cli/dcserver.rs:15`, `:255`, `:681`, `:734`의 release label/restart fallback; `src/cli/doctor/orchestrator.rs`의 fix restart | 미등록 test label과 고유 `AGENTDESK_RELEASE_TMUX_SESSION` 필수. test startup에서 release/누락 label 거부, 직접 doctor/restart fallback 거부. 후계 dcserver도 supervisor의 lease FD를 받아야 함 |
 | CLI 기본 API | `src/cli/client.rs`의 `api_base()`는 환경변수 또는 설정의 API 주소 사용 | dcserver·provider 자식 모두 시험 API 주소를 명시; HTTP monitoring 등록도 시험 endpoint만 사용 |
@@ -266,7 +266,7 @@ thread→parent binding과 O/Legacy의 evaluated output receipt도 필수다. `A
 신규 ID는 구현 착수 때 충돌 없는 번호를 정한다. 기존 E-63은 최종 순서/1회만 본다
 (`tests/e2e/tui_relay/scenarios/E-63-input-order-across-restart.yaml:17`, `:101`).
 E-14는 기존 thread ID의 stale reattach 시험이지 fresh thread 시험이 아니다
-(`tests/e2e/tui_relay/scenarios/E-14-claude-tui-thread-stale-reattach.yaml:9`).
+([T3 이전 E-14-claude-tui-thread-stale-reattach](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/tests/e2e/tui_relay/scenarios/E-14-claude-tui-thread-stale-reattach.yaml#L9)).
 `scripts/e2e/run_tui_relay.py:1073`의 현재 지원 목록에는 아래 reaction/주입시간/host 단언이 없다.
 
 | 계약·첫 대상 | 필수 관측과 실패 조건 |
@@ -427,7 +427,7 @@ E1 실행 join key는 scenario×cell×claim tuple×qualifiers×assertion operati
 | 기능·결함 | 첫 조합·프로필 | main 근거·남은 확인 |
 | --- | --- | --- |
 | busy 반응 #8113 | tmux/Claude/channel/busy, managed 턴; 이후 herdr·Codex 통제군 | `src/services/discord/router/intake_gate.rs`는 기본 옵션, `src/services/discord/router/intake_queue_transaction.rs:96`은 QueueState 기본값. 새 이력 단언 필요 |
-| busy 주입 #8114 | herdr/Claude/channel/busy; tmux 및 Codex 대응군 | `src/services/discord/router/message_handler/intake_turn.rs:1109`, `:1754`에 Herdr 제외. **이미 있는** `src/services/discord/router/intake_gate/busy_inject.rs:90` queued_head_covers의 Herdr 포함은 재구현하지 않음 |
+| busy 주입 #8114 | herdr/Claude/channel/busy; tmux 및 Codex 대응군 | `src/services/discord/router/message_handler/intake_turn.rs:1109`, 에 Herdr 제외. **이미 있는** `src/services/discord/router/intake_gate/busy_inject.rs:90` queued_head_covers의 Herdr 포함은 재구현하지 않음 |
 | 새 스레드 #8115 | tmux/herdr × Claude × thread × idle/unowned, preferred node ready·v1 slots 없음 | `src/services/cluster/intake_router_hook/placement.rs:24`, `:96` → `src/services/cluster/execution_capacity.rs:56`의 필터. fresh start의 실제 node/session 확인 필요 |
 | thread host·출력 #8118 | herdr/Claude/thread/idle와 busy; tmux 통제군, Codex 확대 | `src/services/herdr_launch.rs:59` → `src/config/session_hosts.rs:158` exact lookup; `src/services/tui_o/channel_policy.rs:74`에 parent 상속 없음. host뿐 아니라 source binding·tui_o·후속/취소까지 |
 
@@ -587,16 +587,14 @@ Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나,
 | `startup` | 실행 직후 사건 목록. 없으면 `["create", {"hook":"SessionStart"}]` |
 | `steps` | Discord 표식별 `{"answer", "events"}`. `events`가 없으면 `user`·UserPromptSubmit·`answer`·Stop·`ready` |
 | `inputs` | Discord 입력 시각표. `at_ms`는 직전 입력 뒤 밀리초, `redeliver`는 같은 이벤트 재전송, `after_text`는 그 답이 보인 뒤 보낸다는 뜻 |
-| `observed_binding` | 운영 `binding_events`의 `[대상 종류, cause, hook_event]` 열. 시험이 재생 결과와 앞부분을 대조한다. 기록에 hook_event가 없는 행은 대상 종류와 cause만 맞춘다 |
+| `observed_binding` | 운영 `binding_events`의 `[대상 종류, cause, hook_event]` 열. 사고 당시의 기록이며 재생 중 서버 로그를 읽지 않는다 |
 | `source` | provider, 기록 당시 CLI 버전, 사고 설명과 시각 구간 |
 
 사건의 `at_ms`는 누적 밀리초이며 앞 사건과의 차이가 최소 실행 간격이다.
-12-20 사고 재생에서는 SessionStart를 보낸 뒤 `binding_events`의 Pending을 확인한다.
-Claude가 처음 시작할 때 Pending 다음이 Resolved라면 `create` 시각에는 빈 파일을 공개하지 않는다. 첫 입력을 받은 뒤 첫 행을 쓰면서 transcript를 만든다.
-입력을 연결할 때 빈 파일이 이미 있으면 서버는 세션을 연결된 상태로 판단해 첫 사용자 행에서 SessionStart를 검증하는 단계를 건너뛸 수 있다.
-첫 사용자 행을 쓴 뒤 Resolved와 Source(session_start)를 확인하고 첫 UserPromptSubmit을 보낸다. 그 다음에는 Source(user_prompt_submit)을 확인한다.
-SessionStart 요청은 첫 입력을 허용하므로 먼저 보내고, HTTP 전달 완료 기록은 Resolved까지 보류한다. 1초 지연 시험에서는 이 보류 없이 전송만 늦춘다.
-각 행이 10초 안에 나타나지 않으면 로그 이름과 행 번호, 기대한 값을 남기고 실패한다.
+12-20 사고 재생에서는 SessionStart 전달을 마치고 첫 입력을 받는다. 지연 시험에서는 전송을 1초 늦춘다.
+Claude는 시작 훅이 transcript보다 앞선 사고를 재생할 때 빈 파일을 공개하지 않고 첫 입력으로 첫 행을 쓴다.
+첫 입력 시점에는 transcript가 없고 후속 입력은 같은 세션과 같은 transcript를 사용해야 한다.
+두 입력의 답변이 각각 한 번 보이고 두 턴이 완료되며 미처리 입력이 남지 않는지 확인한다.
 `create`(transcript 파일 생성), `hook`(`detached`면 별도 스레드에서 전달),
 `user`, `absorbed`, `tool`, `stream`(`modal`), `join`, `wait`(파일, `modal`), `record`, `answer`, `dialog`,
 `mark`, `move`, `withhold`, `ready`, `background`가 있다. agy는 `hold_tool`, `thought`, `release_after_thought`도 지원한다.
@@ -643,3 +641,40 @@ Codex는 마지막 턴 종료만으로 재기동 전 입력의 완료를 확정�
 스레드에서는 해당 스레드에 답과 완료 반응이 남아야 한다. 시험 YAML에 스레드 ID를 Herdr 채널로 등록한다. 새 스레드가 부모의 호스트를 자동으로 상속하는지는 다루지 않는다.
 시험 또는 빌드에 실패하면 PR 필수 검사도 실패한다.
 Herdr 사용자 기본 엔드포인트의 동의 시험은 실제 서버의 설정 미리보기와 시험 DB 원본을 연결해 기존 Pending 상태로 시작한다. 새 입력의 동의 카드 발급은 b0fbd8e5d2에서 제거됐다.
+
+### #9969 입력·릴레이·세션 사고와 재현 증거
+
+대상은 2026-11-24~12-23(KST)이다. 공개 이슈 본문의 사용자 제보·사용자 보고·운영 사고·운영 재현·실사용 사고·실운영 표식과 #9969의 지목 사례를 대조했다. 같은 사건의 목표 이슈와 재생 이슈는 한 행이다. 저장소에 사고 전용 라벨은 없다. 아래 11건은 확인한 표본이며 기간의 모든 채팅이나 모든 이슈가 아니다. 실패한 시험을 실제로 실행한 기록, 단위 시험만 실패한 기록, 앞으로 실행할 E2E를 구별한다. 새 시험의 존재는 RED 증거가 아니다.
+
+| 시점(KST)·사건 | 재생·가짜 E2E 또는 코드 경로 | RED 근거와 범위 |
+| --- | --- | --- |
+| 11-25 #8399 재시작 뒤 세션 확인 실패 | `fake_discord_claude_session_start_timeout_recovers_inputs_pg`, `fake_discord_herdr_pending_child_recovers_inputs_pg` | #8419·#8424·#8446 수리. 두 시험은 재진입과 후속 입력을 검사한다. 운영의 연속 재시작 전체를 재생한 RED는 확인하지 못했다. |
+| 12-04 #8666 완료 반응 반복 | `fake_discord_background_parent_accepts_next_input_without_backstop_pg`의 첫 원문 ✅ 추가·제거 이력 | 과거 tmux RED `8b21bb2d7b` → `2de6126674`. 현행 Herdr의 관측은 같은 증상이지 옛 호스트 재현은 아니다. |
+| 12-05 #8688 모델 저장 뒤 매 턴 적용 거절 | `fake_discord_herdr_model_save_does_not_refuse_three_followups_pg`: /model → 선택 → 저장 뒤 세 후속 답과 거절 안내 0회 | 단위 RED `5799e0e8b2` → `131f273f6d`. 새 시험은 명령·컴포넌트·프로바이더 입력까지 연결한다. E2E RED는 별도 검증 대상이다. |
+| 12-05 #8691 백그라운드 Task 부모 뒤 다음 입력 보류 | `fake_discord_background_parent_accepts_next_input_without_backstop_pg`: Task·비동기 결과·부모 종료, Stop 훅 없이 2초 안에 B 입력 | 옛 단위 RED `abf8625381`은 이번 E2E RED가 아니다. 아래 비교 절차의 E2E RED는 미확인이다. |
+| 12-08 #8800 새 기록 없으면 도구 카드가 늦음 | `replayed_three_minute_tool_posts_by_three_seconds_without_another_record` | 재생 RED `8ce49589bf` → GREEN `12ebbccc3b`. 판정점은 두 번째 이벤트가 아니라 첫 도구 행부터 3초다. |
+| 12-10 #8905 Herdr의 오래된 턴이 입력을 붙잡음 | `fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg`와 stale-turn 판정 단위 시험 | `7a2ba7a881` → `885867f9f0`. E2E가 재시작 후 입력 복구를 다루지만 stale 영수증 경계 변이에 대한 E2E RED와 같지는 않다. |
+| 12-14 #9284 새 세션 뒤 유휴 입력까지 대기 | `fake_discord_idle_thread_after_new_session_claude_pg` | HTTP new_session 직후 유휴 입력 실패 대본 `f0796b5874`. 다른 공급자·모든 대기 원인이 재현된다는 뜻은 아니다. |
+| 12-16 #9432 턴 종료 뒤에도 처리 중 표시 잔류 | `captured_episode_retires_its_native_placeholder_after_a_progress_save`가 이미 게시된 처리 중 표시의 제거를 검사한다. | 단위 RED `357438cfb3` → `fb0517e0a5`. 재시작 직후 입력 E2E에서는 이 표시가 게시되지 않아 근거에서 제외했다. |
+| 12-20 #9884 공급자가 연 턴에 합류할 수 없음 | `fake_discord_background_9884_three_inputs_pg`, `fake_discord_background_9884_idle_after_modal_wake_pg` | 재현 대본 `8096d8b1b3`. 백그라운드 **완료 알림 턴 도중**의 입력이다. #8691 부모 종료 직후 입력과 합치지 않는다. |
+| 12-20 #9054·#9969 Pending → Bound 뒤 native 영수증 불일치 | `fake_discord_replay_incident_20261220_native_receipt_settles_pg` | 풀 `i9969-fx-red3`: `4aaa33f621`에서 첫 ✅·뒤 입력 미도달 → `5282d2531c` 수리. PR #10080. |
+| 12-21 #9985 직접 TUI 턴에 합류한 원문이 ➕에 머묾 | `fake_discord_ownerless_tui_turn_completes_the_joined_message_pg`: 직접 입력, Discord 합류 영수증, ➕ → ✅만 남음 | 단위 RED `dfd347f39e` → 수리 `31909ecc84`. 알림으로 열린 #9884의 턴이 아닌 평문 TUI 경로는 별도 E2E다. |
+
+분모 11건 중 감사에서 **같은 재생의 수리 전 실패·수리 후 통과**까지 확인한 하한은 2건(#8800, #9969)이다. 단위 RED, 재현 대본 추가, 새 head의 미실행 시험을 그 수에 보태지 않는다. 사고 전수와 100% 재현율은 미확정이다. #8322·#8323은 기간 전의 별도 기준(#8332, `2b5e8f6ce8` → `f55bd28bfe`), #8587은 지연·중복 주입·신규 스레드의 공통 시험 기준이므로 분모에서 제외했다.
+
+#8691은 #9284가 보류 판정을 제거하기 직전인 `9233392cd5^`(`7005e4527d`)의 바이너리를 `FAKE_E2E_AGENTDESK`로 지정해 위 시험을 한 번 실행하고 현행 바이너리와 비교한다. 이 부모에도 `background_parent_completed` 수리가 있으므로 양쪽 모두 통과하면 수리 전 단위 시험 커밋 `abf8625381`의 바이너리를 대조군으로 쓴다. 같은 대본에서 부모 종료와 B 발송까지 확인하고 B가 기한 안에 도달하지 않은 경우만 RED로 기록한다. 옛 바이너리와 현행 시험 도구의 호환성 및 실행 결과는 미확인이다.
+
+12-20 비교는 프로세스·DB·증거 디렉터리가 다른 두 실행에서 바인딩의 전이/원인/훅, 실제 프로바이더 영수증의 입력 순서, Discord POST/PATCH·원본 답글 대상·반응 PUT/DELETE 순서를 수집한다. 독립 실행마다 다른 메시지 ID는 등장 순서로, 푸터의 벽시계 값은 종류로 치환한다. 본문·순서·동일 메시지 수정·반응 추가/삭제는 비교에 남는다. #8691의 2초는 부모 마지막 transcript 행과 Discord 입력 B **발송** 사이이고, B의 프로바이더 **수신**까지는 기존 10초 상한을 쓴다. 40초 backstop을 기다려 통과시키지 않는다.
+
+`person_origin_queue_replays_the_tlc_path`는 `PersonOriginQueue.cfg`에서 TLC가 만든 여섯 상태의 실제 간선을 따라간다. Rust 소유자에 입력 접수, 사람 우선 배치, 예약·전달·정산을 실행하고 매 상태의 대기 순서, 슬롯에 붙은 영수증, 전달 순서와 기계 단독 턴 수를 비교한다. Statecharts TLC의 0번 샤드가 아래와 같이 경로를 다시 뽑아 저장된 JSON과 비교한다. JSON만 바뀌어도 PR의 Rust 빌드와 시험을 선택한다. 모델/설정을 바꾸면 이 경로와 Rust 대응을 함께 검토한다.
+
+```sh
+model=docs/statecharts/input-single-path
+work=$(mktemp -d)
+java -cp "$TLA2TOOLS_JAR" tlc2.TLC -workers 1 -fp 0 -metadir "$work/states" \
+  -dump dot,actionlabels "$work/trace.dot" -config "$model/PersonOriginQueue.cfg" "$model/PersonOriginQueue.tla" &&
+  python3 scripts/e2e/person_origin_trace.py < "$work/trace.dot" > "$work/trace.json" &&
+  cmp "$work/trace.json" "$model/PersonOriginQueue.trace.json"
+```
+
+`PersonOriginQueueSplitBinds.cfg`는 첫 Promote에서 `AtomicBinds`가 깨지는 음성 대조다. 다른 모델을 한꺼번에 시작할 필요는 없다.

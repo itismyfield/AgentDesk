@@ -128,22 +128,18 @@ class QueueNoticeDuplicates(unittest.TestCase):
     def test_fetch_and_window_preserve_reply_references(self):
         rows = self.window({"message_reference": {"message_id": "101"}},
                            {"message_reference": None, "referenced_message": {"id": "102"}}).messages
-        for capture in (False, True):
-            for payload in (rows, {"messages": rows}):
-                with self.subTest(capture=capture, envelope=isinstance(payload, dict)):
-                    captures = [] if capture else None
-                    client = DiscordClient(base_url="http://offline.invalid", captures=captures, capture_after_id="10")
-                    with patch("urllib.request.urlopen", return_value=_Response(payload)):
-                        fetched = client.fetch_messages(TARGET, after_id="10")
-                    window = assertions.Window("10")
-                    for row in fetched:
-                        window.add({**row, "content": "previous snapshot"})
-                        window.add(row)
-                    window.reconcile_snapshot(fetched, after_id="10", complete=True)
-                    self.assertEqual(window.messages, rows)
-                    if capture:
-                        self.assertEqual(captures[0]["pages"][0]["messages"], rows)
-                    assertions.no_duplicate_content(window)
+        for payload in (rows, {"messages": rows}):
+            with self.subTest(envelope=isinstance(payload, dict)):
+                client = DiscordClient(base_url="http://offline.invalid")
+                with patch("urllib.request.urlopen", return_value=_Response(payload)):
+                    fetched = client.fetch_messages(TARGET, after_id="10")
+                window = assertions.Window("10")
+                for row in fetched:
+                    window.add({**row, "content": "previous snapshot"})
+                    window.add(row)
+                window.reconcile_snapshot(fetched, after_id="10", complete=True)
+                self.assertEqual(window.messages, rows)
+                assertions.no_duplicate_content(window)
 
 
 if __name__ == "__main__":

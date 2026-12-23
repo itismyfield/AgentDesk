@@ -10,7 +10,7 @@
 
 | Gate | ci-main.yml job | ci-pr.yml job | ci-nightly.yml 대응 | 실행 조건 |
 | --- | --- | --- | --- | --- |
-| **Full tests** | `rust_build` → 계획이 지정한 `rust_tests` 12 worker → `test_evidence` (+ 병렬 `lint` fmt/clippy/policy 및 `test_non_lib` non-lib tests/doctests) | `rust_build` → 선택적 `rust_scope` → `rust_tests` → `test_evidence`, main 대상과 `land/` PR은 12 worker 한 번으로 실행한다. `base_compare`와 `test_non_lib`는 병렬 실행. 판정은 `required_contexts`(`CI required`) (+ `lint` compile/fmt/clippy/policy) | Linux 6 worker + `full_macos` + `full_windows` | Linux의 모든 lib 시험을 nextest로 실행한다(N). Main과 PR은 [검증된 동일 tree의 스윕](main-sweep-reuse.md)을 재사용할 수 있다. 샤드 분배에는 원래 스윕의 모든 worker가 남긴 JUnit 시간을 사용한다. PR은 `rust_tests`가 true일 때 N을 실행한다. 각 worker는 자기 PostgreSQL 서비스를 시작한다. Windows는 `scripts/ci/nextest-native.sh`의 worker 하나에서 `pg_test_classifier.py`가 고른 non-PG lib 시험을 계획·실행·감사한다. macOS와 Windows 모두 non-PG 비-lib 대상을 실행하며, macOS lib 시험은 호스팅 러너의 메모리 부족으로 잠정 중단했다(#6082). |
+| **Full tests** | `rust_build` → 계획이 지정한 `rust_tests` 12 worker → `test_evidence` (+ 병렬 `lint` fmt/clippy/policy 및 `test_non_lib` non-lib tests/doctests) | `rust_build` → 병렬 `rust_scope`(선택)·`rust_tests` → `test_evidence`, main 대상과 `land/` PR은 12 worker 한 번으로 실행한다. `base_compare`와 `test_non_lib`는 병렬 실행. 판정은 `required_contexts`(`CI required`) (+ `lint` compile/fmt/clippy/policy) | Linux 6 worker + `full_macos` + `full_windows` | Linux의 모든 lib 시험을 nextest로 실행한다(N). Main과 PR은 [검증된 동일 tree의 스윕](main-sweep-reuse.md)을 재사용할 수 있다. 샤드 분배에는 원래 스윕의 모든 worker가 남긴 JUnit 시간을 사용한다. PR은 `rust_tests`가 true일 때 N을 실행한다. 각 worker는 자기 PostgreSQL 서비스를 시작한다. Windows는 `scripts/ci/nextest-native.sh`의 worker 하나에서 `pg_test_classifier.py`가 고른 non-PG lib 시험을 계획·실행·감사한다. macOS와 Windows 모두 non-PG 비-lib 대상을 실행하며, macOS lib 시험은 호스팅 러너의 메모리 부족으로 잠정 중단했다(#6082). |
 | **PostgreSQL tests** | 같은 N의 PG 시험 | 같은 N의 PG 시험 | 같은 N + `postgres_full`(e2e) | N에 PG 시험이 들어 있다. nightly `postgres_full`은 PostgreSQL이 필요한 e2e smoke만 경계 진단과 함께 돈다. PR은 이에 더해 `pg15_owner_proof`가 PostgreSQL 15를 따로 확인한다. |
 | **High-risk recovery** | 같은 N (조건 없음) | N (선택자는 `scripts/ci/targeted-test-selectors.txt`) | 같은 N | Main은 경로 필터 없이 전체 스윕을 실행하거나 검증된 스윕을 사용한다. Nightly는 전체 스윕을 실행한다. PR은 `rust_tests`와 `high_risk_recovery` 중 하나라도 켜지면 N을 요구한다. |
 
@@ -180,7 +180,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 | Lint (main) | `lint`의 `npm run test:policies`, `just fmt-check`, `just lint` | `just check` |
 | Non-lib tests and doctests (main) | `lint`와 병렬로 `ubuntu-24.04` `test_non_lib`에서 `cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres`, `cargo test --doc ClaudeBinary` | `just test-non-pg` |
 | PostgreSQL tests | 같은 `rust_tests` 실행 | PostgreSQL 환경에서 `cargo nextest run --lib --profile ci` |
-| High-risk recovery | 같은 `rust_tests` 실행 | `cargo nextest run --lib --profile ci high_risk_recovery::` |
+| High-risk recovery | 같은 `rust_tests` 실행 | `cargo nextest run --lib --profile ci <선택자>` (`scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절) |
 
 ### 필수 check `CI required`
 
@@ -296,7 +296,7 @@ nextest worker 와 PR `pg15_owner_proof` 는 **각자의 job 에서 `Start Postg
 | Full tests 개별 케이스 red | `<mod>::<test>` (e.g. `pipeline::tests::…`) | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
 | PG tests 개별 케이스 red | `<mod>::…_pg_…` / `postgres_…` | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
 | High-risk recovery job 자체 red (로그에서 test id 추출 실패) | `job::High-risk recovery` (job 이름의 ` (main)` 접미사는 식별자에서 제거) | `_job-level failure; see failing workflow job_` | `agent:project-agentdesk` |
-| High-risk recovery 개별 시나리오 red | `ke_services_test_host::high_risk_recovery::<test>` (및 `scripts/ci/targeted-test-selectors.txt` 의 `High-risk recovery` 선택자 일치 시험) | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
+| High-risk recovery 개별 시나리오 red | `<mod>::<test>` (`scripts/ci/targeted-test-selectors.txt` 의 `High-risk recovery` 선택자 일치 시험) | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
 | 인프라 종료(job-level, test id 추출 실패 + SIGTERM/signal 15/exit 143/cancel, **real-failure 신호 없음**) | 2회까지 flaky skip, 같은 job 3회 연속이면 `infra::job::<name>` | `_job-level failure; see failing workflow job_` (승격 시) | `agent:project-agentdesk` (승격 시) |
 | Job-level red + 공유 술어 `scripts/ci/real-failure-predicate.sh` 의 real-failure 신호 — SIGTERM 노이즈 혼재 여부 무관 | `job::<name>` | `_job-level failure; see failing workflow job_` | `agent:project-agentdesk` |
 
@@ -340,7 +340,9 @@ the live invocation. [Relay continuity runbook](../runbooks/post-deploy-relay-co
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py \
-  --cell claude-tui \
+  --cell claude-herdr \
+  --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
+  --herdr-isolated-server \
   --confirm-live \
   --deploy-command 'AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1 scripts/deploy-release.sh'
 ```

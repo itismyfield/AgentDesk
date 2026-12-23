@@ -258,7 +258,7 @@ fn own_frame_gone(
     ports: &dyn Ports,
     save: fn(&HoldRecord) -> Result<std::path::PathBuf, String>,
 ) -> Result<bool, String> {
-    use crate::services::claude_tui::busy_inject::{ModalScan, transcript_busy, typed_body};
+    use crate::services::claude_tui::busy_inject::{ModalScan, typed_body};
     if !record.screen_exact {
         return Ok(true);
     }
@@ -277,11 +277,13 @@ fn own_frame_gone(
                 .map(|(_, chars)| Some(*chars))
         })
     };
-    // A modal or busy footer suppresses cleanup keys; expiry still releases the hold.
     let read = || {
         let capture = ports.capture()?;
         if ModalScan::Clear.blocked(&capture)
-            || transcript_busy(std::path::Path::new(&record.transcript))
+            || crate::services::tui_turn_state::observe_claude_jsonl_turn_state(
+                std::path::Path::new(&record.transcript),
+            )
+            .is_busy()
         {
             return None;
         }

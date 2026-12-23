@@ -192,6 +192,7 @@ impl HttpStart {
             reservation.inner.user_msg_id().get(),
         )
         .await
+        .map_err(|error| Internal(error.to_string()))?
         {
             return Err(InvalidTarget(
                 crate::config::remote_agents::LOCAL_BLOCKED.into(),
@@ -267,7 +268,9 @@ impl HttpStart {
             channel_id: channel.get(),
         };
         match lookup(pool, "", origin, &[target]).await? {
-            Some(InputResult::Terminal(receipt)) => return Ok(Some((receipt.turn_id, "started"))),
+            Some(InputResult::Terminal(receipt) | InputResult::Retained(receipt)) => {
+                return Ok(Some((receipt.turn_id, "started")));
+            }
             Some(InputResult::Running { execution_id, .. }) => {
                 return Ok(Some((execution_id, "started")));
             }

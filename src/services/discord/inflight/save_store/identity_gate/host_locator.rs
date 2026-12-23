@@ -92,9 +92,9 @@ mod tests {
         state.hosted_execution_nonce = Some(nonce.to_string());
         state.host_locator = Some(PersistedHostLocator::Known(HostedRuntimeLocator {
             execution_node: None,
-            host_kind: HostKind::Tmux,
+            host_kind: HostKind::Herdr,
             host_session_id: host.to_string(),
-            pane: None,
+            pane: Some(host.to_string()),
         }));
         state
     }

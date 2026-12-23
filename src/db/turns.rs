@@ -5,31 +5,11 @@ use sqlx::PgPool;
 use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 use crate::db::timestamps::parse_timestamp;
+pub use crate::domain::token_usage::TurnTokenUsage;
 
 #[cfg(all(test, unix))]
 #[path = "turns/timestamp_tests.rs"]
 mod timestamp_tests;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnTokenUsage {
-    pub input_tokens: u64,
-    pub cache_create_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub output_tokens: u64,
-}
-
-impl TurnTokenUsage {
-    /// Tokens occupying the model context for the final request in the turn.
-    ///
-    /// Anthropic reports cache reads, cache writes, and uncached input as
-    /// separate fields for pricing/rate-limit purposes. For context-window
-    /// occupancy, cached prefixes still count as prompt tokens.
-    pub fn context_occupancy_input_tokens(self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.cache_create_tokens)
-            .saturating_add(self.cache_read_tokens)
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -131,7 +111,6 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
         session_key.as_deref(),
         None,
         thread_id.as_deref(),
-        dispatch_id.as_deref(),
         Some(channel_id),
     )
     .await;
@@ -248,19 +227,20 @@ pub(crate) async fn record_turn_receipt_pg(
     conn: &mut sqlx::PgConnection,
     receipt: &TurnReceipt<'_>,
 ) -> Result<()> {
-    record_turn_receipt_checked(conn, receipt, false).await
+    record_turn_receipt_checked(conn, receipt, false, None).await
 }
 
 #[cfg(unix)]
 pub async fn record_native_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Result<()> {
     let mut conn = pool.acquire().await?;
-    record_turn_receipt_checked(&mut conn, receipt, true).await
+    record_turn_receipt_checked(&mut conn, receipt, true, None).await
 }
 
 pub(crate) async fn record_turn_receipt_checked(
     conn: &mut sqlx::PgConnection,
     receipt: &TurnReceipt<'_>,
     exact: bool,
+    usage: Option<TurnTokenUsage>,
 ) -> Result<()> {
     let turn_id = receipt.turn_id.trim();
     let channel_id = receipt.channel_id.trim();
@@ -278,8 +258,10 @@ pub(crate) async fn record_turn_receipt_checked(
     let written = sqlx::query(
         "INSERT INTO turns (
             turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
-            consumed_origin_ids, terminal_outcome, terminal_confirmed_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $7)
+            consumed_origin_ids, terminal_outcome, terminal_confirmed_at,
+            input_tokens, cache_create_tokens, cache_read_tokens, output_tokens
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $7,
+                   COALESCE($11::bigint, 0), COALESCE($12::bigint, 0), COALESCE($13::bigint, 0), COALESCE($14::bigint, 0))
          ON CONFLICT(turn_id) DO UPDATE SET
             consumed_origin_ids = CASE WHEN $10
                 AND turns.terminal_outcome <> EXCLUDED.terminal_outcome
@@ -294,6 +276,10 @@ pub(crate) async fn record_turn_receipt_checked(
                 THEN EXCLUDED.started_at ELSE turns.started_at END,
             finished_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
                 THEN EXCLUDED.finished_at ELSE turns.finished_at END,
+            input_tokens = CASE WHEN turns.terminal_outcome IS NULL THEN COALESCE($11, turns.input_tokens) ELSE turns.input_tokens END,
+            cache_create_tokens = CASE WHEN turns.terminal_outcome IS NULL THEN COALESCE($12, turns.cache_create_tokens) ELSE turns.cache_create_tokens END,
+            cache_read_tokens = CASE WHEN turns.terminal_outcome IS NULL THEN COALESCE($13, turns.cache_read_tokens) ELSE turns.cache_read_tokens END,
+            output_tokens = CASE WHEN turns.terminal_outcome IS NULL THEN COALESCE($14, turns.output_tokens) ELSE turns.output_tokens END,
             terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
             terminal_confirmed_at =
                 COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)
@@ -311,6 +297,10 @@ pub(crate) async fn record_turn_receipt_checked(
     .bind(receipt.consumed_origin_ids)
     .bind(receipt.outcome.as_str())
     .bind(exact)
+    .bind(usage.map(|v| u64_to_i64(v.input_tokens)))
+    .bind(usage.map(|v| u64_to_i64(v.cache_create_tokens)))
+    .bind(usage.map(|v| u64_to_i64(v.cache_read_tokens)))
+    .bind(usage.map(|v| u64_to_i64(v.output_tokens)))
     .execute(conn)
     .await
     .map_err(|e| anyhow!("persist turn receipt failed: {e}"))?;
@@ -378,6 +368,7 @@ pub struct OriginReceipt {
     pub turn_id: String,
     pub channel_id: String,
     pub terminal_outcome: String,
+    pub retained_reason: Option<String>,
     pub terminal_confirmed_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -409,11 +400,11 @@ async fn origin_receipt(
     require_matching_scope: bool,
 ) -> Result<Option<OriginReceipt>> {
     sqlx::query_as(
-        "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at FROM (
-            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 0 AS tier
+        "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM (
+            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 0 AS tier
             FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
             UNION ALL
-            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 1 AS tier
+            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
          WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR channel_id = ANY($3))
@@ -473,6 +464,16 @@ async fn find_completed_turn_ids(
     .fetch_all(pool)
     .await
     .map_err(|e| anyhow!("read turn completion failed: {e}"))
+}
+
+pub async fn discord_input_recorded(pool: &PgPool, channel: u64, message: u64) -> Result<bool> {
+    let key = discord_turn_id(channel, message);
+    let delivered = delivery_origin(&key);
+    let origins = [key.as_str(), delivered.as_str()];
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id = $1 OR consumed_origin_ids && $2::TEXT[]
+         UNION ALL SELECT 1 FROM turns_archive WHERE turn_id = $1 OR consumed_origin_ids && $2::TEXT[])",
+    ).bind(&key).bind(&origins[..]).fetch_one(pool).await?)
 }
 
 pub fn discord_turn_id(channel_id: u64, message_id: u64) -> String {

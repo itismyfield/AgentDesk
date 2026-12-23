@@ -53,33 +53,18 @@ fn human_turn(workdir: &std::path::Path) -> StreamingTurn<'_> {
     )
     .unwrap();
     StreamingTurn {
-        #[cfg(unix)]
-        native_context: None,
-        pool: None,
         registration_origin: Some(false),
         agy_foreground: Some(input),
-        shared: None,
-        provider: &ProviderKind::Antigravity,
-        prompt: "hello",
-        session_id: None,
         working_dir: workdir.to_str().unwrap(),
-        system_prompt: None,
-        allowed_tools: &[],
         cancel,
-        codex_observation: None,
-        tmux_session_name: None,
-        teardown: None,
-        host: &TurnHost::Tmux,
-        channel_id: DESTINATION,
-        model: None,
-        native_fast_mode: None,
-        effort: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
-        compact_token_limit: None,
-        dispatch_type: None,
-        force_fresh: false,
-        submission: None,
+        ..StreamingTurn::test_fixture(
+            None,
+            &ProviderKind::Antigravity,
+            &TurnHost::NonTerminal,
+            DESTINATION,
+            None,
+            "hello",
+        )
     }
 }
 
@@ -88,10 +73,14 @@ fn human_turn(workdir: &std::path::Path) -> StreamingTurn<'_> {
 fn human_without_recorded_endpoint_completes_via_print() {
     use std::os::unix::fs::PermissionsExt;
 
-    if !super::super::submission_tests::creator_child(concat!(
-        module_path!(),
-        "::human_without_recorded_endpoint_completes_via_print"
-    )) {
+    let child = {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        crate::services::discord::admin_host_guard::tests::api_child(concat!(
+            module_path!(),
+            "::human_without_recorded_endpoint_completes_via_print"
+        ))
+    };
+    if !child {
         return;
     }
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();

@@ -176,19 +176,3 @@ impl CodexStopTurnIdentity {
         Ok(())
     }
 }
-
-pub(super) fn legacy_open_turn(session: &str, path: &Path) -> Result<Option<String>, String> {
-    use crate::services::tui_prompt_dedupe::binding_context::{
-        SpawnNonceMarker, observe_spawn_nonce_marker,
-    };
-    let Some(turn) =
-        CodexStopTurnIdentity::observe(path).map_err(|_| "Codex rollout unreadable")?
-    else {
-        return Ok(None);
-    };
-    match observe_spawn_nonce_marker(session) {
-        SpawnNonceMarker::Known(nonce) if turn.stopped(&nonce) => Ok(None),
-        SpawnNonceMarker::Unreadable => Err("Codex execution unreadable".into()),
-        _ => Ok(Some(turn.turn_id)),
-    }
-}

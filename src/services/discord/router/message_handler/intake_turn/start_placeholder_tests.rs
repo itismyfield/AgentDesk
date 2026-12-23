@@ -117,7 +117,6 @@ struct Host {
     blocker_anchor: u64,
     _workspace: tempfile::TempDir,
     _routing: crate::config::TestEnvVarGuard,
-    _ready: crate::config::TestEnvVarGuard,
     _config: crate::config::TestEnvVarGuard,
     _root: crate::config::TestRuntimeRootGuard,
 }
@@ -141,11 +140,6 @@ async fn blocked_host(channel: u64) -> Host {
         "ADK_INTAKE_ROUTING_MODE",
         "disabled".as_ref(),
     );
-    // No tmux host backs this fixture; the hosted-TUI probe would otherwise park every kickoff.
-    let ready = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "ADK_TEST_CODEX_PROMOTE_READY",
-        "1".as_ref(),
-    );
     let boot = serde_json::from_value(serde_json::json!({"server": {}, "agents": [], "providers": {"claude": {"tui_hosting": false}}})).unwrap();
     crate::services::tui_o::channel_policy::install(&boot).unwrap();
     crate::services::provider_hosting::install_provider_hosting_config(&boot);
@@ -164,7 +158,7 @@ async fn blocked_host(channel: u64) -> Host {
     {
         let mut core = shared.core.lock().await;
         let session = core.sessions.get_mut(&channel).unwrap();
-        session.channel_name = Some(format!("start-placeholder-{channel}"));
+        session.channel_name = None;
         session.current_path = Some(workspace.path().display().to_string());
     }
     let provider = ProviderKind::Claude;
@@ -193,7 +187,6 @@ async fn blocked_host(channel: u64) -> Host {
         blocker_anchor,
         _workspace: workspace,
         _routing: routing,
-        _ready: ready,
         _config: config,
         _root: root,
     }
@@ -201,7 +194,11 @@ async fn blocked_host(channel: u64) -> Host {
 
 impl Host {
     /// The user's message through the real intake entry, as the local router hands it over.
-    async fn intake_result(&self, message: MessageId) -> Result<IntakeExecution, Error> {
+    async fn intake_result(
+        &self,
+        message: MessageId,
+        uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    ) -> Result<IntakeExecution, Error> {
         let request = IntakeRequest {
             intake_outbox_id: None,
             channel_id: self.channel,
@@ -221,20 +218,15 @@ impl Host {
             turn_kind: TurnKind::Foreground,
             preserve_on_cancel: false,
         };
-        let entry = execute_intake_turn_core(
-            &self.discord.mock.http,
-            &self.shared,
-            "",
-            request,
-            Vec::new(),
-        );
+        let entry =
+            execute_intake_turn_core(&self.discord.mock.http, &self.shared, "", request, uploads);
         tokio::time::timeout(Duration::from_secs(30), entry)
             .await
             .expect("intake returns")
     }
 
     async fn intake(&self, message: MessageId) {
-        self.intake_result(message)
+        self.intake_result(message, Vec::new())
             .await
             .expect("a refused start keeps its input instead of failing");
     }
@@ -266,6 +258,20 @@ impl Host {
             .iter()
             .map(|item| item.message_id.get())
             .collect()
+    }
+
+    fn reaction_visible(&self, message: MessageId, emoji: char) -> Option<bool> {
+        let mut visible = None;
+        for op in self.shared.turn_view_reconciler.ops() {
+            if op.target.channel_id == self.channel
+                && op.target.message_id == message
+                && op.emoji == emoji
+                && (op.add || visible.is_some())
+            {
+                visible = Some(op.add);
+            }
+        }
+        visible
     }
 
     fn dispatches(&self) -> usize {
@@ -382,4 +388,94 @@ async fn repeated_refused_starts_leave_no_placeholder_and_the_admitted_start_kee
         return;
     }
     refused_fresh_starts(5).await;
+}
+
+#[tokio::test]
+async fn attachment_failure_releases_the_claim_clock_reaction_and_fresh_anchor() {
+    if !child(concat!(
+        "services::discord::router::message_handler::intake_turn::start_placeholder::tests::",
+        "attachment_failure_releases_the_claim_clock_reaction_and_fresh_anchor"
+    )) {
+        return;
+    }
+    let host = blocked_host(7_290_400).await;
+    let message = MessageId::new(940_000_007_290_401);
+    host.shared
+        .turn_view_reconciler
+        .record_test_reactions(host.discord.mock.http.clone());
+    let uploads = vec![
+        "test attachment".into();
+        crate::services::cluster::attachment_transfer::store::MAX_FILES + 1
+    ];
+    assert!(
+        matches!(host.intake_result(message, uploads).await, Err(error) if error.to_string().contains("too many upload references"))
+    );
+    assert!(
+        !host
+            .shared
+            .mailbox(host.channel)
+            .has_active_turn()
+            .await
+            .unwrap()
+    );
+    assert!(host.queued().await.is_empty());
+    assert_eq!(host.reaction_visible(message, '⏳'), Some(false));
+    assert_eq!(host.discord.messages(), host.discord.seeded);
+    assert_eq!(host.dispatches(), 0);
+    host.shared.mailboxes.remove_fixture_for_test(host.channel);
+}
+
+#[tokio::test]
+async fn race_lost_input_keeps_its_queue_marker_without_a_queue_card() {
+    if !child(concat!(
+        "services::discord::router::message_handler::intake_turn::start_placeholder::tests::",
+        "race_lost_input_keeps_its_queue_marker_without_a_queue_card"
+    )) {
+        return;
+    }
+    use super::super::race_loss::{QueuedIntakeCause, handle_race_loss_enqueue};
+    let host = blocked_host(7_290_500).await;
+    let channel = host.channel;
+    let message = MessageId::new(940_000_007_290_501);
+    let http = &host.discord.mock.http;
+    host.shared
+        .turn_view_reconciler
+        .record_test_reactions(http.clone());
+    let handle = host.shared.mailbox(channel);
+    assert!(
+        handle
+            .try_start_turn(
+                Arc::new(CancelToken::new()),
+                UserId::new(7),
+                MessageId::new(7_290_499)
+            )
+            .await
+    );
+    let route = super::super::adk_thread::resolve(&host.shared, channel, None);
+    handle_race_loss_enqueue(
+        http,
+        &host.shared,
+        "",
+        &host.provider,
+        channel,
+        channel,
+        TurnKind::Foreground,
+        UserId::new(7),
+        message,
+        "waiting",
+        &None,
+        false,
+        false,
+        &[],
+        false,
+        false,
+        QueuedIntakeCause::RaceLoss,
+        route,
+    )
+    .await
+    .unwrap();
+    assert_eq!(host.queued().await, [message.get()]);
+    assert_eq!(host.reaction_visible(message, '📬'), Some(true));
+    assert_eq!(host.discord.messages(), host.discord.seeded);
+    host.shared.mailboxes.remove_fixture_for_test(channel);
 }

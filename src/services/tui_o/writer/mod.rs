@@ -373,6 +373,7 @@ pub trait AlarmSink: Send + Sync {
     fn resume_pending(&self, _channel: u64, _pending: bool) {}
     /// The halt ended: a recovered writer is about to start in its place.
     fn halt_cleared(&self, _channel: u64) {}
+    fn unresolved_cleared(&self, _channel: u64) {}
 }
 
 mod historical_hops;

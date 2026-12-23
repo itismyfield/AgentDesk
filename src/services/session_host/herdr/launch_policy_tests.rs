@@ -1,6 +1,5 @@
 use super::*;
 use crate::config::session_hosts::EndpointMode;
-use crate::services::claude_tui::host_input::{SpyGuard, SpyState};
 use crate::services::herdr_launch::policy::UserDefaultCreateRequest;
 use crate::services::session_host::herdr::policy::{
     ConfigChecker, PeerSource, ProofCache, Unverified, file, peer::PeerSnapshot,
@@ -89,7 +88,6 @@ async fn policy_fence_refuses_file_change_before_workspace_create() {
     let mut host = launch_host(&server);
     let request = request(&server, &mut host, dir.path(), &config, &cwd).await;
     std::fs::write(&config, b"[session]\nresume_agents_on_restore=true\n").unwrap();
-    let spy = SpyGuard::install(SpyState::default());
     let outcome = host.create_user_default(&request);
     assert!(
         matches!(outcome, HerdrCreateOutcome::NotSent(ref reason) if reason.contains("policy fence")),
@@ -98,10 +96,6 @@ async fn policy_fence_refuses_file_change_before_workspace_create() {
     assert!(
         server.methods().is_empty(),
         "no create or command before final token fence"
-    );
-    assert!(
-        spy.calls().is_empty(),
-        "policy refusal cannot fall back to tmux"
     );
 }
 

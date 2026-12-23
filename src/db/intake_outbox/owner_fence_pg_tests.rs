@@ -759,7 +759,7 @@ pub(super) async fn sweep_during_transfer(
         .fetch_one(&mut *transfer)
         .await
         .expect("transfer PID");
-    let sweep = sweep_failed_pre_accept_once(pool, "leader", 5, 5, Some(300));
+    let sweep = sweep_failed_pre_accept_once(pool, 5, 5, Some(300));
     tokio::pin!(sweep);
     tokio::select! {
         biased;

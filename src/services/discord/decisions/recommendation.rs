@@ -13,11 +13,7 @@ const FIRST_POST_GRACE: Duration = Duration::from_millis(250);
 const RETRY_PAUSE: Duration = Duration::from_millis(100);
 
 pub(super) async fn fill(pool: &PgPool, id: Uuid, new: &NewRequest<'_>) {
-    if new
-        .options
-        .iter()
-        .any(|o| o.recommendation_percent.is_some())
-    {
+    if new.multiple || (new.options.iter()).any(|o| o.recommendation_percent.is_some()) {
         return;
     }
     let Some(gate) = installed() else {

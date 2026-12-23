@@ -34,6 +34,16 @@
 - 캠페인 대기는 소유자 승인만 읽으므로 `campaign_wait`와 `recipient`를 함께 쓴 요청은 `campaign_wait_invalid`다.
 - 세션 입력의 머리는 `[사용자 결정 ref=<ref> · <이름> (ID: <id>)]`, `[사용자 의견 ref=<ref> · <이름> (ID: <id>)]`다.
 
+## 여러 개 고르기 (#8211)
+
+- 요청의 `multiple: true`가 여는 방식이다. 항목은 1~25개이고 `campaign_wait`와 함께 쓰면 `campaign_wait_invalid`다. 하나만 고르는 글의 2~5개 제한, 글 모양, 전달 문장은 그대로다.
+- 선택은 두 방식 모두 `decision_input_events.option_ordinals` 배열 한 칸에 저장한다. 하나 고르기는 원소가 하나인 배열이고, 모두 제외는 빈 배열이다. 행이 없으면 아직 고르지 않은 것이다. 세션 문장, 글 상태 줄, `GET /api/decisions/{id}`의 `selected_options`, 대시보드의 `selection.ordinals`가 이 값을 읽는다.
+- 추천은 요청자가 항목에 붙인 `recommended`다. `decision_gate`를 부르지 않고 `recommendation_percent`를 받지 않는다.
+- 글은 항목을 섹션 버튼 없이 글로 늘어놓고, 열려 있는 동안만 맨 아래에 A2UI `ChoicePicker` 목록과 `이대로 결정`, `추천대로`, `모두 제외` 버튼을 둔다. 항목 25개와 그림 4장이 Components V2 한도인 40개를 채운다.
+- 목록에서 고른 값은 `decision_publications.draft`에 저장하고 상태 줄에 `확정 전 선택`으로 보인다. 확정이 아니므로 세션에 보내지 않는다. `이대로 결정`은 저장된 값을 확정하고, 저장된 값이 없으면 아무것도 확정하지 않는다.
+- `1,3,5`처럼 쉼표로 이은 답글은 조각이 모두 번호나 이름일 때만 선택이고, 하나라도 아니면 의견이다. 하나만 고르는 글에서는 지금처럼 의견이다.
+- 마이그레이션이 `option_ordinal` 열을 `option_ordinals`로 바꾸므로, 아직 올리지 않은 노드는 올릴 때까지 결정을 읽지 못한다. 그 사이 누른 버튼은 다시 누르라는 안내를 받고, 답글은 올린 뒤 스캔이 읽는다.
+
 ## 설계
 
 ### 1. 계약·수명
@@ -86,7 +96,7 @@
 
 ### 5. API·CLI·requester capability
 
-- `POST /api/decisions`, `GET /api/decisions/{id}`는 기존 HumanInputCaller 인증을 쓴다. GET은 그 요청을 물은 cap도 요구한다: cap이 없거나 다른 requester의 것이면 403이고 요청 본문을 돌려주지 않는다(없는 id도 같은 403). CLI `get`은 사설 cache에서 그 요청의 cap을 찾아 자동으로 붙인다. body는 agent_id, target.channel_id, provider_hint, ref/idempotency_key, title/context, options 2~5개, recommendation이다. category·forum·operator·선택 결과는 body가 정하지 못한다.
+- `POST /api/decisions`, `GET /api/decisions/{id}`는 기존 HumanInputCaller 인증을 쓴다. GET은 그 요청을 물은 cap도 요구한다: cap이 없거나 다른 requester의 것이면 403이고 요청 본문을 돌려주지 않는다(없는 id도 같은 403). CLI `get`은 사설 cache에서 그 요청의 cap을 찾아 자동으로 붙인다. body는 agent_id, target.channel_id, provider_hint, ref/idempotency_key, title/context, options 2~5개(`multiple`이면 1~25개), recommendation이다. category·forum·operator·선택 결과는 body가 정하지 못한다.
 - ask CLI는 요청 전에 256-bit requester capability를 만들어 현재 agent/logical channel 사설 cache(디렉터리 0700, 파일 0600)에 저장하고 `X-AgentDesk-Decision-Owner` 헤더로 보낸다. 서버는 hash와 scope만 저장한다. 같은 idempotency key는 같은 cap hash를 요구한다. GET·표시·오류·기본 출력·로그에는 cap을 내보내지 않는다.
 - `POST /api/decisions/{id}/reply`({text, idempotency_key}), `POST /api/decisions/{id}/close`({conclusion, idempotency_key})는 HumanInputCaller와 그 요청의 cap이 모두 필요하다. 다른 agent·다른 요청의 cap이나 cap 없음은 403이고 게시·수명 변경은 0이다.
 - CLI: `agentdesk decision ask --json-file <path|->`, `get <id>`, `reply <ref> "<답>" [--request-id]`, `close <ref> "<결론>" [--request-id]`. ref는 현재 requester scope에서만 해석하고 모호하면 `ambiguous_ref`다.
@@ -256,7 +266,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E35 | 기존 src/services/discord/commands/control.rs:510, src/services/turn_orchestrator/queued_head/v2/clear.rs:17 | 명시 clear로 제거된 원본은 종결. 단순 세션 교체는 현재 세션 해석, request pin 거부 아님 |
 | E36 | 기존 src/services/discord/commands/control.rs:619, src/services/turn_orchestrator/herdr_user_stop.rs:14 | Stop은 기존 실행기 intent. 실패 입력 재큐잉/선택 삭제/새 kill 권한 없음 |
 | E37 | 기존 API src/server/routes/queue_api.rs:209, src/server/routes/agents_stop.rs:4 | HTTP Cancel/stop 인접 경로. 기존 결과·receipt를 읽어 결정 상태 갱신 |
-| E38 | 기존 src/services/tui_input/target_epoch.rs:51, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
+| E38 | 기존 src/services/tui_input/target_epoch.rs, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
 | E39 | 기존 src/services/discord/router/message_handler/intake_turn/adk_thread.rs | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
 | E40 | 기존 src/config.rs:195, src/db/postgres.rs:25 | 새 설정 타입 연결·migration 부팅. 운영 설정 파일을 읽거나 바꾸지 않음 |
 | E41 | 기존 src/services/discord/queue_dispatch/kickoff.rs:116, :272, :280 | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |
@@ -322,9 +332,9 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E65 | 기존 src/services/discord/runtime_bootstrap/queued_recovery_held.rs:159 settle_once | 확보한 HeldRestore.queue를 나중에 다시 merge. merge 시점에도 terminal 검사 |
 | E66 | 기존 src/services/discord/queue_io/input_owner/notice.rs:68 → src/services/discord/queue_io/retained_notice.rs:32 | 원문 보관·재전송 전제 안내. decision 원본에는 내지 않음 |
 | E67 | 기존 src/services/claude_tui/input.rs:126 plan_prompt_submit | CRLF·단독 CR→LF. P2-2 보존 정책을 여기까지 전달 |
-| E68 | 기존 src/services/codex_tui/input.rs:474 plan_prompt_submit | 같은 정규화. P2-2 |
+| E68 | 기존 src/services/codex_tui/input.rs plan_prompt_submit | 같은 정규화. P2-2 |
 | E69 | 기존 src/services/codex_tui/input/submission.rs:10 owned_prompt_plan | 위 결과로 bracketed paste 구성. owner 경로도 같은 변형. P2-2 |
-| E70 | 기존 src/services/codex_tui/input.rs:1182 admit_owned_codex_prompt | owner admission 연결 지점. P2-2 transport 비교 경계 |
+| E70 | 기존 src/services/codex_tui/input.rs admit_owned_codex_prompt | owner admission 연결 지점. P2-2 transport 비교 경계 |
 
 ## 상태 모델
 
