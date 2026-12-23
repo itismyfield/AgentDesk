@@ -499,15 +499,34 @@ fn uninstalled_restored_cards_reach_cleanup_and_a_live_owner_keeps_its_card() {
     });
 }
 
-#[test]
-fn standby_boot_restores_local_fifo_without_replaying_foreign_completed_sources_pg() {
-    use crate::db::test_postgres_db::TestPostgresDb;
+async fn standby(pool: &sqlx::PgPool, channel: u64) -> (String, Arc<SharedData>, impl Sized) {
     use crate::services::discord::{
         make_shared_data_for_tests_with_storage, shared_state::test_rest,
     };
     use crate::services::tui_o::{
         channel_policy::BootChannels, cutover::test_override::force_boot,
     };
+    let local = crate::services::cluster::node_registry::SELF_INSTANCE_ID
+        .get()
+        .cloned()
+        .unwrap_or_else(|| "standby-local".into());
+    let mut config = crate::config::Config::default();
+    config.cluster.enabled = true;
+    config.cluster.instance_id = Some(local.clone());
+    let boot = force_boot(BootChannels::validate(&config).unwrap());
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let reconciled = &shared.restart.reconcile_done;
+    reconciled.store(false, std::sync::atomic::Ordering::Release);
+    let rest = test_rest::recording_mock(8_702_000, channel).await;
+    let kick = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
+        |_, _, _, _| Box::pin(async { Some(IdleQueueKickoffChannelOutcome::default()) }),
+    ));
+    (local, shared, (kick, rest, boot))
+}
+
+#[test]
+fn standby_boot_restores_local_fifo_without_replaying_foreign_completed_sources_pg() {
+    use crate::db::test_postgres_db::TestPostgresDb;
 
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let ids = [8_701_001_u64, 8_701_002, 8_701_003, 8_701_004];
@@ -515,18 +534,8 @@ fn standby_boot_restores_local_fifo_without_replaying_foreign_completed_sources_
     runtime().block_on(async {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let local = crate::services::cluster::node_registry::SELF_INSTANCE_ID
-            .get().cloned().unwrap_or_else(|| "standby-local".into());
+        let (local, shared, _guards) = standby(&pool, ids[0]).await;
         let remote = format!("{local}-remote");
-        let mut config = crate::config::Config::default();
-        config.cluster.enabled = true;
-        config.cluster.instance_id = Some(local.clone());
-        let _boot = force_boot(BootChannels::validate(&config).unwrap());
-        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let _rest = test_rest::recording_mock(8_702_000, ids[0]).await;
-        let _kick = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
-            |_, _, _, _| Box::pin(async { Some(IdleQueueKickoffChannelOutcome::default()) }),
-        ));
         sqlx::query("INSERT INTO agents (id,name,provider) VALUES ('standby-test','Standby','claude')")
             .execute(&pool).await.unwrap();
         for (index, &id) in ids.iter().enumerate() {
@@ -547,7 +556,8 @@ fn standby_boot_restores_local_fifo_without_replaying_foreign_completed_sources_
                     VALUES ($1,'leader',$2,$3,$4,'7','old input','standard','standby-test','claude',
                             'done','fixture',NOW(),NOW(),NOW(),NOW(),'forwarded')")
                     .bind(if index == 2 { &remote } else { &local }).bind(id.to_string())
-                    .bind((source + 1_000).to_string()).bind(vec![source.to_string()])
+                    .bind((source + 1_000).to_string())
+                    .bind(vec![(source + 1_000).to_string(), source.to_string()])
                     .execute(&pool).await.unwrap();
             }
         }
@@ -573,6 +583,71 @@ fn standby_boot_restores_local_fifo_without_replaying_foreign_completed_sources_
             assert!(shared.channel_restart_recovery_pending(ChannelId::new(id)));
             assert_eq!(std::fs::read(path).unwrap(), before);
         }
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn standby_clear_receipts_do_not_hold_the_next_input_pg() {
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::turn_orchestrator::v2_queue;
+
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let id = 8_701_011_u64;
+    let _root = root(&[id]);
+    runtime().block_on(async {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (local, shared, _guards) = standby(&pool, id).await;
+        let channel = ChannelId::new(id);
+        sqlx::query(
+            "INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
+             VALUES('claude',$1,$2,1,'active')",
+        )
+        .bind(id.to_string())
+        .bind(&local)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let stopped = ChannelMailboxRegistry::default().handle(channel);
+        let (path, namespace) = v2_queue(&context(&shared, channel), channel).unwrap();
+        stopped.v2_adopt(path, namespace).await.unwrap();
+        for source in [id + 100, id + 101] {
+            let original = serde_json::from_value(serde_json::json!({
+                "author_id": 1, "message_id": source, "source_message_ids": [source],
+                "channel_id": id, "queued_generation": 5, "text": format!("input {source}"),
+            }))
+            .unwrap();
+            let origin = serde_json::json!({"origin": "headless"});
+            stopped
+                .v2_admit_ticket_with_context(original, format!("t-{source}"), origin)
+                .await
+                .unwrap();
+        }
+        let cleared = stopped.clear(context(&shared, channel)).await;
+        assert_eq!(cleared.discarded_message_ids.len(), 2);
+        let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+        super::super::super::register_standby_and_settle_reconcile(
+            &registry,
+            &ProviderKind::Claude,
+            &shared,
+            || {},
+        )
+        .await;
+        assert!(
+            !shared.channel_restart_recovery_pending(channel),
+            "a settled clear must not hold the channel's next input"
+        );
+        let outcomes: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT terminal_outcome FROM turns WHERE channel_id = $1",
+        )
+        .bind(id.to_string())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(outcomes, [Some("cancelled".into()), Some("cancelled".into())]);
         pool.close().await;
         db.drop().await;
     });
