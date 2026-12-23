@@ -608,7 +608,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             if step != Step::Done && !(input && step == Step::Withheld) {
                 return;
             }
-            let acked = !input || super::owed::acked(self.writer.store().ledger(), item);
+            let acked = if input {
+                super::owed::acked(self.writer.store().ledger(), item)
+            } else {
+                !self.writer.has_local_retry()
+            };
             if acked {
                 self.writer.boot.drained();
             }
@@ -619,7 +623,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 if let Some(item) = self.owed.pop_front() {
                     self.deriver.forget_owed_coord(&item);
                 }
-            } else {
+            } else if input {
                 self.owed.rotate_left(1);
             }
             progress.publish(self.progress());

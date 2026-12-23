@@ -1574,6 +1574,61 @@ async fn an_old_answer_waits_for_an_unapplied_binding_then_posts_or_expires() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn live_local_retry_from_aged_source_waits_and_expires() {
+    use crate::services::tui_o::writer::progress::Publisher;
+
+    let provider = ShadowProvider::Claude;
+    for returned in [true, false] {
+        let (harness, a_path, a, bindings) = started(b"");
+        harness.lease.busy.store(true, Ordering::SeqCst);
+        let (stop, task) = spawn_with(harness.writer(), provider, bindings.clone());
+        append(&a_path, &[row("old", "old answer"), turn_end()].concat());
+        polls(3).await;
+        halt(stop, task).await;
+        assert!(harness.port.posts().is_empty(), "[setup] nothing posted");
+        harness.lease.busy.store(false, Ordering::SeqCst);
+        age_segments(&harness, &a, 8);
+
+        harness.port.say(BOT + 1, "readable");
+        let mut replies = harness.port.replies.lock().unwrap();
+        replies.push_back(Reply::Unsent);
+        drop(replies);
+        let mut actor = resume_gc_actor(&harness, &bindings);
+        let progress = Publisher::new(CHANNEL);
+        actor.deliver_owed_for_test(&progress).await;
+        let writer = actor.writer_mut_for_test();
+        assert!(writer.has_local_retry_for_test(), "[setup] not found");
+        assert_eq!(harness.port.posts(), ["old answer"], "[setup] sent once");
+
+        let (_, b) = transcript(&a_path, "b.jsonl", "s2", b"");
+        bindings.commit(rotate(2, &a, &b, BindingCause::Clear));
+        if returned {
+            bindings.commit(rotate(3, &b, &a, BindingCause::Resume));
+        }
+        let now = std::time::SystemTime::now();
+        let later = Utc::now() + chrono::TimeDelta::minutes(5);
+        actor.expire_sources_for_test(now).await;
+        let writer = actor.writer_mut_for_test();
+        writer.retry_local_for_test(later).await;
+        let case = format!("returned={returned}");
+        assert_eq!(harness.port.posts(), ["old answer"], "{case}: undecided");
+
+        actor.refresh_for_test(provider).await.unwrap();
+        actor.read_sources_for_test();
+        actor.expire_sources_for_test(now).await;
+        let writer = actor.writer_mut_for_test();
+        writer.retry_local_for_test(later).await;
+        actor.deliver_owed_for_test(&progress).await;
+        assert!(!actor.writer_for_test().is_stopped(), "{case}");
+        let sent = harness.port.posts().len();
+        assert_eq!(sent, if returned { 2 } else { 1 }, "{case}: decided");
+        let closed = closed_as(&harness, &unit("old:0"));
+        assert_eq!(closed.as_deref(), (!returned).then_some(EXPIRED), "{case}");
+        assert_eq!(actor.progress_for_test().debt, 0, "{case}: nothing owed");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_old_answer_waits_until_a_pending_binding_names_its_source() {
     for returned in [true, false] {
         let (harness, a_path, [a, b], bindings) = left_unposted().await;
