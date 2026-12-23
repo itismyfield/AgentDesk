@@ -1872,7 +1872,7 @@ mod safety_refusal_choice {
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
         use serde_json::json;
 
-        let channel = 1_479_671_304_258_051_000_u64;
+        let channel = 1_479_671_304_258_000_000_u64 + 51_000;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let next = AtomicU64::new(900_001);
         let api = Recorder::start_with(Arc::new(move |method, _| {
