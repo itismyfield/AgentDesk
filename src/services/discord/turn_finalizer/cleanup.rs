@@ -22,7 +22,7 @@ struct ReactionCleanupRequest {
 }
 
 pub(super) fn finalized_reaction_lifecycle(
-    key: TurnKey,
+    mut key: TurnKey,
     event: &TerminalEvent,
     ctx: FinalizeContext,
     shared: &Arc<SharedData>,
@@ -61,7 +61,7 @@ pub(super) fn finalized_reaction_lifecycle(
         _ if backstop_cleanup || completed => !matches!(event, TerminalEvent::Cancel),
         _ => return,
     };
-    let key = TurnKey { generation: completed_input_generation.unwrap_or(key.generation), ..key };
+    key.generation = completed_input_generation.unwrap_or(key.generation);
     schedule_input_reaction(shared, key, add_checkmark, source);
 }
 

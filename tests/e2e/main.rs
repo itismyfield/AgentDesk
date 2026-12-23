@@ -1846,7 +1846,11 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(inputs.len(), 2);
             assert_ne!(inputs[0]["session_id"], inputs[1]["session_id"]);
             assert_eq!(inputs[1]["seq"], 1);
-            assert!(!t.reaction_changes(&event).iter().any(|(added, emoji)| *added && emoji == "✅"));
+            assert!(
+                !t.reaction_changes(&event)
+                    .iter()
+                    .any(|(added, emoji)| *added && emoji == "✅")
+            );
             assert_eq!(t.count("old10184"), 0);
             assert_eq!(t.count("fresh10184"), 1);
         }

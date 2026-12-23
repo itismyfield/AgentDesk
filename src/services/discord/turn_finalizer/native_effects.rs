@@ -10,12 +10,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::Instrument;
 
+use super::cleanup::schedule_input_reaction;
 use super::native_control::capture_effect_row;
 use super::terminal_handler::native_supply::native_completion::{
     CompletionPayload, classifier_refusal, post_terminal_idle,
 };
 use super::terminal_handler::withdrawal_notice_expired;
-use super::{Arc, ChannelId, SharedData};
+use super::{Arc, ChannelId, SharedData, TurnKey};
 use crate::db::turns::TerminalOutcome;
 use crate::domain::human_input::native_source::Execution;
 use crate::domain::provider::ProviderKind;
@@ -491,17 +492,18 @@ impl<'a> NativeEffectPorts<'a> {
             let drain = {
                 let mut state = channel.lock().await;
                 let released = result == EffectConfirmation::LeaseReleased && !claim.superseded();
+                let target = claim.episode().map(|e| (e.user_message_id, e.generation));
                 state
                     .ack_effect(claim, result)
                     .await
                     .map_err(|error| format!("{error:?}"))?;
                 if released
-                    && let Some(attempt) = state.settlement().attempt(id)
-                    && matches!(attempt.phase.control(), Some(Control::Cancelled { .. }))
-                    && let Some(episode) = attempt.attribution.as_ref().and_then(|a| a.owning_episode.as_ref())
+                    && let Some((message, generation)) = target
+                    && let Some(input) = state.settlement().attempt(id)
+                    && matches!(input.phase.control(), Some(Control::Cancelled { .. }))
                 {
-                    let key = super::TurnKey::new(ChannelId::new(channel_id), episode.user_message_id, episode.generation);
-                    super::cleanup::schedule_input_reaction(self.shared, key, false, "native_cancelled_release");
+                    let key = TurnKey::new(ChannelId::new(channel_id), message, generation);
+                    schedule_input_reaction(self.shared, key, false, "native_cancelled_release");
                 }
                 !ended && can_receive && state.has_pending_reactions()
             };
