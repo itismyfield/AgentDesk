@@ -528,7 +528,7 @@ impl ChannelStore {
         source: &SourceId,
         scope: ReplayScope,
         mut allow_tail: impl FnMut(&SpoolFrame, u32, &LedgerState) -> bool,
-        mut visit: impl FnMut(SpoolFrame, u32, &LedgerState),
+        mut visit: impl FnMut(SpoolFrame, u32, &LedgerState, bool),
     ) -> Result<bool, StoreError> {
         let replay = self.mutate(|store| {
             let spool = store
@@ -570,13 +570,20 @@ impl ChannelStore {
                         while let Some(hole) = holes.next_if(|hole| hole.seg_start == segment.start)
                         {
                             let frame = segment.replay_hole(&mut reader, hole)?;
-                            visit(frame, segment.identity_version, &store.ledger);
+                            let skipped_suffix = holes.peek().is_none()
+                                && hole.source_range.end < proof.captured_through;
+                            visit(
+                                frame,
+                                segment.identity_version,
+                                &store.ledger,
+                                skipped_suffix,
+                            );
                         }
                     }
                 }
                 segment.replay_tail(proof, |frame| {
                     if frame.end() <= spool.cursor.captured_through {
-                        visit(frame, segment.identity_version, &store.ledger);
+                        visit(frame, segment.identity_version, &store.ledger, false);
                     }
                 })?;
             }
@@ -585,7 +592,9 @@ impl ChannelStore {
         match replay {
             Some(captured_any) => Ok(captured_any),
             None => self
-                .for_each_frame_with_ledger(source, visit)
+                .for_each_frame_with_ledger(source, |frame, version, ledger| {
+                    visit(frame, version, ledger, false)
+                })
                 .map(|()| false),
         }
     }
