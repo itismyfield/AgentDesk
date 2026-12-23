@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::{pending, poll_fn};
 use std::path::Path;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::super::{
-    Action, Controller, Direction, Entry, Header, Prefix, Record, output, transport::PromptControl,
+    Action, Controller, Direction, Header, Prefix, Record, output, transport::PromptControl,
 };
 use super::RelayLaunch;
 use crate::services::agy_acp::{
@@ -19,7 +19,7 @@ use crate::services::agy_acp::{
     recorded_steering::{SteeringSeat, active},
     relay::{
         idle::{self, Activity},
-        journal::{LOG, invalid},
+        journal::LOG,
         transport,
     },
     rpc::{self, Inbound},
@@ -81,8 +81,15 @@ pub trait RecordedObserver: Send {
 
 #[derive(Debug)]
 pub enum PromptFailure {
+    TimerWoken,
     Unsent(String),
     Held(String),
+}
+
+impl<T: Into<String>> From<T> for PromptFailure {
+    fn from(error: T) -> Self {
+        Self::Unsent(error.into())
+    }
 }
 
 pub async fn prompt_recorded(
@@ -129,13 +136,14 @@ pub async fn prompt_recorded(
             result = bounded_setup => result,
         }
     };
-    result.map_err(|error| {
-        if handed_off {
-            PromptFailure::Held(error)
-        } else {
-            PromptFailure::Unsent(error)
-        }
-    })
+    match result {
+        Err(PromptFailure::Unsent(reason)) if handed_off => Err(PromptFailure::Held(reason)),
+        other => other,
+    }
+}
+
+fn error(e: impl std::fmt::Display) -> String {
+    e.to_string()
 }
 
 type Source<'a> = (&'a Path, &'a Header, TurnKey);
@@ -150,8 +158,8 @@ async fn read_prompt(
         output::PromptReader::read(reader, &dir, &header, key, false)
     })
     .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())
+    .map_err(error)?
+    .map_err(error)
 }
 
 fn cancel_kind(token: &CancelToken) -> Option<bool> {
@@ -167,26 +175,33 @@ fn cancel_kind(token: &CancelToken) -> Option<bool> {
     )
 }
 
+async fn admitting<T>(
+    (gate, epoch): Authority<'_>,
+    kind: &str,
+    mut action: impl FnMut(&mut std::task::Context<'_>) -> Poll<Result<T, String>>,
+) -> Result<T, String> {
+    poll_fn(|cx| {
+        gate.admit(|now| {
+            if now == epoch {
+                action(cx)
+            } else {
+                Poll::Ready(Err(format!("agy recorded {kind} is fenced")))
+            }
+        })
+        .unwrap_or_else(|| Poll::Ready(Err(format!("agy recorded {kind} has no authority"))))
+    })
+    .await
+}
+
 async fn send_stop(
     dir: &Path,
     control: &PromptControl,
     force: bool,
-    (gate, epoch): Authority<'_>,
+    authority: Authority<'_>,
 ) -> Result<bool, String> {
     let mut stop = std::pin::pin!(control.stop(dir, force));
-    poll_fn(|cx| {
-        gate.admit(|current| {
-            if current == epoch {
-                stop.as_mut()
-                    .poll(cx)
-                    .map(|result| result.map_err(|error| error.to_string()))
-            } else {
-                Poll::Ready(Err("agy recorded cancellation is fenced".into()))
-            }
-        })
-        .unwrap_or(Poll::Ready(Err(
-            "agy recorded cancellation has no authority".into(),
-        )))
+    admitting(authority, "cancellation", |cx| {
+        stop.as_mut().poll(cx).map_err(error)
     })
     .await
 }
@@ -198,8 +213,7 @@ async fn drive(
     observer: &mut impl RecordedObserver,
     handed_off: &mut bool,
     setup_done: tokio::sync::oneshot::Sender<()>,
-) -> Result<(), String> {
-    let error = |error: std::io::Error| error.to_string();
+) -> Result<(), PromptFailure> {
     let controller = launch
         .attach_for_turn(Duration::from_secs(10), observer.steering_enabled())
         .await
@@ -274,7 +288,7 @@ async fn drive(
                         system = fallback.as_ref().map(|(text, _)| text.as_str()).or(system);
                         None
                     }
-                    Err(error) => return Err(rpc::rpc_message(&error, "session/resume")),
+                    Err(error) => return Err(rpc::rpc_message(&error, "session/resume").into()),
                 }
             } else {
                 None
@@ -379,16 +393,7 @@ async fn drive(
                 let _ = setup_done.send(());
                 observer.on_handed_off();
             }
-            let seat = driver.controller.steering_epoch().map(|epoch| {
-                SteeringSeat::register(
-                    relay.0,
-                    relay.1,
-                    relay.2,
-                    epoch,
-                    authority.1,
-                    observer.steering_cancel(),
-                )
-            });
+            let seat = driver.seat(relay, observer.steering_cancel());
             let heartbeat_interval = observer.heartbeat_interval();
             let mut last_heartbeat = Instant::now();
             let mut tick =
@@ -407,7 +412,7 @@ async fn drive(
                             result = next.as_mut() => break result?.map(|prompt| (
                                 prompt.recovery_intent(baseline.as_ref()),
                                 prompt.terminal.is_some(),
-                                prompt.output.progress(),
+                                prompt.output.progress,
                                 prompt.output.has_open_tool(),
                             )),
                             _ = tick.tick() => {
@@ -542,8 +547,6 @@ pub async fn recover_prompt(
     }
 }
 
-type PermissionFrames = BTreeMap<u64, (Value, String, Value)>;
-
 async fn reattach_prompt(
     relay: Source<'_>,
     prompt: &output::RecordedPrompt,
@@ -559,25 +562,23 @@ async fn reattach_prompt(
     }
     let Some(controller) = Controller::attach_for_recovery(dir, header)
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(error)?
     else {
         return match active(key.destination.get()).and_then(|seat| seat.recovered(header, key)) {
             Some(progress) => observe_recovered(relay, progress, observer).await,
             None => Ok(None),
         };
     };
-    let (prefix, pending, cancelling, ended) =
-        restore_control(relay, controller.barrier().end, Some(prompt))
-            .await
-            .map_err(|error| error.to_string())?;
-    if ended {
-        return Ok(read_prompt(None, relay).await?.into_result().0);
+    let reader = read_prompt(None, relay).await?;
+    if reader.prompt().is_none_or(|p| p.terminal.is_some()) {
+        return Ok(reader.into_result().0);
     }
+    let (pending, cancelling) = reader.commands();
     let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
     let mut driver = Driver {
         controller,
-        prompt_reader: None,
-        prefix,
+        prompt_reader: Some(reader),
+        prefix: Prefix::open(dir, header).map_err(error)?,
         next_id: prompt.rpc_id,
         session: Some(prompt.session.clone()),
         cancelling,
@@ -586,16 +587,7 @@ async fn reattach_prompt(
     };
     let forward = async {
         driver.reply_pending(pending).await?;
-        let seat = driver.controller.steering_epoch().map(|epoch| {
-            SteeringSeat::register(
-                relay.0,
-                relay.1,
-                relay.2,
-                epoch,
-                authority.1,
-                cancel.cloned(),
-            )
-        });
+        let seat = driver.seat(relay, cancel.cloned());
         let gate = crate::services::tui_o::ownership::gate("antigravity");
         if cancel.is_none()
             && let Some(registered) = &seat
@@ -653,6 +645,20 @@ impl RecordedObserver for Advanced {
     }
 }
 
+async fn while_observing<T>(
+    observer: &mut impl RecordedObserver,
+    wait: impl Future<Output = T>,
+) -> Result<T, String> {
+    tokio::pin!(wait);
+    loop {
+        tokio::select! {
+            biased;
+            value = &mut wait => return Ok(value),
+            () = observer.background_ready() => observer.flush_background().await?,
+        }
+    }
+}
+
 async fn observe_recovered(
     relay: Source<'_>,
     mut progress: watch::Receiver<()>,
@@ -670,41 +676,16 @@ async fn observe_recovered(
             observer.observed(open).await?;
         }
         previous = Some(reader);
-        driven = loop {
-            tokio::select! {
-                biased;
-                advanced = progress.changed() => break advanced.is_ok(),
-                () = observer.background_ready() => observer.flush_background().await?,
-            }
-        };
+        driven = while_observing(observer, progress.changed()).await?.is_ok();
     }
-}
-
-async fn restore_control(
-    (dir, header, key): Source<'_>,
-    end: u64,
-    prompt: Option<&output::RecordedPrompt>,
-) -> std::io::Result<(Prefix, PermissionFrames, bool, bool)> {
-    let (dir, header) = (dir.to_owned(), header.clone());
-    let target = prompt.map(|p| (p.start, p.rpc_id, p.session.clone()));
-    tokio::task::spawn_blocking(move || {
-        let mut prefix = Prefix::open(&dir, &header)?;
-        let Some((start, id, session)) = target else {
-            while prefix.next_until(end)?.is_some() {}
-            return Ok((prefix, BTreeMap::new(), false, false));
-        };
-        let (pending, cancelling, ended) =
-            pending_replies(&mut prefix, end, start, id, &session, key)?;
-        Ok((prefix, pending, cancelling, ended))
-    })
-    .await?
 }
 
 #[path = "recorded_setup.rs"]
 mod recorded_setup;
-use recorded_setup::{ResidentSetup, pending_replies};
+use recorded_setup::ResidentSetup;
 
 struct Scan {
+    parked: Option<(TurnKey, bool)>,
     setup: ResidentSetup,
     activity: Activity,
     ended: bool,
@@ -713,6 +694,7 @@ struct Scan {
 impl Scan {
     fn new() -> Self {
         Self {
+            parked: None,
             setup: ResidentSetup::default(),
             activity: Activity::new(std::time::Instant::now()),
             ended: false,
@@ -726,13 +708,21 @@ impl Scan {
         expected: Option<&str>,
     ) -> Result<(), String> {
         let now = std::time::Instant::now();
-        while let Some(entry) = prefix.next_until(end).map_err(|error| error.to_string())? {
+        while let Some(entry) = prefix.next_until(end).map_err(error)? {
+            if let Some((_, key)) = output::timer_key(&entry) {
+                self.parked = Some((key, true));
+            }
             self.activity.record(&entry.record, entry.span.start, now);
             match entry.record {
                 Record::Intent { epoch, body } => {
                     self.setup.intent((entry.span.start, epoch), &body)
                 }
                 Record::Accepted { action, epoch } if action.direction == Direction::Request => {
+                    if action.key.starts_with("foreground-prompt:")
+                        && let Some((_, active)) = &mut self.parked
+                    {
+                        *active = false;
+                    }
                     self.setup.request(&action, epoch, expected)?;
                 }
                 Record::Inbound { raw, .. } => self.setup.inbound(&raw)?,
@@ -756,13 +746,38 @@ impl Scan {
         }
     }
 
-    fn condition(&self, expected: Option<&str>) -> Option<&'static str> {
-        if self.ended {
-            return Some("relay_ended");
+    fn condition(
+        &self,
+        expected: Option<&str>,
+        launch: &RelayLaunch,
+    ) -> Result<Option<&'static str>, PromptFailure> {
+        if let Some((key, active)) = self.parked {
+            let (dir, header) = (launch.dir(), launch.header());
+            if output::pending_timer(Path::new(&launch.plan().owner.runtime_root), dir, header)?
+                .is_some()
+            {
+                return Err(PromptFailure::TimerWoken);
+            }
+            if active
+                && !self.ended
+                && self.selection_error(expected).is_none()
+                && output::recorded_prompt(dir, header, key)
+                    .map_err(error)?
+                    .is_some_and(|p| {
+                        p.followup && self.activity.parked(&p.session, |id| p.output.schedule(id))
+                    })
+            {
+                return Ok(None);
+            }
         }
-        self.selection_error(expected)
+
+        if self.ended {
+            return Ok(Some("relay_ended"));
+        }
+        Ok(self
+            .selection_error(expected)
             .or_else(|| (!self.setup.pending.is_empty()).then_some("pending_rpc"))
-            .or_else(|| (!self.activity.quiet()).then_some("activity_not_quiet"))
+            .or_else(|| (!self.activity.quiet()).then_some("activity_not_quiet")))
     }
 
     fn report(
@@ -815,10 +830,10 @@ impl RelayLaunch {
     pub(crate) async fn inspect_resident_setup(
         &self,
         expected: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PromptFailure> {
         let mut scan = Scan::new();
-        let mut prefix = Prefix::open(self.dir(), self.header()).map_err(|e| e.to_string())?;
-        let end = prefix.durable_end().map_err(|e| e.to_string())?;
+        let mut prefix = Prefix::open(self.dir(), self.header()).map_err(error)?;
+        let end = prefix.durable_end().map_err(error)?;
         scan.read(&mut prefix, end, expected)?;
         let condition = if !scan.ended
             && !matches!(
@@ -826,7 +841,7 @@ impl RelayLaunch {
                 Ok(Ok(_))
             ) {
             "socket_unavailable"
-        } else if let Some(reason) = scan.condition(expected) {
+        } else if let Some(reason) = scan.condition(expected, self)? {
             reason
         } else {
             return Ok(());
@@ -835,7 +850,9 @@ impl RelayLaunch {
         {
             let _ = super::super::retire_quiet(self.dir(), self.header().clone(), end).await;
         }
-        Err(scan.report(self.dir(), self.header(), expected, condition))
+        Err(scan
+            .report(self.dir(), self.header(), expected, condition)
+            .into())
     }
 }
 
@@ -843,13 +860,13 @@ async fn settle(
     launch: &RelayLaunch,
     driver: &mut Driver<'_>,
     expected: Option<&str>,
-) -> Result<ResidentSetup, String> {
+) -> Result<ResidentSetup, PromptFailure> {
     let mut scan = Scan::new();
     let mut end = driver.controller.barrier().end;
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         scan.read(&mut driver.prefix, end, expected)?;
-        let Some(reason) = scan.condition(expected) else {
+        let Some(reason) = scan.condition(expected, launch)? else {
             return Ok(scan.setup);
         };
         let (_, _, _, _, unreadable, failed) = scan.activity.diagnostics();
@@ -863,7 +880,9 @@ async fn settle(
             end = next;
             continue;
         }
-        return Err(scan.report(launch.dir(), launch.header(), expected, reason));
+        return Err(scan
+            .report(launch.dir(), launch.header(), expected, reason)
+            .into());
     }
 }
 
@@ -879,13 +898,23 @@ struct Driver<'a> {
 }
 
 impl Driver<'_> {
+    fn seat(&self, source: Source<'_>, cancel: Option<Arc<CancelToken>>) -> Option<SteeringSeat> {
+        Some(SteeringSeat::register(
+            source.0,
+            source.1,
+            source.2,
+            self.controller.steering_epoch()?,
+            self.authority.1,
+            cancel,
+        ))
+    }
+
     async fn follow_recovered(
         &mut self,
         relay: Source<'_>,
         seat: Option<&SteeringSeat>,
         observer: &mut impl RecordedObserver,
     ) -> Result<Option<output::RecordedPrompt>, String> {
-        self.read_prompt(relay).await?;
         loop {
             if let Some(current) = self
                 .prompt_reader
@@ -895,20 +924,8 @@ impl Driver<'_> {
             {
                 observer.observed(current).await?;
             }
-            let ended = {
-                let next = self.next_prompt(relay, seat);
-                tokio::pin!(next);
-                loop {
-                    tokio::select! {
-                        biased;
-                        result = next.as_mut() => {
-                            break result?.is_some_and(|prompt| prompt.terminal.is_some());
-                        }
-                        () = observer.background_ready() => observer.flush_background().await?,
-                    }
-                }
-            };
-            if ended {
+            let next = while_observing(observer, self.next_prompt(relay, seat)).await??;
+            if next.is_some_and(|p| p.terminal.is_some()) {
                 return Ok(self
                     .prompt_reader
                     .take()
@@ -925,9 +942,9 @@ impl Driver<'_> {
         message: Value,
         mut handoff: Option<&mut bool>,
     ) -> Result<(), String> {
-        let mut raw = serde_json::to_vec(&message).map_err(|error| error.to_string())?;
+        let mut raw = serde_json::to_vec(&message).map_err(error)?;
         raw.push(b'\n');
-        let (gate, epoch) = self.authority;
+        let authority = self.authority;
         let cancel = self.cancel;
         let action = Action {
             key,
@@ -938,33 +955,21 @@ impl Driver<'_> {
             raw,
         };
         let mut accept = std::pin::pin!(self.controller.accept(action));
-        poll_fn(|cx| {
-            gate.admit(|now| {
-                if now == epoch {
-                    let mut send = || {
-                        accept
-                            .as_mut()
-                            .poll(cx)
-                            .map(|result| result.map(|_| ()).map_err(|error| error.to_string()))
-                    };
-                    if let Some(handoff) = handoff.take() {
-                        let mut admit = || {
-                            *handoff = true;
-                            send()
-                        };
-                        if let Some(cancel) = cancel {
-                            return cancel.with_live_admission(admit).unwrap_or_else(|| {
-                                Poll::Ready(Err("agy prompt was cancelled before admission".into()))
-                            });
-                        }
-                        return admit();
-                    }
-                    send()
-                } else {
-                    Poll::Ready(Err("agy recorded action is fenced".into()))
-                }
-            })
-            .unwrap_or_else(|| Poll::Ready(Err("agy recorded action has no authority".into())))
+        admitting(authority, "action", |cx| {
+            let mut send = || accept.as_mut().poll(cx).map_ok(|_| ()).map_err(error);
+            let Some(handoff) = handoff.take() else {
+                return send();
+            };
+            let mut begin = || {
+                *handoff = true;
+                send()
+            };
+            match cancel {
+                Some(token) => token.with_live_admission(begin).unwrap_or_else(|| {
+                    Poll::Ready(Err("agy prompt was cancelled before admission".into()))
+                }),
+                None => begin(),
+            }
         })
         .await
     }
@@ -989,7 +994,7 @@ impl Driver<'_> {
             .controller
             .intent(json!({"kind":"recorded_setup", "id":id, "method":method}))
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(error)?;
         self.send(
             format!("setup:{id}"),
             intent.start,
@@ -1010,71 +1015,69 @@ impl Driver<'_> {
         }
     }
 
-    async fn read_prompt(
-        &mut self,
-        relay: Source<'_>,
-    ) -> Result<Option<&output::RecordedPrompt>, String> {
-        self.prompt_reader = Some(read_prompt(self.prompt_reader.take(), relay).await?);
-        Ok(self
-            .prompt_reader
-            .as_ref()
-            .and_then(output::PromptReader::prompt))
-    }
-
     async fn next_prompt(
         &mut self,
         relay: Source<'_>,
         seat: Option<&SteeringSeat>,
     ) -> Result<Option<&output::RecordedPrompt>, String> {
-        let error = |error: std::io::Error| error.to_string();
-        let progress = if self.prefix.changed(relay.0).map_err(error)? {
-            let reader = read_prompt(None, relay).await?;
-            let prompt = reader.admitted();
-            if prompt.is_some_and(|p| {
-                p.rpc_id != self.next_id || Some(p.session.as_str()) != self.session.as_deref()
-            }) {
-                return Err("agy recovery prompt differs from the relay".into());
-            }
-            let (prefix, pending, cancelling, ended) = restore_control(relay, reader.end(), prompt)
-                .await
-                .map_err(error)?;
-            self.cancelling |= cancelling;
-            if !ended && !prompt.is_some_and(|p| p.terminal.is_some()) {
-                self.reply_pending(pending).await?;
-            }
-            self.prefix = prefix;
-            self.prompt_reader = Some(reader);
-            Ok(())
-        } else {
-            self.next().await.map(drop)
-        };
-        if self
-            .read_prompt(relay)
-            .await?
-            .is_some_and(|prompt| prompt.terminal.is_some())
+        let mut progress = Ok(());
+        if let Some(reader) = &mut self.prompt_reader
+            && reader.caught_up(relay.0).map_err(error)?
         {
+            let at = reader.end();
+            if reader.parkable() && !self.cancelling && !cancel_requested(self.cancel) {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let guard = match seat {
+                    Some(s) => Some(s.closing().await),
+                    None => None,
+                };
+                if guard.as_deref().is_none_or(|v| *v)
+                    && !cancel_requested(self.cancel)
+                    && reader.caught_up(relay.0).map_err(error)?
+                {
+                    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE as BASE;
+                    let next =
+                        BASE + uuid::Uuid::new_v4().as_u64_pair().0 % (i64::MAX as u64 - BASE);
+                    let key = relay.2;
+                    let mark=self.controller.intent(json!({"kind":"timer_parked","at":at,"destination":key.destination,"id":key.id,"nonce":key.nonce,"next":next})).await.map_err(error)?;
+                    if mark.start == at
+                        && let Some(mut open) = guard
+                    {
+                        *open = false;
+                    }
+                }
+            } else {
+                progress = self.controller.after(at).await.map(drop).map_err(error);
+            }
+        }
+        let mut reader = read_prompt(self.prompt_reader.take(), relay).await?;
+        if reader.admitted().is_some_and(|p| {
+            p.rpc_id != self.next_id || Some(p.session.as_str()) != self.session.as_deref()
+        }) {
+            return Err("agy recovery prompt differs from the relay".into());
+        }
+        if reader.prompt().is_some_and(|p| p.terminal.is_some()) {
             if let Some(seat) = seat {
                 let mut open = seat.closing().await;
-                if self
-                    .read_prompt(relay)
-                    .await?
-                    .ok_or("agy foreground receipt changed")?
-                    .terminal
-                    .is_some()
-                {
+                reader = read_prompt(Some(reader), relay).await?;
+                if reader.prompt().is_some_and(|p| p.terminal.is_some()) {
                     *open = false;
                 }
             }
         } else {
             progress?;
+            let (pending, cancelling) = reader.commands();
+            self.cancelling |= cancelling;
+            self.reply_pending(pending).await?;
         }
+        self.prompt_reader = Some(reader);
         Ok(self
             .prompt_reader
             .as_ref()
             .and_then(output::PromptReader::prompt))
     }
 
-    async fn reply_pending(&mut self, pending: PermissionFrames) -> Result<(), String> {
+    async fn reply_pending(&mut self, pending: output::PermissionFrames) -> Result<(), String> {
         for (cause, (id, method, params)) in pending {
             self.reply(cause, &id, &method, &params).await?;
         }
@@ -1089,78 +1092,55 @@ impl Driver<'_> {
         params: &Value,
     ) -> Result<(), String> {
         let permission = method == "session/request_permission";
-        let authorised = permission
+        let mut grant = permission
             && self
                 .session
                 .as_deref()
-                .is_some_and(|session| params["sessionId"] == session)
+                .is_some_and(|s| params["sessionId"] == s)
             && !self.cancelling
             && !cancel_requested(self.cancel);
-        let reply = if permission {
-            rpc::response(id, wire::permission_outcome(params, !authorised))
-        } else {
-            rpc::error_response(id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
-        };
-        let key = format!("reply:{cause}");
-        let mut started = false;
-        let result = self
-            .send(
-                key.clone(),
-                cause,
-                Direction::Response,
-                reply,
-                authorised.then_some(&mut started),
-            )
-            .await;
-        if authorised && !started && cancel_requested(self.cancel) {
-            return self
+        loop {
+            let reply = if permission {
+                rpc::response(id, wire::permission_outcome(params, !grant))
+            } else {
+                rpc::error_response(id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
+            };
+            let mut started = false;
+            let sent = self
                 .send(
-                    key,
+                    format!("reply:{cause}"),
                     cause,
                     Direction::Response,
-                    rpc::response(id, wire::permission_outcome(params, true)),
-                    None,
+                    reply,
+                    grant.then_some(&mut started),
                 )
                 .await;
+            if !grant || started || !cancel_requested(self.cancel) {
+                return sent;
+            }
+            grant = false;
         }
-        result
     }
 
     async fn next(&mut self) -> Result<Option<Inbound>, String> {
-        let error = |error: std::io::Error| error.to_string();
         let mut end = self.prefix.durable_end().map_err(error)?;
         if self.prefix.position() == end {
             end = self.controller.after(end).await.map_err(error)?;
         }
-        match self.prefix.next_until(end).map_err(error)? {
-            Some(Entry {
-                span,
-                record: Record::Inbound { raw, .. },
-            }) => {
+        let Some(entry) = self.prefix.next_until(end).map_err(error)? else {
+            return Ok(None);
+        };
+        self.cancelling |= entry.record.cancels(self.session.as_deref());
+        match entry.record {
+            Record::Inbound { raw, .. } => {
                 let inbound = rpc::parse(&raw);
                 if let Some(Inbound::Request { id, method, params }) = &inbound {
-                    self.reply(span.start, id, method, params).await?;
+                    self.reply(entry.span.start, id, method, params).await?;
                     return Ok(None);
                 }
                 Ok(inbound)
             }
-            Some(Entry {
-                record: Record::Accepted { action, .. },
-                ..
-            }) if action.direction == Direction::Notification => {
-                if let Some(Inbound::Notification { method, params }) = rpc::parse(&action.raw)
-                    && method == "session/cancel"
-                    && params["sessionId"].as_str() == self.session.as_deref()
-                    && self.session.is_some()
-                {
-                    self.cancelling = true;
-                }
-                Ok(None)
-            }
-            Some(Entry {
-                record: Record::Seal,
-                ..
-            }) => Err("recorded ACP sealed its committed output".into()),
+            Record::Seal => Err("recorded ACP sealed its committed output".into()),
             _ => Ok(None),
         }
     }
@@ -1171,8 +1151,15 @@ mod tests {
     use super::super::recorded_tests::{Observation, TestRelay};
     use super::*;
     use crate::services::agy_acp::plan::ExecutionPlan;
+    use crate::services::agy_acp::relay::{Entry, SteerRequest, submit_steering};
     use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::collections::BTreeSet;
     use std::num::NonZeroU64;
+    use std::sync::atomic::AtomicBool;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+    use tokio::net::UnixListener;
+    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+    use tokio::sync::Notify;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -2445,7 +2432,7 @@ for line in sys.stdin:
                     break;
                 }
             }
-            assert_eq!(relay.launch.inspect_resident_setup(first.bound.as_deref()).await.unwrap_err(), "activity_not_quiet");
+            assert!(matches!(relay.launch.inspect_resident_setup(first.bound.as_deref()).await, Err(PromptFailure::Unsent(reason)) if reason == "activity_not_quiet"));
             let next = || RecordedRequest {
                 key: TurnKey {id: NonZeroU64::new(20).unwrap(), nonce: Uuid::new_v4(), ..relay.key},
                 prompt: "followup",
@@ -2463,6 +2450,360 @@ for line in sys.stdin:
             let (result, ()) = tokio::join!(prompt_recorded(&relay.launch, next(), authority, &mut seen), settle);
             result.unwrap();
             assert_eq!(seen.terminal.as_deref(), Some("delivered"));
+        }, WAIT_CAP).await;
+    }
+
+    const SESSION: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const PIPE: &str = r#"import socket, sys, threading
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect("fake-acp")
+def forward():
+    for line in sys.stdin.buffer:
+        s.sendall(line)
+    s.shutdown(socket.SHUT_WR)
+threading.Thread(target=forward, daemon=True).start()
+for frame in s.makefile("rb"):
+    sys.stdout.buffer.write(frame)
+    sys.stdout.buffer.flush()
+"#;
+
+    struct Peer(Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf);
+
+    impl Peer {
+        async fn start(root: &Path) -> (TestRelay, Self) {
+            let listener = UnixListener::bind(root.join("fake-acp")).unwrap();
+            let mut plan = TestRelay::plan();
+            plan.owner.runtime_root = root.display().to_string();
+            let relay = TestRelay::start_approved(
+                root,
+                &crate::services::agy_acp::Launch {
+                    program: "python3".into(),
+                    args: vec!["-u".into(), "-c".into(), PIPE.into()],
+                    resolution: None,
+                    cwd: root.into(),
+                    env: Vec::new(),
+                    unset_env: Vec::new(),
+                },
+                plan,
+            );
+            let (input, output) = listener.accept().await.unwrap().0.into_split();
+            (relay, Self(BufReader::new(input).lines(), output))
+        }
+
+        async fn send(&mut self, frame: Value) {
+            let mut bytes = serde_json::to_vec(&frame).unwrap();
+            bytes.push(b'\n');
+            self.1.write_all(&bytes).await.unwrap();
+        }
+
+        async fn request(&mut self, method: &str) -> u64 {
+            let line = self.0.next_line().await.unwrap().unwrap();
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(frame["method"], method);
+            frame["id"].as_u64().unwrap()
+        }
+
+        async fn prompt(&mut self, first: bool) -> u64 {
+            if first {
+                let id = self.request("initialize").await;
+                self.send(json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":1,"agentCapabilities":{}}})).await;
+                let id = self.request("session/new").await;
+                self.send(json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":SESSION}}))
+                    .await;
+            }
+            self.request("session/prompt").await
+        }
+
+        async fn end(&mut self, id: u64) {
+            self.send(json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}))
+                .await;
+        }
+
+        async fn update(&mut self, update: Value) {
+            self.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":update}})).await;
+        }
+
+        async fn schedule(&mut self, id: &str, completed: bool) {
+            self.update(json!({"sessionUpdate":if completed {"tool_call_update"} else {"tool_call"},
+                "toolCallId":id,"title":"schedule","name":"schedule","status":if completed {"completed"} else {"in_progress"}})).await;
+        }
+
+        async fn answer(&mut self, body: &str) {
+            self.update(
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":body}}),
+            )
+            .await;
+            self.update(json!({"sessionUpdate":"usage_update","size":100,"used":1}))
+                .await;
+        }
+    }
+
+    struct Seen<F>(F);
+
+    impl<F: FnMut(&output::RecordedPrompt) + Send> RecordedObserver for Seen<F> {
+        fn steering_enabled(&self) -> bool {
+            true
+        }
+        async fn discard(&mut self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        async fn bind(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn observed(&mut self, prompt: &output::RecordedPrompt) -> Result<(), String> {
+            (self.0)(prompt);
+            Ok(())
+        }
+    }
+
+    fn snapshot(relay: &TestRelay, key: TurnKey) -> output::RecordedPrompt {
+        output::recorded_prompt(relay.launch.dir(), relay.launch.header(), key)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn records(relay: &TestRelay) -> Vec<Entry> {
+        let mut prefix = Prefix::open(relay.launch.dir(), relay.launch.header()).unwrap();
+        let end = prefix.durable_end().unwrap();
+        std::iter::from_fn(|| prefix.next_until(end).unwrap()).collect()
+    }
+
+    fn park_key(relay: &TestRelay) -> TurnKey {
+        let next: Vec<_> = records(relay)
+            .into_iter()
+            .filter_map(|e| match e.record {
+                Record::Intent { body, .. } if body["kind"] == "timer_parked" => {
+                    body["next"].as_u64()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(next.len(), 1);
+        TurnKey {
+            id: NonZeroU64::new(next[0]).unwrap(),
+            ..relay.key
+        }
+    }
+
+    #[tokio::test]
+    async fn parked_answer_is_once_and_a_carried_timer_survives_two_more_inputs_without_cancel() {
+        await_within(
+            async {
+                let root = tempfile::tempdir_in("/tmp").unwrap();
+                let (mut relay, mut peer) = Peer::start(root.path()).await;
+                let gate = OwnershipGate::default();
+                let epoch = gate.acquired();
+                let mut previous = None;
+                for n in 0..3 {
+                    let first = n == 0;
+                    let key = if first {
+                        relay.key
+                    } else {
+                        TurnKey {
+                            id: NonZeroU64::new(relay.key.id.get() + n).unwrap(),
+                            nonce: Uuid::new_v4(),
+                            ..relay.key
+                        }
+                    };
+                    if !first {
+                        relay.launch.command.clear();
+                        relay
+                            .launch
+                            .inspect_resident_setup(Some(SESSION))
+                            .await
+                            .unwrap();
+                    }
+                    let body = format!("answer-{n}");
+                    let mut outputs = Vec::new();
+                    let mut seen = Seen(|p: &output::RecordedPrompt| {
+                        if p.terminal.is_some() {
+                            outputs.push(p.output.body.clone());
+                        }
+                    });
+                    let request = RecordedRequest {
+                        key,
+                        resume: (!first).then_some(SESSION),
+                        ..relay.request(None)
+                    };
+                    let (done, id) = tokio::join!(
+                        prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen),
+                        async {
+                            let id = peer.prompt(first).await;
+                            if let Some(prev) = previous {
+                                peer.end(prev).await;
+                            } else {
+                                peer.schedule("timer", false).await;
+                            }
+                            if n == 2 {
+                                peer.schedule("timer", true).await;
+                            }
+                            peer.answer(&body).await;
+                            if n == 2 {
+                                peer.end(id).await;
+                            }
+                            id
+                        }
+                    );
+                    done.unwrap();
+                    assert_eq!(outputs, [body]);
+                    assert!(matches!(
+                        snapshot(&relay, key).terminal,
+                        Some((
+                            _,
+                            output::RecordedTerminal::Stop(output::StopReason::EndTurn)
+                        ))
+                    ));
+                    previous = Some(id);
+                }
+                assert_eq!(relay.accepted("session/cancel"), 0);
+                assert_eq!(relay.accepted("session/prompt"), 3);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_call_after_usage_needs_a_new_body_and_usage_before_it_can_park() {
+        await_within(
+            async {
+                let root = tempfile::tempdir_in("/tmp").unwrap();
+                let (relay, mut peer) = Peer::start(root.path()).await;
+                let gate = OwnershipGate::default();
+                let epoch = gate.acquired();
+                let call_durable = Notify::new();
+                let mut obs = Seen(|p: &output::RecordedPrompt| {
+                    if p.output.tools.contains_key("late") {
+                        call_durable.notify_one();
+                    }
+                });
+                let mut run = std::pin::pin!(prompt_recorded(
+                    &relay.launch,
+                    relay.request(None),
+                    (&gate, epoch),
+                    &mut obs
+                ));
+                tokio::select! {
+                    result = run.as_mut() => panic!("closed before later call: {result:?}"),
+                    () = async {
+                        peer.prompt(true).await;
+                        peer.schedule("early", false).await;
+                        peer.answer("preamble").await;
+                        peer.schedule("late", false).await;
+                        call_durable.notified().await;
+                    } => {}
+                }
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(3300), run.as_mut())
+                        .await
+                        .is_err()
+                );
+                assert!(snapshot(&relay, relay.key).terminal.is_none());
+                peer.answer("final").await;
+                run.await.unwrap();
+                let prompt = snapshot(&relay, relay.key);
+                assert_eq!(prompt.output.body, "preamblefinal");
+                assert_eq!(park_key(&relay).nonce, relay.key.nonce);
+                assert_eq!(relay.accepted("session/cancel"), 0);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn parked_steering_recovers_then_its_own_reply_seals_unpublished_offline_timer_output() {
+        recover_and_settle("timer fired").await;
+    }
+
+    #[tokio::test]
+    async fn ended_thought_only_timer_segment_settles_without_an_error_before_the_waiting_input() {
+        recover_and_settle("").await;
+    }
+
+    async fn recover_and_settle(expected_body: &str) {
+        await_within(async {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let (mut relay, mut peer) = Peer::start(root.path()).await;
+            let gate = OwnershipGate::default();
+            let epoch = gate.acquired();
+            let (tool, answered) = (Notify::new(), Notify::new());
+            let mut obs = Seen(|p:&output::RecordedPrompt| {
+                if p.output.tools.contains_key("timer") { tool.notify_one(); }
+                if p.output.usage.is_some() { answered.notify_one(); }
+            });
+            let source = (relay.launch.dir(), relay.launch.header(), relay.key);
+            let steering = tokio::select! {
+                done = prompt_recorded(&relay.launch, relay.request(None), (&gate,epoch), &mut obs) =>
+                    panic!("lost the open steering turn before restart: {done:?}"),
+                id = async {
+                    let f = peer.prompt(true).await;
+                    peer.schedule("timer",false).await;
+                    tool.notified().await;
+                    let barrier = records(&relay).into_iter().filter_map(|e| match e.record {
+                        Record::Barrier{epoch,..} => Some(epoch), _=>None
+                    }).last().unwrap();
+                    assert!(submit_steering(source.0, SteerRequest {header: source.1.clone(), epoch:barrier, key:relay.key, message:404, original:"steer".into()},&AtomicBool::new(false)).await.unwrap());
+                    let s = peer.prompt(false).await;
+                    peer.end(f).await;
+                    peer.answer("parent answer").await;
+                    answered.notified().await;
+                    s
+                } => id
+            };
+            let open = snapshot(&relay, relay.key);
+            assert!(open.terminal.is_none());
+            let done = loop {
+                if let Some(done) = recover_prompt(source,&open,None,(&gate,epoch), &mut obs).await.unwrap() {break done;}
+                tokio::task::yield_now().await;
+            };
+            assert_eq!(done.output.body, "parent answer");
+            assert!(matches!(done.terminal,Some((_,output::RecordedTerminal::Stop(output::StopReason::EndTurn)))));
+            let key = park_key(&relay);
+            let mut monitor = relay.launch.attach(WAIT_CAP).await.unwrap();
+            let mut end = monitor.barrier().end;
+            peer.schedule("timer",true).await;
+            if expected_body.is_empty() {
+                peer.update(json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"timer tick"}})).await;
+            } else {
+                peer.answer(expected_body).await;
+            }
+            peer.end(steering).await;
+            let mut prefix = Prefix::open(source.0,source.1).unwrap();
+            'offline: loop {
+                while let Some(entry) = prefix.next_until(end).unwrap() {
+                    if let Record::Inbound { raw, .. } = entry.record
+                        && let Some(Inbound::Response {id,..}) = rpc::parse(&raw)
+                        && id == steering {break 'offline;}
+                }
+                end = monitor.after(end).await.unwrap();
+            }
+            drop(monitor);
+            let recovered = snapshot(&relay,key);
+            assert_eq!(recovered.output.body,expected_body);
+            assert!(matches!(recovered.terminal, Some((_,output::RecordedTerminal::Stop(output::StopReason::EndTurn)))));
+            assert_eq!(snapshot(&relay,relay.key).output.body, "parent answer");
+            assert!(matches!(relay.launch.inspect_resident_setup(Some(SESSION)).await, Err(PromptFailure::TimerWoken)));
+            assert_eq!(relay.accepted("session/prompt"),2);
+            crate::services::tui_o::writer::agy_delivery::recovery_tests::check_timer_settlement(
+                root.path(), &recovered, expected_body
+            ).await;
+            relay.launch.inspect_resident_setup(Some(SESSION)).await.unwrap();
+            relay.launch.command.clear();
+            let next = TurnKey {id: NonZeroU64::new(405).unwrap(), nonce:Uuid::new_v4(), ..relay.key};
+            let request = RecordedRequest {key:next, resume:Some(SESSION), ..relay.request(None)};
+            let (result, ()) = tokio::join!(
+                prompt_recorded(&relay.launch,request,(&gate,epoch),&mut obs),
+                async {
+                    let id = peer.prompt(false).await;
+                    peer.answer("waiting input").await;
+                    peer.end(id).await;
+                }
+            );
+            result.unwrap();
+            assert_eq!(snapshot(&relay,next).output.body,"waiting input");
+            assert_eq!(relay.accepted("session/prompt"),3);
+            assert_eq!(relay.accepted("session/cancel"),0);
         }, WAIT_CAP).await;
     }
 }

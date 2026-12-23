@@ -336,7 +336,8 @@ impl Candidate {
             launch_context,
             (&transition, gateway, HERDR_OWNER_PORT),
         )
-        .await?;
+        .await
+        .map_err(recorded_failure)?;
         if self
             .planned_resume
             .is_some_and(|planned| planned != placement.resumes())
@@ -418,7 +419,7 @@ impl Start {
         state: &InflightTurnState,
         cancel: &Arc<CancelToken>,
         elapsed: Duration,
-        error: String,
+        error: SetupError,
     ) -> StartResult {
         if matches!(self, Self::Headless(_))
             || state.silent_turn
@@ -431,18 +432,27 @@ impl Start {
                 cancel,
             )
             .await;
-            return Err(HeadlessTurnStartError::Conflict(error));
+            if matches!(error, SetupError::TimerWoken) {
+                crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
+                    http,
+                    shared,
+                    state.channel_id,
+                );
+            }
+            return Err(HeadlessTurnStartError::Conflict(error.to_string()));
         }
         super::intake_turn::replay_start::defer_unsettled_setup(
-            http,
-            shared,
-            state,
-            cancel,
-            elapsed,
-            error.into(),
+            http, shared, state, cancel, elapsed, error,
         )
         .await
         .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))
+    }
+}
+
+fn recorded_failure(failure: ProduceFailure) -> SetupError {
+    match failure {
+        ProduceFailure::TimerWoken => SetupError::TimerWoken,
+        ProduceFailure::Unsent(reason) | ProduceFailure::Held(reason) => SetupError::Failed(reason),
     }
 }
 
@@ -467,7 +477,7 @@ impl Handoff {
             Start::Headless(tx) => tx.take(),
         };
         let attempted = std::time::Instant::now();
-        let unsent = async |error: String| {
+        let unsent = async |error: SetupError| {
             tracing::warn!(channel, %error, "agy prompt failed before send");
             projection.recorded_prompt_ended(lease);
             if gate.current().epoch() == Some(epoch.get())
@@ -495,7 +505,7 @@ impl Handoff {
             channel: channel.to_string(),
         };
         if let Err(error) = start.spend(&target, &self.request.prompt, &self.cancel) {
-            return unsent(format!("{error:?}")).await;
+            return unsent(format!("{error:?}").into()).await;
         }
         let leases = ChannelLeases::from_shared(shared.clone());
         let Some(pool) = shared.pg_pool.as_ref() else {
@@ -522,8 +532,8 @@ impl Handoff {
         .await;
         let plan = match plan {
             Ok(plan) => plan,
-            Err(ProduceFailure::Unsent(error)) => return unsent(error).await,
             Err(ProduceFailure::Held(error)) => return Err(Internal(error)),
+            Err(failure) => return unsent(recorded_failure(failure)).await,
         };
         let completed = finish_recorded(
             root,
@@ -1224,6 +1234,7 @@ mod tests {
                     provider: &provider,
                     token_hash: &shared.token_hash,
                 },
+                None,
                 std::future::ready(Some(sink.clone())),
                 &leases,
                 &projection,
@@ -1632,6 +1643,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
         check_capped_setup(Some("session_mismatch")).await;
+        check_capped_setup(Some("timer_woken")).await;
         check_capped_setup(Some("agy recorded custody held: private relay detail")).await;
     }
 
@@ -1925,7 +1937,11 @@ mod tests {
                 &state,
                 &cancel,
                 Duration::from_secs(60),
-                SetupError::PreviousTurnOpen,
+                if attempt % 2 == 0 {
+                    recorded_failure(ProduceFailure::TimerWoken)
+                } else {
+                    SetupError::PreviousTurnOpen
+                },
                 |_, _, text| {
                     notices.push(text);
                     std::future::ready(Ok(MessageId::new(10196100 + notices.len() as u64)))

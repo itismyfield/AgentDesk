@@ -2111,6 +2111,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             fs::write(&queue, serde_json::to_vec(&snapshot).unwrap()).unwrap();
             test.restart().await;
             test.expect_idle_queue_hold(true).await;
+            test.until("only original native-held input remains", || {
+                read(&queue).is_some_and(|saved| saved["retained_inputs"] == json!([retained]))
+            })
+            .await;
             let after_boot = read(&queue).unwrap();
             assert_eq!(message_ids(&test), before);
             test.assert_inputs(&["held9054"]);
