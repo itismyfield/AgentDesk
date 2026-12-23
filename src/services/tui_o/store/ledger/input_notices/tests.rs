@@ -751,7 +751,7 @@ fn retention_closes_a_notice_by_record_whether_or_not_it_has_a_key_or_a_send() {
         let path = dir.path().join("ledger.jsonl");
         std::fs::File::create(&path).unwrap();
         let mut state = LedgerState::starting_at_for_test(100);
-        let mut record = |state: &mut LedgerState, entry: LedgerEntry| {
+        let record = |state: &mut LedgerState, entry: LedgerEntry| {
             let at = Utc::now();
             crate::services::tui_o::store::ledger::append_for_test(&path, at, &entry).unwrap();
             state.apply_for_test(at, entry);
