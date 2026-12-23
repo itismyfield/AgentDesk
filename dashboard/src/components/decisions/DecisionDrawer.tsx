@@ -10,7 +10,7 @@ import type { Agent } from "../../types";
 import { SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
 import AgentPersona from "../AgentPersona";
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
-import MarkdownContent from "../common/MarkdownContent";
+import { DiscordText } from "../common/DiscordText";
 import { Drawer } from "../common/overlay/Drawer";
 import { agentName } from "../home/homeModel";
 import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
@@ -22,10 +22,6 @@ type Answer = { ordinal: number } | { text: string; key: string };
 const OPINION_LIMIT = 1_800;
 const SESSION_KEY = ["user-session"];
 const HEADING = "m-0 text-[13.5px] leading-5 font-semibold";
-
-function DiscordText({ children, className }: { children: string; className?: string }) {
-  return <MarkdownContent content={children.replace(/\n/g, "  \n")} allowImages={false} className={className} />;
-}
 
 function Options({ decision, picked, onPick, busy, tr }: {
   decision: Decision;
@@ -69,7 +65,7 @@ function Options({ decision, picked, onPick, busy, tr }: {
                 {percent === null ? null : <Cap className="shrink-0 tabular-nums">{tr(`추천 ${percent}%`, `${percent}% recommended`)}</Cap>}
               </span>
               <span id={`${id}-${ordinal}-detail`} className="mt-1 block text-[13px] leading-5 text-[var(--fg-dim)]">
-                <DiscordText className="[&_ul]:m-0! [&_ul]:p-0!">{detail}</DiscordText>
+                <DiscordText className="[&_ul]:m-0! [&_ul]:list-none! [&_ul]:p-0!">{detail}</DiscordText>
               </span>
             </span>
           </Row>

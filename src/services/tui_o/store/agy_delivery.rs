@@ -13,7 +13,7 @@ pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
 pub const READABLE_VERSIONS: [u32; 5] = [1, 2, 3, 4, 5];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TurnKey {
     pub destination: NonZeroU64,
     pub id: NonZeroU64,

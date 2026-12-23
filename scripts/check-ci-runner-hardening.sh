@@ -42,6 +42,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb f195524e28ebbb870a6927
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 10eddeff199fa93222e2f63d8a9dd5e19fa692bb78131ecbbe7f493e38b25049 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
+verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 8c4a63cf7c6e80ad7b221241c593bf5ef4dddeb575a3438842920ecb3cbcead6 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
@@ -542,7 +543,7 @@ script_check_execution = effective_execution(
 )
 expected_script_check_execution = {
   "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
-  "protected_step_inventory" => {"protected_indices" => [8]},
+  "protected_step_inventory" => {"protected_indices" => [10]},
   "shell_candidates" => {
     "step" => "bash",
     "job_defaults" => nil,
@@ -596,7 +597,7 @@ expected_script_check_execution = {
   ),
 }
 unless script_check_execution["protected_step_inventory"] == expected_script_check_execution["protected_step_inventory"]
-  warn "#{path}: Script checks protected step inventory changed; expected index [8], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
+  warn "#{path}: Script checks protected step inventory changed; expected index [10], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
   exit 1
 end
 unless execution_contract(script_check_execution, expected_script_check_execution)
@@ -641,6 +642,15 @@ script_swap = {"name" => "Ensure swap for the lib test build",
                "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/ensure-swap"}
 unless script_steps.select { |step| step.is_a?(Hash) && step["name"] == script_swap["name"] } == [script_swap]
   warn "#{path}: Script checks must retain the hosted-only swap step"
+  exit 1
+end
+mingw_steps = [
+  {"id" => "mingw_image", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/runner-image"},
+  {"name" => "Cache MinGW packages", "if" => "runner.environment == 'github-hosted'", "uses" => PrNextestWiring.action_pin(jobs, "actions/cache"),
+   "with" => {"path" => "${{ runner.temp }}/mingw-apt/*.deb", "restore-keys" => "mingw-ubuntu-24.04-", "key" => "mingw-ubuntu-24.04-${{ steps.mingw_image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}"}},
+]
+unless script_steps.each_cons(2).count(mingw_steps) == 1
+  warn "#{path}: Script checks must retain the exact hosted MinGW package cache"
   exit 1
 end
 setup_specs = {
@@ -715,7 +725,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "0a39f5f864491c8a8bad448ca9521ac186f0c4697e1cf60d7f3391e82d1ec3aa",
+    "job_sha256" => "c051dea899f443973cc6c089b8b6ec88d3b08dba785b2e206746567754dd54ed",
     "cargo_steps" => {
       "cargo check" => {
         "commands" => ["cargo check --workspace --all-targets"],
@@ -729,7 +739,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "6113059bb043ae1337dfc3cbeffab4a073eac6e6f001e4ef3bfefbe4fc9a08d1",
+    "job_sha256" => "9881cc227503570c46a203f52e8a63a3f6f2f4517bc63a8a8c0b445c5a024795",
     "cargo_steps" => {
       "Writer namespace exact Windows targets" => {
         "commands" => ["./scripts/ci/run-writer-namespace-windows-targets.sh"],

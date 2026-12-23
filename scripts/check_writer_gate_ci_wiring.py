@@ -45,10 +45,6 @@ class RequiredInvocation:
 
 REQUIRED_INVOCATIONS = (
     RequiredInvocation(
-        "delivery-journal raw-writer gate",
-        '"$PYTHON" scripts/check_delivery_journal_raw_writer.py',
-    ),
-    RequiredInvocation(
         "durable-frontier writer gate",
         '"$PYTHON" scripts/check_durable_frontier_writer_call_sites.py',
     ),

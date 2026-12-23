@@ -1,8 +1,4 @@
 //! Stale intake delivery-debt queries and transactional settlement.
-//!
-//! The reducer keeps judgment and proof locking in one transaction. It
-//! attempts at most one terminal CAS only after the locked row remains strictly
-//! stale; a refreshed row needs no CAS. Autocommit ends the lock at its `SELECT`.
 
 use super::intake_outbox_status::IntakeOutboxStatus;
 use chrono::{DateTime, Utc};
@@ -143,14 +139,7 @@ pub async fn open_stamp_debt_exists(pool: &PgPool) -> Result<bool, sqlx::Error> 
     .await
 }
 
-/// Tries to retain the dispatched row for a delivery-proof decision.
-///
-/// `reconcile_in_tx` judges the journal before this lock, rechecks the cutoff,
-/// and attempts at most one terminal CAS only while the row remains stale. A
-/// refreshed row returns unchanged without a CAS. `false` conflates absence,
-/// another state, and lock contention.
-#[allow(dead_code)]
-pub async fn try_lock_dispatched_for_proof(
+async fn try_lock_dispatched_for_proof(
     conn: &mut PgConnection,
     outbox_id: i64,
 ) -> Result<bool, sqlx::Error> {
@@ -163,28 +152,6 @@ pub async fn try_lock_dispatched_for_proof(
     .fetch_optional(&mut *conn)
     .await?;
     Ok(locked.is_some())
-}
-
-/// Applies a successful delivery-proof decision with a dispatched-state CAS.
-///
-/// The caller must already have judged delivery and locked this row inside an
-/// active caller-owned transaction, and must pass that same connection here.
-/// Autocommit use is forbidden. Dispatch audit fields are intentionally kept.
-#[allow(dead_code)]
-pub async fn mark_done_from_delivery_proof(
-    conn: &mut PgConnection,
-    outbox_id: i64,
-) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
-        "UPDATE public.intake_outbox SET status = $2, completed_at = NOW()
-         WHERE id = $1 AND status = $3",
-    )
-    .bind(outbox_id)
-    .bind(IntakeOutboxStatus::Done)
-    .bind(IntakeOutboxStatus::Dispatched)
-    .execute(&mut *conn)
-    .await?;
-    Ok(result.rows_affected() == 1)
 }
 
 /// Locks every existing durable session row for the intake row's channel and
@@ -225,14 +192,6 @@ async fn lock_and_classify_durable_inflight(
 }
 
 /// Locks and settles a strictly stale dispatched row as official `Unknown`.
-///
-/// `conn` must belong to the caller-owned active transaction that performed
-/// reconciliation judgment at READ COMMITTED isolation. The same connection
-/// retains the outbox lock and channel session share locks through the freshness
-/// and cutoff rechecks and CAS; autocommit use is forbidden. READ COMMITTED is
-/// required so the post-lock statement observes a heartbeat that committed
-/// while session-lock acquisition waited.
-#[allow(dead_code)]
 pub async fn settle_dispatched_unknown(
     conn: &mut PgConnection,
     outbox_id: i64,
@@ -328,7 +287,6 @@ mod tests {
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
     use chrono::Duration;
-    use std::sync::Arc;
     use tokio::sync::Barrier;
     use tokio::time::{Duration as TokioDuration, timeout};
 
@@ -417,74 +375,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn mark_done_from_delivery_proof_is_idempotent_and_preserves_dispatch_audit_fields_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let dispatched_at = pg_time(Utc::now()) - Duration::minutes(2);
-        let id = seed(&pool, "done", IntakeOutboxStatus::Dispatched, dispatched_at).await;
-        let mut tx = pool.begin().await.expect("begin proof transaction"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert!(
-            try_lock_dispatched_for_proof(&mut *tx, id)
-                .await
-                .expect("lock row") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        );
-        assert!(
-            mark_done_from_delivery_proof(&mut *tx, id)
-                .await
-                .expect("mark done") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        );
-        let inside: Audit = sqlx::query_as("SELECT status, completed_at, claim_owner, dispatched_at FROM intake_outbox WHERE id=$1")
-            .bind(id).fetch_one(&mut *tx).await.expect("audit uncommitted done"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert_eq!(inside.0, IntakeOutboxStatus::Done);
-        assert!(inside.1.is_some());
-        tx.rollback().await.expect("rollback proof transaction"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert_eq!(
-            audit(&pool, id).await,
-            (
-                IntakeOutboxStatus::Dispatched,
-                None,
-                Some("dispatch-worker".into()),
-                Some(dispatched_at)
-            )
-        );
-
-        let mut tx = pool
-            .begin()
-            .await
-            .expect("begin committed proof transaction"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert!(
-            try_lock_dispatched_for_proof(&mut *tx, id)
-                .await
-                .expect("lock row") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        );
-        assert!(
-            mark_done_from_delivery_proof(&mut *tx, id)
-                .await
-                .expect("mark done") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        );
-        tx.commit().await.expect("commit done"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        let committed = audit(&pool, id).await;
-        assert_eq!(
-            (committed.0, committed.2, committed.3),
-            (
-                IntakeOutboxStatus::Done,
-                Some("dispatch-worker".into()),
-                Some(dispatched_at)
-            )
-        );
-        assert!(committed.1.is_some());
-        let mut repeat = pool.begin().await.expect("begin repeat transaction"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert!(
-            !mark_done_from_delivery_proof(&mut *repeat, id)
-                .await
-                .expect("repeat CAS") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        );
-        repeat.rollback().await.expect("rollback repeat"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn settle_dispatched_unknown_rechecks_cutoff_and_preserves_audit_fields_pg() {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
@@ -552,36 +442,20 @@ mod tests {
         contender.rollback().await.expect("rollback contender"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
         holder.rollback().await.expect("release holder lock"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
 
-        let gate = Arc::new(Barrier::new(2));
-        let done = async {
-            let mut tx = pool.begin().await.expect("begin done actor"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-            gate.wait().await;
-            let won = try_lock_dispatched_for_proof(&mut *tx, id)
-                .await
-                .expect("done lock") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-                && mark_done_from_delivery_proof(&mut *tx, id)
-                    .await
-                    .expect("done CAS"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-            tx.commit().await.expect("commit done actor"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-            won
-        };
-        let unknown_gate = Arc::clone(&gate);
-        let unknown = async {
+        let gate = Barrier::new(2);
+        let unknown = || async {
             let mut tx = pool.begin().await.expect("begin unknown actor"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-            unknown_gate.wait().await;
+            gate.wait().await;
             let won = settle_dispatched_unknown(&mut *tx, id, cutoff, cutoff)
                 .await
                 .expect("unknown CAS"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
             tx.commit().await.expect("commit unknown actor"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
             won
         };
-        let (done_won, unknown_won) = tokio::join!(done, unknown);
-        assert_ne!(done_won, unknown_won, "exactly one terminal CAS wins");
+        let (first, second) = tokio::join!(unknown(), unknown());
+        assert_ne!(first, second, "exactly one terminal CAS wins");
         let winner = audit(&pool, id).await;
-        assert!(matches!(
-            winner.0,
-            IntakeOutboxStatus::Done | IntakeOutboxStatus::Unknown
-        ));
+        assert_eq!(winner.0, IntakeOutboxStatus::Unknown);
         assert!(winner.1.is_some(), "winner stamps completed_at");
         pool.close().await;
         pg_db.drop().await;

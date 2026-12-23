@@ -48,7 +48,6 @@ SPLIT_INVENTORY = (
     ('cargo', 'Windows GNU workspace compile'),
     ('guards', 'Crate split equivalence check tests'),
     ('guards', 'await_holding_lock ratchet guard'),
-    ('guards', 'DeliveryJournal raw-writer allowlist'),
     ('guards', 'Durable frontier writer per-file call-site allowlist (#5071)'),
     ('contracts', 'Input thread mapping census'),
     ('guards', 'Dependency crate test-only cfg ratchet'),
