@@ -293,6 +293,7 @@ impl DeliveryLease for Delivery {
 #[derive(Default)]
 pub(super) struct Effects {
     usage_pool: Option<sqlx::PgPool>,
+    delivered_usage: Cell<Option<crate::db::turns::TurnTokenUsage>>,
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
@@ -314,6 +315,19 @@ impl Effects {
 impl Projection for Effects {
     fn usage_pool(&self) -> Option<&sqlx::PgPool> {
         self.usage_pool.as_ref()
+    }
+
+    fn confirm_delivery(
+        &self,
+        _: TurnLease,
+        _: (Uuid, &[String], Option<&TranscriptSource>),
+        _: crate::db::turns::TerminalOutcome,
+        _: Option<&str>,
+        _: (&[u64], [u8; 32]),
+        usage: Option<crate::db::turns::TurnTokenUsage>,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        self.delivered_usage.set(usage);
+        std::future::ready(Ok(()))
     }
 
     fn apply(
@@ -1949,6 +1963,13 @@ esac"#])
     }, WAIT_CAP).await
 }
 
+const RECORDED_USAGE: crate::db::turns::TurnTokenUsage = crate::db::turns::TurnTokenUsage {
+    input_tokens: 120,
+    cache_create_tokens: 0,
+    cache_read_tokens: 32,
+    output_tokens: 9000,
+};
+
 fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) {
     use crate::services::tui_o::store::agy_delivery::Journal;
 
@@ -1979,7 +2000,7 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
         },
         None,
         Some(DONE_FOOTER.into()),
-        None,
+        Some(RECORDED_USAGE),
     )
     .unwrap();
     assert_eq!(plan.body.len(), 20);
@@ -2135,6 +2156,7 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
         body
     );
     assert_eq!(posts[20].content, DONE_FOOTER);
+    assert_eq!(effects.delivered_usage.get(), Some(RECORDED_USAGE));
     assert_eq!(
         effects.calls.borrow().as_slice(),
         &[
