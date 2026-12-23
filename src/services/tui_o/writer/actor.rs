@@ -230,6 +230,7 @@ where
 }
 
 mod cards;
+mod expiry;
 mod publishing;
 use publishing::run_publishing;
 

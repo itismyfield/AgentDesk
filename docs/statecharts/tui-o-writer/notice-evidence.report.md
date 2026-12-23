@@ -46,6 +46,12 @@ RED가 예상대로 나온 것은 checker 성공이며 production의 liveness PA
 - 증거가 영구히 사라지는 Unavailable은 여전히 RED이다. no-obligation proof 없는 직접 입력을
   만료시키지 않으면서 무조건 pending0을 보장한다고 주장하지 않는다.
 
+## 모델 밖의 7일 만료 (#10394)
+
+모델에는 시간이 없다. 제품은 행을 쓴 지 7일이 지난 알림과, 사본이 마지막으로 기록된 지 7일이 지난 끝난 원본의 알림을
+게시하지 않고 `output_expired`로 닫는다. 그래서 `NoExpireOwedDirect`, `NoQuietLoss`, `DirectEventuallyPosted`는
+그 7일 안에서만 제품의 규칙이다. 만료 전이는 모델에 넣지 않았고 Rust 시험이 확인한다.
+
 ## Counterexample 대응과 증명 범위
 
 Before/NoSettle은 retained mismatch/incomplete record의 종결 연결 부재를 나타낸다.

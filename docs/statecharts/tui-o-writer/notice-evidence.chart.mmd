@@ -18,8 +18,10 @@ stateDiagram-v2
     Expired --> Expired: restart preserves terminal proof
     Posted --> Posted: restart preserves posted identity
     note right of Pending
-        No timeout erasure. Permanent evidence loss
-        is an explicit liveness counterexample.
+        No timeout erasure inside this model. Outside it,
+        issue 10394 closes notices past seven days unposted.
+        Permanent evidence loss before that is an
+        explicit liveness counterexample.
         Custody/checkpoint and blocked self-wake
         remain WriterWake responsibilities.
     end note
