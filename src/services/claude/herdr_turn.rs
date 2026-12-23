@@ -865,9 +865,18 @@ pub struct HerdrTurnLines {
     prompt_seen: bool,
     /// Output before the prompt or a second prompt before the terminal: another turn's records.
     mixed: bool,
+    notification_open: bool,
+    any_opener: bool,
 }
 
 impl HerdrTurnLines {
+    fn from_any_opener() -> Self {
+        Self {
+            any_opener: true,
+            ..Self::default()
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn process_for_test(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {
         self.process(line, sender)
@@ -879,7 +888,15 @@ impl HerdrTurnLines {
         if row.is_some_and(|row| row.sidechain) {
             return false;
         }
-        if row.is_some_and(ClaudeRecord::root_prompt) {
+        let opens =
+            row.is_some_and(|row| row.human_prompt() || (self.any_opener && row.root_prompt()));
+        if !self.prompt_seen && !opens {
+            self.notification_open |= row.is_some_and(ClaudeRecord::native_notification);
+            if self.notification_open {
+                return true;
+            }
+        }
+        if opens {
             if self.prompt_seen {
                 self.mixed |= self.terminal().is_none();
             } else {
@@ -936,6 +953,10 @@ fn is_turn_output(line: &str) -> bool {
 /// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
 /// interrupt marker.
 fn is_turn_prompt(line: &str) -> bool {
+    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).human_prompt())
+}
+
+fn is_turn_opener(line: &str) -> bool {
     serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).root_prompt())
 }
 
