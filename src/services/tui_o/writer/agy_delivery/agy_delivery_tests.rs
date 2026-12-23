@@ -1473,7 +1473,6 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
 
 #[tokio::test]
 async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases() {
-
     await_within(
         async {
             let root = tempfile::tempdir_in("/tmp").unwrap();
@@ -2209,7 +2208,11 @@ fn acp_chunk(kind: &str, text: &str) -> String {
 fn acp_fixture_lease() -> TurnLease {
     TurnLease {
         revision: id(1),
-        key: TurnKey { destination: id(7), id: id(100), nonce: Uuid::new_v4() },
+        key: TurnKey {
+            destination: id(7),
+            id: id(100),
+            nonce: Uuid::new_v4(),
+        },
     }
 }
 
@@ -2232,13 +2235,23 @@ async fn start_acp_fixture(
         .unwrap();
     let running = tokio::spawn(relay.run(child));
     let mut controller = Controller::attach(relay_dir, &header).await.unwrap();
-    let cause = controller.intent(output::prompt_intent(lease.key)).await.unwrap().start;
+    let cause = controller
+        .intent(output::prompt_intent(lease.key))
+        .await
+        .unwrap()
+        .start;
     let request = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":ACP_SESSION,"prompt":[{"type":"text","text":"original"}]}});
-    controller.accept(Action {
-        key: output::prompt_action(lease.key), cause, members: Vec::new(),
-        direction: Direction::Request, rpc_id: Some(1.into()),
-        raw: format!("{request}\n").into_bytes(),
-    }).await.unwrap();
+    controller
+        .accept(Action {
+            key: output::prompt_action(lease.key),
+            cause,
+            members: Vec::new(),
+            direction: Direction::Request,
+            rpc_id: Some(1.into()),
+            raw: format!("{request}\n").into_bytes(),
+        })
+        .await
+        .unwrap();
     (controller, header, running)
 }
 
@@ -2249,16 +2262,20 @@ async fn wait_acp_fixture(
     lease: TurnLease,
     ready: impl Fn(&output::RecordedPrompt) -> bool,
 ) -> output::RecordedPrompt {
-    await_within(async {
-        let mut end = controller.frontier().await.unwrap();
-        loop {
-            let prompt = output::recorded_prompt(relay_dir, header, lease.key).unwrap();
-            if let Some(prompt) = prompt.filter(&ready) {
-                break prompt;
+    await_within(
+        async {
+            let mut end = controller.frontier().await.unwrap();
+            loop {
+                let prompt = output::recorded_prompt(relay_dir, header, lease.key).unwrap();
+                if let Some(prompt) = prompt.filter(&ready) {
+                    break prompt;
+                }
+                end = controller.after(end).await.unwrap();
             }
-            end = controller.after(end).await.unwrap();
-        }
-    }, WAIT_CAP).await
+        },
+        WAIT_CAP,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -2283,10 +2300,13 @@ async fn no_reply_only_turn_posts_only_its_footer() {
         let execution = Uuid::new_v4();
         let lease = acp_fixture_lease();
         let (mut controller, header, running) = start_acp_fixture(
-            &relay_dir, execution, lease,
+            &relay_dir,
+            execution,
+            lease,
             r#"IFS= read -r prompt; printf '%s\n' "$1" "$2"; IFS= read -r hold"#,
             [acp_chunk("agent_message_chunk", body), ACP_DONE.into()],
-        ).await;
+        )
+        .await;
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         let mut live = LiveReplay::reserve_recorded(
@@ -2298,7 +2318,10 @@ async fn no_reply_only_turn_posts_only_its_footer() {
             None,
         )
         .unwrap();
-        let prompt = wait_acp_fixture(&mut controller, &relay_dir, &header, lease, |p| p.terminal.is_some()).await;
+        let prompt = wait_acp_fixture(&mut controller, &relay_dir, &header, lease, |p| {
+            p.terminal.is_some()
+        })
+        .await;
         let plan = live.seal(&prompt, None, &[], None).unwrap();
         drop(live);
         let wire = Wire::default();
@@ -2334,7 +2357,9 @@ async fn acp_midturn_text_posts_before_cards_once_across_recovery() {
     );
     crate::config_live_reload::install(crate::config::Config::default());
     let tool = |id: &str, command: &str| {
-        acp_update(json!({"sessionUpdate":"tool_call","toolCallId":id,"kind":"execute","status":"in_progress","rawInput":{"CommandLine":command}}))
+        acp_update(
+            json!({"sessionUpdate":"tool_call","toolCallId":id,"kind":"execute","status":"in_progress","rawInput":{"CommandLine":command}}),
+        )
     };
     let whole = "먼저 확인합니다.\n이어서 확인합니다.";
     let (first, second) = whole.split_once('\n').unwrap();
@@ -2361,42 +2386,89 @@ async fn acp_midturn_text_posts_before_cards_once_across_recovery() {
         ).await;
         let gate = &OwnershipGate::default();
         let mut epoch = gate.acquired();
-        let mut live = LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None).unwrap();
+        let mut live =
+            LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None)
+                .unwrap();
         let wire = Wire::default();
-        let posts = || wire.messages.lock().unwrap().iter().map(|m| m.content.trim().to_owned()).collect::<Vec<_>>();
-        let intermediate = [first, "-# ▸ Bash  pwd  ?", second, "-# 💭 생각\n생각 중", "-# ▸ Bash  ls  ?"];
+        let posts = || {
+            wire.messages
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|m| m.content.trim().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let intermediate = [
+            first,
+            "-# ▸ Bash  pwd  ?",
+            second,
+            "-# 💭 생각\n생각 중",
+            "-# ▸ Bash  ls  ?",
+        ];
         for recovering in [false, true] {
             if recovering {
                 drop(live);
                 gate.lost();
                 epoch = gate.acquired();
-                live = LiveReplay::open_recorded(root, gate, epoch, lease, execution, None).unwrap();
+                live =
+                    LiveReplay::open_recorded(root, gate, epoch, lease, execution, None).unwrap();
             }
-            let prompt = wait_acp_fixture(&mut controller, &relay_dir, &header, lease, |p| p.output.tools.contains_key("two")).await;
+            let prompt = wait_acp_fixture(&mut controller, &relay_dir, &header, lease, |p| {
+                p.output.tools.contains_key("two")
+            })
+            .await;
             assert!(prompt.terminal.is_none());
             live.capture(root, &prompt.output, None).unwrap();
-            assert_eq!(live.drain_all(&wire, &Delivery).await.unwrap(), Progress::Complete);
+            assert_eq!(
+                live.drain_all(&wire, &Delivery).await.unwrap(),
+                Progress::Complete
+            );
             assert_eq!(posts(), intermediate);
         }
-        let cause = controller.intent(json!({"kind":"complete_fixture"})).await.unwrap().start;
-        controller.accept(Action {
-            key: "fixture-complete".into(), cause, members: Vec::new(),
-            direction: Direction::Notification, rpc_id: None,
-            raw: b"{\"jsonrpc\":\"2.0\",\"method\":\"fixture/complete\"}\n".to_vec(),
-        }).await.unwrap();
-        let done = wait_acp_fixture(&mut controller, &relay_dir, &header, lease, |p| p.terminal.is_some()).await;
+        let cause = controller
+            .intent(json!({"kind":"complete_fixture"}))
+            .await
+            .unwrap()
+            .start;
+        controller
+            .accept(Action {
+                key: "fixture-complete".into(),
+                cause,
+                members: Vec::new(),
+                direction: Direction::Notification,
+                rpc_id: None,
+                raw: b"{\"jsonrpc\":\"2.0\",\"method\":\"fixture/complete\"}\n".to_vec(),
+            })
+            .await
+            .unwrap();
+        let done = wait_acp_fixture(&mut controller, &relay_dir, &header, lease, |p| {
+            p.terminal.is_some()
+        })
+        .await;
         let full = format!("{whole}{suffix}");
         assert_eq!(done.output.body, full);
-        live.capture(root, &done.output, done.terminal.as_ref()).unwrap();
+        live.capture(root, &done.output, done.terminal.as_ref())
+            .unwrap();
         let plan = live.seal(&done, None, &[], None).unwrap();
-        let expected_body = if suffix.trim().is_empty() { &full } else { suffix };
+        let expected_body = if suffix.trim().is_empty() {
+            &full
+        } else {
+            suffix
+        };
         assert_eq!(plan.done_body(), Some(expected_body));
         drop(live);
         let effects = Effects::default();
         for _ in 0..2 {
-            assert!(finish_recorded(root, gate, epoch, &plan, &wire, &Delivery, &effects).await.unwrap());
+            assert!(
+                finish_recorded(root, gate, epoch, &plan, &wire, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
         }
-        let expected = intermediate.into_iter().chain([expected_body.trim(), plan.footer.payload.trim()]).collect::<Vec<_>>();
+        let expected = intermediate
+            .into_iter()
+            .chain([expected_body.trim(), plan.footer.payload.trim()])
+            .collect::<Vec<_>>();
         assert_eq!(posts(), expected);
         assert_eq!(wire.posts(), expected.len());
         running.abort();

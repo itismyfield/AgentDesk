@@ -955,7 +955,8 @@ impl TurnOutput {
             if text.trim().is_empty() || is_no_reply_only(&text) {
                 return Vec::new();
             }
-            split_with_source_ranges(&text).into_iter()
+            split_with_source_ranges(&text)
+                .into_iter()
                 .filter_map(|(payload, _)| (!payload.trim().is_empty()).then_some(payload))
                 .collect()
         })
@@ -989,7 +990,8 @@ pub(super) fn visible_cards(
         .into_iter()
         .map(|activity| {
             let narration = activity.is_narration();
-            let thought = !narration && matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
+            let thought =
+                !narration && matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
             VisibleCard {
                 show: narration || if thought { thoughts } else { tools },
                 thought,

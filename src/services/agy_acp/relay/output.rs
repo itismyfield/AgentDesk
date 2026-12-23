@@ -235,20 +235,23 @@ impl TurnOutput {
     }
 
     fn boundaries(&self) -> impl DoubleEndedIterator<Item = (usize, &(usize, Activity))> {
-        self.activity.iter().enumerate().filter(|(_, (_, item))| {
-            !matches!(item, Activity::Tool(id) if !self.tools.contains_key(id))
-        })
+        self.activity.iter().enumerate().filter(
+            |(_, (_, item))| !matches!(item, Activity::Tool(id) if !self.tools.contains_key(id)),
+        )
     }
 
     pub(crate) fn final_body(&self) -> &str {
-        self.boundaries().next_back()
+        self.boundaries()
+            .next_back()
             .and_then(|(_, (offset, _))| self.body.get(*offset..))
             .filter(|tail| !tail.trim().is_empty())
             .unwrap_or(&self.body)
     }
 
     pub(crate) fn render_in_order(
-        &self, finished: bool, narration: impl Fn(&str) -> Vec<String>,
+        &self,
+        finished: bool,
+        narration: impl Fn(&str) -> Vec<String>,
     ) -> Vec<RenderedActivity> {
         let end = if finished {
             self.activity.len()
@@ -265,12 +268,17 @@ impl TurnOutput {
         let mut from = 0;
         while let Some((ordinal, (body_offset, item))) = activity.next() {
             if *body_offset > from {
-                rendered.extend(narration(&self.body[from..*body_offset]).into_iter().enumerate().map(
-                    |(piece, payload)| RenderedActivity {
-                        ordinal: RenderedActivity::NARRATION_ORDINAL_BASE + ordinal,
-                        piece, body_offset: *body_offset, payload,
-                    },
-                ));
+                rendered.extend(
+                    narration(&self.body[from..*body_offset])
+                        .into_iter()
+                        .enumerate()
+                        .map(|(piece, payload)| RenderedActivity {
+                            ordinal: RenderedActivity::NARRATION_ORDINAL_BASE + ordinal,
+                            piece,
+                            body_offset: *body_offset,
+                            payload,
+                        }),
+                );
                 from = *body_offset;
             }
             if ordinal >= end {
