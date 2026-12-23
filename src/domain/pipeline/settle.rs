@@ -33,7 +33,6 @@ impl Case {
             run.started_at = run.started_at.or(Some(self.now));
         }
         let skip = report.measures.get("skip") == Some(&Value::Bool(true));
-        let mut back = None;
         let outcome = match (run.kind, report.status) {
             (_, Status::Pending) => self.defer(&mut run, &report),
             (Kind::Skip, Status::Ok) if skip => Some(Outcome::Passed),
@@ -52,7 +51,7 @@ impl Case {
                 (kind != Kind::Triage).then_some(Outcome::NeedsDecision)
             }
             (Kind::Triage, Status::Ok) => {
-                back = self.returned(&run, &report)?;
+                self.returned(&run, &report)?;
                 run.verdict.get_or_insert_default().choice = report.pick;
                 Some(Outcome::Granted)
             }
@@ -68,11 +67,22 @@ impl Case {
         };
         run.verdict.get_or_insert_default().report = written.clone();
         self.runs[index] = run;
-        let applied = outcome.is_some_and(|outcome| self.finish(index, outcome));
-        if let Some(made) = back.filter(|_| applied) {
-            self.strike(made, Failure::new(Some(id), &report.reason));
+        if let Some(outcome) = outcome {
+            self.finish(index, outcome);
         }
         Ok(true)
+    }
+
+    pub(super) fn sent_back(&self) -> Vec<(usize, Failure)> {
+        let granted = self.runs.iter().filter(|by| by.ended(Outcome::Granted));
+        let back = granted.filter_map(|by| {
+            let target = self.index(by.target_run_id?).ok()?;
+            let idle = matches!(self.runs[target].state, State::Reserved | State::Settled);
+            let report = Report::deserialize(&by.verdict.as_ref()?.report).ok()?;
+            let made = self.returned(by, &report).ok()??;
+            idle.then(|| (made, Failure::new(Some(by.id), &report.reason)))
+        });
+        back.collect()
     }
 
     fn returned(&self, run: &Run, report: &Report) -> Result<Option<usize>, Refusal> {

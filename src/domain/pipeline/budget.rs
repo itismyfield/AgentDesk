@@ -32,12 +32,6 @@ impl Case {
 
     fn needed_usd(&self, board: &Board) -> Result<BTreeMap<&str, f64>, String> {
         let mut needed = BTreeMap::new();
-        let costly = |run: &&Run| run.open() || run.started_at.is_some();
-        for run in self.runs.iter().filter(costly) {
-            if let Some(usd) = run.cost_usd.or(run.estimate_usd) {
-                *needed.entry(&*run.stage_id).or_insert(0.0) += usd;
-            }
-        }
         for stage in &self.definition.stages {
             for (key, slot) in board.slots(&stage.id).into_iter().flatten() {
                 let counted =
@@ -46,8 +40,17 @@ impl Case {
                 if left && !self.runs.iter().any(counted) {
                     let usd = self.price(stage, slot.element.as_ref());
                     let usd = usd.ok_or_else(|| format!("{}[{key}]", stage.name))?;
-                    *needed.entry(&stage.id).or_insert(0.0) += usd;
+                    *needed.entry(&*stage.id).or_insert(0.0) += usd;
                 }
+            }
+        }
+        if needed.is_empty() {
+            return Ok(needed);
+        }
+        let costly = |run: &&Run| run.open() || run.started_at.is_some();
+        for run in self.runs.iter().filter(costly) {
+            if let Some(usd) = run.cost_usd.or(run.estimate_usd) {
+                *needed.entry(&*run.stage_id).or_insert(0.0) += usd;
             }
         }
         Ok(needed)
@@ -64,7 +67,7 @@ impl Case {
         };
         let need: f64 = needed.values().sum();
         let covers = |cap: Option<f64>| cap.is_some_and(|cap| need <= cap + 1e-6);
-        if covers(self.cap_usd) || covers(self.paid_cap_usd) {
+        if needed.is_empty() || covers(self.cap_usd) || covers(self.paid_cap_usd) {
             return None;
         }
         let item = (need * MARGIN).ceil().max(1.0);

@@ -226,6 +226,25 @@ fn a_late_result_never_touches_the_new_round() {
     assert_eq!(made.outcome, Some(Outcome::Passed));
 }
 
+#[test]
+fn a_new_commit_behind_the_same_pr_runs_ci_again() {
+    let mut flow = ready_to_review(|_, _| Ok(0));
+    for round in 1..=2 {
+        let land = flow.only("land");
+        let landed = json!({"status": "ok", "outputs": {"pr": {"pr": 123}}});
+        flow.settle(land, landed).unwrap();
+        flow.plan();
+        assert_eq!(flow.works("ci"), round);
+        if round == 1 {
+            flow.pass("ci");
+            flow.miss("review", "default", &[]);
+            for place in ["implement", "precheck", "pre_devverify"] {
+                flow.pass(place);
+            }
+        }
+    }
+}
+
 fn stuck_at_deploy() -> (Flow, Uuid, Uuid) {
     let mut flow = until(Flow::new("code", 0), "deploy");
     let deploy = flow.only("deploy");
@@ -322,8 +341,12 @@ fn triage_may_send_the_item_back_to_an_earlier_stage() {
         assert_eq!(code(flow.settle(triage, report)), refused);
     }
     let report = back("implement", "", "배포할 수 없는 변경이다");
-    flow.settle(triage, report).unwrap();
+    flow.settle(triage, report.clone()).unwrap();
     assert_eq!(flow.plan().cancel, [deploy]);
+    assert_eq!((flow.open(), flow.works("implement")), (vec![deploy], 1));
+    let ended = flow.case.end(deploy, Outcome::Cancelled, "되돌림");
+    assert_eq!(ended, Ok(true));
+    flow.plan();
     let made = flow.at("implement", "")[0];
     assert_eq!(made.outcome, Some(Outcome::Rejected));
     let failure = &made.failures.as_ref().unwrap()[0];
@@ -331,13 +354,22 @@ fn triage_may_send_the_item_back_to_an_earlier_stage() {
     assert_eq!(reason, (Some(triage), "배포할 수 없는 변경이다"));
     assert_eq!(flow.works("implement"), 2);
 
+    let (mut flow, deploy, triage) = stuck_at_deploy();
+    let mut runs = flow.case.runs.iter_mut();
+    runs.find(|run| run.id == deploy).unwrap().state = State::Reserved;
+    flow.settle(triage, report).unwrap();
+    assert!(flow.plan().cancel.is_empty() && !flow.run(deploy).open());
+    assert_eq!((flow.works("implement"), flow.works("deploy")), (2, 0));
+
     let mut flow = until(accepted_clip(), "compose");
     flow.case.cap_usd = Some(99.0);
-    let compose = flow.only("compose");
-    let slow = json!({"status": "exception", "reason": "합성이 멈췄다"});
-    flow.settle(compose, slow).unwrap();
-    flow.plan();
-    let triage = flow.case.runs.last().unwrap().id;
+    while flow.run(flow.only("compose")).kind == Kind::Work {
+        let compose = flow.only("compose");
+        flow.case.end(compose, Outcome::Errored, "죽음").unwrap();
+        flow.case.now += Duration::minutes(15);
+        flow.plan();
+    }
+    let triage = flow.only("compose");
     let accepted = back("clip", "s01", "다시 그린다");
     assert_eq!(code(flow.settle(triage, accepted)), "nothing_to_redo");
     flow.settle(triage, back("clip", "s02", "다시 그린다"))
@@ -569,6 +601,15 @@ fn a_judge_excused_by_people_costs_nothing() {
 }
 
 #[test]
+fn a_skip_tool_that_turned_paid_is_never_called() {
+    let mut flow = until(Flow::new("code", 0), "pre_devverify");
+    let skip = flow.case.tools.get_mut("review_skip").unwrap();
+    skip.paid = serde_json::from_value(json!({"usd": 1.0})).unwrap();
+    flow.pass("pre_devverify");
+    assert_eq!(flow.run(flow.only("review")).kind, Kind::Work);
+}
+
+#[test]
 fn approval_for_the_project_closes_the_question_of_the_other_item() {
     let mut first = until(Flow::new("concept_art", 0), "sheet");
     let mut second = until(Flow::new("concept_art", 0), "sheet");
@@ -583,6 +624,19 @@ fn approval_for_the_project_closes_the_question_of_the_other_item() {
     second.plan();
     assert_eq!(second.run(waiting).outcome, Some(Outcome::Superseded));
     second.only("draw");
+}
+
+#[test]
+fn the_price_question_closes_when_no_paid_stage_is_left() {
+    let mut flow = until(Flow::new("concept_art", 0), "inspect");
+    flow.case.cap_usd = None;
+    flow.miss("inspect", "default", &[]);
+    let ask = flow.only(BUDGET_STAGE);
+    flow.source["stages"].as_array_mut().unwrap().truncate(1);
+    flow.case.definition = Definition::parse(&flow.source).unwrap();
+    assert_eq!(flow.plan().status, ItemStatus::Done);
+    assert_eq!(flow.run(ask).outcome, Some(Outcome::Superseded));
+    assert_eq!(flow.case.choose(ask, "stop", None), Ok(false));
 }
 
 #[test]

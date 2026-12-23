@@ -8,7 +8,7 @@ impl Case {
     pub(super) fn apply(&mut self) -> Board {
         loop {
             let mut board = self.board();
-            let mut strikes = Vec::new();
+            let mut strikes = self.sent_back();
             let mut appeals = Vec::new();
             for (index, run) in self.runs.iter().enumerate() {
                 let slot = board.slot(&run.stage_id, &run.instance_key);

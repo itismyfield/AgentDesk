@@ -315,9 +315,15 @@ impl Stage {
                     && (tool || judge.pass.is_empty())
             }
         };
+        let choices = stage.maker().is_none_or(|maker| {
+            let times = |choice| maker.on_limit.iter().filter(|by| **by == choice).count();
+            let ends = [LimitChoice::Retry, LimitChoice::Stop].map(times);
+            ends == [1, 1] && times(LimitChoice::Accept) <= 1
+        });
         let rules = [
             (named, "id takes 1 to 64 letters, digits, _ and -"),
             (limited, "limit takes 1 to 10"),
+            (choices, "on_limit is retry, stop and maybe accept"),
             (stage.needs.len() <= 10, "needs takes up to 10 stages"),
             ((1..=3).contains(&stage.drafts()), "candidates takes 1 to 3"),
             (
@@ -662,6 +668,8 @@ impl Check<'_> {
             let tool = self.catalog.tools.get(&call.tool);
             let skips = tool.is_some_and(|tool| tool.measures.iter().any(|m| m == "skip"));
             self.flag(!skips, ".skip_if", UNKNOWN, &call.tool);
+            let paid = tool.is_some_and(|tool| tool.paid.is_some());
+            self.flag(paid, ".skip_if", NOT_HERE, "a paid tool needs a stage");
             let picks = judged.is_some_and(|judged| judged.drafts() > 1);
             self.flag(picks, ".skip_if", NOT_HERE, "a picking judge always runs");
         }

@@ -91,6 +91,7 @@ stages:
   - id: ci
     name: 필수 CI
     judges: land
+    needs: [pre_devverify]
     run: {tool: ci_status}
     pass:
       - {measure: required_failed, op: "==", value: 0}

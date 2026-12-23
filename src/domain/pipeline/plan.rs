@@ -241,9 +241,11 @@ impl Case {
             }
             _ => None,
         };
-        let skips = stage.judge().is_some_and(|judge| judge.skip_if.is_some());
+        let skip_if = stage.judge().and_then(|judge| judge.skip_if.as_ref());
+        let tool = skip_if.and_then(|call| self.tools.get(&call.tool));
+        let free = tool.is_some_and(|tool| tool.paid.is_none());
         let asked = history.iter().any(|run| run.ended(Outcome::NotSkipped));
-        let kind = [Kind::Work, Kind::Skip][usize::from(skips && !asked)];
+        let kind = [Kind::Work, Kind::Skip][usize::from(free && !asked)];
         self.pace(place, &history, kind, ask, plan)
     }
 
@@ -423,16 +425,14 @@ impl Case {
     }
 
     fn limit_ask(&self, stage: &Stage, class: &str, count: usize, history: &[&Run]) -> Ask {
-        let retry = option("retry", "다시 시도");
-        let stop = option("stop", "중단");
         let name = &stage.name;
         let question = format!("{name} 단계가 {class} 이유로 {count}회 떨어졌습니다.");
         let mut ask = Ask::new(question, Vec::new());
         let maker = stage.maker();
         for choice in maker.map_or_else(retry_or_stop, |maker| maker.on_limit.clone()) {
             match choice {
-                LimitChoice::Retry => ask.options.push(retry.clone()),
-                LimitChoice::Stop => ask.options.push(stop.clone()),
+                LimitChoice::Retry => ask.options.push(option("retry", "다시 시도")),
+                LimitChoice::Stop => ask.options.push(option("stop", "중단")),
                 LimitChoice::Accept => {
                     let rounds = history.iter().rev();
                     let rejected = rounds.filter(|run| run.ended(Outcome::Rejected));
@@ -446,11 +446,6 @@ impl Case {
                         ask.accepts.insert(key, (run.id, name.to_owned()));
                     }
                 }
-            }
-        }
-        for option in [stop, retry] {
-            if ask.options.len() < 2 && !ask.options.contains(&option) {
-                ask.options.push(option);
             }
         }
         ask
