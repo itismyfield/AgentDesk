@@ -2129,7 +2129,7 @@ async fn clear_ignores_retired_execution_of_an_online_former_node_pg() {
     let _relation = force_relation_for_test(channel.get(), Relation::NotChild);
     let replies = rig.clear(Entry::Text, channel).await;
     assert_eq!(replies.len(), 1, "{replies:?}");
-    assert!(replies[0].contains(SESSION_CLEARED_RESPONSE), "{replies:?}");
+    assert!(replies[0].contains("대화는 초기화했어요."), "{replies:?}");
     let queue = rig.shared().mailbox(channel).snapshot().await;
     assert!(queue.intervention_queue.is_empty());
     assert_eq!(rig.stored_selector(channel).await, None);
