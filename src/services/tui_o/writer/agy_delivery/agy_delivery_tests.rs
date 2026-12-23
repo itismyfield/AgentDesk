@@ -1728,8 +1728,19 @@ async fn recover_recorded_turn(
     };
     use serde_json::json;
 
-    let f = Fixture::new();
-    let root = f.root.path();
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let key = TurnKey {
+        destination: id(7),
+        id: id(100),
+        nonce: Uuid::new_v4(),
+    };
+    let lease = TurnLease {
+        key,
+        revision: id(1),
+    };
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
     let dir = root.join("relay");
     let header = Header::new(7, Uuid::new_v4(), "fixture".into());
     let conversation = Uuid::new_v4().to_string();
@@ -1737,12 +1748,12 @@ async fn recover_recorded_turn(
     fixture_log(&dir, &header, |append| {
         let cause = append(Record::Intent {
             epoch: 1,
-            body: output::prompt_intent(f.key),
+            body: output::prompt_intent(key),
         });
         let prompt = append(Record::Accepted {
             epoch: 1,
             action: Action {
-                key: output::prompt_action(f.key),
+                key: output::prompt_action(key),
                 cause: cause.start,
                 members: Vec::new(),
                 direction: Direction::Request,
@@ -1792,9 +1803,9 @@ async fn recover_recorded_turn(
     drop(
         LiveReplay::reserve_recorded(
             root,
-            &f.gate,
-            f.epoch(),
-            f.lease,
+            &gate,
+            epoch,
+            lease,
             (header.execution_nonce, &[], Some(&transcript)),
             None,
         )
@@ -1808,7 +1819,7 @@ async fn recover_recorded_turn(
                 root,
                 7,
                 (&dir, &header, None, None),
-                &f.gate,
+                &gate,
                 &port,
                 &Delivery,
                 effects
