@@ -1200,7 +1200,10 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     native_poll(&mut capture, &shared).await;
     retired(&owner, &older, ResultKind::Executed).await;
     assert_eq!(owned_receipts(&owner, &older).await, ["own-command"]);
-    writeln!(transcript, "{}", user("next-turn", body)).unwrap();
+    let submitted = chrono::Utc::now();
+    let mut prompt = user("next-turn", body);
+    prompt["timestamp"] = json!(submitted);
+    writeln!(transcript, "{prompt}").unwrap();
     native_poll(&mut capture, &shared).await;
     assert_eq!(owned_receipts(&owner, &next).await, ["next-turn"]);
     assert!(matches!(
@@ -1228,12 +1231,29 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     assert!(rig.sends().is_empty());
     let mut events = discord::turn_completion_events::subscribe_turn_completion_events(&shared);
     let (ending, disposition) = if refused {
-        (refusal("next-turn").to_string(), ResultKind::Cancelled)
+        let mut notice = user("note", "<task-notification>done</task-notification>");
+        notice["origin"] = json!({"kind":"task-notification"});
+        let stop = refusal("next-turn");
+        let reply = answer("task-answer", "task answer");
+        (
+            format!("{notice}\n{stop}\n{reply}\n{CLOSE}"),
+            ResultKind::Cancelled,
+        )
     } else {
         let answered = answer("next-answer", "the next answer");
         (format!("{answered}\n{CLOSE}"), ResultKind::Executed)
     };
     writeln!(transcript, "{ending}").unwrap();
+    if refused {
+        use crate::services::agent_protocol::NativeTerminalKind;
+        use crate::services::claude::herdr_turn::replay_herdr_turn;
+        let mut file = File::open(&source.transcript).unwrap();
+        let len = file.metadata().unwrap().len();
+        assert_eq!(
+            replay_herdr_turn(&mut file, submitted, len).map(|(start, kind, _)| (start, kind)),
+            Some((source.offset, NativeTerminalKind::Aborted))
+        );
+    }
     native_poll(&mut capture, &shared).await;
     retired(&owner, &next, disposition).await;
 

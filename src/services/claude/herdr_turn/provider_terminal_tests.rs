@@ -253,6 +253,22 @@ fn a_task_notification_turn_never_settles_a_herdr_claude_input() {
                 wrong.push(format!("{name} meta={meta} output: {ended:?}"));
             }
         }
+        let rows = [
+            own()[0].clone(),
+            notice.clone(),
+            refusal("own"),
+            reply("task answer"),
+            parse(TURN_END),
+        ];
+        let path = dir.path().join(format!("own-refused-{meta}.jsonl"));
+        let (live, replay) = read_and_replay(&path, &rows, Duration::from_secs(5));
+        for result in [live, replay] {
+            assert_eq!(
+                result.map(|(_, kind, _)| kind),
+                Some(NativeTerminalKind::Aborted),
+                "meta={meta}"
+            );
+        }
         let mut during = own();
         during.splice(1..1, [notice, refusal("note")]);
         let path = dir.path().join(format!("during-{meta}.jsonl"));
