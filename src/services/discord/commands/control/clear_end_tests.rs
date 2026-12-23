@@ -12,6 +12,7 @@ use super::super::SESSION_CLEARED_RESPONSE;
 use super::clear_channel_session_state;
 use super::clear_persist_failure_tests::{boundary_rows, queue_len, seed_backlog, session_state};
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
+use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{SharedData, make_shared_data_for_tests_with_storage};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::provider_teardown::test_support::FakeTmux;
@@ -1023,21 +1024,53 @@ async fn a_clear_leaves_an_adopted_thread_this_process_has_not_restored_pg() {
 }
 
 #[tokio::test]
-async fn a_clear_keeps_waiting_input_when_a_threads_owner_is_unreadable_pg() {
+async fn a_thread_configured_after_adoption_keeps_its_input_when_pg_is_down_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::discord::external_adopt::external_refusal;
+    const SID: &str = "82650000-0000-4000-8000-000000000092";
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
+    let transcript = root.join(format!("{SID}.jsonl"));
+    std::fs::write(&transcript, "{}\n").unwrap();
     let (db, pool) = postgres().await;
-    pool.close().await;
-    let shared = make_shared_data_for_tests_with_storage(Some(pool));
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(826_592);
-    map_channel(&shared, channel, "unread").await;
+    map_channel(&shared, channel, "configured-later").await;
+    let owner = test_support::owner(&channel.to_string());
+    let managed = test_support::record(&owner, "configured-later-nonce", HostedState::Bound);
+    let record = test_support::externally_owned(&managed, &transcript, SID);
+    test_support::insert_session(&pool, &record).await;
     seed_backlog(&shared, &provider, channel).await;
+    let org = crate::runtime_layout::org_schema_path(&root);
+    std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+    std::fs::write(
+        org,
+        format!(
+            "version: 1\nagents: {{ag: {{display_name: ag, provider: claude}}}}\nchannels: {{by_id: {{'{channel}': {{agent: ag}}}}}}\n"
+        ),
+    )
+    .unwrap();
+    pool.close().await;
 
     let http = Arc::new(serenity::Http::new(""));
-    let cleared = clear_channel_session_state(&http, &shared, &provider, channel, "/clear").await;
-
-    assert_eq!(queue_len(&shared, channel).await, 1, "waiting input stays");
-    assert!(cleared.is_err());
+    let mock = discord_mock::DiscordMockState::new();
+    mock.add_thread(channel.get(), 826_500);
+    let (proxy, _, server) = discord_mock::start(mock).await;
+    let thread_read = serenity::HttpBuilder::new("test-token")
+        .proxy(proxy)
+        .ratelimiter_disabled(true)
+        .build();
+    for discord in [None, Some(Arc::new(thread_read))] {
+        let _rest = discord.map(crate::services::discord::rest_for_test);
+        let refusal = external_refusal(&shared, channel).await;
+        let cleared =
+            clear_channel_session_state(&http, &shared, &provider, channel, "/clear").await;
+        assert_eq!(queue_len(&shared, channel).await, 1, "waiting input stays");
+        assert!(refusal.is_some());
+        assert!(cleared.is_err());
+    }
+    server.abort();
     drop(shared);
     db.drop().await;
 }
