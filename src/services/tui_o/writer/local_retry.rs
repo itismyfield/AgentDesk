@@ -196,6 +196,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 return self.record_stale_piece(&root.piece, None);
             }
             if now < root.due
+                || self.undecided.contains(&root.piece.unit_key)
                 || (hold_progress
                     && !notice
                     && is_boot_progress_root(self.store().ledger(), &root.piece))

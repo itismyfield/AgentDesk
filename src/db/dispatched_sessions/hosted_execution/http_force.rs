@@ -14,7 +14,7 @@ pub fn herdr_execution(
         .location
         .as_ref()
         .is_some_and(|l| l.host == HERDR_HOST);
-    (herdr && owner_matches_row(&record.owner, identity)).then_some(record)
+    (herdr && owner_matches_row(&record.owner, identity)).then_some(*record)
 }
 
 /// The row's active dispatch; a missing row is an error, never an idle one.

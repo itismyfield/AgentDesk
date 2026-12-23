@@ -5,7 +5,6 @@ mod paste_footer;
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture;
 use crate::services::claude_tui::startup_dialog::detect_claude_startup_dialog;
 use crate::services::tmux_common::claude_footer::{self, BYPASS_FOOTER as FOOTER};
 use crate::services::tui_input::ansi::{sgr_faint, strip_ansi_escape_sequences};
@@ -203,15 +202,6 @@ pub(super) fn typed_body(capture: &str) -> Option<String> {
         .then(|| body.join("\n").trim_end().to_owned())
 }
 
-pub(crate) fn interrupt_footer(capture: &str) -> bool {
-    let rows: Vec<Row> = capture.lines().map(row).collect();
-    box_bounds(&rows).is_some_and(|(_, bottom)| {
-        rows[bottom + 1..]
-            .iter()
-            .any(|row| claude_footer::bypass_interrupt(&row.plain) == Some(true))
-    })
-}
-
 pub const CLAUDE_TUI_READINESS_SCAN_LINES: usize = 36;
 
 fn bottom_rows(capture: &str) -> impl Iterator<Item = &str> {
@@ -356,8 +346,7 @@ pub fn focus_modal(capture: &str) -> bool {
 impl ModalScan {
     pub(crate) fn blocked(&self, capture: &str) -> bool {
         let plain = strip_ansi_escape_sequences(capture);
-        let normalized = normalize_prompt_readiness_panel_in_capture(&plain);
-        detect_claude_startup_dialog(&normalized).is_some() || self.measured_controls(capture).modal
+        detect_claude_startup_dialog(&plain).is_some() || self.measured_controls(capture).modal
     }
 
     pub(crate) fn measured_controls(&self, capture: &str) -> Controls {
@@ -486,6 +475,17 @@ fn measured_placeholder(raw: &str) -> bool {
     let run = rest.trim_end().strip_prefix("\x1b[2m");
     let text = run.and_then(|run| run.strip_suffix("\x1b[0m"));
     text.is_some_and(|text| !text.trim().is_empty() && !text.contains('\x1b'))
+}
+
+pub(crate) fn composer_empty(capture: &str) -> bool {
+    control_body(capture) == Composer::Empty
+}
+
+pub(in crate::services::claude_tui) fn control_body(capture: &str) -> Composer {
+    let rows: Vec<Row> = capture.lines().map(row).collect();
+    box_bounds(&rows).map_or(Composer::Unknown, |(start, end)| {
+        composer(&rows[start..end])
+    })
 }
 
 pub(crate) fn typed(capture: &str) -> Option<bool> {

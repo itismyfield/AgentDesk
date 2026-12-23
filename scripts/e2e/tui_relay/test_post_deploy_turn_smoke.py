@@ -14,7 +14,6 @@ import os
 import subprocess
 import threading
 import json
-import re
 import select
 import signal
 import tempfile
@@ -69,7 +68,6 @@ class LiveShapedDiscord:
         self.messages: list[dict] = []
         self.channel_id = None
         self.session_id = sessions.OLD
-        self.secret = None
         self.pairs: list[tuple[str, str]] = []
         self.fetch_failures = 0  # lookups that time out once the T2 prompt is in the channel
 
@@ -99,9 +97,6 @@ class LiveShapedDiscord:
                 self.session_id = sessions.NEW
             self._post(CLEARED, author=self.provider_bot)
             return sent
-        secret = re.search(r"\[E2E:[^\]]+:PRIOR_SECRET\]", content)
-        if secret:
-            self.secret = secret.group()
         marker = content[content.index("[E2E:") : content.index("]") + 1]
         if marker.endswith(":AFTER_CLEAR]"):
             self.write_first_prompt(content)
@@ -114,11 +109,10 @@ class LiveShapedDiscord:
         elif marker.endswith(":AFTER_CLEAR]") and self.after_clear == "duplicate":
             self._post(marker, author=self.provider_bot)
             self._post(f"🆕 새 세션 시작\n\n{marker}", author=self.provider_bot)
-        elif marker.endswith(":AFTER_CLEAR]") and self.secret:
-            self._post(f"{marker}\n{self.secret}", author=self.answer_author)
-            self._post(sessions.first_summary(self.after_clear), author=self.provider_bot)
         else:
-            self._post(sessions.answer(marker, self.secret, self.after_clear), author=self.answer_author)
+            self._post(marker, author=self.answer_author)
+            if marker.endswith(":AFTER_CLEAR]") and any(":PRIOR_SECRET]" in prompt for prompt, _ in self.pairs):
+                self._post(sessions.first_summary(self.after_clear), author=self.provider_bot)
         return sent
 
     def write_first_prompt(self, prompt):
@@ -622,6 +616,37 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         self.assertEqual(path_cli(), (2, ""))
         self.config.write_text("agents:\n  - id: adk-claude-tui-e2e\n    channels: {claude: {id: '1'}}\n", encoding="utf-8")
         self.assertEqual(path_cli(), (2, ""))
+
+    def test_cell_path_falls_back_to_herdr_default_endpoint_when_channel_is_unlisted(self):
+        self.config.write_text(
+            "agents:\n"
+            "  - id: adk-claude-tui-e2e\n"
+            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
+            "session_hosts:\n"
+            "  herdr:\n"
+            "    default_endpoint: mac-book-user\n"
+            "    channels: {}\n",
+            encoding="utf-8",
+        )
+        output = io.StringIO()
+        with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
+            rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
+                                  "--channel-id", SAVED_CHANNEL])
+        self.assertEqual((rc, output.getvalue().strip()), (0, "herdr"))
+        self.config.write_text(
+            "agents:\n"
+            "  - id: adk-claude-tui-e2e\n"
+            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
+            "session_hosts:\n"
+            "  herdr:\n"
+            "    channels: {}\n",
+            encoding="utf-8",
+        )
+        output = io.StringIO()
+        with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
+            rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
+                                  "--channel-id", SAVED_CHANNEL])
+        self.assertEqual((rc, output.getvalue().strip()), (2, ""))
 
 
 class StepTimings(unittest.TestCase):
@@ -1465,7 +1490,7 @@ class DriverIntegrationTests(unittest.TestCase):
                 self.assertEqual(set(result["clear_provider_sessions"]), {"before_clear", "after_clear"})
                 checks = [next(iter(row["spec"])) for row in result["assertions"]
                           if "post_scenario_cell_idle" not in row["spec"]]
-                self.assertEqual(checks[-6:], list(clear_fresh_session.ASSERTION_OPS))
+                self.assertEqual(checks[-5:], list(clear_fresh_session.ASSERTION_OPS))
 
     def test_unchanged_native_id_fails_on_each_herdr_cell(self):
         for cell in ("claude-herdr", "codex-herdr"):
@@ -1478,7 +1503,7 @@ class DriverIntegrationTests(unittest.TestCase):
         for behavior, reason in (("resumed_history", "provider session was reused"),
                                  ("no_restore", "lacks the restored prior-conversation block"),
                                  ("restore_without_t1", "lacks the pre-clear turn"),
-                                 *sessions.RESTORE_FAILURES,
+                                 ("no_count", "does not report its restored pair count"),
                                  ("no_transcript", "expected one Claude transcript")):
             with self.subTest(behavior=behavior):
                 result = self.collect("claude-herdr", behavior)

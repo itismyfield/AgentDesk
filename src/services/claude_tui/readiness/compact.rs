@@ -104,34 +104,25 @@ impl Pending {
             self.submitted = None;
             return Outcome::Completed;
         }
-        let proof = super::observe(session, Some(&self.source.path)).filter(|proof| {
-            !proof.resumed
-                && evidence::read(&self.source.path).is_some_and(|tail| {
-                    Some(tail.stamp) == proof.stamp && tail.terminal > 0 && !tail.empty
-                })
-        });
-        let controls_clear = || {
-            self.target
-                .0
-                .capture_checked(-80)
-                .ok()
-                .is_some_and(|capture| !super::idle::focus_modal(&capture))
+        let Some(proof) =
+            super::observe_restored(session, Some(&self.source.path)).filter(|proof| {
+                !proof.resumed
+                    && evidence::read(&self.source.path).is_some_and(|tail| {
+                        Some(tail.stamp) == proof.stamp && tail.terminal > 0 && !tail.empty
+                    })
+            })
+        else {
+            return Outcome::Pending;
         };
-        let editable =
-            self.target
-                .0
-                .capture_checked(-80)
-                .ok()
-                .is_some_and(|capture| {
-                    !super::idle::focus_modal(&capture)
-                        && input::final_prompt_ready(
-                            &input::prompt_readiness_snapshot_from_capture(Some(&capture), true),
-                        )
-                });
-        if !editable {
+        if !self
+            .target
+            .0
+            .capture_ansi(-80)
+            .is_some_and(|capture| super::control_composer_clear(&capture))
+        {
             return Outcome::Pending;
         }
-        let reservation = proof.and_then(super::reserve);
+        let reservation = super::reserve(proof);
         if reservation
             .as_ref()
             .is_none_or(|reservation| !reservation.current())
@@ -171,7 +162,11 @@ impl Pending {
         }
         self.finished = true;
         std::thread::sleep(Duration::from_millis(120));
-        if !controls_clear()
+        if !self
+            .target
+            .0
+            .capture_ansi(-80)
+            .is_some_and(|capture| super::control_command_staged(&capture, "/compact"))
             || reservation
                 .as_ref()
                 .is_none_or(|reservation| !reservation.current())

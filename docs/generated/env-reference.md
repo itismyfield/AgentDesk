@@ -12,8 +12,8 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 64
-- Platform and third-party variables: 29
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 63
+- Platform and third-party variables: 27
 
 ## AgentDesk variables
 
@@ -50,7 +50,6 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_DCSERVER_LOG_MAX_BYTES` | `src/logging.rs` |  |
 | `AGENTDESK_DCSERVER_LOG_MAX_FILES` | `src/logging.rs` |  |
 | `AGENTDESK_DISCORD_API_BASE_URL` | `src/services/discord_http.rs` |  |
-| `AGENTDESK_DISCORD_HIGH_RISK_ENABLED` | `src/services/discord/commands/command_policy.rs` | Read the explicit-enable opt-in from the environment. |
 | `AGENTDESK_E2E_CHANNEL_IDS` | `src/services/discord/e2e_control.rs` | The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu… |
 | `AGENTDESK_E2E_CONTROL` | `src/services/discord/e2e_control.rs` | The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu… |
 | `AGENTDESK_GH_PATH` | `src/github/mod.rs` |  |
@@ -100,7 +99,6 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `DATABASE_URL` | `src/db/postgres.rs` |  |
 | `GEMINI_API_KEY` | `src/services/decision_gate/runtime/key_initial_env.rs` | # Safety Call only before the binary starts threads or children. |
 | `GEMINI_API_KEY_FALLBACK` | `src/services/decision_gate/runtime/key_initial_env.rs` | # Safety Call only before the binary starts threads or children. |
-| `HERDR_CONFIG_PATH` | `src/services/session_host/herdr/observe.rs` | The ping connection names the server; its version, env, config and start are checked; a last connection that carries no request must still reach that same serv… |
 | `HOME` | `src/cli/doctor/orchestrator/fd_headroom.rs`, `src/cli/herdr.rs`, `src/config/session_hosts.rs`, `src/services/observability/events.rs`, `src/services/project_engine/tool.rs`, `src/services/routines/trigger.rs`, `src/services/session_host/herdr/autostart/spawn.rs`, `src/utils/home_path.rs` | Absolute socket path; defaults to $HOME/.config/herdr/herdr.sock |
 | `HOSTNAME` | `src/server/outbox_worker.rs`, `src/services/session_host/source_fence.rs` |  |
 | `LOCALAPPDATA` | `src/services/platform/binary_resolver.rs`, `src/services/stream_json_cli/dialects/agy.rs` |  |
@@ -116,4 +114,3 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `SSH_AUTH_SOCK` | `src/services/session_host/herdr/autostart/spawn.rs` | The environment the server and its panes inherit: identity, a fixed PATH and locale only. |
 | `USERPROFILE` | `src/services/platform/binary_resolver.rs`, `src/utils/home_path.rs` |  |
 | `VOLTA_HOME` | `src/services/platform/binary_resolver.rs` |  |
-| `XDG_CONFIG_HOME` | `src/services/session_host/herdr/observe.rs` | The ping connection names the server; its version, env, config and start are checked; a last connection that carries no request must still reach that same serv… |

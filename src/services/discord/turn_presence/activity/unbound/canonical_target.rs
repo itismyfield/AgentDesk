@@ -37,7 +37,8 @@ impl CanonicalTarget {
                 Some("idle" | "disconnected" | "aborted")
             )
             && self.row.active_dispatch_id.is_none()
-            && self.row.thread_channel_id.is_none()
+            && (self.row.thread_channel_id.is_none()
+                || self.row.thread_channel_id == self.row.channel_id)
     }
 }
 

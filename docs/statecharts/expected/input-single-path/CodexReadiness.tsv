@@ -26,4 +26,8 @@ input-single-path/CodexStopAfterCompressed.cfg	CodexReadiness	-	-
 input-single-path/CodexStopAfterLateNoHook.cfg	CodexReadiness	CodexStopKeyOnOpenTurn	-
 input-single-path/CodexStopAfterNarrow.cfg	CodexReadiness	-	-
 input-single-path/CodexStopBeforeWide.cfg	CodexReadiness	-	-
+input-single-path/CodexStopOwnedBefore.cfg	CodexReadiness	StopPolicyReachesOwnedOpen,StopPolicyRespectsHook	-
+input-single-path/CodexStopOwnedDuplicate.cfg	CodexReadiness	StopPolicyExactlyOnce	-
+input-single-path/CodexStopOwnedFixed.cfg	CodexReadiness	-	-
+input-single-path/CodexStopOwnedNoRecheck.cfg	CodexReadiness	StopPolicyNeedsOwnedOpen,StopPolicyRespectsHook,StopPolicyRespectsModal	-
 input-single-path/CodexStopScreenNarrow.cfg	CodexReadiness	CodexStopNoFalseIdle	-

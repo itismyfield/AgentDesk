@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{ChannelStore, StoreError, damage, durable};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
+use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
 use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
@@ -18,6 +19,22 @@ pub struct TurnKey {
     pub destination: NonZeroU64,
     pub id: NonZeroU64,
     pub nonce: Uuid,
+}
+
+impl TurnKey {
+    pub(crate) fn autonomous(destination: NonZeroU64, execution: Uuid, start: u64) -> Self {
+        let (owner, low) = execution.as_u64_pair();
+        let id = SYNTHETIC_KEY_BASE + (low ^ start) % (i64::MAX as u64 - SYNTHETIC_KEY_BASE);
+        Self {
+            destination,
+            id: NonZeroU64::new(id).unwrap_or(NonZeroU64::MAX),
+            nonce: Uuid::from_u64_pair(owner, start),
+        }
+    }
+
+    pub(crate) fn is_autonomous(&self, execution: Uuid) -> bool {
+        *self == Self::autonomous(self.destination, execution, self.nonce.as_u64_pair().1)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +199,13 @@ impl State {
             key: self.key,
             revision: self.revision,
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn autonomous(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| self.key.is_autonomous(live.execution_nonce))
     }
 
     pub(crate) fn hand_off(&mut self, floor: Option<HistoryFloor>, bot: NonZeroU64) {
@@ -713,15 +737,6 @@ fn recorded_dir(root: &Path, channel: u64, create: bool) -> Result<Option<PathBu
             return Ok(None);
         }
     }
-    for entry in fs::read_dir(&destination)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if !entry.file_type()?.is_dir()
-            || (name != DIR && !super::agy_spool::is_legacy_namespace(&entry.path()))
-        {
-            return Err(damage("recorded agy cannot share pane channel custody"));
-        }
-    }
     if create {
         durable::ensure_dir(&dir)?;
     } else if !directory_exists(&dir)? {
@@ -831,7 +846,7 @@ impl TurnLease {
     ) -> Result<(), String> {
         sqlx::query(
                         "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
-                         WHERE provider='antigravity' AND identity_kind='discord_channel'
+                         WHERE provider IN ('antigravity','claude','codex') AND identity_kind='discord_channel'
                            AND channel_id=$1 AND discord_token_hash=$2 AND active_dispatch_id IS NULL
                            AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
                              OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL

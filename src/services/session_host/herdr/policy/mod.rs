@@ -1,26 +1,16 @@
 #![warn(dead_code, unused_imports)]
 
-//! Evidence for user-owned servers, kept separate from the dedicated-server policy.
-
-#[cfg(unix)]
-pub(crate) mod apply;
 pub mod boot_grants;
 mod cache;
 pub(crate) mod checker;
-#[cfg(unix)]
-pub mod consent;
 pub mod diagnostics;
 pub mod durable;
-#[cfg(unix)]
-pub(crate) mod editor;
 pub mod file;
 pub mod grant_store;
 pub mod peer;
 pub mod permit;
 mod types;
 mod witness_codec;
-#[cfg(unix)]
-pub(crate) mod writer_compat;
 
 pub use cache::{ProofCache, explicit_false};
 pub use types::{NextRestartProof, StartupProof};
@@ -54,7 +44,6 @@ pub enum Unverified {
     Cache,
 }
 
-/// Supplies a fresh, validated peer observation for the consented endpoint.
 pub trait PeerSource: Send + Sync {
     fn snapshot(&self) -> Result<peer::PeerSnapshot, Unverified>;
 }

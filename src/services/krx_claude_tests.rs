@@ -27,6 +27,7 @@ pub(crate) mod claude_herdr_first_input {
             runtime_root: "test".into(),
         };
         let record = HostedExecution {
+            ownership: Default::default(),
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: NONCE.into(),

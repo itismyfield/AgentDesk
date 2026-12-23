@@ -280,6 +280,7 @@ fn write(
         .map(|scope| scope.check_epoch())
         .transpose()
         .map_err(|error| before_payload(logical, &error, None))?;
+    let person = crate::services::claude_tui::owner_input::person();
     let path = attached.transcript.as_path();
     let transcript = path.display().to_string();
     let length = || std::fs::metadata(path).map_or(0, |meta| meta.len());
@@ -369,7 +370,7 @@ fn write(
                 } else {
                     composer::run_ready
                 };
-                submit(logical, path, &attached.target, &plan, cancel)
+                submit(person, logical, path, &attached.target, &plan, cancel)
             });
             record_outcome(record.clone(), &run);
             run
@@ -405,7 +406,17 @@ fn write(
             let epoch = attached.nonce.clone();
             let path = path.to_path_buf();
             crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
-                move || held_input_screen(&watched_session, &pane, clearing, bound, &epoch, &path),
+                move || {
+                    held_input_screen(
+                        person,
+                        &watched_session,
+                        &pane,
+                        clearing,
+                        bound,
+                        &epoch,
+                        &path,
+                    )
+                },
             ));
             use crate::services::claude_tui::host_input::InputRefusal;
             let unproven = match stopped {
@@ -793,6 +804,7 @@ pub(super) fn observe_cold_for_tests(
 }
 
 pub(crate) fn held_input_screen(
+    person: bool,
     session: &str,
     pane: &HerdrTarget,
     clearing: bool,
@@ -812,9 +824,14 @@ pub(crate) fn held_input_screen(
             let _ = hold_resolve::clear_leftover(epoch, &ports);
         },
     );
-    composer::retry_screen(session, path, clearing.then_some(epoch), bound, || {
-        pane.capture_ansi(-80)
-    })
+    composer::retry_screen(
+        person,
+        session,
+        path,
+        clearing.then_some(epoch),
+        bound,
+        || pane.capture_ansi(-80),
+    )
 }
 
 #[cfg(test)]
@@ -929,6 +946,7 @@ pub mod regression_tests {
             runtime_root: "test".into(),
         };
         let record = HostedExecution {
+            ownership: Default::default(),
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.into(),

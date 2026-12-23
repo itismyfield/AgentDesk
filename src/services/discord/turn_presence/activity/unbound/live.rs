@@ -52,6 +52,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
     let marker = match std::fs::read_to_string(marker_path(name, "host_kind")) {
         Ok(raw) => match HostKind::from_persisted(raw.trim()) {
             Some(kind) => HostKindMarker::Known(kind),
+            None if raw.trim() == "tmux" => HostKindMarker::Absent,
             None => HostKindMarker::Unrecognized(raw),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => HostKindMarker::Absent,
@@ -405,7 +406,8 @@ impl Snapshot {
             None => HostedLookup::Missing,
         };
         if name.is_some()
-            && crate::config::session_hosts::has_herdr_endpoint(channel.get())
+            && canonical_target.is_none()
+            && matches!(registered_endpoint(&policy_host, effective), Ok(Some(_)))
             && exact == canonical
             && matches!(&exact, HostedLookup::Found(found) if found.record == HostedRecord::Legacy)
         {

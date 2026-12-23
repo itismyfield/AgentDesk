@@ -2,18 +2,20 @@
 
 use sqlx::PgPool;
 
+use super::channel_prefs::{change, load};
+
 fn key(channel: u64) -> String {
     format!("discord_usage_footer:{channel}")
 }
 
+fn shown(saved: Option<&str>) -> bool {
+    saved != Some("false")
+}
+
 pub async fn enabled(pool: Option<&PgPool>, channel: u64) -> bool {
     let Some(pool) = pool else { return true };
-    match sqlx::query_scalar::<_, bool>("SELECT value::boolean FROM kv_meta WHERE key = $1")
-        .bind(key(channel))
-        .fetch_optional(pool)
-        .await
-    {
-        Ok(saved) => saved.unwrap_or(true),
+    match load(pool, &key(channel)).await {
+        Ok(saved) => shown(saved.as_deref()),
         Err(error) => {
             tracing::warn!(channel, %error, "usage footer preference read failed");
             false
@@ -27,15 +29,11 @@ pub async fn update(
     requested: Option<bool>,
 ) -> Result<bool, String> {
     let pool = pool.ok_or("shared database unavailable")?;
-    // The conflict update locks the existing row before reading its value for a toggle.
-    sqlx::query_scalar(
-        "INSERT INTO kv_meta (key, value) VALUES ($1, COALESCE($2, FALSE)::text)
-         ON CONFLICT (key) DO UPDATE SET value = COALESCE($2, NOT kv_meta.value::boolean)::text
-         RETURNING value::boolean",
-    )
-    .bind(key(channel))
-    .bind(requested)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| error.to_string())
+    let mut next = true;
+    change(pool, &key(channel), |saved| {
+        next = requested.unwrap_or(!shown(saved.as_deref()));
+        Ok(Some(next.to_string()))
+    })
+    .await?;
+    Ok(next)
 }

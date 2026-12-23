@@ -277,7 +277,6 @@ impl Directory {
         Ok(result)
     }
 
-    // A live writer's marker is transient; abandoned markers still fail after its lock is released.
     #[cfg(unix)]
     pub fn read_stable(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
         self.read_stable_after_open(key, |_| {})

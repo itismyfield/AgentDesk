@@ -216,3 +216,46 @@ fn what_proves_no_end_is_never_ready() {
         .unwrap();
     assert_eq!(live(&torn), Verdict::Unknown(Why::Unreadable));
 }
+
+#[test]
+fn stop_hook_survives_foreign_and_non_activity_rows_until_own_activity() {
+    let (floor, at) = clock();
+    let world = World::launched(floor);
+    let path = world.rollout("activity.jsonl");
+    append(&path, &event(at(1), "task_started", Some("current")));
+    note_hook(
+        true,
+        "codex",
+        &HookEventKind::Stop,
+        &json!({"transcript_path":path,"turn_id":"current"}),
+        Some(&world.ctx),
+        Some(at(2)),
+    );
+    assert!(
+        matches!(world.judge(&path), Verdict::Idle(proof) if proof.turn.as_deref() == Some("current"))
+    );
+    for record in [
+        event(at(3), "agent_message", Some("foreign")),
+        json!({"timestamp":stamp(at(3)), "type":"response_item","payload":{"type":"message","internal_chat_message_metadata_passthrough":{"turn_id":"foreign"}}}),
+        event(at(4), "token_count", Some("current")),
+        event(at(5), "composer_ready", Some("current")),
+        json!({"timestamp":stamp(at(6)), "type":"session_meta", "payload":{}}),
+        json!({"timestamp":stamp(at(7)), "type":"event_msg","payload":{"type":"agent_message","turn_id":"current","synthetic":true}}),
+    ] {
+        append(&path, &record);
+        assert!(
+            matches!(world.judge(&path), Verdict::Idle(proof) if proof.turn.as_deref() == Some("current")),
+            "{record}"
+        );
+    }
+    append(&path, &item(at(8)));
+    assert_eq!(
+        world.judge(&path),
+        Verdict::Busy(Busy::OpenTurn(Some("current".into())))
+    );
+    append(&path, &item(at(1)));
+    assert_eq!(
+        world.judge(&path),
+        Verdict::Busy(Busy::OpenTurn(Some("current".into())))
+    );
+}

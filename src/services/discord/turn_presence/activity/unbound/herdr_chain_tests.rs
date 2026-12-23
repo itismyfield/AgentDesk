@@ -22,12 +22,15 @@ async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
     let pass = move || {
         let _runtime = runtime.enter();
         let _binding = BindingRoot::enter(&root);
-        let _hosts =
-            crate::config::session_hosts::force_for_test(Some("test-node"), &[(id, "test-node")]);
+        let _hosts = crate::config::session_hosts::force_at_for_test(
+            Some("test-node"),
+            &[(id, "test-node")],
+            herdr.socket(),
+            None,
+        );
         let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
-        let socket = at.socket_path.as_path();
         let node = at.execution_node.as_str();
-        let _registry = herdr.registry_as_on_this_thread(node, &at.key, socket, &at.herdr_session);
+        let _registry = herdr.registry_as_on_this_thread(node, &at.key, &at.herdr_session);
         reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
         reconnect_counts()
     };
@@ -57,6 +60,12 @@ async fn restarted(
     let provider = ProviderKind::Claude;
     let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
     let herdr = HerdrRig::start();
+    let _hosts = crate::config::session_hosts::force_at_for_test(
+        Some("test-node"),
+        &[(id, "test-node")],
+        herdr.socket(),
+        None,
+    );
     herdr.run_provider(&herdr.context(NONCE), false);
     herdr.show_panes(&[PANE]);
     let expected = herdr.expected(NONCE);
@@ -186,19 +195,24 @@ async fn assert_ended_child_drains(rig: &Rig, label: impl std::fmt::Debug) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn legacy_row_of_a_resolved_herdr_child_is_idle_only_when_disconnected_without_traces_pg() {
+async fn legacy_row_of_a_resolved_herdr_child_is_idle_once_it_ended_pg() {
     let unresolved = (Activity::Unknown, "session_identity_unresolved");
+    let idle = (Activity::Idle, "no_session");
     for (id, named) in [(71_340_613, true), (71_340_615, false)] {
         let (rig, _relation, _turn) = retired_child(id, named).await;
+        ended_markers(&rig.name());
         let host = marker_path(&rig.name(), "host_kind");
         for (status, marker, expected) in [
-            ("disconnected", "tmux", unresolved),
-            ("idle", "", unresolved),
-            ("aborted", "", unresolved),
-            ("disconnected", "", (Activity::Idle, "no_session")),
+            ("turn_active", "tmux", unresolved),
+            ("idle", "herdr", unresolved),
+            ("idle", "process", unresolved),
+            ("disconnected", "tmux", idle),
+            ("aborted", "", idle),
+            ("idle", "tmux", idle),
         ] {
             let changed = sqlx::query(
-                "UPDATE sessions SET hosted_execution = NULL, status = $2 WHERE channel_id = $1",
+                "UPDATE sessions SET hosted_execution = NULL, status = $2,
+                        thread_channel_id = channel_id WHERE channel_id = $1",
             )
             .bind(id.to_string())
             .bind(status)
