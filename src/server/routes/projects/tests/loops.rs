@@ -152,6 +152,77 @@ async fn the_reason_a_check_failed_reaches_the_next_attempt_pg() {
 }
 
 #[tokio::test]
+async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
+    const WHY: [&str; 2] = ["제목이 빠졌습니다", "버튼이 눌리지 않습니다"];
+    const IDS: [&str; 2] = ["thread", "headless"];
+    let slow = |source: &mut Value| {
+        let tools = &mut source["workspaces"]["lab"]["tools"];
+        tools["slow"] = tools["check"].clone();
+    };
+    let judged_twice = |body: &mut Value| {
+        let stages = body["pipeline"]["stages"].as_array_mut().unwrap();
+        let mut slow = stages[3].clone();
+        (slow["id"], slow["run"]["tool"]) = (json!("slow"), json!("slow"));
+        stages.push(slow);
+    };
+    let mut world = World::with(slow).await;
+    let server = world.serve(SOON);
+    let failure = json!({"class": "default", "reasons": [WHY[1]]});
+    let failed = json!({"status": "ok", "measures": {"score": 0}, "failures": [failure]});
+    for (id, writer) in IDS.into_iter().zip([thread(), headless()]) {
+        world.flag(&format!("land-{id}.hold"));
+        world.flag(&format!("slow-{id}.hold"));
+        world.answers(&format!("slow-{id}"), &failed);
+        world.shaped(id, writer, judged_twice).await;
+        world.add(id, id, "제목").await;
+    }
+    let first = world.turn().await;
+    world.write(&first).await;
+    world.called("land-headless", 1).await;
+    world.answers("lane-headless", &pending(json!({"session": "headless"})));
+    for id in IDS {
+        world.lift(&format!("land-{id}.hold"));
+    }
+    let begun = world.turn().await;
+    world.reached("lane-headless", 2).await;
+    for id in IDS {
+        world.called(&format!("slow-{id}"), 1).await;
+        world.lift(&format!("slow-{id}.hold"));
+    }
+    let late = world.turn().await;
+    assert_eq!((late.run(), late.channel), (begun.run(), begun.channel));
+    assert!(
+        late.prompt.starts_with("늦게 도착한 이유"),
+        "{}",
+        late.prompt
+    );
+    let both = |runs: &Value| {
+        let runs = runs.as_array().unwrap().iter();
+        let failures = runs.filter_map(|run| run["failures"].as_array());
+        failures.filter(|by| by.len() == 2).count() == 2
+    };
+    world.until("/project-runs", "runs", both).await;
+    for id in IDS {
+        world.lift(&format!("slow-{id}.answer"));
+    }
+    world.lift("lane-headless.answer");
+    assert_eq!(reasons(&world.write(&late).await), WHY);
+    for id in IDS {
+        let mut steps = world.steps(id, id).await;
+        steps.retain(|step| step.starts_with("make"));
+        assert_eq!(steps, ["make rejected", "make passed"], "{id}");
+    }
+    let mut calls = world.calls("lane-headless");
+    let asked = calls.pop().unwrap();
+    assert!(calls.iter().all(|by| by["mode"] == "run"), "{calls:?}");
+    assert_eq!(asked["mode"], "ask");
+    let said = asked["say"].as_str().unwrap();
+    assert!(said.starts_with("늦게 도착한 이유"), "{said}");
+    assert_eq!(reasons(&asked["runs"][0]), WHY);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     const WHY: &str = "아직 눌리지 않습니다";
     let mut world = World::open().await;
