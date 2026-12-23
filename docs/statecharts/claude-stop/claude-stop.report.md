@@ -147,7 +147,7 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 | `LoseForeground` (:123) | `activity/hooks.rs:77`, `activity/transcript.rs:45`, `activity/tools.rs:112,153`의 종료·임대·열린 호출 판정. |
 | `ShowProtectedInput`, `HideProtectedInput` (:129–134) | `turn_stop/claude_stop_foreground.rs:51`, `turn_stop/claude_stop_pane.rs:3`의 capture 실패, 초안 및 모달 veto. |
 | `ReplaceExecution` (:139) | `activity/mod.rs:280,301`의 소스·턴 대조, `turn_stop/claude_stop_delivery.rs:12,41`의 토큰/세대와 composer 경계. |
-| `DecideEscape`, `StopDecided`, `ForegroundNext` (:144–154) | tmux `turn_stop/claude_stop_foreground.rs:76,104,122` 재검증·키, Herdr `turn_stop/codex_stop_delivery.rs:701`의 pin 검증·전송. 완료 뒤 후속 정리는 모델 밖이다. |
+| `DecideEscape`, `StopDecided`, `ForegroundNext` (:144–154) | `turn_stop/claude_stop_foreground.rs`의 `ForegroundEvidence::still_active` 재검증과 `send_escape` 키 전달, Herdr `turn_stop/codex_stop_delivery.rs`의 `deliver` pin 검증·전송. 완료 뒤 후속 정리는 모델 밖이다. |
 
 | 운영 진입점 | 판정·전달 경계 |
 |---|---|
@@ -156,7 +156,7 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 | HTTP agent stop | `src/server/routes/domains/runtime.rs:149` → `src/server/routes/agents_stop.rs:4,41–65,103`; Herdr는 `commands/stop.rs:137` → `turn_stop/judged_stop.rs:321`; 일반 경로는 `src/services/turn_lifecycle.rs:71,333`의 큐 보존 stop. |
 | HTTP queue cancel / Discord `/cancel-queued` | `src/server/routes/domains/runtime.rs:116` → `src/server/routes/queued_inputs_api.rs:172` → `src/services/discord/health/waiting_inputs.rs:152`; Discord `commands/control.rs`의 `cmd_cancel_queued`. 대기 입력만 대상으로 하며 전경 stop이나 키 전달의 우회로가 아니다. |
 | 토큰 없는 관측·세션 stop | `turn_stop/judged_stop.rs` (T3 이전 417–433행) → [T3 이전 owned input stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/owned_input_stop.rs#L18-L65) 또는 `session_stop (T3 이전),66`, `turn_stop/mod.rs:94–145` → `turn_stop/claude_stop_delivery.rs (T3 이전 151행),169,186`. 소유 소스와 현재 실행을 대조하며 확정되지 않은 관측은 전달 성공이 아니다. |
-| Native/토큰 소유 | `turn_stop/judged_stop.rs:192,211,236` → [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L353-L382) 또는 `turn_stop/mod.rs:183` → `turn_stop/claude_stop_delivery.rs:134,142,186`. |
+| Native/토큰 소유 | `turn_stop/judged_stop.rs:192,211,236` → [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L353-L382) 또는 `turn_stop/mod.rs:183` → [T3 이전 Claude 토큰·Native 전달](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/claude_stop_delivery.rs#L133-L148). |
 | Herdr holder / late delivery | `turn_stop/codex_stop_delivery.rs:378,388,459,493,568,576,701,808–838`; `src/services/session_host/herdr_host.rs:171`과 `herdr_gate.rs:666`의 pinned 키 전달. |
 | 후속 작업 | `commands/stop.rs:203–240` 및 `commands/text_commands.rs:25`. 확인된 publish 뒤 정리, 보존된 대기 입력 재개; stop 키 재전송 경로가 아니다. |
 
