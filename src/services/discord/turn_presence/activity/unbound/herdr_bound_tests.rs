@@ -88,7 +88,9 @@ async fn seed_row_with(
 }
 
 fn hosted_record(rig: &Rig, name: &str, case: Case, nonce: &str) -> HostedExecution {
-    let endpoint = crate::config::session_hosts::herdr_endpoint(rig.channel.get()).unwrap();
+    let endpoint = crate::services::session_host::thread_host::reattach_route(rig.channel.get())
+        .unwrap()
+        .endpoint;
     let owner = HostedOwner {
         provider: "claude".into(),
         discord_token_hash: rig.shared.token_hash.clone(),
@@ -638,6 +640,7 @@ async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
 struct RoutineThread {
     rig: Rig,
     _hosts: Option<crate::config::session_hosts::ForcedSessionHosts>,
+    _relation: Option<crate::services::session_host::surface_policy::ForcedRelation>,
     _rest: crate::services::discord::shared_state::test_rest::Guard,
 }
 
@@ -648,6 +651,10 @@ async fn routine_thread(id: u64, herdr_parent: bool, run: Option<&str>) -> Routi
     let parent = id + 1_000;
     let hosts = herdr_parent.then(|| {
         crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")])
+    });
+    let relation = herdr_parent.then(|| {
+        use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+        force_relation_for_test(id, Relation::Child { parent })
     });
     unname(&rig, parent);
     let routine = ProviderKind::Claude.build_tmux_session_name(&format!("routine-probe-{id}"));
@@ -686,6 +693,7 @@ async fn routine_thread(id: u64, herdr_parent: bool, run: Option<&str>) -> Routi
     RoutineThread {
         rig,
         _hosts: hosts,
+        _relation: relation,
         _rest: rest,
     }
 }
