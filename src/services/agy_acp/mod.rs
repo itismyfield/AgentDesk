@@ -7,7 +7,6 @@ mod idle;
 #[path = "actor/recorded_steering.rs"]
 pub mod recorded_steering;
 pub mod retention;
-// Agy-specific ACP rules ported from T3 Code; the resident adapter consumes them.
 #[cfg(unix)]
 pub use idle::{IdleRelay, poll_idle_relay};
 #[cfg(unix)]
@@ -24,7 +23,7 @@ pub mod turn_outcome;
 mod wire;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod lifecycle_tests;
+pub use relay::lifecycle_tests;
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -117,51 +116,4 @@ pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Resu
             &request.auth_overlay,
         ),
     })
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-mod fake_agent {
-    use super::*;
-    use std::path::Path;
-
-    /// Scripted ACP agent: answers the handshake, then behaves per mode.
-    const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
-[ "$mode" = uuid ] && sid=7c9e6679-7425-40de-944b-e07fc1f90ae7
-send() { printf '%s\n' "$1"; }
-chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
-stop() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$log"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-  *'"method":"initialize"'*) [ "$mode" = auth ] && { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"see https://login\"}}"; continue; }
-    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}" ;;
-  *'"method":"session/new"'*)
-    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}}" ;;
-  *'"method":"session/prompt"'*) case "$mode" in
-    cancel) held=$id ;;
-    *) chunk hello; stop $id end_turn ;;
-    esac ;;
-  *'"method":"session/cancel"'*) case "$mode" in cancel) stop $held cancelled ;; esac ;;
-  esac
-done
-"#;
-
-    pub fn fake_launch(dir: &Path, mode: &str) -> Launch {
-        let script = dir.join("agent.sh");
-        std::fs::write(&script, AGENT).unwrap();
-        let log = dir.join(format!("{mode}.log"));
-        Launch {
-            program: "/bin/sh".into(),
-            resolution: None,
-            args: vec![
-                script.display().to_string(),
-                mode.into(),
-                log.display().to_string(),
-            ],
-            cwd: dir.into(),
-            env: Vec::new(),
-            unset_env: Vec::new(),
-        }
-    }
 }

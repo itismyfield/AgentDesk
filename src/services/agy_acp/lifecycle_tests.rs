@@ -1,10 +1,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::services::agy_acp::Launch;
 use crate::services::process::ProcessGroupProbe;
 use crate::test_support::wait::WAIT_CAP;
-
-pub use super::fake_agent::fake_launch;
 
 pub fn pid_file(dir: &Path, name: &str) -> u32 {
     let path = dir.join(name);
@@ -30,6 +29,46 @@ pub fn eventually(cap: Duration, mut done: impl FnMut() -> bool) -> bool {
 
 pub fn alive(pid: u32) -> bool {
     crate::services::process::unix_process_presence(pid) == ProcessGroupProbe::Live
+}
+
+const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
+[ "$mode" = uuid ] && sid=7c9e6679-7425-40de-944b-e07fc1f90ae7
+send() { printf '%s\n' "$1"; }
+chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
+stop() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+  *'"method":"initialize"'*) [ "$mode" = auth ] && { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"see https://login\"}}"; continue; }
+    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}" ;;
+  *'"method":"session/new"'*)
+    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}}" ;;
+  *'"method":"session/prompt"'*) case "$mode" in
+    cancel) held=$id ;;
+    *) chunk hello; stop $id end_turn ;;
+    esac ;;
+  *'"method":"session/cancel"'*) case "$mode" in cancel) stop $held cancelled ;; esac ;;
+  esac
+done
+"#;
+
+pub fn fake_launch(dir: &Path, mode: &str) -> Launch {
+    let script = dir.join("agent.sh");
+    std::fs::write(&script, AGENT).unwrap();
+    let log = dir.join(format!("{mode}.log"));
+    Launch {
+        program: "/bin/sh".into(),
+        resolution: None,
+        args: vec![
+            script.display().to_string(),
+            mode.into(),
+            log.display().to_string(),
+        ],
+        cwd: dir.into(),
+        env: Vec::new(),
+        unset_env: Vec::new(),
+    }
 }
 
 #[cfg(test)]
