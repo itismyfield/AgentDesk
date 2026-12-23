@@ -65,6 +65,36 @@ fn slow_reader_keeps_only_latest_of_thirty_frames() {
     assert!(matches!(*slow.borrow(), Err(HandoffError::Closed)));
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn first_window_capture_in_a_windowless_process_does_not_abort() {
+    let script = r#"ObjC.import("CoreGraphics");
+        ObjC.bindFunction("CFMakeCollectable", ["id", ["void *"]]);
+        ObjC.deepUnwrap($.CFMakeCollectable($.CGWindowListCopyWindowInfo(17, 0)))
+            .filter(w => w.kCGWindowLayer == 0)
+            .map(w => w.kCGWindowOwnerPID + " " + w.kCGWindowNumber).join("\n")"#;
+    let listed = std::process::Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", script])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    let Some((pid, window)) = listed.lines().next().and_then(|row| row.split_once(' ')) else {
+        eprintln!("SKIP: no window to capture");
+        return;
+    };
+    let result = capture::CaptureBackend::check_window(
+        &capture::ScreenCaptureKit,
+        pid.parse().unwrap(),
+        window.trim().parse().unwrap(),
+    )
+    .await;
+    eprintln!("capture result: {:?}", result.as_ref().map(|_| ()).err());
+    assert!(matches!(
+        result,
+        Ok(_) | Err(HandoffError::Unavailable | HandoffError::WindowClosed)
+    ));
+}
+
 #[cfg(unix)]
 pub(in crate::server::routes) mod fixture {
     use super::*;
