@@ -59,7 +59,9 @@ pub(crate) fn install_boot_snapshots(
     crate::config::session_hosts::install_selected(selection)?;
     crate::services::agy_acp::install(config);
     #[cfg(unix)]
-    if config.agy_acp.enabled {
+    if config.agy_acp.enabled
+        && crate::services::tui_o::channel_policy::boot().is_some_and(|boot| boot.agy_home())
+    {
         use crate::services::channel_roles::config_projection::binding_provider;
         use crate::services::provider::ProviderKind;
         use crate::services::turn_host::recorded_endpoint;
@@ -80,7 +82,7 @@ pub(crate) fn install_boot_snapshots(
             }
         }
         if !missing.is_empty() {
-            tracing::warn!(channels = ?missing, "agy_acp.enabled: no local recording endpoint; falling back to agy --print");
+            tracing::warn!(channels = ?missing, "agy_acp.enabled: no local recording endpoint on ACP home");
         }
     }
     crate::config_live_reload::install(config.clone());

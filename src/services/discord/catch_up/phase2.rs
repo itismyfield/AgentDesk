@@ -8,8 +8,9 @@ use poise::serenity_prelude::{ChannelId, Message, MessageId};
 
 use super::super::MailboxEnqueueOutcome;
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
-use super::classification::{CatchUpClassification, is_restart_gap_notice};
+use super::classification::CatchUpClassification;
 use super::frontier_evidence::FrontierEvidence;
+use super::restart_notice::is_restart_gap_notice;
 use super::settled_frontier::{RetainedBarrier, clamp_retry_cursor, safe_durable_candidate};
 
 pub(super) const MAX_AGE_SECS: i64 = 600;
