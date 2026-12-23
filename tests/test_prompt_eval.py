@@ -308,7 +308,7 @@ class PromptEvalTests(unittest.TestCase):
                 if self.path != "/api/agents/a/prompt-audit":
                     failures.append("wrong agent")
                 self.reply(dict(agent_id="a", origin="current_session", sections=[
-                    dict(name="agentdesk_runtime_guide", text="[AgentDesk Runtime Guide]\nAFTER_AUDIT")]))
+                    dict(name="agentdesk_runtime_guide", text="<adk:runtime-guide>\n[AgentDesk Runtime Guide]\nAFTER_AUDIT\n</adk:runtime-guide>")]))
             def do_POST(self):
                 data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path != "/api/decision" or data["format"] != "bool" or not {"true_description", "false_description"} <= data.keys():
