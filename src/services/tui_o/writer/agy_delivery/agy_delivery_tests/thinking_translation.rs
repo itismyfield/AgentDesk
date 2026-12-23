@@ -451,10 +451,21 @@ async fn first_recovery_after_terminal_translates_both_existing_and_new_receipts
     turn.effects.queued.set(true);
     turn.write_second().await;
     turn.proceed();
-    await_within(&mut turn.running, WAIT_CAP).await.unwrap().unwrap();
-    assert!(turn.recorded("Part one. Part two.").await.terminal.is_some());
+    await_within(&mut turn.running, WAIT_CAP)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        turn.recorded("Part one. Part two.")
+            .await
+            .terminal
+            .is_some()
+    );
     await_within(turn.settle(), WAIT_CAP).await;
-    assert_eq!((turn.effects.releases.get(), turn.effects.claims.get()), (1, 1));
+    assert_eq!(
+        (turn.effects.releases.get(), turn.effects.claims.get()),
+        (1, 1)
+    );
     assert_eq!(turn.thoughts(), [ENGLISH, SECOND]);
     let mut expected = messages(&turn.port);
     assert_eq!(expected[0].0, original);

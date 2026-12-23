@@ -176,7 +176,9 @@ pub async fn recover_custody(
                 } else {
                     let (cards, thoughts) =
                         resumed_cards(root, channel, &prompt, &mut activity.changes());
-                    activity.record(cards).map_err(failed("activity capture held"))?;
+                    activity
+                        .record(cards)
+                        .map_err(failed("activity capture held"))?;
                     translations.start(thoughts);
                     let source = live.transcript.as_ref();
                     let times = source
