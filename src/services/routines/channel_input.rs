@@ -67,9 +67,15 @@ pub(super) async fn deliver(
                         .auto_archive_duration(AutoArchiveDuration::OneDay),
                 )
                 .await?;
-            if thread.parent_id != Some(parent_id) || thread.kind != ChannelType::PublicThread {
+            if thread.parent_id != Some(parent_id)
+                || thread.kind != ChannelType::PublicThread
+                || thread.id == parent_id
+            {
                 bail!("routine thread does not match its parent and public type");
             }
+            crate::services::channel_roles::config_projection::remember_thread_parent(
+                thread.id, parent_id,
+            );
             result["input_thread_id"] = json!(thread.id.get().to_string());
             thread.id.get()
         } else {

@@ -102,6 +102,12 @@ impl Transport for GatewayPort {
         }
         let port = Self {
             agy_correlation: Some(Correlation::from(piece)),
+            preview_source: (!piece.source.is_empty()).then(|| {
+                ChannelId::new(
+                    crate::services::tui_o::cutover::intake_route::agy_parent(channel)
+                        .unwrap_or(channel),
+                )
+            }),
             reply_to: None,
             ..self.clone()
         };

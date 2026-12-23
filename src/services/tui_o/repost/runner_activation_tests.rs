@@ -204,7 +204,10 @@ impl BoundedTransport for Io {
         guard: AttemptGuard,
     ) -> impl Future<Output = WireOutcome> + Send + 'static {
         let posts = Arc::clone(&self.posts);
-        let body = serde_json::to_value(envelope.message()).unwrap();
+        let body = serde_json::to_value(
+            envelope.message(poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS),
+        )
+        .unwrap();
         let footer = crate::services::tui_o::repost::send::component_footer(
             &body["components"],
             body["nonce"].as_str(),

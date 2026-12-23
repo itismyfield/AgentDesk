@@ -227,7 +227,7 @@ pub async fn input_persistence_refusal_notice(
     };
     let text = "입력을 저장하지 못했습니다. 원본을 유지하고 다시 시도해 주세요.";
     for source in sources {
-        if super::super::http::send_channel_message_with_reference(
+        if super::super::http::send_notice_with_reference(
             &http,
             channel,
             text,

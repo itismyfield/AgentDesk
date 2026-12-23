@@ -156,14 +156,14 @@ async fn raw_requests_observe_body_operations_and_retry_once() {
         let http = client(&mock);
         let result = async {
             match case {
-                "edit" => crate::services::discord::http::edit_channel_message(&http, channel, MessageId::new(9001), "body").await.map(|_| ()),
+                "edit" => crate::services::discord::http::edit_channel_message(&http, channel, MessageId::new(9001), "body", false).await.map(|_| ()),
                 "delete" => crate::services::discord::http::delete_channel_message(&http, channel, MessageId::new(9001)).await,
                 "retry" => raw_output::request(channel, async {
                     let first = channel.send_message(&http, serenity::CreateMessage::new().content("body")).await;
                     assert!(matches!(&first, Err(serenity::Error::Http(e)) if e.status_code().is_some_and(|s| s.as_u16()==429)));
                     channel.send_message(&http, serenity::CreateMessage::new().content("body")).await.map(|_| ())
                 }).await,
-                _ => crate::services::discord::http::send_channel_message(&http, channel, "body").await.map(|_| ()),
+                _ => crate::services::discord::http::send_channel_message(&http, channel, "body", false).await.map(|_| ()),
             }
         }.await;
         assert_eq!(
@@ -213,11 +213,13 @@ async fn nested_observation_preserves_owner_fences_and_uncertain_results_pg() {
         } else {
             "body"
         };
-        let send = || crate::services::discord::http::send_channel_message(&http, channel, body);
+        let send =
+            || crate::services::discord::http::send_channel_message(&http, channel, body, false);
         let mut call = raw_output::scope(Some(scope.clone()), Some(&artifact), body, async {
             if case == "owner" {
-                let unsealed =
-                    crate::services::discord::http::send_channel_message(&http, channel, "wrong");
+                let unsealed = crate::services::discord::http::send_channel_message(
+                    &http, channel, "wrong", false,
+                );
                 let error =
                     raw_output::scope(Some(scope.clone()), Some(&artifact), "wrong", unsealed)
                         .await
@@ -344,6 +346,7 @@ async fn claim_api_scopes_no_claim_transport_without_creating_a_tag() {
                     &http,
                     ChannelId::new(CHANNEL),
                     "body",
+                    false,
                 )
                 .await
             },
@@ -385,6 +388,7 @@ async fn claim_held_context_preserves_lifetime_none_guard_and_outer_site() {
                     &http,
                     ChannelId::new(CHANNEL),
                     "body",
+                    false,
                 )
                 .await
             })
@@ -399,6 +403,7 @@ async fn claim_held_context_preserves_lifetime_none_guard_and_outer_site() {
                 ChannelId::new(CHANNEL),
                 MessageId::new(9011),
                 "body",
+                false,
             )
             .await
             .unwrap();
@@ -417,6 +422,7 @@ async fn claim_held_context_preserves_lifetime_none_guard_and_outer_site() {
                 &http,
                 ChannelId::new(CHANNEL),
                 "body",
+                false,
             )
             .await
             .unwrap();

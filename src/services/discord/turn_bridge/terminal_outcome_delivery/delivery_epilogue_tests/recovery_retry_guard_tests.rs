@@ -16,6 +16,7 @@ impl TurnGateway for RetryCounter {
         &'a self,
         _channel_id: ChannelId,
         _content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         panic!("recovery retry must not send a message")
     }
@@ -35,6 +36,7 @@ impl TurnGateway for RetryCounter {
         _channel_id: ChannelId,
         _message_id: MessageId,
         content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<(), String>> {
         self.1.lock().unwrap().push(content.to_string());
         Box::pin(async { Ok(()) })
