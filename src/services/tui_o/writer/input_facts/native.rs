@@ -86,10 +86,8 @@ pub(super) fn exact_body(value: &Value) -> Option<String> {
     }
 }
 
-fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {
-    if ["isMeta", "isSidechain"].iter().any(|k| value[*k] == true)
-        || crate::services::tui_o::shadow::identity::record_is_compact_summary(value)
-    {
+pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {
+    if ["isMeta", "isSidechain"].iter().any(|k| value[*k] == true) {
         return None;
     }
     let (kind, body) = match value["type"].as_str()? {
@@ -116,13 +114,6 @@ fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {
         value["uuid"].as_str().filter(|r| !r.is_empty())?
     };
     Some((kind, row, body))
-}
-
-pub(super) fn dequeue_text(value: &Value) -> Option<String> {
-    let (kind, _, body) = receipt_body(value)?;
-    (kind == "enqueue"
-        || kind == "user" && !crate::services::tui_o::shadow::identity::claude_turn_end(value))
-    .then_some(body)
 }
 
 pub(super) fn dequeue_target<I>(

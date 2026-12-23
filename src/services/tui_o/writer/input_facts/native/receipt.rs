@@ -37,6 +37,9 @@ pub(super) fn exact_hashes(body: &str) -> Vec<String> {
     hashes
 }
 pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact> {
+    if crate::services::tui_o::shadow::identity::record_is_compact_summary(value) {
+        return None;
+    }
     let (kind, row, body) = receipt_body(value)?;
     let hashes = exact_hashes(&body);
     let mut digest = Sha256::new();

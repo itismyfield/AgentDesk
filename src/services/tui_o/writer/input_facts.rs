@@ -9,7 +9,7 @@ use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
     Fingerprint, SourceCapture, observation::ObservationCapture,
 };
-use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
+use crate::services::tui_o::shadow::identity::{self, RecordFact, classify, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
@@ -18,6 +18,13 @@ use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd};
 
 pub mod native;
 mod queued;
+
+fn dequeue_text(value: &Value) -> Option<String> {
+    if identity::record_is_compact_summary(value) || identity::claude_turn_end(value) {
+        return None;
+    }
+    native::receipt_body(value).map(|(_, _, body)| body)
+}
 
 fn new_queue_tracker() -> queued::QueuedInputs {
     queued::QueuedInputs::default()
@@ -725,8 +732,10 @@ impl InputFacts {
             }
             let open = matches!(self.state, TurnState::Open { .. });
             let provider = self.binding.provider;
-            self.queued
-                .read(provider, &value, open, open && !was_open, range);
+            if provider == ShadowProvider::Claude {
+                self.queued
+                    .read(&value, open, open && !was_open, range, dequeue_text);
+            }
             #[cfg(all(any(test, feature = "test-support"), unix))]
             if let Some(records) = &mut self.native_records
                 && (classify_queued_record(&value).is_some() || self.events.len() > event_start)

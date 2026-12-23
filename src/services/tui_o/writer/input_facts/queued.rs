@@ -1,10 +1,8 @@
 //! Each queued input Claude received, kept until the native turn that ran it closes; only a record
 //! tied to that input by body, or Claude's own FIFO dequeue, moves it on.
 
-use super::native::{QueueRecord as Record, classify, dequeue_target, dequeue_text};
+use super::native::{QueueRecord as Record, classify, dequeue_target};
 use serde_json::Value;
-
-use crate::services::tui_o::shadow::ShadowProvider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -66,15 +64,12 @@ impl QueuedInputs {
     /// record opened the turn.
     pub(super) fn read(
         &mut self,
-        provider: ShadowProvider,
         value: &Value,
         open: bool,
         opened: bool,
         range: (u64, u64),
+        dequeue_text: impl FnOnce(&Value) -> Option<String>,
     ) {
-        if provider != ShadowProvider::Claude {
-            return;
-        }
         let prior = self.dequeue.take().filter(|(end, _)| *end == range.0);
         let record = classify(value);
         match record {
