@@ -35,7 +35,9 @@ SKILL_RULES = (
 )
 SKILL_PATTERNS = tuple((label, re.compile(pattern, re.IGNORECASE)) for label, pattern in SKILL_RULES)
 
-TREES = ("src", "crates", "scripts", "dashboard", "policies", "routines", "docs/e2e-continuous")
+TREES = ("src", "crates", "scripts", "dashboard", "policies", "routines", "tests", "docs")
+NON_UTF8_SAMPLES = frozenset(("tests/fixtures/relay_obligation/malformed_and_nonobject.jsonl",
+                               "tests/fixtures/relay_obligation/partial_line_multibyte.jsonl"))
 SINGLE_FILES = ("Makefile", "agentdesk.example.yaml")
 BINARY_SUFFIXES = frozenset((".gif", ".ico", ".jpg", ".jpeg", ".png", ".woff", ".woff2", ".ttf", ".webp"))
 USER_HOME = re.compile(r"(?:file://|(?<![\w./-]))(?:/(?:Users|home)/|/?[A-Z]:[\\/]+Users[\\/]+|/mnt/[a-z]/Users/)([\w][\w.-]*)", re.I)
@@ -192,7 +194,7 @@ def scan_portable(root: Path, paths: list[Path], private_terms: tuple) -> int:
         if relative.suffix.lower() in BINARY_SUFFIXES:
             continue
         try:
-            content = path.read_text(encoding="utf-8")
+            content = path.read_text(encoding="utf-8", errors="surrogateescape" if rel in NON_UTF8_SAMPLES else "strict")
             if "\0" in content:
                 raise ValueError("not text")
         except (OSError, UnicodeError, ValueError):

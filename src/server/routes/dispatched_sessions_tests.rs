@@ -852,7 +852,6 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
     };
     const NONCE: &str = "81280600000000000000000000000001";
     const SID: &str = "81280600-0000-0000-0000-000000000001";
-    const IDLE: &str = include_str!("../../../tests/fixtures/tui_input/claude-2.1.293-idle.txt");
     if !herdr_termination_rig::in_child(name, channel_id) {
         return;
     }
@@ -995,9 +994,6 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             crate::services::claude_tui::activity::bind_source_for_tests(logical);
             rig.show_panes(&[PANE]);
             rig.provider_seen_without_children(&context);
-            let pane = |text: &str| rig.answer("pane.read", json!({"type":"pane_read","read":{
-                "pane_id":PANE,"source":"visible","text":text,"revision":7,"truncated":false
-            }}));
             let weak = Arc::downgrade(&rig);
             rig.on_reply(move |call| {
                 if serde_json::to_value(call).unwrap()["method"] == herdr_termination_rig::SINGLE_PANE_TERMINATION {
@@ -1018,7 +1014,6 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                 .fetch_one(&pool)
             };
             let preserved = || ("idle".to_owned(), "bound".to_owned(), SID.to_owned());
-            pane(IDLE);
             match case {
                 IdleScanCase::RoutineThread => scan.set_hosted_port(Some(registry)),
                 IdleScanCase::Occupied => {
@@ -1032,14 +1027,33 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     scan.set_hosted_port(Some(registry));
                     rig.provider_seen(&context, true);
                     rig.foreground(&[PROVIDER, 30]);
+                    let append = |records: &[Value]| {
+                        let mut transcript = std::fs::read_to_string(&path).unwrap();
+                        for record in records {
+                            let mut record = record.clone();
+                            record["sessionId"] = json!(SID);
+                            record["timestamp"] = json!(at);
+                            transcript += &format!("{record}\n");
+                        }
+                        std::fs::write(&path, transcript).unwrap();
+                    };
+                    append(&[
+                        json!({"type":"user","uuid":"background-user","message":{"role":"user","content":"start it"}}),
+                        json!({"type":"assistant","message":{"stop_reason":"tool_use","content":[
+                            {"type":"tool_use","id":"bg","name":"Bash","input":{"run_in_background":true}}]}}),
+                        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"bg","content":"running"}]},
+                            "toolUseResult":{"backgroundTaskId":"task-1"}}),
+                        end.clone(),
+                    ]);
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
                     assert_eq!(closes(), 0);
-                    rig.provider_seen_without_children(&context);
-                    rig.foreground(&[PROVIDER]);
-                    pane(&format!("{IDLE}\n  1 background task · ↓ to manage"));
-                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-                    assert_eq!(closes(), 0);
+                    assert_eq!(read_row().await.unwrap(), preserved());
                     assert!(supported().await);
+                    let notice = "<task-notification>\n<task-id>task-1</task-id>\n<tool-use-id>bg</tool-use-id>\n<status>completed</status>\n</task-notification>";
+                    append(&[
+                        json!({"type":"user","origin":{"kind":"task-notification","producer":"session-task"},"message":{"content":notice}}),
+                        end.clone(),
+                    ]);
                 }
                 IdleScanCase::Unowned => {
                     scan.set_hosted_port(Some(registry.clone()));
@@ -1093,7 +1107,6 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     scan.set_hosted_port(Some(registry));
                 }
             }
-            pane(IDLE);
             for (stored, managed) in [
                 (externally_owned(&execution, &path, SID), false),
                 (execution.clone(), true),

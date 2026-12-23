@@ -142,7 +142,6 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
     let mut seed: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     seed["items"] = serde_json::json!([]);
-    seed["namespace"] = serde_json::json!(format!("claude/{}", fx.shared.token_hash));
     seed["terminal_identities"] = serde_json::json!([{
         "identity":{"primary":id(1, 700).get(),"queued_generation":7,
             "sources":[{"message_id":id(1, 700).get(),"queued_generation":7}]},
@@ -296,7 +295,7 @@ fn write_v2_file<const Q: usize, const R: usize, const S: usize>(
         .map(|held| json!({"identity":identity(held),"settled_at_ms":1}));
     let snapshot = json!({"version":2,"items":queued.iter().map(item).collect::<Vec<_>>(),
         "head_injection":null,"retained_inputs":retained.collect::<Vec<_>>(),
-        "terminal_identities":settled.collect::<Vec<_>>(),"namespace":fx.shared.token_hash});
+        "terminal_identities":settled.collect::<Vec<_>>(),"namespace":format!("claude/{}", fx.shared.token_hash)});
     std::fs::write(&path, snapshot.to_string()).unwrap();
     path
 }
@@ -723,14 +722,13 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
     let generation = crate::services::discord::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
+    let namespace = format!("claude/{}", fx.shared.token_hash);
     for reset in [false, true] {
         let logs = LogWriter::capture();
         let channel = ChannelId::new(if reset { 7_676_521 } else { 7_676_520 });
         let path = write_v2_queue(&fx, channel, id(1, 700));
         let a = fx.shared.mailbox(channel);
-        a.v2_adopt(path.clone(), fx.shared.token_hash.clone())
-            .await
-            .unwrap();
+        a.v2_adopt(path.clone(), namespace.clone()).await.unwrap();
         let expected = std::fs::read(&path).unwrap();
         if reset {
             std::fs::write(&path, "[]").unwrap();
@@ -738,9 +736,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             let b = ChannelMailboxRegistry::default();
             let b = b.handle(channel);
             assert!(!a.same_actor(&b));
-            b.v2_adopt(path.clone(), fx.shared.token_hash.clone())
-                .await
-                .unwrap();
+            b.v2_adopt(path.clone(), namespace.clone()).await.unwrap();
             let original = ingress::original(
                 &fx.provider,
                 channel,
@@ -823,7 +819,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
                 .collect();
             assert_eq!(
                 fields["namespace_sha256"],
-                hex::encode(Sha256::digest(fx.shared.token_hash.as_bytes()))
+                hex::encode(Sha256::digest(namespace.as_bytes()))
             );
             assert_eq!(
                 fields["path_sha256"],
