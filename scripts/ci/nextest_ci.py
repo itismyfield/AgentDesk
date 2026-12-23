@@ -40,7 +40,6 @@ PLAN_VERSION = 2
 WORKER_VERSION = 1
 VERDICT_VERSION = 1
 POLICY_VERSION = 1
-# Every plan warns this many days before a policy entry expires and fails the plan.
 POLICY_EXPIRY_WARNING_DAYS = 7
 MAX_WORKERS = 32
 # nextest starts one process per test; this per-test cost keeps zero-duration tests spread out.
@@ -60,11 +59,8 @@ RETRY_MODES = ("policy", "all-once")
 
 
 def _sha256_file(path):
-    digest = hashlib.sha256()
     with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def _canonical(value):
@@ -867,7 +863,6 @@ def cmd_base_diff(args):
     return 1 if missing else 0
 
 
-# The plan and JUnit readers that nextest_required reuses.
 _SELF = argparse.Namespace(load_plan=load_plan, _reported_cases=_reported_cases, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
                            classify=classify, lpt=lpt, audit_worker=audit_worker, load_universe=load_universe,
                            _sha256_file=_sha256_file)
