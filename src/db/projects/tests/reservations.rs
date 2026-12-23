@@ -275,7 +275,9 @@ async fn a_reservation_survives_an_added_parameter_choice_pg() {
     let mut updated = json!(&tool);
     updated["params"]["urgent"] = json!([true, false]);
     *tool = serde_json::from_value(updated).unwrap();
-    lab.take(reserved.id).await.unwrap();
+    let taken = lab.take(reserved.id).await.unwrap();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].id, reserved.id);
     lab.close().await;
 }
 

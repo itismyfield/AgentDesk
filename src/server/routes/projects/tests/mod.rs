@@ -437,10 +437,14 @@ async fn a_refused_save_leaves_the_revision_pg() {
         ("/stages/0/run", json!({"tool":"write","extra":true})),
     ] {
         let mut bad = save.clone();
+        let parameter = value.get("with").is_some();
         *bad["definition"].pointer_mut(field).unwrap() = value;
-        site.send("PUT", path, bad)
-            .await
-            .refused(422, "pipeline_invalid");
+        let refused = site.send("PUT", path, bad).await.refused(422, "pipeline_invalid");
+        if parameter {
+            assert_eq!(refused["context"]["problems"][0], json!({
+                "at":"stages.make.run.with", "code":"unknown_name", "detail":"extra"
+            }));
+        }
     }
     let mut bad = save.clone();
     bad["reason"] = json!(" ");

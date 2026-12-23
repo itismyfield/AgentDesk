@@ -561,10 +561,11 @@ Usage: `agentdesk config sync-mcp`
 
 Call any API endpoint (curl replacement)
 
-Usage: `agentdesk api <METHOD> <PATH> [BODY]`
+Usage: `agentdesk api [OPTIONS] <METHOD> <PATH> [BODY]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
+| `--agent <ID>` | `String` |  | Send this agent ID in X-Agent-Id |
 | `<METHOD>` | `String` |  | HTTP method (GET, POST, PATCH, PUT, DELETE) |
 | `<PATH>` | `String` |  | API path (e.g. /api/health) |
 | `[BODY]` | `String` |  | Optional JSON body |

@@ -10,12 +10,29 @@ pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, String> {
     request_json_at(base, "GET", path, None, Caller::Client)
 }
 
-pub(super) enum Caller<'a> {
+pub fn cmd_api(
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    agent: Option<&str>,
+) -> Result<(), String> {
+    let value = request_json_at(
+        &api_base(),
+        method,
+        path,
+        body,
+        Caller::Api(agent),
+    )?;
+    print_json(&value);
+    Ok(())
+}
+
+enum Caller<'a> {
     Client,
     Api(Option<&'a str>),
 }
 
-pub(super) fn request_json_at(
+fn request_json_at(
     base: &str,
     method: &str,
     path: &str,

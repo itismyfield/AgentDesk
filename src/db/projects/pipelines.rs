@@ -11,11 +11,8 @@ use super::{Project, conflict, invalid, lock, missing, revise, write};
 use crate::domain::pipeline::{Definition, Problem};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(
-    feature = "dashboard-ts",
-    derive(ts_rs::TS),
-    ts(rename = "PipelineRevision")
-)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineRevision"))]
 pub struct Revision {
     pub id: Uuid,
     pub project_id: String,
@@ -67,11 +64,8 @@ pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
 }
 
 #[derive(Serialize)]
-#[cfg_attr(
-    feature = "dashboard-ts",
-    derive(ts_rs::TS),
-    ts(rename = "PipelineSaveResponse")
-)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineSaveResponse"))]
 pub struct Saved {
     dry_run: bool,
     revision: i64,

@@ -4,6 +4,7 @@ use crate::config;
 use serde_json::Value;
 
 pub(super) mod transport;
+pub use transport::cmd_api;
 pub(crate) use transport::get_json_at;
 use transport::request_json;
 pub(crate) use transport::{LOCAL_POST_READ, get_local_with, post_local_with};
@@ -537,22 +538,6 @@ pub fn cmd_config_sync_mcp() -> Result<(), String> {
     }
 }
 
-pub fn cmd_api(
-    method: &str,
-    path: &str,
-    body: Option<&str>,
-    agent: Option<&str>,
-) -> Result<(), String> {
-    let value = transport::request_json_at(
-        &api_base(),
-        method,
-        path,
-        body,
-        transport::Caller::Api(agent),
-    )?;
-    print_json(&value);
-    Ok(())
-}
 
 /// `agentdesk deploy`
 ///
