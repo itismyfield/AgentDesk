@@ -99,8 +99,12 @@ pub(super) fn finish_translations(replay: &Replay<'_>, port: &impl LatePort) {
             let key = (c.ordinal, c.piece);
             let known = pending.as_ref().is_none_or(|p| p.contains(&key));
             let r = c.receipt.as_ref()?;
-            (known && r.bot == bot && c.translated_payload.is_none())
-                .then(|| ((key.0, key.1, c.payload.clone()), (r.message, c.body_offset)))
+            (known && r.bot == bot && c.translated_payload.is_none()).then(|| {
+                (
+                    (key.0, key.1, c.payload.clone()),
+                    (r.message, c.body_offset),
+                )
+            })
         })
         .collect();
     let edit_last = async move {
