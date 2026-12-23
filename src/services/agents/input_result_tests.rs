@@ -84,7 +84,7 @@ fn only_a_single_verified_result_record_is_a_final_answer() {
         |provider: Option<&str>, events: Value| final_answer_in("discord:1:2", provider, &events);
     assert_eq!(
         read(Some("antigravity"), json!([note, result("done")])),
-        Some(FinalAnswer {
+        Ok(FinalAnswer {
             text: "done".into(),
             boundary: json!({"turn_id": "discord:1:2", "result_event_index": 1}),
             source: "agy_terminal_result",
@@ -107,7 +107,7 @@ fn only_a_single_verified_result_record_is_a_final_answer() {
         (Some("antigravity"), json!({"kind": "result"})),
     ] {
         assert_eq!(
-            read(provider, events.clone()),
+            read(provider, events.clone()).ok(),
             None,
             "{provider:?} {events}"
         );
