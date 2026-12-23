@@ -11,7 +11,6 @@ pub enum Refusal {
     UnpredictableRender,
     NotReady,
     CaptureUnavailable,
-    GeometryChanged,
     WriterContended,
     SubmissionFence,
     Confirmation,
