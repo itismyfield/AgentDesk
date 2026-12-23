@@ -331,13 +331,15 @@ impl RoutineStore {
         let Some(placement) = self.run_placement(routine_id, None).await? else {
             return Ok(None);
         };
-        self.claim_placed_run_now(routine_id, &placement).await
+        self.claim_placed_run_now(routine_id, &placement, None)
+            .await
     }
 
     pub async fn claim_placed_run_now(
         &self,
         routine_id: &str,
         placement: &RunPlacement,
+        caller: Option<crate::services::session_forwarding::AuditCaller>,
     ) -> Result<Option<ClaimedRoutineRun>> {
         let mut tx = self.pool.begin().await?;
         let candidate: Option<RoutineClaimCandidate> = sqlx::query_as(
@@ -364,6 +366,32 @@ impl RoutineStore {
             None => None,
         };
 
+        if let (Some(run), Some(caller)) = (&claimed, caller) {
+            let snowflake = super::provider_choice::channel_snowflake;
+            let mut channel = run.discord_thread_id.as_deref().and_then(snowflake);
+            if let Some(agent) = run.agent_id.as_deref()
+                && (placement.execution_mode.as_deref() == Some("channel") || channel.is_none())
+            {
+                channel = crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
+                    .await?
+                    .and_then(|row| row.primary_channel())
+                    .as_deref()
+                    .and_then(snowflake);
+            }
+            let mut detail = json!({"routine_id":routine_id, "run_id":run.run_id});
+            let (entity, key) = if let Some(channel) = channel {
+                detail["channel_id"] = json!(channel.to_string());
+                ("channel", channel.to_string())
+            } else {
+                (
+                    "session",
+                    format!("routine:{routine_id}:run:{}", run.run_id),
+                )
+            };
+            let actor = caller.actor(&mut detail);
+            sqlx::query("INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail) VALUES ($1, $2, 'run_now', $3, $4)")
+                .bind(entity).bind(key).bind(actor).bind(detail).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(claimed)
     }

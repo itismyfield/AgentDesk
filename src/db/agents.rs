@@ -401,13 +401,20 @@ pub async fn load_agent_channel_bindings_pg(
     pool: &PgPool,
     agent_id: &str,
 ) -> Result<Option<AgentChannelBindings>, sqlx::Error> {
+    load_agent_channel_bindings_on(pool, agent_id).await
+}
+
+pub async fn load_agent_channel_bindings_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    agent_id: &str,
+) -> Result<Option<AgentChannelBindings>, sqlx::Error> {
     let row = sqlx::query(
         "SELECT provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
          FROM agents
          WHERE id = $1",
     )
     .bind(agent_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
 
     row.as_ref().map(AgentChannelBindings::from_row).transpose()
