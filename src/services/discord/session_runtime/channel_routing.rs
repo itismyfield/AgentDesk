@@ -567,6 +567,17 @@ pub async fn resolve_thread_parent(
     thread_parent_from_read(http, channel_id, read).await
 }
 
+pub async fn fallback_channel_name(
+    http: &Arc<serenity::Http>,
+    channel_id: ChannelId,
+) -> Option<String> {
+    if let Some((parent_id, parent_name)) = resolve_thread_parent(http, channel_id).await {
+        let parent_name = parent_name.unwrap_or_else(|| parent_id.get().to_string());
+        return Some(synthetic_thread_channel_name(&parent_name, channel_id));
+    }
+    resolve_channel_name(http, channel_id).await.ok().flatten()
+}
+
 /// Reuses the routing read from this provider's Discord client to record the relationship.
 pub async fn resolve_thread_parent_and_record(
     http: &Arc<serenity::Http>,

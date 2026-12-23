@@ -135,27 +135,8 @@ pub(in crate::services::discord) async fn fallback_channel_name_for_feature_togg
     ctx: Context<'_>,
     channel_id: serenity::ChannelId,
 ) -> Option<String> {
-    fallback_channel_name(&ctx.serenity_context().http, channel_id).await
-}
-
-pub(super) async fn fallback_channel_name(
-    http: &Arc<serenity::Http>,
-    channel_id: serenity::ChannelId,
-) -> Option<String> {
-    if let Some((parent_id, parent_name)) =
-        super::super::resolve_thread_parent(http, channel_id).await
-    {
-        let parent_name = parent_name.unwrap_or_else(|| parent_id.get().to_string());
-        return Some(super::super::synthetic_thread_channel_name(
-            &parent_name,
-            channel_id,
-        ));
-    }
-
-    super::super::session_runtime::resolve_channel_name(http, channel_id)
+    super::super::session_runtime::fallback_channel_name(&ctx.serenity_context().http, channel_id)
         .await
-        .ok()
-        .flatten()
 }
 
 pub(in crate::services::discord) async fn channel_fast_mode_setting(
