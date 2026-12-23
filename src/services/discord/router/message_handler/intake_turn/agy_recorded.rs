@@ -1338,11 +1338,19 @@ mod tests {
                 .unwrap();
             assert_eq!(receipt.turn_id, turn_id);
         }
-        let expected_delivery = ["recovered answer", "-# ✅ 완료"];
+        let delivered = sink.0.lock().unwrap().clone();
         if answered {
-            assert_eq!(*sink.0.lock().unwrap(), expected_delivery);
+            let [answer, footer] = delivered.as_slice() else {
+                panic!("expected one answer and one footer: {delivered:?}");
+            };
+            assert_eq!(answer, "recovered answer");
+            if source.is_some() {
+                crate::services::turn_summary_line::assert_completed_footer(footer);
+            } else {
+                assert_eq!(footer, "-# ✅ 완료");
+            }
         } else {
-            assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
+            assert_eq!(delivered, ["-# Antigravity 실행 실패"]);
         }
         assert!(idle_clear(root.path(), channel.get(), execution));
         crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
@@ -1398,7 +1406,7 @@ mod tests {
                 .await;
                 assert_eq!(outcome, IntakeExecution::ConsumedProtected);
                 assert!(notices.is_empty(), "{notices:?}");
-                assert_eq!(*sink.0.lock().unwrap(), expected_delivery);
+                assert_eq!(*sink.0.lock().unwrap(), delivered);
             }
             let next = MessageId::new(original.get() + 1);
             if restart_live.is_some() {
