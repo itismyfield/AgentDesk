@@ -70,6 +70,9 @@ def validate_target(config, rotation):
 def enqueue(config_path, request_id, head):
     """Queue one deploy request; a missing or switched-off config queues nothing."""
     try:
+        raw = json.loads(Path(config_path).read_text())
+        if isinstance(raw, dict) and raw.get("enabled") is False:
+            return {"status": "DISABLED"}
         config = load_config(config_path)
         if not config["enabled"]:
             return {"status": "DISABLED"}
