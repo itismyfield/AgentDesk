@@ -26,14 +26,7 @@ pub(in crate::services::discord) fn restore_model_overrides(
     }
 }
 
-pub(super) fn restored_fast_mode_enabled_channels_for_provider(
-    bot_settings: &DiscordBotSettings,
-    _provider: &ProviderKind,
-) -> Vec<ChannelId> {
-    restored_enabled_channels(&bot_settings.channel_fast_modes)
-}
-
-fn restored_enabled_channels(settings: &HashMap<String, bool>) -> Vec<ChannelId> {
+pub(super) fn restored_enabled_channels(settings: &HashMap<String, bool>) -> Vec<ChannelId> {
     let mut channels: Vec<ChannelId> = settings
         .iter()
         .filter_map(|(channel_id, enabled)| {
@@ -47,43 +40,16 @@ fn restored_enabled_channels(settings: &HashMap<String, bool>) -> Vec<ChannelId>
     channels
 }
 
-pub(super) fn restored_fast_mode_reset_entries(bot_settings: &DiscordBotSettings) -> Vec<String> {
-    let mut entries: Vec<String> = bot_settings
-        .channel_fast_mode_reset_pending
-        .iter()
-        .cloned()
-        .collect();
-    entries.sort_unstable();
-    entries
-}
-
-pub(super) fn restored_fast_mode_reset_channels(
-    bot_settings: &DiscordBotSettings,
-) -> Vec<ChannelId> {
-    let mut channels: Vec<ChannelId> = bot_settings
-        .channel_fast_mode_reset_pending
+pub(super) fn restored_fast_mode_resets(
+    settings: &DiscordBotSettings,
+) -> (dashmap::DashSet<String>, dashmap::DashSet<ChannelId>) {
+    let entries = &settings.channel_fast_mode_reset_pending;
+    let channels = entries
         .iter()
         .filter_map(|entry| {
-            let raw_channel_id = entry
-                .split_once(':')
-                .map(|(_, channel_id)| channel_id)
-                .unwrap_or(entry.as_str());
-            raw_channel_id.parse::<u64>().ok().map(ChannelId::new)
+            let id = entry.split_once(':').map_or(entry.as_str(), |(_, id)| id);
+            id.parse::<u64>().ok().map(ChannelId::new)
         })
         .collect();
-    channels.sort_unstable_by_key(|channel_id| channel_id.get());
-    channels.dedup_by_key(|channel_id| channel_id.get());
-    channels
-}
-
-pub(super) fn bootstrap_session_reset_pending_channels(
-    restored_model_overrides: &[(ChannelId, String)],
-    restored_fast_mode_reset_channels: &[ChannelId],
-) -> dashmap::DashSet<ChannelId> {
-    let _ = restored_model_overrides;
-    let set = dashmap::DashSet::new();
-    for channel_id in restored_fast_mode_reset_channels {
-        set.insert(*channel_id);
-    }
-    set
+    (entries.iter().cloned().collect(), channels)
 }

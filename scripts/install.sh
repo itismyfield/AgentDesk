@@ -186,7 +186,7 @@ sign_binary_with_fallback() {
     if [ -n "$old_signer" ]; then
       [ "$old_signer" = "$identity" ] || fail "Set AGENTDESK_CODESIGN_IDENTITY to the installed signing identity"
     else
-      printf '%s\n' "$details" | grep -qxF 'Signature=adhoc' ||
+      grep -qxF 'Signature=adhoc' <<< "$details" ||
         fail "Cannot classify the installed binary's signature"
     fi
   fi
@@ -205,7 +205,7 @@ sign_binary_with_fallback() {
       return 0
     fi
     if [ -z "$candidate_signer" ] && { [ -z "$identity" ] || [ "$identity" = "-" ]; } &&
-      printf '%s\n' "$details" | grep -qxF 'Signature=adhoc' &&
+      grep -qxF 'Signature=adhoc' <<< "$details" &&
       codesign -v --strict "$target" 2>/dev/null; then
       return 0
     fi
@@ -232,7 +232,7 @@ sign_binary_with_fallback() {
   candidate_signer=$(printf '%s\n' "$details" | sed -n 's/^Authority=//p' | head -1)
   [ "$candidate_id" = "$bundle_id" ] || fail "New signature identifier does not match AGENTDESK_BUNDLE_ID"
   if [ "$identity" = "-" ]; then
-    [ -z "$candidate_signer" ] && printf '%s\n' "$details" | grep -qxF 'Signature=adhoc' &&
+    [ -z "$candidate_signer" ] && grep -qxF 'Signature=adhoc' <<< "$details" &&
       codesign -v --strict "$target" 2>/dev/null || fail "Ad-hoc signature verification failed"
   else
     [ "$candidate_signer" = "$identity" ] &&
@@ -243,7 +243,7 @@ sign_binary_with_fallback() {
 
 verify_installer_developer_signature() {
   local target="$1" bundle_id="$2" details="$3"
-  printf '%s\n' "$details" | grep -Eq 'flags=0x[[:xdigit:]]+\(([^)]*,)?runtime[,)]' &&
+  grep -Eq 'flags=0x[[:xdigit:]]+\(([^)]*,)?runtime[,)]' <<< "$details" &&
     codesign -v --strict -R "=identifier \"$bundle_id\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$target" 2>/dev/null
 }
 

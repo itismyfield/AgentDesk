@@ -16,13 +16,7 @@ pub(super) async fn run_bot_start_gateway_runtime(
     provider: ProviderKind,
     provider_for_error: ProviderKind,
     provider_for_framework: ProviderKind,
-    startup_reconcile_remaining: Arc<std::sync::atomic::AtomicUsize>,
-    startup_doctor_started: Arc<std::sync::atomic::AtomicBool>,
-    health_registry: Arc<health::HealthRegistry>,
-    startup_reconcile_remaining_for_client_start: Arc<std::sync::atomic::AtomicUsize>,
-    startup_doctor_started_for_client_start: Arc<std::sync::atomic::AtomicBool>,
-    health_registry_for_client_start: Arc<health::HealthRegistry>,
-    api_port: u16,
+    reconcile: Arc<ReconcileBarrier>,
     shared: Arc<SharedData>,
     gateway_lease: Option<crate::db::postgres::AdvisoryLockLease>,
     gateway_waiter: Option<GatewayWaiterGuard>,
@@ -52,28 +46,23 @@ pub(super) async fn run_bot_start_gateway_runtime(
 
     let token_owned = token.to_string();
     let shared_clone = shared.clone();
+    let reconcile_for_setup = reconcile.clone();
 
     let slash_commands = run_bot_build_slash_commands();
     let framework = poise::Framework::builder()
         .options(run_bot_framework_options(slash_commands))
         .setup(move |ctx, _ready, framework| {
             let shared_for_migrate = shared_clone.clone();
-            let health_registry_for_setup = health_registry.clone();
             let provider_for_setup = provider_for_framework.clone();
-            let token_for_ready = token_owned.clone();
             Box::pin(run_bot_framework_setup(
                 ctx,
                 _ready,
                 framework,
                 shared_for_migrate,
                 shared_clone,
-                health_registry_for_setup,
                 provider_for_setup,
-                token_for_ready,
                 token_owned,
-                startup_reconcile_remaining,
-                startup_doctor_started,
-                api_port,
+                reconcile_for_setup,
             ))
         })
         .build();
@@ -119,10 +108,7 @@ pub(super) async fn run_bot_start_gateway_runtime(
         &provider_for_error,
         gateway_waiter,
         gateway_lease_task,
-        startup_reconcile_remaining_for_client_start,
-        startup_doctor_started_for_client_start,
-        health_registry_for_client_start,
-        api_port,
+        reconcile,
     )
     .await;
 }

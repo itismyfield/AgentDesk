@@ -30,9 +30,9 @@ INSTALLER_REFERENCE = re.compile(r'\binclude\s*!\s*\([^;]*?\)|#\[.*?\]', re.S)
 # Boot activation sites are pinned per function so unrelated edits elsewhere in a file pass;
 # "*" pins a whole file.
 PROTECTED = {
-    'src/cli/dcserver.rs': {'handle_dcserver': '2a1a61116c16b22770e572104e41a662bebf2cf9cd7f55025ec19d9b7a500e5e'},
-    'src/services/discord/runtime_bootstrap.rs': {'run_bot': '6891413bd074d87ef96be7d0aecbba96d7e90f1367c71fffeaaafaef9fe8fbba',
-        'start_standby_runtime': 'fe2e996b7e5fa48866d44cf039ba3d975dd5fbd15fceac68309f5db2b1cd3b6d'},
+    'src/cli/dcserver.rs': {'handle_dcserver': '3e19b76e70460c57697ced486fd5c2338502d783bbe04ade5ab81f4b8da1c383'},
+    'src/services/discord/runtime_bootstrap.rs': {'run_bot': '6b8ad8c1cf584ab155687317a6d0081ad23d16bd418b0fba2742fc2f7a3cbaef',
+        'start_standby_runtime': '780795f297daaf144c5c76aedaf3a0e0032949cdee6f859088950f6a7c101b78'},
     'src/services/discord/runtime_bootstrap/native_input.rs': {
         'prepare_native_boot': 'bd3b516b98501a9940ecacdaf7f6190ca42b5ff4509f857a76b51a9ba5efca2a'},
     'src/services/discord/tui_direct_pending_start/turn_retirement.rs': {'confirm_at_boot': '0fcb65b86d20e635dc528875e291f03a060e673ec12bc86484716ce831e4633a'},

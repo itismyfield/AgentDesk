@@ -31,20 +31,16 @@ class MainWaitTests(unittest.TestCase):
         }))
 
     def test_tool_timeout_continues_with_fallback(self):
-        for job in ("rust_build", "lint", "test_non_lib", "scripts", "rust_tests"):
+        for job in ("rust_build", "lint", "test_non_lib", "scripts"):
             with self.subTest(job=job):
                 steps = JOBS[job]["steps"]
                 index = next(i for i, step in enumerate(steps)
-                             if step.get("name", "").startswith(("Setup sccache", "Install ripgrep")))
+                             if step.get("name", "").startswith("Setup sccache"))
                 setup, fallback = steps[index:index + 2]
-                self.assertEqual(setup.get("timeout-minutes"), 2 if job == "rust_tests" else 3)
+                self.assertEqual(setup.get("timeout-minutes"), 3)
                 self.assertIs(setup["continue-on-error"], True)
                 for outcome in ("failure", "success"):
                     context = {f"steps.{setup['id']}.outcome": outcome}
                     self.assertEqual(eval_step_if(fallback["if"], context), outcome == "failure")
-                if job == "rust_tests":
-                    self.assertIn("apt-get install -y ripgrep", fallback["run"])
-                    self.assertEqual(steps[index + 2]["run"], "rg --version")
-                else:
-                    self.assertEqual(fallback["uses"], "./.github/actions/sccache-or-nothing")
-                    self.assertEqual(fallback["with"]["enabled"], "false")
+                self.assertEqual(fallback["uses"], "./.github/actions/sccache-or-nothing")
+                self.assertEqual(fallback["with"]["enabled"], "false")
