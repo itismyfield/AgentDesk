@@ -16,7 +16,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
-use super::AppState;
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
 use super::respond::{Reply, ok, strict_body};
 use crate::config::{Config, WorkspaceConfig};
@@ -31,35 +30,54 @@ use crate::services::routines::provider_choice::{
 
 pub type Body<T> = Result<Json<T>, JsonRejection>;
 
+#[derive(Clone)]
+pub struct Site {
+    pool: Option<PgPool>,
+    config: Arc<Config>,
+    dashboard: DashboardState,
+    node: String,
+}
+
+impl Site {
+    pub fn new(pool: Option<PgPool>, config: Arc<Config>, node: Option<String>) -> Self {
+        let dashboard = DashboardState::new(pool.clone(), config.discord.owner_id);
+        let node = node.unwrap_or_default();
+        Self {
+            pool,
+            config,
+            dashboard,
+            node,
+        }
+    }
+}
+
 pub struct Scope {
     pool: PgPool,
     config: Arc<Config>,
 }
 
-impl FromRequestParts<AppState> for Scope {
+impl FromRequestParts<Site> for Scope {
     type Rejection = AppError;
 
-    async fn from_request_parts(_: &mut Parts, state: &AppState) -> AppResult<Self> {
-        Ok(Self {
-            pool: state.database_pool()?.clone(),
-            config: crate::config::snapshot().unwrap_or_else(|| state.config.clone()),
-        })
+    async fn from_request_parts(_: &mut Parts, site: &Site) -> AppResult<Self> {
+        let pool = site.pool.clone();
+        let pool = pool.ok_or_else(|| AppError::database("postgres pool unavailable"))?;
+        let config = crate::config::snapshot().unwrap_or_else(|| site.config.clone());
+        Ok(Self { pool, config })
     }
 }
 
 pub struct Author(String);
 
-impl FromRequestParts<AppState> for Author {
+impl FromRequestParts<Site> for Author {
     type Rejection = AppError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
-        let owner = state.config.discord.owner_id;
-        let dashboard = DashboardState::new(state.pg_pool.clone(), owner);
-        match resolve(&dashboard, &parts.headers).await? {
+    async fn from_request_parts(parts: &mut Parts, site: &Site) -> AppResult<Self> {
+        match resolve(&site.dashboard, &parts.headers).await? {
             RequestActor::Agent(id) => Ok(Self(id)),
             RequestActor::User(user) => {
                 let Extension(origin): Extension<OriginRule> =
-                    Extension::from_request_parts(parts, state)
+                    Extension::from_request_parts(parts, site)
                         .await
                         .map_err(|error| AppError::internal(error.body_text()))?;
                 same_origin(&origin, &parts.headers)?;

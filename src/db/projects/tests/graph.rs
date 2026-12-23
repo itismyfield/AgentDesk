@@ -9,7 +9,8 @@ async fn a_dependency_in_another_project_is_refused_with_the_way_out_pg() {
     let sound = lab.add("audio", "sound", &[]).await.unwrap();
     let needs = json!({"depends_on": ["storyboard"]});
     let needs = needs.as_object().unwrap().clone();
-    let refused = items::patch(&lab.pool, &lab.workspaces, ("audio", "sound"), 1, needs, ME).await;
+    let refused =
+        control::patch(&lab.pool, &lab.workspaces, ("audio", "sound"), 1, needs, ME).await;
     let refused = refused.unwrap_err();
     assert_eq!(refused.status().as_u16(), 422);
     let body = refused.to_json_value();
@@ -60,7 +61,7 @@ async fn items_added_at_once_are_all_kept_and_wait_for_their_predecessor_pg() {
         assert_eq!(added.unwrap().status, ItemStatus::Waiting);
     }
     let cycle = json!({"depends_on": ["n00"]}).as_object().unwrap().clone();
-    let refused = items::patch(&lab.pool, &lab.workspaces, ("code", "first"), 1, cycle, ME).await;
+    let refused = control::patch(&lab.pool, &lab.workspaces, ("code", "first"), 1, cycle, ME).await;
     assert_eq!(reason(&refused.unwrap_err()), "dependency_cycle");
     assert!(lab.plan(first.uid).await.0.reserved.len() == 1);
     lab.finish(first.uid, "land", "", made(json!({"pr": 1})))
@@ -169,7 +170,7 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
         .await
         .unwrap();
     let body = json!({"body": "새 본문"}).as_object().unwrap().clone();
-    items::patch(&lab.pool, &lab.workspaces, ("doc", "a"), 1, body, ME)
+    control::patch(&lab.pool, &lab.workspaces, ("doc", "a"), 1, body, ME)
         .await
         .unwrap();
     let old = lab.view("doc", "a").await.item;
@@ -206,7 +207,7 @@ async fn a_predecessor_moved_along_stays_attached_in_either_uid_order_pg() {
         }
         let needs = json!({"depends_on": ["a"]}).as_object().unwrap().clone();
         let at = (&*from, "b");
-        items::patch(&lab.pool, &lab.workspaces, at, 1, needs, ME)
+        control::patch(&lab.pool, &lab.workspaces, at, 1, needs, ME)
             .await
             .unwrap();
         for dry_run in [true, false] {
@@ -240,7 +241,7 @@ async fn a_new_unmet_predecessor_takes_back_a_reservation_but_not_a_running_run_
             .as_object()
             .unwrap()
             .clone();
-        items::patch(&lab.pool, &lab.workspaces, ("film", id), 1, needs, ME)
+        control::patch(&lab.pool, &lab.workspaces, ("film", id), 1, needs, ME)
             .await
             .unwrap();
     }

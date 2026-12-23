@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::events::record;
-use super::{Project, conflict, invalid, lock, missing, write};
+use super::{Project, conflict, invalid, lock, missing, revise, write};
 use crate::domain::pipeline::{Definition, Problem};
 use crate::error::{AppError, AppResult};
 
@@ -29,28 +29,6 @@ pub fn refused(problems: Vec<Problem>) -> AppError {
 
 pub fn parse(source: &Value) -> AppResult<Definition> {
     Definition::parse(source).map_err(refused)
-}
-
-pub(super) async fn insert(
-    conn: &mut PgConnection,
-    project: &Project,
-    definition: &Value,
-    actor: &str,
-    reason: &str,
-) -> AppResult<()> {
-    sqlx::query(
-        "INSERT INTO project_pipeline_revisions (id, project_id, revision, definition, actor, reason)
-         VALUES ($1, $2, $3, $4, $5, $6)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(&project.id)
-    .bind(project.pipeline_revision)
-    .bind(definition)
-    .bind(actor)
-    .bind(reason)
-    .execute(conn)
-    .await?;
-    Ok(())
 }
 
 pub async fn get(conn: &mut PgConnection, project: &str, revision: i64) -> AppResult<Revision> {
@@ -108,7 +86,7 @@ pub async fn save(
         return Ok(project);
     }
     project.pipeline_revision += 1;
-    insert(&mut tx, &project, definition, actor, reason).await?;
+    revise(&mut tx, &project, definition, actor, reason).await?;
     write(&mut tx, &project).await?;
     let saved = json!({"revision": project.pipeline_revision, "reason": reason});
     record(&mut tx, project.at(), "pipeline_saved", actor, saved).await?;

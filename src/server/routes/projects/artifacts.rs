@@ -10,9 +10,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower_http::services::ServeFile;
 
-use super::super::AppState;
 use super::super::respond::{Reply, ok};
-use super::{Author, Scope};
+use super::{Author, Scope, Site};
 use crate::db::projects::{artifacts, conflict, invalid, missing};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::cluster::session_routing::worker_api_base_url_from_capabilities;
@@ -31,7 +30,7 @@ fn root() -> AppResult<std::path::PathBuf> {
 }
 
 pub async fn put(
-    State(state): State<AppState>,
+    State(site): State<Site>,
     scope: Scope,
     Author(_): Author,
     Query(named): Query<Named>,
@@ -46,7 +45,7 @@ pub async fn put(
             "이름과 Content-Type을 적으세요.",
         ));
     };
-    let node = state.cluster_instance_id.clone().unwrap_or_default();
+    let node = site.node.clone();
     let dir = root()?;
     std::fs::create_dir_all(&dir)?;
     let mut file = tempfile::NamedTempFile::new_in(&dir)?;
@@ -82,14 +81,14 @@ pub async fn put(
 }
 
 pub async fn get(
-    State(state): State<AppState>,
+    State(site): State<Site>,
     scope: Scope,
     Path(hash): Path<String>,
     request: Request,
 ) -> AppResult<Response> {
     let stored = artifacts::get(&scope.pool, &hash).await?;
     let stored = stored.ok_or_else(|| missing("artifact", &hash))?;
-    if state.cluster_instance_id.clone().unwrap_or_default() != stored.node_id {
+    if site.node != stored.node_id {
         let row =
             sqlx::query_scalar("SELECT capabilities FROM worker_nodes WHERE instance_id = $1");
         let row: Option<Value> = row

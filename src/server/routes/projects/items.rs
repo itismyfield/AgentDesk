@@ -49,7 +49,7 @@ pub async fn patch(
     let expected = body.expected_revision;
     let workspaces = &scope.config.workspaces;
     let (at, fields) = ((&*id, &*item), body.fields);
-    items::patch(&scope.pool, workspaces, at, expected, fields, &actor).await?;
+    control::patch(&scope.pool, workspaces, at, expected, fields, &actor).await?;
     Ok(ok(json!({"item": view(&scope, &id, &item).await?})))
 }
 

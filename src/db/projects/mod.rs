@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
 
 use crate::config::WorkspaceConfig;
 use crate::domain::pipeline::{Owner, Refusal};
@@ -242,6 +243,28 @@ async fn write(conn: &mut PgConnection, project: &Project) -> AppResult<()> {
     Ok(())
 }
 
+async fn revise(
+    conn: &mut PgConnection,
+    project: &Project,
+    definition: &Value,
+    actor: &str,
+    reason: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO project_pipeline_revisions (id, project_id, revision, definition, actor, reason)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&project.id)
+    .bind(project.pipeline_revision)
+    .bind(definition)
+    .bind(actor)
+    .bind(reason)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 fn valid(input: &ProjectInput) -> AppResult<()> {
     named(&input.id)?;
     if input.name.trim().is_empty() || !(1..=100).contains(&input.max_active_items) {
@@ -280,7 +303,7 @@ pub async fn create(
         .bind(Json(&project))
         .execute(&mut *tx)
         .await?;
-    pipelines::insert(&mut tx, &project, definition, actor, "create").await?;
+    revise(&mut tx, &project, definition, actor, "create").await?;
     record(
         &mut tx,
         project.at(),

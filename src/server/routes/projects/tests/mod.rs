@@ -70,7 +70,7 @@ impl Site {
             health_registry: None,
             cluster_instance_id: Some("here".into()),
         };
-        let app = domains::projects::router(state.clone()).with_state(state);
+        let app = domains::admin::router(state.clone()).with_state(state);
         Self {
             db,
             pool,

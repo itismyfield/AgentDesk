@@ -305,7 +305,6 @@ fn compose_api_router(state: AppState) -> ApiRouter {
         .merge(domains::agents::router(state.clone()))
         .merge(domains::ops::router(state.clone()))
         .merge(domains::integrations::router(state.clone()))
-        .merge(domains::projects::router(state.clone()))
         .merge(domains::admin::router(state))
 }
 

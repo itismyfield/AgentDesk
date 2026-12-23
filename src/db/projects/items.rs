@@ -8,11 +8,8 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::events::{Place, record};
-use super::{
-    Project, Workspaces, conflict, find, fresh, invalid, lock, missing, named, overlaid, pipelines,
-    runs,
-};
-use crate::domain::pipeline::{Criterion, Executor, ItemStatus, Spec};
+use super::{Project, conflict, find, invalid, lock, missing, named, pipelines};
+use crate::domain::pipeline::{Criterion, ItemStatus, Spec};
 use crate::error::{AppError, AppResult};
 use crate::utils::dag::{self, DagError};
 
@@ -283,7 +280,11 @@ pub(super) async fn followers(conn: &mut PgConnection, uid: Uuid) -> AppResult<V
     Ok(rows.bind(uid).fetch_all(conn).await?)
 }
 
-async fn valid(conn: &mut PgConnection, project: &Project, input: &ItemInput) -> AppResult<()> {
+pub(super) async fn valid(
+    conn: &mut PgConnection,
+    project: &Project,
+    input: &ItemInput,
+) -> AppResult<()> {
     named(&input.id)?;
     if input.title.trim().is_empty() {
         return Err(invalid("item_invalid", "제목이 있어야 합니다."));
@@ -348,44 +349,6 @@ pub async fn create(
     let mut items = locked(&mut tx, &item.project_id, &[item.uid]).await?;
     tx.commit().await?;
     Ok(items.remove(0))
-}
-
-pub async fn patch(
-    pool: &PgPool,
-    workspaces: &Workspaces,
-    (project, id): (&str, &str),
-    expected: i64,
-    patch: Map<String, Value>,
-    actor: &str,
-) -> AppResult<Item> {
-    let mut tx = pool.begin().await?;
-    let project = lock(&mut tx, project).await?;
-    project.editable()?;
-    let uid = uid(&mut tx, &project.id, id).await?;
-    let item = locked(&mut tx, &project.id, &[uid]).await?.remove(0);
-    fresh(expected, item.revision)?;
-    let changes = json!({"changes": patch, "pinned": item.pinned_spec.is_some()});
-    let rewired = patch.contains_key("depends_on");
-    let (input, mut next): (ItemInput, Item) = overlaid(&item, patch)?;
-    valid(&mut tx, &project, &input).await?;
-    if input.id != item.id {
-        return Err(invalid("item_invalid", "ID는 만든 뒤에 바꾸지 않습니다."));
-    }
-    if rewired {
-        depend(&mut tx, &item, true, &input.depends_on).await?;
-    }
-    next.revision += 1;
-    write(&mut tx, &next).await?;
-    record(&mut tx, item.at(), "item_changed", actor, changes).await?;
-    refresh(&mut tx, &[uid], actor).await?;
-    if rewired {
-        let mut open = runs::open(&mut tx, uid, true, workspaces).await?;
-        open.case.release(|run| run.executor == Executor::Decision);
-        open.save(&mut tx, actor).await?;
-    }
-    let next = locked(&mut tx, &project.id, &[uid]).await?.remove(0);
-    tx.commit().await?;
-    Ok(next)
 }
 
 pub async fn all(conn: &mut PgConnection, project: &str, id: Option<&str>) -> AppResult<Vec<Item>> {

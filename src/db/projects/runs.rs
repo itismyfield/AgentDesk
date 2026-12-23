@@ -10,8 +10,8 @@ use uuid::Uuid;
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::{
-    Control, Project, ProjectStatus, StopMode, Workspaces, conflict, control, find, invalid, lock,
-    missing, pipelines, share, write,
+    Control, Project, ProjectStatus, StopMode, Workspaces, conflict, find, invalid, lock, missing,
+    pipelines, share, write,
 };
 use crate::config::WorkspaceConfig;
 use crate::domain::pipeline::{
@@ -460,8 +460,41 @@ pub async fn change<T>(
     let plan = open.replan(NO_SEAT);
     open.save(&mut tx, actor).await?;
     tx.commit().await?;
-    control::close_down(pool, &open.project.id).await?;
+    close_down(pool, &open.project.id).await?;
     Ok((done, plan))
+}
+
+pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> AppResult<Vec<Uuid>> {
+    let rows = sqlx::query_scalar(
+        "SELECT uid FROM project_items i WHERE project_id = $1 AND EXISTS (
+             SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
+         ORDER BY uid",
+    );
+    Ok(rows.bind(project).fetch_all(conn).await?)
+}
+
+pub async fn close_down(pool: &PgPool, id: &str) -> AppResult<()> {
+    let project = find(&mut *pool.acquire().await?, id).await?;
+    if project.control != Control::Stopping {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    let mut project = lock(&mut tx, id).await?;
+    if project.control != Control::Stopping || !busy(&mut tx, id).await?.is_empty() {
+        return Ok(());
+    }
+    project.control = Control::Stopped;
+    write(&mut tx, &project).await?;
+    record(
+        &mut tx,
+        project.at(),
+        "project_stopped",
+        "server",
+        json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 async fn item_of(pool: &PgPool, run: Uuid) -> AppResult<Uuid> {

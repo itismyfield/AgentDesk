@@ -834,7 +834,7 @@ pub fn validate_config(config: &Config) -> Result<()> {
     writer.validate_remote_agents(config)?;
     config.cluster.runtime_profile.validate(&config.cluster)?;
     session_hosts::validate(config)?;
-    workspaces::validate(config)?;
+    workspaces::validate(&config.projects, &config.workspaces)?;
     config.onboarding.warn_invalid_rules();
     transcript_homes::warn_unusable_transcript_homes(config);
     Ok(())
