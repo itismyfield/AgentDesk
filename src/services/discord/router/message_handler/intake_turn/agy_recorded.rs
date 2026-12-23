@@ -573,20 +573,9 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delivery_pg() {
-        Box::pin(recorded_sealed_exit(
-            true,
-            Some(100_000_833_900_004),
-            None,
-            None,
-        ))
-        .await;
-        Box::pin(recorded_sealed_exit(
-            true,
-            Some(http_id("acp-http-steer")),
-            None,
-            None,
-        ))
-        .await;
+        for id in [100_000_833_900_004, http_id("acp-http-steer")] {
+            Box::pin(recorded_sealed_exit(true, Some(id), None, None)).await;
+        }
     }
 
     fn http_id(origin: &str) -> u64 {
@@ -1395,7 +1384,7 @@ mod tests {
             assert!(crate::services::agy_acp::recorded_steering::active(channel.get()).is_none());
             if restart {
                 let (outcome, notices) =
-                    reenter(&shared, root.path(), &gate, (channel, original), logical).await;
+                    Box::pin(reenter(&shared, root.path(), &gate, (channel, original), logical)).await;
                 assert_eq!(outcome, IntakeExecution::ConsumedProtected);
                 assert!(notices.is_empty(), "{notices:?}");
                 assert_eq!(*sink.0.lock().unwrap(), expected_delivery);
