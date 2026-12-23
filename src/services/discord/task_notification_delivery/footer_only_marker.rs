@@ -31,9 +31,8 @@ impl TaskCardEvent {
             .join(" ");
         let summary = super::clean_line(&summary);
         let (icon, detail) = card::notice_title(&status, &summary);
-        let content = format!("-# {icon} {}", card::sanitize_oneline(&detail));
         prepend_inline_operational_alert_origin(&card::truncate_chars_ascii(
-            &content,
+            &format!("-# {icon} {}", card::sanitize_oneline(&detail)),
             FOOTER_ONLY_MARKER_DETAIL_LIMIT,
         ))
     }

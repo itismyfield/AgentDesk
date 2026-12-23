@@ -5,7 +5,6 @@ use super::injected_prompt_policy::{
 };
 use super::input_notice_memo;
 use super::observed_prompt_decision::observed_prompt_decision_with;
-use crate::services::tui_prompt_dedupe::starts_with_xmlish_tag;
 
 /// Shares the live human-only policy and renderer with transcript projections.
 pub fn input_notice_content(prompt: &str) -> Option<String> {
@@ -14,7 +13,7 @@ pub fn input_notice_content(prompt: &str) -> Option<String> {
         let decision = observed_prompt_decision_with(prompt, class);
         (decision.injected_class.is_human_active_turn()
             && !decision.local_only_slash
-            && !starts_with_xmlish_tag(prompt, "agent-message"))
+            && !injected_prompt_policy::is_agent_message_prompt(prompt))
         .then(|| input_notice_line(prompt))
     })
 }
