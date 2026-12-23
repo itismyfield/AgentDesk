@@ -92,6 +92,7 @@ impl ClearRig {
     }
     fn run(&self, native: &str, sent: &Cell<usize>) -> InputRun {
         composer::when_idle(
+            true,
             &self.rig.session,
             &self.path(native),
             || {

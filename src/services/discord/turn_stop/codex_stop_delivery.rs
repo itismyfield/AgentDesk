@@ -1,5 +1,4 @@
-use std::io::{BufRead, Seek};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8,126 +7,22 @@ use super::codex_stop_delivery_hook_test_support as test_hooks;
 
 use super::claude_stop_delivery::{
     ClaudeStopDeliveryReservation, ClaudeStopTurnIdentity, ClaudeTuiInterruptPhase,
-    claude_tui_stop_pane_evidence,
 };
 
 use super::claude_stop_foreground::{ForegroundEvidence, send_escape};
+use super::codex_stop_verdict::CodexStopTurnIdentity;
+pub use super::codex_stop_verdict::HerdrNotSent;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::agents::turn::AgentHerdrStop;
 use crate::services::provider::cancel_token_claude_interrupt::{
-    ClaudeInterruptDeliveryGuard, HerdrSubmission, HerdrTurnStart, LateStop, herdr_cancel_enabled,
+    ClaudeInterruptDeliveryGuard, HerdrSubmission, LateStop, herdr_cancel_enabled,
     herdr_stop_settlement_available,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::{
     self, HerdrMutation, HerdrTarget, HostMutation, HostSessionRef,
 };
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct CodexStopTurnIdentity {
-    path: PathBuf,
-    file: (u64, u64),
-    started_at: u64,
-    turn_id: String,
-}
-
-impl CodexStopTurnIdentity {
-    fn observe(path: &Path) -> Result<Option<Self>, ()> {
-        match Self::scan(path, true) {
-            Some(None) => Self::scan(path, false).ok_or(()),
-            scanned => scanned.ok_or(()),
-        }
-    }
-
-    fn scan(path: &Path, tail: bool) -> Option<Option<Self>> {
-        let mut file = std::fs::File::open(path).ok()?;
-        let meta = file.metadata().ok()?;
-        #[cfg(unix)]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino())
-        };
-        #[cfg(not(unix))]
-        let identity = (
-            meta.created()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_nanos()
-                .try_into()
-                .ok()?,
-            0,
-        );
-        let start = match tail {
-            true => meta.len().saturating_sub(256 * 1024),
-            false => 0,
-        };
-        file.seek(std::io::SeekFrom::Start(start)).ok()?;
-        let mut reader = std::io::BufReader::new(file);
-        let (mut line, mut offset, mut active) = (String::new(), start, None::<Self>);
-        if start > 0 {
-            offset += reader.read_line(&mut line).ok()? as u64;
-        }
-        loop {
-            line.clear();
-            let position = offset;
-            let read = reader.read_line(&mut line).ok()?;
-            if read == 0 {
-                return Some(active);
-            }
-            offset += read as u64;
-            if !line.ends_with('\n') {
-                return None;
-            }
-            let record: serde_json::Value = serde_json::from_str(&line).ok()?;
-            if record["type"].as_str() != Some("event_msg") {
-                continue;
-            }
-            let payload = &record["payload"];
-            match payload["type"].as_str() {
-                Some("task_started") => {
-                    let id = payload["turn_id"].as_str().filter(|id| !id.is_empty())?;
-                    active = Some(Self {
-                        path: path.to_owned(),
-                        file: identity,
-                        started_at: position,
-                        turn_id: id.to_owned(),
-                    });
-                }
-                Some("task_complete" | "turn_aborted") => {
-                    if payload["turn_id"].as_str().is_none()
-                        || active.as_ref().is_some_and(|turn| {
-                            payload["turn_id"].as_str() == Some(turn.turn_id.as_str())
-                        })
-                    {
-                        active = None;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn is_own(&self, start: &HerdrTurnStart, seen: Option<&str>) -> Result<(), HerdrNotSent> {
-        use crate::services::provider::cancel_token_claude_interrupt::OwnTurnRead;
-        if self.path != start.source
-            || start.file.is_some_and(|file| file != self.file)
-            || self.started_at < start.offset
-        {
-            return Err(HerdrNotSent::Identity);
-        }
-        let own = start.codex_own_turn().map_err(|read| match read {
-            OwnTurnRead::Foreign => HerdrNotSent::Identity,
-            OwnTurnRead::Unreadable | OwnTurnRead::NotYet => unobserved(),
-        })?;
-        let rewritten = seen.is_some_and(|seen| seen != own.turn_id);
-        if own.started_at != self.started_at || rewritten {
-            return Err(HerdrNotSent::Identity);
-        }
-        Ok(())
-    }
-}
 
 fn source_matches(
     channel: u64,
@@ -159,9 +54,6 @@ fn source_matches(
         && crate::services::tui_o::shadow::capture::file_identity(&meta) == (source.dev, source.ino)
 }
 
-#[path = "codex_stop_idle_evidence.rs"]
-mod idle_evidence;
-
 enum TurnIdentity {
     Claude(Box<ClaudeStopTurnIdentity>),
     Codex(CodexStopTurnIdentity),
@@ -183,9 +75,7 @@ impl TurnIdentity {
     fn current(&self) -> bool {
         match self {
             Self::Claude(identity) => identity.still_current(),
-            Self::Codex(identity) => {
-                matches!(CodexStopTurnIdentity::observe(&identity.path), Ok(Some(now)) if now == *identity)
-            }
+            Self::Codex(identity) => identity.current().is_ok(),
         }
     }
 }
@@ -284,22 +174,58 @@ pub(super) async fn stop_restarted(
         if !current() {
             return RestartedStop::Refused;
         }
+        let codex_verdict = || -> Result<(), RestartedStop> {
+            let TurnIdentity::Codex(turn) = &identity else {
+                return Err(RestartedStop::Refused);
+            };
+            let ctx = crate::services::tui_prompt_dedupe::binding_context::execution_context(
+                "codex", &nonce,
+            )
+            .map_err(|_| RestartedStop::Refused)?;
+            if ctx.tmux_session != logical
+                || ctx.channel_id != Some(id)
+                || ctx.owner_runtime_root != record.owner.runtime_root
+                || turn.started_time.is_none_or(|at| at < ctx.created_at)
+            {
+                return Err(RestartedStop::Refused);
+            }
+            if target
+                .capture_ansi(-160)
+                .is_some_and(|screen| crate::services::codex_tui::input::herdr_stop_modal(&screen))
+            {
+                return Err(RestartedStop::Refused);
+            }
+            if matches!(target.provider_absent(), Ok(true)) {
+                return Err(RestartedStop::Idle);
+            }
+            let now = turn.current().map_err(|reason| match reason {
+                HerdrNotSent::Idle => RestartedStop::Idle,
+                _ => RestartedStop::Refused,
+            })?;
+            if now.stopped(&nonce) {
+                return Err(RestartedStop::Idle);
+            }
+            Ok(())
+        };
+        let foreground = (provider == ProviderKind::Claude)
+            .then(|| ForegroundEvidence::observe(&logical, path, Some(&nonce), Some(&binding)));
         let active = match provider {
             ProviderKind::Claude => {
-                let evidence =
-                    ForegroundEvidence::observe(&logical, path, Some(&nonce), Some(&binding));
-                let screen = target.capture(-160);
-                match evidence.phase(screen.as_deref()) {
-                    ClaudeTuiInterruptPhase::PromptReady if screen.is_some() && current() => {
+                let Some(evidence) = foreground.as_ref() else {
+                    return RestartedStop::Refused;
+                };
+                match evidence.phase() {
+                    ClaudeTuiInterruptPhase::PromptReady if current() => {
                         return RestartedStop::Idle;
                     }
                     ClaudeTuiInterruptPhase::ActiveGeneration => true,
                     _ => false,
                 }
             }
-            ProviderKind::Codex => target.capture_ansi(-160).is_some_and(|screen| {
-                crate::services::codex_tui::input::herdr_turn_in_progress(&screen)
-            }),
+            ProviderKind::Codex => match codex_verdict() {
+                Ok(()) => true,
+                Err(verdict) => return verdict,
+            },
             _ => false,
         };
         if !active
@@ -309,9 +235,29 @@ pub(super) async fn stop_restarted(
         {
             return RestartedStop::Refused;
         }
-        if !current() || !herdr_cancel_enabled() {
+        if !source_matches(id, &logical, &nonce, &provider, path)
+            || (provider != ProviderKind::Codex && !identity.current())
+            || !herdr_cancel_enabled()
+            || foreground
+                .as_ref()
+                .is_some_and(|evidence| !evidence.still_active(&logical, path, Some(&nonce)))
+        {
             target.discard_pin();
             return RestartedStop::Refused;
+        }
+        if provider == ProviderKind::Codex {
+            #[cfg(all(any(test, feature = "test-support"), unix))]
+            if let Some(action) = test_hooks::AFTER_CODEX_PIN.lock().unwrap().take() {
+                action();
+            }
+            if let Err(verdict) = codex_verdict() {
+                target.discard_pin();
+                return verdict;
+            }
+            if !source_matches(id, &logical, &nonce, &provider, path) {
+                target.discard_pin();
+                return RestartedStop::Refused;
+            }
         }
         RestartedStop::Observed(matches!(
             send_escape(
@@ -323,25 +269,6 @@ pub(super) async fn stop_restarted(
     })
     .await;
     sent.unwrap_or(RestartedStop::Refused)
-}
-
-fn unobserved() -> HerdrNotSent {
-    HerdrNotSent::Unobserved
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HerdrNotSent {
-    Idle,
-    Unobserved,
-    Pending,
-    Generation,
-    Identity,
-    Holder,
-    Gate,
-    SwitchOff,
-    Duplicate,
-    NotAdmitted,
-    SettlementUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,25 +354,6 @@ pub struct StopObservation {
     pub delivery: &'static str,
     pub reason: Option<&'static str>,
     pub settlement: Option<&'static str>,
-}
-
-impl HerdrNotSent {
-    pub fn reason(self) -> &'static str {
-        use HerdrNotSent::*;
-        match self {
-            Idle => "idle",
-            Unobserved => "unobserved",
-            Pending => "pending",
-            Generation => "generation",
-            Identity => "identity",
-            Holder => "holder",
-            Gate => "gate",
-            SwitchOff => "switch_off",
-            Duplicate => "duplicate",
-            NotAdmitted => "not_admitted",
-            SettlementUnavailable => "settlement_unavailable",
-        }
-    }
 }
 
 impl HerdrStop {
@@ -582,10 +490,20 @@ pub(super) async fn herdr_command_stop_on_row(
         Some(_) if admitted.already_stopping => HerdrStop::AlreadyRequested,
         Some(token) => HerdrStop::Requested(match shared.pg_pool.as_ref() {
             Some(pool) => match interrupt_herdr_on_row(pool, &token, provider, expected).await {
-                HerdrDelivery::NotSent(HerdrNotSent::Pending) => {
+                delivery
+                    if delivery == HerdrDelivery::NotSent(HerdrNotSent::Pending)
+                        || (*provider == ProviderKind::Codex
+                            && delivery == HerdrDelivery::NotSent(HerdrNotSent::Unobserved)) =>
+                {
                     #[cfg(all(any(test, feature = "test-support"), unix))]
                     test_hooks::before_late_stop().await;
-                    late_stop(shared, pool, &token, provider, channel, expected).await
+                    let retried =
+                        late_stop(shared, pool, &token, provider, channel, expected).await;
+                    if retried == HerdrDelivery::NotSent(HerdrNotSent::Pending) {
+                        delivery
+                    } else {
+                        retried
+                    }
                 }
                 delivery => delivery,
             },
@@ -703,6 +621,10 @@ impl LateRun {
             let previous =
                 crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE
                     .replace(self.enabled);
+            let after = token
+                .herdr_interrupt_state()
+                .and_then(|state| state.seen_progress())
+                .unwrap_or(0);
             let attempt = late_attempt(
                 &shared,
                 &self.pool,
@@ -723,7 +645,6 @@ impl LateRun {
             if retries(delivery)
                 && let Some(state) = token.herdr_interrupt_state()
             {
-                let after = state.seen_progress().unwrap_or(0);
                 state.retry_late_stop(self.clone().into_stop(), after);
             }
         })
@@ -873,7 +794,6 @@ fn deliver(
     attempted: &AtomicBool,
 ) -> HerdrDelivery {
     use HerdrNotSent::*;
-    let idle = std::cell::Cell::new(None);
     let unread = std::cell::Cell::new("");
     let attempt = || -> Result<HerdrDelivery, HerdrNotSent> {
         let held = || holder(channel);
@@ -888,18 +808,36 @@ fn deliver(
             return Err(Identity);
         }
         let identity = match TurnIdentity::capture(provider, &binding.output_path) {
-            Ok(identity) => Some(identity.ok_or(Idle)?),
+            Ok(Some(identity)) => Some(identity),
+            Ok(None) if *provider == ProviderKind::Codex => {
+                use crate::services::provider::cancel_token_claude_interrupt::OwnTurnRead;
+                let start = state.turn_start.get().ok_or(Pending)?;
+                if start.execution_nonce != nonce {
+                    return Err(Identity);
+                }
+                return Err(match start.codex_own_turn() {
+                    Ok(_) => Idle,
+                    Err(OwnTurnRead::NotYet) => Pending,
+                    Err(OwnTurnRead::Foreign) => Identity,
+                    Err(OwnTurnRead::Unreadable) => Unobserved,
+                });
+            }
+            Ok(None) => return Err(Idle),
             Err(()) => {
                 unread.set("turn_identity");
                 if !matches!(provider, ProviderKind::Claude) {
-                    return Err(unobserved());
+                    return Err(HerdrNotSent::Unobserved);
                 }
                 None
             }
         };
         if let Some(TurnIdentity::Codex(turn)) = &identity {
             let seen = state.seen_turn_id();
-            let own = turn.is_own(state.turn_start.get().ok_or(Pending)?, seen.as_deref());
+            let start = state.turn_start.get().ok_or(Pending)?;
+            if start.execution_nonce != nonce {
+                return Err(Identity);
+            }
+            let own = turn.is_own(start, seen.as_deref());
             own.inspect_err(|_| unread.set("own_turn"))?;
         }
         let identity_current = || identity.as_ref().is_none_or(TurnIdentity::current);
@@ -929,57 +867,64 @@ fn deliver(
             let current =
                 crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(logical)
                     .ok_or(Pending)?;
-            if current.output_path != binding.output_path || !identity_current() {
+            if current.output_path != binding.output_path
+                || (!matches!(provider, ProviderKind::Codex) && !identity_current())
+            {
                 return Err(Identity);
             }
             match provider {
                 ProviderKind::Claude => {
-                    let screen = target.capture(-160).ok_or_else(|| {
-                        unread.set(match identity {
-                            Some(_) => "screen",
-                            None => "turn_identity+screen",
-                        });
-                        unobserved()
-                    })?;
                     let evidence = foreground.as_ref().ok_or(Unobserved)?;
-                    let phase = evidence.phase(Some(&screen));
+                    let phase = evidence.phase();
                     if phase != ClaudeTuiInterruptPhase::ActiveGeneration {
-                        if identity.is_none() {
-                            return Err(unobserved());
-                        }
-                        let (ready, active) = claude_tui_stop_pane_evidence(&screen);
-                        idle.set(Some(idle_evidence::IdleEvidence::new(
-                            token,
-                            provider,
-                            (channel, logical.as_str(), nonce),
-                            (&binding, &current),
-                            (evidence.foreground(), ready, active),
-                            phase,
-                            &screen,
-                        )));
-                        return Err(Idle);
+                        return Err(if identity.is_none() { Unobserved } else { Idle });
                     }
                 }
                 ProviderKind::Codex => {
-                    let screen = target.capture_ansi(-160).ok_or_else(|| {
-                        unread.set("screen");
-                        unobserved()
-                    })?;
-                    if !crate::services::codex_tui::input::herdr_turn_in_progress(&screen) {
+                    let Some(TurnIdentity::Codex(turn)) = &identity else {
+                        return Err(Unobserved);
+                    };
+                    if matches!(target.provider_absent(), Ok(true)) {
                         return Err(Idle);
+                    }
+                    turn.recheck(nonce)?;
+                    if target.capture_ansi(-160).is_some_and(|screen| {
+                        crate::services::codex_tui::input::herdr_stop_modal(&screen)
+                    }) {
+                        return Err(Unobserved);
                     }
                 }
                 _ => return Err(NotAdmitted),
             }
             target.pin(HerdrMutation::Cancel).map_err(|_| Gate)?;
-            if !identity_current()
-                || !source_current()
+            if !source_current()
+                || (!matches!(provider, ProviderKind::Codex) && !identity_current())
                 || foreground.as_ref().is_some_and(|evidence| {
                     !evidence.still_active(logical, &binding.output_path, Some(nonce))
                 })
             {
                 target.discard_pin();
                 return Err(Identity);
+            }
+            if let Some(TurnIdentity::Codex(turn)) = &identity {
+                #[cfg(all(any(test, feature = "test-support"), unix))]
+                if let Some(action) = test_hooks::AFTER_CODEX_PIN.lock().unwrap().take() {
+                    action();
+                }
+                if target.capture_ansi(-160).is_some_and(|screen| {
+                    crate::services::codex_tui::input::herdr_stop_modal(&screen)
+                }) {
+                    target.discard_pin();
+                    return Err(Unobserved);
+                }
+                if let Err(reason) = turn.recheck(nonce) {
+                    target.discard_pin();
+                    return Err(reason);
+                }
+                if !source_current() {
+                    target.discard_pin();
+                    return Err(Identity);
+                }
             }
             if !held() {
                 target.discard_pin();
@@ -1029,11 +974,6 @@ fn deliver(
         }
     };
     let result = attempt();
-    if result == Err(Idle)
-        && let Some(evidence) = idle.take()
-    {
-        evidence.emit();
-    }
     if result == Err(Unobserved) {
         tracing::info!(
             event = "herdr_stop_unobserved",

@@ -122,7 +122,7 @@ impl BusyOperation {
                     observation: None,
                 };
                 (
-                    Box::new(move |request| adapter.submit(request)),
+                    Box::new(move |request| adapter.submit(request, true)),
                     Some("herdr"),
                 )
             }
@@ -271,7 +271,7 @@ impl BusyObservation {
         self
     }
 
-    pub fn prepare_busy(&self) -> BusyOperation {
+    pub fn prepare_busy(&self, person: bool) -> BusyOperation {
         let Some(context) = self.context.as_ref() else {
             return BusyOperation::new(InputTarget::Refused(InputRefusal::Unknown), None);
         };
@@ -281,7 +281,7 @@ impl BusyObservation {
             observation: Some(self.clone()),
         };
         BusyOperation {
-            submit: Box::new(move |request| adapter.submit(request)),
+            submit: Box::new(move |request| adapter.submit(request, person)),
             host_tag: Some("herdr"),
         }
     }
