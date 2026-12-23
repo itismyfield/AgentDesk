@@ -290,7 +290,10 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     append(&path, &row("next-answer", "next answer"));
     polls(3).await;
-    assert_eq!(harness.port.posts(), [SAFETY_CLASSIFIER_NOTICE, "next answer"]);
+    assert_eq!(
+        harness.port.posts(),
+        [SAFETY_CLASSIFIER_NOTICE, "next answer"]
+    );
     assert!(harness.alarms.taken().is_empty());
     halt(stop, task).await;
 }
