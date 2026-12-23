@@ -333,6 +333,13 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
                 Admission::Accepted(ticket)
             );
         });
+        use crate::services::discord::pg_wakeup::{Topic, subscribe};
+        let mut wake = subscribe(&fx.pool, Topic::PresenceUnbound);
+        fx.rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), wake.changed())
+                .await
+                .unwrap();
+        });
         let woke = wakes::owner_wakes(channel);
         reconnect_restarted_herdr_with_shared(&shared, &provider);
         let pending = reconnect_counts();
@@ -375,11 +382,18 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
         reconnect_restarted_herdr_with_shared(&shared, &provider);
         assert_eq!(wakes::owner_wakes(channel), woke + 1);
-        thread_host::record_judged(
-            CHANNEL,
-            &crate::services::provider::ProviderKind::Claude,
+        fx.rt.block_on(crate::services::turn_host::for_turn(
             None,
-        );
+            &provider,
+            CHANNEL,
+            Some(&session_key(&fx.owner)),
+        ));
+        assert!(!thread_host::runs_herdr(CHANNEL));
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        assert!(thread_host::runs_herdr(CHANNEL));
+        assert_eq!(wakes::owner_wakes(channel), woke + 2);
+        assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
+        thread_host::record_judged(CHANNEL, &provider, None);
         assert_eq!(fx.rig.sends(), prompt_sends());
     }
 }
