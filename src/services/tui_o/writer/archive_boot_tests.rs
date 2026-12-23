@@ -318,6 +318,9 @@ async fn an_async_message_captured_before_the_upgrade_settles_without_a_late_pos
         let log = IdleLog::start();
         let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings.clone());
         assert_eq!(log.after_settling().await, Vec::<String>::new());
+        append(&path, &old);
+        polls(3).await;
+        assert_eq!(h.alarms.taken(), []);
         halt(stop, task).await;
         assert_eq!(message_posts(&h), Vec::<String>::new());
     }
