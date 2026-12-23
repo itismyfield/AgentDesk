@@ -334,7 +334,7 @@ impl SourceSpool {
         (range.start < range.end && range.end <= segment.end).then_some(segment)
     }
 
-    fn certify(
+    pub(super) fn certify(
         &self,
         (bind_seq, owed_from, projection): ReplayScope,
         holes: &[Range<u64>],
@@ -354,6 +354,10 @@ impl SourceSpool {
             && proof.scope() == (bind_seq, owed_from, projection)
             && proof.captured_through == self.cursor.captured_through
             && proof.open_holes.iter().map(|h| &h.source_range).eq(&holes)
+            && self
+                .spool_tip
+                .as_ref()
+                .is_some_and(|tip| proof.manifest(tip.manifest.start) == Some(&tip.manifest))
         {
             return Ok(None);
         }
@@ -406,7 +410,11 @@ impl SourceSpool {
         }))
     }
 
-    fn usable(&self, proof: &SettledReplayProof, scope: ReplayScope) -> Result<bool, StoreError> {
+    pub(super) fn usable(
+        &self,
+        proof: &SettledReplayProof,
+        scope: ReplayScope,
+    ) -> Result<bool, StoreError> {
         if scope != proof.scope() {
             return Ok(false);
         }
