@@ -715,11 +715,9 @@ mod leader_takeover_tests {
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
         let source = include_str!("../../tests/fixtures/pipeline/loop.yaml");
         let mut source: serde_json::Value = serde_yaml::from_str(source).unwrap();
+        let mut config = crate::config::Config::default();
         source["workspaces"]["lab"]["tools_dir"] = serde_json::json!(root.path());
-        let config = crate::config::Config {
-            workspaces: serde_json::from_value(source["workspaces"].take()).unwrap(),
-            ..Default::default()
-        };
+        config.workspaces = serde_json::from_value(source["workspaces"].take()).unwrap();
         install(config.clone());
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;

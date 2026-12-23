@@ -112,9 +112,10 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
         } => {
             let [project, item] = [&project, &item].map(|id| encode_url_component(id));
             let path = format!("/api/projects/{project}/items/{item}/ask");
-            let mut body = read_json(&file, "project ask")?;
-            body["stage"] = stage.into();
-            body["key"] = key.into();
+            let asked = read_json(&file, "project ask")?;
+            let (question, options) = (&asked["question"], &asked["options"]);
+            let body =
+                json!({"stage": stage, "key": key, "question": question, "options": options});
             post_local_with(base, &path, &body, read, Some((AGENT, &agent)))
         }
     };

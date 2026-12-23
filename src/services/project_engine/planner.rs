@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Error, Result};
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, stream};
 use serde_json::json;
 
 use super::tool::Runner;
@@ -18,6 +18,8 @@ use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Outcome, Owner, R
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::discord::internal_api;
 use crate::services::provider_usage::{policy, snapshots};
+
+const TEND_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Room {
@@ -44,7 +46,9 @@ pub async fn runner_loop(
     let round = |config: Arc<Config>| -> Round<'_> {
         Box::pin(async move { runner.round(&config).await.map(|(next, _)| next) })
     };
-    each_wakeup(wakeups, most, round).await;
+    let called = async |()| Some((runner.called.notified().await, ()));
+    let called = stream::unfold((), called);
+    each_wakeup(stream::select(wakeups, called), most, round).await;
 }
 
 async fn each_wakeup<'a>(
@@ -139,8 +143,9 @@ impl Engine {
                 .iter()
                 .filter(|run| run.open() && run.owner == Owner::Server)
             {
-                let tended = self.tend(config, open, run, &offline, &mut slots).await;
-                if let Err(error) = tended {
+                let tended = self.tend(config, open, run, &offline, &mut slots);
+                let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
+                if let Err(error) = tended.map_err(Error::from).flatten() {
                     tracing::warn!(run = %run.id, %error, "project run not advanced");
                 }
             }

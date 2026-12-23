@@ -454,6 +454,7 @@ impl SupervisedWorkerRegistry {
                     dir: root.join("project-runs"),
                     api: self.config.server.local_base_url(),
                     cancelled: Default::default(),
+                    called: Default::default(),
                 });
                 self.register_tokio(spec, move || {
                     let wakeups = woken(&runner.pool);

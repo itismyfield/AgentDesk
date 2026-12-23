@@ -949,6 +949,7 @@ mod tests {
             "activity",
             "herdr",
             "decision",
+            "project",
             "o",
             "help",
         ];

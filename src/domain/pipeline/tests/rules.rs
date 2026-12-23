@@ -1000,6 +1000,19 @@ fn a_full_lane_gives_the_work_away_and_a_waiting_tool_gives_up_its_resource() {
 }
 
 #[test]
+fn a_run_asked_to_stop_is_looked_at_again_within_a_minute() {
+    let mut flow = until(Flow::new("code", 0), "deploy");
+    let deploy = flow.only("deploy");
+    let resting = json!({"status": "pending", "check_after_s": 3_600});
+    for (asked, seconds) in [(Value::Null, 3_600), (json!(true), 60)] {
+        flow.case.runs.last_mut().unwrap().evidence["cancel"] = asked;
+        flow.settle(deploy, resting.clone()).unwrap();
+        let again = flow.run(deploy).check_after.unwrap();
+        assert_eq!(again - flow.case.now, Duration::seconds(seconds));
+    }
+}
+
+#[test]
 fn a_repinned_item_redoes_only_what_read_the_change() {
     let mut flow = until(Flow::new("code", 0), "land");
     let land = flow.only("land");

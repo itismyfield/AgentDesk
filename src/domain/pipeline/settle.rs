@@ -108,7 +108,9 @@ impl Case {
     }
 
     fn defer(&self, run: &mut Run, report: &Report) -> Option<Outcome> {
-        let wait = report.check_after_s.unwrap_or(CHECK_S);
+        let stopping = run.evidence["cancel"] == true;
+        let wait = report.check_after_s.filter(|by| !stopping || *by < CHECK_S);
+        let wait = wait.unwrap_or(CHECK_S);
         run.check_after = Some(self.now + Duration::seconds(wait.into()));
         if report.started == Some(false) {
             run.resource_held = false;

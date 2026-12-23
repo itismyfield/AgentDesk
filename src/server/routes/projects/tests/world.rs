@@ -1,6 +1,7 @@
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -82,6 +83,7 @@ impl Turn {
 struct Bots {
     http: Arc<Http>,
     started: UnboundedSender<Turn>,
+    busy: Arc<AtomicBool>,
     stalled: bool,
 }
 
@@ -116,6 +118,10 @@ impl RoutineBotHttpPort for Bots {
     ) -> BoxFuture<'a, anyhow::Result<RoutineTurnStartOutcome>> {
         Box::pin(async move {
             request.admission.check().await?;
+            anyhow::ensure!(
+                !self.busy.swap(false, Ordering::SeqCst),
+                "the thread is busy"
+            );
             let (turn_id, status) = (request.origin_id.clone(), RoutineTurnStartStatus::Accepted);
             self.started.send(Turn {
                 origin: request.origin_id,
@@ -132,7 +138,11 @@ impl RoutineBotHttpPort for Bots {
     }
 }
 
-struct GitHub(Value);
+struct GitHub {
+    child: Value,
+    parent: Option<u64>,
+    changed: Mutex<Vec<String>>,
+}
 
 impl GitHubAdapter for GitHub {
     fn is_available(&self) -> bool {
@@ -145,11 +155,32 @@ impl GitHubAdapter for GitHub {
 
     fn run_async<'a>(
         &'a self,
-        _: Vec<String>,
+        args: Vec<String>,
         _: Duration,
         _: String,
     ) -> BoxFuture<'a, Result<String, String>> {
-        Box::pin(async { Ok(self.0.to_string()) })
+        let field = |name: &str| {
+            let mut args = args.iter();
+            let found = args.find_map(|by| by.strip_prefix(name));
+            found.unwrap_or_default().to_owned()
+        };
+        let Some(parent) = self.parent else {
+            let lost = json!({"errors": [{"message": "try again"}]});
+            return Box::pin(async move { Ok(lost.to_string()) });
+        };
+        let query = field("query=");
+        for change in ["addSubIssue", "removeSubIssue"] {
+            if query.contains(change) {
+                let change = format!("{change} {} {}", field("parent="), field("child="));
+                self.changed.lock().unwrap().push(change);
+            }
+        }
+        let parent = json!({"id": format!("I{parent}"), "number": parent});
+        let issue = json!({
+            "id": format!("I{}", field("number=")), "parent": parent,
+            "subIssues": {"nodes": [self.child]}});
+        let reply = json!({"data": {"repository": {"issue": issue}}});
+        Box::pin(async move { Ok(reply.to_string()) })
     }
 }
 
@@ -168,6 +199,9 @@ pub(super) struct World {
     pub tools: tempfile::TempDir,
     pub node: &'static str,
     pub stalled: bool,
+    pub busy: Arc<AtomicBool>,
+    pub deleted: Arc<AtomicU64>,
+    pub parent: Option<u64>,
     discord: MockDiscord,
     started: UnboundedSender<Turn>,
     turns: UnboundedReceiver<Turn>,
@@ -182,6 +216,19 @@ pub(super) fn thread() -> Value {
 
 pub(super) fn headless() -> Value {
     json!({"lane": "lane", "provider": "claude", "model": "claude-opus-5-6", "effort": "max"})
+}
+
+pub(super) fn draft(id: &str, writer: Value) -> Value {
+    let mut pipeline = serde_yaml::from_str::<Value>(LOOP).unwrap()["pipeline"].take();
+    pipeline["roles"]["writer"] = json!([writer]);
+    let project = json!({
+        "id": id, "workspace_id": "lab", "name": id, "status": "active", "repo": REPO,
+        "umbrella_issue": id.len()});
+    json!({"project": project, "pipeline": pipeline})
+}
+
+pub(super) fn pending(handle: Value) -> Value {
+    json!({"status": "pending", "check_after_s": 1, "handle": handle})
 }
 
 pub(super) fn reasons(work: &Value) -> Vec<&str> {
@@ -228,16 +275,25 @@ impl World {
         let api = Router::new().nest("/api", site.app.clone().merge(sessions));
         tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
         let threads = AtomicU64::new(5000);
+        let deleted: Arc<AtomicU64> = Arc::default();
+        let gone = deleted.clone();
         let discord = MockDiscord::start_with(Arc::new(move |method, path| {
             let path = path.strip_prefix("/api/v10/channels/")?;
-            let (id, parent) = match path.strip_suffix("/threads") {
-                Some(parent) => (threads.fetch_add(1, Ordering::SeqCst).to_string(), parent),
-                None if *method == Method::PATCH => (path.to_owned(), "4242"),
-                None => return None,
+            let (id, kind, parent) = match path.strip_suffix("/threads") {
+                Some(parent) => {
+                    let thread = threads.fetch_add(1, Ordering::SeqCst).to_string();
+                    (thread, 11, Some(parent))
+                }
+                None if path == gone.load(Ordering::SeqCst).to_string() => {
+                    return Some((404, json!({"code": 10003, "message": "Unknown Channel"})));
+                }
+                None if *method == Method::PATCH => (path.to_owned(), 11, Some("4242")),
+                None if path == "9000" => (path.to_owned(), 4, None),
+                None => (path.to_owned(), 0, Some("9000").filter(|_| path == "4242")),
             };
-            let thread = json!({
-                "id": id, "type": 11, "name": "일감", "guild_id": "1234", "parent_id": parent});
-            Some((200, thread))
+            let channel = json!({
+                "id": id, "type": kind, "name": "일감", "guild_id": "1234", "parent_id": parent});
+            Some((200, channel))
         }));
         let (started, turns) = unbounded_channel();
         Self {
@@ -245,6 +301,9 @@ impl World {
             tools,
             node: "here",
             stalled: false,
+            busy: Arc::default(),
+            deleted,
+            parent: Some(4),
             discord: discord.await,
             started,
             turns,
@@ -259,23 +318,28 @@ impl World {
         self.site.close().await;
     }
 
+    pub fn bots(&self) -> Arc<dyn RoutineBotHttpPort> {
+        Arc::new(Bots {
+            http: self.discord.http.clone(),
+            started: self.started.clone(),
+            busy: self.busy.clone(),
+            stalled: self.stalled,
+        })
+    }
+
     pub fn serve(&self, most: Duration) -> Server {
         let mut runtime = Builder::new_multi_thread();
         let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
         let (url, port) = (self.site.db.database_url.clone(), self.port);
         let (node, dir) = (self.node.to_owned(), self.tools.path().join("runs"));
-        let bots = Bots {
-            http: self.discord.http.clone(),
-            started: self.started.clone(),
-            stalled: self.stalled,
-        };
+        let bots = self.bots();
         let loops = async move {
             let pool = connect_test_pool_with_max_connections(&url, "project loops", 4).await;
             let (pool, asking) = (pool.clone().unwrap(), pool.unwrap());
             let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
             let engine = Engine {
                 pool: pool.clone(),
-                bots: Some(Arc::new(bots)),
+                bots: Some(bots),
                 post: Box::new(move |question| {
                     let pool = asking.clone();
                     Box::pin(async move { ask_for_run(&pool, question).await })
@@ -287,6 +351,7 @@ impl World {
                 dir,
                 api: format!("http://127.0.0.1:{port}"),
                 cancelled: Default::default(),
+                called: Default::default(),
             };
             let runner = runner_loop(Arc::new(runner), woken(), most);
             tokio::join!(planner_loop(engine, woken(), most), runner);
@@ -300,12 +365,7 @@ impl World {
     }
 
     pub async fn shaped(&self, id: &str, writer: Value, edit: impl FnOnce(&mut Value)) {
-        let mut pipeline = serde_yaml::from_str::<Value>(LOOP).unwrap()["pipeline"].take();
-        pipeline["roles"]["writer"] = json!([writer]);
-        let project = json!({
-            "id": id, "workspace_id": "lab", "name": id, "status": "active", "repo": REPO,
-            "umbrella_issue": id.len()});
-        let mut body = json!({"project": project, "pipeline": pipeline});
+        let mut body = draft(id, writer);
         edit(&mut body);
         self.site.done("POST", "/projects", body).await;
     }
@@ -380,14 +440,28 @@ impl World {
         run
     }
 
-    pub async fn decide(&self, run: &Value, choice: Option<&str>) {
-        let pool = &self.site.pool;
-        let asked: Vec<Uuid> = sqlx::query_scalar(ASKED)
-            .bind(id_of(run))
-            .fetch_all(pool)
-            .await
-            .unwrap();
+    async fn asked(&self, run: &Value) -> Uuid {
+        let asked = sqlx::query_scalar(ASKED).bind(id_of(run));
+        let asked: Vec<Uuid> = asked.fetch_all(&self.site.pool).await.unwrap();
         let [id] = asked[..] else { panic!("{asked:?}") };
+        id
+    }
+
+    pub async fn choose(&self, run: &Value, choice: &str) -> Admission {
+        let mut options = run["input"]["ask"]["options"].as_array().unwrap().iter();
+        let named = |by: &Value| by["key"].as_str().unwrap().starts_with(choice);
+        let ordinal = options.position(named).unwrap() as i16 + 1;
+        let (pool, id) = (&self.site.pool, self.asked(run).await);
+        let request = load(pool, id).await.unwrap().unwrap();
+        let input = Source::Dashboard {
+            idempotency_key: None,
+        };
+        let said = admit(pool, &request, (1, input), Some(ordinal), "").await;
+        said.unwrap()
+    }
+
+    pub async fn decide(&self, run: &Value, choice: Option<&str>) {
+        let (pool, id) = (&self.site.pool, self.asked(run).await);
         assert!(begin_publication(pool, id, 1, 1, 1, &[]).await.unwrap());
         let posted = match choice {
             Some(_) => PublicationOutcome::Disabled {
@@ -397,19 +471,10 @@ impl World {
             None => PublicationOutcome::Rejected("the forum is gone"),
         };
         assert!(settle_publication(pool, id, posted).await.unwrap());
-        let Some(choice) = choice else {
-            return;
-        };
-        let mut options = run["input"]["ask"]["options"].as_array().unwrap().iter();
-        let named = |by: &Value| by["key"].as_str().unwrap().starts_with(choice);
-        let ordinal = options.position(named).unwrap() as i16 + 1;
-        let request = load(pool, id).await.unwrap().unwrap();
-        let input = Source::Dashboard {
-            idempotency_key: None,
-        };
-        let said = admit(pool, &request, (1, input), Some(ordinal), "").await;
-        let said = said.unwrap();
-        assert!(matches!(said, Admission::Recorded(_)), "{said:?}");
+        if let Some(choice) = choice {
+            let said = self.choose(run, choice).await;
+            assert!(matches!(said, Admission::Recorded(_)), "{said:?}");
+        }
     }
 
     pub async fn sql(&self, change: &'static str, run: &Value) {
@@ -442,7 +507,9 @@ impl World {
 
     pub fn file(&self, name: &str, text: &str) -> String {
         let path = self.tools.path().join(name);
-        std::fs::write(&path, text).unwrap();
+        let draft = path.with_extension("draft");
+        std::fs::write(&draft, text).unwrap();
+        std::fs::rename(draft, &path).unwrap();
         path.to_str().unwrap().to_owned()
     }
 
@@ -488,6 +555,10 @@ impl World {
         self.file(name, "");
     }
 
+    pub fn answers(&self, name: &str, answer: &Value) {
+        self.file(&format!("{name}.answer"), &answer.to_string());
+    }
+
     pub fn lift(&self, name: &str) {
         std::fs::remove_file(self.tools.path().join(name)).unwrap();
     }
@@ -513,7 +584,7 @@ impl World {
         calls
     }
 
-    pub async fn sync(&self, state: &str, event: &str, said: &str) {
+    pub async fn sync(&self, state: &str, event: &str, said: &str) -> Vec<String> {
         let now = Utc::now();
         let child = json!({
             "number": 7, "title": "초안", "body": "## DoD\n- [ ] 눌린다", "state": state,
@@ -522,10 +593,14 @@ impl World {
             "comments": {"nodes": [{"createdAt": now, "body": said}]},
             "timelineItems": {"nodes": [
                 {"__typename": event, "createdAt": now, "closer": null}]}});
-        let issue = json!({"subIssues": {"nodes": [child]}});
-        let github = GitHub(json!({"data": {"repository": {"issue": issue}}}));
+        let github = GitHub {
+            child,
+            parent: self.parent,
+            changed: Mutex::default(),
+        };
         let synced =
             sync_github_issues_for_repo_pg_with_adapter(&self.site.pool, REPO, &[], &github);
         synced.await.unwrap();
+        github.changed.into_inner().unwrap()
     }
 }

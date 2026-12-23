@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import os
 import pathlib
 import sys
 import time
@@ -7,12 +8,16 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 
 
-def answer(job: dict, run: dict) -> dict:
+def answer(job: dict, run: dict) -> dict | None:
     if job.get("mode") == "cancel":
         return {"status": "failed", "reason": "중단"}
-    if (HERE / f"{job['tool']}-{run['item']['id']}.pending").exists():
-        handle = {"session": run["item"]["id"]}
-        return {"status": "pending", "check_after_s": 1, "handle": handle}
+    try:
+        given = HERE / f"{job['tool']}-{run['item']['id']}.answer"
+        return json.loads(given.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        pass
+    if job["tool"] == "skip":
+        return {"status": "ok", "measures": {"skip": run["item"]["id"] == job["with"]["item"]}}
     made = run["inputs"].get("make", {}).get("doc", {}).get("value")
     if job["tool"] in ("land", "ship"):
         return {"status": "ok", "outputs": {"main": made}}
@@ -25,7 +30,8 @@ def answer(job: dict, run: dict) -> dict:
         return {"status": "ok", "criteria": marks}
     if job["tool"] == "lane":
         reasons = [reason for failure in run["feedback"] for reason in failure["reasons"]]
-        return {"status": "ok", "outputs": {"doc": {"text": " ".join(["초안", *reasons])}}}
+        outputs = {"doc": {"text": " ".join(["초안", *reasons])}}
+        return {"status": "ok", "outputs": outputs, "handle": {"session": run["item"]["id"]}}
     if word in made["text"]:
         return {"status": "ok", "measures": {"score": 1}}
     failure = {"class": "default", "reasons": [f"{word}이 빠졌습니다"]}
@@ -37,12 +43,14 @@ def main() -> None:
     results = {}
     for run in job["runs"]:
         name = f"{job['tool']}-{run['item']['id']}"
-        call = {**job, "runs": [run], "together": len(job["runs"])}
+        call = {**job, "runs": [run], "together": len(job["runs"]), "env": sorted(os.environ)}
         with (HERE / f"{name}.calls").open("a", encoding="utf-8") as calls:
             calls.write(json.dumps(call) + "\n")
         while (HERE / f"{name}.hold").exists():
             time.sleep(0.01)
-        results[run["run_id"]] = answer(job, run)
+        result = answer(job, run)
+        if result is not None:
+            results[run["run_id"]] = result
     json.dump({"results": results}, sys.stdout)
 
 

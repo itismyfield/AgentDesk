@@ -10,6 +10,7 @@ use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -29,9 +30,14 @@ pub struct Runner {
     pub dir: PathBuf,
     pub api: String,
     pub cancelled: Mutex<BTreeSet<Uuid>>,
+    pub called: Notify,
 }
 
 type Answer = Result<Value, (Outcome, String)>;
+
+fn halted(run: &Run) -> bool {
+    excused(run) && run.evidence["cancel"] != true
+}
 
 fn run_tool(mut command: Command, input: &Value, stopped: impl Fn() -> bool) -> Answer {
     let broken = |why: String| (Outcome::Errored, why);
@@ -66,15 +72,14 @@ impl Runner {
         let mut called = BTreeSet::new();
         let mut cancelled = BTreeSet::new();
         for (run, workspace) in runs::callable(&self.pool, &self.node).await? {
-            let cancel = run.evidence["cancel"] == true;
-            if cancel {
+            if run.evidence["cancel"] == true {
                 cancelled.insert(run.id);
             }
             let nodes = config.workspaces.get(&workspace).map(|by| &by.nodes);
             let here = nodes.is_some_and(|nodes| nodes.is_empty() || nodes.contains(&self.node));
             let ours = run.node_id.is_some();
             let lock = run.batch_id.unwrap_or(run.id);
-            if !(ours || here) || excused(&run) && !cancel || !called.insert(lock) {
+            if !(ours || here) || halted(&run) || !called.insert(lock) {
                 continue;
             }
             let taken = match ours && run.check_after.is_none() {
@@ -131,7 +136,8 @@ impl Runner {
         let mut opened = Vec::new();
         for id in &ids {
             let open = runs::look(&self.pool, &config.workspaces, *id).await?;
-            let run = open.case.runs.iter().find(|run| run.id == *id).cloned();
+            let mut runs = open.case.runs.iter();
+            let run = runs.find(|run| run.id == *id && !halted(run)).cloned();
             opened.extend(run.map(|run| (open, run)));
         }
         if opened.is_empty() {
@@ -148,20 +154,20 @@ impl Runner {
             run_tool(command, &input, || !whole && runner.stopped(&ids))
         });
         let answer = answer.await?;
-        log.unlock()?;
+        let said = std::fs::read(&path).unwrap_or_default();
+        let said = String::from_utf8_lossy(&said);
+        let said = safe_suffix(said.trim(), WHY_LIMIT);
+        let mut stored = Ok(());
         for (open, run) in &opened {
             let report = match &answer {
                 Ok(results) => Ok(results.get(run.id.to_string())),
-                Err((outcome, why)) => {
-                    let said = String::from_utf8_lossy(&std::fs::read(&path)?).into_owned();
-                    Err((
-                        *outcome,
-                        format!("{why} {}", safe_suffix(said.trim(), WHY_LIMIT)),
-                    ))
-                }
+                Err((outcome, why)) => Err((*outcome, format!("{why} {said}"))),
             };
-            self.settle(config, open, run, report).await?;
+            stored = stored.and(self.settle(config, open, run, report).await);
         }
+        log.unlock()?;
+        stored?;
+        self.called.notify_one();
         Ok(())
     }
 
@@ -173,8 +179,8 @@ impl Runner {
                 None => work::entry(open, run, &self.api),
             };
             let siblings: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM project_items WHERE uid <> $1 AND repo = $2 AND eval IS NULL
-                 AND issue_number = $3 AND status NOT IN ('done', 'cancelled')",
+                "SELECT COUNT(*) FROM project_items WHERE uid <> $1 AND LOWER(repo) = LOWER($2)
+                 AND eval IS NULL AND issue_number = $3 AND status NOT IN ('done', 'cancelled')",
             )
             .bind(open.item.uid)
             .bind(&open.item.repo)

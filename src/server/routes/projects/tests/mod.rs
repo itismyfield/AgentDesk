@@ -66,7 +66,8 @@ impl Site {
         let pool = db.connect_and_migrate().await;
         sqlx::query(
             "INSERT INTO agents (id, name, provider, discord_channel_id)
-             VALUES ('lab-agent', 'Lab', 'claude', '4242'), ('mute', 'Mute', 'claude', NULL)",
+             VALUES ('lab-agent', 'Lab', 'claude', '4242'), ('mute', 'Mute', 'claude', NULL),
+                    ('loose', 'Loose', 'claude', '4343')",
         )
         .execute(&pool)
         .await

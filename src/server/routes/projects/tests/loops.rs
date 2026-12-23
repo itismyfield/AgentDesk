@@ -1,4 +1,6 @@
-use super::world::{PASSED, SOON, World, headless, reasons, thread};
+use std::sync::atomic::Ordering;
+
+use super::world::{PASSED, SOON, World, headless, pending, reasons, thread};
 use super::*;
 use crate::services::discord::pg_wakeup::FALLBACK;
 
@@ -38,11 +40,14 @@ async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
         (&lane[0]["mode"], &given["model"], &given["effort"]),
         (&json!("run"), &json!("claude-opus-5-6"), &json!("max"))
     );
+    let inherited = lane[0]["env"].as_array().unwrap().iter();
+    let mut ours = inherited.filter(|name| name.as_str().unwrap().starts_with("AGENTDESK"));
+    assert_eq!(ours.next(), None);
     world.close(server).await;
 }
 
 #[tokio::test]
-async fn each_provider_works_in_threads_under_its_own_channel_pg() {
+async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg() {
     let mut world = World::open().await;
     let channels = json!({"codex": "4343", "antigravity": "4444"});
     sqlx::query("UPDATE agents SET provider_channels = $1 WHERE id = 'lab-agent'")
@@ -50,13 +55,22 @@ async fn each_provider_works_in_threads_under_its_own_channel_pg() {
         .execute(&world.site.pool)
         .await
         .unwrap();
-    let server = world.serve(FALLBACK);
-    for (provider, parent) in [("claude", 4242), ("codex", 4343), ("antigravity", 4444)] {
+    let server = world.serve(SOON);
+    world.deleted.store(5001, Ordering::SeqCst);
+    for (provider, parent, thread) in [
+        ("claude", 4242, 5000),
+        ("codex", 4343, 5002),
+        ("antigravity", 4444, 5003),
+    ] {
         let writer = json!({"agent": "lab-agent", "provider": provider});
         world.project(provider, writer).await;
+        world.busy.store(true, Ordering::SeqCst);
         world.add(provider, provider, "초안").await;
         let turn = world.turn().await;
         assert_eq!((&*turn.provider, turn.parent), (provider, parent));
+        assert_eq!(turn.channel, thread);
+        let run = world.site.get(&turn.run()).await["run"].take();
+        assert_eq!(run["evidence"]["error"], "the thread is busy");
         world.write(&turn).await;
         assert_eq!(world.steps(provider, provider).await, PASSED);
     }
@@ -129,6 +143,8 @@ async fn the_reason_a_check_failed_reaches_the_next_attempt_pg() {
     let lane = world.called("lane-headless", 2).await;
     let given: Vec<_> = lane.iter().map(|by| reasons(&by["runs"][0])).collect();
     assert_eq!(given, [vec![], vec![WHY]]);
+    let earlier = &lane[1]["runs"][0]["previous"];
+    assert_eq!(earlier["handle"], json!({"session": "headless"}));
     world.close(server).await;
 }
 
@@ -139,8 +155,12 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     world.project("code", thread()).await;
     world.sync("OPEN", "", "").await;
     world.status("code", "issue-7", "ready").await;
+    let half = json!({"id": "half", "title": "반쪽", "repo": "owner/repo", "issue_number": 7});
+    world.site.done("POST", "/projects/code/items", half).await;
     world.sync("CLOSED", "ClosedEvent", "").await;
-    world.status("code", "issue-7", "cancelled").await;
+    for id in ["issue-7", "half"] {
+        world.status("code", id, "cancelled").await;
+    }
     let server = world.serve(FALLBACK);
     world.sync("OPEN", "ReopenedEvent", "").await;
     let turn = world.turn().await;
@@ -148,6 +168,7 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     assert_eq!(world.steps("code", "issue-7").await, PASSED);
     world.sync("CLOSED", "ClosedEvent", "").await;
     world.status("code", "issue-7", "done").await;
+    world.status("code", "half", "cancelled").await;
     assert!(world.quiet());
 
     world.sync("OPEN", "ReopenedEvent", WHY).await;
@@ -156,14 +177,48 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     assert!(reasons(&given)[0].ends_with(WHY), "{given}");
     let again = world.steps("code", "issue-7").await;
     assert_eq!(again[1..], [&PASSED[1..], &PASSED[..]].concat());
+    let landed = world.called("land-issue-7", 2).await;
+    let left = landed
+        .iter()
+        .map(|by| &by["runs"][0]["item"]["open_siblings"]);
+    assert_eq!(left.collect::<Vec<_>>(), [1, 1]);
     world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_moved_item_takes_its_issue_to_the_new_parent_pg() {
+    let mut world = World::open().await;
+    for id in ["code", "tools"] {
+        world.project(id, headless()).await;
+    }
+    let bare = |body: &mut Value| body["project"]["umbrella_issue"] = Value::Null;
+    world.shaped("alone", headless(), bare).await;
+    assert!(world.sync("OPEN", "", "").await.is_empty());
+    for (from, to, parent, changed) in [
+        ("code", "tools", 4, Some("addSubIssue I5 I7")),
+        ("tools", "alone", 5, Some("removeSubIssue I5 I7")),
+        ("alone", "code", 9, Some("addSubIssue I4 I7")),
+        ("code", "alone", 9, None),
+    ] {
+        let path = format!("/projects/{from}/items/issue-7");
+        let revision = world.site.get(&path).await["item"]["revision"].take();
+        let to = json!({"to_project": to, "expected_revision": revision, "reason": "옮긴다"});
+        world.site.done("POST", &format!("{path}/move"), to).await;
+        world.parent = None;
+        assert!(world.sync("OPEN", "", "").await.is_empty());
+        world.parent = Some(parent);
+        let changed = Vec::from_iter(changed);
+        assert_eq!(world.sync("OPEN", "", "").await, changed, "{from}");
+        assert!(world.sync("OPEN", "", "").await.is_empty());
+    }
+    world.site.close().await;
 }
 
 #[tokio::test]
 async fn a_lane_session_is_followed_until_it_reports_pg() {
     let world = World::open().await;
     let server = world.serve(SOON);
-    world.flag("lane-first.pending");
+    world.answers("lane-first", &pending(json!({"session": "first"})));
     world.project("code", headless()).await;
     world.add("code", "first", "초안").await;
     let calls = world.reached("lane-first", 2).await;
@@ -172,9 +227,11 @@ async fn a_lane_session_is_followed_until_it_reports_pg() {
         .map(|by| &by["runs"][0]["handle"])
         .collect();
     assert_eq!(handles, [&Value::Null, &json!({"session": "first"})]);
+    drop(server);
+    let server = world.serve(SOON);
     world.add("code", "second", "초안").await;
     world.waits("code", "second", "lane_full").await;
-    world.lift("lane-first.pending");
+    world.lift("lane-first.answer");
     for id in ["first", "second"] {
         assert_eq!(world.steps("code", id).await, PASSED);
     }
