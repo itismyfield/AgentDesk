@@ -154,9 +154,14 @@ impl Fixture {
         tc::write_tmux_runtime_kind_marker(&name, kind).unwrap();
         tc::write_tmux_session_auth_profile(&name, "work").unwrap();
         tc::write_claude_session_auth(&name, SESSION, "work").unwrap();
-        Case::Stored(Stored::Legacy)
-            .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
-            .await;
+        crate::services::discord::inflight::seed_session_row_hashed(
+            &pool,
+            &channel_key(&shared, &name),
+            channel.get(),
+            &shared.token_hash,
+            None,
+        )
+        .await;
         let key = super::super::config::fast_mode_reset_pending_key(channel, &provider);
         shared.overrides.fast_mode_session_reset_pending.insert(key);
         let fast = channel.get().to_string();
