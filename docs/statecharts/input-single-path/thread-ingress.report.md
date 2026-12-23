@@ -106,7 +106,7 @@ Race 신규 3cfg는 **이미 채택한 서로 다른 사람 original**의 owner 
 
 [정상 Idle](thread-ingress-herdr.chart.mmd), [옛 incarnation 제어](thread-ingress-herdr-stale.chart.mmd), [wake 제거](thread-ingress-herdr-no-wake.chart.mmd)는 최종 모델/config bytes를 statechart wrapper로 다시 실행해 만든 산출물이다. `HBegin` 직후 `입력1`이고 `HReceipt`가 카운트를 올리지 않는 것을 상태에서 확인할 수 있다.
 
-원시 로그 정본: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8125/logs/design2-model/`.
+원시 로그 정본: `/Users/example/.adk/release/lane-runs/hl-20260925/i8125/logs/design2-model/`.
 
 - `before.log`, `before/`: 수정 전 원본 19cfg.
 - `final-v5.log`, `final-v5/`: 최종 **36cfg=22 GREEN+14 expected RED**, 모든 기대집합 일치. mismatch/tool error/skip/미선택 0. 기존19+신규 Herdr14+새 경합3. 141 TLC runs, 64.3s. 모든 cfg에는 liveness가 있고 official harness가 각 PROPERTY를 독립 검사한다.
@@ -141,6 +141,6 @@ T1은 main `d40c06eb47a358373a740b8596144640a3b8ba63`을 먼저 병합했다. �
 
 수정 전 모델에 빠졌던 환경 전이를 추가하고 재검사를 제거한 동일 fixture는 단일·Race 모두 `HNoIdleStartWhileBusy` RED다. machine Held 분기 제거는 `MachineNeverJoinsBusy` RED다. 각 정상 Idle/Busy/MachineBusy/Restart cfg는 GREEN이며 기존 mutant 위반집합은 보존했다. 예약 미반환 제어는 위임 직후 reservation도 검사한다.
 
-공식 harness 실행: **39 cfg = 22 GREEN + 17 expected RED**, 기대집합 불일치·도구 오류·skip·미선택 0. 원시 로그는 `/home/adk/adk/lane-runs/i8125/logs/model-t1-verified.log`이고 scratch cfg/expected는 같은 디렉터리의 `model-t1-verified/`다. 재현 명령은 `python3 /home/adk/adk/lane-runs/i8125/logs/check-t1-model.py <새 scratch>`이며 `.cfg.example` 39개를 materialize한 뒤 `scripts/ci/statecharts_tlc.py --root <scratch> --jar /home/adk/adk/lane-runs/i8119/logs/s1/statechart/tla2tools.jar --jobs 3`을 실행한다. initial 2회 진단 로그는 최종 증거가 아니다. 모델 수정·실행은 30분 이내에 마쳤다. 정식 CI cfg/expected 등록은 바꾸지 않았다.
+공식 harness 실행: **39 cfg = 22 GREEN + 17 expected RED**, 기대집합 불일치·도구 오류·skip·미선택 0. 원시 로그는 `/home/example/adk/lane-runs/i8125/logs/model-t1-verified.log`이고 scratch cfg/expected는 같은 디렉터리의 `model-t1-verified/`다. 재현 명령은 `python3 /home/example/adk/lane-runs/i8125/logs/check-t1-model.py <새 scratch>`이며 `.cfg.example` 39개를 materialize한 뒤 `scripts/ci/statecharts_tlc.py --root <scratch> --jar /home/example/adk/lane-runs/i8119/logs/s1/statechart/tla2tools.jar --jobs 3`을 실행한다. initial 2회 진단 로그는 최종 증거가 아니다. 모델 수정·실행은 30분 이내에 마쳤다. 정식 CI cfg/expected 등록은 바꾸지 않았다.
 
 구현 인계: 실제 HTTP→owner 경로에서 read proof 반환 뒤 Busy가 된 early/late barrier는 새 Idle own-turn 효과 0이어야 한다. machine은 native end 이전 Busy join 0, 이후 자기 turn 효과 1이어야 한다. 모델은 HTTP·PG·native 실행 증거를 대신하지 않는다.

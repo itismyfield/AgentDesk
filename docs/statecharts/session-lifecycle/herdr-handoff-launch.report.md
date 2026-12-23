@@ -65,7 +65,7 @@ ordering, dedupe and deadline boundary require implementation tests.
 
 Plain TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`, Java on WSL; seven configs,
 18 TLC runs; final measured duration is recorded in the implementation report. Every expected violation matched. Raw output:
-`/home/adk/adk/lane-runs/i8146/logs/statechart.log`.
+`/home/example/adk/lane-runs/i8146/logs/statechart.log`.
 
 | Config | Safety | Front eventually delivered or visibly retained |
 |---|---|---|

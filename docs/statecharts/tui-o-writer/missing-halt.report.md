@@ -22,7 +22,7 @@ The checker matches the full violation set for all ten F1 configurations. `NoUnc
 The [before chart](missing-halt-before.chart.mmd) and [fixed chart](missing-halt.chart.mmd) are concise hand-authored projections of the checked transitions, with labels supplied by `missing-halt.view.mjs`; they are not renderer-generated reachability dumps. The optional statechart renderer is unavailable on this lane. The repository's documented plain TLC checker is used:
 
 ```sh
-TLA2TOOLS=/home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/usr/bin/java \
+TLA2TOOLS=/home/example/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/usr/bin/java \
   python3 scripts/ci/statecharts_tlc.py --root <scoped-model-root>
 ```
 

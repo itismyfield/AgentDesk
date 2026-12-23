@@ -323,7 +323,13 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
             tokio::time::sleep(interval).await;
             periodic_recovery_pass(
                 is_utility_bot,
-                || catch_up_missed_messages(&http, &shared, &provider),
+                async || {
+                    if shared.restart.channel_recovery.get().is_some()
+                        || shared.restart.reconcile_done.load(Ordering::Acquire)
+                    {
+                        catch_up_missed_messages(&http, &shared, &provider).await;
+                    }
+                },
                 async || {
                     #[cfg(unix)]
                     {

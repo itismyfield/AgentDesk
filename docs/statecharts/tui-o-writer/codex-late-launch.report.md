@@ -103,7 +103,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 
 ## 진입점 전수표 및 모델 값 출처
 
-원시 `git grep -n`은 `/home/adk/adk/lane-runs/i8165/logs/leg2/entrypoints-{adoption,lifecycle,adjacent,callers,terminate}-git-grep.txt`에 있다. leg1 원본은 `logs/entrypoints-git-grep.txt`. 아래는 Codex production symbol의 호출/상태 소비를 묶은 표다. inline cfg(test) 블록, Claude-only 및 headless는 생산 경로에서 제외했다. 이 표와 위 인접 소비 표에 없는 값·시간 예산은 모델 도메인에 추가하지 않았다.
+원시 `git grep -n`은 `/home/example/adk/lane-runs/i8165/logs/leg2/entrypoints-{adoption,lifecycle,adjacent,callers,terminate}-git-grep.txt`에 있다. leg1 원본은 `logs/entrypoints-git-grep.txt`. 아래는 Codex production symbol의 호출/상태 소비를 묶은 표다. inline cfg(test) 블록, Claude-only 및 headless는 생산 경로에서 제외했다. 이 표와 위 인접 소비 표에 없는 값·시간 예산은 모델 도메인에 추가하지 않았다.
 
 | 진입점 | `src/services/` 아래 file:line | 모델 사실/범위 |
 |---|---|---|
@@ -183,4 +183,4 @@ B 전체 예상 생산 순증 +1300~1700으로 +1200 정지선을 넘어 PLAN_RE
 
 강화한 `LateEligibleCommits`를 보류 없는 기존 모델에 적용하면 RED, 현 buffered 설계는 GREEN이다. 새 AdmissionHold mutant는 같은 liveness를 깨뜨리고, CheckedRecheck mutant는 이미 buffered prefix를 판정한 뒤의 추가 기록에서 NoUnsafeCommit을 깨뜨린다. 기존 cold cfg와 legacy cfg의 기대 위반은 유지했다. 저장소 cfg 21개/TLC 103회/fairness 21회, baseline 및 경로 witness를 포함한 최종 28개 케이스/TLC 136회/fairness 28회에서 기대 불일치 0·실행 오류 0이었다.
 
-identified→checked→secondInput, announced→checked→otherTurn은 정상 final에서 skipped/commit 0으로 끝나고 conditional recheck mutant에서 unsafe committed가 된다. 같은 턴의 eligible append는 Again→재판정→revision 2 commit에 도달한다. witness의 의도적 RED와 제품 실패를 구별했다. 원시 로그 164개와 재현 스크립트, 전수표, 미실행 검증은 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8165/report-impl-b-1.md` 및 `/Users/itismyfield/.adk/lane-runs/i8165/logs/b1-*`에 있다. 모델 경로의 실제 Rust replay는 후속 구현 조각의 필수 잔여다.
+identified→checked→secondInput, announced→checked→otherTurn은 정상 final에서 skipped/commit 0으로 끝나고 conditional recheck mutant에서 unsafe committed가 된다. 같은 턴의 eligible append는 Again→재판정→revision 2 commit에 도달한다. witness의 의도적 RED와 제품 실패를 구별했다. 원시 로그 164개와 재현 스크립트, 전수표, 미실행 검증은 `/Users/example/.adk/release/lane-runs/hl-20260925/i8165/report-impl-b-1.md` 및 `/Users/example/.adk/lane-runs/i8165/logs/b1-*`에 있다. 모델 경로의 실제 Rust replay는 후속 구현 조각의 필수 잔여다.

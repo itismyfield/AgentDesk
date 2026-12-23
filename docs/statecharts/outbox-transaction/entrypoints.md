@@ -30,7 +30,7 @@
 
 주 검색 184행에는 선언 27행이 포함된다. 추가 검색 37행에는 선언 3행이 포함된다. source validation wrapper의 `src/services/message_outbox.rs:57`는 추가 검색에만 든다. `message_outbox_redrive_audit`·`message_outbox_circuit_authority` INSERT는 message_outbox 행이 아니므로 위 INSERT 집계에 포함하지 않는다. source 목록/코드 주석은 호출로 세지 않는다. 별칭 전수 검색에서 발견한 production outbox enqueue alias는 custody :10 하나이며 실제 호출 `src/services/discord/inflight/removal/custody_notice.rs:105`를 추가했다.
 
-원시 로그: `/home/adk/adk/lane-runs/i7353/logs/design-s41314-1/`의 `i7353-d1314-calls.txt`, `extra-calls.git-grep.txt`, `i7353-d1314-inserts.txt`, `dto.git-grep.txt`, `inventory-annotated.json`. 정규식/범위는 `commands.md`에 고정한다.
+원시 로그: `/home/example/adk/lane-runs/i7353/logs/design-s41314-1/`의 `i7353-d1314-calls.txt`, `extra-calls.git-grep.txt`, `i7353-d1314-inserts.txt`, `dto.git-grep.txt`, `inventory-annotated.json`. 정규식/범위는 `commands.md`에 고정한다.
 
 ## INSERT/검증 경로의 관측 순서
 

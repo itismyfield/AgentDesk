@@ -40,11 +40,13 @@ mod tests {
         );
         let sessions = marker.parent().unwrap();
         assert_eq!(read_spawn_nonce(&name), None);
+        assert!(!crate::services::tui_prompt_dedupe::codex_verified_requires_proof(&name));
         assert!(!root.path().join("runtime").exists());
         std::fs::create_dir_all(sessions).unwrap();
         std::fs::set_permissions(sessions, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(&marker, b"captured\n").unwrap();
         assert_eq!(read_spawn_nonce(&name).as_deref(), Some("captured"));
+        assert!(!crate::services::tui_prompt_dedupe::codex_verified_requires_proof(&name));
         assert_eq!(std::fs::read(&marker).unwrap(), b"captured\n");
         assert_eq!(
             std::fs::metadata(sessions).unwrap().permissions().mode() & 0o777,

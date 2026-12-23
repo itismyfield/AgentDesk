@@ -14,10 +14,7 @@ mod composer_status;
 mod herdr_cancel;
 pub(crate) mod modal;
 use composer_content::Composer;
-pub use composer_content::{
-    BoxedComposerEvidence, boxed_composer_evidence, submission_busy_in_pane,
-    submission_modal_in_pane,
-};
+pub use composer_content::{submission_busy_in_pane, submission_modal_in_pane};
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 pub(crate) use composer_lock::with_composer_mutation_lock;

@@ -52,7 +52,7 @@ Skill pipeline으로 차트도 추출했다. fixed 각각 52 states/76 steps, �
 ```sh
 ```
 
-원시 증거: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/r2-statechart/`의 `results.json`, `model-sha256.json`, cfg별 `.out`, `tmux-chart/`, `herdr-chart/`, `mutant-chart/`. 초기 36-state 시도와 view 라벨 수정 전 산출물은 scratch에 남았지만 최종 acceptance 증거로 쓰지 않았다. chart extraction은 최종 모델의 같은 cfg를 도식화하기 위한 추가 실행이며 전체 Rust 시험 수에 합산하지 않는다.
+원시 증거: `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/r2-statechart/`의 `results.json`, `model-sha256.json`, cfg별 `.out`, `tmux-chart/`, `herdr-chart/`, `mutant-chart/`. 초기 36-state 시도와 view 라벨 수정 전 산출물은 scratch에 남았지만 최종 acceptance 증거로 쓰지 않았다. chart extraction은 최종 모델의 같은 cfg를 도식화하기 위한 추가 실행이며 전체 Rust 시험 수에 합산하지 않는다.
 
 ## 리뷰 집중 항목
 
@@ -82,7 +82,7 @@ Skill pipeline으로 차트도 추출했다. fixed 각각 52 states/76 steps, �
 | WithoutPromotion | PrimaryTailIsCurrentPhysical, PrimaryNotAlias, NoDeadlock | PrimaryNamesCurrentLogical, PrimaryNotAlias, NoDeadlock |
 | WithoutPromotionNonceGuard | PromotionNonceWasCurrent | PromotionNonceWasCurrent |
 
-명령: `JAVA=/opt/homebrew/opt/openjdk/bin/java TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar python3 scripts/ci/statecharts_tlc.py --root <naming 모델/12 cfg/12 expected 행만 복사한 scratch> --timeout 60`. 원시 로그는 `/Users/itismyfield/.adk/lane-runs/i8119/logs/s2-tlc-import.log`다.
+명령: `JAVA=/opt/homebrew/opt/openjdk/bin/java TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar python3 scripts/ci/statecharts_tlc.py --root <naming 모델/12 cfg/12 expected 행만 복사한 scratch> --timeout 60`. 원시 로그는 `/Users/example/.adk/lane-runs/i8119/logs/s2-tlc-import.log`다.
 
 이번 커밋은 승인된 설계 산출물 이식이다. 실제 SQL의 witness/CAS/rollback interleaving과 liveness PROPERTY 추가는 S2 본체 단계이며, 위 safety 검사로 증명했다고 주장하지 않는다.
 
@@ -102,7 +102,7 @@ Skill pipeline으로 차트도 추출했다. fixed 각각 52 states/76 steps, �
 | `src/services/discord/router/message_handler/provider_dispatch.rs:353` (registration_origin) | 명시 canonical 등록만; synthetic/process/routine/scheduled의 override는 범위 밖 |
 | `src/services/tui_prompt_dedupe/binding_context.rs:467` → scoped completion → [pre-T3 session locator L362](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/session_locator.rs#L362) | 실제 새 incarnation과 spawn marker 게시 뒤 fresh registration witness 생산 |
 
-file:line 전수 결과는 `/Users/itismyfield/.adk/lane-runs/i8119/logs/s2-registration-entrypoints.log`다. 이름의 suffix로 입력 kind/provider/channel을 새로 추론하는 진입점을 모델에 추가하지 않았다.
+file:line 전수 결과는 `/Users/example/.adk/lane-runs/i8119/logs/s2-registration-entrypoints.log`다. 이름의 suffix로 입력 kind/provider/channel을 새로 추론하는 진입점을 모델에 추가하지 않았다.
 
 | cfg | 변경 전(r2 safety) | 승격 제거 liveness 대조 | 변경 후 transaction/liveness |
 |---|---|---|---|

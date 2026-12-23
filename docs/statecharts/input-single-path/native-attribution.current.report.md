@@ -1,7 +1,7 @@
 # NativeInputAttribution
 
 Code SHA: `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba`. Design incident baseline, production unchanged.
-Generated with `NativeAttributionCurrentQueue.cfg`; raw TLC logs are under `/Users/itismyfield/.adk/lane-runs/i8148/logs/d1-chart-current-v3/`.
+Generated with `NativeAttributionCurrentQueue.cfg`; raw TLC logs are under `/Users/example/.adk/lane-runs/i8148/logs/d1-chart-current-v3/`.
 
 TLC reached 6,416 states, more than the chart budget of 500, so the chart draws only the bug paths: 11 states and 13 arrows.
 
