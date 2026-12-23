@@ -82,7 +82,7 @@ async fn dormant_schema_keeps_runtime_delivery_and_preaccept_retry_attempt_polic
             .execute(&pool)
             .await
             .unwrap();
-        let outcome = intake_outbox::sweep_failed_pre_accept_once(&pool, "leader", 3, 60, None)
+        let outcome = intake_outbox::sweep_failed_pre_accept_once(&pool, 3, 60, None)
             .await
             .expect("existing sweep chooses normal family maximum");
         let FailedPreAcceptSweepOutcome::Retried {
@@ -109,7 +109,7 @@ async fn dormant_schema_keeps_runtime_delivery_and_preaccept_retry_attempt_polic
             .unwrap()
     );
     assert!(!matches!(
-        intake_outbox::sweep_failed_pre_accept_once(&pool, "leader", 3, 60, None)
+        intake_outbox::sweep_failed_pre_accept_once(&pool, 3, 60, None)
             .await
             .unwrap(),
         FailedPreAcceptSweepOutcome::Retried { .. }

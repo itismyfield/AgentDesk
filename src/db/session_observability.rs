@@ -277,7 +277,7 @@ pub fn background_child_purpose(tool_name: &str, tool_input: &str) -> String {
             .unwrap_or(tool_input),
         _ => tool_input,
     };
-    let detail = truncate_utf8_bytes(detail.trim(), 80);
+    let detail = crate::utils::format::safe_prefix(detail.trim(), 80);
     if detail.is_empty() {
         tool_label.to_string()
     } else {
@@ -290,15 +290,4 @@ fn normalized_close_status(status: &str) -> &'static str {
         "aborted" | "abort" | "cancelled" | "canceled" | "failed" | "error" => ABORTED,
         _ => IDLE,
     }
-}
-
-fn truncate_utf8_bytes(value: &str, max_bytes: usize) -> String {
-    if value.len() <= max_bytes {
-        return value.to_string();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_string()
 }

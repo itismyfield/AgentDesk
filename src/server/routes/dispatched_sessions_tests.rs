@@ -2867,7 +2867,7 @@ fn adopted_parent_child_output_exactly_once() {
                 async move {
                     let id = OwnerIdentity::new("claude", &thread.to_string());
                     let mut tx = pool.begin().await.unwrap();
-                    let outcome = acquire_owner_in_tx(&mut tx, &id, "other-node", |_| true)
+                    let outcome = acquire_owner_in_tx(&mut tx, &id, "other-node")
                         .await
                         .unwrap();
                     tx.commit().await.unwrap();
@@ -2881,7 +2881,7 @@ fn adopted_parent_child_output_exactly_once() {
                 sqlx::query("DELETE FROM intake_session_owners").execute(&pool).await.unwrap();
                 adopt(&record).await.unwrap();
             } else {
-                assert!(matches!(claimed, AcquireOutcome::ObservedForeign { .. }));
+                assert!(matches!(claimed, AcquireOutcome::Blocked { .. }));
             }
             assert_eq!(adopt(&rival).await, Err(AdoptRefusal::SourceBound));
 

@@ -516,8 +516,70 @@ async fn dashboard_selection_is_shown_to_late_discord_click_pg() {
     .await;
     {
         let forum = rig.mock.lock().unwrap();
-        let answer = forum.edits.last().unwrap()["content"].as_str().unwrap();
-        assert!(answer.contains('1') && answer.contains("진행"), "{answer}");
+        let answer = &forum.edits.last().unwrap()["content"];
+        assert_eq!(answer, "이미 기록된 선택은 1번 「진행」입니다.");
+    }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_records_several_or_no_options_of_a_multi_pick_pg() {
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    rig.start_bot();
+    let token = rig.login(&app).await;
+    let options = json!([{"label": "가"}, {"label": "나", "recommended": true}, {"label": "다"}]);
+    let asked = json!({"multiple": true, "options": options});
+    let id = rig.ask_with(asked).await;
+    rig.sweep().await;
+    let detail = format!("{INBOX}/{id}");
+    let select = format!("{detail}/selection");
+    let choose = async |body: Value| http(&app, ("POST", &select), &token, body).await;
+    let shown = http(&app, ("GET", &detail), "", Value::Null).await;
+    let shown = &shown.body["decision"];
+    assert_eq!(shown["multiple"], true);
+    assert_eq!(shown["options"][1]["recommended"], true);
+    for (body, status, reason) in [
+        (json!({}), 400, "invalid_body"),
+        (
+            json!({"option_ordinal": 1, "option_ordinals": [1]}),
+            400,
+            "invalid_body",
+        ),
+        (json!({"option_ordinals": [1, 4]}), 422, "option_not_found"),
+        (json!({"option_ordinals": [1, 1]}), 422, "option_not_found"),
+    ] {
+        let refused = choose(body.clone()).await;
+        assert_eq!(refused.status, status, "{body}");
+        assert_eq!(refused.reason(), reason, "{body}");
+    }
+    for (picks, stored, label, names, other) in [
+        (
+            json!([3, 1]),
+            json!([1, 3]),
+            json!("가, 다"),
+            "1. 가, 3. 다",
+            json!([1]),
+        ),
+        (json!([]), json!([]), Value::Null, "모두 제외", json!([2])),
+    ] {
+        let first = choose(json!({"option_ordinals": picks})).await;
+        assert_eq!(first.status, 201, "{}", first.body);
+        let held = &first.body["selection"];
+        assert_eq!((&held["ordinals"], &held["label"]), (&stored, &label));
+        let again = choose(json!({"option_ordinals": stored})).await;
+        assert_eq!(again.status, 200, "{}", again.body);
+        let late = choose(json!({"option_ordinals": other})).await;
+        assert_eq!(
+            (late.status.as_u16(), late.reason()),
+            (409, "already_selected")
+        );
+        assert_eq!(&late.body["context"]["selection"], held);
+        let pending = store::pending(&rig.pool, id).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].1.ends_with(&format!("선택: {names}")));
+        rig.sql("DELETE FROM decision_delivery_attempts").await;
+        rig.sql("DELETE FROM decision_input_events").await;
     }
     rig.close().await;
 }
@@ -555,6 +617,12 @@ async fn dashboard_and_discord_selections_race_for_one_row_pg() {
         (extra.status, extra.reason()),
         (StatusCode::BAD_REQUEST, "invalid_body")
     );
+    for several in [json!([1, 2]), json!([])] {
+        let several = json!({"option_ordinals": several});
+        let several = http(&app, ("POST", &select), &token, several).await;
+        assert_eq!(several.status, 422);
+        assert_eq!(several.reason(), "option_not_found");
+    }
     let missing = format!("{INBOX}/{}/selection", Uuid::new_v4());
     let missing = http(&app, ("POST", &missing), &token, pick.clone()).await;
     assert_eq!(

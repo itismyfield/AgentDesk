@@ -273,7 +273,6 @@ pub(crate) async fn run_leader_intake_retry_maintenance_once(
     };
     super::pre_accept_sweep::sweep_failed_pre_accept_once(
         pool,
-        instance_id,
         max_attempts,
         lease_ttl_secs,
         Some(retry_authorization_secs),

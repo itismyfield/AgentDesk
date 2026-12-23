@@ -6,6 +6,7 @@ on:
     paths:
       - "docs/statecharts/**"
       - "scripts/ci/statecharts_tlc.py"
+      - "scripts/e2e/person_origin_trace.py"
       - "scripts/ci/StatechartFairness.java"
       - "tests/test_statecharts_tlc.py"
       - "tests/statecharts_empty_selection_cases.py"
@@ -100,6 +101,17 @@ jobs:
             args+=(--base "$BASE_SHA" --head "$HEAD_SHA")
           fi
           python3 scripts/ci/statecharts_tlc.py "${args[@]}"
+
+      - name: Compare the PersonOriginQueue replay with TLC
+        if: ${{ matrix.shard == 0 }}
+        shell: bash
+        run: |
+          model=docs/statecharts/input-single-path/PersonOriginQueue
+          work=$(mktemp -d "$RUNNER_TEMP/person-origin.XXXXXX")
+          java -cp "$TLA2TOOLS" tlc2.TLC -workers 1 -fp 0 -metadir "$work/states" \
+            -dump dot,actionlabels "$work/trace.dot" -config "$model.cfg" "$model.tla"
+          python3 scripts/e2e/person_origin_trace.py < "$work/trace.dot" > "$work/trace.json"
+          cmp "$work/trace.json" "$model.trace.json"
 
       - name: Upload shard timings and coverage
         if: always()
