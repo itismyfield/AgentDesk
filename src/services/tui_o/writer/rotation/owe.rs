@@ -716,6 +716,11 @@ impl<B: BindingEvents> Sources<B> {
             .map_or((0, false), |n| (n.source_revision, n.in_progress()))
     }
 
+    #[cfg(unix)]
+    pub(in crate::services::tui_o::writer) fn unsettled_source(&self) -> Option<&SourceId> {
+        self.native.as_ref()?.unsettled.iter().next()
+    }
+
     #[cfg(all(any(test, feature = "test-support"), unix))]
     pub async fn offer_native(&mut self, port: &super::super::actor::native_input::NativePort) {
         self.offer_native_since(port, None).await;
