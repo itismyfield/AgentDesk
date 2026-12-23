@@ -36,8 +36,22 @@ async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg(
     let rig = Rig::new_on(make, channel, true, false).await;
     let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
+    use crate::logging::pg_census::test_access::acquire_census;
+    use crate::services::discord::pg_wakeup::{Topic, subscribe};
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
     let worker = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, channel);
-    let io = test_host::over(rig.shared.clone(), Duration::ZERO, None);
+    let measured = sqlx::postgres::PgPoolOptions::new()
+        .acquire_time_level(log::LevelFilter::Debug)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut wake = subscribe(&measured, Topic::PresenceUnbound);
+    tokio::time::timeout(Duration::from_secs(5), wake.changed())
+        .await
+        .unwrap();
+    let shared = make(Some(measured));
+    let server = gateway_context(&shared, channel).await;
+    let io = test_host::over(shared, Duration::ZERO, None);
     let reading = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel).await;
     let (dispatch, count) = statement_census();
     let capture = tracing::dispatcher::set_default(&dispatch);
@@ -63,6 +77,43 @@ async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg(
     assert_eq!(count("turn_presence.unbound"), 0);
     assert_eq!(count("turn_presence.publish"), 0);
     drop(capture);
+
+    let source = missing_halt_tests::transcript(rig.root.path(), "lost.jsonl");
+    std::fs::remove_file(&source.path).unwrap();
+    let (acquisitions, reads) = acquire_census();
+    let parked = host::test_io::wait_for_missing_evidence(&io, channel, rig.root.path(), &source);
+    let mut parked = std::pin::pin!(parked);
+    let capture = tracing::dispatcher::set_default(&acquisitions);
+    let window = Duration::from_millis(1500);
+    let missing = || reads("turn_presence.missing");
+    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
+    let warm = missing();
+    assert!(warm > 0);
+    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
+    assert_eq!(missing() - warm, 0);
+    sqlx::query(
+        "INSERT INTO sessions (session_key,channel_id,status) VALUES ('parked', $1, 'turn_active')",
+    )
+    .bind((channel + 1).to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), wake.changed())
+        .await
+        .unwrap();
+    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
+    let notified = missing();
+    assert!(notified > warm);
+    tokio::time::pause();
+    tokio::time::advance(crate::services::discord::pg_wakeup::FALLBACK).await;
+    tokio::time::resume();
+    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
+    assert!(missing() > notified);
+    let next = missing_halt_tests::transcript(rig.root.path(), "next.jsonl");
+    missing_halt_tests::bind(rig.root.path(), channel, &rig.name(), 1, None, &next);
+    tokio::time::timeout(window, &mut parked).await.unwrap();
+    drop(capture);
+    server.abort();
 
     let shared = rig.shared.clone();
     let name = rig.name();

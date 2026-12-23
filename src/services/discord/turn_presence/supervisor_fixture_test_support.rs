@@ -358,7 +358,7 @@ impl Effects for Fake {
         lock(&self.channels).clone()
     }
 
-    async fn read(&self, channel: u64) -> Reading {
+    async fn read(&self, channel: u64, _quiet: Supervised<'_>) -> Reading {
         let delay = lock(&self.read_delay).get(&channel).copied();
         if let Some(delay) = delay {
             tokio::time::sleep(delay).await;
