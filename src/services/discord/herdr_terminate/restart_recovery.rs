@@ -83,7 +83,7 @@ pub async fn recover_ended_with_transition(
         let target = herdr_endpoints()
             .target(record)
             .ok_or_else(|| Refused("missing launch evidence".into()))?;
-        match execution_end(target.clone(), record.clone()).await {
+        match execution_end(target.clone(), (**record).clone()).await {
             ExecutionEnd::Ended => {}
             ExecutionEnd::ProviderAlive => return Err(TerminationResult::ProviderSurvivedClose),
             ExecutionEnd::Unconfirmed => {
@@ -155,7 +155,7 @@ pub async fn recover_ended_with_transition(
         require_resume_idle(&shared, &provider, channel, &record.execution_nonce).await?;
     }
     if let Some(target) = target {
-        if execution_end(target, record.clone()).await != ExecutionEnd::Ended {
+        if execution_end(target, (**record).clone()).await != ExecutionEnd::Ended {
             return Err(Indeterminate("restart end changed under fence".into()));
         }
         if load(pool, &request.session_key).await.as_ref() != Ok(&row)

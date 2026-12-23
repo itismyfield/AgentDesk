@@ -82,6 +82,7 @@ impl CloseAuthority {
         let source = &record.source_ref;
         let expected = record.expected.as_ref()?;
         if record.state != HostedState::Bound
+            || record.external().is_some()
             || !crate::services::turn_host::owns_recorded_runtime(owner)
             || source.runtime_root != owner.runtime_root
             || source.channel != owner.channel_id

@@ -26,6 +26,15 @@ pub enum PolicyHost {
 pub fn parent_policy(channel: u64) -> PolicyHost {
     // The one raw boot read of this judgement.
     let boot = |channel: u64| herdr_endpoint(channel);
+    if let Some((endpoint, parent)) = super::adopted::by_channel(channel).and_then(|record| {
+        let parent = record.external()?.parent_channel_id.parse().ok()?;
+        Some((super::adopted::endpoint(&record)?, parent))
+    }) {
+        return PolicyHost::Herdr {
+            endpoint,
+            via_parent: Some(parent),
+        };
+    }
     if let Some(endpoint) = boot(channel) {
         return PolicyHost::Herdr {
             endpoint,

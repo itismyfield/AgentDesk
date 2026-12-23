@@ -128,7 +128,7 @@ impl SelectorOwner<'_> {
                     && record.owner.discord_token_hash == self.discord_token_hash
                     && record.owner.channel_id == self.channel_id =>
             {
-                Some(Some(record))
+                Some(Some(*record))
             }
             _ => None,
         }
