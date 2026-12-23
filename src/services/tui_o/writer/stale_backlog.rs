@@ -8,6 +8,7 @@ use super::reply_anchor::ReplyRef;
 use super::restart_end::{BacklogScan, BootBacklog, ProgressKind};
 use super::suspension::Suspension;
 use super::turn_summary::claude_resume_chrome_row;
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::tui_o::shadow::capture::{Fingerprint, observation::ObservationCapture};
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify, row_key};
 use crate::services::tui_o::shadow::{
@@ -16,7 +17,7 @@ use crate::services::tui_o::shadow::{
 };
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::SettledCoord;
-use crate::services::tui_turn_state::{TuiTurnState, claude_sidechain_record};
+use crate::services::tui_turn_state::claude_sidechain_record;
 
 impl BacklogScan {
     fn read(
@@ -47,7 +48,7 @@ impl BacklogScan {
                 return;
             }
             if let Some((_, Some(id))) = &self.open
-                && TuiTurnState::claude_classifier_target(value, expected) == Some(id.as_str())
+                && ClaudeRecord::new(value).refuses(id, expected)
             {
                 return self.close(record.end, None);
             }
