@@ -2,7 +2,7 @@ use super::*;
 use std::future::Future;
 use std::io;
 
-use super::super::session_owner::{check_durable_owner, reject_foreign_owner};
+use super::super::session_owner::{check_settings_row_owner, reject_foreign_owner};
 
 // Discord thread parents are immutable; retain only this lookup hint, never ownership.
 static FEATURE_PARENTS: std::sync::LazyLock<
@@ -102,15 +102,7 @@ impl ProviderSettingsExt for SharedData {
                 )));
             }
         }
-        check_durable_owner(
-            self,
-            provider,
-            channel_id,
-            &local,
-            "설정 변경을",
-            "설정을 변경하세요",
-        )
-        .await
+        check_settings_row_owner(self, provider, channel_id, &local).await
     }
 }
 

@@ -1,15 +1,46 @@
 use std::io;
 
 use poise::serenity_prelude as serenity;
+use sqlx::PgPool;
 
+use crate::services::cluster::intake_router_hook::{SessionOwnerResolution, resolve_session_owner};
+use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
 use crate::services::discord::host_defer_gate::host_decision_of;
 use crate::services::discord::shared_data::SharedData;
 use crate::services::provider::ProviderKind;
+
+const CLEAR_INSTRUCTION: &str = "세션을 초기화하세요";
+const CLEAR_SESSIONS_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub(super) async fn check_clear_owner(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: serenity::ChannelId,
+) -> io::Result<()> {
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(());
+    };
+    let local = resolve_self_instance_id_without_config();
+    reject_foreign_ledger_owner(pool, provider, channel, &local, CLEAR_INSTRUCTION).await?;
+    let sessions = reject_foreign_session(shared, pool, provider, channel, &local);
+    match tokio::time::timeout(CLEAR_SESSIONS_READ_LIMIT, sessions).await {
+        Ok(checked) => checked,
+        Err(_) => {
+            tracing::warn!(
+                channel_id = channel.get(),
+                "clear proceeds past a blocked sessions owner read"
+            );
+            Ok(())
+        }
+    }
+}
+
+async fn reject_foreign_session(
+    shared: &SharedData,
+    pool: &PgPool,
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+    local: &str,
 ) -> io::Result<()> {
     use crate::db::dispatched_session_canonical_identity::{
         CanonicalSessionIdentity, SessionIdentityKind,
@@ -17,132 +48,120 @@ pub(super) async fn check_clear_owner(
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
     };
-    use crate::services::session_host::host_decision::{HoldReason, HostDecision};
-    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    if let Some(pool) = shared.pg_pool.as_ref() {
-        let host = host_decision_of(shared, provider, channel.get()).await;
-        if let HostDecision::Herdr { execution_node, .. } = &host {
-            reject_foreign_owner(
-                &local,
-                std::slice::from_ref(execution_node),
-                "세션을 초기화하세요",
-            )?;
-        }
-        let channel_id = channel.get().to_string();
-        let identity = CanonicalSessionIdentity {
+    use crate::services::session_host::host_decision::HostDecision;
+    let herdr_local =
+        crate::config::session_hosts::local_node().unwrap_or_else(|| local.to_owned());
+    let mut execution_nodes = Vec::new();
+    if let HostDecision::Herdr { execution_node, .. } =
+        host_decision_of(shared, provider, channel.get()).await
+    {
+        execution_nodes.push(execution_node);
+    }
+    let channel_id = channel.get().to_string();
+    let key = HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
             kind: SessionIdentityKind::DiscordChannel,
             discord_token_hash: &shared.token_hash,
             channel_id: &channel_id,
-        };
-        let observed = load_hosted_execution_pg(
-            pool,
-            HostedLookupKey::Canonical {
-                provider: provider.as_str(),
-                identity,
-            },
-        )
-        .await;
-        let record = match observed {
-            HostedLookup::Found(row) => row.record,
-            HostedLookup::Missing => HostedRecord::Legacy,
-            _ => {
-                tracing::warn!(channel_id = channel.get(), "clear owner record unavailable");
-                return Err(io::Error::other("세션 소유 노드를 확인하지 못했어요."));
-            }
-        };
-        match record {
-            HostedRecord::Known(execution) => {
-                reject_foreign_owner(&local, &[execution.owner.owner_node], "세션을 초기화하세요")?;
-                if let Some(location) = execution.location {
-                    reject_foreign_owner(
-                        &local,
-                        &[location.execution_node],
-                        "세션을 초기화하세요",
-                    )?;
-                }
-            }
-            HostedRecord::Legacy
-                if !matches!(
-                    host,
-                    HostDecision::Hold(HoldReason::Execution(_) | HoldReason::ProviderUnknown)
-                ) => {}
-            _ => return Err(io::Error::other("세션 소유 노드를 확인하지 못했어요.")),
-        }
-        check_durable_owner(
-            shared,
-            provider,
-            channel,
-            &local,
-            "세션 초기화를",
-            "세션을 초기화하세요",
-        )
-        .await?;
+        },
+    };
+    if let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await
+        && let HostedRecord::Known(execution) = row.record
+    {
+        execution_nodes.push(execution.owner.owner_node);
+        execution_nodes.extend(execution.location.map(|location| location.execution_node));
     }
-    Ok(())
+    reject_foreign_owner(&herdr_local, &execution_nodes, CLEAR_INSTRUCTION)?;
+    let owner = session_owner(pool, provider, channel, local).await?;
+    reject_live_foreign_owner(&owner, local, "세션 초기화를", CLEAR_INSTRUCTION)
 }
 
-pub(super) async fn check_durable_owner(
+pub(super) async fn check_settings_row_owner(
     shared: &SharedData,
     provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
+    channel: serenity::ChannelId,
+    local: &str,
+) -> io::Result<()> {
+    const INSTRUCTION: &str = "설정을 변경하세요";
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(());
+    };
+    let owner = session_owner(pool, provider, channel, local).await?;
+    if let SessionOwnerResolution::StaleOwners { instance_ids } = &owner {
+        return Err(io::Error::other(format!(
+            "정리되지 않은 소유 기록(노드 `{}`)이 남아 있어 설정 변경을 거절합니다.",
+            instance_ids.join("`, `")
+        )));
+    }
+    reject_live_foreign_owner(&owner, local, "설정 변경을", INSTRUCTION)?;
+    reject_foreign_ledger_owner(pool, provider, channel, local, INSTRUCTION).await
+}
+
+async fn session_owner(
+    pool: &PgPool,
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+    local: &str,
+) -> io::Result<SessionOwnerResolution> {
+    let lease_ttl = crate::config::runtime_config().cluster.lease_ttl_secs;
+    resolve_session_owner(
+        pool,
+        provider.as_str(),
+        &channel.get().to_string(),
+        local,
+        lease_ttl.max(1),
+        false,
+    )
+    .await
+    .map_err(unread_owner)
+}
+
+fn reject_live_foreign_owner(
+    owner: &SessionOwnerResolution,
     local: &str,
     action: &str,
     instruction: &str,
 ) -> io::Result<()> {
-    if let Some(pool) = shared.pg_pool.as_ref() {
-        use crate::services::cluster::intake_router_hook::{
-            SessionOwnerResolution, resolve_session_owner,
-        };
-        let owner = resolve_session_owner(
-            pool,
-            provider.as_str(),
-            &channel_id.get().to_string(),
-            local,
-            crate::config::runtime_config()
-                .cluster
-                .lease_ttl_secs
-                .max(1),
-            false,
-        )
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "session owner lookup failed");
-            io::Error::other("세션 소유 노드를 확인하지 못했어요.")
-        })?;
-        match owner {
-            SessionOwnerResolution::NoOwner | SessionOwnerResolution::LiveLocal { .. } => {}
-            SessionOwnerResolution::LiveForeign { instance_id, .. }
-            | SessionOwnerResolution::LiveForeignIncompatible { instance_id, .. } => {
-                reject_foreign_owner(local, &[instance_id], instruction)?;
-            }
-            SessionOwnerResolution::ConflictingLiveOwners { instance_ids } => {
-                return Err(io::Error::other(format!(
-                    "여러 노드(`{}`)의 활성 소유 기록이 충돌하여 {action} 거절합니다.",
-                    instance_ids.join("`, `")
-                )));
-            }
-            SessionOwnerResolution::StaleOwners { instance_ids } => {
-                return Err(io::Error::other(format!(
-                    "정리되지 않은 소유 기록(노드 `{}`)이 남아 있어 {action} 거절합니다.",
-                    instance_ids.join("`, `")
-                )));
-            }
+    match owner {
+        SessionOwnerResolution::LiveForeign { instance_id, .. }
+        | SessionOwnerResolution::LiveForeignIncompatible { instance_id, .. } => {
+            reject_foreign_owner(local, std::slice::from_ref(instance_id), instruction)
         }
-        let owners: Vec<String> = sqlx::query_scalar(
-            "SELECT owner_instance_id FROM intake_session_owners
-             WHERE raw_channel_id = $1 AND provider = $2 AND status = 'active'",
-        )
-        .bind(channel_id.get().to_string())
-        .bind(provider.as_str())
-        .fetch_all(pool)
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "session owner lookup failed");
-            io::Error::other("세션 소유 노드를 확인하지 못했어요.")
-        })?;
-        reject_foreign_owner(local, &owners, instruction)?;
+        SessionOwnerResolution::ConflictingLiveOwners { instance_ids } => {
+            Err(io::Error::other(format!(
+                "여러 노드(`{}`)의 활성 소유 기록이 충돌하여 {action} 거절합니다.",
+                instance_ids.join("`, `")
+            )))
+        }
+        SessionOwnerResolution::NoOwner
+        | SessionOwnerResolution::LiveLocal { .. }
+        | SessionOwnerResolution::StaleOwners { .. } => Ok(()),
     }
-    Ok(())
+}
+
+async fn reject_foreign_ledger_owner(
+    pool: &PgPool,
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+    local: &str,
+    instruction: &str,
+) -> io::Result<()> {
+    let owners: Vec<String> = sqlx::query_scalar(
+        "SELECT owner_instance_id FROM intake_session_owners
+         WHERE raw_channel_id = $1 AND provider = $2 AND status = 'active'",
+    )
+    .bind(channel.get().to_string())
+    .bind(provider.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(unread_owner)?;
+    reject_foreign_owner(local, &owners, instruction)
+}
+
+fn unread_owner(error: impl std::fmt::Display) -> io::Error {
+    tracing::warn!(%error, "session owner lookup failed");
+    io::Error::other("세션 소유 노드를 확인하지 못했어요.")
 }
 
 pub(super) fn reject_foreign_owner(
