@@ -399,11 +399,12 @@ mod tests {
         let repository = "/private/tmp/claude-501/s/158628696381/scratchpad/mainrepo01";
         let root = tempfile::tempdir().unwrap();
         let scratchpad = root.path().join("scratchpad");
-        let worktree = scratchpad.join("wt-claude-adk-20260708");
+        let other_home = scratchpad.join("other-home");
         let local_repository = format!("{}/scratchpad/mainrepo01", root.path().display());
         std::fs::create_dir_all(&local_repository).unwrap();
+        std::fs::create_dir_all(other_home.join("wt-claude-adk-20260708")).unwrap();
         let expected = ClaudeStartupDialog::WorkspaceTrust {
-            workspace: repository.to_owned(),
+            workspace: if Path::new(repository).is_absolute() { repository } else { "" }.to_owned(),
         };
         for pane in [
             "
@@ -455,11 +456,12 @@ mod tests {
         ] {
             let dialog = detect_claude_startup_dialog(pane).expect("captured trust dialog");
             assert_eq!(dialog, expected);
-            let local = pane.replace("/private/tmp/claude-501/s/158628696381", root.path().to_str().unwrap());
+            let local = pane.replace("/private/tmp/claude-501/s/158628696381", root.path().to_str().unwrap())
+                .replace("wt-claude-adk-20260708", "other-home/wt-claude-adk-20260708");
             let dialog = detect_claude_startup_dialog(&local).unwrap();
             assert!(TrustMenu::read(&local).is_some());
             assert_eq!(
-                plan_startup_dialog_response_with_home(&dialog, Some(&worktree)),
+                plan_startup_dialog_response_with_home(&dialog, Some(&other_home)),
                 StartupDialogPlan::FailUntrustedWorkspace {
                     workspace: local_repository.clone(),
                 }
