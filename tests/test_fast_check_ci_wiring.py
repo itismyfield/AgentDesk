@@ -2526,16 +2526,18 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             + hardening[job_match.end() :]
         )
 
-    def _run_hardening_with_repinned_pr_nextest_job(self, hardening, workflow, job_id):
+    def _run_hardening_with_repinned_pr_nextest_job(self, hardening, workflow, *job_ids, extra_files=None, **fixture):
         original = (REPO_ROOT / PR_NEXTEST_WIRING).read_text(encoding="utf-8")
-        wiring = self._repin_job_hash(original, workflow, job_id)
+        wiring = original
+        for job_id in job_ids:
+            wiring = self._repin_job_hash(wiring, workflow, job_id)
         old_pin = f"verify_helper_hash {PR_NEXTEST_WIRING} {hashlib.sha256(original.encode()).hexdigest()}"
         new_pin = f"verify_helper_hash {PR_NEXTEST_WIRING} {hashlib.sha256(wiring.encode()).hexdigest()}"
         self.assertIn(old_pin, hardening)
         gate = hardening.replace(old_pin, new_pin, 1)
         return self.run_hardening_fixture(
             workflow.replace(CI_RUNNER_HARDENING_SHA256, hashlib.sha256(gate.encode()).hexdigest()),
-            hardening_script=gate, extra_files={PR_NEXTEST_WIRING: wiring},
+            hardening_script=gate, extra_files={**(extra_files or {}), PR_NEXTEST_WIRING: wiring}, **fixture,
         )
 
     def test_nested_libtest_checker_is_required_and_fails_closed(self) -> None:
