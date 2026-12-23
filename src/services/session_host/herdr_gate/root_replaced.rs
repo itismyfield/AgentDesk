@@ -102,7 +102,7 @@ impl HerdrTarget {
             return Err("marker is not confirmed absent".into());
         }
         self.0
-            .policy_witness(Mutation::Terminate)
+            .policy_witness()
             .map_err(|why| format!("policy: {why:?}"))
     }
 

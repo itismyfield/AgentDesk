@@ -559,7 +559,7 @@ mod host_guard_tests {
                 (provider.as_str()): {"id": parent.to_string(), "runtime": "tui"}
             }}],
             "session_hosts": {"herdr": {
-                "endpoints": {(KEY): {"execution_node": NODE, "socket_path": rig.socket(),
+                "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": rig.socket(),
                     "herdr_home": "/adk/herdr", "herdr_session": SESSION}},
                 "channels": {(parent.to_string()): KEY}
             }}

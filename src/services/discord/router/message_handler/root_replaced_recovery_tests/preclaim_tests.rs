@@ -19,9 +19,6 @@ struct PolicyLauncher {
 }
 
 impl HerdrLaunchHost for PolicyLauncher {
-    fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        self.policy.mode(endpoint)
-    }
     fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
         self.policy.create_permit(endpoint)
     }
@@ -44,21 +41,7 @@ impl HerdrLaunchHost for PolicyLauncher {
         {
             return HerdrCreateOutcome::NotSent(format!("{error:?}"));
         }
-        self.io.create(&HerdrCreateRequest {
-            placement: request.placement.clone(),
-            endpoint: request.endpoint.clone(),
-            label: request.label.clone(),
-            nonce: request.nonce.clone(),
-            cwd: request.cwd.clone(),
-            command: request.command.clone(),
-            restore_off_witness: request.permit.witness_for_test().clone(),
-        })
-    }
-    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.io.restore_resume(endpoint)
-    }
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.io.create(request)
+        self.io.create_user_default(request)
     }
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         self.io.launch_evidence(probe)

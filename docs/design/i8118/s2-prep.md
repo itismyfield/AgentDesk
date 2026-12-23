@@ -361,3 +361,5 @@ E34 외의 현재 실행 직접 소비자는 `discord/tui_prompt_relay/synthetic
 | T-S2-10 | 첫 커밋: P2-1·P2-2·effort 계약(Q11) | S1 `CmdTmuxOp`·`Turn` |
 
 <!-- doc-path-refs: removed discord/router/message_handler/headless_turn/persistent_thread_key.rs routines/agent_executor/launch.rs routines/agent_executor/owner_input.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/custody.rs src/services/discord/router/herdr_consent/return_input.rs src/services/discord/router/herdr_consent/startup.rs -->

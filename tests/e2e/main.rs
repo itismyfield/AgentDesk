@@ -256,14 +256,7 @@ mod scenario {
             }
             fs::set_permissions(r.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
             let config = r.join("home/.config/herdr/config.toml");
-            fs::write(
-                &config,
-                format!(
-                    "[session]\nresume_agents_on_restore = {}\n",
-                    name == "consent"
-                ),
-            )
-            .unwrap();
+            fs::write(&config, "[session]\nresume_agents_on_restore = false\n").unwrap();
             fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
             let herdr =
                 PathBuf::from(std::env::var_os("ADK_TEST_HERDR_BIN").expect("real Herdr required"))
@@ -659,126 +652,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         pub(crate) fn assert_handled(&self) {
             let unknown = self.mock.unhandled.lock().unwrap().clone();
             assert!(unknown.is_empty(), "unhandled Discord requests {unknown:?}");
-        }
-
-        pub(crate) async fn consent_decision(provider: &'static str, yes: bool) {
-            use adk_runtime::db::intake_outbox::{IntakeOutboxRow, consent_handoff};
-            use adk_runtime::services::session_host::policy::consent::{
-                ConsentKey, ConsentStore, IntentRef, Question, preview::test_support,
-            };
-            let mut t = Self::start_for(
-                provider,
-                "consent",
-                json!({"approved9379":{"answer":"accepted9379"}}),
-            )
-            .await;
-            t.server.take();
-            let root = t.root.path();
-            let socket = root.join("home/.config/herdr/herdr.sock");
-            let plan = test_support::prepare_socket(&socket).await.unwrap();
-            let config = plan.logical().to_owned();
-            let key = ConsentKey {
-                node: "single-node".into(),
-                user: config.metadata().unwrap().uid(),
-                socket,
-                named_session: "default".into(),
-                config: config.clone(),
-                target: plan.target().to_owned(),
-            };
-            let store = ConsentStore::new(Some(root.join("runtime/herdr_policy/consents")));
-            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
-            let source = t.mock.message_id();
-            let row=sqlx::query_as::<_,IntakeOutboxRow>(
-                "INSERT INTO intake_outbox (target_instance_id,forwarded_by_instance_id,channel_id,user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status,claim_owner,claimed_at,admission_kind)
-                VALUES ('fixture-worker','leader',$1,$2,$3,'held consent','standard','scenario',$4,'spawned','fixture-worker',NOW(),'forwarded') RETURNING *")
-                .bind(CHANNEL_ID.to_string()).bind(source.to_string()).bind(USER_ID.to_string()).bind(provider).fetch_one(&pool).await.unwrap();
-            let intent = IntentRef {
-                store: "intake_outbox".into(),
-                id: row.id.to_string(),
-                provider: provider.into(),
-                channel: CHANNEL_ID,
-                source_message: source,
-                fifo: row.attempt_no as u64,
-            };
-            let bot = discord_mock::BOT_ID + u64::from(provider == "codex");
-            let message = t.mock.message_id();
-            let pending = store
-                .hold(
-                    Question {
-                        key,
-                        preview: plan.token,
-                        owner: USER_ID,
-                        bot,
-                        provider: provider.into(),
-                        channel: CHANNEL_ID,
-                        message,
-                        intent: intent.clone(),
-                    },
-                    chrono::Utc::now().timestamp() as u64,
-                )
-                .unwrap()
-                .into_consent();
-            consent_handoff::tests::hold_before_effects(&pool, &row, &store, &pending, &intent)
-                .await
-                .unwrap();
-            pool.close().await;
-            let card = test_support::pending_card(&pending);
-            let mut post = discord_mock::discord_message_json(message, &card.content);
-            post["author"] = discord_mock::discord_user_json(bot, "queue-bot", true);
-            post["timestamp"] = json!(chrono::Utc::now());
-            post["guild_id"] = json!(GUILD_ID.to_string());
-            let buttons:Vec<_>=card.buttons.iter().map(|b|json!({"type":2,"style":1,"custom_id":b.custom_id,"label":b.label,"disabled":b.disabled})).collect();
-            post["components"] = json!([{"type":1,"components":buttons}]);
-            t.mock.seed_history_message(post);
-            t.restart().await;
-            let current = || {
-                t.mock
-                    .history
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|m| m["id"] == message.to_string())
-                    .unwrap()
-                    .clone()
-            };
-            let post = current();
-            let choice = if yes { ":yes" } else { ":no" };
-            let button = post["components"][0]["components"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|b| b["custom_id"].as_str().unwrap().ends_with(choice))
-                .unwrap();
-            assert_eq!(button["disabled"], false);
-            t.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
-                "id":"9379","application_id":bot.to_string(),"guild_id":GUILD_ID.to_string(),"type":3,"channel_id":CHANNEL_ID.to_string(),
-                "data":{"component_type":2,"custom_id":button["custom_id"]},
-                "user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
-                "token":"fixture","version":1,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,"message":post
-            }})).unwrap();
-            let outcome = if yes {
-                "설정을 껐습니다"
-            } else {
-                "아니오를 선택했습니다"
-            };
-            t.until(outcome, || {
-                current()["content"].as_str().unwrap().contains(outcome)
-            })
-            .await;
-            let settings = fs::read_to_string(config)
-                .unwrap()
-                .parse::<toml_edit::DocumentMut>()
-                .unwrap();
-            assert_eq!(
-                settings["session"]["resume_agents_on_restore"].as_bool(),
-                Some(!yes)
-            );
-            t.assert_inputs(&[]);
-            if yes {
-                t.send("approved9379");
-                t.visible("accepted9379").await;
-                t.assert_inputs(&["approved9379"]);
-            }
         }
 
         fn snapshot(&self) -> Value {

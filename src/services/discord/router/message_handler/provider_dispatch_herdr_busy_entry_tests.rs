@@ -331,7 +331,7 @@ impl Intake {
                     "runtime": "tui", "workspace": (!cached_name).then(|| fx.cwd.path())}}}],
             "cluster": {"instance_id": NODE}, "runtime": {"herdr_turn_enabled": true, "herdr_codex_turn_enabled": provider == ProviderKind::Codex},
             "session_hosts": {"herdr": {
-                "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
+                "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": fx.rig.socket(),
                     "herdr_home": "/adk/herdr", "herdr_session": SESSION}},
                 "channels": {(configured_channel.to_string()): KEY}}},
             "tui_o": {"writer": {"channels": [configured_channel]}, "turn": {"all_owned": false}}

@@ -1,6 +1,5 @@
 //! Against a real protocol-22 Herdr run from its own home under `/private/tmp/herdr-093-p9a`:
 //! E7, create, input bytes, the provider env, and refusals that leave no effect.
-use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -10,9 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::services::herdr_launch::unset_herdr_env_before_exec;
-use crate::services::herdr_launch::{
-    HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-};
+use crate::services::herdr_launch::{HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost};
 use crate::services::session_host::herdr_for_test::contract::{
     self, HerdrTransport, ServerWitness,
 };
@@ -22,9 +19,6 @@ use crate::services::session_host::herdr_for_test::model::{
 };
 use crate::services::session_host::herdr_for_test::model::{HerdrResult, HerdrSnapshot};
 use crate::services::session_host::herdr_for_test::observe::CANONICAL_CONFIG;
-use crate::services::session_host::herdr_for_test::observe::{
-    self, RestoreResume, RestoreUnverified,
-};
 use crate::services::session_host::herdr_for_test::transport::{
     HerdrSocketConfig, HerdrSocketTransport,
 };
@@ -65,12 +59,12 @@ fn server_command(bin: &Path, dir: &Path) -> Command {
     command.env_clear().envs([
         ("PATH", PathBuf::from("/usr/bin:/bin")),
         ("HOME", at("home")),
-        ("XDG_CONFIG_HOME", at("home/xdg")),
+        ("XDG_CONFIG_HOME", at("home/.config")),
         ("XDG_STATE_HOME", at("state")),
         ("XDG_DATA_HOME", at("data")),
         ("XDG_CACHE_HOME", at("cache")),
         ("XDG_RUNTIME_DIR", at("run")),
-        ("HERDR_CONFIG_PATH", at("home/config.toml")),
+        ("HERDR_CONFIG_PATH", at("home/.config/herdr/config.toml")),
         ("HERDR_SOCKET_PATH", at("h.sock")),
         ("TERM", PathBuf::from("xterm-256color")),
         ("LANG", PathBuf::from("en_US.UTF-8")),
@@ -86,6 +80,7 @@ fn spawn_server(bin: &Path, dir: &Path) -> Child {
         .append(true)
         .open(dir.join("server.out"))
         .unwrap();
+    std::thread::sleep(Duration::from_millis(1_200));
     let child = server_command(bin, dir)
         .arg("server")
         .stdout(log)
@@ -98,8 +93,6 @@ fn spawn_server(bin: &Path, dir: &Path) -> Child {
         assert!(Instant::now() < ready, "no server at {}", socket.display());
         std::thread::sleep(Duration::from_millis(100));
     }
-    // The server's start must postdate the aged config by more than E7's margin.
-    std::thread::sleep(Duration::from_millis(1_200));
     child
 }
 
@@ -124,10 +117,11 @@ impl RealServer {
         let bin = PathBuf::from(std::env::var("ADK_TEST_HERDR_BIN").expect("ADK_TEST_HERDR_BIN"));
         let dir = Path::new(BASE).join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for sub in ["home/xdg", "state", "data", "cache", "run", "work"] {
+        for sub in ["home/.config", "state", "data", "cache", "run", "work"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
-        let config_path = dir.join("home/config.toml");
+        std::os::unix::fs::symlink(&dir, dir.join("home/.config/herdr")).unwrap();
+        let config_path = dir.join("home/.config/herdr/config.toml");
         std::fs::write(&config_path, config).unwrap();
         age(&config_path);
         let child = spawn_server(&bin, &dir);
@@ -153,10 +147,7 @@ impl RealServer {
     }
 
     fn endpoint(&self) -> HerdrEndpoint {
-        HerdrEndpoint::new_for_test("mac-mini", "real", &self.dir.join("h.sock"), "adk")
-            .unwrap()
-            .with_herdr_home_for_test(&self.dir.join("home"))
-            .unwrap()
+        HerdrEndpoint::new_for_test("mac-mini", "real", &self.dir.join("h.sock"), "adk").unwrap()
     }
 
     fn launch_endpoint(&self) -> HerdrLaunchEndpoint {
@@ -208,57 +199,28 @@ fn wait_for(path: &Path, what: &str) {
     }
 }
 
-type Hook = Option<Box<dyn FnOnce()>>;
-
-thread_local! {
-    /// Run in order, one before each E7 reading on this thread; `None` runs nothing.
-    static BEFORE_E7: RefCell<Vec<Hook>> = const { RefCell::new(Vec::new()) };
-}
-
-fn hooked_e7(transport: &HerdrSocketTransport, endpoint: &HerdrEndpoint) -> RestoreResume {
-    let hook = BEFORE_E7.with(|hooks| {
-        let mut hooks = hooks.borrow_mut();
-        if hooks.is_empty() {
-            None
-        } else {
-            hooks.remove(0)
-        }
-    });
-    if let Some(hook) = hook {
-        hook();
-    }
-    observe::read_restore_resume(transport, endpoint)
-}
-
-/// The next create's second E7 reading, the one after the pane exists, runs `between` first.
-fn between_create_and_input(between: impl FnOnce() + 'static) {
-    BEFORE_E7.with(|hooks| *hooks.borrow_mut() = vec![None, Some(Box::new(between))]);
-}
-
 fn create_request(
     server: &RealServer,
-    witness: ServerWitness,
+    permit: crate::services::session_host::policy::permit::CreatePermit,
     command: String,
-) -> HerdrCreateRequest {
-    HerdrCreateRequest {
+) -> crate::services::herdr_launch::policy::UserDefaultCreateRequest {
+    crate::services::herdr_launch::policy::UserDefaultCreateRequest {
         placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint: server.launch_endpoint(),
         label: "adk-real".into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: server.dir.join("work"),
         command,
-        restore_off_witness: witness,
+        permit,
     }
 }
 
-fn off(host: &SocketHerdrLaunchHost, server: &RealServer) -> ServerWitness {
-    let reading = host.restore_resume(&server.launch_endpoint());
-    reading
-        .clone()
-        .admitted_witness_for_test()
-        .unwrap_or_else(|| panic!("E7 {reading:?}"))
+fn create_permit(
+    host: &SocketHerdrLaunchHost,
+    server: &RealServer,
+) -> crate::services::session_host::policy::permit::CreatePermit {
+    tests::fixture_create_permit(host, &server.launch_endpoint())
 }
-
 fn touch(marker: &Path) -> String {
     format!("touch {}", marker.display())
 }
@@ -270,25 +232,15 @@ fn created(outcome: HerdrCreateOutcome) -> String {
     }
 }
 
-fn unconfirmed(outcome: &HerdrCreateOutcome) -> String {
-    match outcome {
-        HerdrCreateOutcome::CreatedUnconfirmed { pane_id, .. } => pane_id.clone(),
-        other => panic!("{other:?}"),
-    }
-}
-
 #[test]
 #[ignore = "needs ADK_TEST_HERDR_BIN: an isolated protocol-22 Herdr binary"]
 fn herdr_real_server_launch_input_bytes_and_refusals() {
     let server = RealServer::start("r2", CANONICAL_CONFIG);
     let dir = server.dir.clone();
-    let mut host =
-        SocketHerdrLaunchHost::new(vec![server.endpoint()], HerdrSocketConfig::default());
-    host.set_read_restore_for_test(hooked_e7);
+    let host = SocketHerdrLaunchHost::new(vec![server.endpoint()], HerdrSocketConfig::default());
     let transport = host.endpoint_transport_for_test(0);
 
-    // E7 names the server process, and each new connection to it names the same one.
-    let first = off(&host, &server);
+    let first = host.current_witness(&server.launch_endpoint()).unwrap();
     assert_eq!(first.pid, server.pid());
     assert_eq!(transport.server_witness(), Ok(first.clone()));
     assert_eq!(transport.server_witness(), Ok(first.clone()));
@@ -300,7 +252,11 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
     );
     std::fs::write(dir.join("launch.sh"), script.unwrap()).unwrap();
     let command = format!("sh {}", dir.join("launch.sh").display());
-    let pane = created(host.create(&create_request(&server, off(&host, &server), command)));
+    let pane = created(host.create_user_default(&create_request(
+        &server,
+        create_permit(&host, &server),
+        command,
+    )));
     wait_for(&dir.join("env.txt"), "provider env");
     std::thread::sleep(Duration::from_millis(200));
     let env = std::fs::read_to_string(dir.join("env.txt")).unwrap();
@@ -330,9 +286,13 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
         dir.join("keylog.py").display(),
         log.display()
     );
-    let pane = created(host.create(&create_request(&server, off(&host, &server), command)));
+    let pane = created(host.create_user_default(&create_request(
+        &server,
+        create_permit(&host, &server),
+        command,
+    )));
     wait_for(&dir.join("kl.ready"), "keylog raw mode");
-    let witness = off(&host, &server);
+    let witness = host.current_witness(&server.launch_endpoint()).unwrap();
     let requests = [
         HerdrRequest::PaneSendKeys {
             pane_id: pane.clone(),
@@ -379,63 +339,38 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
     expected.extend_from_slice(b"\x1b[200~/clear\x1b[201~\rQUITPROBE");
     assert_eq!(std::fs::read(&log).unwrap(), expected, "received bytes");
 
-    // A config changed between create and input: the pane stays, the command never runs.
-    let config = dir.join("home/config.toml");
+    let config = dir.join("home/.config/herdr/config.toml");
     let changed = dir.join("config-changed-ran");
-    let rewrite = config.clone();
-    let request = create_request(&server, off(&host, &server), touch(&changed));
-    between_create_and_input(move || std::fs::write(&rewrite, CANONICAL_CONFIG).unwrap());
-    let outcome = host.create(&request);
-    let kept = unconfirmed(&outcome);
-    assert!(server.panes(transport).contains(&kept), "pane {kept} kept");
-
-    // With the config newer than the server, no create or input is sent at all.
+    let request = create_request(&server, create_permit(&host, &server), touch(&changed));
+    std::fs::write(&config, b"[session]\nresume_agents_on_restore=true\n").unwrap();
     let panes = server.panes(transport);
-    assert_eq!(
-        host.restore_resume(&server.launch_endpoint()),
-        RestoreResume::Unverified(RestoreUnverified::ConfigChangedSinceStart)
-    );
-    let refused = dir.join("refused-ran");
-    let outcome = host.create(&create_request(&server, first.clone(), touch(&refused)));
-    assert!(
-        matches!(outcome, HerdrCreateOutcome::NotSent(_)),
-        "{outcome:?}"
-    );
-    assert_eq!(server.panes(transport), panes, "nothing created");
+    let outcome = host.create_user_default(&request);
+    assert!(matches!(outcome, HerdrCreateOutcome::NotSent(_)));
+    assert_eq!(server.panes(transport), panes);
+    std::fs::write(&config, CANONICAL_CONFIG).unwrap();
     age(&config);
 
-    // A missing cwd is refused before any call; a pane Herdr opened elsewhere (HOME) is
-    // kept but never gets the command.
     let missing = dir.join("missing-ran");
-    let mut lost = create_request(&server, off(&host, &server), touch(&missing));
+    let mut lost = create_request(&server, create_permit(&host, &server), touch(&missing));
     lost.cwd = dir.join("missing");
-    let outcome = host.create(&lost);
-    assert!(
-        matches!(outcome, HerdrCreateOutcome::NotSent(_)),
-        "{outcome:?}"
-    );
-    assert_eq!(server.panes(transport), panes, "nothing created");
-    let outcome = host.create_eligible_for_test(&lost);
-    let home_pane = unconfirmed(&outcome);
-    assert!(server.panes(transport).contains(&home_pane));
+    assert!(matches!(
+        host.create_user_default(&lost),
+        HerdrCreateOutcome::NotSent(_)
+    ));
+    assert_eq!(server.panes(transport), panes);
 
-    // The server replaced between create and input: the new one never gets the command,
-    // nor any create or input carrying the old server's witness.
-    let old = off(&host, &server);
-    let replaced = dir.join("replaced-ran");
-    between_create_and_input(server.replace_handle());
-    let outcome = host.create(&create_request(&server, old.clone(), touch(&replaced)));
-    unconfirmed(&outcome);
-    let new = off(&host, &server);
-    assert_eq!(new.pid, server.pid());
-    assert_ne!(new, old, "a new server process");
-    let panes = server.panes(transport);
+    let old = host.current_witness(&server.launch_endpoint()).unwrap();
     let stale = dir.join("stale-ran");
-    let outcome = host.create(&create_request(&server, old.clone(), touch(&stale)));
-    assert!(
-        matches!(outcome, HerdrCreateOutcome::NotSent(_)),
-        "{outcome:?}"
-    );
+    let request = create_request(&server, create_permit(&host, &server), touch(&stale));
+    server.replace_handle()();
+    let new = host.current_witness(&server.launch_endpoint()).unwrap();
+    assert_eq!(new.pid, server.pid());
+    assert_ne!(new, old);
+    let panes = server.panes(transport);
+    assert!(matches!(
+        host.create_user_default(&request),
+        HerdrCreateOutcome::NotSent(_)
+    ));
     let call = HerdrCall {
         id: "stale-input".into(),
         request: HerdrRequest::PaneSendInput {
@@ -456,7 +391,7 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
     );
 
     std::thread::sleep(Duration::from_millis(1_500));
-    for marker in [&changed, &refused, &missing, &replaced, &stale] {
+    for marker in [&changed, &missing, &stale] {
         assert!(!marker.exists(), "{} ran", marker.display());
     }
     drop(server);
@@ -465,17 +400,11 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
     let broken = b"[session]\nresume_agents_on_restore = false\n[[[broken\n";
     let server = RealServer::start("r2-broken", broken);
     let host = SocketHerdrLaunchHost::new(vec![server.endpoint()], HerdrSocketConfig::default());
-    assert_eq!(
-        host.restore_resume(&server.launch_endpoint()),
-        RestoreResume::Unverified(RestoreUnverified::ConfigNotCanonical)
-    );
-    let marker = server.dir.join("broken-ran");
-    let refused = host.create(&create_request(&server, first, touch(&marker)));
-    assert!(
-        matches!(refused, HerdrCreateOutcome::NotSent(_)),
-        "{refused:?}"
-    );
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(!marker.exists());
+    let endpoint = server.launch_endpoint();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert!(rt.block_on(host.observe_policy(&endpoint)).is_err());
     drop(server);
 }

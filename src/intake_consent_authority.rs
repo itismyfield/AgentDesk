@@ -9,11 +9,6 @@ impl BeforeEffects {
     pub fn row(&self) -> &IntakeOutboxRow {
         &self.0
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(row: &IntakeOutboxRow) -> Self {
-        Self(row.clone())
-    }
 }
 
 mod issuer {

@@ -5,7 +5,7 @@ fn fixture(instance_id: Option<&str>, execution_node: &str) -> crate::config::Co
     serde_json::from_value(serde_json::json!({
         "server": {}, "cluster": {"instance_id": instance_id},
         "agents": [{"id": "fixture", "name": "fixture", "channels": {
-            "claude": {"id": "41", "runtime": "tui"}
+            "claude": {"id": "41", "runtime": "tui"}, "qwen": "fixture-qwen"
         }}],
         "session_hosts": {"herdr": {
             "endpoints": {"one": {"mode": "user_default", "execution_node": execution_node,
@@ -33,8 +33,28 @@ fn user_default_without_an_adapter_is_refused_unless_its_node_is_known_to_be_rem
         );
         assert!(user_default_platform(&config, true).is_ok());
     }
-    let mut legacy = fixture(Some("test-node"), "test-node");
-    let endpoint = legacy.session_hosts.herdr.endpoints.get_mut("one").unwrap();
-    endpoint.mode = EndpointMode::LegacyDedicated;
-    assert!(user_default_platform(&legacy, false).is_ok());
+}
+
+#[test]
+fn retired_or_missing_mode_is_rejected_at_decode() {
+    let config = fixture(Some("test-node"), "test-node");
+    let mut value = serde_json::to_value(config).unwrap();
+    let roundtrip: crate::config::Config = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        roundtrip.agents[0].channels["qwen"]
+            .channel_name()
+            .as_deref(),
+        Some("fixture-qwen")
+    );
+    let endpoint = &mut value["session_hosts"]["herdr"]["endpoints"]["one"];
+    endpoint["mode"] = serde_json::json!("legacy_dedicated");
+    assert!(
+        serde_json::from_value::<crate::config::session_hosts::EndpointConfig>(endpoint.clone())
+            .is_err()
+    );
+    endpoint.as_object_mut().unwrap().remove("mode");
+    assert!(
+        serde_json::from_value::<crate::config::session_hosts::EndpointConfig>(endpoint.clone())
+            .is_err()
+    );
 }

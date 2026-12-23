@@ -10,11 +10,16 @@ impl SocketHerdrLaunchHost {
     pub(crate) fn socket_rig_for_test(endpoint: HerdrEndpoint, os: Box<dyn ProcessOs>) -> Self {
         let mut host = Self::new(vec![endpoint], HerdrSocketConfig::default());
         host.os = os;
-        host.read_restore = |transport, _| match transport.server_witness() {
-            Ok(witness) => RestoreResume::Off { witness },
-            Err(reason) => RestoreResume::Unverified(reason),
-        };
-        host.sources.clear();
+        let socket = host.endpoints[0].0.socket_path().to_owned();
+        super::tests::policy_fixture(
+            &mut host,
+            &socket,
+            Arc::new(std::sync::atomic::AtomicU32::new(7)),
+            |_| StartIdentity::Darwin {
+                seconds: 1_000,
+                micros: 0,
+            },
+        );
         let (endpoint, transport) = host.endpoints.pop().unwrap();
         let transport = Arc::try_unwrap(transport)
             .unwrap_or_else(|_| panic!("unshared fixture transport"))

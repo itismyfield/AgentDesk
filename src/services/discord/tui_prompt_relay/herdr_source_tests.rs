@@ -13,14 +13,13 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, events, uuid};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchCommand,
-    HerdrLaunchEndpoint, HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session,
-    unset_herdr_env_before_exec,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint,
+    HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session, unset_herdr_env_before_exec,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HerdrMismatch;
 use crate::services::session_host::HerdrPaneEvidence;
-use crate::services::session_host::{EvidenceGap, RestoreResume, ServerWitness};
+use crate::services::session_host::{EvidenceGap, ServerWitness};
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events::{APPEND_FAULT, BindingEvent};
@@ -34,22 +33,31 @@ const PANE: &str = "pane-7";
 
 /// The launch's Herdr side: E7 off, one created pane, its root and provider processes.
 struct Launcher {
+    fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     pane_id: &'static str,
     evidence: ExpectedExecution,
 }
 
 impl HerdrLaunchHost for Launcher {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+    }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.fixture_grants
     }
 
-    fn restore_resume(&self, _endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
-    }
-
-    fn create(&self, _request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        _request: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         HerdrCreateOutcome::Created {
             pane_id: self.pane_id.into(),
         }
@@ -172,6 +180,7 @@ impl Herdr {
                 herdr_session: "agentdesk".into(),
             },
             Launcher {
+                fixture_grants: Default::default(),
                 pane_id: PANE,
                 evidence,
             },

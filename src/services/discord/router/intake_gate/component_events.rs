@@ -20,10 +20,6 @@ pub(super) async fn handle_component_if_applicable(
     if crate::services::discord::decisions::discussion::component(ctx, component, data).await? {
         return Ok(true);
     }
-    #[cfg(unix)]
-    if super::super::herdr_consent::component(ctx, component, data).await? {
-        return Ok(true);
-    }
     if crate::services::discord::delegation_card::component(ctx, component, data).await? {
         return Ok(true);
     }

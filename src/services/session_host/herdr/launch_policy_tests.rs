@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::session_hosts::EndpointMode;
 use crate::services::claude_tui::host_input::{SpyGuard, SpyState};
 use crate::services::herdr_launch::policy::UserDefaultCreateRequest;
 use crate::services::session_host::herdr::policy::{
@@ -59,10 +58,6 @@ async fn request(
         .await
         .unwrap();
     host.sources = vec![source];
-    host.endpoints[0].0 = host.endpoints[0]
-        .0
-        .clone()
-        .with_mode(EndpointMode::UserDefault);
     let endpoint = launch_endpoint(server);
     UserDefaultCreateRequest {
         placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
@@ -252,10 +247,6 @@ impl ExistingPolicyCase {
             .with_prepared_for_test(Ok(Vec::new()))
             .with_policy_source_for_test(source.clone())
             .with_policy_checker_for_test(checker.clone());
-        host.endpoints[0].0 = host.endpoints[0]
-            .0
-            .clone()
-            .with_mode(EndpointMode::UserDefault);
         Self {
             home,
             host,
