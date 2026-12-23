@@ -63,9 +63,11 @@ pub async fn before_idle(
     }
     let previous = candidate_for(&row);
     let server_replaced = if previous.is_none() {
-        match replaced::local_endpoint(shared, channel.get()) {
-            Some(launch) => matches!(
-                replaced::granted_server(&launch, &record.execution_nonce).await,
+        let held = replaced::local_endpoint(shared, channel.get())
+            .and_then(|launch| replaced::on_endpoint(&row, &launch).map(|nonce| (launch, nonce)));
+        match held {
+            Some((launch, nonce)) => matches!(
+                replaced::granted_server(&launch, &nonce).await,
                 Some(GrantedServer::Replaced(_))
             ),
             None => false,

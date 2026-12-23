@@ -17,6 +17,11 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let shared = shared.clone();
     let provider = provider.clone();
     let running = Arc::new(Mutex::new(HashSet::new()));
+    #[cfg(unix)]
+    crate::services::resident_loops::spawn_resident(
+        format!("{}:external_settle", provider.as_str()),
+        settle_external(shared.clone(), pool.clone(), provider.clone()),
+    );
     crate::services::resident_loops::spawn_resident(
         format!("{}:owner_cleanup", provider.as_str()),
         async move {
@@ -112,7 +117,17 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
 }
 
 const TICK: Duration = Duration::from_secs(2);
+#[cfg(unix)]
+const EXTERNAL_SETTLE: Duration = Duration::from_secs(10);
 const MAX_PRESSURE_SKIPS: u32 = 3;
+
+#[cfg(unix)]
+async fn settle_external(shared: Arc<SharedData>, pool: sqlx::PgPool, provider: ProviderKind) {
+    loop {
+        time::sleep(EXTERNAL_SETTLE).await;
+        crate::services::discord::external_adopt::settle_ended(&shared, &pool, &provider).await;
+    }
+}
 
 async fn local_control(shared: &SharedData, provider: &ProviderKind) {
     loop {

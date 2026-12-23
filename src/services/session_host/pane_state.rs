@@ -15,6 +15,15 @@ pub enum SessionPresence {
 const HOST_KIND_TEMP_EXT: &str = "host_kind";
 
 pub fn read_host_kind_marker(session_name: &str) -> HostKindMarker {
+    match stored_host_kind(session_name) {
+        HostKindMarker::Absent if super::adopted::by_logical(session_name).is_some() => {
+            HostKindMarker::Known(HostKind::Herdr)
+        }
+        stored => stored,
+    }
+}
+
+pub(super) fn stored_host_kind(session_name: &str) -> HostKindMarker {
     let path = session_temp_path_read_only(session_name, HOST_KIND_TEMP_EXT);
     match std::fs::read_to_string(&path) {
         Ok(raw) => match HostKind::from_persisted(raw.trim()) {

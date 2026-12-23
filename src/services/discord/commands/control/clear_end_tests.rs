@@ -888,3 +888,33 @@ async fn previous_session_rejects_a_foreign_owner_and_omits_an_untrusted_path_pg
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn a_clear_leaves_an_adopted_thread_this_process_has_not_restored_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    const SID: &str = "82650000-0000-4000-8000-000000000091";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let transcript = crate::config::runtime_root()
+        .unwrap()
+        .join(format!("{SID}.jsonl"));
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let (db, pool) = postgres().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(826_591);
+    map_channel(&shared, channel, "adopted").await;
+    let owner = test_support::owner(&channel.to_string());
+    let managed = test_support::record(&owner, "adopted-nonce", HostedState::Bound);
+    let record = test_support::externally_owned(&managed, &transcript, SID);
+    test_support::insert_session(&pool, &record).await;
+    seed_backlog(&shared, &provider, channel).await;
+
+    let http = Arc::new(serenity::Http::new(""));
+    let cleared = clear_channel_session_state(&http, &shared, &provider, channel, "/clear").await;
+
+    assert_eq!(queue_len(&shared, channel).await, 1, "waiting input stays");
+    assert!(cleared.is_err());
+    drop(shared);
+    pool.close().await;
+    db.drop().await;
+}

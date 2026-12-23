@@ -51,6 +51,9 @@ impl<'a> TurnSettings<'a> {
         &self,
         record: &'r HostedExecution,
     ) -> Result<Option<Replacement<'r>>, String> {
+        if record.external().is_some() {
+            return Ok(None);
+        }
         match self.compare(&record.execution_nonce) {
             Ok(()) => Ok(None),
             Err(LaunchOptionsMismatch::Foreign) => {

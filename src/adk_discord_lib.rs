@@ -210,6 +210,8 @@ pub mod services {
         #[cfg(unix)]
         #[path = "execution_identity.rs"]
         pub mod execution_identity;
+        #[cfg(unix)]
+        pub mod external_adopt;
         #[path = "../turn_orchestrator/followup/mod.rs"]
         pub mod followup;
         #[cfg(test)]

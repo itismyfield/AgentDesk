@@ -13,6 +13,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
+use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::health::health_port::{
     HostedResumeError, HostedResumeRequest, HostedResumeResult,
 };
@@ -211,6 +212,9 @@ pub(in crate::services::discord::commands) async fn select(
         _ => return Selected::Refused(REFUSED.into()),
     };
     let record = match &row.record {
+        HostedRecord::Known(record) if record.external().is_some() => {
+            return Selected::Refused(EXTERNAL_OWNED_NOTICE.into());
+        }
         HostedRecord::Known(record) => record,
         // A row no Herdr execution ever held: the greeting's own turn launches or migrates it.
         HostedRecord::Legacy => return Selected::Vacant,

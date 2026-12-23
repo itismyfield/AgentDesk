@@ -7,6 +7,8 @@ pub mod herdr {
     pub mod autostart;
     pub mod contract;
     #[cfg(unix)]
+    pub mod external_probe;
+    #[cfg(unix)]
     pub mod launch_host;
     pub mod model;
     pub mod observe;
@@ -18,6 +20,8 @@ pub mod herdr {
     pub mod transport;
     pub mod wire;
 }
+pub mod adopted;
+pub use adopted::EXTERNAL_OWNED;
 mod consumer_guard;
 mod create;
 pub use create::HostCreate;
@@ -95,7 +99,9 @@ pub use herdr::policy;
 pub use herdr_gate::legacy_return;
 #[cfg(any(test, feature = "test-support"))]
 pub use herdr_gate::shut_execution_for_test;
-pub use herdr_gate::{execution_closing, restore_execution_fence, try_notice_fence};
+pub use herdr_gate::{
+    close_execution_fence, execution_closing, restore_execution_fence, try_notice_fence,
+};
 // The unix Herdr turn executor, behind its off-by-default switch, builds targets here.
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use herdr_gate::{

@@ -302,6 +302,9 @@ fn reconnect_pass(
             after.insert(row.session_id(), fresh((Reconnect::Unknown, None)));
             continue;
         };
+        if record.external().is_some() && record.state == HostedState::Retired {
+            continue;
+        }
         if record.state == HostedState::Retired {
             if runtime.block_on(root_replaced::recover_retired(actor, pool, row, None))
                 == Recovery::Retired

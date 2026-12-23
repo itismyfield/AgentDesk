@@ -6,6 +6,8 @@ pub(crate) use adk_discord::services::discord::agentdesk_config;
 use adk_discord::services::discord::answer_flush_barrier;
 pub(crate) use adk_discord::services::discord::command_audit;
 #[cfg(unix)]
+pub(crate) use adk_discord::services::discord::external_adopt;
+#[cfg(unix)]
 pub(crate) use adk_discord::services::discord::herdr_terminate;
 use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;

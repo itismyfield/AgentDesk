@@ -59,6 +59,7 @@ mod transcript_rotation;
 mod user_session;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
 #[cfg(unix)]
+#[cfg(unix)]
 mod herdr_terminate;
 
 use axum::{

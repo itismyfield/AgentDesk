@@ -11,8 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::herdr_terminate::route_tests::{
-    JSON, LOOPBACK, body, capture, closed_pool, current_thread, in_child, post, refusal, switch,
-    unreachable_pool,
+    JSON, LOOPBACK, body, capture, closed_pool, current_thread, in_child, post, post_to, refusal,
+    switch, unreachable_pool,
 };
 use crate::services::discord::herdr_terminate::{
     OperatorTerminate, TerminationResult, terminate_registered_herdr,
@@ -20,6 +20,7 @@ use crate::services::discord::herdr_terminate::{
 
 const REMOTE: &str = "100.64.0.5:1234";
 const TOKEN: &str = "t0k";
+const ADOPT: &str = "/sessions/adopt-external";
 
 /// The API router with its auth middleware, `token` as the server's configured token.
 pub(crate) fn app(
@@ -136,6 +137,14 @@ fn act_route_non_loopback_peer_or_browser_origin_refused() {
                 forbidden,
                 "T {on}"
             );
+            assert_eq!(
+                post_to(&open, ADOPT, REMOTE, &[JSON], &valid).await,
+                forbidden
+            );
+            assert_eq!(
+                post_to(&token, ADOPT, REMOTE, &headers, &valid).await,
+                forbidden
+            );
         }
         switch(true);
         let origin = format!("http://127.0.0.1:{}", config(None).server.port);
@@ -158,9 +167,13 @@ async fn serve(app: Router) -> SocketAddr {
 
 /// One POST over a real loopback connection, as the CLI or a browser would send it.
 async fn http(addr: SocketAddr, headers: &[(&str, &str)]) -> (u16, Value) {
+    http_to(addr, "/herdr/terminate", headers).await
+}
+
+async fn http_to(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> (u16, Value) {
     let payload = body("k", "n");
     let mut request = format!(
-        "POST /herdr/terminate HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n\
+        "POST {path} HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n\
          content-type: application/json\r\ncontent-length: {}\r\n",
         payload.len()
     );
@@ -210,6 +223,16 @@ fn act_route_token_mode_requires_server_admin() {
                 (got, result(reply.clone())),
                 (status, expected.map(str::to_string)),
                 "{headers:?}: {reply}"
+            );
+            let (status, expected) = match status {
+                409 => (400, Some("bad_request")),
+                refused => (refused, expected),
+            };
+            let (got, reply) = http_to(token, ADOPT, headers).await;
+            assert_eq!(
+                (got, result(reply.clone())),
+                (status, expected.map(str::to_string)),
+                "adopt {headers:?}: {reply}"
             );
         }
         for token in [None, Some("")] {

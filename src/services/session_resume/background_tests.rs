@@ -334,7 +334,7 @@ fn a_refused_resume_leaves_no_copy_from_another_home_pg() {
             row.session_id,
             cwd.to_str().unwrap(),
             &id,
-            true,
+            Some(&ProviderKind::Claude),
         )
         .await
         .unwrap();

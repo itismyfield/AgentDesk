@@ -13,22 +13,7 @@ impl CoreState {
     pub fn session_entry(&mut self, channel_id: ChannelId) -> &mut EngineSession {
         self.sessions
             .entry(channel_id)
-            .or_insert_with(|| EngineSession {
-                session_id: None,
-                memento_context_loaded: false,
-                selector_generation: 0,
-                memento_reflected: false,
-                current_path: None,
-                history: Vec::new(),
-                pending_uploads: Vec::new(),
-                cleared: false,
-                channel_id: Some(channel_id.get()),
-                channel_name: None,
-                category_name: None,
-                last_active: tokio::time::Instant::now(),
-                worktree: None,
-                born_generation: crate::services::discord::runtime_store::process_generation(),
-            })
+            .or_insert_with(|| EngineSession::new(channel_id))
     }
 }
 
@@ -50,6 +35,25 @@ pub struct EngineSession {
 }
 
 impl EngineSession {
+    pub fn new(channel_id: ChannelId) -> Self {
+        Self {
+            session_id: None,
+            memento_context_loaded: false,
+            selector_generation: 0,
+            memento_reflected: false,
+            current_path: None,
+            history: Vec::new(),
+            pending_uploads: Vec::new(),
+            cleared: false,
+            channel_id: Some(channel_id.get()),
+            channel_name: None,
+            category_name: None,
+            last_active: tokio::time::Instant::now(),
+            worktree: None,
+            born_generation: crate::services::discord::runtime_store::process_generation(),
+        }
+    }
+
     pub fn clear_provider_session(&mut self) {
         self.selector_generation = self.selector_generation.wrapping_add(1);
         self.session_id = None;
