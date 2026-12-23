@@ -22,7 +22,7 @@ struct ReactionCleanupRequest {
 }
 
 pub(super) fn finalized_reaction_lifecycle(
-    key: TurnKey,
+    mut key: TurnKey,
     event: &TerminalEvent,
     ctx: FinalizeContext,
     shared: &Arc<SharedData>,
@@ -30,11 +30,7 @@ pub(super) fn finalized_reaction_lifecycle(
     provider: &ProviderKind,
     snapshot: Option<&SyntheticClaimSnapshot>,
 ) {
-    if key.user_msg_id == 0 {
-        return;
-    }
-    let message_id = serenity::model::id::MessageId::new(key.user_msg_id);
-    if !super::super::formatting::is_real_discord_message_id(message_id) {
+    if !super::super::reaction_lifecycle::is_real_discord_message_id_value(key.user_msg_id) {
         return;
     }
     let backstop_cleanup = ctx.clear_inflight && ctx.kickoff_queue && !ctx.allow_completion_cleanup;
@@ -58,19 +54,35 @@ pub(super) fn finalized_reaction_lifecycle(
         };
     let completed = matches!(event, TerminalEvent::Complete)
         && (completed_input_generation.is_some() || relay_owner == RelayOwnerKind::StandbyRelay);
-    if relay_only || (!backstop_cleanup && !completed) {
-        return;
+    let add_checkmark = match event {
+        _ if relay_only => return,
+        #[cfg(unix)]
+        TerminalEvent::HostTerminated => false,
+        _ if backstop_cleanup || completed => !matches!(event, TerminalEvent::Cancel),
+        _ => return,
+    };
+    key.generation = completed_input_generation.unwrap_or(key.generation);
+    schedule_input_reaction(shared, key, add_checkmark, source);
+}
+
+pub(super) fn schedule_input_reaction(
+    shared: &Arc<SharedData>,
+    key: TurnKey,
+    add_checkmark: bool,
+    source: &'static str,
+) {
+    if super::super::reaction_lifecycle::is_real_discord_message_id_value(key.user_msg_id) {
+        schedule_reaction_cleanup(
+            shared.clone(),
+            ReactionCleanupRequest {
+                channel_id: key.channel_id,
+                message_id: serenity::model::id::MessageId::new(key.user_msg_id),
+                generation: key.generation,
+                add_checkmark,
+                source,
+            },
+        );
     }
-    schedule_reaction_cleanup(
-        shared.clone(),
-        ReactionCleanupRequest {
-            channel_id: key.channel_id,
-            message_id,
-            generation: completed_input_generation.unwrap_or(key.generation),
-            add_checkmark: !matches!(event, TerminalEvent::Cancel),
-            source,
-        },
-    );
 }
 
 /// #4024 E19: remove every dispatch-thread parent mapping whose thread points
@@ -364,9 +376,9 @@ fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRe
 // `crate::config::shared_test_env_lock`, so the global recorder never races.
 pub struct ReactionCleanupRecord {
     pub(super) channel_id: u64,
-    pub(super) message_id: u64,
-    pub(super) emoji: char,
-    pub(super) add: bool,
+    pub message_id: u64,
+    pub emoji: char,
+    pub add: bool,
     pub(super) source: &'static str,
 }
 
@@ -959,13 +971,26 @@ mod tests {
 
     #[test]
     fn standby_relay_completion_finalizer_removes_hourglass_and_marks_complete() {
-        for (offset, terminal, expected) in [
+        for (offset, terminal, context, expected) in [
             (
                 170,
                 TerminalEvent::Complete,
+                FinalizeContext::watcher(),
                 &[('⏳', false), ('✅', true)][..],
             ),
-            (180, TerminalEvent::Cancel, &[][..]),
+            (
+                180,
+                TerminalEvent::Cancel,
+                FinalizeContext::watcher(),
+                &[][..],
+            ),
+            #[cfg(unix)]
+            (
+                190,
+                TerminalEvent::HostTerminated,
+                FinalizeContext::host_terminated(),
+                &[('⏳', false)][..],
+            ),
         ] {
             with_isolated_runtime_root(|_| {
                 test_rt().block_on(async {
@@ -1009,7 +1034,7 @@ mod tests {
                             key,
                             ProviderKind::Claude,
                             terminal,
-                            FinalizeContext::watcher(),
+                            context,
                             shared.clone(),
                         )
                         .await;
