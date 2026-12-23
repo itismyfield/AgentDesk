@@ -3,7 +3,10 @@
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
+use poise::serenity_prelude::{Channel, ChannelId, Http, MessageId};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::time::{Instant, timeout_at};
 
 async fn enqueue_notice(
     pool: &sqlx::PgPool,
@@ -29,12 +32,63 @@ async fn enqueue_notice(
     .map_err(|error| error.to_string())
 }
 
+type Lookup<'a> = Option<(&'a Http, Instant)>;
+
+async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Option<String> {
+    use crate::services::discord::{session_notice::preview, tui_task_card::truncate_chars_ascii};
+    use crate::services::tui_input::input_key::is_real_discord_message_id_value;
+    let (http, until) = lookup?;
+    let original = &input["original"];
+    let id = input["identity"]["primary"]
+        .as_u64()
+        .filter(|id| is_real_discord_message_id_value(*id))?;
+    if target == 0
+        || Instant::now() >= until
+        || original["author_is_bot"] == true
+        || original["channel_id"].as_u64().is_some_and(|c| c != target)
+        || original["message_id"].as_u64().is_some_and(|m| m != id)
+    {
+        return None;
+    }
+    let channel = ChannelId::new(target);
+    let read = channel.message(http, MessageId::new(id));
+    let msg = timeout_at(until, read).await.ok()?.ok()?;
+    if msg.channel_id != channel
+        || msg.id.get() != id
+        || msg.author.bot
+        || original["author_id"]
+            .as_u64()
+            .is_some_and(|a| a != msg.author.id.get())
+    {
+        return None;
+    }
+    let raw = crate::utils::redact::redact_known_secrets(&msg.content);
+    let visible = raw.split("||").next()?;
+    let visible = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = preview(&truncate_chars_ascii(&visible, 72)).replace('@', "＠");
+    let mut detail = String::new();
+    if !text.is_empty() {
+        detail = format!("\n원문: {text}");
+    }
+    let guild = match msg.guild_id {
+        Some(guild) => Some(guild),
+        None => match timeout_at(until, channel.to_channel(http)).await {
+            Ok(Ok(Channel::Guild(c))) if c.id == channel => Some(c.guild_id),
+            Ok(Ok(Channel::Private(c))) if c.id == channel => None,
+            _ => return Some(detail),
+        },
+    };
+    detail.push_str(&format!("\n원본 메시지: <{}>", msg.id.link(channel, guild)));
+    Some(detail)
+}
+
 pub async fn enqueue(
     pool: &sqlx::PgPool,
     provider: &str,
     channel: u64,
     namespace: &str,
     identity: &serde_json::Value,
+    lookup: Lookup<'_>,
 ) -> Result<i64, String> {
     let stable = (
         &identity["input"]["identity"],
@@ -72,7 +126,9 @@ pub async fn enqueue(
     } else {
         "retained.unconfirmed"
     };
-    enqueue_notice(pool, provider, channel, body, reason_code, &key).await
+    let detail = original_detail(&identity["input"], channel, lookup).await;
+    let body = format!("{body}{}", detail.unwrap_or_default());
+    enqueue_notice(pool, provider, channel, &body, reason_code, &key).await
 }
 
 /// The one retention notice for this hold, keyed by execution and hold ID.
