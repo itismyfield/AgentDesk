@@ -139,45 +139,6 @@ impl TurnViewReconciler {
             .or_else(|| self.load_persisted_target(target, shared, CLASSIFIER_ABORT_SOURCE))
     }
 
-    pub(super) fn classifier_abort_view_locked(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        owner: &TurnViewOwner,
-        attempt: TurnStartAttempt,
-    ) -> Option<AppliedTarget> {
-        self.classifier_view(shared, target).filter(|view| {
-            view.owner == *owner
-                && view.applied == TurnViewState::Pending
-                && view.start_attempt == Some(attempt)
-                && view.classifier_abort_attempt == Some(attempt)
-                && view.identity.token_hash.as_deref() == Some(shared.token_hash.as_str())
-        })
-    }
-
-    pub(super) async fn clear_classifier_abort_locked(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        view: &AppliedTarget,
-        lock: &Arc<tokio::sync::Mutex<()>>,
-    ) -> TurnViewDelivery {
-        let delivery = self
-            .apply_diff(
-                shared,
-                target,
-                TurnViewState::Pending,
-                TurnViewState::None,
-                &view.identity,
-                CLASSIFIER_ABORT_SOURCE,
-            )
-            .await;
-        if delivery != TurnViewDelivery::Failed {
-            self.discard_target_locked(target, CLASSIFIER_ABORT_SOURCE, lock);
-        }
-        delivery
-    }
-
     pub(super) async fn note_state(
         &self,
         shared: &SharedData,

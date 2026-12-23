@@ -497,7 +497,6 @@ fn refused_dispatch(channel: Option<u64>, pane: Option<&str>) -> Result<(), Stri
             model: None,
             fast_mode_enabled: None,
             effort: None,
-            goals_enabled: None,
             compact_token_limit: None,
             force_fresh_provider_session: false,
         },

@@ -200,8 +200,10 @@ pub(in crate::services::discord) async fn handle_event(
                 "no_thread_proof"
             });
             #[cfg(unix)]
+            let bot = ctx.cache.current_user().id;
+            #[cfg(unix)]
             if let Some(parent) = forum
-                && super::super::subagent_card::has_output_starter(ctx, parent, new_message.channel_id).await
+                && super::super::subagent_card::has_output_starter(&ctx.http, bot, parent, new_message.channel_id).await
             {
                 return Ok(());
             }

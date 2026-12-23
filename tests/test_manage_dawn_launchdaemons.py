@@ -239,7 +239,7 @@ class ManageDawnLaunchdaemonsTests(unittest.TestCase):
     def test_validate_privileged_job_artifacts_ignores_source_skill_root(self) -> None:
         job = MODULE.ResolvedDawnJob(
             name="memory-dream",
-            skill_root=Path("/Users/agentdesk/.codex/skills/memory-dream"),
+            skill_root=Path("/Users/example/.codex/skills/memory-dream"),
             manager_script=Path("/usr/local/libexec/agentdesk/skills/memory-dream/scripts/manage_memory_dream_launchd.py"),
             daemon_plist=Path("/usr/local/libexec/agentdesk/skills/memory-dream/launchd/com.agentdesk.memory-dream-dawn.plist"),
         )
@@ -308,11 +308,11 @@ class ManageDawnLaunchdaemonsTests(unittest.TestCase):
 
     def test_default_skills_roots_prefers_sudo_user_home(self) -> None:
         with mock.patch.dict(MODULE.os.environ, {"SUDO_USER": "agentdesk"}, clear=False):
-            with mock.patch.object(MODULE, "home_for_user", return_value=Path("/Users/agentdesk")):
+            with mock.patch.object(MODULE, "home_for_user", return_value=Path("/Users/example")):
                 roots = MODULE.default_skills_roots()
 
-        self.assertIn(Path("/Users/agentdesk/.codex/skills"), roots)
-        self.assertIn(Path("/Users/agentdesk/.adk/release/skills"), roots)
+        self.assertIn(Path("/Users/example/.codex/skills"), roots)
+        self.assertIn(Path("/Users/example/.adk/release/skills"), roots)
 
     def test_parse_args_rejects_unsafe_sudoers_user(self) -> None:
         with self.assertRaises(SystemExit):
@@ -565,9 +565,9 @@ class ManageDawnLaunchdaemonsTests(unittest.TestCase):
         )
         source_job = MODULE.ResolvedDawnJob(
             name="memory-dream",
-            skill_root=Path("/Users/agentdesk/.codex/skills/memory-dream"),
-            manager_script=Path("/Users/agentdesk/.codex/skills/memory-dream/scripts/manage_memory_dream_launchd.py"),
-            daemon_plist=Path("/Users/agentdesk/.codex/skills/memory-dream/launchd/com.agentdesk.memory-dream-dawn.plist"),
+            skill_root=Path("/Users/example/.codex/skills/memory-dream"),
+            manager_script=Path("/Users/example/.codex/skills/memory-dream/scripts/manage_memory_dream_launchd.py"),
+            daemon_plist=Path("/Users/example/.codex/skills/memory-dream/launchd/com.agentdesk.memory-dream-dawn.plist"),
         )
         staged_job = MODULE.ResolvedDawnJob(
             name="memory-dream",
@@ -582,7 +582,7 @@ class ManageDawnLaunchdaemonsTests(unittest.TestCase):
                 "install_managed_entrypoint",
                 return_value=Path("/usr/local/libexec/agentdesk/manage_dawn_launchdaemons.py"),
             ):
-                with mock.patch.object(MODULE, "candidate_skills_roots", return_value=[Path("/Users/agentdesk/.codex/skills")]):
+                with mock.patch.object(MODULE, "candidate_skills_roots", return_value=[Path("/Users/example/.codex/skills")]):
                     with mock.patch.object(MODULE, "resolve_job_artifacts", return_value=source_job):
                         with mock.patch.object(
                             MODULE,
@@ -628,7 +628,7 @@ class ManageDawnLaunchdaemonsTests(unittest.TestCase):
         )
         run_result = subprocess.CompletedProcess(["python3"], 0, stdout="ok", stderr="")
 
-        with mock.patch.object(MODULE, "candidate_skills_roots", return_value=[Path("/Users/agentdesk/.codex/skills")]):
+        with mock.patch.object(MODULE, "candidate_skills_roots", return_value=[Path("/Users/example/.codex/skills")]):
             with mock.patch.object(MODULE, "effective_manager_python", return_value=Path("/usr/bin/python3")):
                 with mock.patch.object(MODULE, "resolve_managed_job_artifacts", return_value=managed_job):
                     with mock.patch.object(
@@ -665,19 +665,19 @@ class ManageDawnLaunchdaemonsTests(unittest.TestCase):
         )
         first_job = MODULE.ResolvedDawnJob(
             name="memory-dream",
-            skill_root=Path("/Users/agentdesk/.codex/skills/memory-dream"),
-            manager_script=Path("/Users/agentdesk/.codex/skills/memory-dream/scripts/manage_memory_dream_launchd.py"),
-            daemon_plist=Path("/Users/agentdesk/.codex/skills/memory-dream/launchd/com.agentdesk.memory-dream-dawn.plist"),
+            skill_root=Path("/Users/example/.codex/skills/memory-dream"),
+            manager_script=Path("/Users/example/.codex/skills/memory-dream/scripts/manage_memory_dream_launchd.py"),
+            daemon_plist=Path("/Users/example/.codex/skills/memory-dream/launchd/com.agentdesk.memory-dream-dawn.plist"),
         )
         second_job = MODULE.ResolvedDawnJob(
             name="service-monitoring",
-            skill_root=Path("/Users/agentdesk/.codex/skills/service-monitoring"),
-            manager_script=Path("/Users/agentdesk/.codex/skills/service-monitoring/scripts/manage_service_monitoring_launchd.py"),
-            daemon_plist=Path("/Users/agentdesk/.codex/skills/service-monitoring/launchd/com.agentdesk.service-monitoring-dawn.plist"),
+            skill_root=Path("/Users/example/.codex/skills/service-monitoring"),
+            manager_script=Path("/Users/example/.codex/skills/service-monitoring/scripts/manage_service_monitoring_launchd.py"),
+            daemon_plist=Path("/Users/example/.codex/skills/service-monitoring/launchd/com.agentdesk.service-monitoring-dawn.plist"),
         )
         run_result = subprocess.CompletedProcess(["python3"], 0, stdout="ok", stderr="")
 
-        with mock.patch.object(MODULE, "candidate_skills_roots", return_value=[Path("/Users/agentdesk/.codex/skills")]):
+        with mock.patch.object(MODULE, "candidate_skills_roots", return_value=[Path("/Users/example/.codex/skills")]):
             with mock.patch.object(MODULE, "effective_manager_python", return_value=Path("/usr/bin/python3")):
                 with mock.patch.object(
                     MODULE,
@@ -723,19 +723,19 @@ class ManageDawnLaunchdaemonsTests(unittest.TestCase):
         )
         first_job = MODULE.ResolvedDawnJob(
             name="memory-dream",
-            skill_root=Path("/Users/agentdesk/.codex/skills/memory-dream"),
-            manager_script=Path("/Users/agentdesk/.codex/skills/memory-dream/scripts/manage_memory_dream_launchd.py"),
-            daemon_plist=Path("/Users/agentdesk/.codex/skills/memory-dream/launchd/com.agentdesk.memory-dream-dawn.plist"),
+            skill_root=Path("/Users/example/.codex/skills/memory-dream"),
+            manager_script=Path("/Users/example/.codex/skills/memory-dream/scripts/manage_memory_dream_launchd.py"),
+            daemon_plist=Path("/Users/example/.codex/skills/memory-dream/launchd/com.agentdesk.memory-dream-dawn.plist"),
         )
         second_job = MODULE.ResolvedDawnJob(
             name="service-monitoring",
-            skill_root=Path("/Users/agentdesk/.codex/skills/service-monitoring"),
-            manager_script=Path("/Users/agentdesk/.codex/skills/service-monitoring/scripts/manage_service_monitoring_launchd.py"),
-            daemon_plist=Path("/Users/agentdesk/.codex/skills/service-monitoring/launchd/com.agentdesk.service-monitoring-dawn.plist"),
+            skill_root=Path("/Users/example/.codex/skills/service-monitoring"),
+            manager_script=Path("/Users/example/.codex/skills/service-monitoring/scripts/manage_service_monitoring_launchd.py"),
+            daemon_plist=Path("/Users/example/.codex/skills/service-monitoring/launchd/com.agentdesk.service-monitoring-dawn.plist"),
         )
         run_result = subprocess.CompletedProcess(["python3"], 0, stdout="ok", stderr="")
 
-        with mock.patch.object(MODULE, "candidate_skills_roots", return_value=[Path("/Users/agentdesk/.codex/skills")]):
+        with mock.patch.object(MODULE, "candidate_skills_roots", return_value=[Path("/Users/example/.codex/skills")]):
             with mock.patch.object(MODULE, "effective_manager_python", return_value=Path("/usr/bin/python3")):
                 with mock.patch.object(
                     MODULE,

@@ -47,6 +47,21 @@ fn decision_ask_options_are_distinct_words_with_a_whole_recommendation() {
     }
 }
 
+#[test]
+fn decision_recommendation_rounds_to_a_hundred_in_option_order() {
+    for (weights, expected) in [
+        ([0.335, 0.335, 0.33], [34, 33, 33]),
+        ([0.33, 0.33, 0.33], [34, 33, 33]),
+        ([0.0, 0.0, 1.0], [0, 0, 100]),
+    ] {
+        let weights = (1..)
+            .zip(weights)
+            .map(|(i, p)| (format!("o{i}"), p))
+            .collect();
+        assert_eq!(recommendation::percentages(&weights), expected);
+    }
+}
+
 #[tokio::test]
 async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() {
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
@@ -187,6 +202,7 @@ mod forum {
         initial: Value,
         wire: Vec<u8>,
         starter_edits: usize,
+        last_edit_target: Option<(u64, u64)>,
         posts: usize,
         lose_post: bool,
         refuse_moderation: bool,
@@ -310,7 +326,11 @@ mod forum {
         Json(result)
     }
 
-    async fn edit_starter(State(mock): State<Mock>, Json(body): Json<Value>) -> Response {
+    async fn edit_starter(
+        State(mock): State<Mock>,
+        Path(target): Path<(u64, u64)>,
+        Json(body): Json<Value>,
+    ) -> Response {
         let mut forum = mock.lock().unwrap();
         let clears = body.get("content").is_some_and(Value::is_null);
         if body["flags"].as_u64().unwrap_or_default() & (1 << 15) != 0
@@ -321,6 +341,7 @@ mod forum {
         }
         forum.messages[0].2.clear();
         forum.starter_edits += 1;
+        forum.last_edit_target = Some(target);
         forum.starter = body;
         Json(message_json(800, discord_mock::BOT_ID, "")).into_response()
     }
@@ -600,6 +621,233 @@ mod forum {
             "message": message_json(starter, discord_mock::BOT_ID, ""),
         }))
         .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_retries_recommendation_and_projects_same_closed_post_pg() {
+        use crate::services::decision_gate::DecisionGate;
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use axum::body::{Body, to_bytes};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+        use tower::ServiceExt;
+
+        const PROBE: &str = "ADK_TEST_FORUM_RECOMMENDATION_RETRY";
+        if std::env::var_os(PROBE).is_none() {
+            let name = format!(
+                "{}::decision_retries_recommendation_and_projects_same_closed_post_pg",
+                module_path!()
+            );
+            let (_, name) = name.split_once("::").unwrap();
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .env(PROBE, "1")
+                .args([name, "--exact", "--nocapture"])
+                .kill_on_drop(true);
+            let output = await_within(child.output(), WAIT_CAP * 3).await.unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        #[derive(Default)]
+        struct Scorer {
+            calls: AtomicUsize,
+            retry: Notify,
+            release: Notify,
+        }
+        let rig = Rig::new().await;
+        let scorer = Arc::new(Scorer::default());
+        let app = Router::new().route("/v1beta/decisions", post(
+            async |State(scorer): State<Arc<Scorer>>, Json(body): Json<Value>| -> Response {
+                let criteria = &body["questions"]["q"]["criteria"];
+                assert_eq!(criteria.as_object().unwrap().len(), 2);
+                assert!(criteria["o1"].as_str().unwrap().contains("진행"));
+                assert!(criteria["o1"].as_str().unwrap().contains("전부 게시"));
+                assert!(criteria["o2"].as_str().unwrap().contains("축소"));
+                assert!(criteria["o2"].as_str().unwrap().contains("일부 게시"));
+                let text = body["input"][0]["text"].as_str().unwrap();
+                assert!(text.contains("배포") && text.contains("배경"));
+                let call = scorer.calls.fetch_add(1, Ordering::SeqCst);
+                if call == 0 {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                assert_eq!(call, 1);
+                scorer.retry.notify_one();
+                scorer.release.notified().await;
+                Json(json!({"answers":{"q":{"type":"choice", "choice":"o2", "confidence":0.75,
+                              "probabilities":{"o1":0.25, "o2":0.75}}}})).into_response()
+            }
+        )).with_state(scorer.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1beta/decisions", listener.local_addr().unwrap());
+        let upstream = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert!(
+            DecisionGate::for_test(Default::default(), [Some("forum-test"), None], endpoint,)
+                .install_for_test()
+        );
+        let body = json!({
+            "agent_id": "asker", "target": {"channel_id": CHANNEL.to_string()}, "ref": "r1",
+            "record_only": true, "title": "배포", "context": "배경",
+            "images": [{"file":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}],
+            "options": [{"label": "진행", "key":"full", "detail":"전부 게시"},
+                        {"label": "축소", "key":"part", "detail":"일부 게시"}],
+        });
+        let ask: Ask = serde_json::from_value(body.clone()).unwrap();
+        let mut config = crate::config::Config::default();
+        config.server.host = "127.0.0.1".into();
+        config.data.dir = rig._root.path().join("data");
+        let api = crate::server::routes::api_router_with_pg(
+            config,
+            crate::eventbus::new_broadcast(),
+            Default::default(),
+            Some(rig.registry.clone()),
+            Some(rig.pool.clone()),
+        );
+        let capability = "ab".repeat(32);
+        let ask_http = |owner: Option<&str>| {
+            let mut request =
+                axum::http::Request::post("/decisions").header("content-type", "application/json");
+            if let Some(owner) = owner {
+                request = request.header("x-agentdesk-decision-owner", owner);
+            }
+            let mut request = request.body(Body::from(body.to_string())).unwrap();
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                "127.0.0.1:9".parse::<std::net::SocketAddr>().unwrap(),
+            ));
+            let api = api.clone();
+            async move {
+                let response = api.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+        for refused in [None, Some("invalid")] {
+            let (status, answer) = ask_http(refused).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        }
+        assert_eq!(scorer.calls.load(Ordering::SeqCst), 0);
+        let (status, initial) = await_within(ask_http(Some(&capability)), WAIT_CAP).await;
+        assert!(
+            matches!(status, StatusCode::CREATED | StatusCode::ACCEPTED),
+            "{initial}"
+        );
+        assert_eq!(initial["created"], true);
+        let id: Uuid = initial["request_id"].as_str().unwrap().parse().unwrap();
+        await_within(scorer.retry.notified(), WAIT_CAP).await;
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
+        let open = rig.read(id).await;
+        assert_eq!(open.publication.publication, PublicationState::Disabled);
+        assert_eq!(open.options, ask.stored_options().unwrap());
+        let (text, disabled) = rig.starter();
+        assert_eq!(text.matches("추천 확인 불가").count(), 2);
+        assert_eq!(disabled, [false, false]);
+        assert_eq!(rig.mock.lock().unwrap().posts, 1);
+
+        let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+        assert_eq!(
+            discussion::select(&chosen, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
+        let closed = rig.read(id).await;
+        assert_eq!(closed.lifecycle, Lifecycle::Closed);
+        assert_eq!(closed.selected_option, Some(2));
+        assert!(closed.moderated_at.is_some());
+        let before = rig.mock.lock().unwrap().starter_edits;
+
+        scorer.release.notify_one();
+        let updated = await_within(
+            async {
+                loop {
+                    let changed = super::super::runtime::WAKE.notified();
+                    tokio::pin!(changed);
+                    changed.as_mut().enable();
+                    let request = rig.read(id).await;
+                    if request.moderated_at.is_none()
+                        && request
+                            .options
+                            .iter()
+                            .all(|o| o.recommendation_percent.is_some())
+                    {
+                        break request;
+                    }
+                    changed.await;
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+        let mut expected = ask.stored_options().unwrap();
+        expected[0].recommendation_percent = Some(25);
+        expected[1].recommendation_percent = Some(75);
+        assert_eq!(updated.options, expected);
+        assert_eq!(updated.publication, open.publication);
+        assert_eq!(updated.button_handles, open.button_handles);
+        assert_eq!(updated.lifecycle, Lifecycle::Closed);
+        assert_eq!(updated.selected_option, closed.selected_option);
+        assert_eq!(updated.selected_at, closed.selected_at);
+        assert!(updated.moderated_at.is_none());
+        let mut finishing = closed;
+        finishing.moderated_at = None;
+        let ctx = rig.shared.http.cached_serenity_ctx.get().unwrap();
+        super::super::publication::project(
+            &rig.pool,
+            &*rig.registry,
+            &ctx.http,
+            &finishing,
+            serenity::UserId::new(OWNER),
+        )
+        .await
+        .unwrap();
+        assert!(rig.read(id).await.moderated_at.is_none());
+
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
+        let (text, disabled) = rig.starter();
+        assert!(
+            text.contains("**1. 진행** · 추천 25%") && text.contains("**2. 축소** · 추천 75%"),
+            "{text}"
+        );
+        for part in ["배경", "전부 게시", "일부 게시", "선택: 2. 축소", "기록됨"] {
+            assert!(text.contains(part), "{text}");
+        }
+        assert_eq!(disabled, [true, true]);
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.posts, 1);
+            assert_eq!(forum.starter_edits, before + 1);
+            assert_eq!(forum.last_edit_target, Some((800, 800)));
+            assert!(forum.archived && forum.locked);
+            let handles: Vec<_> = forum.starter["components"][0]["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|part| part["accessory"]["custom_id"].as_str().map(str::to_owned))
+                .collect();
+            assert_eq!(handles, open.button_handles);
+        }
+        assert!(rig.read(id).await.moderated_at.is_some());
+        let (status, again) = ask_http(Some(&capability)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{again}");
+        assert_eq!(again["request_id"], initial["request_id"]);
+        assert_eq!(again["created"], false);
+        assert_eq!(again["forum_thread_id"], "800");
+        assert_eq!(again["forum_message_id"], "800");
+        assert_eq!(scorer.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(rig.read(id).await.options, expected);
+        upstream.abort();
+        rig.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

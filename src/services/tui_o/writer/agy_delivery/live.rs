@@ -646,12 +646,18 @@ impl<'a> LiveReplay<'a> {
                         port,
                         &next,
                         bot,
-                        (floor, true),
+                        (floor, true, serial),
                         self.journal.state(),
                     )
                     .await
                     {
-                        Ok(message) if !self.journal.state().has_receipt(message) => message,
+                        Ok(Some(message)) if !self.journal.state().has_receipt(message) => message,
+                        Ok(None) => {
+                            return self.commit(|state| {
+                                activity_write(state, index).attempt = Attempt::Prepared;
+                                state.reposted.push(serial);
+                            });
+                        }
                         Ok(_) => return held(true, "receipt_already_used"),
                         Err(Error::PostEvidence { ambiguous, reason }) => {
                             return held(ambiguous, reason);
@@ -665,6 +671,7 @@ impl<'a> LiveReplay<'a> {
             }
         };
         let result = self.commit(|state| {
+            state.reposted.retain(|post| *post != serial);
             let card = activity_card(state, index);
             card.payload = pending.payload;
             card.receipt = Some(Receipt { message, bot });

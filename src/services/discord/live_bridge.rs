@@ -10,7 +10,7 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use super::SharedData;
 use super::idle_relay_drift::{DriftState, decide_drift_warn};
 use super::inflight::InflightTurnState;
-use super::queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry;
+use super::queue_dispatch::busy_followup_retry::requeue_inflight;
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
 
@@ -293,7 +293,14 @@ pub async fn defer_unstarted_turn(
     }
     #[cfg(any(test, feature = "test-support"))]
     handback_gap::pause(channel).await;
-    let queued = requeue_inflight_for_followup_retry(shared, provider, channel, state).await;
+    let queued = Box::pin(requeue_inflight(
+        shared,
+        provider,
+        channel,
+        state,
+        cancel.input_created_at,
+    ))
+    .await;
     #[cfg(any(test, feature = "test-support"))]
     let queued = {
         let mut queued = queued;

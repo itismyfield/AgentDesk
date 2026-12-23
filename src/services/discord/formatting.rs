@@ -237,7 +237,7 @@ use self::streaming_status::strip_placeholder_lines;
 pub use {
     self::streaming_status::{
         LongRunningCloseTrigger, MonitorHandoffReason, MonitorHandoffStatus, StreamingRolloverPlan,
-        build_monitor_handoff_placeholder, build_monitor_handoff_placeholder_with_context,
+        build_monitor_handoff_placeholder_with_context,
         build_monitor_handoff_placeholder_with_live_events, build_placeholder_status_block,
         build_processing_status_block, build_status_panel_streaming_edit_text,
         build_streaming_placeholder_text, classify_long_running_tool,

@@ -328,7 +328,13 @@ pub(crate) fn host_port_probe(request: &Request<Body>) -> bool {
             .is_some_and(|value| value == "Go-http-client/1.1")
 }
 
-pub(crate) fn empty_active_threads(path: &str) -> Option<Value> {
+pub(crate) fn guild_discovery_response(path: &str) -> Option<Value> {
+    if path == "/api/v10/users/@me/guilds" {
+        return Some(
+            json!([{"id": GUILD_ID.to_string(), "name": "scenario", "icon": null,
+            "owner": false, "permissions": "0", "features": []}]),
+        );
+    }
     (path == format!("/api/v10/guilds/{GUILD_ID}/threads/active"))
         .then(|| json!({"threads": [], "members": [], "has_more": false}))
 }
@@ -589,13 +595,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             return (StatusCode::NOT_FOUND, Json(unknown)).into_response();
         }
     }
-    if method == Method::GET && path == "/api/v10/users/@me/guilds" {
-        return Json(
-            json!([{"id": GUILD_ID.to_string(), "name": "scenario", "icon": null,
-            "owner": false, "permissions": "0", "features": []}]),
-        )
-        .into_response();
-    }
     if method == Method::GET && path == format!("/api/v10/guilds/{GUILD_ID}/channels") {
         let channels = state
             .named
@@ -607,9 +606,9 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         return Json(Value::Array(channels)).into_response();
     }
     if method == Method::GET
-        && let Some(threads) = empty_active_threads(&path)
+        && let Some(response) = guild_discovery_response(&path)
     {
-        return Json(threads).into_response();
+        return Json(response).into_response();
     }
     let message_channel = path
         .strip_prefix("/api/v10/channels/")

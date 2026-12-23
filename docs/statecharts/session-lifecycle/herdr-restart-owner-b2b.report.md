@@ -124,13 +124,13 @@ Seeded 요청에 B2a detached worker·결과 cache 메타데이터(`a*`)를 켜�
 
 ## 원시 결과·재현
 
-로그 root `/home/adk/adk/lane-runs/i8128-b2b/logs/model/`: `checker-all65-run1.log`(SeedBehind 기대 수정 전, 1 불일치), `checker-delta4-run2.log`(변경 3 cfg + 대조 1), `checker-all65-final.log`(최종 65/65), `inputs-final/`, `control-inputs/`.
+로그 root `/home/example/adk/lane-runs/i8128-b2b/logs/model/`: `checker-all65-run1.log`(SeedBehind 기대 수정 전, 1 불일치), `checker-delta4-run2.log`(변경 3 cfg + 대조 1), `checker-all65-final.log`(최종 65/65), `inputs-final/`, `control-inputs/`.
 
 checker의 `--base/--head`는 커밋 diff로 고르므로 미커밋 상태에서는 `--root`에 HerdrRestartOwner 입력만 복사해 같은 checker로 돌렸다. 커밋 뒤에는 `python3 scripts/ci/statecharts_tlc.py --base 40e9c95b10 --head HEAD`가 같은 cfg를 고른다.
 
 ```sh
-export TLA2TOOLS=/home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar
-python3 scripts/ci/statecharts_tlc.py --root /home/adk/adk/lane-runs/i8128-b2b/logs/model/inputs-final --jobs 12
+export TLA2TOOLS=/home/example/.local/share/tla2tools/tla2tools-1.7.4.jar
+python3 scripts/ci/statecharts_tlc.py --root /home/example/adk/lane-runs/i8128-b2b/logs/model/inputs-final --jobs 12
 ```
 
 Mermaid chart·view wrapper(`herdr-restart-owner.view.mjs`)는 갱신하지 않았다. view는 새 필드 `owner`·`foreignGreeting`을 읽지 않는다.

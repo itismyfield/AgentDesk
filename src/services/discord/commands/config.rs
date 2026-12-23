@@ -183,26 +183,10 @@ pub(in crate::services::discord) async fn channel_fast_mode_setting(
         .copied()
 }
 
-pub(in crate::services::discord) async fn channel_codex_goals_setting(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> Option<bool> {
-    let settings = shared.settings.read().await;
-    settings
-        .channel_codex_goals
-        .get(&channel_id.get().to_string())
-        .or_else(|| {
-            provider_settings::feature_settings_parent(channel_id)
-                .and_then(|parent| settings.channel_codex_goals.get(&parent.get().to_string()))
-        })
-        .copied()
-}
-
 pub(in crate::services::discord) use super::super::shared_state::{
-    channel_fast_mode_enabled, clear_codex_goals_reset_pending_for_channel,
-    clear_fast_mode_reset_pending_for_channel, clear_fast_mode_reset_pending_for_provider,
-    fast_mode_reset_entry_matches_provider, fast_mode_reset_pending_for_provider,
-    fast_mode_reset_pending_key, sync_session_reset_pending,
+    channel_fast_mode_enabled, clear_fast_mode_reset_pending_for_channel,
+    clear_fast_mode_reset_pending_for_provider, fast_mode_reset_entry_matches_provider,
+    fast_mode_reset_pending_for_provider, fast_mode_reset_pending_key, sync_session_reset_pending,
 };
 pub(in crate::services::discord) async fn effective_model_snapshot(
     shared: &Arc<SharedData>,

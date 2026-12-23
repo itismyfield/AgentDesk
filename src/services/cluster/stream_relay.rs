@@ -328,24 +328,6 @@ impl RelayProducer {
         self.try_send_frame_with_sequence_and_identity(payload, None)
     }
 
-    pub fn try_send_frame_for_range(
-        &self,
-        payload: String,
-        start: u64,
-        end: u64,
-        generation_mtime_ns: i64,
-    ) -> bool {
-        self.enqueue(
-            payload,
-            None,
-            None,
-            Some((start, end)),
-            Some(generation_mtime_ns),
-            None,
-        )
-        .is_alive()
-    }
-
     /// Frames built here never name a source range: the byte-range identity a
     /// rewind resend needs (#5948 / I18) is only known to the watcher paths that
     /// go through [`RelayProducer::try_send_frame_with_source`].
@@ -914,25 +896,6 @@ mod tests {
         }
         assert_eq!(handle.metrics().snapshot().frames_delivered, 5);
         assert_eq!(handle.metrics().snapshot().dropped_frames, 0);
-        handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn session_relay_ordered_range_frame_carries_idle_delivery_coordinate() {
-        let sink = Arc::new(CapturingSink::default());
-        let handle = spawn_stream_relay(matched_for("c-range"), sink.clone());
-        let producer = handle.producer();
-
-        assert!(producer.try_send_frame_for_range("idle-result".into(), 640, 1_024, 77));
-        flush_pending().await;
-
-        let delivered = sink.delivered();
-        assert_eq!(delivered.len(), 1);
-        assert_eq!(delivered[0].relay_range, Some((640, 1_024)));
-        assert_eq!(delivered[0].relay_generation_mtime_ns, Some(77));
-        assert_eq!(delivered[0].relay_source_stamp, None);
-        assert_eq!(delivered[0].terminal_consumed_end, None);
-        assert_eq!(delivered[0].turn_start_offset, None);
         handle.shutdown().await;
     }
 

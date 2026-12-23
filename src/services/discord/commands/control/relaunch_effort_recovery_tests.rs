@@ -214,7 +214,7 @@ async fn a_thread_restart_spends_its_parents_fast_pending_pg() {
             }
             let read = fx
                 .shared
-                .feature_settings_channel_id(claude, fx.channel, Some(parent));
+                .feature_settings_channel_id(fx.channel, Some(parent));
             assert_eq!(
                 read.await,
                 parent,

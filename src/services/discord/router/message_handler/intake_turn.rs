@@ -5,7 +5,6 @@ use super::*;
 use crate::services::provider::ProviderRuntimeExt;
 use crate::services::provider::session_prompt;
 
-mod feature_settings;
 mod intake_dispatch;
 use intake_dispatch::build_intake_inflight_state;
 
@@ -36,12 +35,18 @@ pub(super) async fn handle_text_message(
     deps: &IntakeDeps<'_>,
     preserve_on_cancel: bool,
     request: IntakeRequest,
-    (_queued_drain, queued, owner): (bool, Option<adk_thread::Route>, Option<super::OwnerTurn>),
+    (queued_at, queued, owner): (
+        Option<std::time::Instant>,
+        Option<adk_thread::Route>,
+        Option<super::OwnerTurn>,
+    ),
     preloaded_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     (durable_reply_context, discord_message): (bool, Option<MessageId>),
 ) -> Result<IntakeExecution, Error> {
     // Keep the intake body on the heap so worker and local caller frames stay small.
     Box::pin(async move {
+        let _queued_drain = queued_at.is_some();
+        let created_at = queued_at.unwrap_or_else(std::time::Instant::now);
         let restore_deadline = crate::utils::bridge_deadline::current();
         let IntakeDeps {
             http,
@@ -467,7 +472,7 @@ pub(super) async fn handle_text_message(
         };
 
         let fast_mode_channel_id =
-            feature_key(shared, &provider, channel_id, final_thread_parent.as_ref()).await;
+            feature_key(shared, channel_id, final_thread_parent.as_ref()).await;
         super::super::super::commands::reset_provider_session_if_pending(
             http,
             shared,
@@ -612,7 +617,7 @@ pub(super) async fn handle_text_message(
         // Multiple messages can pass the initial cancel_tokens check (line 169) concurrently
         // because the async gap between check and insert allows interleaving.
         // If another message won the race, queue ourselves and clean up.
-        let cancel_token = Arc::new(CancelToken::new());
+        let cancel_token = Arc::new(CancelToken::for_input(created_at));
         cancel_token.native_stop.receipt_sink().arm_first_key();
         let claim_stage = crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim");
         let started = intake_runtime_transition
@@ -1667,8 +1672,11 @@ pub(super) async fn handle_text_message(
             }
         }
 
-        let (native_fast_mode_override, codex_goals_override) =
-            feature_settings::overrides_for_turn(shared, &provider, fast_mode_channel_id).await;
+        let native_fast_mode_override = native_fast_mode_override_for_turn(
+            &provider,
+            super::super::super::commands::channel_fast_mode_setting(shared, fast_mode_channel_id)
+                .await,
+        );
 
         // Fetch context compact percent from ADK settings (provider-specific)
         let ctx_thresholds =
@@ -1773,7 +1781,6 @@ pub(super) async fn handle_text_message(
                                 model: model_for_turn.as_deref(),
                                 native_fast_mode: native_fast_mode_override,
                                 effort: effort_for_turn.as_deref(),
-                                codex_goals: codex_goals_override,
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,

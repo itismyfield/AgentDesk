@@ -245,15 +245,6 @@ impl TurnOutput {
         rendered
     }
 
-    pub fn completed_footer(
-        &self,
-        elapsed_ms: Option<u64>,
-        started: Option<DateTime<Utc>>,
-        ended: Option<DateTime<Utc>>,
-    ) -> String {
-        self.completed_footer_with_quota(elapsed_ms, started, ended, None)
-    }
-
     pub fn completed_footer_with_quota(
         &self,
         elapsed_ms: Option<u64>,

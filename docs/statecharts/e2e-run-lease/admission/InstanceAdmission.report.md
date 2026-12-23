@@ -154,7 +154,7 @@ for leaf in ["InstanceAdmission.tla", "InstanceAdmission.view.mjs"]:
 shutil.copytree(src / "admission", new / "admission")
 assert hashlib.sha256((new / "InstanceAdmission.tla").read_bytes()).hexdigest() == "28a1d8cc28db14b81cb6f804586bb4c9a244ccb7d51170fe8cdaa187322533aa"
 java = "/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home/bin/java"
-jar = "/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar"
+jar = "/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar"
 subprocess.run(["python3", "-B", str(old / "check_models.py"), "--self-test-selection"], check=True)
 subprocess.run(["python3", "-B", str(old / "check_models.py"), "--java", java, "--jar", jar, "--out", str(scratch / "old-results")], check=True)
 expected = {"none": None, "parent_unlock": "NoHolderTheft", "non_atomic": "NoHolderTheft",
@@ -177,7 +177,7 @@ for mut, rule in expected.items():
     assert good, (mut, result.returncode, actual)
     matched += 1
 assert matched == 10
-chart = "/Users/itismyfield/.codex/skills/statechart/scripts/statechart"
+chart = "/Users/example/.codex/skills/statechart/scripts/statechart"
 env = {**os.environ, "JAVA": java, "TLA2TOOLS": jar, "JAVA_TOOL_OPTIONS": "-Xmx512m"}
 for label, cfg, code in [("normal", "chart-none.cfg", 0), *[(m, f"admission-{m}.cfg", 1) for m in ("parent_unlock", "skip_admission", "duplicate_child", "foreign_cleanup", "leak_fd")]]:
     result = subprocess.run([chart, str(new / "InstanceAdmission.tla"), "--config", str(new / "admission" / cfg),

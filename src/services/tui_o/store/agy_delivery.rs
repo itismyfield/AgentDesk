@@ -167,6 +167,8 @@ pub(crate) struct State {
     pub receipts: Vec<Receipt>,
     pub footer: Option<Receipt>,
     pub attempt: Option<Attempt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reposted: Vec<u64>,
     pub ended: Option<Stage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<Live>,
@@ -435,6 +437,7 @@ impl<'a> Journal<'a> {
                 receipts: Vec::new(),
                 footer: None,
                 attempt: None,
+                reposted: Vec::new(),
                 ended: None,
                 live: None,
             },
@@ -499,6 +502,7 @@ impl<'a> Journal<'a> {
             receipts: Vec::new(),
             footer: None,
             attempt: None,
+            reposted: Vec::new(),
             ended: None,
             live: Some(Live {
                 execution_nonce,
@@ -574,6 +578,7 @@ impl<'a> Journal<'a> {
         journal.commit(|state| {
             state.ended = Some(Stage::Cleared);
             state.attempt = None;
+            state.reposted.clear();
             if let Some(live) = &mut state.live {
                 live.cards.retain(|card| card.receipt.is_some());
                 for card in &mut live.cards {

@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::agent_recovery::{RecoveryIntake, channel_recovery_intake, fallback_provider};
 use crate::services::discord::commands::autocomplete::{
     already_routed, mark_routed, query_deadline,
 };
@@ -20,10 +19,7 @@ struct ChannelInfo {
 
 enum Route {
     Allowed,
-    Rejected {
-        channel: Option<ChannelPolicy>,
-        target: Option<ProviderKind>,
-    },
+    Rejected(ChannelPolicy),
     Unverified,
 }
 
@@ -66,19 +62,7 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
         }
         poise::CommandInteractionType::Command => {
             let content = match route {
-                Route::Rejected { channel, target } => {
-                    let target = match target {
-                        Some(target) => Some(target),
-                        None => tokio::time::timeout_at(
-                            deadline.into(),
-                            target_provider(ctx, channel.as_ref()),
-                        )
-                        .await
-                        .ok()
-                        .flatten(),
-                    };
-                    guidance(ctx, target)
-                }
+                Route::Rejected(channel) => guidance(ctx, target_provider(ctx, &channel)),
                 _ => "이 채널 담당 여부를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".into(),
             };
             text_reply::send(
@@ -102,26 +86,6 @@ async fn route(ctx: Context<'_>) -> Route {
     {
         return Route::Unverified;
     }
-    let channel_id = channel.get().to_string();
-    match channel_recovery_intake(&ctx.data().provider, &channel_id).await {
-        Some(RecoveryIntake::Allow) => return Route::Allowed,
-        Some(RecoveryIntake::Skip) => {
-            // Skip also represents a failed durable refresh. Only a verified fallback proves rejection.
-            if let Some(fallback) = fallback_provider(&channel_id)
-                && matches!(
-                    channel_recovery_intake(&fallback, &channel_id).await,
-                    Some(RecoveryIntake::Allow)
-                )
-            {
-                return Route::Rejected {
-                    channel: None,
-                    target: Some(fallback),
-                };
-            }
-            return Route::Unverified;
-        }
-        None => {}
-    }
     let Ok(channel) = channel_policy(ctx).await else {
         return Route::Unverified;
     };
@@ -134,10 +98,7 @@ async fn route(ctx: Context<'_>) -> Route {
     if validates(&settings, &ctx.data().provider, &channel) {
         Route::Allowed
     } else {
-        Route::Rejected {
-            channel: Some(channel),
-            target: None,
-        }
+        Route::Rejected(channel)
     }
 }
 
@@ -250,35 +211,14 @@ async fn channel_policy(ctx: Context<'_>) -> Result<ChannelPolicy, ()> {
     })
 }
 
-async fn target_provider(
-    ctx: Context<'_>,
-    channel: Option<&ChannelPolicy>,
-) -> Option<ProviderKind> {
-    let id = ctx.channel_id().get().to_string();
-    if let Some(fallback) = fallback_provider(&id)
-        && matches!(
-            channel_recovery_intake(&fallback, &id).await,
-            Some(RecoveryIntake::Allow)
-        )
-    {
-        return Some(fallback);
-    }
-    let channel = channel?;
-    for candidate in crate::services::provider::provider_registry()
+fn target_provider(ctx: Context<'_>, channel: &ChannelPolicy) -> Option<ProviderKind> {
+    crate::services::provider::provider_registry()
         .iter()
         .filter_map(|entry| entry.kind())
-    {
-        if candidate != ctx.data().provider
-            && validates(&DiscordBotSettings::default(), &candidate, channel)
-            && !matches!(
-                channel_recovery_intake(&candidate, &id).await,
-                Some(RecoveryIntake::Skip)
-            )
-        {
-            return Some(candidate);
-        }
-    }
-    None
+        .find(|candidate| {
+            *candidate != ctx.data().provider
+                && validates(&DiscordBotSettings::default(), candidate, channel)
+        })
 }
 
 fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {

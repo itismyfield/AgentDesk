@@ -44,8 +44,6 @@ impl LedgerState {
 
 /// Image attempts that count; a proven-unsent attempt (`NotSent`) does not.
 pub(crate) const IMAGE_ATTEMPTS: usize = 2;
-/// Counted omission-notice attempts before the notice stays open under an alarm.
-pub(crate) const NOTICE_ATTEMPTS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -118,16 +116,6 @@ pub struct ImageState {
     omitted: BTreeMap<UnitKey, String>,
     /// `(source, call id)` to the call's turn; one turn per call.
     calls: HashMap<(SourceId, String), String>,
-}
-
-/// One omitted image of a notice's tool result.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct NoticeMember {
-    pub(crate) key: UnitKey,
-    pub(crate) reason: String,
-    pub(crate) source: SourceId,
-    pub(crate) record_start: u64,
-    pub(crate) record_end: u64,
 }
 
 /// Replays one entry; an inconsistent entry is an ownership violation like any other.
@@ -219,61 +207,6 @@ impl ImageState {
         }
     }
 
-    /// The span holding `offset` in `source`, closed or still open.
-    pub(crate) fn span_at(&self, source: &SourceId, offset: u64) -> Option<&TurnSpan> {
-        self.spans.get(source)?.iter().find(|span| {
-            span.opener_offset <= offset && span.end_offset.is_none_or(|end| offset < end)
-        })
-    }
-
-    pub(crate) fn span_of(&self, source: &SourceId, turn: &str) -> Option<&TurnSpan> {
-        self.spans
-            .get(source)?
-            .iter()
-            .find(|span| span.turn == turn)
-    }
-
-    /// The durable turn of a call whose result came after its turn ended.
-    pub(crate) fn call_turn(&self, source: &SourceId, call_id: &str) -> Option<&str> {
-        let key = (source.clone(), call_id.to_owned());
-        self.calls.get(&key).map(String::as_str)
-    }
-
-    /// The omitted images a notice key reports, with their reasons and source records.
-    pub(crate) fn notice_members(&self, notice: &UnitKey) -> Vec<NoticeMember> {
-        let members = self.obligations.iter().filter_map(|(key, obligation)| {
-            let reason = self.omitted.get(key)?;
-            (notice_key(obligation) == *notice).then(|| NoticeMember {
-                key: key.clone(),
-                reason: reason.clone(),
-                source: obligation.source.clone(),
-                record_start: obligation.record_start,
-                record_end: obligation.record_end,
-            })
-        });
-        members.collect()
-    }
-
-    /// Source records GC must keep: every open image obligation and every open notice's members.
-    pub(crate) fn protected_ranges(&self, ledger: &LedgerState) -> Vec<(SourceId, u64, u64)> {
-        let mut ranges = Vec::new();
-        for open in self.open_obligations(ledger) {
-            match open {
-                OpenObligation::Image { key, .. } => {
-                    let record = self.obligations.get(&key);
-                    ranges.extend(record.map(|o| (o.source.clone(), o.record_start, o.record_end)));
-                }
-                OpenObligation::Notice { key, .. } => {
-                    let members = self.notice_members(&key).into_iter();
-                    ranges.extend(members.map(|m| (m.source, m.record_start, m.record_end)));
-                }
-            }
-        }
-        ranges.sort_by(|a, b| (a.1, a.2).cmp(&(b.1, b.2)));
-        ranges.dedup();
-        ranges
-    }
-
     pub(crate) fn obligation(&self, key: &UnitKey) -> Option<&ImageObligation> {
         self.obligations.get(key)
     }
@@ -293,43 +226,6 @@ impl ImageState {
             .iter()
             .filter(|(key, _)| self.omitted.contains_key(*key))
             .map(|(_, obligation)| notice_key(obligation))
-    }
-
-    /// Everything not yet finished, each with the selector's next step; retire
-    /// refuses and GC keeps the source records while any is listed.
-    pub(crate) fn open_obligations(&self, ledger: &LedgerState) -> Vec<OpenObligation> {
-        let mut open = Vec::new();
-        let mut groups: BTreeMap<UnitKey, bool> = BTreeMap::new();
-        for (key, obligation) in &self.obligations {
-            let step = if self.omitted.contains_key(key) {
-                None
-            } else {
-                image_step(&attempts(ledger, key))
-            };
-            let notice = notice_key(obligation);
-            let finished = step.is_none();
-            let group = groups.entry(notice).or_insert(true);
-            *group &= finished;
-            if let Some(step) = step {
-                open.push(OpenObligation::Image {
-                    key: key.clone(),
-                    step,
-                });
-            }
-        }
-        // A result's notice is owed once every image of that result has ended and one is omitted.
-        for (notice, finished) in groups {
-            let omitted = self.obligations.iter().any(|(key, obligation)| {
-                self.omitted.contains_key(key) && notice_key(obligation) == notice
-            });
-            if !(finished && omitted) {
-                continue;
-            }
-            if let Some(step) = notice_step(&attempts(ledger, &notice)) {
-                open.push(OpenObligation::Notice { key: notice, step });
-            }
-        }
-        open
     }
 }
 
@@ -408,138 +304,4 @@ fn counted(attempts: &[(u64, Option<&PieceOutcome>)]) -> usize {
         .iter()
         .filter(|(_, outcome)| !unsent(outcome))
         .count()
-}
-
-/// What an attempt that did not post leaves behind; shared by images and notices.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Waiting {
-    /// Prepared without a result: the ordinary settlement owns it.
-    Prepared { serial: u64 },
-    /// Re-settled from its own stored payload and anchor, never posted again.
-    Unresolved { serial: u64 },
-    /// Kept open under an alarm; no operator path resolves it.
-    Ambiguous { serial: u64 },
-    /// Discord refused the request; kept open under the existing rejected alarm.
-    Rejected { serial: u64, status: u16 },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ImageStep {
-    /// No attempt yet, or the latest is proven unsent: attempt from the spool bytes.
-    Attempt,
-    /// The latest attempt is NotFound with a counted attempt left.
-    RetryAfterNotFound {
-        serial: u64,
-    },
-    /// The counted attempts are spent: record `ImageOmitted(not_confirmed)`.
-    Omit {
-        serial: u64,
-    },
-    Waiting(Waiting),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum NoticeStep {
-    /// No notice attempt yet, or the latest is proven unsent.
-    Attempt,
-    RetryAfterNotFound {
-        serial: u64,
-    },
-    /// NotFound after the last counted attempt; open under an alarm.
-    Exhausted {
-        serial: u64,
-    },
-    Waiting(Waiting),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum OpenObligation {
-    Image { key: UnitKey, step: ImageStep },
-    Notice { key: UnitKey, step: NoticeStep },
-}
-
-fn waiting(serial: u64, outcome: Option<&PieceOutcome>) -> Option<Waiting> {
-    match outcome {
-        None => Some(Waiting::Prepared { serial }),
-        Some(PieceOutcome::Unresolved(_)) => Some(Waiting::Unresolved { serial }),
-        Some(PieceOutcome::Ambiguous(_)) => Some(Waiting::Ambiguous { serial }),
-        Some(PieceOutcome::Rejected(status)) => Some(Waiting::Rejected {
-            serial,
-            status: *status,
-        }),
-        Some(PieceOutcome::Posted(_) | PieceOutcome::NotFound | PieceOutcome::NotSent) => None,
-    }
-}
-
-/// `None` once the image is posted.
-fn image_step(attempts: &[(u64, Option<&PieceOutcome>)]) -> Option<ImageStep> {
-    let Some(&(serial, outcome)) = attempts.last() else {
-        return Some(ImageStep::Attempt);
-    };
-    match outcome {
-        Some(PieceOutcome::Posted(_)) => None,
-        Some(PieceOutcome::NotSent) => Some(ImageStep::Attempt),
-        Some(PieceOutcome::NotFound) if counted(attempts) < IMAGE_ATTEMPTS => {
-            Some(ImageStep::RetryAfterNotFound { serial })
-        }
-        Some(PieceOutcome::NotFound) => Some(ImageStep::Omit { serial }),
-        _ => waiting(serial, outcome).map(ImageStep::Waiting),
-    }
-}
-
-/// `None` once the notice is posted.
-fn notice_step(attempts: &[(u64, Option<&PieceOutcome>)]) -> Option<NoticeStep> {
-    let Some(&(serial, outcome)) = attempts.last() else {
-        return Some(NoticeStep::Attempt);
-    };
-    match outcome {
-        Some(PieceOutcome::Posted(_)) => None,
-        Some(PieceOutcome::NotSent) => Some(NoticeStep::Attempt),
-        Some(PieceOutcome::NotFound) if counted(attempts) < NOTICE_ATTEMPTS => {
-            Some(NoticeStep::RetryAfterNotFound { serial })
-        }
-        Some(PieceOutcome::NotFound) => Some(NoticeStep::Exhausted { serial }),
-        _ => waiting(serial, outcome).map(NoticeStep::Waiting),
-    }
-}
-
-/// How a `Posted` for `serial` relates to the anchor rule.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum LateConfirm {
-    /// Not a tool-image reconfirmation: the ordinary anchor and skew checks apply unchanged.
-    Ordinary,
-    /// A recorded Unresolved image or notice attempt found after newer posts; the anchor becomes
-    /// `anchor`, never lower than it was.
-    Accept {
-        anchor: u64,
-    },
-    Reject(String),
-}
-
-/// Judges a late confirmation for the `Posted` reducer and replay.
-pub(crate) fn late_confirm(ledger: &LedgerState, serial: u64, msg_id: u64) -> LateConfirm {
-    let Some(piece) = ledger.pieces.get(&serial) else {
-        return LateConfirm::Ordinary;
-    };
-    let unresolved = matches!(piece.outcome, Some(PieceOutcome::Unresolved(_)));
-    if piece.unit_key.kind != UnitKind::ToolImage
-        || !unresolved
-        || !ledger.tool_images.owns(&piece.unit_key)
-    {
-        return LateConfirm::Ordinary;
-    }
-    if msg_id <= piece.anchor_id || msg_id <= ledger.floor {
-        return LateConfirm::Reject(format!(
-            "serial {serial} confirmed {msg_id} before its prepared anchor {}",
-            piece.anchor_id
-        ));
-    }
-    if ledger.posted.contains(&msg_id) {
-        return LateConfirm::Reject(format!(
-            "serial {serial} confirmed {msg_id}, which another serial owns"
-        ));
-    }
-    LateConfirm::Accept {
-        anchor: ledger.anchor.max(msg_id),
-    }
 }
