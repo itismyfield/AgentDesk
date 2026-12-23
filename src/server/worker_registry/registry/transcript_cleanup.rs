@@ -12,8 +12,8 @@ mod kernel;
 
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
 pub(super) use kernel::MAX_AGE;
-pub(super) use transcript_evidence::MAX_IDLE;
 use kernel::TranscriptProtection;
+pub(super) use transcript_evidence::MAX_IDLE;
 
 const EVERY: Duration = Duration::from_secs(24 * 3_600);
 const DB_WAIT: Duration = Duration::from_secs(5);
@@ -311,8 +311,16 @@ mod tests {
         let home = home.path().canonicalize().unwrap();
         let root = home.join(".codex/archived_sessions");
         std::fs::create_dir_all(&root).unwrap();
-        let [closed, recent_closed, fresh, stale, busy, occupied, hosted, child] =
-            std::array::from_fn(|_| Uuid::new_v4());
+        let [
+            closed,
+            recent_closed,
+            fresh,
+            stale,
+            busy,
+            occupied,
+            hosted,
+            child,
+        ] = std::array::from_fn(|_| Uuid::new_v4());
         let archive = |id: Uuid| root.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl.zst"));
         let now = SystemTime::now();
         for id in [stale, fresh, busy, occupied, hosted, child] {
@@ -320,9 +328,15 @@ mod tests {
                 "id":id,"parent_thread_id":(id == child).then_some(busy)
             }});
             let path = archive(id);
-            std::fs::write(&path, zstd::stream::encode_all(format!("{meta}\n").as_bytes(), 1).unwrap()).unwrap();
-            std::fs::File::open(path).unwrap()
-                .set_modified(now - Duration::from_secs(31 * 86_400)).unwrap();
+            std::fs::write(
+                &path,
+                zstd::stream::encode_all(format!("{meta}\n").as_bytes(), 1).unwrap(),
+            )
+            .unwrap();
+            std::fs::File::open(path)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(31 * 86_400))
+                .unwrap();
         }
         for (key, status, days, id) in [
             ("retention-closed", "disconnected", 31, closed),
@@ -364,7 +378,10 @@ mod tests {
         assert!(!held.contains(&closed));
         assert!(held.contains(&recent_closed));
         let report = kernel::cleanup(&home, now, || false, || evidence);
-        assert!(!archive(stale).exists(), "expired idle row still protects its archive");
+        assert!(
+            !archive(stale).exists(),
+            "expired idle row still protects its archive"
+        );
         assert_eq!(report.codex_deleted_files, 1);
         for id in [fresh, busy, occupied, hosted, child] {
             assert!(archive(id).exists(), "{id}");

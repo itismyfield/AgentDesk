@@ -411,7 +411,13 @@ fn unlink_verified(
     }
     let after = Stamp::new(&leaf.metadata()?)?;
     let links = before.links.checked_sub(1).ok_or_else(invalid)?;
-    if after != (Stamp { changed: after.changed, links, ..*before }) {
+    if after
+        != (Stamp {
+            changed: after.changed,
+            links,
+            ..*before
+        })
+    {
         return Err(invalid());
     }
     Ok((links > 0).then_some(after))
@@ -743,8 +749,16 @@ mod tests {
         for path in [&external, &internal, &nested, &dir] {
             stamp(path, now - Duration::from_secs(31 * 86_400));
         }
-        let report = cleanup(&home, now, || false, || both(TranscriptProtection::default()));
-        assert!(!dir.exists(), "old conversation with hardlinks still exists");
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || both(TranscriptProtection::default()),
+        );
+        assert!(
+            !dir.exists(),
+            "old conversation with hardlinks still exists"
+        );
         assert_eq!(fs::read(&external).unwrap(), b"outside stays");
         assert_eq!(fs::metadata(external).unwrap().nlink(), 1);
         assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (1, 6));
@@ -754,7 +768,9 @@ mod tests {
     fn new_hardlink_after_scan_preserves_the_candidate() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        let dir = home.join(".gemini/antigravity-cli/brain").join(Uuid::new_v4().to_string());
+        let dir = home
+            .join(".gemini/antigravity-cli/brain")
+            .join(Uuid::new_v4().to_string());
         fs::create_dir_all(&dir).unwrap();
         let leaf = dir.join("artifact");
         fs::write(&leaf, b"data").unwrap();
@@ -763,10 +779,15 @@ mod tests {
             stamp(path, now - Duration::from_secs(31 * 86_400));
         }
         let external = home.join("added-link");
-        let report = cleanup(&home, now, || false, || {
-            fs::hard_link(&leaf, &external).unwrap();
-            both(TranscriptProtection::default())
-        });
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || {
+                fs::hard_link(&leaf, &external).unwrap();
+                both(TranscriptProtection::default())
+            },
+        );
         assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (0, 0));
         assert_eq!(fs::read(leaf).unwrap(), fs::read(external).unwrap());
     }
