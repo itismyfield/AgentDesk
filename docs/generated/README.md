@@ -19,7 +19,7 @@ about the generated report or its generator.
   inventory-doc markdown freshness drift.
 - `ci-pr.yml` and `ci-main.yml` run `scripts/ci-script-checks.sh`, which runs
   `GFP_REFRESH_DOCS=1 python3 scripts/giant_file_progress.py` via
-  `scripts/ci/checks.d/0004-generate-inventory-docs-refresh-workspace-gate-source-of-tru.sh`
+  `scripts/ci/checks.d/0820-generate-inventory-docs-refresh-workspace-gate-source-of-tru.sh`
   in the CI workspace (rather than invoking `generate_inventory_docs.py`
   directly). That keeps downstream maintainability checks on the current
   generated view, but generic committed markdown freshness drift is not the hard
