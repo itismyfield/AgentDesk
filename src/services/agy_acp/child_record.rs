@@ -65,7 +65,7 @@ fn optional_directory(path: &Path) -> io::Result<Option<fs::ReadDir>> {
 pub(super) fn live_conversation_ids(
     runtime_root: &Path,
     gone: impl Fn(&Record) -> bool,
-    channels: &mut super::retention::Channels,
+    mut observed: impl FnMut(u64, bool),
 ) -> io::Result<HashSet<Uuid>> {
     if optional_directory(runtime_root)?.is_none() {
         return Err(io::Error::from(io::ErrorKind::NotFound));
@@ -89,12 +89,9 @@ pub(super) fn live_conversation_ids(
         let path = entry.path().join(RECORD);
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => {
-                if let Some(id) = recorded_conversation(&path, &gone)? {
-                    channels.busy.insert(channel);
-                    ids.insert(id);
-                } else {
-                    channels.exited.insert(channel);
-                }
+                let live = recorded_conversation(&path, &gone)?;
+                observed(channel, live.is_some());
+                ids.extend(live);
                 Ok(())
             }
             Ok(_) => Err(io::Error::from(io::ErrorKind::InvalidData)),

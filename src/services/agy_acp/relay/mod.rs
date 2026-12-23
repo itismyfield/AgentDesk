@@ -287,6 +287,36 @@ impl Relay {
         Err(error)
     }
 
+    fn retention_ready(
+        dir: &Path,
+        header: &Header,
+        protected: &HashSet<uuid::Uuid>,
+    ) -> io::Result<bool> {
+        let mut prefix = Prefix::open(dir, header)?;
+        let end = prefix.durable_end()?;
+        if fs::symlink_metadata(dir.join(LOG))?.len() != end
+            || protected.contains(&header.log_id)
+            || protected.contains(&header.execution_nonce)
+        {
+            return Ok(false);
+        }
+        idle::inactive(prefix, end, false, true, |record| {
+            let raw = match record {
+                Record::Accepted { action, .. } => &action.raw,
+                Record::Inbound { raw, .. } => raw,
+                _ => return false,
+            };
+            let Ok(frame) = serde_json::from_slice::<serde_json::Value>(raw) else {
+                return true;
+            };
+            ["params", "result"].iter().any(|key| {
+                frame[*key]["sessionId"].as_str().is_some_and(|id| {
+                    uuid::Uuid::parse_str(id).map_or(true, |id| protected.contains(&id))
+                })
+            })
+        })
+    }
+
     fn inactive(dir: &Path, header: &Header, require_no_prompt: bool) -> io::Result<bool> {
         idle::inspect_activity(
             dir,

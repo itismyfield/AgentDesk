@@ -29,7 +29,13 @@ pub fn protected_conversation_ids(
             record.macos_lstart_hash,
         )
     };
-    let mut ids = super::child_record::live_conversation_ids(root, gone, channels)?;
+    let mut ids = super::child_record::live_conversation_ids(root, gone, |channel, live| {
+        if live {
+            channels.busy.insert(channel);
+        } else {
+            channels.exited.insert(channel);
+        }
+    })?;
     ids.extend(unsettled(root, &mut channels.busy)?);
     Ok(ids)
 }
