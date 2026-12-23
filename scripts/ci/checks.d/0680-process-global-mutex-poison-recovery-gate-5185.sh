@@ -1,4 +1,4 @@
-if run_check contracts3 "Process-global Mutex<()> poison-recovery gate (#5185)"; then
+if run_check cargo "Process-global Mutex<()> poison-recovery gate (#5185)"; then
 # The rule this enforces was documented in src/config.rs and recurred anyway:
 # one real failure reported itself as 11, was repaired at one mutex, and then a
 # different process-global Mutex<()> turned one real failure into 68 (67 of 73
