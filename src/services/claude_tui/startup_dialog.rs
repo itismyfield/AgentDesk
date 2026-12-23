@@ -171,12 +171,13 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
     }
     let mut path = Vec::new();
     let mut origin = None;
+    let mut boxed = false;
     for row in rows {
         if let Some(title) = [FOLDER, REPOSITORY]
             .into_iter()
             .find(|title| row.trim_end().eq_ignore_ascii_case(title))
         {
-            if origin.is_some_and(|valid: bool| !valid || title != REPOSITORY) {
+            if origin.map_or(boxed && title == REPOSITORY, |valid: bool| !valid || title != REPOSITORY) {
                 path.clear();
             }
             path.reverse();
@@ -189,6 +190,7 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
         {
             break;
         }
+        boxed |= row.starts_with("│ ");
         let part = row.strip_prefix("│ ").unwrap_or(row.trim_end());
         let lower = part.to_ascii_lowercase();
         let inline = lower.strip_prefix("opened from ");
@@ -473,6 +475,7 @@ mod tests {
             let (workspace, origin) = local.split_once(" │ Opened from").unwrap();
             let (_, footer) = origin.split_once("\n\n").unwrap();
             for ambiguous in [
+                format!("{workspace}\n{footer}"),
                 format!("{workspace} │ Opened from\n\n{footer}"),
                 format!("{workspace} │ Opened from\n │ Opened from{origin}"),
             ] {
@@ -481,6 +484,27 @@ mod tests {
                 assert!(TrustMenu::read(&ambiguous).is_none());
             }
         }
+    }
+
+    #[test]
+    fn narrow_trust_folder_capture_has_no_origin() {
+        let pane = "
+───────────────────────────────────────────
+ Trust this folder?
+
+ │ /private/tmp/claude-501/s/158628696381/
+ │ scratchpad/ws/plain
+
+ Files here can run code without asking.
+ Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n";
+        assert_eq!(detect_claude_startup_dialog(pane), Some(ClaudeStartupDialog::WorkspaceTrust {
+            workspace: "/private/tmp/claude-501/s/158628696381/scratchpad/ws/plain".to_owned(),
+        }));
     }
 
     #[test]
