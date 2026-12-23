@@ -163,11 +163,15 @@ async fn turn_end_summary_spends_one_physical_post_and_consumes_every_response()
         Reply::ServerError,
         Reply::InvalidJson,
         Reply::Redirect,
-    ].into_iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let channel = 586_700 + index as u64;
         let recorder = Recorder::start(channel, reply).await;
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let gateway = DiscordGateway::new(recorder.http.clone(), shared, ProviderKind::Claude, None);
+        let gateway =
+            DiscordGateway::new(recorder.http.clone(), shared, ProviderKind::Claude, None);
         let summary = LiveSummary::bridge(
             ChannelId::new(channel),
             &row(channel, 1, "strict-terminal-notice"),

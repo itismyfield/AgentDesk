@@ -221,7 +221,9 @@ pub(super) async fn post_steer_echo(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
 ) {
-    let Some(result) = task_notification_prompt::channel_provider_http(shared, &prompt.provider, channel_id).await else {
+    let Some(result) =
+        task_notification_prompt::channel_provider_http(shared, &prompt.provider, channel_id).await
+    else {
         return;
     };
     let http = match result {

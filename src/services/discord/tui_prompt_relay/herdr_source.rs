@@ -10,8 +10,8 @@ use sqlx::PgPool;
 use super::super::recovery_engine::host_reconcile::{HostReconcile, reconcile_hosted};
 use super::launch_script::claude_tui_rehydrated_binding;
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedCasOutcome, HostedLookup, HostedObservation, HostedOwner, HostedRecord,
-    HostedState, bind_published_source_pg,
+    HostedCasOutcome, HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState,
+    bind_published_source_pg,
 };
 use crate::services::claude::herdr_turn::load;
 use crate::services::session_host::{ServerWitness, with_tmux_source_authority};
@@ -88,7 +88,9 @@ fn witnessed(
 }
 
 fn pane_record(channel: u64, logical: &str) -> Option<BindingEvent> {
-    binding_events::latest_logged_read(channel, logical).ok().flatten()
+    binding_events::latest_logged_read(channel, logical)
+        .ok()
+        .flatten()
 }
 
 /// The source `event` names when execution `nonce` logged it.

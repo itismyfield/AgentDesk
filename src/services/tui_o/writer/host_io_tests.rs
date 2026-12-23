@@ -81,9 +81,7 @@ impl HostIo for BindingLogHost {
         &self,
         _: u64,
         _: ShadowProvider,
-    ) -> impl Future<
-        Output = Result<ActivationFacts, String>,
-    > + Send {
+    ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
         std::future::ready(Ok(Default::default()))
     }
 

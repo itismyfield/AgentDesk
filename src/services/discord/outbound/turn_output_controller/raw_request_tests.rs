@@ -235,10 +235,7 @@ async fn output_origin_real_gateway_seventy_paced_chunks_commit_pg() {
         }
     }
     assert_eq!(posts.load(Ordering::SeqCst), 71);
-    assert_eq!(
-        bytes.load(Ordering::SeqCst),
-        139300 + "one chunk".len()
-    );
+    assert_eq!(bytes.load(Ordering::SeqCst), 139300 + "one chunk".len());
     task.abort();
 }
 

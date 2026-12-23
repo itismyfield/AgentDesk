@@ -21,25 +21,21 @@ pub(super) fn observe(
             .ui
             .placeholder_live_events
             .bridge_task_notification_xml(channel_id, &prompt.prompt);
-        Some(
-            TaskCardEvent::from_task_prompt_with_source_event_id(
-                channel_id.get(),
-                &prompt.provider,
-                &prompt.tmux_session_name,
-                &prompt.prompt,
-                prompt.source_event_id.as_deref(),
-            ),
-        )
+        Some(TaskCardEvent::from_task_prompt_with_source_event_id(
+            channel_id.get(),
+            &prompt.provider,
+            &prompt.tmux_session_name,
+            &prompt.prompt,
+            prompt.source_event_id.as_deref(),
+        ))
     } else if injected_class.is_subagent_notification_event() {
-        Some(
-            TaskCardEvent::from_subagent_prompt_with_source_event_id(
-                channel_id.get(),
-                &prompt.provider,
-                &prompt.tmux_session_name,
-                &prompt.prompt,
-                prompt.source_event_id.as_deref(),
-            ),
-        )
+        Some(TaskCardEvent::from_subagent_prompt_with_source_event_id(
+            channel_id.get(),
+            &prompt.provider,
+            &prompt.tmux_session_name,
+            &prompt.prompt,
+            prompt.source_event_id.as_deref(),
+        ))
     } else {
         None
     }
@@ -192,15 +188,14 @@ async fn legacy_notify_gate(
         return None;
     };
     match result {
-            Ok(http) => Some(http),
-            Err(error) => {
-                tracing::warn!(provider = %prompt.provider, channel_id = channel_id.get(), %error,
+        Ok(http) => Some(http),
+        Err(error) => {
+            tracing::warn!(provider = %prompt.provider, channel_id = channel_id.get(), %error,
                 "skipping input status notice; channel provider unavailable");
-                None
-            }
+            None
+        }
     }
 }
-
 
 pub(super) async fn channel_provider_http(
     shared: &SharedData,
@@ -209,5 +204,7 @@ pub(super) async fn channel_provider_http(
 ) -> Option<Result<Arc<serenity::Http>, String>> {
     let registry = crate::services::discord::health::registry_for(shared)?;
     let provider = ProviderKind::from_str_or_unsupported(provider);
-    Some(super::super::session_notice::provider_http(registry.as_ref(), &provider, channel_id).await)
+    Some(
+        super::super::session_notice::provider_http(registry.as_ref(), &provider, channel_id).await,
+    )
 }

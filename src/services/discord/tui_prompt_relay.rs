@@ -89,10 +89,9 @@ use self::relay_ownership::external_input_relay_owner_for_watchers;
 use self::relay_ownership::resolved_codex_idle_relay_binding;
 use self::relay_ownership::{
     RelayEmissionKind, TuiDirectObservedLeaseEarlyReturnGuard, claim_should_adopt_relay_owner,
-    external_input_relay_binding,
-    external_input_relay_output_path, external_input_relay_start_offset,
-    parse_external_input_relay_owner, record_observed_external_turn_lease,
-    session_bound_discord_delivery_enabled,
+    external_input_relay_binding, external_input_relay_output_path,
+    external_input_relay_start_offset, parse_external_input_relay_owner,
+    record_observed_external_turn_lease, session_bound_discord_delivery_enabled,
 };
 
 mod synthetic_orphan_reclaim; // #3982 orphan-at-birth reclaim trigger (see module doc)
@@ -323,7 +322,8 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         &relay_prompt_decision,
         task_notification.as_ref(),
     )
-    .await {
+    .await
+    {
         return;
     }
     let has_consumer = relay_prompt_decision.starts_external_turn_lifecycle()
@@ -471,10 +471,7 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         }
         debug_assert!(
             injected_class.is_human_active_turn()
-                || matches!(
-                    injected_class,
-                    InjectedPromptClass::SlashCommandControl
-                ),
+                || matches!(injected_class, InjectedPromptClass::SlashCommandControl),
             "passive system injections must not reach active-turn handling",
         );
         let owns_lifecycle = synthetic_start_wiring::wire_tui_direct_synthetic_turn_start(
