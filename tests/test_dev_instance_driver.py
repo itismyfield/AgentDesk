@@ -315,7 +315,7 @@ class DriverTests(unittest.TestCase):
 
     def observe_lifecycle(self, fault=None, *, provider='claude', stop_text='중지할 활성 턴이 없어요.',
                           clear_text='세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.',
-                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh'):
+                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh', failed_reads=None):
         from types import SimpleNamespace
 
         driver, _, rest = self.modules()
@@ -328,14 +328,18 @@ class DriverTests(unittest.TestCase):
         steps = ('first_turn', 'followup_turn', 'stop', 'clear', 'post_clear_turn')
         sent, inputs, posts, records = [], {}, {}, []
         clock, visible_at = [1000.0], {}
-        read_failures = set()
+        if failed_reads is None:
+            failed_reads = []
+
+        def read_fault(source):
+            phase = steps[len(sent) - 1]
+            if fault == (phase, source + '_outage') or (not failed_reads and fault == (phase, source + '_once')):
+                failed_reads.append(clock[0])
+                raise ConnectionResetError(f'synthetic {source} read loss')
 
         def transcript(url, deadline, *, max_body_bytes):
             self.assertEqual(url, manifest['api']['self_url'] + f'/api/agents/{provider}/transcripts?limit=10')
-            phase = steps[len(sent) - 1]
-            if fault == (phase, 'read_once') and phase not in read_failures:
-                read_failures.add(phase)
-                raise ConnectionResetError('synthetic transcript read loss')
+            read_fault('transcript')
             return {'agent_id': provider, 'transcripts': records}
 
         def discord(role, method, path, body=None):
@@ -391,8 +395,10 @@ class DriverTests(unittest.TestCase):
                 return inputs[mid]
             self.assertEqual(role, 'command')
             if '?after=' in path:
+                read_fault('messages')
                 mid = path.partition('?after=')[2].split('&')[0]
                 return posts[mid] if clock[0] >= visible_at[mid] else []
+            read_fault('original')
             return inputs[path.rsplit('/', 1)[1]]
 
         with mock.patch.object(driver, 'admit', return_value=admitted), \
@@ -402,8 +408,8 @@ class DriverTests(unittest.TestCase):
              mock.patch.object(driver.time, 'sleep', side_effect=lambda d: clock.__setitem__(0, clock[0] + d)):
             result = driver.run(self.fixture.base, self.root.name, provider, timeout,
                                 rest_factory=lambda a, d: rest.Client(a, d, request=discord))
-        if fault and fault[1] == 'read_once':
-            self.assertEqual(read_failures, {fault[0]})
+        if fault and fault[1].endswith('_once'):
+            self.assertEqual(len(failed_reads), 1)
         return result, sent
 
     def test_thread_lifecycle_fail_closed(self):
@@ -479,11 +485,46 @@ class DriverTests(unittest.TestCase):
     def test_thread_lifecycle_recovers_evidence_read_without_resending(self):
         for phase in ('followup_turn', 'post_clear_turn'):
             with self.subTest(phase=phase):
-                result, sent = self.observe_lifecycle((phase, 'read_once'), provider='codex')
+                result, sent = self.observe_lifecycle((phase, 'transcript_once'), provider='codex')
                 self.assertEqual(result['status'], 'OBSERVED')
                 self.assertEqual(result['transmission_attempts'], 6)
                 self.assertEqual(len(sent), 5)
                 self.assertIs(result['lifecycle_steps'][phase]['ok'], True)
+
+    def test_thread_lifecycle_retries_discord_read_and_observes_reply(self):
+        for phase in ('first_turn', 'followup_turn', 'stop', 'clear', 'post_clear_turn'):
+            sources = ('messages',) if phase in ('stop', 'clear') else ('messages', 'original')
+            for source in sources:
+                with self.subTest(phase=phase, source=source):
+                    result, sent = self.observe_lifecycle((phase, source + '_once'), provider='codex')
+                    self.assertEqual(result['status'], 'OBSERVED')
+                    step = result['lifecycle_steps'][phase]
+                    self.assertTrue(step['ok'])
+                    self.assertEqual((result if phase == 'first_turn' else step)['read_errors'], 1)
+                    self.assertEqual((len(sent), result['transmission_attempts'], result['transmissions']), (5, 6, 6))
+
+    def test_thread_lifecycle_read_outage_is_unevaluable_at_deadline(self):
+        for phase, source, sent_count in (
+                ('followup_turn', 'messages', 2), ('followup_turn', 'transcript', 2), ('stop', 'messages', 3),
+                ('clear', 'messages', 4), ('post_clear_turn', 'original', 5)):
+            with self.subTest(phase=phase, source=source):
+                failures = []
+                delay = 0 if source == 'messages' else 1
+                result, sent = self.observe_lifecycle((phase, source + '_outage'), provider='codex', timeout=3,
+                                                      failed_reads=failures, evidence_delays={phase: delay})
+                self.assertTrue(result['status'].startswith('UNEVALUABLE('), result['status'])
+                step = result['lifecycle_steps'][phase]
+                self.assertFalse(step['ok'])
+                self.assertIn(f'{source} read loss', step['observation_error'])
+                self.assertEqual(failures, [1000.0 + index for index in range(delay, 3)])
+                self.assertEqual(step['read_errors'], len(failures))
+                self.assertEqual((len(sent), result['transmissions']), (sent_count, sent_count + 1))
+
+    def test_thread_lifecycle_recovers_read_without_masking_rejected_reply(self):
+        result, sent = self.observe_lifecycle(('stop', 'messages_once'), stop_text='중지 실패')
+        self.assertEqual(result['status'], 'FAIL(stop)')
+        self.assertEqual(result['lifecycle_steps']['stop']['text'], '중지 실패')
+        self.assertEqual(len(sent), 3)
 
     def test_thread_lifecycle_gets_remaining_time_after_first_turn(self):
         delays = {'first_turn': 250, 'followup_turn': 100, 'stop': 10, 'clear': 10, 'post_clear_turn': 120}
