@@ -151,6 +151,17 @@ async fn start_reserved_headless_turn_admitted(
             provider.as_str()
         )));
     }
+    if provider == ProviderKind::Antigravity
+        && let Some(remote) = crate::services::tui_o::cutover::intake_route::unread_writer(
+            provider.as_str(),
+            channel_id.get(),
+        )
+    {
+        return Err(HeadlessTurnStartError::Internal(format!(
+            "agy ACP home {} is remote",
+            remote.owner
+        )));
+    }
     let replay_request = replay_start::Request {
         ctx,
         shared,

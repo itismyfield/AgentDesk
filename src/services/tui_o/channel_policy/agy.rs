@@ -60,6 +60,11 @@ impl BootChannels {
         }
     }
 
+    pub fn agy_acp_enabled(&self) -> bool {
+        !self.agy.channels.is_empty()
+            && crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn agy_home(&self) -> bool {
         self.fallback_site == Site::Home && !self.agy.channels.is_empty()
     }
