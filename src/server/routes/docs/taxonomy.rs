@@ -24,7 +24,7 @@ pub(super) fn canonical_category(category: &str) -> &'static str {
     match category {
         "agents" => "agents",
         "dispatches" | "dispatched-sessions" | "internal" | "sessions" => "dispatches",
-        "campaigns" | "queue" => "queue",
+        "campaigns" | "projects" | "queue" => "queue",
         "routines" => "routines",
         "analytics" | "auth" | "cluster" | "docs" | "health" | "monitoring" | "stats"
         | "provider-cli" | "claude-accounts" => "ops",
@@ -66,7 +66,7 @@ pub(crate) fn category_to_group(category: &str) -> &'static str {
         "agents" => "agents",
         // integrations — discord, github, provider, mcp
         "discord" | "github" => "integrations",
-        "campaigns" | "queue" | "routines" => "automation",
+        "campaigns" | "projects" | "queue" | "routines" => "automation",
         // config — settings, onboarding, knowledge, source-of-truth, skills, memory
         "settings" | "onboarding" | "skills" | "memory" => "config",
         // observability — analytics, metrics, events, slo, diagnostics,
@@ -142,6 +142,7 @@ pub(crate) fn categories_for_group<'a>(
 pub(crate) fn category_description(category: &str) -> &'static str {
     match category {
         "campaigns" => "Durable campaign DAG checkpoints, evidence, and revision history.",
+        "projects" => "Projects, item graphs, pipeline definitions, stage runs, and artifacts.",
         "agents" => "Agent registry, turn control, setup, and activity timelines.",
         "dispatches" => "Session lifecycle.",
         "queue" => "Campaigns, mailbox inputs and turn control.",

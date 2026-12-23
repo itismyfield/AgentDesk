@@ -32,6 +32,7 @@ pub mod o_channel_activation;
 #[path = "../services/health_diagnostics/pg_wire_proxy_tests.rs"]
 pub mod pg_wire_proxy;
 pub mod postgres;
+pub mod projects;
 pub mod prompt_manifests;
 pub use adk_store::provider_session_prompts;
 pub mod relay_dead_letter;

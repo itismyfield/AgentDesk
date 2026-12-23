@@ -1,0 +1,376 @@
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request, StatusCode, header};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use super::super::{AppState, domains};
+use super::error;
+use crate::config::{Config, set_agentdesk_root_for_test};
+use crate::db::projects::{conflict, invalid, missing, runs};
+use crate::db::test_postgres_db::TestPostgresDb;
+
+const TOKEN: &str = "projects-test-token";
+const FIXTURE: &str = include_str!("../../../../../tests/fixtures/pipeline/store.yaml");
+
+struct Site {
+    db: TestPostgresDb,
+    pool: sqlx::PgPool,
+    config: Arc<Config>,
+    app: Router,
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    bytes: Vec<u8>,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.bytes).unwrap()
+    }
+
+    fn refused(&self, status: u16, reason: &str) -> Value {
+        let body = self.json();
+        let given = (self.status.as_u16(), &body["context"]["reason"]);
+        assert_eq!(given, (status, &json!(reason)), "{body}");
+        body
+    }
+}
+
+fn pipeline(name: &str) -> Value {
+    serde_yaml::from_str::<Value>(FIXTURE).unwrap()["pipelines"][name].clone()
+}
+
+impl Site {
+    async fn open() -> Self {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_id)
+             VALUES ('lab-agent', 'Lab', 'claude', '4242'), ('mute', 'Mute', 'claude', NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source: Value = serde_yaml::from_str(FIXTURE).unwrap();
+        let mut config = Config::default();
+        config.server.auth_token = Some(TOKEN.into());
+        config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
+        config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
+        let config = Arc::new(config);
+        let broadcast_tx = crate::eventbus::new_broadcast();
+        let state = AppState {
+            pg_pool: Some(pool.clone()),
+            config: config.clone(),
+            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+            broadcast_tx,
+            health_registry: None,
+            cluster_instance_id: Some("here".into()),
+        };
+        let app = domains::admin::router(state.clone()).with_state(state);
+        Self {
+            db,
+            pool,
+            config,
+            app,
+        }
+    }
+
+    async fn close(self) {
+        self.pool.close().await;
+        self.db.drop().await;
+    }
+
+    async fn raw(&self, method: Method, path: &str, agent: bool, body: Body) -> Reply {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        if agent {
+            request = request.header("x-agent-id", "lab-agent");
+        }
+        let request = request.body(body).unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        Reply {
+            status: parts.status,
+            headers: parts.headers,
+            bytes: to_bytes(body, 1 << 20).await.unwrap().to_vec(),
+        }
+    }
+
+    async fn send(&self, method: &str, path: &str, body: Value) -> Reply {
+        let method = method.parse().unwrap();
+        self.raw(method, path, true, Body::from(body.to_string()))
+            .await
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let reply = self.raw(Method::GET, path, false, Body::empty()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.json());
+        reply.json()
+    }
+
+    async fn done(&self, method: &str, path: &str, body: Value) -> Value {
+        let reply = self.send(method, path, body).await;
+        assert!(reply.status.is_success(), "{path}: {}", reply.json());
+        reply.json()
+    }
+}
+
+#[test]
+fn a_store_error_answers_with_its_own_reason_and_context() {
+    for (refused, status, code) in [
+        (invalid("odd", "안 됩니다."), 422, "validation"),
+        (conflict("busy", "겹칩니다."), 409, "conflict"),
+        (missing("item", "a"), 404, "not_found"),
+    ] {
+        let refused = refused.with_context("move", json!({"with": ["a"]}));
+        let body = json!({"error": refused.message, "code": code, "context": refused.context});
+        let answer = error(refused);
+        assert_eq!(
+            (answer.status().as_u16(), answer.to_json_value()),
+            (status, body)
+        );
+    }
+    let answer = error(sqlx::Error::PoolClosed);
+    let body = json!({"error": "project store failed", "code": "database", "context": {}});
+    assert_eq!(
+        (answer.status().as_u16(), answer.to_json_value()),
+        (500, body)
+    );
+}
+
+#[tokio::test]
+async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
+    let site = Site::open().await;
+    let project = json!({"id": "doc", "workspace_id": "lab", "name": "문서", "status": "active"});
+    let body = json!({"project": project, "pipeline": pipeline("checked")});
+    let bare = Body::from(body.to_string());
+    let reply = site.raw(Method::POST, "/projects", false, bare).await;
+    reply.refused(403, "actor_required");
+    let mut broken = body.clone();
+    broken["pipeline"]["stages"][0]["run"]["tool"] = json!("nothing");
+    let refused = site.send("POST", "/projects", broken).await;
+    let refused = refused.refused(422, "pipeline_invalid");
+    assert_eq!(
+        refused["context"]["problems"][0]["at"],
+        "stages.make.run.tool"
+    );
+    for agent in ["mute", "nobody"] {
+        let mut lost = body.clone();
+        lost["project"]["decision_agent"] = json!(agent);
+        let refused = site.send("POST", "/projects", lost).await;
+        refused.refused(422, "decision_target_missing");
+    }
+    let made = site.done("POST", "/projects", body.clone()).await;
+    assert_eq!(made["project"]["pipeline_revision"], 1);
+    site.send("POST", "/projects", body)
+        .await
+        .refused(409, "already_exists");
+    let copy = json!({"id": "copy", "workspace_id": "lab", "name": "복사"});
+    let copy = json!({"project": copy, "pipeline_from": "doc"});
+    site.done("POST", "/projects", copy).await;
+    let copied = site.get("/projects/copy/pipeline").await;
+    assert_eq!(copied["pipeline"]["definition"], pipeline("checked"));
+    let cap = json!({"expected_revision": 1, "paid_cap_usd": 100});
+    site.send("PATCH", "/projects/doc", cap)
+        .await
+        .refused(422, "invalid_body");
+    let name = json!({"expected_revision": 1, "name": "새 이름"});
+    let renamed = site.done("PATCH", "/projects/doc", name.clone()).await;
+    assert_eq!(renamed["project"]["name"], "새 이름");
+    site.send("PATCH", "/projects/doc", name)
+        .await
+        .refused(409, "revision_conflict");
+    let mut save = json!({
+        "definition": pipeline("batched"), "expected_revision": 1, "reason": "교체", "dry_run": true});
+    let path = "/projects/doc/pipeline";
+    assert_eq!(site.done("PUT", path, save.clone()).await["revision"], 1);
+    save["dry_run"] = json!(false);
+    assert_eq!(site.done("PUT", path, save.clone()).await["revision"], 2);
+    site.send("PUT", path, save)
+        .await
+        .refused(409, "pipeline_revision_conflict");
+    let revisions = site.get("/projects/doc/pipeline/revisions").await;
+    assert_eq!(revisions["revisions"].as_array().unwrap().len(), 2);
+    let first = site.get("/projects/doc/pipeline/revisions/1").await;
+    assert_eq!(first["pipeline"]["definition"], pipeline("checked"));
+    let tools = site.get("/workspaces/lab/tools").await;
+    assert_eq!(tools["tools"]["paint"]["paid"]["usd"], 2.0);
+    assert_eq!(site.get("/workspaces").await["workspaces"][0]["id"], "lab");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
+    let site = Site::open().await;
+    let project = json!({"id": "doc", "workspace_id": "lab", "name": "문서", "status": "active"});
+    let body = json!({"project": project, "pipeline": pipeline("checked")});
+    site.done("POST", "/projects", body).await;
+    let path = "/projects/doc/pipeline";
+    let save = |revision, dry_run| {
+        json!({
+            "definition": pipeline("batched"), "expected_revision": revision, "reason": "교체",
+            "dry_run": dry_run,
+        })
+    };
+    let preview = site.done("PUT", path, save(1, true)).await;
+    let impact = json!({"dry_run": true, "revision": 1, "moved_items": 0, "repinned_items": 0});
+    assert_eq!(preview, impact);
+    site.send("PUT", path, save(0, true))
+        .await
+        .refused(409, "pipeline_revision_conflict");
+    let (one, two) = tokio::join!(
+        site.send("PUT", path, save(1, false)),
+        site.send("PUT", path, save(1, false))
+    );
+    let (won, lost) = match one.status {
+        StatusCode::OK => (one, two),
+        _ => (two, one),
+    };
+    assert_eq!(won.json()["revision"], 2);
+    let lost = lost.refused(409, "pipeline_revision_conflict");
+    let current = json!({
+        "reason": "pipeline_revision_conflict", "expected_revision": 1, "current_revision": 2,
+        "current_actor": "lab-agent",
+    });
+    assert_eq!(lost["context"], current);
+    sqlx::query("UPDATE projects SET control = 'stopping'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    site.send("PUT", path, save(2, true))
+        .await
+        .refused(409, "project_stopping");
+    let revisions = site.get("/projects/doc/pipeline/revisions").await;
+    assert_eq!(revisions["revisions"].as_array().unwrap().len(), 2);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn an_item_goes_from_creation_to_done_over_http_pg() {
+    let site = Site::open().await;
+    let project = json!({"id": "code", "workspace_id": "lab", "name": "코드", "status": "active"});
+    let body = json!({"project": project, "pipeline": pipeline("batched")});
+    site.done("POST", "/projects", body).await;
+    let owner = json!({"owner": "coord", "reason": "이관"});
+    site.done("PUT", "/projects/code/stages/land/owner", owner)
+        .await;
+    let items = "/projects/code/items";
+    let draft = site
+        .done("POST", items, json!({"id": "fix", "title": "고침"}))
+        .await;
+    assert_eq!(draft["item"]["status"], "draft");
+    let ready = json!({
+        "expected_revision": 1, "priority": "0'", "acceptance": [{"id": "done", "text": "된다"}]});
+    let ready = site.done("PATCH", "/projects/code/items/fix", ready).await;
+    assert_eq!(
+        (&ready["item"]["status"], &ready["item"]["board_stage"]),
+        (&json!("ready"), &json!("land"))
+    );
+    let other = json!({"id": "docs", "workspace_id": "lab", "name": "문서"});
+    let other = json!({"project": other, "pipeline": pipeline("batched")});
+    site.done("POST", "/projects", other).await;
+    let guide = json!({"id": "guide", "title": "안내"});
+    site.done("POST", "/projects/docs/items", guide).await;
+    let needs = json!({"expected_revision": 2, "depends_on": ["guide"]});
+    let refused = site.send("PATCH", "/projects/code/items/fix", needs).await;
+    let refused = refused.refused(422, "dependency_in_other_project");
+    let way = json!({
+        "method": "POST", "path": "/api/projects/code/items/fix/move",
+        "body": {"to_project": "docs", "with": [], "dry_run": true}});
+    assert_eq!(
+        (&refused["code"], &refused["context"]["move"]),
+        (&json!("validation"), &way)
+    );
+    let next = site.get("/projects/code/next?owner=coord").await;
+    assert_eq!(next["next"][0]["stage_id"], "land");
+    assert_eq!(site.get("/project-runs").await["runs"], json!([]));
+    let uid = ready["item"]["uid"].as_str().unwrap().parse().unwrap();
+    let workspaces = &site.config.workspaces;
+    let run = runs::claim(&site.pool, workspaces, uid, ("land", ""), "coord").await;
+    let run = run.unwrap().id;
+    let path = format!("/project-runs/{run}/result");
+    let report = json!({"report": {"status": "ok", "outputs": {"pr": 7}}});
+    let odd = json!({"report": {"status": "ok", "outputs": {}}});
+    assert_eq!(
+        site.send("POST", &path, odd).await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        site.done("POST", &path, report.clone()).await["accepted"],
+        true
+    );
+    assert_eq!(site.done("POST", &path, report).await["accepted"], false);
+    let shown = site.get(&format!("/project-runs/{run}")).await;
+    assert_eq!(shown["run"]["outcome"], "passed");
+    assert_eq!(site.get(items).await["items"][0]["status"], "done");
+    let redo = json!({"action": "redo", "stage": "land", "reason": "다시"});
+    let again = site
+        .done("POST", "/projects/code/items/fix/actions", redo)
+        .await;
+    assert_eq!(again["item"]["status"], "running");
+    let shadow = site.get("/projects/code/shadow").await;
+    assert_eq!(
+        shadow["events"][0]["payload"],
+        json!({"stage": "land", "key": ""})
+    );
+    let stop = json!({"mode": "finish", "reason": "점검"});
+    let stopped = site.done("POST", "/projects/code/stop", stop).await;
+    assert_eq!(stopped["project"]["control"], "stopped");
+    let resumed = site
+        .done("POST", "/projects/code/resume", json!({"reason": "끝"}))
+        .await;
+    assert_eq!(resumed["project"]["control"], "running");
+    site.send("GET", "/projects/none", Value::Null)
+        .await
+        .refused(404, "project_missing");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = set_agentdesk_root_for_test(root.path());
+    let site = Site::open().await;
+    let body = Body::from("bytes");
+    let stored = site
+        .raw(Method::PUT, "/project-artifacts?name=a.html", true, body)
+        .await;
+    let stored = stored.json();
+    let hash = "sha256:277089d91c0bdf4f2e6862ba7e4a07605119431f5d13f726dd352b06f1b206a9";
+    assert_eq!(stored["artifact"]["hash"], hash);
+    let path = format!("/project-artifacts/{hash}");
+    let found = site.raw(Method::GET, &path, false, Body::empty()).await;
+    assert_eq!(found.bytes, b"bytes");
+    assert_eq!(found.headers[header::CONTENT_DISPOSITION], "attachment");
+    assert_eq!(found.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    sqlx::query("UPDATE artifacts SET node_id = 'there'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let lost = site.raw(Method::GET, &path, false, Body::empty()).await;
+    lost.refused(409, "artifact_node_unknown");
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id, capabilities)
+         VALUES ('there', '{\"agentdesk_api\": {\"base_url\": \"http://192.0.2.7:8791\"}}')",
+    )
+    .execute(&site.pool)
+    .await
+    .unwrap();
+    let sent = site.raw(Method::GET, &path, false, Body::empty()).await;
+    assert_eq!(sent.status, StatusCode::TEMPORARY_REDIRECT);
+    let there = format!("http://192.0.2.7:8791/api{path}");
+    assert_eq!(sent.headers[header::LOCATION], there);
+    let missing = site
+        .raw(Method::GET, "/project-artifacts/x", false, Body::empty())
+        .await;
+    missing.refused(404, "artifact_missing");
+    site.close().await;
+}

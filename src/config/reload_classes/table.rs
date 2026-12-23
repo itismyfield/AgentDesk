@@ -162,5 +162,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("agy_acp.enabled", Restart, "`src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots)"),
     row("agy_acp.thinking_translate_endpoint", Live, "`src/services/tui_o/writer/agy_delivery/translate.rs` configured_endpoint (current())"),
     row("session_hosts", Restart, "`src/config/session_hosts.rs` install_selected (BOOT OnceLock; bootstrap::install_boot_snapshots)"),
+    row("projects", Live, "`src/server/routes/projects/mod.rs` Scope (validated snapshot per request)"),
+    row("workspaces", Live, "`src/server/routes/projects/mod.rs` Scope (validated snapshot per request)"),
     row("config_hot_reload", Restart, "`src/bootstrap.rs` prepare_dcserver_boot + `src/launch.rs` after_database_ready (watcher guard owned by bot/server lifetime)"),
 ];
