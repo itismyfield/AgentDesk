@@ -45,7 +45,7 @@ fn code(settled: Result<bool, Refusal>) -> &'static str {
 
 #[test]
 fn a_provider_never_reviews_its_own_commit_even_from_another_host() {
-    let mut flow = ready_to_review(|_, by| match &*by.provider {
+    let mut flow = ready_to_review(|_, _, by| match &*by.provider {
         "codex" => Ok(0),
         _ => Err("provider_limit"),
     });
@@ -932,12 +932,12 @@ fn full_lane() -> Value {
 
 #[test]
 fn a_top_item_waits_for_its_own_candidates() {
-    let flow = implementing(Some("top"), |_, by| match by.lane.as_deref() {
+    let flow = implementing(Some("top"), |_, _, by| match by.lane.as_deref() {
         Some("lane_wsl") => Err("lane_full"),
         _ => Ok(0),
     });
     assert_eq!(implementer(&flow), lane("lane_mac", "claude"));
-    let mut flow = implementing(Some("top"), |_, by| match &*by.provider {
+    let mut flow = implementing(Some("top"), |_, _, by| match &*by.provider {
         "claude" => Err("provider_limit"),
         _ => Ok(0),
     });
@@ -962,9 +962,9 @@ fn a_top_item_waits_for_its_own_candidates() {
 
 #[test]
 fn repairs_stay_with_the_first_candidate_until_it_errs() {
-    let mut flow = implementing(None, |_, by| Ok(usize::from(by.provider == "codex")));
+    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
     assert_eq!(implementer(&flow), lane("lane_wsl", "claude"));
-    flow.load = |_, by| Ok(usize::from(by.provider == "claude"));
+    flow.load = |_, _, by| Ok(usize::from(by.provider == "claude"));
     flow.pass("implement");
     flow.miss("precheck", "default", &[]);
     assert_eq!(implementer(&flow), lane("lane_wsl", "claude"));
@@ -977,7 +977,7 @@ fn repairs_stay_with_the_first_candidate_until_it_errs() {
 
 #[test]
 fn a_full_lane_gives_the_work_away_and_a_waiting_tool_gives_up_its_resource() {
-    let mut flow = implementing(None, |_, by| Ok(usize::from(by.provider == "codex")));
+    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
     let first = flow.only("implement");
     flow.case.runs.last_mut().unwrap().started_at = None;
     flow.settle(first, full_lane()).unwrap();
