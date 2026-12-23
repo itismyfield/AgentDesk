@@ -409,7 +409,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertTrue(pinned_action(prev_cache.get("uses"), "actions/cache"))
         self.assertEqual(prev_cache["with"], {
             "path": "${{ runner.temp }}/fake-e2e-bin/previous/agentdesk",
-            "key": "fake-e2e-prev-ubuntu-24.04-rust-1.94.1-44bc6b327ceee8a058fff958788834de8cadf295",
+            "key": "fake-e2e-prev-ubuntu-24.04-rust-1.94.1-9bbeae3e597b78b03e495d9a227dfdac708e8da8",
         })
         prev_checkout = next(step for step in steps if step.get("with", {}).get("path") == "previous")
         prev_build = next(step for step in steps if step.get("working-directory") == "previous")
@@ -634,7 +634,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("rust_build", "          nextest_phase selector python3 scripts/ci/nextest_ci.py selector-audit --plan \"$NEXTEST_DIR/plan/plan.json\"\n", "", "exact cargo/test command list"),
             ("rust_build", "          name: nextest-plan\n", "          name: nextest-plan-copy\n", "artifact uploads"),
             ("rust_scope", "fail-fast: false", "fail-fast: true", "matrix"),
-            ("rust_tests", "include: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}", "worker: [0, 1, 2, 3]", "matrix"),
+            ("rust_tests", "include: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}", "worker: [0, 1, 2, 3, 4]", "matrix"),
             ("rust_tests", "-attempt-${{ github.run_attempt }}", "", "artifact uploads"),
             ("test_evidence", "python3 scripts/ci/nextest_ci.py collect-results", "python3 scripts/ci/nextest_ci.py --help", "exact cargo/test command list"),
             ("test_evidence", "    needs: [changes, rust_build, rust_scope, rust_tests]\n", "    needs: [changes, rust_build, rust_tests]\n", "exact needs"),

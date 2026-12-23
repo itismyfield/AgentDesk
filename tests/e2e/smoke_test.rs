@@ -967,12 +967,21 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_claude_upgrade_mid_turn_delivers_once_pg() {
+        claude_upgrade_mid_turn("upgrade").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_upgrade_mid_turn_new_thread_pg() {
+        claude_upgrade_mid_turn("upgrade-thread").await;
+    }
+
+    async fn claude_upgrade_mid_turn(name: &str) {
         await_within(
             async {
                 let mut test = Scenario::start_with(
                     "claude",
-                    "upgrade",
-                    json!({"steps":{"before-upgrade":{"answer":"upgrade-finished","events":["user",{"hook":"UserPromptSubmit"},{"stream":"upgrade-started"},{"wait":"release"},"answer",{"hook":"Stop"},"ready"]}}}),
+                    name,
+                    json!({"steps":{"before-upgrade":{"answer":"upgrade-finished","events":["user",{"hook":"UserPromptSubmit"},{"stream":"upgrade-started"},{"wait":"release"},"answer",{"hook":"Stop"},"ready"]},"after-upgrade":{"answer":"after-ok8118"}}}),
                     executable().with_file_name("previous").join("agentdesk"),
                 )
                 .await;
@@ -987,6 +996,13 @@ mod fake_discord {
                 assert_eq!(test.count("upgrade-finished"), 1);
                 assert_eq!(test.summaries(), 1);
                 test.upgrade_completed(&event).await;
+                if name == "upgrade-thread" {
+                    let next = test.send("after-upgrade");
+                    test.visible("after-ok8118").await;
+                    test.completed(&next).await;
+                    test.assert_inputs(&["before-upgrade", "after-upgrade"]);
+                    assert_eq!(test.count("after-ok8118"), 1);
+                }
             },
             WAIT_CAP,
         )

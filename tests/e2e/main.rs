@@ -323,9 +323,29 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if matches!(name, "clear" | "agy-clear" | "active-clear") {
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
             }
+            if name == "upgrade-thread" {
+                config["discord"]["bots"]["provider"]["agent"] = json!("scenario");
+                config["discord"]["bots"]["provider_2"]["agent"] = json!("other");
+                config["session_hosts"]["herdr"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("default_endpoint");
+                config["agents"][0]["channels"][kind]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("name");
+                config["providers"]["codex"] = json!({"runtime":"tui"});
+                config["agents"].as_array_mut().unwrap().push(json!({
+                    "id":"other","name":"Other","provider":"codex","channels":{
+                        "codex":{"id":(CHANNEL_ID + 10).to_string(),"workspace":r.join("work"),
+                            "prompt_file":r.join("prompt.md"),"runtime":"tui"}
+                    }
+                }));
+            }
             if matches!(
                 name,
                 "new-thread"
+                    | "upgrade-thread"
                     | "missing-workspace"
                     | "agy-owner-restart"
                     | "agy-clear"
@@ -351,6 +371,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let mock = DiscordMockState::new();
             mock.park_first_placeholder.store(false, Ordering::SeqCst);
             mock.allow_guild_channel(CHANNEL_ID, "scenario");
+            mock.allow_guild_channel(CHANNEL_ID + 10, "other");
             mock.add_thread(THREAD_ID, CHANNEL_ID);
             *mock.events.lock().unwrap() =
                 Some(fs::File::create(evidence.join("fake-discord-events.jsonl")).unwrap());
@@ -476,16 +497,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         pub(crate) async fn drain_and_upgrade(&mut self) {
             self.drain().await;
-            let row: Value =
-                serde_json::from_slice(&fs::read(self.inflight_path()).unwrap()).unwrap();
-            assert_eq!(row["restart_mode"], "drain_restart");
-            eprintln!(
-                "upgrade drain_restart thread={} output_path={} hosted_nonce={} native_pin={}",
-                row["thread_id"].is_number(),
-                row["output_path"].is_string(),
-                row["hosted_execution_nonce"].is_string(),
-                row["native_stop_user_pin"].is_object()
-            );
+            assert!(!self.inflight_path().try_exists().unwrap());
+            if self.channel == THREAD_ID {
+                let path = self.evidence.join("script.json");
+                let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                control["agentdesk"] = json!(executable().canonicalize().unwrap());
+                fs::write(path, control.to_string()).unwrap();
+            }
             self.restart().await;
         }
 
@@ -1694,7 +1712,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             control["agentdesk"] = json!(binary.canonicalize().unwrap());
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
             test.restart_with(binary).await;
-            if matches!(name, "thread" | "new-thread" | "missing-workspace") {
+            if matches!(
+                name,
+                "thread" | "new-thread" | "upgrade-thread" | "missing-workspace"
+            ) {
                 test.channel = THREAD_ID;
             }
             test
