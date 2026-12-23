@@ -52,7 +52,8 @@ class Turn:
 
     def observe(self, row, now):
         """Fold one provider-authored row; an edit of the same ID replaces its body."""
-        body, footer = split_footer(row.get("content") or "", self.footer_prefix)
+        prefixes = self.completion_prefixes() if self.guid is not None else self.footer_prefix
+        body, footer = split_footer(row.get("content") or "", prefixes)
         if footer and self.done_at is None:
             self.done_at = now
         if not body.strip():
