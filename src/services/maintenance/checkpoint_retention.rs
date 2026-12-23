@@ -13,7 +13,9 @@ pub fn prune_stale_checkpoint_files(
     max_checkpoint_age: Duration,
     registered: Option<&[RegisteredChannelBinding]>,
 ) -> usize {
-    let Some(registered) = registered else { return 0 };
+    let Some(registered) = registered else {
+        return 0;
+    };
     let now = SystemTime::now();
     let Some(cutoff) = runtime_retention::cutoff(now) else {
         return 0;

@@ -560,13 +560,12 @@ pub fn org_binds_provider(provider: &ProviderKind) -> bool {
             .any(|binding| matches(binding.provider.as_deref()))
 }
 
-pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
-    try_registered_channel_bindings().unwrap_or_default()
-}
-
 pub(crate) fn try_registered_channel_bindings() -> Option<Vec<RegisteredChannelBinding>> {
     let path = org_schema_path()?;
-    if path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+    if path
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
         return Some(Vec::new());
     }
     let schema = crate::services::org_catalog::load_runtime_document_at(Some(&path))?;

@@ -36,8 +36,10 @@ pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
 pub fn registered_channel_snapshot() -> (Vec<RegisteredChannelBinding>, bool) {
     let org = org_schema::try_registered_channel_bindings();
     let complete = org.is_some();
-    let mut bindings: BTreeMap<_, _> = org.into_iter().flatten()
-        .map(|binding| (binding.channel_id, binding)).collect();
+    let mut bindings = BTreeMap::new();
+    for binding in org.into_iter().flatten() {
+        bindings.insert(binding.channel_id, binding);
+    }
     let Some(config) = crate::config::runtime_config_optional() else {
         return (bindings.into_values().collect(), false);
     };

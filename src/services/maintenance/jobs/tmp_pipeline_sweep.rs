@@ -386,10 +386,13 @@ mod tests {
         let guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
         let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         let mut config = crate::config::Config::default();
-        config.agents.push(serde_json::from_value(serde_json::json!({
-            "id": "registered", "name": "Registered", "provider": "claude",
-            "channels": {"claude": {"id": "34", "prompt_file": "prompt.md"}}
-        })).unwrap());
+        config.agents.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "registered", "name": "Registered", "provider": "claude",
+                "channels": {"claude": {"id": "34", "prompt_file": "prompt.md"}}
+            }))
+            .unwrap(),
+        );
         crate::config_live_reload::install(config);
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("dcserver.pid"), "42").unwrap();

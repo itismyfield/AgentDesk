@@ -266,7 +266,10 @@ impl Request<'_> {
         candidate.stamp_target(state);
         let (recorded, host) = candidate
             .prepare(http, self.shared, state, input, start)
-            .await?;
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(channel_id = self.channel.get(), %error, "agy recorded handoff refused before start");
+            })?;
         Ok(Some((recorded, host)))
     }
 

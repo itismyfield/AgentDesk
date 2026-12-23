@@ -728,7 +728,11 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let max_age = std::time::Duration::from_secs(300); // Only catch up messages within 5 minutes
     let max_checkpoint_age = std::time::Duration::from_secs(600); // 10 minutes
     let (bindings, complete) = crate::services::channel_roles::registered_channel_snapshot();
-    let pruned = prune_stale_checkpoint_files(&dir, max_checkpoint_age, complete.then_some(bindings.as_slice()));
+    let pruned = prune_stale_checkpoint_files(
+        &dir,
+        max_checkpoint_age,
+        complete.then_some(bindings.as_slice()),
+    );
     if pruned > 0 {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!("  [{ts}] 🧹 catch-up: pruned {pruned} stale checkpoint(s) (>10min old)");
