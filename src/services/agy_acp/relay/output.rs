@@ -226,7 +226,16 @@ impl TurnOutput {
         !self.open_tools.is_empty()
     }
 
+    #[cfg(test)]
     pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+        self.render_with_speech(finished, |_, _, _| Vec::new())
+    }
+
+    pub fn render_with_speech(
+        &self,
+        finished: bool,
+        speech: impl Fn(usize, usize, &str) -> Vec<RenderedActivity>,
+    ) -> Vec<RenderedActivity> {
         let end = if finished {
             self.activity.len()
         } else {
@@ -238,8 +247,20 @@ impl TurnOutput {
                 .map_or(0, |index| index + 1)
         };
         let mut rendered = Vec::new();
-        let mut activity = self.activity[..end].iter().enumerate().peekable();
+        let mut spoken = 0;
+        let mut activity = self.activity.iter().enumerate().peekable();
         while let Some((ordinal, (body_offset, item))) = activity.next() {
+            if *body_offset > spoken {
+                rendered.extend(speech(
+                    ordinal,
+                    *body_offset,
+                    &self.body[spoken..*body_offset],
+                ));
+                spoken = *body_offset;
+            }
+            if ordinal >= end {
+                break;
+            }
             let payloads = match item {
                 Activity::Thought(text) => {
                     let mut block = text.clone();

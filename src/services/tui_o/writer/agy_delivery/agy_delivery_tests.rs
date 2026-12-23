@@ -112,6 +112,7 @@ pub(super) struct Wire {
     history_failed: AtomicBool,
     unavailable: Mutex<Option<(NonZeroU64, bool)>>,
     next: Mutex<Option<Post>>,
+    lose_ack_for: Mutex<Option<String>>,
     minted: Mutex<Option<NonZeroU64>>,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     blocked: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -188,6 +189,15 @@ impl Transport for Wire {
         let block = self.blocked.lock().unwrap().take();
         if let Some(block) = block {
             let _ = block.await;
+        }
+        if self
+            .lose_ack_for
+            .lock()
+            .unwrap()
+            .take_if(|text| text == &piece.payload)
+            .is_some()
+        {
+            return Post::Unknown("ack missing".into());
         }
         outcome.unwrap_or(Post::Created(message))
     }
