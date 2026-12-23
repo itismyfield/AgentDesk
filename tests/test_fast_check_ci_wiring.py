@@ -400,6 +400,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         steps = fake_jobs["test"]["steps"]
         rust_cache = next(step for step in steps if pinned_action(step.get("uses"), "Swatinem/rust-cache"))
         self.assertEqual(rust_cache["with"], {
+            "cmd-format": "env -u RUSTC_WRAPPER {0}",
             "cache-targets": True,
             "cache-bin": False,
             "shared-key": "cargo-target-debug0-v1",
@@ -1502,7 +1503,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(mutated)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "protected step inventory changed; expected index [8]",
+                    "protected step inventory changed; expected index [9]",
                     result.stderr,
                 )
 
@@ -2336,7 +2337,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for name in ("Install Rust toolchain", "Setup sccache", "Ensure swap for the lib test build"):
             self.assertEqual({k: v for k, v in steps[name].items() if k != "if"}, {k: v for k, v in pr_steps[name].items() if k != "if"})
 
-    def test_linux_compiles_never_use_per_crate_gha_even_on_archive_miss(self) -> None:
+    def test_remote_sccache_is_off_by_default_on_linux_and_preserved_on_windows(self) -> None:
         for path in (PR_WORKFLOW, MAIN_WORKFLOW, FAKE_WORKFLOW, LINUX_WARM_WORKFLOW):
             workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
             for job_id, job in workflow["jobs"].items():
@@ -2350,6 +2351,35 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     effective = {**env, **step.get("env", {})}
                     self.assertFalse(effective.get("SCCACHE_GHA_ENABLED"),
                                      (path.name, job_id, step.get("name")))
+
+    def test_remote_sccache_requires_an_exact_shared_target_hit_and_a_working_wrapper(self) -> None:
+        targets = {(path.name, job) for path in (PR_WORKFLOW, MAIN_WORKFLOW) for job in ("scripts", "test_non_lib")}
+        targets.add((FAKE_WORKFLOW.name, "test"))
+        seen = set()
+        for name, job_id, workflow, job, cache in self.shared_target_archive_steps():
+            steps = job["steps"]
+            enable = [step for step in steps if "SCCACHE_GHA_ENABLED=true" in step.get("run", "")]
+            with self.subTest(workflow=name, job=job_id):
+                if (name, job_id) not in targets:
+                    self.assertEqual(enable, [])
+                    continue
+                self.assertEqual(len(enable), 1)
+                gate = enable[0]
+                self.assertEqual(steps.index(gate), steps.index(cache) + 1)
+                self.assertEqual(cache["with"]["cmd-format"], "env -u RUSTC_WRAPPER {0}")
+                self.assertEqual(gate["run"], 'echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"')
+                for hit, wrapper in itertools.product(("true", "false", ""), ("sccache", "")):
+                    context = {f"steps.{cache['id']}.outputs.cache-hit": hit, "env.RUSTC_WRAPPER": wrapper}
+                    self.assertEqual(eval_step_if(gate["if"], context), hit == "true" and bool(wrapper))
+                mode = workflow["env"]["SCCACHE_GHA_RW_MODE"]
+                for event, ref in (("pull_request", "refs/pull/1/merge"), ("pull_request", "refs/heads/main"),
+                                   ("push", "refs/heads/main"), ("workflow_dispatch", "refs/heads/topic")):
+                    if name == PR_WORKFLOW.name and event != "pull_request":
+                        continue
+                    self.assertEqual(eval_expression(mode, {"github.event_name": event, "github.ref": ref}),
+                                     "READ_WRITE" if event != "pull_request" and ref == "refs/heads/main" else "READ_ONLY")
+                seen.add((name, job_id))
+        self.assertEqual(seen, targets)
 
     def test_windows_cross_check_avoids_per_crate_gha_reads(self) -> None:
         cross_check = "scripts/ci/windows_cross_check.py"
@@ -2756,6 +2786,8 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             (scripts, toolchain, "      - name: Install Rust", "      - name: Provision Rust", 'Script checks must retain exactly one "Install Rust toolchain for lib inventory"'),
             (scripts, toolchain, rust_action, "dtolnay/rust-toolchain@stable", 'Script checks "Install Rust toolchain for lib inventory" must use'),
             (scripts, toolchain, '"1.94.1"', '"1.94.0"', 'Script checks "Install Rust toolchain for lib inventory" must pin Rust'),
+            (scripts, "Enable remote sccache on exact archive hit", "== 'true' && env.RUSTC_WRAPPER", "!= '' && env.RUSTC_WRAPPER",
+             "must enable remote sccache only on the exact shared archive hit"),
             (scripts, "Cache Cargo dependencies for lib inventory", "          cache-bin: false\n", "          cache-bin: true\n", 'Script checks "Cache Cargo dependencies for lib inventory" must retain cache-bin'),
             ("rust_build", "Upload nextest plan", "          name: nextest-plan\n", "          name: nextest-copy\n", "artifact uploads must stay in approved jobs with their exact names"),
         )

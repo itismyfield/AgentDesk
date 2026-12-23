@@ -4,7 +4,6 @@
 # files remain excluded by the shared production_rust_files() filter.
 
 [namespace_size_caps]
-"src/services/discord/commands/inspect/**" = 700
 "src/db/prompt_manifests/**" = 700
 # 2026-07-06 #4091 admission: +3 for the crate-wide env-lock test-isolation sweep —
 # race_loss.rs's `#[cfg(test)]` module gained `shared_test_env_lock()` acquisition +
