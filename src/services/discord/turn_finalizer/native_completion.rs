@@ -280,6 +280,7 @@ fn read_run(
     Ok(CompletionPayload {
         body,
         closed_at,
+        record_id: None,
         events: tools.transcript_events,
         usage: TurnTokenUsage {
             input_tokens: state.accum_input_tokens,
@@ -306,7 +307,6 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     shared: &SharedData,
     pool: &sqlx::PgPool,
     channel: u64,
-    bounds: crate::services::tui_o::writer::actor::native_input::TicketlessBounds,
     origin: &NoticeOrigin,
     range: (u64, u64),
 ) -> Result<(), String> {
@@ -324,16 +324,10 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let file = File::open(&source.transcript).map_err(|error| error.to_string())?;
         let opener = read_opener(&mut BufReader::new(&file), range.0, range.1)
             .ok_or("ticketless run opener unavailable")?;
-        let opened = claude_transcript_line_timestamp(&opener).map(|at| at.timestamp_millis());
-        if !bounds.includes(range.0, opened) {
-            return Ok(None);
-        }
         let payload = CompletionPayload::capture_range(&source, Some(range.0), range)?;
-        Ok::<_, String>(Some((opener, payload)))
+        Ok::<_, String>((opener, payload))
     });
-    let Some((opener, payload)) = read.await.map_err(|e| e.to_string())?? else {
-        return Ok(());
-    };
+    let (opener, payload) = read.await.map_err(|e| e.to_string())??;
     let (Some(uuid), Some(closed_at)) = (opener["uuid"].as_str(), payload.closed_at) else {
         return Ok(());
     };
@@ -360,7 +354,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
             .map(|opened| (closed_at - opened).num_milliseconds()),
         turn_started_at_millis: None,
     };
-    persist_ticketless_run_pg(pool, entry, closed_at)
+    persist_ticketless_run_pg(pool, entry, uuid, closed_at)
         .await
         .map_err(|error| error.to_string())
 }
@@ -453,6 +447,8 @@ pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     #[serde(skip)]
     closed_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(skip)]
+    record_id: Option<String>,
+    #[serde(skip)]
     verified: bool,
     #[serde(skip)]
     pub(in crate::services::discord::turn_finalizer) usage: TurnTokenUsage,
@@ -473,7 +469,10 @@ impl CompletionPayload {
         if end.saturating_sub(earliest) > MAX_PARTIAL_BYTES as u64 {
             return Err("native completion exceeds capture budget".into());
         }
-        Self::capture_range(source, run, evidence.range)
+        Ok(Self {
+            record_id: evidence.membership_row.clone(),
+            ..Self::capture_range(source, run, evidence.range)?
+        })
     }
 
     fn capture_range(
@@ -573,6 +572,7 @@ impl CompletionPayload {
             if persist_native_completion_cas_db(
                 shared.pg_pool.as_ref(),
                 entry,
+                self.record_id.as_deref(),
                 !row.routine_presentation.isolated_run(),
                 expected,
             )

@@ -5,6 +5,8 @@ use sqlx::{PgPool, Postgres, Transaction};
 use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 
+pub const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
+
 #[path = "session_transcripts/event.rs"]
 mod event;
 pub use event::{AnswerAbsenceReason, FinalMessage, headless_final_message};
@@ -75,6 +77,7 @@ struct PreparedSessionTranscript {
     duration_ms: Option<i64>,
     /// False for a turn kept as evidence only, outside its channel's conversation context.
     channel_context: bool,
+    record_id: Option<String>,
 }
 
 /// Fixed first observation bound to its exact channel; -1 permanently means failure.
@@ -229,16 +232,17 @@ pub async fn capture_native_transcript_revision(
 
 enum TranscriptWriter<'a> {
     Ordinary(Option<ChannelClearFence>),
-    NativeCompletion(&'a NativeTranscriptRevision),
+    NativeCompletion(&'a NativeTranscriptRevision, Option<&'a str>),
 }
 
 pub async fn persist_native_completion_cas_db(
     pg_pool: Option<&PgPool>,
     entry: PersistSessionTranscript<'_>,
+    record_id: Option<&str>,
     channel_context: bool,
     expected: &NativeTranscriptRevision,
 ) -> Result<NativeTranscriptWrite> {
-    let writer = TranscriptWriter::NativeCompletion(expected);
+    let writer = TranscriptWriter::NativeCompletion(expected, record_id);
     let committed = persist_transcript(pg_pool, entry, channel_context, writer).await?;
     Ok(if committed {
         NativeTranscriptWrite::Committed
@@ -250,6 +254,7 @@ pub async fn persist_native_completion_cas_db(
 pub async fn persist_ticketless_run_pg(
     pool: &PgPool,
     entry: PersistSessionTranscript<'_>,
+    record_id: &str,
     closed_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
     let Some(mut prepared) = prepare_persist_entry_pg(pool, &entry).await? else {
@@ -257,8 +262,23 @@ pub async fn persist_ticketless_run_pg(
     };
     prepared.channel_context = false;
     prepared.duration_ms = prepared.duration_ms.map(|ms| ms.min(i32::MAX.into()));
+    prepared.record_id = Some(record_id.to_owned());
     let mut tx = pool.begin().await?;
-    if write_turn_pg_on(&mut *tx, &prepared, false).await? {
+    lock_transcript_record(&mut tx, record_id).await?;
+    let unstored: bool = sqlx::query_scalar(
+        "SELECT $2::timestamptz > NOW() - make_interval(days => $3::int)
+             AND NOT EXISTS (SELECT 1 FROM session_transcripts WHERE record_id = $1)
+             AND NOT EXISTS (
+                 SELECT 1 FROM session_transcripts
+                 WHERE record_id IS NULL AND created_at >= $2
+             )",
+    )
+    .bind(record_id)
+    .bind(closed_at)
+    .bind(TRANSCRIPT_RETENTION_DAYS)
+    .fetch_one(&mut *tx)
+    .await?;
+    if unstored && write_turn_pg_on(&mut *tx, &prepared, false).await? {
         sqlx::query("UPDATE session_transcripts SET created_at = $2 WHERE turn_id = $1")
             .bind(&prepared.turn_id)
             .bind(closed_at)
@@ -291,9 +311,9 @@ async fn persist_transcript(
         return Err(anyhow!("postgres pool is required to persist transcript"));
     };
 
-    let expected = match &writer {
-        TranscriptWriter::NativeCompletion(expected) => Some(*expected),
-        TranscriptWriter::Ordinary(_) => None,
+    let (expected, record_id) = match &writer {
+        TranscriptWriter::NativeCompletion(expected, record_id) => (Some(*expected), *record_id),
+        TranscriptWriter::Ordinary(_) => (None, None),
     };
     let prepared = prepare_persist_entry_pg(pool, &entry).await?;
     let Some(mut prepared) = prepared else {
@@ -303,6 +323,7 @@ async fn persist_transcript(
         return Ok(false);
     };
     prepared.channel_context = channel_context;
+    prepared.record_id = record_id.map(str::to_owned);
     if let Some(expected) = expected
         && (expected.turn_id != prepared.turn_id
             || Some(expected.channel_id.as_str()) != prepared.channel_id.as_deref())
@@ -344,7 +365,7 @@ async fn persist_transcript(
         return Ok(true);
     }
 
-    let native = matches!(writer, TranscriptWriter::NativeCompletion(_));
+    let native = matches!(writer, TranscriptWriter::NativeCompletion(..));
     let started = entry
         .turn_started_at_millis
         .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis);
@@ -435,6 +456,9 @@ async fn persist_transcript(
         }
     }
 
+    if let Some(record_id) = record_id {
+        lock_transcript_record(&mut tx, record_id).await?;
+    }
     let committed = match expected {
         Some(expected) => persist_native_turn_pg_on(&mut tx, &prepared, expected).await?,
         None => {
@@ -442,6 +466,15 @@ async fn persist_transcript(
             true
         }
     };
+    if committed && let Some(record_id) = record_id {
+        sqlx::query(
+            "DELETE FROM session_transcripts
+             WHERE record_id = $1 AND turn_id LIKE 'claude-run:%'",
+        )
+        .bind(record_id)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit()
         .await
         .map_err(|error| anyhow!("commit postgres transcript failed: {error}"))?;
@@ -457,6 +490,14 @@ async fn lock_channel_transcript_clear_fence(
         .execute(&mut **tx)
         .await
         .map_err(|error| anyhow!("channel transcript clear fence lock failed: {error}"))?;
+    Ok(())
+}
+
+async fn lock_transcript_record(tx: &mut Transaction<'_, Postgres>, record_id: &str) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(10376, hashtext($1))")
+        .bind(record_id)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -492,8 +533,9 @@ async fn persist_native_turn_pg_on(
                      assistant_message = $8,
                      events_json = CAST($9 AS jsonb),
                      duration_ms = $10,
-                     channel_context = channel_context AND $11
-                 WHERE turn_id = $1 AND channel_id = $3 AND id = $12 AND xmin::text = $13",
+                     channel_context = channel_context AND $11,
+                     record_id = COALESCE(NULLIF($12, ''), record_id)
+                 WHERE turn_id = $1 AND channel_id = $3 AND id = $13 AND xmin::text = $14",
                 entry,
             )
             .bind(id)
@@ -548,8 +590,9 @@ where
             assistant_message,
             events_json,
             duration_ms,
-            channel_context
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CAST($9 AS jsonb), $10, $11)
+            channel_context,
+            record_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CAST($9 AS jsonb), $10, $11, $12)
          ON CONFLICT (turn_id) DO UPDATE SET
             session_key = EXCLUDED.session_key,
             channel_id = EXCLUDED.channel_id,
@@ -560,8 +603,9 @@ where
             assistant_message = EXCLUDED.assistant_message,
             events_json = EXCLUDED.events_json,
             duration_ms = EXCLUDED.duration_ms,
-            channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context
-         WHERE $12",
+            channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context,
+            record_id = COALESCE(NULLIF(EXCLUDED.record_id, ''), session_transcripts.record_id)
+         WHERE $13",
         entry,
     )
     .bind(replace)
@@ -587,6 +631,7 @@ fn bind_transcript(
         .bind(&entry.events_json)
         .bind(entry.duration_ms)
         .bind(entry.channel_context)
+        .bind(entry.record_id.as_deref().unwrap_or_default())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -728,6 +773,7 @@ fn prepare_persist_entry_base(
         events_json,
         duration_ms: entry.duration_ms,
         channel_context: true,
+        record_id: None,
     }))
 }
 
@@ -831,12 +877,13 @@ mod tests {
         let capture = || capture_native_transcript_revision(&pool, turn_id, channel);
         let empty = capture().await?;
         assert_eq!(
-            persist_native_completion_cas_db(Some(&pool), old.clone(), true, &empty).await?,
+            persist_native_completion_cas_db(Some(&pool), old.clone(), None, true, &empty).await?,
             NativeTranscriptWrite::Committed,
         );
         let version = capture().await?;
         assert_eq!(
-            persist_native_completion_cas_db(Some(&pool), next.clone(), true, &version).await?,
+            persist_native_completion_cas_db(Some(&pool), next.clone(), None, true, &version)
+                .await?,
             NativeTranscriptWrite::Committed,
         );
         let committed = capture().await?;
@@ -848,12 +895,13 @@ mod tests {
 
         for stale in [&empty, &version] {
             assert_eq!(
-                persist_native_completion_cas_db(Some(&pool), old.clone(), true, stale).await?,
+                persist_native_completion_cas_db(Some(&pool), old.clone(), None, true, stale)
+                    .await?,
                 NativeTranscriptWrite::Changed,
             );
         }
         assert_eq!(
-            persist_native_completion_cas_db(Some(&pool), next, true, &version).await?,
+            persist_native_completion_cas_db(Some(&pool), next, None, true, &version).await?,
             NativeTranscriptWrite::Committed,
         );
         assert_eq!(capture().await?, committed);
@@ -866,6 +914,76 @@ mod tests {
         assert_eq!(body, "next body");
         assert_eq!(events, serde_json::to_value(next_events)?);
         assert!(context);
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn one_record_is_stored_once_in_either_order_pg() -> Result<()> {
+        use clear_fence_pg_tests::{create_pool, entry};
+
+        let (db, pool) = create_pool().await;
+        let now = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap();
+        let ago = |minutes: i64| now - chrono::Duration::minutes(minutes);
+        let run = async |id: &str, minutes: i64| {
+            let turn = format!("claude-run:1:{id}");
+            persist_ticketless_run_pg(&pool, entry(&turn, "1", 0), id, ago(minutes)).await
+        };
+        let registered = async |turn: &str, channel: &str, id: Option<&str>| {
+            let expected = capture_native_transcript_revision(&pool, turn, channel).await?;
+            let entry = entry(turn, channel, 0);
+            persist_native_completion_cas_db(Some(&pool), entry, id, true, &expected).await
+        };
+        let (expired, kept) = (91 * 24 * 60, 89 * 24 * 60);
+        run("expired", expired).await?;
+        run("kept", kept).await?;
+        sqlx::query(
+            "INSERT INTO session_transcripts (turn_id, channel_id, created_at)
+             VALUES ('discord:2:old-build', '2', $1)",
+        )
+        .bind(ago(20))
+        .execute(&pool)
+        .await?;
+        for (id, minutes) in [("before", 30), ("same", 20), ("notice", 19), ("notice", 19)] {
+            run(id, minutes).await?;
+        }
+        registered("discord:2:unnumbered", "2", None).await?;
+        registered("discord:2:own", "2", Some("own")).await?;
+        run("own", 10).await?;
+        run("late", 9).await?;
+        registered("discord:1:late", "1", Some("late")).await?;
+        let rows: Vec<(String, chrono::DateTime<chrono::Utc>)> =
+            sqlx::query_as("SELECT turn_id, created_at FROM session_transcripts ORDER BY id")
+                .fetch_all(&pool)
+                .await?;
+        let turns: Vec<_> = rows.iter().map(|row| row.0.as_str()).collect();
+        assert_eq!(
+            turns,
+            [
+                "claude-run:1:kept",
+                "discord:2:old-build",
+                "claude-run:1:notice",
+                "discord:2:unnumbered",
+                "discord:2:own",
+                "discord:1:late",
+            ]
+        );
+        assert_eq!((rows[0].1, rows[2].1), (ago(kept), ago(19)));
+
+        for at in 0..20 {
+            let (id, turn) = (format!("race-{at}"), format!("discord:1:race-{at}"));
+            let (saved, stored) = tokio::join!(run(&id, 1), registered(&turn, "1", Some(&id)));
+            saved?;
+            assert_eq!(stored?, NativeTranscriptWrite::Committed);
+        }
+        let raced: Vec<bool> = sqlx::query_scalar(
+            "SELECT turn_id LIKE 'discord:%' FROM session_transcripts
+             WHERE record_id LIKE 'race-%'",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(raced, [true; 20]);
         pool.close().await;
         db.drop().await;
         Ok(())

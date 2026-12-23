@@ -232,12 +232,8 @@ impl OfferLog {
         }
         self.index = None;
         let index = bindings.native_bindings(channel)?;
-        self.remember(tail, &index);
-        Ok(index)
-    }
-
-    pub(super) fn remember(&mut self, tail: u64, index: &Arc<NativeBindings>) {
         self.index = Some((tail, index.clone()));
+        Ok(index)
     }
 
     pub(super) fn current(&self) -> Option<&NativeBindings> {

@@ -7,6 +7,7 @@
 //! aggregate write runs, so the DB is untouched.
 
 mod record_caps;
+use crate::db::session_transcripts::TRANSCRIPT_RETENTION_DAYS;
 use anyhow::Result;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -57,7 +58,6 @@ impl RetentionReport {
     }
 }
 
-const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
 const OUTBOX_RETENTION_DAYS: i32 = 7;
 const TURN_LIFECYCLE_RETENTION_DAYS: i32 = 30; // operational telemetry, several rows per turn
 const SKILL_USAGE_RETENTION_DAYS: i32 = 90; // dashboard analytics

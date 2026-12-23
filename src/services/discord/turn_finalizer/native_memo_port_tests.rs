@@ -953,7 +953,7 @@ mod ticketless_run {
     }
 
     #[tokio::test]
-    async fn notice_closed_before_first_receipt_is_saved_when_it_arrives_pg() {
+    async fn notice_closed_before_first_receipt_is_saved_pg() {
         let rig = Rig::new().await;
         let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
         let shared = rig.boot(1);
@@ -961,19 +961,13 @@ mod ticketless_run {
         let (fixture, mut script, user_turn) =
             joined_turn(&shared, &pool, &dir, (channel, channel + 1)).await;
         let mut capture = SupplyCapture::new(&fixture, &dir.join("writer"), true);
+        let run = |id: &str| format!("claude-run:{channel}:{id}");
         script.notified("early");
-        capture.poll(&shared).await;
-        assert!(stored(&pool).await.is_empty());
+        poll_until_stored(&mut capture, &shared, &pool, &run("early")).await;
         script.own();
         script.notified("later");
         poll_until_stored(&mut capture, &shared, &pool, &user_turn).await;
-        poll_until_stored(
-            &mut capture,
-            &shared,
-            &pool,
-            &format!("claude-run:{channel}:later"),
-        )
-        .await;
+        poll_until_stored(&mut capture, &shared, &pool, &run("later")).await;
         let replies: Vec<_> = stored(&pool).await.into_iter().map(|row| row.2).collect();
         assert_eq!(replies, ["early reply", "later reply", "user reply"]);
         rig.close().await;

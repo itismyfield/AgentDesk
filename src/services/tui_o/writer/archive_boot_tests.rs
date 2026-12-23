@@ -429,11 +429,9 @@ mod retired_native {
     use super::super::super::native_memo::Unregistered;
     use super::*;
     use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
-    use crate::services::tui_o::writer::actor::native_input::{
-        EvidencePort, NativePort, Snapshot, TicketlessBounds,
-    };
+    use crate::services::tui_o::writer::actor::native_input::{EvidencePort, NativePort, Snapshot};
     use crate::services::tui_o::writer::input_facts::native::{
-        Observation,
+        Observation, Registration,
         tests::{
             Fixture, close,
             terminal_tests::{MARK, owned, stop, stored},
@@ -628,9 +626,8 @@ mod retired_native {
 
     #[derive(Default)]
     struct Unsaved {
-        registrations: Vec<crate::services::tui_o::writer::input_facts::native::Registration>,
+        undelivered: std::sync::Mutex<Vec<Registration>>,
         offered: std::sync::Mutex<Vec<(u64, u64)>>,
-        cut: u64,
         saved: std::sync::atomic::AtomicBool,
     }
 
@@ -638,7 +635,7 @@ mod retired_native {
         fn snapshot(&self, origin: NoticeOrigin) -> Reply<'_, Snapshot> {
             Box::pin(async move {
                 let mut snapshot = Unregistered::default().snapshot(origin).await?;
-                snapshot.registrations = self.registrations.clone().into();
+                snapshot.registrations = self.undelivered.lock().unwrap().clone().into();
                 Ok(snapshot)
             })
         }
@@ -656,18 +653,11 @@ mod retired_native {
         fn save_ticketless(
             &self,
             origin: &NoticeOrigin,
-            bounds: TicketlessBounds,
             runs: Vec<(u64, u64)>,
             _: &Arc<tokio::sync::Mutex<u64>>,
         ) -> bool {
             if origin.record.source.session_id == "s1" {
-                self.offered
-                    .lock()
-                    .unwrap()
-                    .extend(runs.into_iter().filter(|run| {
-                        let opened = if run.0 < self.cut { 1000 } else { 3000 };
-                        bounds.includes(run.0, Some(1_420_070_400_000 + opened))
-                    }));
+                self.offered.lock().unwrap().extend(runs);
             }
             self.saved.load(std::sync::atomic::Ordering::SeqCst)
         }
@@ -679,25 +669,6 @@ mod retired_native {
 
     #[tokio::test(start_paused = true)]
     async fn a_replaced_source_stays_open_until_its_ticketless_run_is_saved() {
-        replaced_source(2000 << 22, None).await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn another_files_synthetic_input_does_not_replay_old_runs() {
-        replaced_source(2000 << 22, Some(8_000_000_000_000_814_811)).await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_later_discord_input_does_not_discard_an_unsaved_run() {
-        replaced_source(2000 << 22, Some(4000 << 22)).await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_synthetic_input_does_not_replay_older_runs_of_its_own_file() {
-        replaced_source(8_000_000_000_000_814_811, None).await;
-    }
-
-    async fn replaced_source(first: u64, other: Option<u64>) {
         use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
         let run = |id: &str| {
             let notice = json!({"type":"user", "uuid":id, "turnOrigin":"task_notification",
@@ -711,46 +682,23 @@ mod retired_native {
         let mut body = run("old");
         let cut = body.len() as u64;
         body.extend(run("new"));
-        let whole = [(cut, body.len() as u64)];
+        let whole = [(0, cut), (cut, body.len() as u64)];
         let (h, path, parent, bindings) = started(&body);
-        bindings.events.lock().unwrap()[0].committed_at =
-            chrono::DateTime::from_timestamp_millis(1_420_070_400_500).unwrap();
         let (_, child) = transcript(&path, "next.jsonl", "s2", &row("next", "next reply"));
         bindings.commit(rotate(2, &parent, &child, BindingCause::Clear));
 
         let f = Fixture::new();
         f.register("own", "own prompt");
-        let registration = f.history.native_evidence_registrations().unwrap().remove(0);
-        let received = |primary: u64, source: &SourceId, offset: u64| {
-            let mut registration = registration.clone();
-            let own = Arc::make_mut(&mut registration);
-            let mut key = own.ticket.key.to_value();
-            key["identity"]["primary"] = json!(primary);
-            own.ticket.key = key.into();
-            let bound = own.ticket.source.as_mut().unwrap();
-            bound.target["owner"] = json!("tmux");
-            bound.target["execution_nonce"] = json!("nonce");
-            bound.session_id = source.session_id.clone();
-            bound.transcript = source.path.clone();
-            bound.file = [source.dev, source.ino];
-            bound.offset = offset;
-            own.receipts = vec![format!("row-{primary}")];
-            own.candidate = false;
-            registration
-        };
-        let mut registrations = vec![received(first, &parent, cut)];
-        if let Some(primary) = other {
-            registrations.push(received(primary, &child, 0));
-        }
-        let port = Arc::new(Unsaved {
-            registrations,
-            cut,
-            ..Unsaved::default()
-        });
+        let mut undelivered = f.history.native_evidence_registrations().unwrap().remove(0);
+        let own = Arc::make_mut(&mut undelivered);
+        (own.ticket.source, own.candidate) = (None, true);
+        let port = Arc::new(Unsaved::default());
         let native = NativePort {
             inner: port.clone(),
         };
-        for (restarted, saved) in [(false, false), (true, false), (true, true)] {
+        for (waiting, saved) in [(true, true), (false, false), (false, false), (false, true)] {
+            let offered = if waiting { &[][..] } else { &whole[..] };
+            *port.undelivered.lock().unwrap() = vec![undelivered.clone(); usize::from(waiting)];
             port.offered.lock().unwrap().clear();
             port.saved.store(saved, std::sync::atomic::Ordering::SeqCst);
             let mut writer = h.writer();
@@ -762,16 +710,13 @@ mod retired_native {
             sources.follow(&mut writer).unwrap();
             sources.capture(&mut writer, &mut units, &mut owed).unwrap();
             sources.offer_native(&native).await;
-            assert_eq!(
-                *port.offered.lock().unwrap(),
-                whole,
-                "restarted={restarted}"
-            );
+            let case = format!("waiting={waiting} saved={saved}");
+            assert_eq!(*port.offered.lock().unwrap(), offered, "{case}");
             sources.tend(&mut writer).unwrap();
             tokio::time::advance(RETIRE_QUIET).await;
             sources.tend(&mut writer).unwrap();
             let retired = writer.store().cursor(&parent).unwrap().retired;
-            assert_eq!(retired, saved, "restarted={restarted}");
+            assert_eq!(retired, saved && !waiting, "{case}");
         }
     }
 

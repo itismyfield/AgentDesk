@@ -8,21 +8,6 @@ pub struct NativePort {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Copy)]
-pub struct TicketlessBounds {
-    pub start: Option<u64>,
-    pub since_ms: Option<i64>,
-}
-
-#[cfg(unix)]
-impl TicketlessBounds {
-    pub fn includes(self, offset: u64, opened_ms: Option<i64>) -> bool {
-        self.start.is_some_and(|start| offset >= start)
-            || self.since_ms.is_some_and(|since| opened_ms >= Some(since))
-    }
-}
-
-#[cfg(unix)]
 pub struct Snapshot {
     pub generation: u64,
     pub registrations: Arc<[super::super::input_facts::native::Registration]>,
@@ -128,7 +113,6 @@ pub trait EvidencePort: Send + Sync {
     fn save_ticketless(
         &self,
         _origin: &super::super::input_notices::NoticeOrigin,
-        _bounds: TicketlessBounds,
         _runs: Vec<(u64, u64)>,
         _saved: &Arc<tokio::sync::Mutex<u64>>,
     ) -> bool {

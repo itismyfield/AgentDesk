@@ -1,0 +1,4 @@
+[
+  "column:session_transcripts.record_id",
+  "index:idx_session_transcripts_record_id"
+]
