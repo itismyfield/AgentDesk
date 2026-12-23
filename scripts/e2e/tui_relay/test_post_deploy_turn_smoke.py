@@ -617,6 +617,37 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         self.config.write_text("agents:\n  - id: adk-claude-tui-e2e\n    channels: {claude: {id: '1'}}\n", encoding="utf-8")
         self.assertEqual(path_cli(), (2, ""))
 
+    def test_cell_path_falls_back_to_herdr_default_endpoint_when_channel_is_unlisted(self):
+        self.config.write_text(
+            "agents:\n"
+            "  - id: adk-claude-tui-e2e\n"
+            "    channels: {claude: {id: '1509350490461180105'}}\n"
+            "session_hosts:\n"
+            "  herdr:\n"
+            "    default_endpoint: mac-book-user\n"
+            "    channels: {}\n",
+            encoding="utf-8",
+        )
+        output = io.StringIO()
+        with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
+            rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
+                                  "--channel-id", "1509350490461180105"])
+        self.assertEqual((rc, output.getvalue().strip()), (0, "herdr"))
+        self.config.write_text(
+            "agents:\n"
+            "  - id: adk-claude-tui-e2e\n"
+            "    channels: {claude: {id: '1509350490461180105'}}\n"
+            "session_hosts:\n"
+            "  herdr:\n"
+            "    channels: {}\n",
+            encoding="utf-8",
+        )
+        output = io.StringIO()
+        with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
+            rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
+                                  "--channel-id", "1509350490461180105"])
+        self.assertEqual((rc, output.getvalue().strip()), (2, ""))
+
 
 class StepTimings(unittest.TestCase):
     def test_a_hung_read_shows_as_the_step_the_run_ended_in(self):
