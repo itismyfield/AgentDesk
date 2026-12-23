@@ -195,6 +195,8 @@ impl Engine {
             Ok(turn) => {
                 run.evidence["turn_id"] = json!(turn.turn_id);
                 run.evidence["told"] = json!(told);
+                run.evidence["error"] = Value::Null;
+                run.evidence["error_at"] = Value::Null;
                 run.state = State::Started;
                 run.started_at = run.started_at.or(Some(now));
             }

@@ -69,8 +69,11 @@ async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg()
         let turn = world.turn().await;
         assert_eq!((&*turn.provider, turn.parent), (provider, parent));
         assert_eq!(turn.channel, thread);
-        let run = world.site.get(&turn.run()).await["run"].take();
-        assert_eq!(run["evidence"]["error"], "the thread is busy");
+        assert!(!world.busy.load(Ordering::SeqCst));
+        let started = |run: &Value| run["state"] == "started";
+        let run = world.until(&turn.run(), "run", started).await;
+        let left = ["error", "error_at"].map(|by| &run["evidence"][by]);
+        assert_eq!(left, [&Value::Null; 2]);
         world.write(&turn).await;
         assert_eq!(world.steps(provider, provider).await, PASSED);
     }
