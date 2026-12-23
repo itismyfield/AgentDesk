@@ -1541,7 +1541,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             (t, events)
         }
 
-        fn reaction_changes(&self, event: &Value) -> Vec<(bool, String)> {
+        pub(crate) fn reaction_changes(&self, event: &Value) -> Vec<(bool, String)> {
             let id = event["d"]["id"].as_str().unwrap();
             let prefix = format!("/messages/{id}/reactions/");
             let mut changes = Vec::new();
@@ -1644,26 +1644,62 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             serde_json::from_slice(&fs::read(self.agy_delivery_dir().join(name)).ok()?).ok()
         }
 
-        pub(crate) async fn slash(&self, command: &str, token: &'static str) -> String {
+        fn interaction(&self, token: &'static str, original: Option<Value>) -> (u64, u64) {
             let bot = discord_mock::BOT_ID + u64::from(self.provider == "codex");
             assert_eq!(self.channel, CHANNEL_ID);
+            let interaction = self.mock.message_id();
+            assert!(
+                self.mock
+                    .slash
+                    .lock()
+                    .unwrap()
+                    .insert(
+                        token,
+                        discord_mock::SlashExchange {
+                            bot,
+                            interaction,
+                            channel: self.channel,
+                            deferred: false,
+                            reply: None,
+                            original,
+                        }
+                    )
+                    .is_none()
+            );
+            (bot, interaction)
+        }
+
+        pub(crate) async fn model_component(
+            &self,
+            token: &'static str,
+            card: &Value,
+            data: Value,
+        ) -> Value {
+            let (bot, id) = self.interaction(token, Some(card.clone()));
+            self.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
+                "id":id.to_string(),"application_id":bot.to_string(),"guild_id":GUILD_ID.to_string(),
+                "type":3,"channel_id":self.channel.to_string(),"data":data,
+                "user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
+                "token":token,"version":1,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,"message":card
+            }})).unwrap();
+            self.until("picker update", || {
+                self.mock.slash.lock().unwrap()[token].reply.is_some()
+            })
+            .await;
+            self.mock.slash.lock().unwrap()[token]
+                .original
+                .clone()
+                .unwrap()
+        }
+
+        pub(crate) async fn slash(&self, command: &str, token: &'static str) -> String {
+            let (bot, interaction) = self.interaction(token, None);
             let command_id = match command {
                 "stop" => 98021,
                 "clear" => 98022,
+                "model" => 8688,
                 _ => panic!("unexpected slash command"),
             };
-            let interaction = self.mock.message_id();
-            let replaced = self.mock.slash.lock().unwrap().insert(
-                token,
-                discord_mock::SlashExchange {
-                    bot,
-                    interaction,
-                    channel: self.channel,
-                    deferred: false,
-                    reply: None,
-                },
-            );
-            assert!(replaced.is_none());
             self.mock
                 .dispatch
                 .send(json!({"op":0,"t":"INTERACTION_CREATE","d":{

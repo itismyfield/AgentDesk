@@ -18,7 +18,7 @@ async fn acquire(f: &Fixture, id: &OwnerIdentity, target: &str) {
     let mut tx = f.pool.begin().await.unwrap();
     custody::lock(&mut tx, id).await.unwrap();
     assert!(matches!(
-        owner_record::acquire_owner_in_tx(&mut tx, id, target, |_| true)
+        owner_record::acquire_owner_in_tx(&mut tx, id, target)
             .await
             .unwrap(),
         owner_record::AcquireOutcome::AcquiredLocal { generation: 0 }

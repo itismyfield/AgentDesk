@@ -177,6 +177,32 @@ fn secretary_channel_replaces_peer_directory() {
                         .as_str()
                     )
                 );
+            } else {
+                let label = crate::services::agent_identity::identity_label(
+                    &crate::services::agent_identity::identity_from_parts(
+                        "build-specialist",
+                        "Build Specialist",
+                        crate::services::provider::ProviderKind::Claude,
+                        None,
+                        None,
+                    ),
+                );
+                let before = format!(
+                    "[Peer Agent Directory]\n\
+                     Other specialist agents work in this AgentDesk. For requests mostly outside your scope:\n\
+                     1. Name 1-2 peer agents that fit better and why.\n\
+                     2. Ask \"해당 에이전트에게 전달할까요?\" and wait for approval.\n\
+                     3. On approval, call `agentdesk send-to-agent --from <self> --to <peer> --message \"...\" --expect-reply <true|false> [--channel-kind cc|cdx]` to forward context via the announce bot so the peer intake_gate can trigger. Use `true` when a reply is needed, otherwise `false`.\n\
+                     If the user wants your perspective anyway, answer within your scope and note the handoff option.\n\n\
+                     Available peer agents:\n\
+                     - {label} (Build Specialist) — best for: build-failures"
+                );
+                let after = before.replace("the announce bot", "the command bot");
+                assert_ne!(after, before);
+                assert_eq!(
+                    layer.full_content.as_deref(),
+                    Some(format!("<adk:peers>\n{after}\n</adk:peers>").as_str())
+                );
             }
         }
         let config = crate::runtime_layout::config_dir(fixture.root());
@@ -719,6 +745,30 @@ fn tool_output_efficiency_echo_is_filtered_after_template_edits() {
 }
 
 #[test]
+fn runtime_guide_echo_is_filtered_after_template_edits() {
+    use super::super::response_sanitizer::sanitize_hidden_context;
+
+    let root = runtime_with_prompt_templates();
+    let guide = root.path().join("prompts/agentdesk-runtime-guide.md");
+    for body in [
+        "## 도구\n\n새 안내 문단입니다.\n\n1. 첫 단계\n2. 둘째 단계",
+        "머리말 없는 안내\n\n표시 이름을 먼저 확인합니다.",
+    ] {
+        std::fs::write(&guide, body).unwrap();
+        let prompt = build_prompt_with_optional_manifest_for().system_prompt;
+        let (_, tail) = prompt.split_once("</adk:base>\n\n").unwrap();
+        let (block, _) = tail.split_once("\n\n<adk:tool-output-efficiency>").unwrap();
+        assert!(block.contains(body), "{block}");
+        assert_eq!(
+            sanitize_hidden_context(&format!("{block}\n\n실제 답변")),
+            "실제 답변"
+        );
+        let quoted = format!("```text\n{block}\n```");
+        assert_eq!(sanitize_hidden_context(&quoted), quoted);
+    }
+}
+
+#[test]
 fn tool_output_efficiency_reads_runtime_template() {
     use std::fs;
 
@@ -871,7 +921,7 @@ fn runtime_guide_is_rendered_for_new_discord_sessions() {
         assert!(!rendered.contains(excluded));
         assert!(!rendered.contains("Oversized section"));
         let section = rendered.split("\n\n").next().unwrap();
-        let echoed = format!("{HEADER}{section}\n\nvisible answer");
+        let echoed = format!("<adk:runtime-guide>\n{HEADER}{section}\n\nvisible answer");
         assert_eq!(
             super::super::response_sanitizer::sanitize_hidden_context(&echoed),
             "visible answer"
@@ -1014,77 +1064,91 @@ fn installed_runtime_guide_fits_after_binding_and_is_absent_from_headless() {
                 ..Default::default()
             },
         );
-        crate::config_live_reload::install(config);
         let id = u64::MAX;
         let id_text = id.to_string();
         let key = crate::utils::discord::discord_token_hash(token);
-        let expected = format!(
-            "{HEADER}{}",
-            std::fs::read_to_string(installed)
-                .unwrap()
+        let template = std::fs::read_to_string(installed).unwrap();
+        let (before_cards, rest) = template.split_once("{{#if channel.cards}}").unwrap();
+        let (cards, after_cards) = rest.split_once("{{/if}}").unwrap();
+        assert!(cards.contains("agentdesk guide cards"));
+        for enabled in [false, true] {
+            config.agents = serde_yaml::from_str(&format!(
+                "[{{id: guide-cards, name: Guide Cards, provider: claude, \
+                 channels: {{claude: {{id: '{id}', a2ui_enabled: {enabled}}}}}}}]"
+            ))
+            .unwrap();
+            crate::config_live_reload::install(config.clone());
+            let limited = format!(
+                "{HEADER}{}",
+                format!(
+                    "{before_cards}{}{after_cards}",
+                    if enabled { cards } else { "" }
+                )
                 .trim_end()
                 .replace("{{bot.name}}", &bot)
                 .replace("{{bot.command}}", "command")
                 .replace("{{bot.notify}}", "notify")
                 .replace("{{channel_id}}", &id_text)
                 .replace("{{sendfile_key}}", &key)
-        );
-        assert!(expected.chars().count() <= 2_000);
-        for required in [
-            bot.as_str(),
-            "command",
-            "notify",
-            &id_text,
-            &key,
-            "agentdesk guide <topic>",
-        ] {
-            assert!(expected.contains(required));
-        }
-        for dispatch in [
-            DispatchProfile::Full,
-            DispatchProfile::ReviewLite,
-            DispatchProfile::Lite,
-        ] {
-            for (profiles, visible) in [
-                (PromptProfiles::foreground(dispatch), true),
-                (PromptProfiles::headless(dispatch), false),
+            );
+            assert!(limited.chars().count() <= 2_000);
+            let expected = format!("<adk:runtime-guide>\n{limited}\n</adk:runtime-guide>");
+            for required in [
+                bot.as_str(),
+                "command",
+                "notify",
+                &id_text,
+                &key,
+                "agentdesk guide <topic>",
             ] {
-                let built = build_system_prompt_with_manifest(
-                    "ctx",
-                    &[],
-                    "/tmp",
-                    ChannelId::new(id),
-                    ChannelId::new(id),
-                    token,
-                    None,
-                    profiles,
-                    None,
-                    None,
-                    None,
-                    false,
-                    false,
-                    None,
-                    None,
-                    Some("guide"),
-                );
-                assert_eq!(built.system_prompt.contains(&expected), visible);
-                assert_eq!(built.system_prompt.contains(HEADER), visible);
-                assert!(!built.system_prompt.contains(token));
-                let manifest = built.manifest.unwrap();
-                let layer = manifest
-                    .layers
-                    .iter()
-                    .find(|l| l.layer_name == "agentdesk_runtime_guide");
-                assert_eq!(layer.is_some(), visible);
-                if let Some(layer) = layer {
-                    assert!(!layer.is_truncated);
-                    assert!(layer.full_content.is_none());
-                    assert!(!layer.redacted_preview.as_deref().unwrap().contains(&key));
-                    let echo = format!("{expected}\n\n사용자에게 보일 답");
-                    assert_eq!(
-                        super::super::response_sanitizer::sanitize_hidden_context(&echo),
-                        "사용자에게 보일 답"
+                assert!(expected.contains(required));
+            }
+            for dispatch in [
+                DispatchProfile::Full,
+                DispatchProfile::ReviewLite,
+                DispatchProfile::Lite,
+            ] {
+                for (profiles, visible) in [
+                    (PromptProfiles::foreground(dispatch), true),
+                    (PromptProfiles::headless(dispatch), false),
+                ] {
+                    let built = build_system_prompt_with_manifest(
+                        "ctx",
+                        &[],
+                        "/tmp",
+                        ChannelId::new(id),
+                        ChannelId::new(id),
+                        token,
+                        None,
+                        profiles,
+                        None,
+                        None,
+                        None,
+                        false,
+                        false,
+                        None,
+                        None,
+                        Some("guide"),
                     );
+                    assert_eq!(built.system_prompt.contains(&expected), visible);
+                    assert_eq!(built.system_prompt.contains(HEADER), visible);
+                    assert!(!built.system_prompt.contains(token));
+                    let manifest = built.manifest.unwrap();
+                    let layer = manifest
+                        .layers
+                        .iter()
+                        .find(|l| l.layer_name == "agentdesk_runtime_guide");
+                    assert_eq!(layer.is_some(), visible);
+                    if let Some(layer) = layer {
+                        assert!(!layer.is_truncated);
+                        assert!(layer.full_content.is_none());
+                        assert!(!layer.redacted_preview.as_deref().unwrap().contains(&key));
+                        let echo = format!("{expected}\n\n사용자에게 보일 답");
+                        assert_eq!(
+                            super::super::response_sanitizer::sanitize_hidden_context(&echo),
+                            "사용자에게 보일 답"
+                        );
+                    }
                 }
             }
         }

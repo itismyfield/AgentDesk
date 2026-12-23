@@ -1524,7 +1524,7 @@ mod fake_discord {
                     t.restart_at_writer_boot().await;
                     let event = t.send("first9879");
                     t.visible("delivered9879").await;
-                    t.completed(&event).await;
+                    t.upgrade_completed(&event).await;
                     t.assert_inputs(&["warm9879", "first9879"]);
                     assert_eq!(t.count("delivered9879"), 1);
                     assert_eq!(t.count("turn을 시작하지 않았습니다"), 0);
@@ -2101,8 +2101,142 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_model_save_does_not_refuse_three_followups_pg() {
+        await_within(
+            async {
+                let markers = ["warm8688", "one8688", "two8688", "three8688"];
+                let steps: serde_json::Map<String, Value> = markers
+                    .iter()
+                    .map(|m| (m.to_string(), json!({"answer":format!("received-{m}")})))
+                    .collect();
+                let t = Scenario::start("model8688", Value::Object(steps)).await;
+                let id = t.slash("model", "picker8688").await;
+                let warm = t.send(markers[0]);
+                t.visible("received-warm8688").await;
+                t.upgrade_completed(&warm).await;
+                let card = t
+                    .mock
+                    .history
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|m| m["id"] == id)
+                    .unwrap()
+                    .clone();
+                let menu = &card["components"][0]["components"][0];
+                assert!(
+                    menu["options"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|o| o["value"] == "sonnet")
+                );
+                let selected = t
+                    .model_component(
+                        "select8688",
+                        &card,
+                        json!({
+                            "component_type":3,"custom_id":menu["custom_id"],"values":["sonnet"]
+                        }),
+                    )
+                    .await;
+                let save = selected["components"][1]["components"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|button| button["label"] == "저장")
+                    .unwrap();
+                assert_eq!(save["disabled"], false);
+                let saved = t
+                    .model_component(
+                        "save8688",
+                        &selected,
+                        json!({
+                            "component_type":2,"custom_id":save["custom_id"]
+                        }),
+                    )
+                    .await;
+                let notice = saved["content"].as_str().unwrap();
+                assert!(
+                    notice.contains("sonnet")
+                        && (notice.contains("새 세션") || notice.contains("재기동")),
+                    "{notice}"
+                );
+                for marker in &markers[1..] {
+                    let input = t.send(marker);
+                    t.visible(&format!("received-{marker}")).await;
+                    t.upgrade_completed(&input).await;
+                }
+                t.assert_inputs(&markers);
+                assert_eq!(t.count("model session reset pending"), 0);
+                assert_eq!(t.count("적용하지 않았"), 0);
+                assert_eq!(t.count(notice), 1);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_ownerless_tui_turn_completes_the_joined_message_pg() {
+        await_within(async {
+            let t = Scenario::start("tui9985", json!({"warm9985":{
+                "answer":"ready9985","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"background":{"prompt":"tui-direct9985"}}]
+            }})).await;
+            let warm = t.send("warm9985");
+            t.upgrade_completed(&warm).await;
+            std::fs::write(t.evidence.join("background"), "").unwrap();
+            let opened = t.evidence.join("streaming.json");
+            t.until("TUI opened its own turn", || opened.is_file()).await;
+            let turn: Value = serde_json::from_slice(&std::fs::read(opened).unwrap()).unwrap();
+            let joined = t.send("join9985");
+            t.until("Discord input reached the direct TUI turn",||t.receipts("inputs").iter().any(|r|
+                r["turn"]==turn["turn"] && r["current"].as_str().unwrap().contains("join9985"))).await;
+            t.until("join acknowledged", ||t.reactions(&joined).contains("➕")).await;
+            std::fs::write(t.evidence.join("finish-background"), "").unwrap();
+            t.until("joined input finished", || t.reactions(&joined).into_iter().collect::<Vec<_>>()==["✅"]).await;
+            t.assert_inputs(&["warm9985","join9985"]);
+        },WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_background_parent_accepts_next_input_without_backstop_pg() {
+        await_within(async {
+            let t = Scenario::start("parent8691", json!({
+                "first8691": {"answer":"parent-done8691","events":[
+                    "user", {"hook":"UserPromptSubmit"},
+                    {"record":{"type":"assistant","uuid":"86910000-0000-4000-8000-000000000001","apiBlockIndex":0,"message":{"role":"assistant","id":"msg-task8691","stop_reason":"tool_use","content":[
+                        {"type":"tool_use","id":"child8691","name":"Task","input":{"run_in_background":true,"description":"stand by"}}]}}},
+                    {"record":{"type":"user","uuid":"86910000-0000-4000-8000-000000000002","toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a8691"},"message":{"role":"user","content":[
+                        {"type":"tool_result","tool_use_id":"child8691","content":"background task started"}]}}},
+                    "answer",{"mark":"parent-ended8691"},"ready"]},
+                "next8691":{"answer":"next-done8691"}
+            })).await;
+            let first = t.send("first8691");
+            let mark = t.evidence.join("parent-ended8691");
+            t.until("background task parent ended without a Stop hook", || mark.exists()).await;
+            let next = t.send("next8691");
+            let mark: Value = serde_json::from_slice(&std::fs::read(mark).unwrap()).unwrap();
+            let ended: chrono::DateTime<chrono::Utc> = serde_json::from_value(mark["at"].clone()).unwrap();
+            let sent: chrono::DateTime<chrono::Utc> = serde_json::from_value(next["d"]["timestamp"].clone()).unwrap();
+            assert!((0..=2000).contains(&(sent - ended).num_milliseconds()));
+            t.visible("parent-done8691").await;
+            t.visible("next-done8691").await;
+            t.upgrade_completed(&first).await;
+            t.upgrade_completed(&next).await;
+            t.assert_inputs(&["first8691", "next8691"]);
+            t.assert_injection_delay(&next, "next8691");
+            let acks: Vec<_> = t.reaction_changes(&first).into_iter().filter(|(_, emoji)| emoji == "✅").map(|(added,_)| added).collect();
+            assert_eq!(acks, [true]);
+            assert_eq!(t.count("첫 전달 시도 중"), 0);
+            assert!(!t.runtime_log().contains("no terminal was ever submitted"));
+        }, WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_replay_incident_20261220_native_receipt_settles_pg() {
-        replay_native_receipt("incident9969", 0).await;
+        let first = replay_native_receipt("incident9969", 0).await;
+        assert_eq!(first, replay_native_receipt("repeat9969", 0).await);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2110,7 +2244,7 @@ mod fake_discord {
         replay_native_receipt("delayed9969", 1000).await;
     }
 
-    async fn replay_native_receipt(name: &str, delay_ms: u64) {
+    async fn replay_native_receipt(name: &str, delay_ms: u64) -> Value {
         await_within(
             async {
                 let bundle = include_str!(
@@ -2146,10 +2280,87 @@ mod fake_discord {
                 assert_eq!(receipts[1]["transcript_exists"], true);
                 assert_eq!(t.count("out1-9969"), 1);
                 assert_eq!(t.count("out2-9969"), 1);
+                for event in &inputs {
+                    t.upgrade_completed(event).await;
+                }
+                t.until("both replay footers", || t.summaries() == 2).await;
+                let delivered: Vec<_> = t
+                    .receipts("inputs")
+                    .iter()
+                    .map(|input| {
+                        let body = input["current"].as_str().unwrap();
+                        ["in1-9969", "in2-9969"]
+                            .into_iter()
+                            .filter(|marker| body.contains(*marker))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                let wire =
+                    std::fs::read_to_string(t.evidence.join("fake-discord-events.jsonl")).unwrap();
+                json!([delivered, replay_writes(&wire, &inputs)])
             },
             WAIT_CAP,
         )
-        .await;
+        .await
+    }
+
+    fn replay_writes(wire: &str, inputs: &[Value]) -> Vec<Value> {
+        let mut ids: Vec<u64> = inputs
+            .iter()
+            .map(|input| input["d"]["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        let mut stable = |id: u64| {
+            if let Some(i) = ids.iter().position(|known| *known == id) {
+                i
+            } else {
+                ids.push(id);
+                ids.len() - 1
+            }
+        };
+        let mut writes = Vec::new();
+        for line in wire
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+        {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let event = &row["event"];
+            if let Some(op) = ["post", "edit"]
+                .into_iter()
+                .find(|key| event.get(key).is_some())
+            {
+                let payload = &event[op];
+                let text: Vec<_> = payload["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .lines()
+                    .map(|line| {
+                        if line.starts_with("-# ⏱") {
+                            "-# ⏱"
+                        } else if line.starts_with("-# ✅") {
+                            "-# ✅"
+                        } else {
+                            line
+                        }
+                    })
+                    .collect();
+                let id = stable(event["id"].as_u64().unwrap());
+                let reply = payload
+                    .pointer("/message_reference/message_id")
+                    .and_then(Value::as_str)
+                    .map(|s| stable(s.parse().unwrap()));
+                writes.push(json!([op, id, reply, text]));
+            } else if let (Some(method @ ("PUT" | "DELETE")), Some((_, tail))) = (
+                event["method"].as_str(),
+                event["uri"]
+                    .as_str()
+                    .and_then(|s| s.split_once("/messages/")),
+            ) && let Some((message, reaction)) = tail.split_once("/reactions/")
+            {
+                writes.push(json!([method, stable(message.parse().unwrap()), reaction]));
+            }
+        }
+        assert!(writes.iter().any(|w| w[0] == "post") && writes.iter().any(|w| w[0] == "PUT"));
+        writes
     }
 
     #[tokio::test]

@@ -210,7 +210,6 @@ fn invoke(
             None,
             None,
             0,
-            None,
         ),
         _ => unreachable!(),
     }

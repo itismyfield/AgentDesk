@@ -1,4 +1,4 @@
-use adk_discord::services::discord::a2ui::DiscordMessage;
+use adk_discord::services::discord::a2ui::{CATALOG, DiscordMessage, Surface};
 use discord::http::{LightMethod, Request, Route};
 use poise::serenity_prelude as discord;
 use serde_json::{Value, json};
@@ -85,7 +85,9 @@ pub(super) async fn publish(
     )
     .await?;
     super::ingress::remember(forum.id);
-    let handles: Vec<String> = (request.options.iter())
+    let options = request.options.len();
+    let controls = if request.multiple { 4 } else { options };
+    let handles: Vec<String> = (0..controls)
         .map(|_| format!("{BUTTON}{}", Uuid::new_v4().simple()))
         .collect();
     let bot = ctx.cache.current_user().id.get();
@@ -96,12 +98,7 @@ pub(super) async fn publish(
     let channel = discord::ChannelId::new(forum.id);
     let mentions = discord::CreateAllowedMentions::new().users([recipient]);
     let sections = sections(request, recipient, "게시 준비 중");
-    let message = layout(
-        request,
-        &sections,
-        &buttons(request, &handles, true),
-        mentions,
-    );
+    let message = layout(request, &sections, (&handles, true), mentions)?;
     let body = json!({"name": title, "message": message});
     let posted = if request.images.is_empty() {
         (ctx.http.create_forum_post(channel, &body, None).await)
@@ -302,8 +299,8 @@ async fn render(
     let disabled = request.lifecycle != Lifecycle::Open;
     let starter = parsed(&request.publication.forum_message_id)?;
     let mentions = discord::CreateAllowedMentions::new();
-    let buttons = buttons(request, &request.button_handles, disabled);
-    let mut message = json!(layout(request, &sections, &buttons, mentions));
+    let controls = (request.button_handles.as_slice(), disabled);
+    let mut message = json!(layout(request, &sections, controls, mentions)?);
     message["content"] = Value::Null;
     crate::services::discord::http::dispatch_channel_edit(http, thread, starter, message).await?;
     discussion::rendered(pool, request.request_id, &text).await?;
@@ -311,8 +308,8 @@ async fn render(
 }
 
 fn status(request: &RequestRow) -> String {
-    let chosen = (request.selected_option.zip(request.selected_at)).map(|(ordinal, at)| {
-        let label = (request.options.get(ordinal as usize - 1)).map_or("", |o| o.label.as_str());
+    let chosen = (request.selected_options.as_ref().zip(request.selected_at)).map(|(picks, at)| {
+        let names = names(request, picks);
         let delivery = match request.delivery.as_deref() {
             _ if request.record_only => "기록됨",
             Some("delivered") => "세션에 전달됨",
@@ -320,10 +317,7 @@ fn status(request: &RequestRow) -> String {
             Some("unknown_closed") => "전달 여부 확인 불가",
             _ => "세션 전달 대기 중",
         };
-        format!(
-            "선택: {ordinal}. {label} · <t:{}:f> · {delivery}",
-            at.timestamp()
-        )
+        format!("선택: {names} · <t:{}:f> · {delivery}", at.timestamp())
     });
     let ended = (request.closed_at).map(|at| {
         let expired = request.expires_at.is_some_and(|due| due <= at);
@@ -337,9 +331,25 @@ fn status(request: &RequestRow) -> String {
     let lines: Vec<String> = chosen.into_iter().chain(ended).collect();
     match (lines.is_empty(), request.expires_at) {
         (true, Some(due)) => format!("선택 대기 중 · 기한 <t:{}:f>", due.timestamp()),
-        (true, None) => "선택 대기 중".into(),
+        (true, None) if request.draft.is_empty() => "선택 대기 중".into(),
+        (true, None) => format!(
+            "선택 대기 중 · 확정 전 선택: {}",
+            names(request, &request.draft)
+        ),
         (false, _) => lines.join("\n"),
     }
+}
+
+pub(super) fn names(request: &RequestRow, picks: &[i16]) -> String {
+    let names: Vec<_> = (1..)
+        .zip(&request.options)
+        .filter(|(n, _)| picks.contains(n))
+        .map(|(n, option)| format!("{n}. {}", option.label))
+        .collect();
+    if names.is_empty() {
+        return "모두 제외".into();
+    }
+    names.join(", ")
 }
 
 fn marker(id: Uuid) -> String {
@@ -353,9 +363,13 @@ pub(super) fn recommendation(percent: Option<i16>) -> String {
 fn sections(request: &RequestRow, recipient: discord::UserId, status: &str) -> Vec<String> {
     let context = format!("<@{recipient}> **{}**\n{}", request.title, request.context);
     let options = request.options.iter().enumerate().map(|(index, option)| {
-        let chance = recommendation(option.recommendation_percent);
+        let chance = match (request.multiple, option.recommended) {
+            (false, _) => format!(" · {}", recommendation(option.recommendation_percent)),
+            (true, true) => " · 추천".into(),
+            (true, false) => String::new(),
+        };
         format!(
-            "**{}. {}** · {chance}\n{}",
+            "**{}. {}**{chance}\n{}",
             index + 1,
             option.label,
             option.detail.trim()
@@ -376,9 +390,10 @@ fn sections(request: &RequestRow, recipient: discord::UserId, status: &str) -> V
 fn layout(
     request: &RequestRow,
     sections: &[String],
-    buttons: &[discord::CreateButton],
+    (ids, disabled): (&[String], bool),
     mentions: discord::CreateAllowedMentions,
-) -> DiscordMessage {
+) -> Result<DiscordMessage, Error> {
+    let buttons = buttons(request, ids, disabled);
     let mut parts = Vec::new();
     let end = sections.len() - 1;
     for (index, section) in sections.iter().enumerate() {
@@ -388,11 +403,14 @@ fn layout(
             n if n == end => (text, None),
             n => {
                 let key = request.options[n - 1].key.as_deref().unwrap_or_default();
-                let part = json!({"type":9, "components":[text], "accessory":buttons[n - 1]});
+                let part = match buttons.get(n - 1) {
+                    Some(button) => json!({"type":9, "components":[text], "accessory":button}),
+                    None => text,
+                };
                 (part, Some(format!("option:{key}")))
             }
         };
-        if index > 0 {
+        if index > 0 && (!request.multiple || [1, end].contains(&index)) {
             parts.push(json!({"type":14}));
         }
         parts.push(part);
@@ -412,12 +430,39 @@ fn layout(
             parts.push(json!({"type":12, "items":items}));
         }
     }
-    DiscordMessage::container(parts, json!(mentions))
+    if request.multiple && !disabled {
+        parts.extend(controls(request, ids)?);
+    }
+    Ok(DiscordMessage::container(parts, json!(mentions)))
+}
+
+fn controls(request: &RequestRow, ids: &[String]) -> Result<[Value; 2], Error> {
+    let options = (1..).zip(&request.options).map(|(n, option)| {
+        let label: String = option.label.chars().take(48).collect();
+        json!({"value":n.to_string(), "label":format!("{n}. {label}")})
+    });
+    let draft = request.draft.iter().map(i16::to_string);
+    let picker = json!({"id":"root", "component":"ChoicePicker", "variant":"multipleSelection",
+        "label":"여러 개를 고를 수 있습니다", "options":options.collect::<Vec<_>>(),
+        "value":{"@path":"/draft"}});
+    let surface = Surface::new(&json!({"version":"1.0", "createSurface":{
+        "surfaceId":"decision", "catalogId":CATALOG, "components":[picker],
+        "dataModel":{"draft":draft.collect::<Vec<_>>()}}}))?;
+    let mut menu = json!(surface.render(|_| ids[0].clone())?.message);
+    let recommended = request.options.iter().any(|option| option.recommended);
+    let labels = ["이대로 결정", "추천대로", "모두 제외"];
+    let buttons: Vec<_> = (ids[1..].iter().zip(labels))
+        .filter(|(_, label)| recommended || *label != "추천대로")
+        .map(|(id, label)| discord::CreateButton::new(id).label(label))
+        .collect();
+    let buttons = json!({"type":1, "components":buttons});
+    Ok([menu["components"][0]["components"][0].take(), buttons])
 }
 
 fn buttons(request: &RequestRow, ids: &[String], disabled: bool) -> Vec<discord::CreateButton> {
     let options = request.options.iter().zip(ids).enumerate();
     options
+        .filter(|_| !request.multiple)
         .map(|(index, (option, id))| {
             let label = format!("{}. {}", index + 1, option.label);
             discord::CreateButton::new(id)

@@ -149,7 +149,7 @@ fn decision_ask(value: Value) -> Result<DecisionAsk> {
     if ask.expires_at <= Utc::now() {
         bail!("RoutineAction.pause.decision.expiresAt must be in the future");
     }
-    decision_options::stored_options(&ask.options)
+    decision_options::stored_options(&ask.options, false)
         .map_err(|rule| anyhow!("RoutineAction.pause.decision: {rule}"))?;
     Ok(ask)
 }
