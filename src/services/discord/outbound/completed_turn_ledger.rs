@@ -105,6 +105,9 @@ fn prune_ledger(ledger: &mut CompletedTurnLedger, now_ms: u64) {
         .map(|alias| ledger.backs(alias))
         .collect();
     prune_entries(&mut ledger.entries, now_ms);
+    ledger
+        .cancelled_at_ms
+        .retain(|_, at| now_ms.saturating_sub(*at) <= LEDGER_RETENTION_MS);
     let aliases = std::mem::take(&mut ledger.merged_aliases);
     let (mut kept, mut rowless) = (Vec::new(), Vec::new());
     for (alias, backed_before) in aliases.into_iter().zip(backed_before) {
@@ -186,6 +189,24 @@ fn log_publish_outcome(
             error = %error, published, "{message}"
         ),
     }
+}
+
+pub(in crate::services::discord) fn settle_agy_cancellations(
+    channel: u64,
+    ids: impl Iterator<Item = u64>,
+) -> Result<(), String> {
+    let mut ids = ids.peekable();
+    if ids.peek().is_none() {
+        return Ok(());
+    }
+    let path = ledger_path(&ProviderKind::Antigravity, channel)
+        .ok_or("agy cancellation ledger path unavailable")?;
+    let now = now_epoch_ms();
+    mutate_at(&path, now, |ledger| {
+        ledger.cancelled_at_ms.extend(ids.map(|id| (id, now)));
+    })
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 fn mutate_at(
