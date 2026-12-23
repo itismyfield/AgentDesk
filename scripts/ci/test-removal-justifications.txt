@@ -122,6 +122,7 @@ adk-runtime services::agy_acp::session_files::tests::a_non_utf8_profile_path_rem
 adk-runtime services::agy_acp::session_files::tests::linked_profile_directories_are_never_followed | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험
 adk-runtime services::agy_acp::session_files::tests::without_a_sidecar_only_one_metadata_row_naming_the_cwd_proves_ownership | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험
 adk-runtime services::agy_acp::turn_outcome::tests::retired_prompt_with_finished_reply_completes | removed | #10161: 제품 호출 0인 함수 삭제에 따른 전용 시험
+adk-runtime services::claude_tui::busy_inject::screen::drift_023::* | removed | #10199: claude_narrow_windows_and_named_composers_from_real_captures가 발췌·합성 시험 2개를 전체 캡처 50장과 경계 양방향 검증으로 대체한다.
 adk-runtime services::cluster::stream_relay::tests::session_relay_ordered_range_frame_carries_idle_delivery_coordinate | removed | #10161: 제품 호출 0인 함수 삭제에 따른 전용 시험
 adk-runtime services::codex_tui::host_input::tests::persisted_input_refuses_legacy_and_rejects_unregistered_markers | removed | Refs #10162: non_tmux_targets_get_no_keys now checks both persisted markers as well as the refusal and absence of writes.
 adk-runtime services::codex_tui::input::composer_status::tier_tests::boxed_composer_keeps_active_and_modal_vetoes | removed | i9469-idle-simplify (landing train): test removed by the item, justification row restored at assembly
