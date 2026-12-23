@@ -93,7 +93,6 @@ pub mod utils;
 pub mod services {
     pub mod agent_identity;
     pub mod agent_protocol;
-    pub mod agent_recovery;
     pub mod agy_acp;
     pub mod analytics;
     pub mod channel_roles;
