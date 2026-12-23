@@ -497,6 +497,10 @@ impl Projection {
         self.ends.iter().any(|end| same_source(&end.source, source))
     }
 
+    pub(super) fn forget(&mut self, source: &SourceId) {
+        self.ends.retain(|end| !same_source(&end.source, source));
+    }
+
     pub(super) fn ready(&mut self, source: &SourceId, capture: Option<&SourceCapture>) -> bool {
         let mut ready = true;
         for end in self.ends.iter().filter(|end| &end.source == source) {

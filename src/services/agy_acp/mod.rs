@@ -3,6 +3,7 @@ mod actor;
 pub use actor::recorded_steering;
 mod child;
 mod child_record;
+pub mod dialect;
 #[cfg(unix)]
 mod idle;
 pub mod retention;
@@ -29,7 +30,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +39,7 @@ use crate::services::platform::BinaryResolution;
 use crate::services::stream_json_cli::ProviderTurnRequest;
 use crate::services::stream_json_cli::policy::ToolPolicy;
 use crate::services::tui_o::store::agy_spool::{AgySpool, Failure as SpoolFailure};
+use dialect::Dialect;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyAcpConfig {
@@ -61,6 +63,10 @@ mod boot_switch {
 
     pub static ENABLED: AtomicBool = AtomicBool::new(false);
 }
+
+const ADAPTERS: &str = "acp-agents/node_modules/.bin";
+
+pub static CLAUDE_CLI: OnceLock<fn() -> Result<BinaryResolution, String>> = OnceLock::new();
 
 const ACP_ARGS: [&str; 4] = [
     "acp",
@@ -171,31 +177,53 @@ fn state_dir(destination: u64) -> Option<PathBuf> {
 
 /// The destination's provider launch; a recorded relay starts `agy acp` with this same value.
 pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
+    let dialect = Dialect::named(request.provider.as_str())
+        .ok_or("this provider has no recorded ACP launch")?;
     if !matches!(
         request.tool_policy.effective_for_stream_json(),
         ToolPolicy::ProviderDefault
     ) {
-        return Err(
-            "UnsupportedToolPolicy: Antigravity restricted tool policy is not proven".into(),
-        );
+        return Err(format!(
+            "UnsupportedToolPolicy: {} restricted tool policy is not proven",
+            dialect.label()
+        ));
     }
-    let resolution = crate::services::stream_json_cli::dialects::agy::resolve_agy_binary();
-    let program = resolution
+    let mut env = crate::services::provider_auth_profile::overlay_env_pairs(&request.auth_overlay);
+    let resolution = match dialect {
+        Dialect::Agy => crate::services::stream_json_cli::dialects::agy::resolve_agy_binary(),
+        Dialect::Claude => CLAUDE_CLI
+            .get()
+            .ok_or("Claude CLI resolver not registered")?()?,
+        Dialect::Codex => crate::services::platform::resolve_provider_binary(dialect.id()),
+    };
+    let cli = resolution
         .resolved_path
         .clone()
-        .ok_or_else(|| "Antigravity CLI (agy) not found".to_string())?;
-    let mut env = crate::services::provider_auth_profile::overlay_env_pairs(&request.auth_overlay);
-    env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()));
-    if crate::config::allows_host_defaults()
-        && let Some(tmp) = state_dir(destination).map(|dir| dir.join("tmp"))
-    {
-        std::fs::create_dir_all(&tmp).map_err(|error| format!("agy acp TMPDIR: {error}"))?;
-        env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
-    }
+        .ok_or_else(|| match dialect {
+            Dialect::Agy => "Antigravity CLI (agy) not found".to_string(),
+            _ => format!("{} CLI not found", dialect.label()),
+        })?;
+    let (program, args) = if let Some(adapter) = dialect.adapter() {
+        let entry = crate::config::runtime_root()
+            .map(|root| root.join(ADAPTERS).join(adapter.entry))
+            .filter(|entry| entry.is_file())
+            .ok_or_else(|| format!("{} ACP adapter not found", dialect.label()))?;
+        env.push((adapter.cli_env.into(), cli));
+        (entry, Vec::new())
+    } else {
+        env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()));
+        if crate::config::allows_host_defaults()
+            && let Some(tmp) = state_dir(destination).map(|dir| dir.join("tmp"))
+        {
+            std::fs::create_dir_all(&tmp).map_err(|error| format!("agy acp TMPDIR: {error}"))?;
+            env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
+        }
+        (cli.into(), ACP_ARGS.map(str::to_owned).to_vec())
+    };
     Ok(Launch {
-        program: program.into(),
+        program,
         resolution: Some(resolution),
-        args: ACP_ARGS.map(str::to_owned).to_vec(),
+        args,
         cwd: request.working_directory.clone(),
         env,
         unset_env: crate::services::provider_auth_profile::overlay_unset_keys(

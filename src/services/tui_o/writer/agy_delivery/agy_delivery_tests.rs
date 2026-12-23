@@ -103,7 +103,7 @@ impl Fixture {
 }
 
 #[derive(Default)]
-pub(super) struct Wire {
+pub(crate) struct Wire {
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
     pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
     calls: AtomicUsize,
@@ -150,6 +150,14 @@ impl Wire {
     fn posts(&self) -> usize {
         self.calls.load(Ordering::Relaxed)
     }
+}
+
+pub(crate) fn contents(wire: &Wire) -> Vec<String> {
+    let messages = wire.messages.lock().unwrap();
+    messages
+        .iter()
+        .map(|message| message.content.clone())
+        .collect()
 }
 
 impl Transport for Wire {
@@ -289,12 +297,24 @@ impl LiveTransport for Wire {
     }
 }
 
-pub(super) struct Delivery;
+pub(crate) struct Delivery;
 
 impl DeliveryLease for Delivery {
     type Held = ();
     fn try_acquire(&self, _channel: u64, _serial: u64) -> Option<()> {
         Some(())
+    }
+}
+
+pub(crate) struct Settled;
+
+impl Projection for Settled {
+    async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+        Ok(QueueEvidence::CheckedEmpty)
     }
 }
 
@@ -873,18 +893,17 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     );
 
     let pane = Fixture::new();
-    assert!(
-        LiveReplay::reserve_recorded(
-            pane.root.path(),
-            &gate,
-            epoch,
-            lease,
-            (execution, &[], None),
-            None
-        )
-        .is_err()
-    );
-    assert!(!pane.dir().exists());
+    LiveReplay::reserve_recorded(
+        pane.root.path(),
+        &gate,
+        epoch,
+        lease,
+        (execution, &[], None),
+        None,
+    )
+    .unwrap();
+    assert!(holds_recorded(pane.root.path(), key, execution).unwrap());
+    drop(pane.open_store());
 
     record_custody_scan(root, [7]);
     assert!(!idle_clear(root, 7, execution));
@@ -3076,6 +3095,7 @@ mod pending {
         EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
         workspace_marker,
     };
+    use crate::services::session_host::policy::permit::create_for_test;
     use crate::services::session_host::{
         EvidenceGap, HerdrEndpoint, HerdrRegistry, HostKind, HostRecover, HostRecovery,
         RestoreUnverified, ServerWitness, SocketHerdrReader,
@@ -3101,6 +3121,7 @@ mod pending {
 
     struct Host {
         fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
+        witness: ServerWitness,
         first: HerdrCreateOutcome,
         revoke_during_bind: Option<Arc<OwnershipGate>>,
         creates: AtomicUsize,
@@ -3112,12 +3133,10 @@ mod pending {
             &'a self,
             endpoint: &'a HerdrLaunchEndpoint,
         ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
-            crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+            Box::pin(async move { Ok(create_for_test(endpoint.clone(), self.witness.clone())) })
         }
-        fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
-            Ok(crate::services::herdr_launch::policy::fixture::witness(
-                endpoint, 1,
-            ))
+        fn current_witness(&self, _: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+            Ok(self.witness.clone())
         }
         fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
             &self.fixture_grants
@@ -3141,6 +3160,8 @@ mod pending {
             }
             let mut evidence = test_support::expected(&probe.execution_nonce, 123);
             evidence.binding_provider = probe.provider.clone();
+            evidence.root.start = start_text(ServerWitness::for_test(1).start);
+            evidence.provider_process.start = evidence.root.start.clone();
             Ok(evidence)
         }
 
@@ -3149,7 +3170,7 @@ mod pending {
             _: &HerdrLaunchEndpoint,
             _: &str,
         ) -> Result<ServerWitness, String> {
-            Ok(ServerWitness::for_test(1))
+            Ok(self.witness.clone())
         }
 
         fn channel_panes(
@@ -3956,7 +3977,8 @@ IFS= read -r stop
                     .execute(&pool).await.unwrap();
                 let gate = Arc::new(OwnershipGate::default());
                 let epoch = gate.acquired();
-                let host = Arc::new(Host { fixture_grants: Default::default(), first: create, revoke_during_bind: stale.then(|| gate.clone()),
+                let host = Arc::new(Host { fixture_grants: Default::default(), witness: ServerWitness::for_test(1),
+                    first: create, revoke_during_bind: stale.then(|| gate.clone()),
                     creates: AtomicUsize::new(0), reads: AtomicUsize::new(0) });
                 if index>=5 {
                     Box::pin(successor_input(&pool,&root,&owner,&endpoint,host,&placed,index)).await;
@@ -4122,6 +4144,8 @@ IFS= read -r stop
         drop(runtime);
         drop(live);
     }
+
+    mod prepared_tests;
 }
 
 mod thinking_translation;

@@ -33,7 +33,7 @@ mod recorded {
         pool: &PgPool,
         key: TurnKey,
         header: &Header,
-        token: &str,
+        (provider, token): (&str, &str),
         message: u64,
         original: &str,
     ) -> Result<Joined, sqlx::Error> {
@@ -64,7 +64,7 @@ mod recorded {
             "INSERT INTO agy_acp_steering
                 (channel_id, message_id, turn_id, turn_nonce, execution_nonce, relay_log, original)
              SELECT channel_id, $2, $3, $4, $5, $6, $7 FROM sessions
-              WHERE provider='antigravity' AND identity_kind='discord_channel'
+              WHERE provider=$12 AND identity_kind='discord_channel'
                 AND channel_id=$1 AND discord_token_hash=$8 AND active_turn_nonce=$9
                 AND hosted_execution->>'execution_nonce'=$10 AND instance_id=$11
                 AND status='turn_active' AND active_dispatch_id IS NULL
@@ -81,6 +81,7 @@ mod recorded {
         .bind(key.nonce.to_string())
         .bind(header.execution_nonce.simple().to_string())
         .bind(header.owner_node.as_deref())
+        .bind(provider)
         .execute(&mut *tx)
         .await?;
         let joined = if inserted.rows_affected() == 1 {

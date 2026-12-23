@@ -16,3 +16,4 @@
 
 ## Formatting
 - Use KST and short bullets for Discord. Use inline code for paths and code blocks for snippets. Example: “오후 3시(KST)에 요청이 대기열에 들어갔어요.”
+- Write links as normal Markdown; link previews are off by default.
