@@ -87,15 +87,6 @@ pub(super) fn build_from_spool(
 
 /// Frame and fixed guards are read afresh; receipt readback proves the delivered body.
 pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -> Option<Manifest> {
-    build_live_terminal(root, query, deadline, false)
-}
-
-fn build_live_terminal(
-    root: &Path,
-    query: Query<'_>,
-    deadline: Instant,
-    allow_merged_prompts_and_empty: bool,
-) -> Option<Manifest> {
     const GUARD: u64 = 4096;
     let (start, end) = query.range;
     if start >= end || Instant::now() >= deadline {
@@ -183,7 +174,7 @@ fn build_live_terminal(
         String::new(),
         lines,
         deadline,
-        (true, allow_merged_prompts_and_empty),
+        true,
     )?;
     if consumed != end - start
         || !matches(file.metadata().ok()?)
@@ -388,7 +379,7 @@ fn build_with_fallback(
         unspooled_version,
         deadline,
     )?;
-    build_for_source(query, cursor, version, deadline, false)
+    build_for_source(query, cursor, version, deadline)
 }
 
 fn build_for_source(
@@ -396,7 +387,6 @@ fn build_for_source(
     cursor: spool::Cursor,
     version: u32,
     deadline: Instant,
-    through_frame_end: bool,
 ) -> Option<Manifest> {
     let prefix_limit = PREFIX_CAP as u64;
     let (start, end) = query.range;
@@ -478,7 +468,7 @@ fn build_for_source(
             .split_inclusive(|byte| *byte == b'\n')
             .map(|line| Some(line.to_vec())),
         deadline,
-        (through_frame_end, false),
+        false,
     )
 }
 
@@ -489,7 +479,7 @@ fn derive_lines(
     prefix: String,
     lines: impl IntoIterator<Item = Option<Vec<u8>>>,
     deadline: Instant,
-    (through_frame_end, allow_merged_prompts_and_empty): (bool, bool),
+    through_frame_end: bool,
 ) -> Option<Manifest> {
     let interrupted = |value: &serde_json::Value| {
         value["type"] == "user"
@@ -513,7 +503,6 @@ fn derive_lines(
     };
     let mut offset = query.range.0;
     let mut saw_body = false;
-    let mut end_turn = false;
     let mut unit_spans = HashMap::new();
     let mut consumed = HashMap::new();
     for line in lines {
@@ -525,40 +514,7 @@ fn derive_lines(
         if value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted" {
             return None;
         }
-        let duration = value["type"] == "system" && value["subtype"] == "turn_duration";
-        let closed_reply = value["type"] == "assistant"
-            && value["message"]["stop_reason"] == "end_turn"
-            && !value["message"]["content"]
-                .as_array()
-                .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_use"));
-        let mut facts = identity::classify_with_version(provider, &value, version);
-        if allow_merged_prompts_and_empty {
-            let tool_image = value["type"] == "user"
-                && value["message"]["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|block| block["type"] == "tool_result")
-                    .flat_map(|block| block["content"].as_array().into_iter().flatten())
-                    .any(|part| part["type"] == "image");
-            if tool_image
-                || manifest.completed && duration
-                || value["isApiErrorMessage"] == true
-                || value["preventedContinuation"] == true
-                || (!duration
-                    && value["type"] == "user"
-                    && facts.iter().any(|f| matches!(f, RecordFact::Idle(_))))
-            {
-                return None;
-            }
-            if closed_reply
-                && value["message"]["content"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty)
-            {
-                facts = vec![RecordFact::Assistant];
-            }
-        }
+        let facts = identity::classify_with_version(provider, &value, version);
         if manifest.completed {
             // A terminal frame may run past the turn end (turn_duration, attachments, session
             // metadata); it stays provable only while those records carry nothing to deliver.
@@ -570,18 +526,14 @@ fn derive_lines(
         }
         for fact in &facts {
             match fact {
-                RecordFact::TurnStart(_)
-                    if allow_merged_prompts_and_empty || saw_body || manifest.input.is_some() =>
-                {
+                RecordFact::TurnStart(_) if saw_body || manifest.input.is_some() => {
                     return None;
                 }
                 RecordFact::Prompt(_, text) => {
-                    if !allow_merged_prompts_and_empty && (saw_body || manifest.input.is_some()) {
+                    if saw_body || manifest.input.is_some() {
                         return None;
                     }
-                    if manifest.input.is_none() {
-                        manifest.input = Some(text.clone());
-                    }
+                    manifest.input = Some(text.clone());
                 }
                 RecordFact::Blocked(_) | RecordFact::UnplacedResumeChrome => return None,
                 RecordFact::Unit(
@@ -620,15 +572,7 @@ fn derive_lines(
         };
         for work in deriver.derive_with_version(&record, version) {
             match work {
-                Derived::Blocked { .. }
-                    if !allow_merged_prompts_and_empty
-                        || !closed_reply
-                        || !value["message"]["content"]
-                            .as_array()
-                            .is_some_and(Vec::is_empty) =>
-                {
-                    return None;
-                }
+                Derived::Blocked { .. } => return None,
                 Derived::Piece(piece) if piece.unit_key.kind == UnitKind::Body => {
                     let (unit_start, text) = unit_spans.get(&piece.unit_key)?;
                     let through = consumed.entry(piece.unit_key.clone()).or_insert(0);
@@ -645,27 +589,8 @@ fn derive_lines(
                         thinking_label,
                     });
                 }
-                Derived::Piece(piece)
-                    if allow_merged_prompts_and_empty
-                        && piece.unit_key.kind != UnitKind::InputNotice =>
-                {
-                    manifest.pieces.push(Piece {
-                        key: piece.unit_key,
-                        index: piece.index,
-                        payload: piece.payload,
-                        body_end: manifest.body.len(),
-                        thinking_label: false,
-                    });
-                }
                 _ => {}
             }
-        }
-        if value["type"] == "assistant"
-            || facts
-                .iter()
-                .any(|fact| matches!(fact, RecordFact::Prompt(_, _)))
-        {
-            end_turn = closed_reply;
         }
         let native_complete =
             value["type"] == "event_msg" && value["payload"]["type"] == "task_complete";
@@ -678,22 +603,14 @@ fn derive_lines(
                 value["subtype"].as_str(),
                 Some("stop_hook_summary" | "turn_duration")
             );
-        let completed = if allow_merged_prompts_and_empty {
-            if duration && (!end_turn || value["durationMs"].as_u64().is_none()) {
-                return None;
-            }
-            duration
-        } else {
-            native_complete
-                || (!soft_stop
-                    && crate::services::tui_turn_state::envelope_is_turn_end_terminator(
-                        query.provider,
-                        &value,
-                    ))
-        };
+        let completed = native_complete
+            || (!soft_stop
+                && crate::services::tui_turn_state::envelope_is_turn_end_terminator(
+                    query.provider,
+                    &value,
+                ));
         if completed {
-            manifest.completed =
-                !interrupted(&value) && (saw_body || allow_merged_prompts_and_empty);
+            manifest.completed = !interrupted(&value) && saw_body;
             if !manifest.completed {
                 return None;
             }
@@ -707,11 +624,7 @@ fn derive_lines(
             break;
         }
     }
-    if allow_merged_prompts_and_empty {
-        (manifest.completed && !deriver.has_unsealed()).then_some(manifest)
-    } else {
-        (!manifest.body.trim().is_empty() && !manifest.pieces.is_empty()).then_some(manifest)
-    }
+    (!manifest.body.trim().is_empty() && !manifest.pieces.is_empty()).then_some(manifest)
 }
 
 /// Recover raw coverage only when the canonical piece consists of that raw prefix and fence

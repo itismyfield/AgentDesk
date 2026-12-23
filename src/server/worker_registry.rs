@@ -66,6 +66,8 @@ enum ServerWorkerId {
     WsBatchFlusher,
     RoutineRuntime,
     RoutineExecution,
+    ProjectPlanner,
+    ProjectRunner,
     SessionDiscovery,
     WatcherSupervisor,
     LocalMaintenance,
@@ -188,7 +190,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -324,6 +326,36 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         execution_scope: WorkerExecutionScope::WorkerLocal,
         health_owner: "routine_runs row state and tracing logs",
         notes: "Skipped when routines.enabled=false or postgres pool unavailable",
+    },
+    WorkerSpec {
+        id: ServerWorkerId::ProjectPlanner,
+        name: "project-planner",
+        kind: WorkerKind::TokioTask,
+        target: "services::project_engine::planner::planner_loop",
+        responsibility: "Reserve ready project stages, start agent turns, post decisions and settle ended ones",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 57,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::LeaderOnly,
+        health_owner: "stage_runs row state and tracing logs",
+        notes: "Runs on startup, PostgreSQL notification and the next due time, with a 60-second fallback",
+    },
+    WorkerSpec {
+        id: ServerWorkerId::ProjectRunner,
+        name: "project-runner",
+        kind: WorkerKind::TokioTask,
+        target: "services::project_engine::planner::runner_loop",
+        responsibility: "Consume reserved project runs on this node and call their registered tools and lanes",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 58,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::WorkerLocal,
+        health_owner: "stage_runs row state and tracing logs",
+        notes: "Runs on startup, PostgreSQL notification and the next due time, with a 60-second fallback",
     },
     WorkerSpec {
         id: ServerWorkerId::SessionDiscovery,
@@ -670,6 +702,75 @@ mod leader_takeover_tests {
         crate::test_support::wait::await_within(store.accept(), cap)
             .await
             .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_project_workers_carry_a_stage_from_reservation_to_its_result_pg() {
+        use crate::config::test_env_lock::acquire_shared_test_env_lock;
+        use crate::config_live_reload::{install, test_live_guard};
+        use crate::db::projects::{ProjectInput, ProjectStatus, create, items, runs};
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+        use std::os::unix::fs::PermissionsExt;
+
+        let _live = test_live_guard(acquire_shared_test_env_lock());
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root.path(),
+        );
+        let worker = root.path().join("worker.py");
+        let text = include_str!("../../tests/fixtures/pipeline/worker.py");
+        std::fs::write(&worker, text).unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let source = include_str!("../../tests/fixtures/pipeline/loop.yaml");
+        let mut source: serde_json::Value = serde_yaml::from_str(source).unwrap();
+        let mut config = crate::config::Config::default();
+        source["workspaces"]["lab"]["tools_dir"] = serde_json::json!(root.path());
+        config.workspaces = serde_json::from_value(source["workspaces"].take()).unwrap();
+        install(config.clone());
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let project = ProjectInput {
+            id: "code".to_owned(),
+            name: "code".to_owned(),
+            workspace_id: "lab".to_owned(),
+            status: ProjectStatus::Active,
+            ..Default::default()
+        };
+        let stage = serde_json::json!({
+            "id": "land", "name": "착지", "run": {"tool": "land"}, "outputs": {"main": "data"}});
+        let pipeline = serde_json::json!({"pipeline": "code", "stages": [stage]});
+        create(&pool, &project, &pipeline, "tester").await.unwrap();
+        let item = serde_json::json!({
+            "id": "fix", "title": "고침", "priority": "1",
+            "acceptance": [{"id": "done", "text": "된다"}]});
+        let item = serde_json::from_value(item).unwrap();
+        let item = items::create(&pool, "code", item, "tester").await;
+        item.unwrap();
+
+        let cluster = ClusterRuntime::for_test_with_leader(Arc::new(AtomicBool::new(true)));
+        let node = cluster.instance_id().to_owned();
+        let held = Some(Arc::new(pool.clone()));
+        let mut registry = SupervisedWorkerRegistry::new(config, None, held, cluster);
+        for spec in WORKER_SPECS {
+            use super::ServerWorkerId::{ProjectPlanner, ProjectRunner};
+            if matches!(spec.id, ProjectPlanner | ProjectRunner) {
+                registry.start_worker(spec, None).unwrap();
+            }
+        }
+        assert_eq!(registry.running.len(), 2);
+        let settled = async || {
+            let runs = runs::since(&pool, None, None).await.unwrap();
+            let done = runs.len() == 1 && !runs[0].open();
+            done.then(|| runs[0].clone()).ok_or(format!("{runs:?}"))
+        };
+        let run = poll_within(settled, WAIT_CAP, "a settled run").await;
+        let run = run.unwrap();
+        assert_eq!(run.outcome, Some(crate::domain::pipeline::Outcome::Passed));
+        assert_eq!(run.node_id, Some(node));
+        pool.close().await;
+        db.drop().await;
     }
 
     /// A leftover retired `cluster.session_bound_relay_enabled` key loads, and the

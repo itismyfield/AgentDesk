@@ -78,14 +78,14 @@ pub(super) async fn post_passive_prompt_notice(
     prompt: &ObservedTuiPrompt,
     channel: ChannelId,
     decision: &RelayObservedPromptInjectionDecision,
-    observation: task_notification_prompt::TaskPromptObservation,
-) -> Option<task_notification_prompt::TaskPromptObservation> {
+    event: Option<&super::super::task_notification_delivery::TaskCardEvent>,
+) -> bool {
     let status_only = matches!(
         decision.injected_class,
         InjectedPromptClass::TaskNotificationEvent
     );
     if !status_only && !crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
-        return Some(observation);
+        return false;
     }
     if !status_only {
         // A confirmed direct turn owns no Legacy lease; release the one its observation recorded.
@@ -97,34 +97,34 @@ pub(super) async fn post_passive_prompt_notice(
         );
     }
     let lease = ExternalInputRelayLease::unassigned(Some(channel.get()));
-    let Some(gate) = task_notification_prompt::resolve_gate(
+    let Some(notify_http) = task_notification_prompt::resolve_gate(
         shared,
         prompt,
         channel,
         decision.injected_class,
         &lease,
-        observation,
+        event,
     )
     .await
     else {
-        return None;
+        return true;
     };
-    if status_only || gate.card_anchor.is_some() {
-        return None;
+    if status_only {
+        return true;
     }
     if injected_prompt_suppresses_user_turn_lifecycle(
         decision.injected_class,
         decision.slash_command_kind.as_deref(),
     ) {
         post_suppressed_injection_note(
-            &gate.notify_http,
+            &notify_http,
             channel,
             prompt,
             decision.injected_class,
             decision.slash_command_kind.as_deref(),
         )
         .await;
-        return None;
+        return true;
     }
     if writer_posts_input_notice(prompt, channel, decision) {
         // The tui_o writer derives this notice from the durable native row, so the hook stays silent.
@@ -134,7 +134,7 @@ pub(super) async fn post_passive_prompt_notice(
             tmux_session_name = %prompt.tmux_session_name,
             "[tui_o] terminal input notice left to the writer"
         );
-        return None;
+        return true;
     }
     let content = match decision.slash_command_kind.as_deref() {
         Some(kind) => {
@@ -143,13 +143,13 @@ pub(super) async fn post_passive_prompt_notice(
         None => super::scheduled_prompt::direct_prompt_notice(prompt).await,
     };
     let posted = super::super::http::dispatch_channel_message(
-        &gate.notify_http,
+        &notify_http,
         channel,
         serenity::CreateMessage::new().content(content),
     )
     .await;
     record_prompt_id_after_post(prompt, posted.as_ref().err());
-    None
+    true
 }
 
 /// The same input class `input_notice_content` admits, once the channel's writer took notices over.
@@ -221,17 +221,12 @@ pub(super) async fn post_steer_echo(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
 ) {
-    let Some(registry) = crate::services::discord::health::registry_for(shared) else {
+    let Some(result) =
+        task_notification_prompt::channel_provider_http(shared, &prompt.provider, channel_id).await
+    else {
         return;
     };
-    let provider = ProviderKind::from_str_or_unsupported(&prompt.provider);
-    let http = match super::super::session_notice::provider_http(
-        registry.as_ref(),
-        &provider,
-        channel_id,
-    )
-    .await
-    {
+    let http = match result {
         Ok(http) => http,
         Err(error) => {
             tracing::warn!(channel_id = channel_id.get(), %error, "steer echo: channel provider unavailable");

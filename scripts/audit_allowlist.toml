@@ -32,9 +32,6 @@ route_srp_violations = [
 direct_discord_sends = [
   "src/services/discord/commands/model_picker.rs#direct_discord_sends:9cf1f42bcb8abe4f",
   "src/services/discord/discord_io.rs#direct_discord_sends:2f398342de1e7cd7",
-  "src/services/discord/gateway.rs#direct_discord_sends:1bb54762c7fdeeec",
-  "src/services/discord/gateway.rs#direct_discord_sends:2351c55eee4479bb",
-  "src/services/discord/gateway.rs#direct_discord_sends:d9fe6270b8bed9f9",
   "src/services/discord/monitoring_status.rs#direct_discord_sends:6911fe26869c481d",
   "src/services/discord/monitoring_status.rs#direct_discord_sends:9b1d40aa4996c01d",
   "src/services/discord/placeholder_controller.rs#direct_discord_sends:94892504c53d1b42",

@@ -106,12 +106,11 @@ Rust tests and implementation review must establish those contracts. A source
 proof does not authorize posting while ownership is absent or unknown.
 
 The retirement safety rules cover the new archive-proof and existing live-FD
-archive retirement transitions. Existing quiet-successor, witness and operator
-transition retirement are not reimplemented or newly asserted to have every
-real-unsealed guard (`writer/rotation/readers.rs:390`, `:535`, `:743` and
-`store/spool/transition.rs:24` at the modeling baseline). Future archive changes
-after commit and legacy no-FD original regrowth are outside this model. The
-baseline already closes the FD after live retirement and skips no-FD legacy
+archive retirement transitions. The model does not establish every real-unsealed guard
+for quiet-successor or witness retirement (`writer/rotation/readers.rs:390`,
+`:535`, `:743` at the modeling baseline). Operator transition retirement was
+removed in #10394. Future archive changes after commit and legacy no-FD
+original regrowth are outside this model. The baseline already closes the FD after live retirement and skips no-FD legacy
 tend readers (`writer/rotation/readers.rs:529`, `:753`); this change does not
 claim to extend that boundary.
 
