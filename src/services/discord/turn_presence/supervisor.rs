@@ -13,7 +13,7 @@ use poise::serenity_prelude::ChannelId;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 
-use super::activity::{Activity, Reading, reading_now};
+use super::activity::{Activity, Reading, Supervised, reading_now_supervised};
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 
@@ -305,7 +305,7 @@ pub trait Effects: Send + Sync + 'static {
     fn agent_id(&self, _channel: u64) -> Option<String> {
         None
     }
-    async fn read(&self, channel: u64) -> Reading;
+    async fn read(&self, channel: u64, quiet: Supervised<'_>) -> Reading;
     /// Whether a mailbox token holds the channel, its oldest waiting input, and whether an input
     /// owner holds that queue.
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool);
@@ -470,7 +470,11 @@ impl<E: Effects> Supervisor<E> {
             }
             #[cfg(unix)]
             let wake_gen = self.quiet_unbound.generation();
-            let reading = self.effects.read(channel).await;
+            #[cfg(unix)]
+            let quiet = Some((&self.quiet_unbound, now));
+            #[cfg(not(unix))]
+            let quiet = None;
+            let reading = self.effects.read(channel, quiet).await;
             let waiting = self.effects.mailbox(channel).await;
             // A judgment a later read or rebuild already moved past is never published.
             let published = reading
@@ -888,8 +892,9 @@ impl Effects for LiveEffects {
         super::activity::effect_reads::pending(channel)
     }
 
-    async fn read(&self, channel: u64) -> Reading {
-        let read = reading_now(&self.shared, &self.provider, ChannelId::new(channel));
+    async fn read(&self, channel: u64, quiet: Supervised<'_>) -> Reading {
+        let read =
+            reading_now_supervised(&self.shared, &self.provider, ChannelId::new(channel), quiet);
         crate::logging::pg_census::PRESENCE_READER
             .scope("turn_presence.supervisor", read)
             .await

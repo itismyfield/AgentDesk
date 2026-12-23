@@ -736,8 +736,9 @@ pub struct Stamp {
     pub(in crate::services::discord) notice: super::super::notice_identity::NoticeObservation,
 }
 
-pub(in crate::services::discord::turn_presence) struct Quiet {
-    wake: Option<Subscription>,
+pub struct Quiet {
+    pub(super) wake: Option<Subscription>,
+    pub(super) herdr: Mutex<HashMap<u64, herdr_bound::HerdrStamp>>,
     entries: Mutex<HashMap<u64, QuietStamp>>,
 }
 
@@ -751,6 +752,7 @@ impl Quiet {
     pub(in crate::services::discord::turn_presence) fn new(pool: Option<&sqlx::PgPool>) -> Self {
         Self {
             wake: pool.map(|pool| pg_wakeup::subscribe(pool, Topic::PresenceUnbound)),
+            herdr: Mutex::default(),
             entries: Mutex::default(),
         }
     }
@@ -770,6 +772,7 @@ impl Quiet {
         let due = lock(&self.entries)
             .values()
             .map(|entry| entry.read_at + FALLBACK)
+            .chain(lock(&self.herdr).values().map(|entry| entry.at + FALLBACK))
             .min();
         if let (Some(wake), Some(due)) = (&mut wake, due) {
             let deadline = if due > now { due.min(next) } else { next };
@@ -840,7 +843,7 @@ mod legacy_divergence;
 #[path = "live_ownership.rs"]
 mod ownership;
 #[path = "live_publication.rs"]
-mod publication;
+pub(super) mod publication;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "publication_hook_test_support.rs"]
 pub mod publication_hook_test_support;

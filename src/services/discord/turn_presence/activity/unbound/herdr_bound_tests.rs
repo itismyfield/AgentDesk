@@ -784,11 +784,17 @@ mod unsent_retire;
 fn presence_runtime(id: u64) -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .max_blocking_threads(1)
         .on_thread_start(move || {
             std::mem::forget(crate::config::session_hosts::force_for_test(
                 Some("test-node"),
                 &[(id, "test-node")],
             ));
+            use crate::services::session_host::herdr_registry_for_test as registry;
+            let endpoints = crate::config::session_hosts::with_boot(|boot| {
+                registry::HerdrRegistry::build(boot.unwrap())
+            });
+            std::mem::forget(registry::force_for_test(endpoints));
             let root = crate::config::runtime_root();
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(root.as_deref());
         })
@@ -866,6 +872,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
                 }
             })
         };
+        assert_eq!(settled_reason(&shared,&provider,id).await,"closed");
         pass(true).await.unwrap();
         let worker = LiveSupervisor::new(shared.clone(), provider.clone(), id);
         let at = Instant::now();
@@ -889,14 +896,20 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         let reads = counts("turn_presence.read");
         assert_eq!(activity_now(&shared, &provider, rig.channel).await.reason, "closed");
         assert!(counts("turn_presence.read") > reads);
+        let mirror_reads=counts(labels[2]);
         pass(false).await.unwrap();
         assert!(counts("host_defer.mirror") > 0);
         std::fs::write(marker_path(&mirror, "spawn_nonce"), "next").unwrap();
         pass(true).await.unwrap();
-        assert!(counts(labels[2]) > warm[2]);
+        assert!(counts(labels[2]) > mirror_reads);
+        let mirror_after_epoch=counts(labels[2]);
         let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file, r#"{{"type":"user","uuid":"b","message":{{"content":"next"}}}}"#).unwrap();
         worker.tick_at(at + tick * 6).await;
+        if worker.state()["reason"]=="catching_up" {
+            assert_eq!(settled_reason(&shared,&provider,id).await,"open");
+            worker.tick_at(at + tick * 6).await;
+        }
         assert_eq!(worker.state()["reason"], "open");
         for (i, state, expected) in [(7, "retired", false), (8, "bound", true), (9, "retired", true)] {
             let mut tx = pool.begin().await.unwrap();
@@ -920,5 +933,6 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         assert_ne!(worker.state()["reason"], "open");
         pass(true).await.unwrap();
         assert!(counts(labels[1]) > warm[1]);
+        assert!(counts(labels[2]) > mirror_after_epoch);
     });
 }
