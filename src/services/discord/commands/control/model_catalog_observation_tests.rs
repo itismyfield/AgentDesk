@@ -6,13 +6,7 @@ const SESSION: &str = "80360000-0000-4000-8000-000000000001";
 const MODEL: &str = "claude-fable-5-2";
 
 fn options() -> Vec<crate::services::discord::commands::model_ui::ModelPickerOptionSpec> {
-    build_model_picker_option_specs(
-        &ProviderKind::Claude,
-        None,
-        None,
-        "default",
-        "default",
-    )
+    build_model_picker_option_specs(&ProviderKind::Claude, None, None, "default", "default")
 }
 
 async fn observe(root: &Path, selector: &str, model: &str, error: bool, session: &str) {

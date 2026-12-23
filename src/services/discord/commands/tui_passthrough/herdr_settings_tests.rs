@@ -269,7 +269,10 @@ fn settings_env() -> (
 struct SettingsFixture {
     _hosting: crate::services::discord::health::test_support::HostingConfig,
     _hosts: Option<crate::config::session_hosts::ForcedSessionHosts>,
-    _env: (crate::config::TestEnvVarGuard, crate::config::TestEnvVarGuard),
+    _env: (
+        crate::config::TestEnvVarGuard,
+        crate::config::TestEnvVarGuard,
+    ),
     _temp: Option<crate::config::TestEnvVarGuard>,
     _root: crate::config::TestRuntimeRootGuard,
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -281,11 +284,25 @@ impl SettingsFixture {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let root = crate::config::TestRuntimeRootGuard::new();
-        let temp = fast.then(|| crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("TMPDIR", root.path()));
+        let temp = fast.then(|| {
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "TMPDIR",
+                root.path(),
+            )
+        });
         let env = settings_env();
-        let hosts = (!fast).then(|| crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]));
-        let hosting = crate::services::discord::health::test_support::HostingConfig::tui(&["claude"]);
-        Self { _hosting: hosting, _hosts: hosts, _env: env, _temp: temp, _root: root, _lock: lock }
+        let hosts = (!fast)
+            .then(|| crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]));
+        let hosting =
+            crate::services::discord::health::test_support::HostingConfig::tui(&["claude"]);
+        Self {
+            _hosting: hosting,
+            _hosts: hosts,
+            _env: env,
+            _temp: temp,
+            _root: root,
+            _lock: lock,
+        }
     }
 }
 

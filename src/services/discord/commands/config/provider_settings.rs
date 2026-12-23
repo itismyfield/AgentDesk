@@ -100,21 +100,44 @@ impl ProviderSettingsExt for SharedData {
                 )));
             }
         }
-        check_durable_owner(self, provider, channel_id, &local, "설정 변경을", "설정을 변경하세요").await
+        check_durable_owner(
+            self,
+            provider,
+            channel_id,
+            &local,
+            "설정 변경을",
+            "설정을 변경하세요",
+        )
+        .await
     }
 }
 
 pub(in crate::services::discord::commands) async fn check_clear_owner(
-    shared: &SharedData, provider: &ProviderKind, channel: serenity::ChannelId,
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
 ) -> io::Result<()> {
-    use crate::db::dispatched_session_canonical_identity::{CanonicalSessionIdentity, SessionIdentityKind};
-    use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg};
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+    };
     use crate::services::session_host::host_decision::{HoldReason, HostDecision};
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     if let Some(pool) = shared.pg_pool.as_ref() {
-        let host = super::super::super::admin_host_guard::host_decision_of(shared, provider, channel.get()).await;
+        let host = super::super::super::admin_host_guard::host_decision_of(
+            shared,
+            provider,
+            channel.get(),
+        )
+        .await;
         if let HostDecision::Herdr { execution_node, .. } = &host {
-            reject_foreign_owner(&local, std::slice::from_ref(execution_node), "세션을 초기화하세요")?;
+            reject_foreign_owner(
+                &local,
+                std::slice::from_ref(execution_node),
+                "세션을 초기화하세요",
+            )?;
         }
         let channel_id = channel.get().to_string();
         let identity = CanonicalSessionIdentity {
@@ -122,7 +145,14 @@ pub(in crate::services::discord::commands) async fn check_clear_owner(
             discord_token_hash: &shared.token_hash,
             channel_id: &channel_id,
         };
-        let observed = load_hosted_execution_pg(pool, HostedLookupKey::Canonical { provider: provider.as_str(), identity }).await;
+        let observed = load_hosted_execution_pg(
+            pool,
+            HostedLookupKey::Canonical {
+                provider: provider.as_str(),
+                identity,
+            },
+        )
+        .await;
         let record = match observed {
             HostedLookup::Found(row) => row.record,
             HostedLookup::Missing => HostedRecord::Legacy,
@@ -135,19 +165,40 @@ pub(in crate::services::discord::commands) async fn check_clear_owner(
             HostedRecord::Known(execution) => {
                 reject_foreign_owner(&local, &[execution.owner.owner_node], "세션을 초기화하세요")?;
                 if let Some(location) = execution.location {
-                    reject_foreign_owner(&local, &[location.execution_node], "세션을 초기화하세요")?;
+                    reject_foreign_owner(
+                        &local,
+                        &[location.execution_node],
+                        "세션을 초기화하세요",
+                    )?;
                 }
             }
-            HostedRecord::Legacy if !matches!(host, HostDecision::Hold(HoldReason::Execution(_) | HoldReason::ProviderUnknown)) => {}
+            HostedRecord::Legacy
+                if !matches!(
+                    host,
+                    HostDecision::Hold(HoldReason::Execution(_) | HoldReason::ProviderUnknown)
+                ) => {}
             _ => return Err(io::Error::other("세션 소유 노드를 확인하지 못했어요.")),
         }
-        check_durable_owner(shared, provider, channel, &local, "세션 초기화를", "세션을 초기화하세요").await?;
+        check_durable_owner(
+            shared,
+            provider,
+            channel,
+            &local,
+            "세션 초기화를",
+            "세션을 초기화하세요",
+        )
+        .await?;
     }
     Ok(())
 }
 
 async fn check_durable_owner(
-    shared: &SharedData, provider: &ProviderKind, channel_id: serenity::ChannelId, local: &str, action: &str, instruction: &str,
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: serenity::ChannelId,
+    local: &str,
+    action: &str,
+    instruction: &str,
 ) -> io::Result<()> {
     if let Some(pool) = shared.pg_pool.as_ref() {
         use crate::services::cluster::intake_router_hook::{
@@ -218,7 +269,8 @@ pub(super) fn tui_driver(provider: &ProviderKind, channel: serenity::ChannelId) 
     use crate::services::provider_hosting::{
         ProviderSessionDriver, resolve_provider_session_selection_with_channel,
     };
-    resolve_provider_session_selection_with_channel(provider, true, Some(channel.get())).driver == ProviderSessionDriver::TuiHosting
+    resolve_provider_session_selection_with_channel(provider, true, Some(channel.get())).driver
+        == ProviderSessionDriver::TuiHosting
 }
 
 pub(in crate::services::discord) fn herdr_codex(
@@ -237,9 +289,7 @@ pub(in crate::services::discord::commands) fn herdr_claude_tui(
     channel: serenity::ChannelId,
     herdr: bool,
 ) -> bool {
-    matches!(provider, ProviderKind::Claude)
-        && herdr
-        && tui_driver(provider, channel)
+    matches!(provider, ProviderKind::Claude) && herdr && tui_driver(provider, channel)
 }
 
 /// Whether a Claude launch setting reaches this channel by restarting its local tmux TUI on the

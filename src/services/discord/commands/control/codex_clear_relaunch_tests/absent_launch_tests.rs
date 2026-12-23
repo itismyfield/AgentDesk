@@ -537,7 +537,8 @@ async fn restored_head_reaches_provider_with_capture(
         )
         .unwrap();
     assert!(disk.is_empty());
-    let sent = wait_completed_response(&api, "the completed bridge must publish its final response").await;
+    let sent =
+        wait_completed_response(&api, "the completed bridge must publish its final response").await;
     assert_one_completed_response(&sent);
     guard.finish();
 }
@@ -584,11 +585,14 @@ async fn wait_completed_response(
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.unwrap_or_else(|_| panic!("{failure}; calls={sent:?}"));
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{failure}; calls={sent:?}"));
     sent
 }
 
 fn tmux_effect(call: &str) -> bool {
     ["new-session", "kill-session", "send-keys", "paste-buffer"]
-        .iter().any(|effect| call.starts_with(effect))
+        .iter()
+        .any(|effect| call.starts_with(effect))
 }

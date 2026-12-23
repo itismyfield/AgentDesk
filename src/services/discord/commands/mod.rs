@@ -16,7 +16,6 @@ macro_rules! log_info_event {
     };
 }
 
-
 pub(in crate::services::discord) mod autocomplete;
 #[cfg(all(test, unix))]
 mod cancel_backstop_tests;
@@ -58,7 +57,9 @@ pub(super) const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.
 #[cfg(test)]
 pub(in crate::services::discord) use super::formatting::owner_error_response;
 
-pub(in crate::services::discord) use command_policy::{match_text_command, risk_tier_summary_for_help};
+pub(in crate::services::discord) use command_policy::{
+    match_text_command, risk_tier_summary_for_help,
+};
 
 pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,

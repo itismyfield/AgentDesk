@@ -140,7 +140,14 @@ fn write_herdr_clear(
     }) {
         return Ok(Appended::Durable);
     }
-    append(&root, channel, pane, nonce, (source, binding_seq), Some(host))
+    append(
+        &root,
+        channel,
+        pane,
+        nonce,
+        (source, binding_seq),
+        Some(host),
+    )
 }
 
 fn process_group(pid: u32) -> Option<u32> {
@@ -187,14 +194,25 @@ fn write_under(captured: &Captured) -> Result<Appended, String> {
         return Err("pane bound again after the capture".into());
     }
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    append(&root, captured.channel, &captured.tmux, &captured.nonce,
-        (captured.source.clone(), captured.binding_seq), binding_context::stable_host_identity())
+    append(
+        &root,
+        captured.channel,
+        &captured.tmux,
+        &captured.nonce,
+        (captured.source.clone(), captured.binding_seq),
+        binding_context::stable_host_identity(),
+    )
 }
 
 fn report_write(written: Result<Appended, String>, channel: u64, tmux_session: &str, action: &str) {
     match written {
         Ok(Appended::Durable) => {}
-        Ok(Appended::PublishedUnsynced(error)) => tracing::warn!(channel, tmux_session, error, "{action} end published unsynced"),
+        Ok(Appended::PublishedUnsynced(error)) => tracing::warn!(
+            channel,
+            tmux_session,
+            error,
+            "{action} end published unsynced"
+        ),
         Err(reason) => tracing::warn!(channel, tmux_session, reason, "{action} end not recorded"),
     }
 }
@@ -207,15 +225,18 @@ fn append(
     (source, binding_seq): (SourceId, u64),
     host: Option<String>,
 ) -> Result<Appended, String> {
-    clear_end::append(root, ClearEnd {
-        channel,
-        provider: "claude".into(),
-        tmux_session: pane.into(),
-        execution_nonce: nonce.into(),
-        source,
-        binding_seq,
-        host,
-        ended_at: Utc::now(),
-        basis: "confirmed_clear".into(),
-    })
+    clear_end::append(
+        root,
+        ClearEnd {
+            channel,
+            provider: "claude".into(),
+            tmux_session: pane.into(),
+            execution_nonce: nonce.into(),
+            source,
+            binding_seq,
+            host,
+            ended_at: Utc::now(),
+            basis: "confirmed_clear".into(),
+        },
+    )
 }

@@ -525,7 +525,12 @@ mod tests {
 
     #[test]
     fn node_choice_caps_each_display_field_at_one_hundred_characters() {
-        let node = NodeChoice { instance_id: "node".into(), hostname: Some("가".repeat(110)), status: "up".into(), labels: vec!["나".repeat(110)] };
+        let node = NodeChoice {
+            instance_id: "node".into(),
+            hostname: Some("가".repeat(110)),
+            status: "up".into(),
+            labels: vec!["나".repeat(110)],
+        };
         let option = serde_json::to_value(node_option(&node, None)).unwrap();
         for field in ["label", "description"] {
             assert_eq!(option[field].as_str().unwrap().chars().count(), 100);

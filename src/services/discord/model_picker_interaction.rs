@@ -233,10 +233,7 @@ pub(super) async fn handle_model_picker_interaction(
             let pending_model = if is_default_picker_value(&selected) {
                 Some(selected)
             } else {
-                let validated = match super::commands::validate_model_input(
-                    &provider,
-                    &selected,
-                ) {
+                let validated = match super::commands::validate_model_input(&provider, &selected) {
                     Ok(model) => model,
                     Err(message) => {
                         return ephemeral_reply(ctx, component, message).await;

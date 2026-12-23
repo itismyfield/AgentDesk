@@ -76,9 +76,13 @@ fn context_path(fixture: &CanaryFixture) -> PathBuf {
 }
 
 fn assert_no_tmux_effects(fixture: &CanaryFixture) {
-    assert!(!fixture.fake.take_calls().iter().any(|call| {
-        tmux_effect(call)
-    }));
+    assert!(
+        !fixture
+            .fake
+            .take_calls()
+            .iter()
+            .any(|call| { tmux_effect(call) })
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

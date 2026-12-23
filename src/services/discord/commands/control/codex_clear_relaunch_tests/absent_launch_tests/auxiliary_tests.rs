@@ -1,10 +1,10 @@
 //! Actual cold/warm providers preserve restored source identities across an absent target.
 
-use crate::services::discord::health::test_support::queued_for_process;
 use super::super::CanaryFixture;
 use super::*;
+use crate::services::discord::health::test_support::queued_for_process;
 use crate::services::session_host;
-use crate::services::turn_orchestrator::{Intervention};
+use crate::services::turn_orchestrator::Intervention;
 use std::sync::Mutex;
 use tokio::sync::oneshot;
 
@@ -436,9 +436,13 @@ async fn full_fifo_with_owners(foreign_no_core: Option<bool>) {
     if foreign_no_core.is_some() && !started {
         assert_eq!(queue_identities(&fixture).await, identities);
         assert_eq!(old_io.stats(), Default::default());
-        assert!(fixture.fake.take_calls().iter().all(|call| {
-            !tmux_effect(call)
-        }));
+        assert!(
+            fixture
+                .fake
+                .take_calls()
+                .iter()
+                .all(|call| { !tmux_effect(call) })
+        );
         eprintln!(
             "BUNDLE_OWNER_DRAIN started=0 fifo_advanced=0 provider_effects=0 fifo_preserved=1"
         );

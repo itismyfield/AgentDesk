@@ -25,12 +25,7 @@ async fn build_model_picker_view(
 ) -> ModelPickerView {
     let snapshot = effective_model_snapshot(shared, target_channel_id).await;
     let pending_model = snapshot.override_model.as_deref();
-    let embed = build_model_picker_embed_from_snapshot(
-        &snapshot,
-        provider,
-        pending_model,
-        None,
-    );
+    let embed = build_model_picker_embed_from_snapshot(&snapshot, provider, pending_model, None);
     let components = build_model_picker_components_from_snapshot(
         &snapshot,
         target_channel_id,
@@ -77,24 +72,23 @@ async fn run_model_command(ctx: Context<'_>) -> Result<(), Error> {
         "/model",
         provider = ctx.data().provider.as_str()
     );
-            let view =
-                build_model_picker_view(&ctx.data().shared, channel_id, &ctx.data().provider).await;
-            let posted = ctx
-                .send(
-                    CreateReply::default()
-                        .embed(view.embed)
-                        .components(view.components),
-                )
-                .await?
-                .into_message()
-                .await?;
-            remember_model_picker_pending(
-                &ctx.data().shared,
-                posted.id,
-                user_id,
-                channel_id,
-                view.override_model,
-            );
+    let view = build_model_picker_view(&ctx.data().shared, channel_id, &ctx.data().provider).await;
+    let posted = ctx
+        .send(
+            CreateReply::default()
+                .embed(view.embed)
+                .components(view.components),
+        )
+        .await?
+        .into_message()
+        .await?;
+    remember_model_picker_pending(
+        &ctx.data().shared,
+        posted.id,
+        user_id,
+        channel_id,
+        view.override_model,
+    );
     Ok(())
 }
 

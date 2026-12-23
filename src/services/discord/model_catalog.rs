@@ -348,9 +348,7 @@ pub(in crate::services::discord) fn provider_supports_model_override(
     provider.is_supported()
 }
 
-pub(in crate::services::discord) fn model_hint(
-    provider: &ProviderKind,
-) -> String {
+pub(in crate::services::discord) fn model_hint(provider: &ProviderKind) -> String {
     match provider {
         ProviderKind::Claude => "default + curated Claude models + custom model id".to_string(),
         ProviderKind::Codex => {
@@ -469,11 +467,9 @@ mod tests {
 
         assert_eq!(valid.chars().count(), DISCORD_SELECT_OPTION_VALUE_LIMIT);
         let limit = "cannot exceed";
-        let invalid_error =
-            validate_model_input(&ProviderKind::Antigravity, &invalid).unwrap_err();
+        let invalid_error = validate_model_input(&ProviderKind::Antigravity, &invalid).unwrap_err();
         assert!(invalid_error.contains(limit), "{invalid_error}");
-        let valid_error =
-            validate_model_input(&ProviderKind::Antigravity, &valid).unwrap_err();
+        let valid_error = validate_model_input(&ProviderKind::Antigravity, &valid).unwrap_err();
         assert!(!valid_error.contains(limit), "{valid_error}");
     }
 }

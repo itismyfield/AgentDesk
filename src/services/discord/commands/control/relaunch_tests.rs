@@ -1,7 +1,7 @@
-use crate::services::discord::health::test_support::HostingConfig;
 //! A fast change on a local Claude TUI, applied by restarting it on its own session, through the
 //! turn-start consumer and the launch that follows.
 
+use crate::services::discord::health::test_support::HostingConfig;
 use crate::services::session_host;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;

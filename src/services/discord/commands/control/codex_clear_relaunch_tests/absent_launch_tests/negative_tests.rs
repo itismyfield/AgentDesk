@@ -220,9 +220,13 @@ async fn restored_head_stays_held(refusal: Refusal) {
     assert_eq!(fs::read(&nonce_path).unwrap(), nonce_before);
     assert_eq!(fs::read(&ownership_path).unwrap(), ownership_before);
     assert_eq!(fs::read(fixture.history()).unwrap(), history_before);
-    assert!(!fixture.fake.take_calls().iter().any(|call| {
-        tmux_effect(call)
-    }));
+    assert!(
+        !fixture
+            .fake
+            .take_calls()
+            .iter()
+            .any(|call| { tmux_effect(call) })
+    );
     drop(endpoint);
 }
 

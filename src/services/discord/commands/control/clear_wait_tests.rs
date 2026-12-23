@@ -84,11 +84,9 @@ fn a_clear_overtakes_a_held_pane_effect_and_discards_the_live_head() {
             .await;
 
         let http = Arc::new(serenity::Http::new(""));
-        let report = clear_channel_session_state(
-            &http, &shared, &provider, channel_id, "/clear",
-        )
-        .await
-        .expect("the clear goes ahead past the held effect");
+        let report = clear_channel_session_state(&http, &shared, &provider, channel_id, "/clear")
+            .await
+            .expect("the clear goes ahead past the held effect");
         assert!(report.transition_busy, "{report:?}");
         let warning = report.warning().expect("the overtaken effect is warned");
         assert!(warning.contains("기다리지 않고"), "{warning}");

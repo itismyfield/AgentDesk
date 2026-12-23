@@ -204,9 +204,7 @@ fn prompt_ready_timeout_notice(provider: &ProviderKind) -> String {
     )
 }
 
-fn live_session_required_notice(
-    provider: &ProviderKind,
-) -> String {
+fn live_session_required_notice(provider: &ProviderKind) -> String {
     let provider = provider.display_name();
     let name = COMPACT;
     format!(
@@ -231,9 +229,7 @@ impl CompactAdapter {
     }
 }
 
-fn provider_preflight_notice(
-    provider: &ProviderKind,
-) -> Option<String> {
+fn provider_preflight_notice(provider: &ProviderKind) -> Option<String> {
     CompactAdapter::for_provider(provider)
         .is_none()
         .then(|| unsupported_notice(provider))
@@ -282,11 +278,7 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
     }
 
     let Some(logical_name) = logical_name else {
-        text_reply::say(
-            ctx,
-            live_session_required_notice(&effective_provider),
-        )
-        .await?;
+        text_reply::say(ctx, live_session_required_notice(&effective_provider)).await?;
         return Ok(());
     };
     ctx.defer().await?;
@@ -358,8 +350,6 @@ pub(in crate::services::discord) async fn cmd_effort(
     Ok(())
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,14 +357,8 @@ mod tests {
 
     #[test]
     fn compact_preflight_allows_codex_and_claude_but_not_antigravity() {
-        assert_eq!(
-            provider_preflight_notice(&ProviderKind::Codex),
-            None
-        );
-        assert_eq!(
-            provider_preflight_notice(&ProviderKind::Claude),
-            None
-        );
+        assert_eq!(provider_preflight_notice(&ProviderKind::Codex), None);
+        assert_eq!(provider_preflight_notice(&ProviderKind::Claude), None);
         let provider = ProviderKind::Antigravity;
         assert_eq!(
             provider_preflight_notice(&provider),
@@ -384,8 +368,7 @@ mod tests {
 
     #[test]
     fn compact_readiness_timeout_explains_how_to_retry() {
-        let notice =
-            prompt_ready_timeout_notice(&ProviderKind::Claude);
+        let notice = prompt_ready_timeout_notice(&ProviderKind::Claude);
         assert!(
             notice.contains("/compact 명령을 전달하지 않았습니다."),
             "{notice}"
@@ -399,7 +382,10 @@ mod tests {
 
     #[test]
     fn local_only_whitelist_matches_passthrough_command_set() {
-        use crate::services::tui_prompt_control::{LOCAL_ONLY_SLASH_COMMANDS, OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS, is_local_only_slash_command_kind};
+        use crate::services::tui_prompt_control::{
+            LOCAL_ONLY_SLASH_COMMANDS, OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS,
+            is_local_only_slash_command_kind,
+        };
         let variant_names = BTreeSet::from([COMPACT, "/cost", "/context"]);
         let whitelist: BTreeSet<&str> = LOCAL_ONLY_SLASH_COMMANDS.iter().copied().collect();
         assert_eq!(
@@ -798,14 +784,11 @@ mod host_guard_tests {
                 .await
                 .unwrap();
             tmux.take_calls();
-            let notice =
-                compact::notice(&shared, &provider, ChannelId::new(channel), &name).await;
+            let notice = compact::notice(&shared, &provider, ChannelId::new(channel), &name).await;
             let probes = tmux.take_calls();
             if case.admitted() {
                 assert!(
-                    notice.contains(&live_session_required_notice(
-                        &ProviderKind::Claude
-                    )),
+                    notice.contains(&live_session_required_notice(&ProviderKind::Claude)),
                     "{case:?}: {notice}"
                 );
                 assert!(!probes.is_empty(), "{case:?}: main probes the pane");

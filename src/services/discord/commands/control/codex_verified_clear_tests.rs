@@ -227,9 +227,7 @@ fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_out
         clear_persist_failure_tests::seed_backlog(&shared, &provider, channel).await;
         let http = Arc::new(serenity::Http::new(""));
 
-        let fenced = clear_channel_session_state(
-            &http, &shared, &provider, channel, "/clear",
-        );
+        let fenced = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
         let first = fenced
             .await
             .expect("a verified incarnation is cleared like any other");

@@ -341,7 +341,12 @@ fn placed_unproven_pending_recovery_pg() {
                 let http = context.http.clone();
                 crate::services::discord::ready_gateway_for_test(&node.shared, context);
                 if clear {
-                    crate::services::discord::host_defer_gate::tests::map_channel(&node.shared, channel(), "act").await;
+                    crate::services::discord::host_defer_gate::tests::map_channel(
+                        &node.shared,
+                        channel(),
+                        "act",
+                    )
+                    .await;
                     let report = clear_channel_session_state(
                         &http,
                         &node.shared,
@@ -587,7 +592,12 @@ fn codex_placed_pending_clear_requires_the_original_pane_pg() {
         let context = discord_mock::serenity_context(proxy, gateway).await;
         let http = context.http.clone();
         crate::services::discord::ready_gateway_for_test(&node.shared, context);
-        crate::services::discord::host_defer_gate::tests::map_channel(&node.shared, channel(), "act").await;
+        crate::services::discord::host_defer_gate::tests::map_channel(
+            &node.shared,
+            channel(),
+            "act",
+        )
+        .await;
         for (token, state) in [
             ("00000000000000000000000000000000", Pending),
             (nonce, Retired),

@@ -62,7 +62,9 @@ pub(super) fn prepared(
 ) -> Request {
     let bound = super::witness::bound(provider, channel.get(), logical);
     Request {
-        operation, native_session, interrupted_episode,
+        operation,
+        native_session,
+        interrupted_episode,
         desired_revision: chrono::Utc::now().timestamp_millis().max(0) as u64,
         ready: false,
         cut: Some(Cut {
@@ -80,9 +82,15 @@ pub(in crate::services::discord) async fn record_herdr(
     native_session: String,
     interrupted_episode: Option<String>,
 ) -> Result<String, String> {
-    let request = prepared(&shared.provider, channel, &execution.owner.logical_key,
-        uuid::Uuid::new_v4().simple().to_string(), native_session, interrupted_episode,
-        Some(execution.execution_nonce.clone()));
+    let request = prepared(
+        &shared.provider,
+        channel,
+        &execution.owner.logical_key,
+        uuid::Uuid::new_v4().simple().to_string(),
+        native_session,
+        interrupted_episode,
+        Some(execution.execution_nonce.clone()),
+    );
     Ok(record(shared, channel, request).await?.operation)
 }
 

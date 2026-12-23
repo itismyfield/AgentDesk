@@ -117,9 +117,7 @@ async fn resolve_session_key_for_clear(
 
     // Retry once across transient Discord lookup failures so selector cleanup still lands.
     for attempt in 0..2 {
-        if let Some(channel_name) =
-            super::config::fallback_channel_name(http, channel_id).await
-        {
+        if let Some(channel_name) = super::config::fallback_channel_name(http, channel_id).await {
             return Some(build_fallback_session_key_for_clear(
                 &shared.token_hash,
                 provider,
@@ -496,7 +494,8 @@ pub(in crate::services::discord) async fn clear_channel_session_state(
     channel_id: serenity::ChannelId,
     clear_source: &str,
 ) -> anyhow::Result<ClearReport> {
-    clear_channel_session_state_with_audit(http, shared, provider, channel_id, clear_source, None).await
+    clear_channel_session_state_with_audit(http, shared, provider, channel_id, clear_source, None)
+        .await
 }
 
 #[cfg(unix)]
@@ -610,16 +609,9 @@ async fn clear_channel_session_state_with_audit(
         .settle_consents(shared, provider, channel_id, &cleared)
         .await;
     #[cfg(unix)]
-    clear_teardown::resume_fence::set_channel(
-        http,
-        shared,
-        provider,
-        channel_id,
-        &mut report,
-    )
-    .await;
-    let session_key =
-        resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+    clear_teardown::resume_fence::set_channel(http, shared, provider, channel_id, &mut report)
+        .await;
+    let session_key = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
     let previous = super::super::previous_provider_session::for_channel(
         shared,
         provider,
@@ -888,7 +880,6 @@ mod soft_clear_notify_tests {
         assert_eq!(parse_queued_message_id("0"), None);
         assert_eq!(parse_queued_message_id("stale"), None);
     }
-
 }
 
 #[cfg(test)]
@@ -902,7 +893,6 @@ async fn persist_fast_mode_reset_marker(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
-
 ) {
     let Some(token) = shared.http.cached_bot_token.get() else {
         return;

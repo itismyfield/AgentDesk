@@ -6,9 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
-use super::{
-    ClearReport, clear_channel_session_state,
-};
+use super::{ClearReport, clear_channel_session_state};
 use crate::services::discord::{DiscordSession, SharedData, make_shared_data_for_tests};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::test_support::{fail_queue_saves, queue_save_faults};
@@ -75,10 +73,7 @@ async fn clear(
     channel_id: ChannelId,
 ) -> anyhow::Result<ClearReport> {
     let http = Arc::new(serenity::Http::new(""));
-    clear_channel_session_state(
-        &http, shared, provider, channel_id, "/clear",
-    )
-    .await
+    clear_channel_session_state(&http, shared, provider, channel_id, "/clear").await
 }
 
 pub(super) async fn session_state(

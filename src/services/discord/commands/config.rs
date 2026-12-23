@@ -152,7 +152,10 @@ pub(super) async fn fallback_channel_name(
         ));
     }
 
-    super::super::resolve_channel_name(http, channel_id).await.ok().flatten()
+    super::super::resolve_channel_name(http, channel_id)
+        .await
+        .ok()
+        .flatten()
 }
 
 pub(in crate::services::discord) async fn channel_fast_mode_setting(
@@ -416,15 +419,23 @@ pub(in crate::services::discord) fn parse_model_picker_custom_id(
     fallback_channel_id: serenity::ChannelId,
 ) -> Option<(ModelPickerAction, serenity::ChannelId)> {
     use ModelPickerAction::*;
-    [Select, Submit, Reset, Cancel].into_iter().find_map(|action| {
-        let suffix = custom_id.strip_prefix(action.prefix())?;
-        let target = if suffix.is_empty() {
-            fallback_channel_id
-        } else {
-            serenity::ChannelId::new(suffix.strip_prefix(':')?.parse::<std::num::NonZeroU64>().ok()?.get())
-        };
-        Some((action, target))
-    })
+    [Select, Submit, Reset, Cancel]
+        .into_iter()
+        .find_map(|action| {
+            let suffix = custom_id.strip_prefix(action.prefix())?;
+            let target = if suffix.is_empty() {
+                fallback_channel_id
+            } else {
+                serenity::ChannelId::new(
+                    suffix
+                        .strip_prefix(':')?
+                        .parse::<std::num::NonZeroU64>()
+                        .ok()?
+                        .get(),
+                )
+            };
+            Some((action, target))
+        })
 }
 
 pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
@@ -481,10 +492,11 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
 
     let can_reset = override_model.is_some()
         || pending_model.is_some_and(|pending| !is_default_picker_value(pending));
-    let reset_button = serenity::CreateButton::new(ModelPickerAction::Reset.custom_id(target_channel_id))
-        .label(MODEL_PICKER_RESET_LABEL)
-        .style(serenity::ButtonStyle::Secondary)
-        .disabled(!can_reset);
+    let reset_button =
+        serenity::CreateButton::new(ModelPickerAction::Reset.custom_id(target_channel_id))
+            .label(MODEL_PICKER_RESET_LABEL)
+            .style(serenity::ButtonStyle::Secondary)
+            .disabled(!can_reset);
 
     let cancel_button =
         serenity::CreateButton::new(ModelPickerAction::Cancel.custom_id(target_channel_id))
@@ -655,13 +667,28 @@ mod session_override_cluster_characterization_tests {
     fn model_picker_actions_keep_legacy_channel_and_explicit_target() {
         use ModelPickerAction::*;
         let (current, target) = (serenity::ChannelId::new(41), serenity::ChannelId::new(77));
-        for (action, prefix) in [(Select,"agentdesk:model-picker"), (Submit,"agentdesk:model-submit"), (Reset,"agentdesk:model-reset"), (Cancel,"agentdesk:model-cancel")] {
-            assert_eq!(parse_model_picker_custom_id(prefix, current), Some((action,current)));
+        for (action, prefix) in [
+            (Select, "agentdesk:model-picker"),
+            (Submit, "agentdesk:model-submit"),
+            (Reset, "agentdesk:model-reset"),
+            (Cancel, "agentdesk:model-cancel"),
+        ] {
+            assert_eq!(
+                parse_model_picker_custom_id(prefix, current),
+                Some((action, current))
+            );
             let id = action.custom_id(target);
             assert_eq!(id, format!("{prefix}:77"));
-            assert_eq!(parse_model_picker_custom_id(&id,current), Some((action,target)));
+            assert_eq!(
+                parse_model_picker_custom_id(&id, current),
+                Some((action, target))
+            );
         }
-        for value in ["agentdesk:model-reset:", "agentdesk:model-reset:invalid", "agentdesk:model-other"] {
+        for value in [
+            "agentdesk:model-reset:",
+            "agentdesk:model-reset:invalid",
+            "agentdesk:model-other",
+        ] {
             assert_eq!(parse_model_picker_custom_id(value, current), None);
         }
     }

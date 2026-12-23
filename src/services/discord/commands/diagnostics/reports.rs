@@ -38,12 +38,26 @@ async fn fetch_raw_provider_session_id(
 }
 
 fn channel_state(recovering: bool, active: bool, watching: bool) -> &'static str {
-    if recovering { "recovering" } else if active { "working" } else if watching { "watching" } else { "idle" }
+    if recovering {
+        "recovering"
+    } else if active {
+        "working"
+    } else if watching {
+        "watching"
+    } else {
+        "idle"
+    }
 }
 
-fn diagnostic_keys(channel: Option<String>, provider: &ProviderKind, token_hash: &str) -> (Option<String>, Option<String>) {
+fn diagnostic_keys(
+    channel: Option<String>,
+    provider: &ProviderKind,
+    token_hash: &str,
+) -> (Option<String>, Option<String>) {
     let logical = channel.map(|name| provider.build_tmux_session_name(&name));
-    let key = logical.as_deref().map(|name| build_namespaced_session_key(token_hash, provider, name));
+    let key = logical
+        .as_deref()
+        .map(|name| build_namespaced_session_key(token_hash, provider, name));
     (logical, key)
 }
 
@@ -119,7 +133,8 @@ pub(in crate::services::discord) async fn build_health_report(
         compact_path(session_path.unwrap_or_else(|| "(no session)".to_string()));
     let session_id_text = session_id.unwrap_or_else(|| "(none)".to_string());
     let session_id_short = shorten_session_identifier(&session_id_text);
-    let (tmux_session_name, session_key) = diagnostic_keys(session_channel_name, provider, &shared.token_hash);
+    let (tmux_session_name, session_key) =
+        diagnostic_keys(session_channel_name, provider, &shared.token_hash);
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
     let tmux_name = tmux_session_name.as_deref();
     let session_key_text = session_key.as_deref().unwrap_or("(none)");
@@ -196,7 +211,8 @@ pub(in crate::services::discord) async fn build_status_report(
     let active_owner = channel_snapshot.active_request_owner;
     let queued_count = channel_snapshot.queue_depth();
 
-    let (tmux_session_name, session_key) = diagnostic_keys(session_channel_name, provider, &shared.token_hash);
+    let (tmux_session_name, session_key) =
+        diagnostic_keys(session_channel_name, provider, &shared.token_hash);
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
     let tmux_name = tmux_session_name.as_deref();
     let session_key_text = session_key.as_deref().unwrap_or("(none)");
@@ -408,9 +424,9 @@ fn build_queue_report_sync(
 #[cfg(test)]
 mod queue_report_tests {
     use super::*;
-    use crate::services::discord::health::test_support::queued_at_generation;
     use crate::services::discord::commands::control::parse_queued_message_id;
-    use crate::services::turn_orchestrator::{SourceMessageQueuedGeneration};
+    use crate::services::discord::health::test_support::queued_at_generation;
+    use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
     use poise::serenity_prelude::{MessageId, UserId};
 
     fn queued_intervention(message_id: u64) -> Intervention {
@@ -527,18 +543,24 @@ mod queue_report_tests {
             (true, true),
             "{report}"
         );
-        handle.v2_request(|slot| {
-            let snapshot = &mut slot.as_mut().unwrap().snapshot;
-            for id in 1235..=1264 {
-                let mut item = snapshot.items[0].clone();
-                item.message_id = id;
-                snapshot.items.push(item);
-            }
-            Ok(())
-        }).await.unwrap();
+        handle
+            .v2_request(|slot| {
+                let snapshot = &mut slot.as_mut().unwrap().snapshot;
+                for id in 1235..=1264 {
+                    let mut item = snapshot.items[0].clone();
+                    item.message_id = id;
+                    snapshot.items.push(item);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
         let full = build_queue_report(&shared, &provider, channel, false).await;
         assert!(full.contains("In-memory: 31 item(s)"), "{full}");
-        assert!(full.contains("message_id `1234`") && full.contains("`1264`"), "{full}");
+        assert!(
+            full.contains("message_id `1234`") && full.contains("`1264`"),
+            "{full}"
+        );
     }
 }
 

@@ -258,7 +258,10 @@ pub(super) fn complete_text_stop(
 ) {
     crate::services::turn_cancel_finalizer::finalize_turn_cancel(
         crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_text_stop(
-            provider.clone(), channel, source, termination_recorded,
+            provider.clone(),
+            channel,
+            source,
+            termination_recorded,
         ),
     );
     super::text_commands::schedule_text_stop_pending_queue_drain(shared, provider, channel, source);

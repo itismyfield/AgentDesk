@@ -2,10 +2,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::{
-    COMPACT, CompactAdapter, ProviderKind, SharedData, herdr_settings,
-    passthrough_block,
-};
+use super::{COMPACT, CompactAdapter, ProviderKind, SharedData, herdr_settings, passthrough_block};
 use crate::services::claude_tui::input::compact::{Outcome, Target};
 use crate::services::session_host::host_decision::HostDecision;
 
@@ -48,17 +45,9 @@ pub(super) async fn prepare(
         }
         HostDecision::Tmux => {
             if CompactAdapter::for_provider(provider) != Some(CompactAdapter::Claude) {
-                return Err(super::unsupported_notice(
-                    provider,
-                ));
+                return Err(super::unsupported_notice(provider));
             }
-            if let Some(reason) = passthrough_block(
-                shared,
-                provider,
-                channel.get(),
-                logical,
-            )
-            .await
+            if let Some(reason) = passthrough_block(shared, provider, channel.get(), logical).await
             {
                 return Err(reason);
             }
@@ -99,9 +88,7 @@ impl Approved {
                 (Some(CompactAdapter::Codex), Target::Herdr(pane)) => {
                     crate::services::codex_tui::input::compact::send(pane, &self.logical, &current)
                 }
-                _ => Outcome::Refused(super::unsupported_notice(
-                    &self.provider,
-                )),
+                _ => Outcome::Refused(super::unsupported_notice(&self.provider)),
             }
         })
         .await

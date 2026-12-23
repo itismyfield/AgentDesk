@@ -4633,8 +4633,6 @@ mod no_ttl_evict_tests {
         );
     }
 
-
-
     /// #4260 dual r1 (codex#2 = opus#1): provenance separation. Capacity
     /// eviction (head + requeue tail) is `Overflow`; the benign producers —
     /// cancel, and by extension the Clear full drain / active-source purge

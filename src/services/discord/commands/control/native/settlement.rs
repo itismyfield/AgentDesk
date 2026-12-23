@@ -1,8 +1,6 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedRecord, HostedState,
-};
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult,
@@ -208,9 +206,7 @@ pub(super) async fn commit_verified_clear_host(
     ack(&mut state, ClearAck::MemoryApplied).await
 }
 
-fn exact_audit_target(
-    fence: &ClearFence,
-) -> Result<Option<(i64, Option<&str>)>, String> {
+fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>, String> {
     let row = match &fence.selector {
         SelectorExpectation::Captured(value) => Some(
             value["session_row_id"]
@@ -221,9 +217,9 @@ fn exact_audit_target(
         SelectorExpectation::VerifiedAbsent => None,
     };
     if fence
-            .host
-            .as_ref()
-            .is_some_and(|host| Some(host.row) != row)
+        .host
+        .as_ref()
+        .is_some_and(|host| Some(host.row) != row)
     {
         return Err("native clear target differs from the authorized session".into());
     }
@@ -290,13 +286,11 @@ async fn settle(
         }
         let lookup = canonical_host(shared, pool, channel).await;
         let selected = match &lookup {
-            HostedLookup::Found(row) => {
-                match &row.record {
-                    HostedRecord::Known(host) => Some(host),
-                    HostedRecord::Legacy => None,
-                    HostedRecord::Unknown(_) => return Err("native clear host unknown".into()),
-                }
-            }
+            HostedLookup::Found(row) => match &row.record {
+                HostedRecord::Known(host) => Some(host),
+                HostedRecord::Legacy => None,
+                HostedRecord::Unknown(_) => return Err("native clear host unknown".into()),
+            },
             HostedLookup::Missing => None,
             _ => return Err("native clear selector read unconfirmed".into()),
         };

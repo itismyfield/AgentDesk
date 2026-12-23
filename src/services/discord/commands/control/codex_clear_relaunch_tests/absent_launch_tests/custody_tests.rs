@@ -169,9 +169,7 @@ fn custody_path(fixture: &CanaryFixture, key: &str) -> PathBuf {
 
 fn assert_effects_absent(calls: &[String]) {
     assert!(
-        calls.iter().all(|call| {
-            !tmux_effect(call)
-        }),
+        calls.iter().all(|call| { !tmux_effect(call) }),
         "custody refusal produced an effect: {calls:?}",
     );
     assert!(

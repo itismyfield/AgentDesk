@@ -613,19 +613,52 @@ async fn session_catalog_fixture(network: Network, slow: bool, hosted: bool) {
     )
     .await
     .unwrap();
-    let _hosts = hosted.then(|| crate::config::session_hosts::force_for_test(
-        Some("resume-autocomplete-node"), &[(discord_mock::CHANNEL_ID, "resume-autocomplete-node")],
-    ));
+    let _hosts = hosted.then(|| {
+        crate::config::session_hosts::force_for_test(
+            Some("resume-autocomplete-node"),
+            &[(discord_mock::CHANNEL_ID, "resume-autocomplete-node")],
+        )
+    });
     if hosted {
         crate::services::discord::inflight::seed_session_row_hashed(
-            &pool, &key, discord_mock::CHANNEL_ID, &data.shared.token_hash, None,
-        ).await;
+            &pool,
+            &key,
+            discord_mock::CHANNEL_ID,
+            &data.shared.token_hash,
+            None,
+        )
+        .await;
         sqlx::query("UPDATE sessions SET cwd = $2, status = 'disconnected' WHERE session_key = $1")
-            .bind(&key).bind(cwd.to_str().unwrap()).execute(&pool).await.unwrap();
+            .bind(&key)
+            .bind(cwd.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
         data.shared.core.lock().await.sessions.clear();
         let channel = ChannelId::new(discord_mock::CHANNEL_ID);
-        assert!(crate::services::discord::adk_session::build_adk_session_key(&data.shared, channel, &data.provider, None).await.is_none());
-        assert_eq!(crate::services::discord::session_locator::current_row(&pool, &data.shared.token_hash, &data.provider, channel.get()).await.unwrap().unwrap().1, key);
+        assert!(
+            crate::services::discord::adk_session::build_adk_session_key(
+                &data.shared,
+                channel,
+                &data.provider,
+                None
+            )
+            .await
+            .is_none()
+        );
+        assert_eq!(
+            crate::services::discord::session_locator::current_row(
+                &pool,
+                &data.shared.token_hash,
+                &data.provider,
+                channel.get()
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .1,
+            key
+        );
     } else {
         sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, cwd) VALUES ($1, 'claude', 'disconnected', $2, $3)")
                 .bind(key).bind(discord_mock::CHANNEL_ID.to_string()).bind(cwd.to_str().unwrap())

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, Error};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::{Intervention};
+use crate::services::turn_orchestrator::Intervention;
 
 #[derive(Clone)]
 struct ActionProxyState {
@@ -133,7 +133,10 @@ impl ActionTransport {
     }
 
     pub(super) fn initial_contents(&self) -> Vec<String> {
-        self.replies.lock().unwrap().iter()
+        self.replies
+            .lock()
+            .unwrap()
+            .iter()
             .filter(|reply| reply["type"] == 4)
             .filter_map(|reply| reply["data"]["content"].as_str().map(str::to_string))
             .collect()

@@ -312,7 +312,11 @@ pub(super) async fn assert_bridge_once(
     api: &crate::services::discord::admin_host_guard::tests::Recorder,
     phase: &str,
 ) {
-    let sent = wait_completed_response(api, &format!("{phase}: the actual provider bridge produced no completed response")).await;
+    let sent = wait_completed_response(
+        api,
+        &format!("{phase}: the actual provider bridge produced no completed response"),
+    )
+    .await;
     super::super::super::assert_one_completed_response(&sent);
 }
 
@@ -508,7 +512,11 @@ async fn missing_proof_holds(evidence: Evidence) {
         old_state.assert_preserved();
     }
     assert_eq!(old_io.stats(), Default::default());
-    assert!(fixture.fake.take_calls().iter().all(|call| {
-        !tmux_effect(call)
-    }));
+    assert!(
+        fixture
+            .fake
+            .take_calls()
+            .iter()
+            .all(|call| { !tmux_effect(call) })
+    );
 }

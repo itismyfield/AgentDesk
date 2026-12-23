@@ -33,7 +33,9 @@ pub(in crate::services::discord) async fn set_channel(
         report.fail("provider_resume_fence", "postgres pool unavailable");
         return;
     };
-    let Some(key) = super::super::resolve_session_key_for_clear(http, shared, channel, provider).await else {
+    let Some(key) =
+        super::super::resolve_session_key_for_clear(http, shared, channel, provider).await
+    else {
         report.fail(
             "provider_resume_fence",
             "no session key resolved for the channel",

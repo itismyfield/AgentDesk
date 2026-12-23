@@ -19,9 +19,7 @@ use crate::services::discord::krx_session_host_test_host::herdr_termination_rig 
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData, inflight, queue_persistence_context};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{
-    Intervention, load_channel_pending_queue_for_tests,
-};
+use crate::services::turn_orchestrator::{Intervention, load_channel_pending_queue_for_tests};
 
 const CHANNEL: u64 = 6_772_301;
 const AUTH: &str = "c2-clear-overlap";

@@ -117,7 +117,10 @@ pub(in crate::services::discord) async fn restart(
                 provider,
                 channel,
                 &tmux,
-                operation.clone(), native_session.clone(), Some(episode.into()), None,
+                operation.clone(),
+                native_session.clone(),
+                Some(episode.into()),
+                None,
             );
             if let Err(reason) = record(shared, channel, request).await {
                 return Restart::Kept(format!(
@@ -172,18 +175,18 @@ pub(in crate::services::discord) async fn restart(
 
 impl From<Step> for Restart {
     fn from(step: Step) -> Self {
-    match step {
-        Step::Admitted { told } => Restart::Restarted {
-            continues: true,
-            told,
-        },
-        Step::Admitting => Restart::Admitting,
-        Step::Unproven(reason) => Restart::Unfinished(format!(
-            "옛 TUI의 종료 지점을 아직 기록하지 못했습니다({reason}). 기록되는 대로 이어갑니다"
-        )),
-        Step::Cancelled => Restart::Unfinished("자동 이어하기가 취소되었습니다".into()),
-        Step::Refused(reason) => Restart::Unfinished(reason),
-    }
+        match step {
+            Step::Admitted { told } => Restart::Restarted {
+                continues: true,
+                told,
+            },
+            Step::Admitting => Restart::Admitting,
+            Step::Unproven(reason) => Restart::Unfinished(format!(
+                "옛 TUI의 종료 지점을 아직 기록하지 못했습니다({reason}). 기록되는 대로 이어갑니다"
+            )),
+            Step::Cancelled => Restart::Unfinished("자동 이어하기가 취소되었습니다".into()),
+            Step::Refused(reason) => Restart::Unfinished(reason),
+        }
     }
 }
 

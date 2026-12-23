@@ -413,7 +413,11 @@ async fn deferred_report(
             json!([{"name":"skill","type":3,"value":report}]),
         )
     } else {
-        (if health { cmd_health() } else { cmd_status() }, report, json!([]))
+        (
+            if health { cmd_health() } else { cmd_status() },
+            report,
+            json!([]),
+        )
     };
     assert!(
         invoke_real_slash_action_with_options(
@@ -461,7 +465,7 @@ async fn status_defers_before_stored_pane_cwd_failure_pg() {
     let _registry = rig.registry_on_this_thread();
     let (data, _context) = stored_status_data(&pool, channel, &rig).await;
     rig.answer("pane.get", serde_json::json!({"type": "pane_info"}));
-    for (via_skill, health) in [(false,false),(true,false),(false,true),(true,true)] {
+    for (via_skill, health) in [(false, false), (true, false), (false, true), (true, true)] {
         let before = rig.requests().len();
         let reads_at_ack = Arc::new(OnceLock::new());
         let observed = reads_at_ack.clone();
@@ -485,7 +489,11 @@ async fn status_defers_before_stored_pane_cwd_failure_pg() {
             "{requests:?}"
         );
         assert!(status.contains("- tmux: `alive`"), "{status}");
-        if health { assert!(status.contains("**AgentDesk Health**"), "{status}"); } else { assert!(status.contains("- cwd: `/cached`"), "{status}"); }
+        if health {
+            assert!(status.contains("**AgentDesk Health**"), "{status}");
+        } else {
+            assert!(status.contains("- cwd: `/cached`"), "{status}");
+        }
     }
     db.drop().await;
 }

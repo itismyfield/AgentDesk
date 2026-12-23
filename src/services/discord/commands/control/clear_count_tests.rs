@@ -10,8 +10,8 @@ use super::super::{ClearReport, clear_channel_session_state};
 use crate::services::discord::{SharedData, make_shared_data_for_tests};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{
-    ActiveTurnKind, ChannelMailboxRegistry, Intervention,
-    QueuePersistenceContext, TurnAdmissionOrder, save_channel_pending_dispatch_marker,
+    ActiveTurnKind, ChannelMailboxRegistry, Intervention, QueuePersistenceContext,
+    TurnAdmissionOrder, save_channel_pending_dispatch_marker,
 };
 
 const PROVIDER: ProviderKind = ProviderKind::Claude;

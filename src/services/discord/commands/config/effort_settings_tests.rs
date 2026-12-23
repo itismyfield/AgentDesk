@@ -116,7 +116,8 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
              "supported_reasoning_levels": [{"effort":"low"},{"effort":"high"},{"effort":"max"}]}
         ]
     })).unwrap()).unwrap();
-    let _restore = crate::services::discord::health::test_support::HostingConfig::tui(&["claude", "codex"]);
+    let _restore =
+        crate::services::discord::health::test_support::HostingConfig::tui(&["claude", "codex"]);
     let shared = make_shared_data_for_tests();
     check(&shared, serenity::ChannelId::new(8109101), &home);
 }

@@ -226,7 +226,9 @@ async fn restart(
         };
         return (done, Some(saved));
     }
-    let restart = tmux::advance(shared, provider, channel, &operation).await.into();
+    let restart = tmux::advance(shared, provider, channel, &operation)
+        .await
+        .into();
     (restart, Some(saved))
 }
 

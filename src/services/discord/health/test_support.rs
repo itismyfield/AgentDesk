@@ -140,14 +140,23 @@ pub(in crate::services::discord) fn isolated_runtime_root() -> (
 }
 
 pub(in crate::services::discord) fn queued(message_id: u64) -> Intervention {
-    queued_at_generation(message_id, crate::services::discord::runtime_store::load_generation())
+    queued_at_generation(
+        message_id,
+        crate::services::discord::runtime_store::load_generation(),
+    )
 }
 
 pub(in crate::services::discord) fn queued_for_process(message_id: u64) -> Intervention {
-    queued_at_generation(message_id, crate::services::discord::runtime_store::process_generation())
+    queued_at_generation(
+        message_id,
+        crate::services::discord::runtime_store::process_generation(),
+    )
 }
 
-pub(in crate::services::discord) fn queued_at_generation(message_id: u64, generation: u64) -> Intervention {
+pub(in crate::services::discord) fn queued_at_generation(
+    message_id: u64,
+    generation: u64,
+) -> Intervention {
     Intervention {
         author_id: UserId::new(7),
         author_is_bot: false,
@@ -350,10 +359,13 @@ impl HostingConfig {
     pub(in crate::services::discord) fn tui(providers: &[&str]) -> Self {
         let mut config = crate::config::Config::default();
         for provider in providers {
-            config.providers.insert((*provider).into(), crate::config::ProviderConfig {
-                tui_hosting: Some(true),
-                ..Default::default()
-            });
+            config.providers.insert(
+                (*provider).into(),
+                crate::config::ProviderConfig {
+                    tui_hosting: Some(true),
+                    ..Default::default()
+                },
+            );
         }
         crate::services::provider_hosting::install_provider_hosting_config(&config);
         Self
@@ -362,6 +374,8 @@ impl HostingConfig {
 
 impl Drop for HostingConfig {
     fn drop(&mut self) {
-        crate::services::provider_hosting::install_provider_hosting_config(&crate::config::Config::default());
+        crate::services::provider_hosting::install_provider_hosting_config(
+            &crate::config::Config::default(),
+        );
     }
 }
