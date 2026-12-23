@@ -183,9 +183,6 @@ pub(crate) struct DoctorArgs {
     /// Allow doctor --fix to restart the dcserver service
     #[arg(long)]
     pub(crate) allow_restart: bool,
-    /// Allow doctor --fix to run SQLite schema repair and remove stale SQLite cache files
-    #[arg(long)]
-    pub(crate) repair_sqlite_cache: bool,
     /// Allow sending configured auth tokens to a non-loopback AGENTDESK_API_URL
     #[arg(long)]
     pub(crate) allow_remote: bool,

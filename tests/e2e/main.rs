@@ -295,7 +295,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     "mode":"user_default","execution_node":"single-node","socket_path":r.join("home/.config/herdr/herdr.sock"),"herdr_session":"default"
                 }}}},
                 "github":{"repos":[],"sync_interval_minutes":0},
-                "data":{"dir":r.join("data"),"db_name":"test.sqlite"},"database":{"enabled":true}
+                "data":{"dir":r.join("data")},"database":{"enabled":true}
             });
             if kind == "antigravity" {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);

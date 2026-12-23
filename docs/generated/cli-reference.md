@@ -580,7 +580,6 @@ Usage: `agentdesk doctor [OPTIONS]`
 |---|---|---|---|
 | `--fix` | flag |  | Apply safe local repairs before running diagnostics |
 | `--allow-restart` | flag |  | Allow doctor --fix to restart the dcserver service |
-| `--repair-sqlite-cache` | flag |  | Allow doctor --fix to run SQLite schema repair and remove stale SQLite cache files |
 | `--allow-remote` | flag |  | Allow sending configured auth tokens to a non-loopback AGENTDESK_API_URL |
 | `--profile <PROFILE>` | `quick`, `deep`, `security` |  | Restrict checks to a profile |
 
