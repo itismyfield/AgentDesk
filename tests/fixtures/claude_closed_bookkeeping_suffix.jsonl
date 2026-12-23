@@ -1,0 +1,10 @@
+{"type":"system","subtype":"turn_duration","durationMs":43}
+{"type":"last-prompt"}
+{"type":"ai-title"}
+{"type":"mode"}
+{"type":"permission-mode"}
+{"type":"session-owner"}
+{"type":"atis-latch"}
+{"type":"bridge-session"}
+{"type":"api-request-route"}
+{"type":"future-bookkeeping-row"}
