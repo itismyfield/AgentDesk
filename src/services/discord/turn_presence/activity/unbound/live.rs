@@ -762,12 +762,12 @@ impl Quiet {
             } else {
                 publication::channel_digest_unchanged(pool, wake, now, keys, expected).await
             };
+            let endpoint = &stamp.route.endpoint;
             if let Some((at, generation)) = sample
                 && session_host::thread_host::reattach_route_is_current(id, provider, &stamp.route)
+                && let Some(name) =
+                    herdr_bound::admitted_at(shared, provider, channel, &stamp.found, endpoint)
             {
-                let endpoint = &stamp.route.endpoint;
-                let name =
-                    herdr_bound::admitted_at(shared, provider, channel, &stamp.found, endpoint)?;
                 (stamp.at, stamp.generation) = (at, generation);
                 lock(&self.herdr).insert(id, stamp);
                 return Some(name);

@@ -214,6 +214,12 @@ pub fn reconnect_restarted_herdr_forced(shared: &Arc<SharedData>, provider: &Pro
     reconnect_pass(shared, provider, &pass_store(), true);
 }
 
+fn has_herdr_execution(channel: u64, provider: &ProviderKind) -> bool {
+    thread_host::execution_for(channel, provider)
+        .endpoint()
+        .is_some()
+}
+
 fn reconnect_pass(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
@@ -244,6 +250,9 @@ fn reconnect_pass(
     let wake = subscribe(pool, Topic::PresenceUnbound);
     let root = crate::config::runtime_root();
     let endpoints = herdr_endpoints();
+    let reusable = |id, record: &HostedExecution, result| {
+        has_herdr_execution(id, provider) && admission(id, record) == Some(result)
+    };
     let previous = with_pass(store, |pass| pass.quiet.remove(&codex));
     if !force
         && let Some(q) = previous
@@ -254,7 +263,7 @@ fn reconnect_pass(
         && q.wake.unchanged()
         && q.admitted.iter().all(|(id, record, route, result)| {
             thread_host::reattach_route_is_current(*id, provider, route)
-                && admission(*id, record) == Some(*result)
+                && reusable(*id, record, *result)
         })
     {
         with_pass(store, |pass| pass.quiet.insert(codex, q));
@@ -362,10 +371,7 @@ fn reconnect_pass(
                     && record.owner.channel_id.parse::<u64>().is_ok_and(|channel| {
                         match seen.reconnect {
                             Reconnect::Published | Reconnect::AwaitingOwnClear => {
-                                thread_host::execution_for(channel, provider)
-                                    .endpoint()
-                                    .is_some()
-                                    && admission(channel, record) == Some(seen.reconnect)
+                                reusable(channel, record, seen.reconnect)
                             }
                             Reconnect::OutsideScope if channel != 0 => {
                                 !route_unknown(channel)
@@ -744,10 +750,7 @@ async fn reconnect_row(
     let ready = matches!(result, Reconnect::Published | Reconnect::AwaitingOwnClear);
     let wake = settle_old
         && ready
-        && (already_admitted.is_none()
-            || thread_host::execution_for(id, &shared.provider)
-                .endpoint()
-                .is_none());
+        && (already_admitted.is_none() || !has_herdr_execution(id, &shared.provider));
     if ready && !scope.publish(pool, row, record, result).await {
         if already_admitted.is_none() {
             crate::services::tui_prompt_dedupe::rollback_herdr_reconnect(
@@ -881,9 +884,7 @@ pub async fn first_input_hold(
         return Some(FirstInputHold::Reconnect);
     }
     if let Some(ready) = scope.ready(record) {
-        return (thread_host::execution_for(channel.get(), provider)
-            .endpoint()
-            .is_none()
+        return (!has_herdr_execution(channel.get(), provider)
             && !scope.publish(pool, &row, record, ready).await)
             .then_some(FirstInputHold::Reconnect);
     }
