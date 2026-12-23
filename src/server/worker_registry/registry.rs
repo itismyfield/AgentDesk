@@ -14,7 +14,7 @@ async fn protected_transcript_ids(
         wait,
         crate::db::dispatched_sessions::load_transcript_retained_session_ids_pg(
             &pool,
-            transcript_cleanup::MAX_AGE,
+            transcript_cleanup::MAX_IDLE,
         ),
     )
     .await
