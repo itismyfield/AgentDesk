@@ -711,6 +711,53 @@ mod tests {
     }
 
     #[test]
+    fn old_agy_build_hardlinks_only_unlink_conversation_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let brain = home.join(".gemini/antigravity-acp/brain");
+        let dir = brain.join(Uuid::new_v4().to_string());
+        let nested = dir.join("target");
+        fs::create_dir_all(&nested).unwrap();
+        let external = home.join("outside");
+        fs::write(&external, b"outside stays").unwrap();
+        fs::hard_link(&external, dir.join("external-a")).unwrap();
+        fs::hard_link(&external, nested.join("external-b")).unwrap();
+        let internal = dir.join("internal");
+        fs::write(&internal, b"inside").unwrap();
+        fs::hard_link(&internal, nested.join("internal-link")).unwrap();
+        let now = SystemTime::now();
+        for path in [&external, &internal, &nested, &dir] {
+            stamp(path, now - Duration::from_secs(31 * 86_400));
+        }
+        let report = cleanup(&home, now, || false, || both(TranscriptProtection::default()));
+        assert!(!dir.exists(), "old conversation with hardlinks still exists");
+        assert_eq!(fs::read(&external).unwrap(), b"outside stays");
+        assert_eq!(fs::metadata(external).unwrap().nlink(), 1);
+        assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (1, 6));
+    }
+
+    #[test]
+    fn new_hardlink_after_scan_preserves_the_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let dir = home.join(".gemini/antigravity-cli/brain").join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let leaf = dir.join("artifact");
+        fs::write(&leaf, b"data").unwrap();
+        let now = SystemTime::now();
+        for path in [&leaf, &dir] {
+            stamp(path, now - Duration::from_secs(31 * 86_400));
+        }
+        let external = home.join("added-link");
+        let report = cleanup(&home, now, || false, || {
+            fs::hard_link(&leaf, &external).unwrap();
+            both(TranscriptProtection::default())
+        });
+        assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (0, 0));
+        assert_eq!(fs::read(leaf).unwrap(), fs::read(external).unwrap());
+    }
+
+    #[test]
     fn a_shared_directory_cannot_authorize_transcript_removal() {
         use std::os::unix::fs::PermissionsExt;
 
