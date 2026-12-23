@@ -258,7 +258,6 @@ pub struct LedgerState {
     /// The initial anchor: no post of this writer can precede it.
     floor: u64,
     posted: HashSet<u64>,
-    pub(crate) thought_translations: HashMap<u64, Box<str>>,
     next_serial: u64,
     open_serial: Option<u64>,
     pieces: BTreeMap<u64, PieceRecord>,
@@ -547,10 +546,6 @@ impl LedgerState {
                         && p.piece_index == seen.piece_index
                         && p.outcome == Some(PieceOutcome::Posted(seen.msg_id))
                 }) || payload.is_empty()
-                    || self
-                        .thought_translations
-                        .insert(seen.serial, payload.into())
-                        .is_some()
                 {
                     self.violate("invalid thought translation".into());
                 }

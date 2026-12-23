@@ -84,7 +84,6 @@ impl Thoughts {
             let Some(endpoint) = translate::configured_endpoint() else {
                 return false;
             };
-            let stored = ledger.thought_translations.get(&serial).cloned();
             let tx = self.edits.get_or_insert_with(unbounded_channel).0.clone();
             let port = writer.port.clone();
             let original = std::mem::take(source);
@@ -104,10 +103,7 @@ impl Thoughts {
                     if !visible().await {
                         return None;
                     }
-                    let translated = match stored {
-                        Some(text) => text.into(),
-                        None => translate::translate_thought(endpoint, &original).await?,
-                    };
+                    let translated = translate::translate_thought(endpoint, &original).await?;
                     visible().await.then_some(translated)
                 };
                 if let Some(translated) =

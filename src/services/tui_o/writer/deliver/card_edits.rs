@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::tui_o::store::ledger::{
+    PostConfirmation,
     exclusion_reason::{OUTPUT_EXPIRED, STALE_BACKLOG},
     tool_cards::CardEntry,
 };
@@ -58,23 +59,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             {
                 return false;
             }
-            if !ledger.thought_translations.contains_key(&serial) {
-                let seen = super::super::super::store::ledger::PostConfirmation::readback(
-                    serial,
-                    p,
-                    id,
-                    self.port.bot_id(),
-                    &original,
-                );
-                if self
-                    .record(LedgerEntry::ThoughtTranslation {
-                        seen: Box::new(seen),
-                        payload: content.clone(),
-                    })
-                    .is_err()
-                {
-                    return false;
-                }
+            let seen = PostConfirmation::readback(serial, p, id, self.port.bot_id(), &original);
+            if self
+                .record(LedgerEntry::ThoughtTranslation {
+                    seen: Box::new(seen),
+                    payload: content.clone(),
+                })
+                .is_err()
+            {
+                return false;
             }
         }
         let origin = self.store.ledger().output_origin(serial).cloned();

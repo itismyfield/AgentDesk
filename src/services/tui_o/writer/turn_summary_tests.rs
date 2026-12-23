@@ -230,3 +230,266 @@ fn only_the_first_turn_after_a_context_restore_reports_its_pair_count() {
     assert!(turn("first", 10).ends_with(line));
     assert!(!turn("second", 20).contains("최근 대화"));
 }
+
+#[cfg(unix)]
+mod public_translations {
+    use super::*;
+    use crate::services::tui_o::shadow::THINKING_LABEL;
+    use crate::services::tui_o::store::delivery_evidence;
+    use crate::services::tui_o::writer::{
+        deliver::Step,
+        test_support::{BOT, Harness, Reply, Writer},
+        translate::tests::serve,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use axum::{Json, Router, http::StatusCode, routing::post};
+    use std::sync::atomic::Ordering;
+    use tokio::sync::{mpsc, oneshot};
+    use tokio::time::Instant;
+
+    const EN: &str = "Checking the status of the current request.";
+    const KO: &str = "현재 요청의 상태를 확인합니다.";
+    type Response = oneshot::Sender<Result<Json<Value>, StatusCode>>;
+
+    fn install(endpoint: Option<String>) {
+        let mut config = crate::config::Config::default();
+        config.agy_acp.thinking_translate_endpoint = endpoint;
+        crate::config_live_reload::install(config);
+    }
+
+    async fn translator() -> (
+        mpsc::UnboundedReceiver<(String, Response)>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (url, server) = serve(Router::new().route(
+            "/completion",
+            post(move |Json(request): Json<Value>| {
+                let tx = tx.clone();
+                async move {
+                    let (reply, result) = oneshot::channel();
+                    tx.send((request["prompt"].as_str().unwrap().to_owned(), reply))
+                        .unwrap();
+                    result.await.unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE))
+                }
+            }),
+        ))
+        .await;
+        install(Some(url));
+        (rx, server)
+    }
+
+    fn visible(provider: ShadowProvider, id: &str, thought: bool) -> CapturedRecord {
+        let body = if thought {
+            EN
+        } else {
+            "A regular public answer that must not be translated."
+        };
+        record(match provider {
+            ShadowProvider::Claude => {
+                json!({"type":"assistant","uuid":id,"apiBlockIndex":0,"message":{"id":id,"content":[
+                    if thought { json!({"type":"thinking","thinking":body}) } else { json!({"type":"text","text":body}) }
+                ]}})
+            }
+            _ => {
+                json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","id":id,"content":[{"type":"output_text","text":if thought {format!("{THINKING_LABEL}{body}")} else {body.into()} }]}})
+            }
+        })
+    }
+
+    fn begin(provider: ShadowProvider, writer: &mut Writer) -> UnitDeriver {
+        let run = writer.store().ledger();
+        let mut deriver = enabled(
+            provider,
+            SummaryInputs {
+                turn_marks: run.summary_turn_marks(),
+                disposed: run.disposed_unit_hashes(),
+                context_window: None,
+            },
+        );
+        if provider == ShadowProvider::Codex {
+            deriver.derive(&event("task_started", Some("turn"), None));
+        }
+        deriver
+    }
+
+    async fn deliver(
+        derive: &mut UnitDeriver,
+        writer: &mut Writer,
+        row: &CapturedRecord,
+    ) -> Vec<Derived> {
+        let work = derive.derive(row);
+        for piece in &work {
+            assert_eq!(writer.deliver(piece).await, Step::Done);
+        }
+        derive
+            .summary
+            .as_mut()
+            .unwrap()
+            .translate_thoughts(writer)
+            .await;
+        work
+    }
+
+    #[tokio::test]
+    async fn a_visible_native_thought_is_edited_once_and_restarts_without_an_english_repost() {
+        let _config = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let (mut requests, server) = translator().await;
+        for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+            let h = Harness::new();
+            h.gate.acquired();
+            h.port.use_fast_settlement();
+            h.port
+                .replies
+                .lock()
+                .unwrap()
+                .push_back(Reply::CreatedUnseen);
+            let mut writer = h.writer();
+            let mut derive = begin(provider, &mut writer);
+            let row = visible(provider, "public-thought", true);
+            let work = deliver(&mut derive, &mut writer, &row).await;
+            let key = pieces(&work)[0].unit_key.clone();
+            let (prompt, release) = await_within(requests.recv(), WAIT_CAP).await.unwrap();
+            assert!(prompt.contains(EN));
+            let message = h.port.history.lock().unwrap()[0].id;
+            deliver(
+                &mut derive,
+                &mut writer,
+                &visible(provider, "progress", false),
+            )
+            .await;
+            assert_eq!(h.port.posts().len(), 2);
+            assert!(h.port.edits.lock().unwrap().is_empty());
+            release.send(Ok(Json(json!({"content":KO})))).unwrap();
+            poll_within(
+                async || {
+                    derive
+                        .summary
+                        .as_mut()
+                        .unwrap()
+                        .translate_thoughts(&mut writer)
+                        .await;
+                    (!h.port.edits.lock().unwrap().is_empty())
+                        .then_some(())
+                        .ok_or_else(|| "no edit".into())
+                },
+                WAIT_CAP,
+                "same-message translation",
+            )
+            .await
+            .unwrap();
+            let expected = format!("{THINKING_LABEL}{KO}");
+            assert_eq!(
+                *h.port.edits.lock().unwrap(),
+                vec![(message, expected.clone())]
+            );
+            drop((derive, writer));
+            let mut writer = h.writer();
+            assert_eq!(writer.store().ledger().violation(), None);
+            let evidence = delivery_evidence::local(
+                h._runtime.path(),
+                h.channel_id,
+                &[(key.clone(), 0)],
+                Instant::now() + WAIT_CAP,
+            )
+            .unwrap();
+            assert_eq!(evidence.confirmed_post(&key, 0, BOT), Some(message));
+            let mut replay = begin(provider, &mut writer);
+            deliver(&mut replay, &mut writer, &row).await;
+            deliver(
+                &mut replay,
+                &mut writer,
+                &visible(provider, "progress", false),
+            )
+            .await;
+            assert_eq!(h.port.posts().len(), 2);
+            assert_eq!(h.port.history.lock().unwrap()[0].content, expected);
+            assert_eq!(h.port.edits.lock().unwrap().len(), 1);
+            assert!(requests.try_recv().is_err());
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn disabled_slow_and_failed_translation_do_not_hold_native_output() {
+        let _config = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+            for mode in ["off", "late", "failed"] {
+                let (mut requests, server) = translator().await;
+                if mode == "off" {
+                    install(None);
+                }
+                let h = Harness::new();
+                h.gate.acquired();
+                let mut writer = h.writer();
+                let mut derive = begin(provider, &mut writer).with_tool_cards(
+                    crate::services::tui_o::writer::pieces::ToolCardInputs {
+                        known: Default::default(),
+                        recorded_cards: Default::default(),
+                        switch: std::sync::Arc::new(|| true),
+                    },
+                );
+                deliver(
+                    &mut derive,
+                    &mut writer,
+                    &visible(provider, "thought", true),
+                )
+                .await;
+                let mut reply = if mode == "off" {
+                    assert_eq!(h.port.message_reads.load(Ordering::SeqCst), 0);
+                    None
+                } else {
+                    Some(await_within(requests.recv(), WAIT_CAP).await.unwrap().1)
+                };
+                if mode == "failed" {
+                    reply
+                        .take()
+                        .unwrap()
+                        .send(Err(StatusCode::SERVICE_UNAVAILABLE))
+                        .unwrap();
+                }
+                let tool = record(match provider {
+                    ShadowProvider::Claude => {
+                        json!({"type":"assistant","uuid":"tool-row","apiBlockIndex":0,"message":{"id":"tool-row","content":[{"type":"tool_use","id":"tool-a","name":"Read","input":{"file_path":"notes"}}]}})
+                    }
+                    _ => {
+                        json!({"type":"response_item","payload":{"type":"function_call","id":"tool-row","call_id":"tool-a","name":"functions.exec_command","arguments":"{}"}})
+                    }
+                });
+                deliver(&mut derive, &mut writer, &tool).await;
+                deliver(
+                    &mut derive,
+                    &mut writer,
+                    &visible(provider, "ordinary", false),
+                )
+                .await;
+                let end = if provider == ShadowProvider::Claude {
+                    record(json!({"type":"result","is_error":false}))
+                } else {
+                    event("task_complete", Some("turn"), None)
+                };
+                let output = deliver(&mut derive, &mut writer, &end).await;
+                assert_eq!(summaries(&output).len(), 1);
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(Json(json!({"content":KO}))));
+                }
+                tokio::task::yield_now().await;
+                derive
+                    .summary
+                    .as_mut()
+                    .unwrap()
+                    .translate_thoughts(&mut writer)
+                    .await;
+                assert!(requests.try_recv().is_err());
+                assert!(h.port.edits.lock().unwrap().is_empty());
+                assert_eq!(h.port.posts()[0], format!("{THINKING_LABEL}{EN}"));
+                assert_eq!(h.port.posts().len(), 4);
+                server.abort();
+            }
+        }
+    }
+}
