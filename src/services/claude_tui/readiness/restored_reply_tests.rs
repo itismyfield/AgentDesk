@@ -126,3 +126,18 @@ fn restored_reply_recovers_without_start_or_new_activity_and_reserves_once() {
     reservation.not_sent();
     assert!(candidate(&r).is_some());
 }
+
+#[test]
+fn pinned_reply_survives_unknown_rows_after_restart_but_not_streaming() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = pinned();
+    for line in include_str!("../../../../tests/fixtures/claude_closed_bookkeeping_suffix.jsonl").lines() {
+        r.append(serde_json::from_str(line).unwrap());
+    }
+    daemon_restart(&r.session);
+    let recovered = candidate(&r).expect("the pinned reply survives the bookkeeping tail");
+    assert!(recovered.origin == ProofOrigin::RestoredReply);
+    r.assistant("not finished");
+    r.append(json!({"type":"future-bookkeeping-row"}));
+    assert!(candidate(&r).is_none());
+}

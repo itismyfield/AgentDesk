@@ -164,7 +164,7 @@ fn idle_compaction_tail_does_not_cross_an_old_terminal_or_unknown_record() {
         json!({"type":"result","result":"old result"}),
         json!({"type":"system","subtype":"turn_duration"}),
         json!({"type":"system","subtype":"stop_hook_summary"}),
-        json!({"type":"future-record"}),
+        json!({"type":"api-request"}),
         json!({"type":"attachment","attachment":{"type":"future-attachment"}}),
     ] {
         let mut records = vec![end_turn(), barrier.clone()];
