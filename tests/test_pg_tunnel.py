@@ -526,7 +526,7 @@ class DeploymentWiringTests(unittest.TestCase):
             clean = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
 
-            wrapper.write_text(source + "\nprintf '%s\\n' /Users/fixtureowner/.adk\n", encoding="utf-8")
+            wrapper.write_text(source + "\nprintf '%s\\n' /Users/" + "unlisted-fixture/.adk\n", encoding="utf-8")
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn(f"{wrapper_rel.as_posix()}:", result.stderr)

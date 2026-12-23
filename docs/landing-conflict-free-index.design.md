@@ -282,7 +282,7 @@ CI runner·각 개발 clone에서 실행하지 않으면 custom driver는 동작
 성공한 text merge도 생성물 freshness를 확인한다. 생성 파일의 **충돌 유무만** 검사하면
 충돌 없이 섞인 오래된 값이 남을 수 있기 때문이다. 이 레인의 적용 실험은 하지 않았다.
 
-실험 사본은 `/Users/itismyfield/.adk/lane-runs/i8131/exp/`에 보존한다.
+실험 사본은 `/Users/example/.adk/lane-runs/i8131/exp/`에 보존한다.
 `source-copy`는 실제 생성 명령, `merge-lab`은 일반 Git 병합·driver fixture를 담는다.
 실행 스크립트는 같은 exp 디렉터리, 원시 로그는 형제 `logs/d1-*`에 있다.
 

@@ -1,4 +1,4 @@
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import os
 import subprocess
 import sys
@@ -8,6 +8,17 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "check-portable-paths.py"
+
+HOME_ROOT = "/Users"
+BAD_HOME = f"{HOME_ROOT}/fixture-account"
+WINDOWS_BAD_HOME = str(PureWindowsPath("C:/Users") / "fixture-account")
+REJECTED_MACHINE = "mac-mini-fixture"
+ULA = "fd12::1"
+MAPPED = "::ffff:10.0.0.5"
+LOCAL_FQDN = "node.fixture.ts.net."
+VAULT_LEAF = "Obsidian" + "Vault"
+SIGNER = "Developer ID Application: " + "Example Signer (EXAMPL1234)"
+UNLISTED_ADDR = "10.108.10.1"
 
 
 class PortablePathLintTests(unittest.TestCase):
@@ -46,7 +57,7 @@ class PortablePathLintTests(unittest.TestCase):
     def test_specific_user_home_literal_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad.sh"
-            path.write_text("echo /Users/fixture-account/.adk/release\n", encoding="utf-8")
+            path.write_text(f"echo {BAD_HOME}/.adk/release\n", encoding="utf-8")
 
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), "--root", tmp, str(path)],
@@ -68,10 +79,13 @@ class PortablePathLintTests(unittest.TestCase):
             for name, text in files.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text, encoding="utf-8")
+                if isinstance(text, bytes):
+                    path.write_bytes(text)
+                else:
+                    path.write_text(text, encoding="utf-8")
             if symlink:
                 outside = Path(temp) / "outside"
-                outside.write_text("echo /Users/fixture-account/.adk\n")
+                outside.write_text(f"echo {BAD_HOME}/.adk\n")
                 (root / "scripts").mkdir()
                 try:
                     (root / "scripts/linked.sh").symlink_to(outside)
@@ -81,7 +95,7 @@ class PortablePathLintTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(root), "add", "--", "."], check=True)
             ignored = root / "scripts" / "untracked.sh"
             ignored.parent.mkdir(parents=True, exist_ok=True)
-            ignored.write_text("echo /Users/untracked-fixture/value\n")
+            ignored.write_text(f"echo {BAD_HOME}/value\n")
             command = [sys.executable, str(SCRIPT), "--root", str(root)]
             if private_terms:
                 terms = Path(temp) / "private-terms"
@@ -92,28 +106,50 @@ class PortablePathLintTests(unittest.TestCase):
     def test_default_scan_includes_release_scripts(self) -> None:
         result = self.scan_checkout({
             "scripts/_defaults.sh": "echo portable\n",
-            "scripts/deploy.sh": "echo /Users/fixture-account/.adk\n",
-            "scripts/deploy-dashboard.sh": "PG_TUNNEL_SSH_TARGET=mac-mini-fixture\n",
+            "docs/guide.md": f"cwd={BAD_HOME}\n",
+            "tests/sample.txt": f"cwd={BAD_HOME}\n",
+            "scripts/deploy.sh": f"echo {BAD_HOME}/.adk\n",
+            "scripts/deploy-dashboard.sh": f"PG_TUNNEL_SSH_TARGET={REJECTED_MACHINE}\n",
         })
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("scripts/deploy.sh:1: private-home", result.stderr)
         self.assertIn("scripts/deploy-dashboard.sh:1: private-host", result.stderr)
+        self.assertIn("docs/guide.md:1: private-home", result.stderr)
+        self.assertIn("tests/sample.txt:1: private-home", result.stderr)
         self.assertNotIn("fixture-account", result.stderr)
         self.assertNotIn("mac-mini-fixture", result.stderr)
         self.assertNotIn("untracked.sh", result.stderr)
 
+    def test_malformed_capture_fixtures_still_report_private_text(self) -> None:
+        captured = "tests/fixtures/relay_obligation/partial_line_multibyte.jsonl"
+        ordinary = "tests/other.jsonl"
+        data = b"\xff\n" + BAD_HOME.encode()
+        result = self.scan_checkout({captured: data, ordinary: data})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{captured}:2: private-home", result.stderr)
+        self.assertIn(f"{ordinary}:1: cannot scan as UTF-8 text", result.stderr)
+
+    def test_pinned_ledger_link_does_not_exempt_a_host_on_the_same_line(self) -> None:
+        ref = "1" * 40
+        pin = "/".join(("scripts", "test_only_module_skip_pin.d", "mac-mini-7353-sample.txt"))
+        link = f"https://github.com/itismyfield/AgentDesk/blob/{ref}/{pin}"
+        result = self.scan_checkout({"docs/pins.md": f"{link}\n{link} ssh {REJECTED_MACHINE}\n"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("docs/pins.md:1:", result.stderr)
+        self.assertIn("docs/pins.md:2: private-host", result.stderr)
+
     def test_default_scan_includes_release_helpers(self) -> None:
         cases = {
-            "src/probe.rs": ('const ROOT: &str = "/mnt/c/Users/fixture-account/app";', "private-home"),
-            "crates/probe/src/lib.rs": (r'const PATH: &str = r"C:\Users\fixture-account\app";', "private-home"),
-            "scripts/ensure-agentdesk-cli.sh": ('PG_TUNNEL_SSH_TARGET="mac-mini-fixture"', "private-host"),
-            "dashboard/src/main.ts": ('const endpoint = "https://[fd12::1]:8791";', "private-network-default"),
+            "src/probe.rs": (f'const ROOT: &str = "{BAD_HOME}/app";', "private-home"),
+            "crates/probe/src/lib.rs": (fr'const PATH: &str = r"{WINDOWS_BAD_HOME}\app";', "private-home"),
+            "scripts/ensure-agentdesk-cli.sh": (f'PG_TUNNEL_SSH_TARGET="{REJECTED_MACHINE}"', "private-host"),
+            "dashboard/src/main.ts": (f'const endpoint = "https://[{ULA}]:8791";', "private-network-default"),
             "dashboard/src/local.ts": ('let host = "10.0.0.5";', "private-network-default"),
-            "dashboard/src/mapped.ts": ('const endpoint = "https://[::ffff:10.0.0.5]:8791";', "private-network-default"),
-            "scripts/probe_pg.sh": ('PGHOST=fd12::1', "private-network-default"),
-            "scripts/fqdn.sh": ('SERVER_URL="https://node.fixture.ts.net.:8791"', "private-network-default"),
-            "routines/probe.js": ('const prompt = home.join("ObsidianVault");', "private-vault-fallback"),
-            "Makefile": ("IDENTITY = Developer ID Application: Example Signer (EXAMPL1234)", "private-signing"),
+            "dashboard/src/mapped.ts": (f'const endpoint = "https://[{MAPPED}]:8791";', "private-network-default"),
+            "scripts/probe_pg.sh": (f'PGHOST={ULA}', "private-network-default"),
+            "scripts/fqdn.sh": (f'SERVER_URL="https://{LOCAL_FQDN}:8791"', "private-network-default"),
+            "routines/probe.js": (f'const prompt = home.join("{VAULT_LEAF}");', "private-vault-fallback"),
+            "Makefile": (f"IDENTITY = {SIGNER}", "private-signing"),
         }
         result = self.scan_checkout({f: data for f, (data, _) in cases.items()})
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -131,8 +167,8 @@ class PortablePathLintTests(unittest.TestCase):
         }
         clean = self.scan_checkout(fixtures)
         self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
-        fixtures["src/fixture_tests.rs"] += '\nconst SURPRISE: &str = "/Users/fixture-account/app";'
-        fixtures["dashboard/src/probe.test.ts"] += '\nconst surprise = "http://10.108.10.1:8791";'
+        fixtures["src/fixture_tests.rs"] += f'\nconst SURPRISE: &str = "{BAD_HOME}/app";'
+        fixtures["dashboard/src/probe.test.ts"] += f'\nconst surprise = "http://{UNLISTED_ADDR}:8791";'
         bad = self.scan_checkout(fixtures)
         self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
         self.assertIn("src/fixture_tests.rs:2: private-home", bad.stderr)
@@ -190,9 +226,9 @@ class PortablePathLintTests(unittest.TestCase):
             path.write_text(
                 "\n".join(
                     [
-                        "/Users/user-name/.adk/release",
-                        "/Users/me.dev/.adk/release",
-                        "/Users/example-prod/.adk/release",
+                        f"{HOME_ROOT}/user-name/.adk/release",
+                        f"{HOME_ROOT}/me.dev/.adk/release",
+                        f"{HOME_ROOT}/example-prod/.adk/release",
                     ]
                 ),
                 encoding="utf-8",

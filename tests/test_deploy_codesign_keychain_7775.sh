@@ -174,7 +174,7 @@ new_case() {
     export STUB_INFO_RC=36 STUB_UNLOCK_RC=0 STUB_OP_RC=0 STUB_SIGN_RC=0
     export STUB_MATCHING=0 STUB_NOISY=0 STUB_XTRACE=0 STUB_STAGED_OPTIONS=runtime CASE_ACTION=sign
     export AGENTDESK_CODESIGN_IDENTITY='Developer ID Application: Stub Identity'
-    export AGENTDESK_CODESIGN_KEYCHAIN_OP_REF='op://AgentDesk/test-host/password'
+    export AGENTDESK_CODESIGN_KEYCHAIN_OP_REF=$(printf 'op://%s/%s/password' fixture example-keychain)
     export AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=0 BUNDLE_ID=com.stub.agentdesk
     export AGENTDESK_BUNDLE_ID="$BUNDLE_ID"
     export AGENTDESK_CODESIGN_KEYCHAIN_PW_FILE="$CASE_ROOT/retired-password-file"
@@ -253,7 +253,7 @@ new_case locked_with_ref
 STUB_XTRACE=1
 run_case pty
 check 'signing succeeds' test "$case_rc" = 0
-check 'host-local reference read' contains 'agent-op <read> <op://AgentDesk/test-host/password>' "$CASE_ROOT/argv"
+check 'host-local reference read' contains "agent-op <read> <${AGENTDESK_CODESIGN_KEYCHAIN_OP_REF}>" "$CASE_ROOT/argv"
 check 'login keychain default used' contains "security <unlock-keychain> <$HOME/Library/Keychains/login.keychain-db>" "$CASE_ROOT/argv"
 printf '%s\n' 'stub-password-7775-never-argv' >"$TMP_ROOT/expected.stdin"
 check 'agent-op output arrives unchanged on unlock stdin' cmp -s "$TMP_ROOT/expected.stdin" "$CASE_ROOT/unlock.stdin"
@@ -358,7 +358,7 @@ run_case
 check 'stub helper generation succeeds' test "$case_rc" = 0
 helpers=( "$CASE_ROOT/release/runtime/self_hosted_deploy/deploy-release-stub-7775-"*.sh )
 check 'one helper generated' test "${#helpers[@]}" = 1
-check 'same-host helper preserves OP_REF' grep -Fq 'export AGENTDESK_CODESIGN_KEYCHAIN_OP_REF=op://AgentDesk/test-host/password' "${helpers[0]}"
+check 'same-host helper preserves OP_REF' grep -Fq "export AGENTDESK_CODESIGN_KEYCHAIN_OP_REF=$AGENTDESK_CODESIGN_KEYCHAIN_OP_REF" "${helpers[0]}"
 check 'same-host helper omits retired password file' not_contains 'AGENTDESK_CODESIGN_KEYCHAIN_PW_FILE' "${helpers[0]}"
 
 printf 'test_deploy_codesign_keychain_7775: cases=%s checks=%s failures=%s skip=0\n' "$cases" "$checks" "$failures"

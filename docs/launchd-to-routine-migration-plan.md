@@ -4,7 +4,7 @@
 This document tracks the remaining launchd cron jobs migrated to AgentDesk
 routines. **The launchd plists are intentionally left in place during the
 24h+ verification window**; routines and launchd both fire, the operator
-de-duplicates by removing the launchd plist once parity is confirmed.
+de-duplicates by removing the launchd plist once parity is confirmed. Operator-specific names and schedules in this historical example are synthetic.
 
 ## Routine scripts
 
@@ -52,20 +52,20 @@ from the runtime root (and peer nodes) too.
 
 | # | launchd label | routine script_ref | cron (KST) | agent_id | status |
 |---|---|---|---|---|---|
-| 2 | `com.itismyfield.ai-integrated-briefing` | `migrated-launchd/ai-integrated-briefing.js` | `10 9,21 * * *` | `project-newsbot` | cutover (stage-paused) |
-| 3 | `com.itismyfield.banchan-day-reminder.prep` | `migrated-launchd/banchan-day-reminder-prep.js` | `0 8 * * *` | `family-routine` | cutover (stage-paused) |
-| 4 | `com.itismyfield.banchan-day-reminder.cook` | `migrated-launchd/banchan-day-reminder-cook.js` | `0 18 * * *` | `family-routine` | cutover (stage-paused) |
-| 5 | `com.itismyfield.cookingheart-daily-briefing` | `migrated-launchd/cookingheart-daily-briefing.js` | `0 19 * * *` | `project-agentdesk` | cutover (stage-paused) |
-| 6 | `com.itismyfield.family-morning-briefing.obujang` | `migrated-launchd/family-morning-briefing-obujang.js` | `30 6 * * *` | `personal-obiseo` | cutover (stage-paused) |
-| 7 | `com.itismyfield.family-morning-briefing.yohoejang` | `migrated-launchd/family-morning-briefing-yohoejang.js` | `31 6 * * *` | `personal-yobiseo` | cutover (stage-paused) |
-| 8 | `com.itismyfield.memento-daily-report` | `migrated-launchd/memento-daily-report.js` | `0 9 * * *` | `personal-obiseo` | cutover (stage-paused) |
-| 9 | `com.itismyfield.memento-hygiene` | `migrated-launchd/memento-hygiene.js` | `0 6 * * *` | `personal-obiseo` | cutover (stage-paused) |
-| 10 | `com.itismyfield.memory-merge` | — | — | — | 폐기(11-09): skill and entrypoint removed, never attach |
-| 11 | `com.itismyfield.token-daily-report` | `migrated-launchd/token-daily-report.js` | `0 7 * * *` | `token-manager` | cutover (stage-paused) |
+| 2 | `com.example.ai-integrated-briefing` | `migrated-launchd/ai-integrated-briefing.js` | `10 9,21 * * *` | `project-newsbot` | cutover (stage-paused) |
+| 3 | `com.example.banchan-day-reminder.prep` | `migrated-launchd/banchan-day-reminder-prep.js` | `6 10 * * *` | `sample-automation` | cutover (stage-paused) |
+| 4 | `com.example.banchan-day-reminder.cook` | `migrated-launchd/banchan-day-reminder-cook.js` | `6 20 * * *` | `sample-automation` | cutover (stage-paused) |
+| 5 | `com.example.cookingheart-daily-briefing` | `migrated-launchd/cookingheart-daily-briefing.js` | `0 19 * * *` | `project-agentdesk` | cutover (stage-paused) |
+| 6 | `com.example.family-morning-briefing.team-green` | `migrated-launchd/sample-morning-green.js` | `36 8 * * *` | `personal-alpha` | cutover (stage-paused) |
+| 7 | `com.example.family-morning-briefing.team-blue` | `migrated-launchd/sample-morning-blue.js` | `37 8 * * *` | `personal-beta` | cutover (stage-paused) |
+| 8 | `com.example.sample-daily-report` | `migrated-launchd/sample-daily-report.js` | `6 11 * * *` | `personal-alpha` | cutover (stage-paused) |
+| 9 | `com.example.sample-store-sync` | `migrated-launchd/sample-store-sync.js` | `6 8 * * *` | `personal-alpha` | cutover (stage-paused) |
+| 10 | `com.example.memory-merge` | — | — | — | 폐기(11-09): skill and entrypoint removed, never attach |
+| 11 | `com.example.token-daily-report` | `migrated-launchd/token-daily-report.js` | `0 7 * * *` | `token-manager` | cutover (stage-paused) |
 | 12 | `com.agentdesk.queue-stability-batch` | `migrated-launchd/queue-stability-batch.js` | `0 4 * * *` | `project-agentdesk` | parallel-run (idempotent) |
 
 Owner decision for jobs 8/9: the two Memento store jobs belong to
-`personal-obiseo` because they operate on the operator-private Memento
+`personal-alpha` because they operate on the operator-private Memento
 store/reporting channel. They still use the stage-paused cutover flow because
 they mutate external memory state and must not true-parallel-run with launchd.
 Job 10 (`memory-merge`) was retired 2026-11-09 with the file-based memory
@@ -82,7 +82,7 @@ hour shift is possible between launchd and the routine scheduler.
 ## Operator: attach routines (once dcserver is up + release is deployed)
 
 This section is for the legacy operator cutover from the original
-`com.itismyfield.*` launchd labels. New installs should leave migrated
+`com.example.*` launchd labels. New installs should leave migrated
 launchd routines unattached until each optional connector is configured
 and validated.
 
@@ -154,41 +154,41 @@ ID5=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -
 }' | jq -r '.routine.id')
 curl -sf "$API/api/routines/$ID5/pause" -X POST
 
-# Job 6 — family-morning-briefing-obujang (cutover schedule: 30 6 * * *)
+# Job 6 — sample-morning-green (cutover schedule: 36 8 * * *)
 ID6=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
-  "script_ref": "migrated-launchd/family-morning-briefing-obujang.js",
-  "name": "family-morning-briefing-obujang",
-  "agent_id": "personal-obiseo",
+  "script_ref": "migrated-launchd/sample-morning-green.js",
+  "name": "sample-morning-green",
+  "agent_id": "personal-alpha",
   "execution_strategy": "fresh",
   "timeout_secs": 1800
 }' | jq -r '.routine.id')
 curl -sf "$API/api/routines/$ID6/pause" -X POST
 
-# Job 7 — family-morning-briefing-yohoejang (cutover schedule: 31 6 * * *)
+# Job 7 — sample-morning-blue (cutover schedule: 37 8 * * *)
 ID7=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
-  "script_ref": "migrated-launchd/family-morning-briefing-yohoejang.js",
-  "name": "family-morning-briefing-yohoejang",
-  "agent_id": "personal-yobiseo",
+  "script_ref": "migrated-launchd/sample-morning-blue.js",
+  "name": "sample-morning-blue",
+  "agent_id": "personal-beta",
   "execution_strategy": "fresh",
   "timeout_secs": 1800
 }' | jq -r '.routine.id')
 curl -sf "$API/api/routines/$ID7/pause" -X POST
 
-# Job 3 — banchan-day-reminder-prep (cutover schedule: 0 8 * * *)
+# Job 3 — banchan-day-reminder-prep (cutover schedule: 6 10 * * *)
 ID3=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
   "script_ref": "migrated-launchd/banchan-day-reminder-prep.js",
   "name": "banchan-day-reminder-prep",
-  "agent_id": "family-routine",
+  "agent_id": "sample-automation",
   "execution_strategy": "fresh",
   "timeout_secs": 900
 }' | jq -r '.routine.id')
 curl -sf "$API/api/routines/$ID3/pause" -X POST
 
-# Job 4 — banchan-day-reminder-cook (cutover schedule: 0 18 * * *)
+# Job 4 — banchan-day-reminder-cook (cutover schedule: 6 20 * * *)
 ID4=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
   "script_ref": "migrated-launchd/banchan-day-reminder-cook.js",
   "name": "banchan-day-reminder-cook",
-  "agent_id": "family-routine",
+  "agent_id": "sample-automation",
   "execution_strategy": "fresh",
   "timeout_secs": 900
 }' | jq -r '.routine.id')
@@ -213,27 +213,27 @@ done
 
 ### Group C — stage-paused attach without schedule (memory-state jobs: 8, 9)
 
-The launchd plists for memento-daily-report and memento-hygiene keep firing
+The launchd plists for sample-daily-report and sample-store-sync keep firing
 until cutover. Attach these via the Group B pattern (no schedule, then pause,
 then PATCH schedule at cutover) because they mutate the memento store, so true
 parallel-run is not safe. Job 10 (memory-merge) is retired; do not attach it.
 
 ```bash
-# Job 8 — memento-daily-report (cutover schedule: 0 9 * * *)
+# Job 8 — sample-daily-report (cutover schedule: 6 11 * * *)
 ID8=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
-  "script_ref": "migrated-launchd/memento-daily-report.js",
-  "name": "memento-daily-report",
-  "agent_id": "personal-obiseo",
+  "script_ref": "migrated-launchd/sample-daily-report.js",
+  "name": "sample-daily-report",
+  "agent_id": "personal-alpha",
   "execution_strategy": "fresh",
   "timeout_secs": 1800
 }' | jq -r '.routine.id')
 curl -sf "$API/api/routines/$ID8/pause" -X POST
 
-# Job 9 — memento-hygiene (cutover schedule: 0 6 * * *)
+# Job 9 — sample-store-sync (cutover schedule: 6 8 * * *)
 ID9=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
-  "script_ref": "migrated-launchd/memento-hygiene.js",
-  "name": "memento-hygiene",
-  "agent_id": "personal-obiseo",
+  "script_ref": "migrated-launchd/sample-store-sync.js",
+  "name": "sample-store-sync",
+  "agent_id": "personal-alpha",
   "execution_strategy": "fresh",
   "timeout_secs": 1800
 }' | jq -r '.routine.id')
@@ -313,7 +313,7 @@ re-runs at dcserver boot).
    ```bash
    NEXT_DUE=$(curl -sf "$API/api/routines/<id>" | jq -r '.routine.next_due_at')
    ```
-5. SSH mac-mini and bootout launchd for the affected label only:
+5. SSH example-peer and bootout launchd for the affected label only:
    ```bash
    launchctl bootout user/$(id -u)/<launchd-label>
    launchctl print user/$(id -u)/<launchd-label> 2>&1 | head -1
@@ -419,7 +419,7 @@ between the rollback moment and the next schedule.
 
 Required order:
 
-1. SSH mac-mini.
+1. SSH example-peer.
 2. Re-bootstrap launchd for the affected label (the plist file is
    still in `~/Library/LaunchAgents/` because the cutover protocol
    explicitly does **not** `rm` it until after the 24h window):
@@ -437,12 +437,12 @@ Required order:
 
 ### Rollback C — Post-removal state (plist file deleted)
 
-1. SSH mac-mini.
+1. SSH example-peer.
 2. Recreate the plist file in `~/Library/LaunchAgents/<label>.plist`
    from the recorded content (every plist content is captured verbatim
-   in the original issue #2202 §2 table; the schedules in this doc's
-   table at the top are the canonical source of truth for cron
-   timing).
+   in the original issue #2202 §2 table; verify deployment-specific
+   schedules against the saved plist rather than the illustrative
+   cron values above).
 3. `launchctl bootstrap user/$(id -u) ~/Library/LaunchAgents/<label>.plist`.
 4. After bootstrap confirms loaded, `curl -sf "$API/api/routines/<id>/pause" -X POST`.
 
