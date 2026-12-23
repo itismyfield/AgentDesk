@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 
 use super::send_gate::{
-    ManualOutboundOptions, send_message_with_backends_and_delivery_id_for_caller,
+    ManualOutboundOptions, send_message_with_backends_and_delivery_options_for_caller,
 };
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
@@ -65,7 +65,7 @@ pub async fn handle_send_with_caller<'a>(
     // Older callers may still include `notice_class`.
     let transcript_options = parse_transcript_options(&json);
 
-    send_message_with_backends_and_delivery_id_for_caller(
+    send_message_with_backends_and_delivery_options_for_caller(
         registry,
         pg_pool,
         &target,
@@ -78,6 +78,7 @@ pub async fn handle_send_with_caller<'a>(
         caller_class,
     )
     .await
+    .unwrap_or_else(std::convert::identity)
 }
 
 fn parse_transcript_options(json: &serde_json::Value) -> ManualOutboundOptions {

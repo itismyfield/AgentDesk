@@ -1,7 +1,18 @@
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_text_idempotency.rs src/services/discord/recovery_paths/controller_cutover.rs src/services/discord/recovery_paths/restart.rs -->
 
-> Last refreshed: 2026-12-21 (against `main` @ `209cb443c3`).
+> Last refreshed: 2026-12-23 (against `main` @ `5a2f526335`).
+>
+> #10158 removes the unused v3 planner, static split and parent fallback
+> policies, transport overrides, and cancellation parameter. The shared
+> single-message delivery path retains the 1,900-unit compact and 2,000-unit
+> preserve limits, reference handling, length-error summary fallback, and
+> enforced create nonces. Durable owner and receipt guards are unchanged.
+> Long manual messages still use the outer reservation to resume confirmed
+> chunks or upload the original text/image attachment. The outbox receives
+> terminal Discord rejections as 422 and transient or uncertain outcomes as
+> 500. The separate HTTP status adapter for `/api/discord/send` can still
+> map an internal 422 to 500.
 >
 > 2026-12-17 (manual: #8813 removed DM delivery from the API, CLI and outbound transport.)
 > Stall alerts still mention the owner in the original channel or thread.
@@ -153,8 +164,8 @@ through the existing exact-source recovery and delivery receipt checks.
 > `OutboundDeduper` has an in-flight reservation primitive for atomic
 > lookup/send/record/release behavior, and migrated producers can share one
 > process-wide in-memory deduper after building their outbound delivery key.
-> Turn-owned delivery paths can pass a `CancelToken` so post-cancel sends,
-> fallback retries, split chunks, and headless outbox enqueue are suppressed.
+> The former v3 `CancelToken` parameter had no production caller and was
+> removed in #10158; owner-side cancellation boundaries are unchanged.
 >
 > Last refreshed: 2026-06-20 (against #3593 codex HIGH — restores the generation-checked, read-authority-flag-INDEPENDENT durable-frontier-end reader `delivered_frontier_end_current_generation` in `outbound/delivery_record.rs` and fuses it via `max` with the in-memory committed offset in `committed_floor_for_resend_dedup`. The synthetic-resume / placeholder re-send dedup gate in `tmux_watcher.rs` reads this fused floor so it stays a TRUE superset of the #3520 new-message guard even under `AGENTDESK_DELIVERY_RECORD_AUTHORITY=OFF`, the default, where `effective_committed_offset` returns only the in-memory offset — which a restart/synthetic-resume resets to 0 while the durable current-generation frontier still holds the delivered high-watermark. `max` only raises the floor and the reader is current-generation-only per the #1270 guard, stale-gen → 0, so a genuinely-new post-reset answer is never over-suppressed. Earlier under #3520 the watcher-direct fallback gated `has_direct_terminal_response` on the same reader to suppress re-mirroring already-delivered text as a duplicate message at the same prompt anchor. Outbound delivery semantics otherwise unchanged).
 >
@@ -188,7 +199,7 @@ through the existing exact-source recovery and delivery receipt checks.
 >
 > Last refreshed: 2026-07-05 (#4049 S4-b — direct reaction/queue-marker call remnants are removed in favor of the turn_view_reconciler single path: the dead `TurnGateway::add_reaction`/`remove_reaction` trait surface and `discord_io` raw add_reaction wrapper are deleted, `outbound/turn_output_controller.rs` sheds its direct reaction call-sites (no controller verb change, delivery arms untouched), and queue ➕/🔄 add/remove plus the three queue-exit-feedback sites route through the reconciler with an untracked best-effort remove fallback for pre-migration reactions. No delivery API shape change; the production callsite coverage map for turn-output delivery is unchanged).
 >
-> Last refreshed: 2026-08-12 (#5177 r2 — `decide_policy_with_limits` in `outbound/decision.rs` now uses `discord_message_units()` for all length gates (`decide_length`) instead of `chars().count()`, unifying the outbound policy planner on shared UTF-16 code-unit conservative policy. `outbound/delivery.rs` routes the policy decision through this unified gate unchanged; no delivery API shape, dedup semantics, or direct-send callsite coverage changed. Outbound policy coverage map and production callsite inventory below remain unchanged).
+> Last refreshed: 2026-08-12 (#5177 r2 — `decide_policy_with_limits` in the former outbound planner (removed in #10158) used `discord_message_units()` for all length gates (`decide_length`) instead of `chars().count()`, unifying the outbound policy planner on shared UTF-16 code-unit conservative policy. `outbound/delivery.rs` used that unified gate unchanged; #10158 now owns the same UTF-16 policy in the delivery implementation).
 >
 > Companion docs: [`docs/discord-outbound-remaining-producers.md`](../discord-outbound-remaining-producers.md) (#1175 closure), [`docs/source-of-truth.md`](../source-of-truth.md).
 
@@ -196,8 +207,7 @@ This is the single source of truth for "where is each Discord outbound callsite
 on the v3 migration path?". The former compatibility facade
 `src/services/discord/outbound/legacy.rs` (removed) was removed in #2535 after the last
 production producers moved to direct v3 envelopes. The outbound API now lives
-in `src/services/discord/outbound/{message, policy, decision, result, delivery,
-transport}.rs`, plus the #3089 A1 turn-output controller skeleton in
+in `src/services/discord/outbound/{message,policy,result,delivery,transport}.rs`, plus the #3089 A1 turn-output controller skeleton in
 `outbound/turn_output_controller.rs` (pure add, no live owner yet).
 
 As of #2535, "migrated_v3" means the callsite builds a v3
@@ -212,14 +222,12 @@ HTTP path.
 
 | Symbol | Path | Status | When to use |
 |---|---|---|---|
-| `DiscordOutboundMessage` (v3) | `outbound/message.rs` | active — multiple production callers | All future sends/edits. Carries `OutboundDeliveryId` (mandatory `correlation_id` + `semantic_event_id`), `OutboundTarget`, `OutboundOperation`, `DiscordOutboundPolicy`, and an optional single-message Discord create nonce with explicit enforcement. |
-| `OutboundTarget::{Channel, Thread}` | `outbound/message.rs:23` | active for channels and threads | A thread carries its parent for fallback. |
-| `OutboundOperation::{Send, Edit{message_id}}` | `outbound/message.rs:125` | active through v3 and legacy adapter | Encodes send-vs-edit at the type level (legacy used `Option<edit_message_id>`). |
-| `OutboundDedupKey` | `outbound/message.rs:68` | active | Structured key that prevents `("a::b","c")` vs `("a","b::c")` collisions in the legacy delimiter-joined form. |
-| `decide_policy_with_limits(...) -> DiscordOutboundPolicyDecision` | `outbound/decision.rs:137` | active pure planner | Pure function that turns a v3 message + policy into a delivery plan (split / fallback / dedup). Does not perform I/O. |
-| `DiscordOutboundPolicy` (v3 in `policy.rs`) | `outbound/policy.rs:57` | active | New policy with named presets, including `dispatch_outbox()`, `review_notification()`, and `preserve_inline_content()`. |
-| `DeliveryResult` | `outbound/result.rs` | active | Single outbound result source; carries ordered `DeliveredMessage` metadata for success, fallback, and duplicate replay. `ConfirmedMissing` is emitted only for an edit with structured Discord HTTP 404 + code 10008, allowing a durable owner to replace a proven-missing message without treating transient errors as absence. |
-| **v3 delivery** `deliver_outbound<C>(...)` | `outbound/delivery.rs:46` | active | Executes the v3 message/policy/decision/result contract. Accepts an optional `CancelToken`; split delivery records ordered chunk metadata and duplicate replay preserves it. Success paths record the reservation; terminal skip/permanent-failure paths explicitly release it before returning. |
+| `DiscordOutboundMessage` (v3) | `outbound/message.rs` | active — multiple production callers | All future sends/edits. Carries `OutboundDeliveryId` (mandatory `correlation_id` + `semantic_event_id`), resolved target channel, `OutboundOperation`, `DiscordOutboundPolicy`, and an optional enforced single-message Discord create nonce. |
+| `OutboundOperation::{Send, Edit{message_id}}` | `outbound/message.rs` | active through v3 and legacy adapter | Encodes send-vs-edit at the type level (legacy used `Option<edit_message_id>`). |
+| `OutboundDedupKey` | `src/domain/outbound/key.rs` | active | Structured key that prevents `("a::b","c")` vs `("a","b::c")` collisions in the legacy delimiter-joined form. |
+| `DiscordOutboundPolicy` | `src/domain/outbound/policy.rs` | active | `review_notification()` compacts at 1,900 UTF-16 units; `preserve_inline_content()` rejects above 2,000 without altering the body. |
+| `DeliveryResult` | `outbound/result.rs` | active | Single outbound result source; carries `DeliveredMessage` receipts for success, fallback, and duplicate replay. `ConfirmedMissing` is emitted only for an edit with structured Discord HTTP 404 + code 10008, allowing a durable owner to replace a proven-missing message without treating transient errors as absence. |
+| **v3 delivery** `deliver_outbound<C>(...)` | `outbound/delivery.rs` | active | Resolves the inline/compact policy and single-message send or edit, preserves optional summary fallback, and replays confirmed dedup receipts. Success records the reservation; failures release it by Drop. |
 | `DiscordOutboundClient`, `HttpOutboundClient`, `OutboundDeduper` | `outbound/transport.rs` | active | Transport trait, HTTP client, nonce-aware Serenity create helper, fingerprint helper, and in-memory dedup store with atomic `reserve` / in-flight wait semantics over the lookup -> send -> record/release window. v3 stores serialized `Vec<DeliveredMessage>`. |
 | `shared_outbound_deduper()` | `outbound/mod.rs` | active | Process-wide in-memory deduper shared by migrated producers once they have built a structured outbound delivery key. This is only the final in-process duplicate-send guard; durable SQL outbox uniqueness still belongs to the `message_outbox` enqueue/claim path. |
 | `validate_send_source_for(...)` / `SendCallerClass` | `services/message_outbox/source_registry.rs` | active — shared by enqueue and send gates | Exact, case-sensitive source authorization with one typed static policy table plus the unchanged known-agent fallback. New internal producers must be registered here and remain caller-class scoped; `message_outbox` validates as `LoopbackInternal` before DB work. |
@@ -293,9 +301,9 @@ These callsites already use the unified delivery engine. Rows marked
 |---|---|---|
 | `src/services/issue_announcements.rs` (`send_issue_announcement_message`) | issue announcements | **migrated_v3**. Review-style policy, `OutboundOperation::Edit` for edits, and the shared process-wide outbound deduper. |
 | `src/services/discord/discord_io.rs` (`deliver_channel_message`) | CLI channel text helper | **migrated_v3**. Used by `discord-sendmessage`. Shared outbound deduper; the CLI path uses `without_idempotency()`. |
-| `src/services/discord/outbound/manual_delivery.rs` (`deliver_manual_notification`) | manual `/api/discord/send` | **migrated_v3 for sub-2k text**. Over-limit content remains a compatibility shim to `post_text_attachment` (command) or `deliver_chunked_manual_notification` (notify). Moved from `health/` to `outbound/` in #3038 S1 with `health::` compatibility re-exports preserved. |
+| `src/services/discord/outbound/manual_delivery.rs` (`deliver_manual_notification`) | manual `/api/discord/send` | **migrated_v3 for sub-2k text**. Over-limit content remains a compatibility shim to `post_text_attachment` (command) or the chunk branch of `deliver_oversize` (notify). Moved from `health/` to `outbound/` in #3038 S1 with `health::` compatibility re-exports preserved. |
 | `src/services/discord/gateway/outbound_messages.rs` (`send_intake_placeholder`) | `placeholder_sends` (intake) | **migrated_v3**. Posts the `"..."` placeholder before a turn via direct v3. Uses `preserve_inline_content().without_idempotency()` to preserve streaming behavior. |
-| `src/services/discord/gateway/outbound_messages.rs` (`edit_outbound_message`) | `placeholder_sends` (edit) | **migrated_v3**. Encodes edit through `OutboundOperation::Edit`. |
+| `src/services/discord/gateway/outbound_messages.rs` (`edit_outbound_message_classified`) | `placeholder_sends` (edit) | **migrated_v3**. Encodes edit through `OutboundOperation::Edit`. |
 | `src/services/discord/task_notification_delivery/gateway.rs` via `gateway/outbound_messages.rs` | durable task-notification cards | **migrated_v3**. Create uses the row's stable nonce with enforcement; edit returns a classified confirmed-missing result only for structured Discord `404/10008`. The PG card authority, not the process deduper, decides create/edit/replacement ownership. |
 | `src/services/discord/formatting/long_send_rollback.rs` via `http.rs` | durable task-response replies | **nonce-hardened required-reference compatibility path**. Sink and watcher share the exact `response_turn_key`; each physical reply chunk derives a distinct stable nonce and sets `enforce_nonce=true`. A retry after Discord POST success but response `sent`-CAS failure reconciles the returned message id instead of duplicating the reply. |
 | `src/services/discord/gateway.rs` (`TurnGateway::{send_message, edit_message}`) | turn-bridge messages/edits | **migrated_v3 transitively via gateway**. Used for handoff, rollover freeze, snapshot, stable update, and terminal edit. |
@@ -345,18 +353,17 @@ fallback policy). Excluded by #1175.
 | File:line | Notes | Triage |
 |---|---|---|
 | `src/services/discord/discord_io.rs` (`send_file_to_channel`) | CLI `--discord-sendfile` | excluded — attachment is the payload |
-| `src/services/discord/outbound/manual_delivery.rs` (`post_text_attachment`) | command-bot oversize fallback | excluded — attachment fallback that remains a compatibility shim while the v3 outbound text contract truncates first |
+| `src/services/discord/outbound/manual_delivery.rs` (`post_text_attachment`) | command-bot oversize fallback | excluded — command-bot oversize manual delivery uploads the full original body rather than truncating it |
 | `src/services/discord/commands/skill.rs:273, 339` | skill announce | excluded |
 
 Total attachments-bucket: **7 callsites**.
 
 #### B.3 Long-message streaming (ordered continuation)
 
-The v3 text contract can split one completed payload and returns ordered
-`DeliveredMessage` chunk metadata, including duplicate replay. It still does
-not model live streaming continuation, placeholder freeze, or offset
-bookkeeping. Those callsites remain excluded by #1175 until a dedicated
-stream/placeholder lifecycle contract lands.
+The v3 text contract delivers one message. Long manual notifications and
+streaming continuation are separate paths: manual chunk delivery retains its
+outer reservation and resumes after confirmed chunks, while stream/placeholder
+lifecycle maintains its own ordering, offset and rollback contracts.
 
 | File:line | Notes | Triage |
 |---|---|---|
@@ -456,9 +463,12 @@ button hits the manual outbound API, which is covered under §3.A
   contract, enqueue/send parity, and forbidden-source zero-row tests prevent
   authorization drift between staging and worker delivery (#4424).
 
-- `src/services/discord/outbound/delivery.rs`:
-  `v3_split_duplicate_preserves_ordered_chunk_metadata` verifies static v3
-  split delivery preserves chunk order and duplicate replay metadata.
+- `src/services/discord/outbound/manual_delivery/compatibility_tests.rs`:
+  `manual_chunk_retry_requires_receipts_and_resumes_after_last_ack` verifies
+  that retry resumes at the first unconfirmed chunk.
+- `src/services/discord/outbound/manual_delivery/production_nonce_tests.rs` and
+  `image_delivery_tests.rs` verify terminal 403 versus transient 503 outcomes
+  across chunk, text attachment and binary attachment sends.
 - `src/services/discord/outbound/delivery.rs`:
   `v3_dedup_reservation_suppresses_concurrent_retry_send` covers duplicate
   suppression, a waiting retry after its owner fails, and a later retry after
@@ -572,7 +582,7 @@ rg -n '\.send_message\(|\.say\(|\.edit_message\(' src/services/discord src/serve
 rg -n 'deliver_outbound|DiscordOutboundMessage' src --type rust
 
 # v3 direct imports (direct migrated_v3 callsites should be present after #1457)
-rg -n 'use crate::services::discord::outbound::(message|policy|decision|result|delivery)::' src
+rg -n 'use crate::services::discord::outbound::(message|policy|result|delivery)::' src
 ```
 
 Expected counts as of the #1457 refresh:

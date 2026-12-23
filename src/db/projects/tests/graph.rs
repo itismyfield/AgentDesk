@@ -175,7 +175,15 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
     assert_eq!(old.pinned_spec.unwrap().body, "본문");
     let run = lab.start(uid, "check", "").await;
     assert_eq!(Some(run.pipeline_revision_id), old.pipeline_revision_id);
-    let plan = repin(&lab.pool, &lab.workspaces, ("doc", "a"), ME, "새 기준").await;
+    let plan = repin(
+        &lab.pool,
+        &lab.workspaces,
+        ("doc", "a"),
+        None,
+        ME,
+        "새 기준",
+    )
+    .await;
     assert_eq!(plan.unwrap().cancel, [run.id]);
     let new = lab.view("doc", "a").await;
     assert_eq!(new.item.pinned_spec.unwrap().body, "새 본문");
