@@ -801,6 +801,6 @@ async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
     }
     assert_eq!(
         harness.port.posts(),
-        ["Claude의 응답이 안전 분류기에 의해 중단되었습니다."]
+        ["⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요."]
     );
 }
