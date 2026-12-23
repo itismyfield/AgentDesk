@@ -134,11 +134,28 @@ pub(in crate::services::discord) fn isolated_runtime_root() -> (
 }
 
 pub(in crate::services::discord) fn queued(message_id: u64) -> Intervention {
+    queued_at_generation(
+        message_id,
+        crate::services::discord::runtime_store::load_generation(),
+    )
+}
+
+pub(in crate::services::discord) fn queued_for_process(message_id: u64) -> Intervention {
+    queued_at_generation(
+        message_id,
+        crate::services::discord::runtime_store::process_generation(),
+    )
+}
+
+pub(in crate::services::discord) fn queued_at_generation(
+    message_id: u64,
+    generation: u64,
+) -> Intervention {
     Intervention {
         author_id: UserId::new(7),
         author_is_bot: false,
         message_id: MessageId::new(message_id),
-        queued_generation: crate::services::discord::runtime_store::load_generation(),
+        queued_generation: generation,
         source_message_ids: vec![MessageId::new(message_id)],
         source_message_queued_generations: Vec::new(),
         source_text_segments: Vec::new(),
@@ -249,6 +266,33 @@ pub(super) async fn seed_runtime_session(shared: &Arc<SharedData>, channel: Chan
             born_generation: crate::services::discord::runtime_store::process_generation(),
         },
     );
+}
+
+pub(in crate::services::discord) struct HostingConfig;
+
+impl HostingConfig {
+    pub(in crate::services::discord) fn tui(providers: &[&str]) -> Self {
+        let mut config = crate::config::Config::default();
+        for provider in providers {
+            config.providers.insert(
+                (*provider).into(),
+                crate::config::ProviderConfig {
+                    tui_hosting: Some(true),
+                    ..Default::default()
+                },
+            );
+        }
+        crate::services::provider_hosting::install_provider_hosting_config(&config);
+        Self
+    }
+}
+
+impl Drop for HostingConfig {
+    fn drop(&mut self) {
+        crate::services::provider_hosting::install_provider_hosting_config(
+            &crate::config::Config::default(),
+        );
+    }
 }
 
 pub struct TestOverrideGuard<T: Copy + 'static> {

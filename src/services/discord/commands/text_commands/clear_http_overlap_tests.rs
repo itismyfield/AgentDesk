@@ -1,6 +1,7 @@
 //! A text `!clear` overlapping a forced HTTP cancel of the channel's Herdr execution: the clear
 //! discards the waiting input it finds once, and the cancel records only what its purge removed.
 
+use crate::services::discord::health::test_support::queued_for_process;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -18,9 +19,7 @@ use crate::services::discord::krx_session_host_test_host::herdr_termination_rig 
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData, queue_persistence_context};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{
-    Intervention, InterventionMode, load_channel_pending_queue_for_tests,
-};
+use crate::services::turn_orchestrator::{Intervention, load_channel_pending_queue_for_tests};
 
 const CHANNEL: u64 = 6_772_301;
 const AUTH: &str = "c2-clear-overlap";
@@ -36,20 +35,8 @@ fn channel() -> ChannelId {
 
 fn input(id: u64, text: &str) -> Intervention {
     Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: text.into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(id)
     }
 }
 

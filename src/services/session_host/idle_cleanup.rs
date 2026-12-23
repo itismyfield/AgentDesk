@@ -60,6 +60,11 @@ pub fn idle_cleanup_support(
         return Err(CleanupHostRefusal::NotHosted);
     }
     let support = match row.hosted_record() {
+        Ok(HostedRecord::Known(record)) if record.external().is_some() => {
+            return Err(CleanupHostRefusal::Unsupported(
+                super::adopted::EXTERNAL_OWNED,
+            ));
+        }
         Ok(HostedRecord::Known(record)) => {
             herdr_endpoints()
                 .idle_cleanup_support(Some(&record))
@@ -153,6 +158,7 @@ pub async fn eligible_hosted_pg(pool: &PgPool, ids: &[i64], minutes: u64) -> Vec
         "SELECT s.id FROM sessions s
          WHERE s.id = ANY($1) AND s.closed_at IS NULL AND s.status = 'idle'
            AND s.provider IN ('claude', 'codex') AND s.hosted_execution->>'state' = 'bound'
+           AND s.hosted_execution->'ownership' IS NULL
            AND {}
            AND s.active_dispatch_id IS NULL AND COALESCE(s.active_children, 0) = 0
            AND NOT EXISTS (SELECT 1 FROM sessions child
@@ -215,7 +221,7 @@ pub async fn confirm_idle_cleanup_key_pg(
             Ok(Some(HostedIdleGuard {
                 row: row.id,
                 minutes,
-                record: Box::new(record),
+                record,
             }))
         }
         HostedRecord::Legacy | HostedRecord::Unknown(_) => Err(CleanupHostRefusal::NotHosted),

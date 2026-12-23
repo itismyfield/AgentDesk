@@ -1,16 +1,22 @@
+#[cfg(unix)]
+mod actor {
+    pub mod recorded_steering;
+}
+#[cfg(unix)]
+pub use actor::recorded_steering;
+#[cfg(unix)]
 mod child;
 mod child_record;
+pub mod dialect;
 #[cfg(unix)]
 mod idle;
 pub mod retention;
-// Agy-specific ACP rules ported from T3 Code; the resident adapter consumes them.
 #[cfg(unix)]
 pub use idle::{IdleRelay, poll_idle_relay};
+#[cfg(unix)]
 mod model;
 pub mod plan;
 pub mod protocol;
-#[cfg(unix)]
-pub mod recorded_steering;
 #[cfg(unix)]
 pub mod relay;
 mod rpc;
@@ -21,9 +27,10 @@ pub mod turn_outcome;
 mod wire;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod lifecycle_tests;
+pub use relay::lifecycle_tests;
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use crate::services::platform::BinaryResolution;
 use crate::services::stream_json_cli::ProviderTurnRequest;
 use crate::services::stream_json_cli::policy::ToolPolicy;
+use dialect::Dialect;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyAcpConfig {
@@ -54,6 +62,10 @@ mod boot_switch {
 
     pub static ENABLED: AtomicBool = AtomicBool::new(false);
 }
+
+const ADAPTERS: &str = "acp-agents/node_modules/.bin";
+
+pub static CLAUDE_CLI: OnceLock<fn() -> Result<BinaryResolution, String>> = OnceLock::new();
 
 const ACP_ARGS: [&str; 4] = [
     "acp",
@@ -83,117 +95,57 @@ fn state_dir(destination: u64) -> Option<PathBuf> {
 
 /// The destination's provider launch; a recorded relay starts `agy acp` with this same value.
 pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
+    let dialect = Dialect::named(request.provider.as_str())
+        .ok_or("this provider has no recorded ACP launch")?;
     if !matches!(
         request.tool_policy.effective_for_stream_json(),
         ToolPolicy::ProviderDefault
     ) {
-        return Err(
-            "UnsupportedToolPolicy: Antigravity restricted tool policy is not proven".into(),
-        );
+        return Err(format!(
+            "UnsupportedToolPolicy: {} restricted tool policy is not proven",
+            dialect.label()
+        ));
     }
-    let resolution = crate::services::stream_json_cli::dialects::agy::resolve_agy_binary();
-    let program = resolution
+    let mut env = crate::services::provider_auth_profile::overlay_env_pairs(&request.auth_overlay);
+    let resolution = match dialect {
+        Dialect::Agy => crate::services::stream_json_cli::dialects::agy::resolve_agy_binary(),
+        Dialect::Claude => CLAUDE_CLI
+            .get()
+            .ok_or("Claude CLI resolver not registered")?()?,
+        Dialect::Codex => crate::services::platform::resolve_provider_binary(dialect.id()),
+    };
+    let cli = resolution
         .resolved_path
         .clone()
-        .ok_or_else(|| "Antigravity CLI (agy) not found".to_string())?;
-    let mut env = crate::services::provider_auth_profile::overlay_env_pairs(&request.auth_overlay);
-    env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()));
-    if crate::config::allows_host_defaults()
-        && let Some(tmp) = state_dir(destination).map(|dir| dir.join("tmp"))
-    {
-        std::fs::create_dir_all(&tmp).map_err(|error| format!("agy acp TMPDIR: {error}"))?;
-        env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
-    }
+        .ok_or_else(|| match dialect {
+            Dialect::Agy => "Antigravity CLI (agy) not found".to_string(),
+            _ => format!("{} CLI not found", dialect.label()),
+        })?;
+    let (program, args) = if let Some(adapter) = dialect.adapter() {
+        let entry = crate::config::runtime_root()
+            .map(|root| root.join(ADAPTERS).join(adapter.entry))
+            .filter(|entry| entry.is_file())
+            .ok_or_else(|| format!("{} ACP adapter not found", dialect.label()))?;
+        env.push((adapter.cli_env.into(), cli));
+        (entry, Vec::new())
+    } else {
+        env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()));
+        if crate::config::allows_host_defaults()
+            && let Some(tmp) = state_dir(destination).map(|dir| dir.join("tmp"))
+        {
+            std::fs::create_dir_all(&tmp).map_err(|error| format!("agy acp TMPDIR: {error}"))?;
+            env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
+        }
+        (cli.into(), ACP_ARGS.map(str::to_owned).to_vec())
+    };
     Ok(Launch {
-        program: program.into(),
+        program,
         resolution: Some(resolution),
-        args: ACP_ARGS.map(str::to_owned).to_vec(),
+        args,
         cwd: request.working_directory.clone(),
         env,
         unset_env: crate::services::provider_auth_profile::overlay_unset_keys(
             &request.auth_overlay,
         ),
     })
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-mod fake_agent {
-    use super::*;
-    use std::path::Path;
-
-    /// Scripted ACP agent: answers the handshake, then behaves per mode.
-    const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
-[ "$mode" = uuid ] && sid=7c9e6679-7425-40de-944b-e07fc1f90ae7
-model_options() { printf '[{"id":"model","name":"Model","type":"select","currentValue":"%s","options":[{"group":"gemini","name":"Gemini","options":[{"value":"gemini-3.8-flash","name":"Flash"},{"value":"gemini-3.8-flash-lite","name":"Flash Lite"},{"value":"gemini-3.8-pro","name":"Pro"}]}]}]' "$1"; }
-send() { printf '%s\n' "$1"; }
-chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
-stop() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$log"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-  *'"method":"initialize"'*) [ "$mode" = auth ] && { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"see https://login\"}}"; continue; }
-    v=1; [ "$mode" = v2 ] && v=2; cap='{}'
-    [ "$mode" = append ] && cap='{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}'
-    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":$v,\"agentCapabilities\":$cap}}" ;;
-  *'"method":"session/new"'*) options=
-    case "$mode" in
-    selector) sid="selector-$$-$id" ;;
-    model_missing) options=",\"configOptions\":$(model_options gemini-3.8-flash)" ;;
-    model*) options=",\"configOptions\":$(model_options default)" ;;
-    esac
-    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"$options}}" ;;
-  *'"method":"session/set_config_option"'*) held=$id
-    case "$mode" in
-    model_keep) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":$(model_options default)}}"; continue ;;
-    model_lite) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":$(model_options gemini-3.8-flash)}}"; continue ;;
-    esac
-    # The first write of these modes gets a broken reply; later writes are answered normally.
-    if [ ! -f "$log.broken" ]; then case "$mode" in
-      model_empty) : > "$log.broken"; send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":[]}}"; continue ;;
-      model_missing) : > "$log.broken"; send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"; continue ;;
-    esac; fi
-    send '{"jsonrpc":"2.0","id":"model-barrier","method":"session/request_permission","params":{"sessionId":"sess-1","options":[]}}' ;;
-  *'"id":"model-barrier"'*) : > "$log.ready"
-    (
-      while [ ! -f "$log.approve" ] && [ -f "$log.ready" ]; do sleep 0.02; done
-      [ -f "$log.approve" ] || exit
-      printf 'model-approved\n' >> "$log"
-      send "{\"jsonrpc\":\"2.0\",\"id\":$held,\"result\":{\"configOptions\":$(model_options gemini-3.8-flash)}}"
-    ) & ;;
-  *'"method":"session/prompt"'*) case "$mode" in
-    eof) exit 0 ;;
-    delayed) sleep 3; chunk hello; stop "$id" end_turn ;;
-    hang|cancel) held=$id ;;
-    deaf) exec sleep 1000 ;;
-    group|gcancel) sleep 1000 & echo $! > "$log.grandchild"; held=$id ;;
-    perm) held=$id; send '{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"once","kind":"allow_once"}]}}' ;;
-    empty) stop $id end_turn ;;
-    refusal) chunk hello; stop $id refusal ;;
-    long) i=0; while [ $i -lt 30 ]; do chunk "line $i of a long answer\\n"; i=$((i+1)); done; stop $id end_turn ;;
-    *) chunk hello; stop $id end_turn ;;
-    esac ;;
-  *'"outcome"'*) chunk hello; stop $held end_turn ;;
-  *'"method":"session/cancel"'*) case "$mode" in cancel|gcancel) stop $held cancelled ;; esac ;;
-  esac
-done
-"#;
-
-    pub fn fake_launch(dir: &Path, mode: &str) -> Launch {
-        let script = dir.join("agent.sh");
-        std::fs::write(&script, AGENT).unwrap();
-        let log = dir.join(format!("{mode}.log"));
-        Launch {
-            program: "/bin/sh".into(),
-            resolution: None,
-            args: vec![
-                script.display().to_string(),
-                mode.into(),
-                log.display().to_string(),
-            ],
-            cwd: dir.into(),
-            env: Vec::new(),
-            unset_env: Vec::new(),
-        }
-    }
 }

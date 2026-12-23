@@ -41,7 +41,8 @@ pub struct StreamLineState {
     /// whether it was the interrupt marker; only the Herdr terminal reader ends on them.
     pub turn_ended: bool,
     pub interrupted: bool,
-    claude_prompts: OpenPrompts,
+    pub(crate) claude_prompts: OpenPrompts,
+    pub(crate) submitted_prompt: Option<String>,
     output_by_id: HashMap<(&'static str, String), u64>,
 }
 
@@ -123,8 +124,9 @@ pub fn process_claude_transcript_line(
     }
 
     let row = ClaudeRecord::new(&json);
-    let classifier_stopped =
-        state.claude_prompts.refused(row).is_some() && state.claude_prompts.is_empty();
+    let classifier_stopped = state
+        .claude_prompts
+        .refusal_ends(row, state.submitted_prompt.as_deref());
     if classifier_stopped || row.turn_end() {
         state.turn_ended = true;
         state.interrupted |= classifier_stopped || row.kind == Kind::User;

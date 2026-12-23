@@ -259,7 +259,6 @@ memory:
 
 data:
   dir: "~/.adk"
-  db_name: "agentdesk.db"
 
 # PostgreSQL control-plane 연결 설정입니다. 기본값은 enabled=false, 127.0.0.1:5432/agentdesk, user=agentdesk입니다.
 # routines/cluster/dispatch 저장소를 실제 PG로 사용할 때 활성화하고, foreground_reserve 기본 6은 전경 turn용 여유 풀입니다.

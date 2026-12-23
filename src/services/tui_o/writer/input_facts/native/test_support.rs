@@ -1,7 +1,10 @@
 //! The reference fold the native-input tests and upper-crate finalizer tests compare against (KRX-TS).
 //! The unit tests in `tests` import it from here.
 
+use super::super::dequeue_text;
+use super::enqueued::{Input, Stage, finish_taken, match_dequeue, matching_inputs, settle_removed};
 use super::*;
+use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord};
 
 impl Evidence {
     pub fn completed_for_test(
@@ -31,41 +34,7 @@ impl Evidence {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    Waiting,
-    Taken,
-    Attached,
-    Running,
-    Removed,
-}
-struct Input {
-    body: Option<String>,
-    owner: Option<usize>,
-    start: u64,
-    stage: Stage,
-    fifo: bool,
-    command: bool,
-    absorbed: bool,
-    absorbed_range: Option<(u64, u64)>,
-    pending: Option<PendingMembership>,
-}
-
-#[derive(Clone)]
-struct PendingMembership {
-    range: (u64, u64),
-    row: Option<String>,
-}
-
-#[derive(Clone)]
-struct Member {
-    absorbed_range: Option<(u64, u64)>,
-    run: Run,
-    range: (u64, u64),
-    row: Option<String>,
-}
-
-impl Input {
+impl Input<'_, Option<String>> {
     fn holds(&self, body: &str) -> bool {
         self.body
             .as_deref()
@@ -87,6 +56,22 @@ pub(in crate::services::tui_o::writer::input_facts) fn fold(
     analyze_batch(binding, records, registrations, through).map(|a| a.evidence)
 }
 
+fn first_reply_after(records: &[Record], index: usize) -> Option<usize> {
+    if !ClaudeRecord::new(&records[index].value).root_prompt() {
+        return None;
+    }
+    for (at, next) in records.iter().enumerate().skip(index + 1) {
+        let row = ClaudeRecord::new(&next.value);
+        if row.assistant_reply() || row.kind == ClaudeKind::TurnDuration {
+            return Some(at);
+        }
+        if !next.boundaries.is_empty() {
+            break;
+        }
+    }
+    None
+}
+
 pub(crate) fn analyze_batch(
     binding: &SourceBinding,
     records: &[Record],
@@ -100,7 +85,7 @@ pub(crate) fn analyze_batch(
         .iter()
         .filter(|r| r.candidate && r.matches(binding))
         .collect();
-    let mut inputs: Vec<Input> = vec![];
+    let mut inputs: Vec<Input<'_, Option<String>>> = vec![];
     let mut run: Option<Run> = None;
     let mut last_boundary = 0;
     let mut member: Vec<Option<Member>> = vec![None; registered.len()];
@@ -108,10 +93,16 @@ pub(crate) fn analyze_batch(
     let mut ambiguous = vec![false; registered.len()];
     let mut barriers = vec![None; registered.len()];
     let mut unmatched_dequeue = false;
-    for record in records {
+    let mut first_reply = None;
+    for (index, record) in records.iter().enumerate() {
+        let row = ClaudeRecord::new(&record.value);
+        let answered = first_reply.is_some_and(|at| index < at)
+            && row.prompt_id().is_some()
+            && record.boundaries.is_empty();
         if let Some(QueueRecord::Prompt(body)) = classify_queued_record(&record.value)
             && record.value["isMeta"] != true
             && record.value["isCompactSummary"] != true
+            && (!row.native_notification() || answered)
         {
             for (i, owned) in member.iter().enumerate() {
                 if let Some(owned) = owned
@@ -131,7 +122,20 @@ pub(crate) fn analyze_batch(
                             &frame_hashes(&body),
                         ),
                     ) {
-                        Ok(Some(barrier)) => barriers[i] = Some(barrier),
+                        Ok(Some(barrier)) => {
+                            if answered
+                                && owned.range.0 == owned.run.start
+                                && owned.run.native_id == owned.row
+                                && registered[i].receipts.contains(&barrier.membership_row)
+                            {
+                                results[i] = Some(owned.close(
+                                    registered[i],
+                                    record.range,
+                                    Disposition::Cancelled,
+                                ));
+                            }
+                            barriers[i] = Some(barrier);
+                        }
                         Err(()) => ambiguous[i] = true,
                         Ok(None) => {}
                     }
@@ -151,6 +155,10 @@ pub(crate) fn analyze_batch(
                     range,
                     native_turn_id,
                 } => {
+                    if row.refusal() {
+                        continue;
+                    }
+                    first_reply = first_reply_after(records, index);
                     let previous_boundary = std::mem::replace(&mut last_boundary, range.1);
                     let opened = Run {
                         start: range.0,
@@ -158,7 +166,7 @@ pub(crate) fn analyze_batch(
                     };
                     run = Some(opened.clone());
                     for input in &mut inputs {
-                        if !matches!(input.stage, Stage::Taken | Stage::Attached) {
+                        if input.stage != Stage::Attached {
                             continue;
                         }
                         let Some(owner) = input.owner else { continue };
@@ -201,29 +209,19 @@ pub(crate) fn analyze_batch(
                 Ordered::Closed { range, aborted, .. } => {
                     last_boundary = range.1;
                     if let Some(closing) = run.take() {
+                        finish_taken(&mut inputs, closing.start);
                         for (i, membership) in member.iter().enumerate() {
                             if let Some(owned) = membership
                                 && owned.run == closing
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
-                                results[i] = Some(Evidence {
-                                    namespace: registered[i].namespace.clone(),
-                                    ticket: registered[i].ticket.clone(),
-                                    run: Some(owned.run.clone()),
-                                    range: (owned.range.1, range.1),
-                                    absorbed_range: owned.absorbed_range,
-                                    membership_range: Some(owned.range),
-                                    membership_row: owned.row.clone(),
-                                    closer_range: Some(*range),
-                                    disposition: if *aborted {
-                                        Disposition::Cancelled
-                                    } else {
-                                        Disposition::Executed
-                                    },
-                                    supersedes: None,
-                                    raw: None,
-                                });
+                                let disposition = if *aborted {
+                                    Disposition::Cancelled
+                                } else {
+                                    Disposition::Executed
+                                };
+                                results[i] = Some(owned.close(registered[i], *range, disposition));
                             }
                         }
                     }
@@ -268,6 +266,7 @@ pub(crate) fn analyze_batch(
                         .filter(|r| matches!(classify_queued_record(&r.value), Some(QueueRecord::Enqueue(Some(ref b))) if same_body(b, body))).count() == 1
                 }));
                 inputs.push(Input {
+                    exact: dequeue_text(&record.value).map(Into::into),
                     body,
                     owner,
                     start: record.range.0,
@@ -280,14 +279,26 @@ pub(crate) fn analyze_batch(
                 });
             }
             QueueRecord::Dequeue => {
-                if let Some(input) = inputs.iter_mut().find(|input| input.fifo) {
+                if let Some(head) = inputs.iter().position(|i| i.fifo) {
+                    let mut taken = head;
+                    if let Some(next) = records.get(index + 1)
+                        && next.range.0 == record.range.1
+                        && next.value["type"] == "user"
+                        && let Some(body) = dequeue_text(&next.value)
+                    {
+                        let accepts = |owner: usize| accepts_row(registered[owner], &next.value);
+                        taken += match_dequeue(
+                            &mut inputs[head..],
+                            (&body, next.range.1),
+                            accepts,
+                            &registered,
+                            &mut results,
+                        );
+                    }
+                    let input = &mut inputs[taken];
                     input.fifo = false;
                     if input.stage == Stage::Waiting {
-                        input.stage = Stage::Taken;
-                        input.pending = Some(PendingMembership {
-                            range: record.range,
-                            row: None,
-                        });
+                        input.stage = Stage::Taken(record.range.0);
                     }
                 } else {
                     unmatched_dequeue = true;
@@ -295,7 +306,10 @@ pub(crate) fn analyze_batch(
             }
             QueueRecord::WithdrawAll => {
                 for input in &mut inputs {
-                    if matches!(input.stage, Stage::Waiting | Stage::Taken | Stage::Attached) {
+                    if matches!(
+                        input.stage,
+                        Stage::Waiting | Stage::Taken(_) | Stage::Attached
+                    ) {
                         settle_removed(
                             input,
                             record.range.1,
@@ -317,7 +331,7 @@ pub(crate) fn analyze_batch(
                     .enumerate()
                     .filter(|(_, i)| {
                         i.holds(&body)
-                            && matches!(i.stage, Stage::Waiting | Stage::Taken | Stage::Attached)
+                            && matches!(i.stage, Stage::Waiting | Stage::Taken(_) | Stage::Attached)
                     })
                     .map(|(at, _)| at)
                     .collect();
@@ -353,27 +367,21 @@ pub(crate) fn analyze_batch(
                 {
                     continue;
                 }
-                let matches: Vec<_> = inputs
+                let prompt = dequeue_text(&record.value);
+                let candidates = inputs
                     .iter()
                     .enumerate()
-                    .filter(|(_, i)| {
-                        i.holds(&body)
-                            && i.stage != Stage::Removed
-                            && if absorption {
-                                !i.absorbed
-                            } else if command {
-                                !i.command
-                            } else {
-                                matches!(i.stage, Stage::Taken | Stage::Attached)
-                            }
-                    })
+                    .filter(|(_, i)| i.holds(&body))
                     .map(|(at, _)| at)
                     .collect();
-                let at = if let [at] = matches.as_slice() {
-                    Some(*at)
-                } else {
-                    None
-                };
+                let matches = matching_inputs(
+                    &mut inputs,
+                    candidates,
+                    absorption,
+                    command,
+                    prompt.as_deref(),
+                );
+                let at = (matches.len() == 1).then(|| matches[0]);
                 let owner = receipt
                     .or_else(|| {
                         at.and_then(|at| inputs[at].owner)
@@ -431,6 +439,7 @@ pub(crate) fn analyze_batch(
                     && run.is_none()
                 {
                     inputs.push(Input {
+                        exact: None,
                         body: Some(body.clone()),
                         owner: Some(owner),
                         start: record.range.0,
@@ -467,32 +476,30 @@ pub(crate) fn analyze_batch(
         }
     }
     let fingerprint = registrations_fingerprint(registrations)?;
+    for proof in barriers.iter_mut().flatten() {
+        proof.through = through;
+        proof.registrations_fingerprint.clone_from(&fingerprint);
+    }
+    let evidence = results
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, result)| {
+            if ambiguous[i] {
+                return None;
+            }
+            terminal::seal(registered[i], barriers[i].as_ref(), result?)
+        })
+        .collect();
     Ok(Analysis {
-        evidence: results
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, r)| {
-                (!ambiguous[i] && barriers[i].is_none())
-                    .then_some(r)
-                    .flatten()
-            })
-            .collect(),
-        barriers: barriers
-            .into_iter()
-            .flatten()
-            .map(|mut proof| {
-                proof.through = through;
-                proof.registrations_fingerprint = fingerprint.clone();
-                proof
-            })
-            .collect(),
+        evidence,
+        barriers: barriers.into_iter().flatten().collect(),
     })
 }
 
 fn exact_frame(registration: &Registration, value: &Value) -> bool {
     value["isMeta"] != true
         && value["isSidechain"] != true
-        && receipt::exact_body(&value["content"]).is_some_and(|body| {
+        && exact_body(&value["content"]).is_some_and(|body| {
             receipt::exact_hashes(&body).contains(&registration.exact_frame_hash)
         })
 }
@@ -515,29 +522,4 @@ fn accepts_row(registration: &Registration, value: &Value) -> bool {
         || value["uuid"]
             .as_str()
             .is_some_and(|uuid| registration.receipts.iter().any(|known| known == uuid))
-}
-
-fn settle_removed(
-    input: &mut Input,
-    end: u64,
-    registered: &[&Registration],
-    results: &mut [Option<Evidence>],
-    disposition: Disposition,
-) {
-    if let Some(owner) = input.owner {
-        results[owner] = Some(Evidence {
-            namespace: registered[owner].namespace.clone(),
-            ticket: registered[owner].ticket.clone(),
-            run: None,
-            range: (input.start, end),
-            absorbed_range: None,
-            membership_range: None,
-            membership_row: None,
-            closer_range: None,
-            disposition,
-            supersedes: None,
-            raw: None,
-        });
-    }
-    input.stage = Stage::Removed;
 }

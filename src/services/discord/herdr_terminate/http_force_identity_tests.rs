@@ -347,7 +347,7 @@ async fn observed(pool: &sqlx::PgPool, key: &str) -> (HostedObservation, HostedE
     let HostedRecord::Known(record) = observed.record.clone() else {
         panic!("{observed:?}");
     };
-    (observed, record)
+    (observed, *record)
 }
 
 /// A probe in which A's turn ends, its execution retires, B launches fresh on the row through the

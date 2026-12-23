@@ -72,14 +72,14 @@ impl AgentHerdrStop {
         Ok(Some(Self {
             session_id: row.try_get("id")?,
             agent_id: agent_id.to_owned(),
-            execution: Box::new(execution),
+            execution,
             turn_nonce: row.try_get("active_turn_nonce")?,
         }))
     }
 
     pub fn matches(&self, row: &HostedObservation) -> bool {
         row.session_id() == self.session_id
-            && matches!(&row.record, HostedRecord::Known(record) if record == self.execution.as_ref())
+            && matches!(&row.record, HostedRecord::Known(record) if *record == self.execution)
     }
 
     pub async fn still_assigned(&self, pool: &sqlx::PgPool) -> bool {

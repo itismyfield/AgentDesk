@@ -205,17 +205,7 @@ pub(in crate::services::discord) async fn after_native_publish(
     text_source: Option<&'static str>,
 ) {
     if let Some(source) = text_source {
-        crate::services::turn_cancel_finalizer::finalize_turn_cancel(
-            crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_text_stop(
-                provider.clone(),
-                channel,
-                source,
-                true,
-            ),
-        );
-        super::text_commands::schedule_text_stop_pending_queue_drain(
-            shared, provider, channel, source,
-        );
+        complete_text_stop(shared, provider, channel, source, true);
         return;
     }
     let release = super::super::zombie_foreground_release::release_zombie_foreground_turn(
@@ -243,4 +233,22 @@ pub(in crate::services::discord) async fn after_native_publish(
         queue_depth_after = release.queue_depth_after,
         queue_kickoff_scheduled = release.queue_kickoff_scheduled,
     );
+}
+
+pub(super) fn complete_text_stop(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    source: &'static str,
+    termination_recorded: bool,
+) {
+    crate::services::turn_cancel_finalizer::finalize_turn_cancel(
+        crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_text_stop(
+            provider.clone(),
+            channel,
+            source,
+            termination_recorded,
+        ),
+    );
+    super::text_commands::schedule_text_stop_pending_queue_drain(shared, provider, channel, source);
 }

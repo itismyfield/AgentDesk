@@ -2,6 +2,7 @@
 //! host the channel's session has, and answers its notice once, with a warning line at most.
 #![cfg(unix)]
 
+use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -22,7 +23,7 @@ use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, Error, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::ForcedHosting;
-use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
+use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
 const NODE: &str = "mac-mini";
 
@@ -158,19 +159,8 @@ impl Rig {
 fn input(id: MessageId) -> Intervention {
     Intervention {
         author_id: UserId::new(1),
-        author_is_bot: false,
-        message_id: id,
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![id],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: "queued before the clear".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(id.get())
     }
 }
 

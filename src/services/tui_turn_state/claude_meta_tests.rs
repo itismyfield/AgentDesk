@@ -425,6 +425,7 @@ fn classified_records_keep_user_tool_and_terminal_evidence_separate() {
     ]}})
     .to_string();
     let meta = json!({"type":"user","isMeta":true,"origin":{"kind":"task-notification"},"message":{"content":"ready"}}).to_string();
+    let notice = meta.replace("\"isMeta\":true,", "");
     let sidechain = TURN_DURATION.replace("\"type\"", "\"isSidechain\":true,\"type\"");
     let compact = PROMPT.replace("\"type\"", "\"isCompactSummary\":true,\"type\"");
     let tool_end = TOOL_USE.replace(
@@ -436,6 +437,7 @@ fn classified_records_keep_user_tool_and_terminal_evidence_separate() {
         (TOOL_RESULT, Some(UserSubmitted), false, false, false),
         (&mixed, Some(UserSubmitted), false, false, false),
         (&meta, Some(UserSubmitted), false, false, false),
+        (&notice, Some(UserSubmitted), true, false, false),
         (&compact, Some(UserSubmitted), false, false, false),
         (TOOL_USE, Some(Streaming), false, false, false),
         (&tool_end, Some(Streaming), false, false, false),

@@ -215,7 +215,7 @@ fn extract_one_tag(haystack: &str, name: &str) -> Option<String> {
 }
 
 mod completion_card;
-pub use completion_card::{format_legacy, format_task_notification_card};
+pub use completion_card::{format_legacy, format_task_notification_card, notice_title};
 
 /// Quoted reports retain a completion card; Monitor events keep their legacy card bytes.
 pub(super) fn has_completion_body(note: &TaskNotification) -> bool {
@@ -243,8 +243,7 @@ pub fn status_icon(status: &str) -> &'static str {
 
 /// Render the `result` body: a JSON aggregate is summarized by shape; otherwise
 /// a free-form Markdown body is reduced to a short preview.
-fn render_result_preview(result: &str, latest: bool) -> String {
-    let prefix = if latest { "Latest: " } else { "" };
+fn render_result_preview(result: &str, prefix: &str) -> String {
     if let Some(summary) = summarize_json_result(result) {
         return format!("{prefix}{summary}");
     }
@@ -1328,10 +1327,13 @@ fn main() {}
         );
         assert_eq!(note.subagent_tokens.as_deref(), Some("66013"));
         let card = format_task_notification_card(&note, 0);
-        assert!(card.contains("5 tools"), "{card}");
-        assert!(card.ends_with("5 tools · ⏱ 8m 24s · 🪙 66k tok"), "{card}");
+        assert!(card.contains("도구 5회"), "{card}");
         assert!(
-            !card.contains("999 tools") && !card.contains("889K"),
+            card.ends_with("도구 5회 · ⏱ 8m 24s · 🪙 66k 토큰"),
+            "{card}"
+        );
+        assert!(
+            !card.contains("도구 999회") && !card.contains("889K"),
             "footer not poisoned: {card}"
         );
     }
@@ -1352,10 +1354,10 @@ fn main() {}
         assert_eq!(note.duration_ms.as_deref(), Some("504983"));
         let card = format_task_notification_card(&note, 0);
         assert!(
-            card.ends_with("5 tools · ⏱ 8m 24s · 🪙 66k tok"),
+            card.ends_with("도구 5회 · ⏱ 8m 24s · 🪙 66k 토큰"),
             "only structured usage supplies the token total: {card}"
         );
-        assert!(card.contains("5 tools"), "{card}");
+        assert!(card.contains("도구 5회"), "{card}");
         assert!(card.contains("⏱ 8m 24s"), "{card}");
     }
 

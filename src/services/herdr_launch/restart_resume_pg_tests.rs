@@ -630,7 +630,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     let row = if legacy {
         HostedRecord::Legacy
     } else {
-        HostedRecord::Known(row)
+        HostedRecord::Known(Box::new(row))
     };
     let delivering = matches!(drift, ResumeDrift::FreshDelivered);
     let mut host = FakeHost::created(if delivering { PANE } else { "resume-pane" });

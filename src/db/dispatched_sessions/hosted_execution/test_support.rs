@@ -123,7 +123,7 @@ impl HostedObservation {
             session_id: 0,
             session_key: None,
             raw,
-            record: HostedRecord::Known(record),
+            record: HostedRecord::Known(Box::new(record)),
             status: None,
         }
     }
@@ -181,4 +181,32 @@ pub async fn seed_session_row_hashed(
         .execute(pool)
         .await
         .unwrap();
+}
+
+pub fn externally_owned(
+    record: &HostedExecution,
+    transcript: &std::path::Path,
+    sid: &str,
+) -> HostedExecution {
+    use crate::services::session_host::adopted;
+    let transcript_path = transcript.display().to_string();
+    let children = adopted::child_transcripts(&record.owner.provider, sid, transcript)
+        .unwrap()
+        .iter()
+        .map(|(agent, path)| adopted::pin_transcript(agent, path).unwrap())
+        .collect();
+    let mut adopted_record = record.clone();
+    adopted_record.source_ref.initial_source = Some(transcript_path.clone());
+    adopted_record.ownership = HostedOwnership::ExternalOwned(Box::new(ExternalAdoption {
+        provider_session_id: sid.into(),
+        transcript_path,
+        parent: adopted::pin_transcript(sid, transcript).unwrap(),
+        children,
+        server_identity: "pid=7".into(),
+        owner_generation: 1,
+        parent_channel_id: "826500".into(),
+        channel_name: format!("ops-t{}", record.owner.channel_id),
+        cwd: record.owner.runtime_root.clone(),
+    }));
+    adopted_record
 }

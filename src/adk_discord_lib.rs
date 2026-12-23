@@ -194,6 +194,8 @@ pub mod services {
         #[cfg(all(test, unix))]
         #[path = "execution_identity/herdr_observation_tests.rs"]
         mod herdr_observation_tests;
+        #[cfg(unix)]
+        pub mod external_adopt;
         #[cfg(test)]
         #[path = "mod_tests/followup_retry_requeue_tests.rs"]
         pub mod followup_retry_requeue_tests;

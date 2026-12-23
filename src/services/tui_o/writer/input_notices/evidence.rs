@@ -175,6 +175,6 @@ impl<'de> Visitor<'de> for TimestampScan {
     }
 }
 
-fn written_at(raw: &[u8]) -> WrittenAt {
+pub(super) fn written_at(raw: &[u8]) -> WrittenAt {
     serde_json::from_slice::<TimestampRow>(raw).ok()?.0
 }

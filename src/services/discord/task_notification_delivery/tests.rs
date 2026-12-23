@@ -6,48 +6,106 @@ use poise::serenity_prelude as serenity;
 
 use super::*;
 
+fn visible(content: &str) -> std::borrow::Cow<'_, str> {
+    crate::domain::outbound::alert_origin::strip_operational_alert_origin(content).0
+}
+
 #[test]
-fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
-    for (status, summary, expected) in [
-        (
-            "failed",
-            "Background command failed",
-            "-# ❌ Background command failed",
-        ),
-        ("stopped", "", "-# 🛑 Task stopped"),
-        ("completed", "", "-# ✅ Task completed"),
-        (
-            "completed",
-            "&lt;tool-use-id&gt; private",
-            "-# ✅ Task completed",
-        ),
-        ("", "", "-# 📋 Task notification"),
-        (
-            "completed",
-            "Background command &quot;two\nlines&quot; ``` done",
-            "-# ✅ Background command \"two lines\" ` ` ` done",
-        ),
+fn finished_background_notice_never_becomes_a_turn() {
+    const PROVIDER_BOT: u64 = 2002;
+    for (status, ending) in [
+        ("completed", "completed (exit code 0)"),
+        ("failed", "failed with exit code 1"),
+        ("killed", "was stopped"),
     ] {
         let event = TaskCardEvent::from_task_prompt(
+            4_912,
+            "claude",
+            "fixture",
+            &format!(
+                "<task-notification><task-id>t</task-id><status>{status}</status><summary>Background command \"short task\" {ending}</summary></task-notification>"
+            ),
+        );
+        for line in [event.footer_only_marker_content(), event.payload.render(1)] {
+            assert!(
+                !crate::services::discord::turn_admission::is_allowed_turn_sender(
+                    &[PROVIDER_BOT],
+                    None,
+                    PROVIDER_BOT,
+                    true,
+                    &line,
+                ),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
+    let event = |status: &str, summary: &str| {
+        TaskCardEvent::from_task_prompt(
             4912,
             "claude",
             "fixture",
             &format!(
                 "<task-notification><task-id>one</task-id><status>{status}</status><summary>{summary}</summary></task-notification>"
             ),
-        );
-        assert_eq!(event.footer_only_marker_content(), expected);
-    }
-    let event = TaskCardEvent::from_task_prompt(
-        4912,
-        "claude",
-        "fixture",
-        &format!(
-            "<task-notification><status>failed</status><summary>{}</summary></task-notification>",
-            "🦀".repeat(3000),
+        )
+    };
+    for (status, summary, expected) in [
+        (
+            "failed",
+            "Background command failed",
+            "-# ❌ Background command failed",
         ),
-    );
-    let marker = event.footer_only_marker_content();
+        (
+            "completed",
+            r#"Background command "빌드" completed (exit code 0)"#,
+            "-# ✅ 끝남 · 빌드",
+        ),
+        (
+            "killed",
+            r#"Background command "빌드" was stopped by Claude"#,
+            "-# 🛑 멈춤 · 빌드",
+        ),
+        ("stopped", "", "-# 🛑 작업 멈춤"),
+        ("completed", "", "-# ✅ 작업 완료"),
+        (
+            "completed",
+            "&lt;tool-use-id&gt; private",
+            "-# ✅ 작업 완료",
+        ),
+        ("", "", "-# 📋 작업 알림"),
+        (
+            "completed",
+            "Background command &quot;two\nlines&quot; ``` done",
+            "-# ✅ Background command \"two lines\" ` ` ` done",
+        ),
+    ] {
+        assert_eq!(
+            visible(&event(status, summary).footer_only_marker_content()),
+            expected
+        );
+    }
+    for (code, expected) in [
+        (1, "❌ 실패 · 빌드 (코드 1)"),
+        (139, "❌ 실패 · 빌드 (코드 139)"),
+        (130, "🛑 멈춤 · 빌드"),
+        (137, "🛑 멈춤 · 빌드"),
+        (143, "🛑 멈춤 · 빌드"),
+        (144, "🛑 멈춤 · 빌드"),
+    ] {
+        let summary = format!(r#"Background command "빌드" failed with exit code {code}"#);
+        let event = event("failed", &summary);
+        assert_eq!(
+            visible(&event.footer_only_marker_content()),
+            format!("-# {expected}")
+        );
+        assert_eq!(visible(&event.payload.render(1)), format!("-# {expected}"));
+    }
+    let marker = event("failed", &"🦀".repeat(3000)).footer_only_marker_content();
+    let marker = visible(&marker);
     assert!(marker.starts_with("-# ❌ "));
     assert_eq!(marker.lines().count(), 1);
     assert!(marker.chars().count() <= 603);

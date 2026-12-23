@@ -5,6 +5,7 @@
 
 use serde_json::{Value, json};
 
+use super::dialect::Dialect;
 use super::wire;
 
 pub const TOOL_TEXT_LIMIT: usize = 8_000;
@@ -43,7 +44,18 @@ pub fn classify_error(method: &str, code: i64) -> ErrorClass {
     }
 }
 
-pub(super) fn resume_rejected(error: &super::rpc::RpcError, selector: &str) -> bool {
+pub(super) fn session_in_use(error: &super::rpc::RpcError) -> bool {
+    error.code == -32600 && error.data["reason"] == "thread_active_writer"
+}
+
+pub(super) fn resume_rejected(
+    dialect: Dialect,
+    error: &super::rpc::RpcError,
+    selector: &str,
+) -> bool {
+    if dialect.streams() {
+        return error.exact && error.code == RESOURCE_NOT_FOUND;
+    }
     error.exact
         && match classify_error("session/resume", error.code) {
             ErrorClass::SessionNotFound | ErrorClass::MethodNotFound => true,
@@ -56,8 +68,13 @@ pub(super) fn resume_rejected(error: &super::rpc::RpcError, selector: &str) -> b
 }
 
 /// `session/resume` reattaches a session a previous child created, without replaying history.
-pub fn resume_session_params(session: &str, cwd: &str, system_append: Option<&str>) -> Value {
-    let mut params = wire::new_session_params(cwd, system_append);
+pub fn resume_session_params(
+    dialect: Dialect,
+    session: &str,
+    cwd: &str,
+    system_append: Option<&str>,
+) -> Value {
+    let mut params = wire::open_params(dialect, cwd, system_append);
     params["sessionId"] = json!(session);
     params
 }
@@ -122,16 +139,6 @@ pub fn bound_text(text: &str, limit: usize) -> String {
     format!("{TOOL_TEXT_TRUNCATED}{tail}")
 }
 
-/// Command output keeps its tail, and text bounded once is not bounded again.
-pub fn bound_command_text(text: &str, limit: usize) -> String {
-    let len = char_len(text);
-    let marker = char_len(TOOL_TEXT_TRUNCATED);
-    if len <= limit || (len <= limit + marker && text.starts_with(TOOL_TEXT_TRUNCATED)) {
-        return text.to_owned();
-    }
-    bound_text(text, limit)
-}
-
 /// A command line's program and target are at its start, so it keeps its head.
 pub fn bound_command_line(text: &str, limit: usize) -> String {
     let len = char_len(text);
@@ -148,7 +155,6 @@ pub fn bound_command_line(text: &str, limit: usize) -> String {
 pub struct NativeCommand {
     pub command: Option<String>,
     pub cwd: Option<String>,
-    pub output: Option<String>,
     pub exit_code: Option<i64>,
     /// `completed` becomes `failed` for a non-zero exit, which agy reports as completed.
     pub status: Option<String>,
@@ -187,7 +193,6 @@ pub(super) fn native_command_with_exit(
         .map(str::trim)
         .filter(|cwd| !cwd.is_empty())
         .map(|cwd| bound_text(cwd, TOOL_TEXT_LIMIT));
-    let text = first_text(&[(output, &["combinedOutput", "combined_output"])]);
     let exit_code = ["exitCode", "exit_code"]
         .iter()
         .find_map(|key| output.get(*key).and_then(json_int))
@@ -202,7 +207,6 @@ pub(super) fn native_command_with_exit(
     NativeCommand {
         command,
         cwd,
-        output: text.map(|text| bound_command_text(text, TOOL_TEXT_LIMIT)),
         exit_code,
         status: if failed {
             Some("failed".into())
@@ -222,7 +226,8 @@ mod tests {
     use super::*;
 
     fn round_trip(message: &Value) -> Inbound {
-        rpc::parse(&serde_json::to_vec(message).unwrap()).expect("framed message parses")
+        let line = serde_json::to_vec(message).unwrap();
+        rpc::parse(&line).expect("framed message parses")
     }
 
     fn reply(line: &str) -> Result<Value, RpcError> {
@@ -237,7 +242,10 @@ mod tests {
         let requests = [
             ("initialize", wire::initialize_params()),
             ("session/new", wire::new_session_params("/w", Some("SYS"))),
-            ("session/resume", resume_session_params("s-1", "/w", None)),
+            (
+                "session/resume",
+                resume_session_params(Dialect::Agy, "s-1", "/w", None),
+            ),
             ("session/prompt", wire::prompt_params("s-1", "hi")),
         ];
         for (id, (method, params)) in (1u64..).zip(requests) {
@@ -252,7 +260,7 @@ mod tests {
             };
             assert_eq!((got, m.as_str(), p), (json!(id), method, params));
         }
-        let resume = resume_session_params("s-1", "/w", Some("SYS"));
+        let resume = resume_session_params(Dialect::Agy, "s-1", "/w", Some("SYS"));
         assert_eq!(resume["sessionId"], "s-1");
         assert_eq!(
             resume["_meta"]["antigravity"]["systemPrompt"]["append"],

@@ -1,5 +1,5 @@
 use super::build_slash_help_messages;
-use crate::services::discord::commands::command_policy::SLASH_COMMAND_RISKS;
+use crate::services::discord::commands::command_policy::{CommandRisk, SLASH_COMMAND_RISKS};
 use crate::services::discord::runtime_bootstrap::run_bot_build_slash_commands;
 use crate::services::provider::ProviderKind;
 use std::collections::BTreeSet;
@@ -68,8 +68,8 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
         }
     }
 
-    for enabled in [false, true] {
-        let tiers = super::super::risk_tier_summary_for_help(enabled);
+    {
+        let tiers = super::super::risk_tier_summary_for_help();
         assert!(tiers.chars().count() <= 2000);
         let tier_names: BTreeSet<String> = tiers
             .split_whitespace()
@@ -120,11 +120,8 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
             .expect("registered command")
     };
 
-    assert_eq!(
-        super::super::slash_command_risk("/cancel-queued"),
-        super::super::CommandRisk::Mutating
-    );
-    assert!(!super::super::slash_command_risk("/cancel-queued").is_high_risk());
+    assert!(SLASH_COMMAND_RISKS.contains(&("/cancel-queued", CommandRisk::Mutating)));
+    assert!(SLASH_COMMAND_RISKS.contains(&("/allowall", CommandRisk::CredentialSystem)));
 
     assert!(registered("system-prompt").slash_action.is_some());
     assert!(
@@ -147,10 +144,7 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
         ["on", "off", "status"]
     );
     assert!(command.description.as_ref().unwrap().chars().count() <= 100);
-    assert_eq!(
-        super::super::slash_command_risk("/tool-call"),
-        super::super::CommandRisk::Mutating
-    );
+    assert!(SLASH_COMMAND_RISKS.contains(&("/tool-call", CommandRisk::Mutating)));
 
     let session_id = registered("resume")
         .parameters

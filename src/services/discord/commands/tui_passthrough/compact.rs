@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::{ClaudeSlashPassthrough, CompactAdapter, ProviderKind, SharedData, herdr_settings};
+use super::{COMPACT, CompactAdapter, ProviderKind, SharedData, herdr_settings};
 use crate::services::claude_tui::input::compact::{Outcome, Target};
 use crate::services::session_host::host_decision::HostDecision;
 
@@ -43,10 +43,7 @@ pub(super) async fn prepare(
                 target: Target::Herdr(pane),
             })
         }
-        HostDecision::Unconfigured => Err(super::live_session_required_notice(
-            provider,
-            ClaudeSlashPassthrough::Compact,
-        )),
+        HostDecision::Unconfigured => Err(super::live_session_required_notice(provider)),
         HostDecision::Hold(reason) => Err(reason.to_string()),
     }
 }
@@ -66,10 +63,7 @@ impl Approved {
                 (Some(CompactAdapter::Codex), Target::Herdr(pane)) => {
                     crate::services::codex_tui::input::compact::send(pane, &self.logical, &current)
                 }
-                _ => Outcome::Refused(super::unsupported_notice(
-                    &self.provider,
-                    ClaudeSlashPassthrough::Compact,
-                )),
+                _ => Outcome::Refused(super::unsupported_notice(&self.provider)),
             }
         })
         .await
@@ -82,9 +76,8 @@ pub(super) async fn notice(
     provider: &ProviderKind,
     channel: ChannelId,
     logical: &str,
-    command: ClaudeSlashPassthrough,
 ) -> String {
-    let name = command.slash_name();
+    let name = COMPACT;
     let approved = match prepare(shared, provider, channel, logical).await {
         Ok(approved) => approved,
         Err(reason) => return format!("{name}를 전달하지 않았어요. {reason}"),
@@ -95,7 +88,7 @@ pub(super) async fn notice(
             "{name}를 live {0} session `{logical}`에 전달했습니다. {0} 응답은 채널에 이어서 올라옵니다.",
             provider.display_name()
         ),
-        Outcome::TimedOut => super::prompt_ready_timeout_notice(provider, command),
+        Outcome::TimedOut => super::prompt_ready_timeout_notice(provider),
         Outcome::Cancelled => {
             format!("{name} 전달이 취소됐습니다. 다른 stop/restart/reset이 먼저 들어온 상태입니다.")
         }

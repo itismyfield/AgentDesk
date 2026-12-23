@@ -190,7 +190,7 @@ class Driver(Fixture):
         self.now = 1000.0
         self.enterContext(mock.patch.object(budget.time, "monotonic", side_effect=lambda: self.now))
 
-    def drive(self, budget_left=None, lease=True, harness=None, cell="claude-herdr", answers=(), prompts=4,
+    def drive(self, budget_left=None, lease=True, harness=None, cell="claude-herdr", answers=(), prompts=3,
               scenario="E-50", stray=None, herdr=None, cli=True, detail_fields=None,
               before_final_observe=None, profile="default", rate_limits=None):
         """Run the driver with the real smoke preflight and a fake harness that keeps going after a refused input.
@@ -223,7 +223,7 @@ class Driver(Fixture):
 
         def main():
             args = driver.parse_args()
-            markers = smoke.expected_markers(smoke_driver.SCENARIOS, scenario, args.run_id)
+            markers = smoke.expected_markers(smoke_driver.SCENARIOS, scenario, args.run_id, args.cell)
             row = {"id": scenario, "run_id": args.run_id, "cell": args.cell, "channel_id": "20", "status": "pass",
                    "real_provider_contacted": True, "marker_counts": dict.fromkeys(markers)}
             state, client = {"row": row, "rc": 0}, discord.DiscordClient(base_url="http://127.0.0.1:9")
@@ -231,8 +231,7 @@ class Driver(Fixture):
             self.writer = os.getpid()
             print("[e2e] harness output")
             row["herdr_observations"] = [driver.herdr.observe(driver, args, cold=True)]
-            planned = smoke.planned_prompts(smoke_driver.SCENARIOS, scenario, args.run_id, args.cell)
-            for index, marker in enumerate(planned[:prompts]):
+            for index, marker in enumerate(markers[:prompts]):
                 try:
                     if index == 2:
                         client.send("20", "!clear")
@@ -240,8 +239,7 @@ class Driver(Fixture):
                         write_json(self.root / "herdr-status.json", {"executions": [
                             {**RUNNING, "provider": cell.split("-")[0], "pane_id": "p2", "nonce": "n2"}], "other_input_holds": []})
                     client.send("20", f"say {marker}")
-                    if marker in markers:
-                        row["marker_counts"][marker] = 1
+                    row["marker_counts"][marker] = 1
                     kind = dict(enumerate(answers)).get(index)
                     turn_id = f"{args.run_id}-{index}"
                     if scenario == "E-51":
@@ -250,9 +248,8 @@ class Driver(Fixture):
                     else:
                         lines(session[-1], asked(marker), *([] if kind == "silent" else [
                             claude(turn_id, output_tokens=500 if kind == "huge" else 2, cache_read_input_tokens=500 if kind == "cached" else 3)]))
-                    if marker in markers:
-                        row.setdefault("herdr_turn_lineage", {})[marker.rstrip("]").rsplit(":", 1)[-1]] = (
-                            driver.herdr.observe(driver, args))
+                    row.setdefault("herdr_turn_lineage", {})[marker.rstrip("]").rsplit(":", 1)[-1]] = (
+                        driver.herdr.observe(driver, args))
                     if stray and index == 0:
                         client.send("20", stray)
                 except turn_gate.Stop as stop:
@@ -272,7 +269,7 @@ class Driver(Fixture):
             return state["rc"]
 
         args = argparse.Namespace(scenario=scenario, cell=cell, run_id="run", profile=profile, deploy_sha=None,
-                                  budget=json.dumps(budget_left or {"turns": 4, "tokens": 400, "time_s": 10}))
+                                  budget=json.dumps(budget_left or {"turns": 3, "tokens": 300, "time_s": 10}))
         held = channel_lock.acquire(self.root / "state", RESOURCE)
         self.addCleanup(held.close)
         witness = {"fd": held.fd, "device": held.identity.st_dev, "inode": held.identity.st_ino}
@@ -309,7 +306,7 @@ class Driver(Fixture):
             ],
         }
         report, prompts, _ = self.drive(detail_fields=detail)
-        self.assertEqual((report["status"], len(prompts), report["native_turns"]), ("PASS", 4, 4))
+        self.assertEqual((report["status"], len(prompts), report["native_turns"]), ("PASS", 3, 3))
         self.assertEqual(report["assertions"], [{"key": "turns_delivered_once", "status": "PASS", "complete": True}])
         row = read_json(Path(report["evidence_paths"][0]), {})["scenarios"][0]
         self.assertEqual(len(row["herdr_observations"]), 2)
@@ -323,7 +320,7 @@ class Driver(Fixture):
                 detail = {"e2e_cells": {"alarms": [{"kind": kind, "channel_id": channel}]}}
                 report, prompts, _ = self.drive(detail_fields=detail)
                 if channel == 30:
-                    self.assertEqual((report["status"], len(prompts)), ("PASS", 4))
+                    self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
                 else:
                     self.assertEqual((report["status"], prompts), ("UNEVALUABLE", []))
                     self.assertEqual(report["preflight_failure"]["reasons"],
@@ -343,7 +340,7 @@ class Driver(Fixture):
             with contextlib.redirect_stdout(io.StringIO()):
                 preflights.extend(smoke.main(calls[0][2:]) for _ in range(14))
         self.assertEqual(preflights, [0] * 28)
-        self.assertEqual(runs, [("PASS", 4, None)] * 2)
+        self.assertEqual(runs, [("PASS", 3, None)] * 2)
 
     def test_foreign_degradation_after_clear_preserves_delivery_verdict(self):
         reasons = ["tui_o:content_transform:30", "relay_verdict_degraded_codex_30",
@@ -361,7 +358,7 @@ class Driver(Fixture):
                 ]])
 
         report, prompts, _ = self.drive(before_final_observe=foreign_appears)
-        self.assertEqual(len(prompts), 4)
+        self.assertEqual(len(prompts), 3)
         self.assertIn("deliveries T1=1 T2=1 AFTER_CLEAR=1", report["verdict"])
         self.assertEqual(report["status"], "PASS", report["verdict"])
 
@@ -394,7 +391,7 @@ class Driver(Fixture):
 
         report, prompts, _ = self.drive(detail_fields=degraded_detail(FOREIGN_RETENTION),
                                         before_final_observe=target_appears)
-        self.assertEqual(len(prompts), 4)
+        self.assertEqual(len(prompts), 3)
         self.assertNotEqual(report["status"], "PASS")
 
     def test_herdr_profile_without_opt_in_requires_healthy_detail(self):
@@ -407,15 +404,15 @@ class Driver(Fixture):
         # The harness wrote to its log; the driver's own stdout still carries the report to the runner.
         self.assertTrue(os.path.samestat(os.fstat(1), stdout) and "[e2e] harness output" in Path(report["evidence_paths"][1]).read_text())
         planned = next(row for row in plan.deploy_occurrences(plan.load()) if row["scenario"] == "E-50")
-        self.assertEqual((report["status"], report["native_turns"], report["tokens"], report["budget_checked"]), ("PASS", 4, 28, 4))
-        self.assertEqual(report["usage"], {"native_turns": 4, "input_tokens": 4, "output_tokens": 8,
-                                           "cache_read_tokens": 12, "cache_write_tokens": 16})
+        self.assertEqual((report["status"], report["native_turns"], report["tokens"], report["budget_checked"]), ("PASS", 3, 21, 3))
+        self.assertEqual(report["usage"], {"native_turns": 3, "input_tokens": 3, "output_tokens": 6,
+                                           "cache_read_tokens": 9, "cache_write_tokens": 12})
         self.assertEqual(report["actual_occurrence_key"], summary.occurrence_key({**planned, **CONTRACT}, "default"))
         self.assertEqual((report["head"], report["boot_id"], report["instance_id"]), (HEAD, "boot-1", "release@host"))
         # A Herdr channel is proven idle and judged on Herdr detail and CLI evidence, not the legacy mailbox.
         self.assertIn("herdr=detail+CLI", report["verdict"])
         # The input writer is this lease-holding process: no harness child exists to outlive it.
-        self.assertEqual((len(prompts), self.writer, [argv for argv in spawned if "preflight" not in argv]), (4, os.getpid(), []))
+        self.assertEqual((len(prompts), self.writer, [argv for argv in spawned if "preflight" not in argv]), (3, os.getpid(), []))
         self.assertTrue(report["real_provider_contacted"] and all(Path(path).is_file() for path in report["evidence_paths"]))
         report, _, _ = self.drive(harness=lambda state: state["row"].pop("herdr_observations"))
         self.assertEqual(report["status"], "FAIL", "a Herdr result without its evidence is not a pass")
@@ -427,14 +424,14 @@ class Driver(Fixture):
         report, prompts, _ = self.drive(answers=["huge"])
         self.assertEqual((len(prompts), report["status"], report["reason"]), (1, "UNEVALUABLE", "TURN_OVER_BUDGET"))
         self.assertEqual((report["native_turns"], report["tokens"], report["budget_checked"]), (1, 505, 1))
-        report, prompts, _ = self.drive(answers=["cached"] * 4)  # Cache reads stay in usage but are not charged.
-        self.assertEqual((len(prompts), report["status"], report["tokens"], report["usage"]["cache_read_tokens"]), (4, "PASS", 28, 2000))
+        report, prompts, _ = self.drive(answers=["cached"] * 3)
+        self.assertEqual((len(prompts), report["status"], report["tokens"], report["usage"]["cache_read_tokens"]), (3, "PASS", 21, 1500))
         # The last turn is settled after the scenario passed; its unknown or over-limit usage still holds the result.
-        report, prompts, _ = self.drive(answers=[None, None, None, "silent"])
-        self.assertEqual((len(prompts), report["status"], report["reason"], report["tokens"]), (4, "UNEVALUABLE", "TURN_USAGE_UNKNOWN", None))
-        report, prompts, _ = self.drive(answers=[None, None, None, "huge"])
-        self.assertEqual((len(prompts), report["status"], report["reason"], report["tokens"]), (4, "UNEVALUABLE", "TURN_OVER_BUDGET", 526))
-        report, prompts, _ = self.drive(budget_left={"turns": 4, "tokens": 400, "time_s": 10, "deadline": self.now - 1})
+        report, prompts, _ = self.drive(answers=[None, None, "silent"])
+        self.assertEqual((len(prompts), report["status"], report["reason"], report["tokens"]), (3, "UNEVALUABLE", "TURN_USAGE_UNKNOWN", None))
+        report, prompts, _ = self.drive(answers=[None, None, "huge"])
+        self.assertEqual((len(prompts), report["status"], report["reason"], report["tokens"]), (3, "UNEVALUABLE", "TURN_OVER_BUDGET", 519))
+        report, prompts, _ = self.drive(budget_left={"turns": 3, "tokens": 300, "time_s": 10, "deadline": self.now - 1})
         self.assertEqual((prompts, report["reason"], report["native_turns"]), ([], "TURN_BUDGET_EXHAUSTED", 0))
         for stray in ("an unplanned prompt", "!stop", "!clear now"):
             report, prompts, _ = self.drive(stray=stray)
@@ -448,7 +445,7 @@ class Driver(Fixture):
             steps = smoke.cell_driver.clear_fresh_session.plan(scenario, cell=cell)["steps"]
             sent = [step["send_discord_prompt"] for step in steps if step.get("send_discord_prompt", "!clear") != "!clear"]
             sent = smoke.cell_driver.wait_timeout.expand_markers(sent, "run")
-            planned = smoke.planned_prompts(smoke_driver.SCENARIOS, scenario["id"], "run", cell)
+            planned = smoke.expected_markers(smoke_driver.SCENARIOS, scenario["id"], "run", cell)
             self.assertEqual([[marker for marker in planned if marker in prompt] for prompt in sent], [[marker] for marker in planned])
 
     def gated(self, provider, lookup, deadline, *sends):
@@ -484,9 +481,9 @@ class Driver(Fixture):
 
     def test_refused_runs_send_no_prompt_and_charge_nothing(self):
         cases = [({"cell": "codex-herdr"}, "CELL_NOT_ENABLED"), ({"lease": False}, "CHANNEL_LEASE_MISSING"),
-                 ({"budget_left": {"turns": 3, "tokens": 400, "time_s": 10}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
-                 ({"budget_left": {"turns": 4, "tokens": 399, "time_s": 10}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
-                 ({"budget_left": {"turns": 4, "tokens": 400, "time_s": 9}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
+                 ({"budget_left": {"turns": 2, "tokens": 300, "time_s": 10}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
+                 ({"budget_left": {"turns": 3, "tokens": 299, "time_s": 10}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
+                 ({"budget_left": {"turns": 3, "tokens": 300, "time_s": 9}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
                  ({"herdr": {"input_holds": 1}}, "CELL_NOT_IDLE"), ({"cli": False}, "CELL_NOT_IDLE"),
                  ({"herdr": {"configured_channels": []}}, "HOST_MISMATCH: planned=herdr observed=unconfigured"),
                  ({"herdr": {"endpoints": {"a": {"local": True}, "b": {"local": True}}}}, "HERDR_ENDPOINT_AMBIGUOUS"),
@@ -517,7 +514,7 @@ class Driver(Fixture):
                             quota(["default", "missing"]), {"providers": quota(["default"])["providers"]}, None):
             with self.subTest(rate_limits=rate_limits):
                 report, prompts, _ = self.drive(scenario="E-51", rate_limits=rate_limits)
-                self.assertEqual((report["status"], len(prompts)), ("PASS", 4))
+                self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
 
     def test_lost_observation_is_unevaluable_but_a_seen_or_unsent_failure_is_fail(self):
         def timeout(state, duplicate=False, reason="TimeoutError: timed out"):
@@ -554,7 +551,7 @@ class Driver(Fixture):
         self.assertEqual(self.drive(harness=lambda state: timeout(state, reason=stalled), prompts=2)[0]["reason"], "UNOBSERVED_TRANSPORT")
         self.assertEqual(report["assertions"], [{"key": "turns_delivered_once", "status": "UNEVALUABLE", "complete": False}])
         for broken in (lambda state: timeout(state, duplicate=True), missing, unsent, refused, residue):
-            report, _, _ = self.drive(harness=broken, prompts=2 if broken is not residue else 4)
+            report, _, _ = self.drive(harness=broken, prompts=2 if broken is not residue else 3)
             self.assertEqual((report["status"], report["assertions"][0]["status"]), ("FAIL", "FAIL"))
         report, _, _ = self.drive(harness=lambda state: timeout(state, duplicate=True), answers=["silent"])
         self.assertEqual((report["status"], report["tokens"]), ("FAIL", None), "a budget stop does not hide a seen duplicate")

@@ -23,7 +23,7 @@ use adk_discord::services::discord::subagent_events::{Batch, Event, read_events}
 
 pub(super) use super::thread_api::CONNECT;
 mod usage_summary;
-use usage_summary::{render_subagent_done_summary, render_subagent_usage};
+use usage_summary::render_subagent_usage;
 const LABEL: &str = "백그라운드 서브에이전트";
 
 type ThreadBinding = Arc<Mutex<Relay>>;
@@ -591,12 +591,7 @@ impl Agent {
             let elapsed = (Utc::now() - run.source.launched).to_std().ok();
             let mut summary = summary.unwrap_or_default();
             summary.duration_secs = summary.duration_secs.or(elapsed.map(|time| time.as_secs()));
-            let detail = if status == "완료" {
-                render_subagent_done_summary(&summary)
-            } else {
-                render_subagent_usage(&summary)
-            }
-            .unwrap_or_default();
+            let detail = render_subagent_usage(&summary).unwrap_or_default();
             let exists = run.show(http, status, detail).await?;
             if confirmed || !exists {
                 run.forget();

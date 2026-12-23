@@ -84,7 +84,7 @@ pub(super) async fn clear(
     let (original, excluded) = original_execution(shared, channel).await;
     let reason = original.err();
     let logical = record.owner.logical_key.as_str();
-    discard_waiting(shared, provider, channel, Some(logical), &excluded, report).await;
+    discard_waiting(shared, provider, channel, logical, &excluded, report).await;
     if via_parent.is_some() && record.state == HostedState::Retired {
         use super::clear_teardown::{HerdrEnd, end_herdr};
         if reason.is_some() || guard.is_none() {
@@ -235,7 +235,7 @@ async fn discard_waiting(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    logical: Option<&str>,
+    logical: &str,
     excluded: &BTreeSet<MessageId>,
     report: &mut ClearReport,
 ) {
@@ -260,25 +260,16 @@ async fn discard_waiting(
             .await;
             let mut excluded = excluded.clone();
             excluded.extend(cleared.persistence.not_waiting.iter().copied());
-            if logical.is_none() {
-                cleared.persistence.count_unknown = true;
-                report.fail(
-                    "legacy_pending_identity",
-                    "original logical target unavailable",
-                );
-            }
-            if let Some(logical) = logical {
-                match super::super::super::tui_direct_pending_start::discard_legacy_waiting(
-                    provider.as_str(),
-                    channel.get(),
-                    logical,
-                    &excluded,
-                ) {
-                    Ok(ids) => cleared.discarded_message_ids.extend(ids),
-                    Err(error) => {
-                        cleared.persistence.count_unknown = true;
-                        report.fail("legacy_pending_discard", &error);
-                    }
+            match super::super::super::tui_direct_pending_start::discard_legacy_waiting(
+                provider.as_str(),
+                channel.get(),
+                logical,
+                &excluded,
+            ) {
+                Ok(ids) => cleared.discarded_message_ids.extend(ids),
+                Err(error) => {
+                    cleared.persistence.count_unknown = true;
+                    report.fail("legacy_pending_discard", &error);
                 }
             }
             super::super::super::catch_up::retry_state::discard_cleared_backlog(

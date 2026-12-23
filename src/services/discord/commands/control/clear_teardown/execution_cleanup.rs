@@ -226,7 +226,7 @@ async fn finish_herdr(
     let mut expected = original.clone();
     expected.state = HostedState::Retired;
     match hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
-        HostedLookup::Found(current) if matches!(current.record, HostedRecord::Known(ref record) if record == &expected) =>
+        HostedLookup::Found(current) if matches!(current.record, HostedRecord::Known(ref record) if **record == expected) =>
             {}
         HostedLookup::Unknown(_) => return Response::Retry,
         _ => return Response::IdentityChanged,

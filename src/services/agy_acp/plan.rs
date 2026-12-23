@@ -41,7 +41,6 @@ impl RecordedStdio {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionPlan {
     pub driver: Driver,
-    /// `None`: the existing direct child (Windows, or no recorded host was offered).
     pub recorded: Option<RecordedStdio>,
 }
 

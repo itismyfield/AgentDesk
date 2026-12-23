@@ -461,7 +461,7 @@ async fn exercise_herdr_codex_clear(
         CHANNEL,
         &owner,
         &endpoint,
-        Some(&HostedRecord::Known(execution)),
+        Some(&HostedRecord::Known(Box::new(execution))),
         &fixture.new_context,
         &fixture.new,
     );

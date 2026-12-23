@@ -220,7 +220,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         if kept {
             remember().await;
             let reset =
-                reset_channel_provider_state(&http, &shared, &provider, channel, true, false, None);
+                reset_channel_provider_state(&http, &shared, &provider, channel, true, None);
             let reset = reset.await;
             assert!(
                 matches!(reset, ManagedReset::Refused(_)),

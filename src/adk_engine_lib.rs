@@ -90,7 +90,6 @@ mod enum_label_macros;
 
 pub mod api_caller_observability;
 pub mod app_state;
-pub mod compat;
 pub mod github;
 pub mod ui;
 

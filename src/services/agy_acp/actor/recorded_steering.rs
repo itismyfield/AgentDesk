@@ -8,12 +8,16 @@ use std::task::Poll;
 use sqlx::PgPool;
 use tokio::sync::{Mutex as TurnLock, MutexGuard, watch};
 
+use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::relay::{
-    Header, SteerRequest, fence_steering, observe_steering_at_barrier, submit_steering,
+    Header, SteerRequest, Steered, fence_steering, observe_steering_at_barrier, steering_outcome,
+    submit_steering,
 };
 use crate::services::agy_acp::steering::{Joined, join, owns_message, retract};
-use crate::services::provider::{CancelToken, cancel_requested};
+use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
 use crate::services::tui_o::{ownership, store::agy_delivery::TurnKey};
+
+const STEERING_REPLY: std::time::Duration = std::time::Duration::from_secs(10);
 
 static ACTIVE: LazyLock<Mutex<HashMap<u64, Arc<Active>>>> = LazyLock::new(Default::default);
 
@@ -22,6 +26,7 @@ pub struct Active {
     header: Header,
     dir: PathBuf,
     epoch: u64,
+    dialect: Dialect,
     gateway: u64,
     cancel: Option<Arc<CancelToken>>,
     open: TurnLock<bool>,
@@ -36,7 +41,7 @@ impl SteeringSeat {
         header: &Header,
         key: TurnKey,
         epoch: u64,
-        gateway: u64,
+        (dialect, gateway): (Dialect, u64),
         cancel: Option<Arc<CancelToken>>,
     ) -> Self {
         let seat = Arc::new(Active {
@@ -44,6 +49,7 @@ impl SteeringSeat {
             header: header.clone(),
             dir: dir.to_owned(),
             epoch,
+            dialect,
             gateway,
             cancel,
             open: TurnLock::new(true),
@@ -86,6 +92,22 @@ pub fn active(channel: u64) -> Option<Arc<Active>> {
         .cloned()
 }
 
+pub fn cancel_recovered(key: TurnKey, execution: uuid::Uuid) -> bool {
+    let Some(cancel) = active(key.destination.get())
+        .filter(|seat| {
+            seat.key == key
+                && seat.header.execution_nonce == execution
+                && seat.recovered.get().is_some()
+        })
+        .and_then(|seat| seat.cancel.clone())
+    else {
+        return false;
+    };
+    cancel.set_cancel_source_kind(CancelSource::ExplicitStop);
+    cancel.publish_cancel("explicit_stop");
+    true
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum SteeringOffer {
     Queue,
@@ -100,6 +122,26 @@ impl Active {
             .flatten()
     }
 
+    async fn withdraw(&self, pool: &PgPool, message: u64) -> SteeringOffer {
+        match retract(pool, self.key, &self.header, message).await {
+            Ok(true) => SteeringOffer::Queue,
+            Ok(false) | Err(_) => SteeringOffer::Held,
+        }
+    }
+
+    async fn judge(&self, pool: &PgPool, message: u64, wait: std::time::Duration) -> SteeringOffer {
+        let relay = (self.dir.as_path(), &self.header, self.key);
+        match steering_outcome(relay, message, wait).await {
+            Ok(Steered::Declined) => self.withdraw(pool, message).await,
+            Ok(Steered::Absent | Steered::Joined | Steered::Refused) => SteeringOffer::Joined,
+            Ok(Steered::Silent) => SteeringOffer::Held,
+            Err(error) => {
+                tracing::warn!(channel = self.key.destination.get(), %error, "agy steering reply unreadable");
+                SteeringOffer::Held
+            }
+        }
+    }
+
     pub async fn offer(
         &self,
         pool: &PgPool,
@@ -108,9 +150,10 @@ impl Active {
         original: String,
     ) -> SteeringOffer {
         let open = self.open.lock().await;
-        let gate = ownership::gate("antigravity");
+        let gate = ownership::gate(self.dialect.id());
+        let streams = self.dialect.streams();
         if !*open
-            || !super::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+            || !(streams || super::super::ENABLED.load(std::sync::atomic::Ordering::Relaxed))
             || gate.current().epoch() != Some(self.gateway)
             || cancel_requested(self.cancel.as_deref())
         {
@@ -138,7 +181,11 @@ impl Active {
             }
             _ => return SteeringOffer::Held,
         }
-        match join(pool, self.key, &self.header, token, message, &original).await {
+        let owner = (self.dialect.id(), token);
+        match join(pool, self.key, &self.header, owner, message, &original).await {
+            Ok(Joined::AlreadyOwned) if streams => {
+                return self.judge(pool, message, std::time::Duration::ZERO).await;
+            }
             Ok(Joined::AlreadyOwned) => return SteeringOffer::Joined,
             Ok(Joined::Closed) => return SteeringOffer::Queue,
             Ok(Joined::New) => {}
@@ -202,11 +249,9 @@ impl Active {
             result => result,
         };
         match result {
+            Ok(true) if streams => self.judge(pool, message, STEERING_REPLY).await,
             Ok(true) => SteeringOffer::Joined,
-            Ok(false) => match retract(pool, self.key, &self.header, message).await {
-                Ok(true) => SteeringOffer::Queue,
-                Ok(false) | Err(_) => SteeringOffer::Held,
-            },
+            Ok(false) => self.withdraw(pool, message).await,
             Err(error) => {
                 tracing::warn!(channel = self.key.destination.get(), %error, "agy steering prefix held");
                 SteeringOffer::Held

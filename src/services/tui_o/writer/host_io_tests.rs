@@ -207,6 +207,7 @@ pub struct TestHost {
     pub custody: Mutex<CustodyProbe>,
     /// Legacy's mailbox work for every channel; idle by default.
     pub(crate) busy: std::sync::atomic::AtomicBool,
+    pub permit: Mutex<Option<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>>>,
 }
 
 impl TestHost {
@@ -227,6 +228,7 @@ impl TestHost {
             sessions: Mutex::default(),
             custody: Mutex::default(),
             busy: Default::default(),
+            permit: Mutex::default(),
         })
     }
 }
@@ -239,6 +241,14 @@ impl HostIo for TestHost {
 
     fn port(&self) -> impl Future<Output = Arc<Posts>> + Send {
         std::future::ready(Arc::clone(&self.posts))
+    }
+
+    fn execution_permit(
+        &self,
+        _: u64,
+    ) -> Option<Result<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>, String>>
+    {
+        locked(&self.permit).clone().map(Ok)
     }
 
     fn lease(&self) -> AnyLease {

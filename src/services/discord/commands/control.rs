@@ -52,18 +52,8 @@ async fn resolve_session_key_for_clear(
 
     // Retry once across transient Discord lookup failures so selector cleanup still lands.
     for attempt in 0..2 {
-        let live_channel_name =
-            channel_id
-                .to_channel(http)
-                .await
-                .ok()
-                .and_then(|channel| match channel {
-                    serenity::Channel::Guild(guild_channel) => Some(guild_channel.name),
-                    _ => None,
-                });
-        let thread_parent = super::super::resolve_thread_parent(http, channel_id).await;
         if let Some(channel_name) =
-            fallback_channel_name_for_clear(live_channel_name.as_deref(), thread_parent, channel_id)
+            super::super::session_runtime::fallback_channel_name(http, channel_id).await
         {
             return Some(build_fallback_session_key_for_clear(
                 &shared.token_hash,
@@ -76,22 +66,6 @@ async fn resolve_session_key_for_clear(
         }
     }
     None
-}
-
-fn fallback_channel_name_for_clear(
-    live_channel_name: Option<&str>,
-    thread_parent: Option<(serenity::ChannelId, Option<String>)>,
-    channel_id: serenity::ChannelId,
-) -> Option<String> {
-    if let Some((parent_id, parent_name)) = thread_parent {
-        let parent_name = parent_name.unwrap_or_else(|| parent_id.get().to_string());
-        return Some(super::super::synthetic_thread_channel_name(
-            &parent_name,
-            channel_id,
-        ));
-    }
-
-    live_channel_name.map(ToOwned::to_owned)
 }
 
 fn build_fallback_session_key_for_clear(
@@ -173,14 +147,13 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         }
         return None;
     }
-    let reset =
-        reset_channel_provider_state(http, shared, provider, channel_id, true, false, start).await;
+    let reset = reset_channel_provider_state(http, shared, provider, channel_id, true, start).await;
     if reset.report(http, channel_id, SETTINGS_CHANGE).await {
         return Some(reset);
     }
     if fast_mode_reset_pending {
         clear_fast_mode_reset_pending_for_provider(shared, fast_mode_channel_id, provider);
-        persist_fast_mode_reset_marker(shared, fast_mode_channel_id, provider, false).await;
+        persist_fast_mode_reset_marker(shared, fast_mode_channel_id, provider).await;
     }
     if model_reset_pending {
         shared
@@ -293,17 +266,6 @@ pub(super) async fn release_relaunch_pending(
     }
 }
 
-fn choose_clear_session_key(
-    explicit_session_key: Option<&str>,
-    resolved_session_key: Option<String>,
-) -> Option<String> {
-    explicit_session_key
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(ToOwned::to_owned)
-        .or(resolved_session_key)
-}
-
 pub(in crate::services::discord) async fn clear_channel_session_state(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -311,37 +273,8 @@ pub(in crate::services::discord) async fn clear_channel_session_state(
     channel_id: serenity::ChannelId,
     clear_source: &str,
 ) -> anyhow::Result<ClearReport> {
-    clear_channel_session_state_with_session_key(
-        http,
-        shared,
-        provider,
-        channel_id,
-        clear_source,
-        None,
-    )
-    .await
-}
-
-/// Discards the channel's queue, stops its turn, forgets its provider session and ends the
-/// session's process; anything it could not confirm is one warning line, never a refusal.
-pub(in crate::services::discord) async fn clear_channel_session_state_with_session_key(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    clear_source: &str,
-    explicit_session_key: Option<&str>,
-) -> anyhow::Result<ClearReport> {
-    clear_channel_session_state_with_audit(
-        http,
-        shared,
-        provider,
-        channel_id,
-        clear_source,
-        explicit_session_key,
-        None,
-    )
-    .await
+    clear_channel_session_state_with_audit(http, shared, provider, channel_id, clear_source, None)
+        .await
 }
 
 #[cfg(unix)]
@@ -362,9 +295,13 @@ async fn clear_channel_session_state_with_audit(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
     clear_source: &str,
-    explicit_session_key: Option<&str>,
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
+    #[cfg(unix)]
+    if let Some(refusal) = super::super::external_adopt::external_refusal(shared, channel_id).await
+    {
+        anyhow::bail!(refusal);
+    }
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     #[cfg(unix)]
     if let Some(result) = native::settlement::route_clear(
@@ -372,12 +309,9 @@ async fn clear_channel_session_state_with_audit(
         provider,
         channel_id,
         false,
-        (
-            explicit_session_key,
-            audit
-                .as_deref_mut()
-                .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
-        ),
+        audit
+            .as_deref_mut()
+            .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
         native::CLEAR_ACTIONS,
     )
     .await
@@ -446,7 +380,7 @@ async fn clear_channel_session_state_with_audit(
     }
     if let Some(audit) = audit.as_deref_mut() {
         // Stage only in-memory target info before queue discard so a sessions lock cannot block clear.
-        audit.checkpoint(explicit_session_key).await;
+        audit.checkpoint(None).await;
     }
     // The clear commits here, in memory: no write below can restore what it discarded.
     let cleared = clear_channel_discarding_catch_up_backlog(shared, provider, channel_id).await;
@@ -459,18 +393,9 @@ async fn clear_channel_session_state_with_audit(
         .settle_consents(shared, provider, channel_id, &cleared)
         .await;
     #[cfg(unix)]
-    clear_teardown::resume_fence::set_channel(
-        http,
-        shared,
-        provider,
-        channel_id,
-        explicit_session_key,
-        &mut report,
-    )
-    .await;
-    let resolved_session_key =
-        resolve_session_key_for_clear(http, shared, channel_id, provider).await;
-    let session_key = choose_clear_session_key(explicit_session_key, resolved_session_key);
+    clear_teardown::resume_fence::set_channel(http, shared, provider, channel_id, &mut report)
+        .await;
+    let session_key = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
     let previous = super::super::previous_provider_session::for_channel(
         shared,
         provider,
@@ -518,10 +443,6 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
     let user_id = ctx.author().id;
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-    // Mutating tier like /clear and /resume: any authorized user passes this gate.
-    if !super::enforce_slash_command_policy(&ctx, "/stop").await? {
         return Ok(());
     }
 
@@ -634,9 +555,6 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     {
         return Ok(());
     }
-    if !super::enforce_slash_command_policy(&ctx, "/cancel-queued").await? {
-        return Ok(());
-    }
     ctx.defer().await?;
     let Some(raw) = message_id else {
         let report =
@@ -699,9 +617,6 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
         return Ok(());
     }
     // Mutating tier like /stop and /resume: any authorized user passes this gate.
-    if !super::enforce_slash_command_policy(&ctx, "/clear").await? {
-        return Ok(());
-    }
 
     {
         log_command_received!(ctx.channel_id().get(), user_name, "/clear");
@@ -720,7 +635,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
             Ok(report) => report,
             Err(error) => {
                 tracing::error!(channel_id = ctx.channel_id().get(), %error, "clear failed");
-                text_reply::say(ctx, clear_audit::SESSION_CLEAR_FAILED_RESPONSE).await?;
+                text_reply::say(ctx, clear_audit::failure_reply(&error)).await?;
                 return Ok(());
             }
         };
@@ -741,37 +656,13 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
 mod soft_clear_notify_tests {
     use poise::serenity_prelude::MessageId;
 
-    use super::{choose_clear_session_key, parse_queued_message_id};
+    use super::parse_queued_message_id;
 
     #[test]
     fn queued_cancel_parser_accepts_exact_nonzero_ids_only() {
         assert_eq!(parse_queued_message_id(" 42 "), Some(MessageId::new(42)));
         assert_eq!(parse_queued_message_id("0"), None);
         assert_eq!(parse_queued_message_id("stale"), None);
-    }
-
-    #[test]
-    fn explicit_session_key_wins_over_recomputed_channel_key() {
-        for (explicit, recomputed, expected, case) in [
-            (
-                "claude/token/host:AgentDesk-claude-old-channel",
-                "claude/token/host:AgentDesk-claude-renamed-channel",
-                "claude/token/host:AgentDesk-claude-old-channel",
-                "channel name drift",
-            ),
-            (
-                "  ",
-                "claude/token/host:AgentDesk-claude-channel",
-                "claude/token/host:AgentDesk-claude-channel",
-                "blank explicit key",
-            ),
-        ] {
-            assert_eq!(
-                choose_clear_session_key(Some(explicit), Some(recomputed.to_string())).as_deref(),
-                Some(expected),
-                "{case}"
-            );
-        }
     }
 }
 
@@ -788,7 +679,6 @@ async fn persist_fast_mode_reset_marker(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
-    pending: bool,
 ) {
     let Some(token) = shared.http.cached_bot_token.get() else {
         return;
@@ -797,21 +687,12 @@ async fn persist_fast_mode_reset_marker(
     let channel_key = channel_id.get().to_string();
     let provider_key = fast_mode_reset_pending_key(channel_id, provider);
     let mut settings = shared.settings.write().await;
-    if pending {
-        settings
-            .channel_fast_mode_reset_pending
-            .remove(&channel_key);
-        settings
-            .channel_fast_mode_reset_pending
-            .insert(provider_key);
-    } else {
-        settings
-            .channel_fast_mode_reset_pending
-            .remove(&channel_key);
-        settings
-            .channel_fast_mode_reset_pending
-            .remove(&provider_key);
-    }
+    settings
+        .channel_fast_mode_reset_pending
+        .remove(&channel_key);
+    settings
+        .channel_fast_mode_reset_pending
+        .remove(&provider_key);
     save_bot_settings(token, &settings);
 }
 

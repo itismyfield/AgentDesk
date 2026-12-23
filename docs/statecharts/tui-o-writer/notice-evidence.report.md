@@ -2,7 +2,7 @@
 
 Baseline: `79bebdd4eaa29b289bf88412825baa7d70a6ac77`.
 Independent design review: CLEAN; the four P2 decisions are reflected in the implementation and model.
-Model SHA256: `b058b67402884898041dd8a66fb5d6d7617fcd3c1caeb09bfdae3fe19141122c`.
+Model SHA256: `81650dfe9027d46a9378e66925f63b0a635afb156007527761da46b2c7084988`.
 [설계와 진입점 전수표](../../notice-settle.design.md).
 
 NoticeEvidence EXTENDS the existing WriterWake Route model. Notice transitions leave bootAll
@@ -45,6 +45,30 @@ RED가 예상대로 나온 것은 checker 성공이며 production의 liveness PA
   DropLog는 이 수용 계약에서 GREEN이고, reason마다 다시 로깅하는 ReasonLog는 계속 RED다.
 - 증거가 영구히 사라지는 Unavailable은 여전히 RED이다. no-obligation proof 없는 직접 입력을
   만료시키지 않으면서 무조건 pending0을 보장한다고 주장하지 않는다.
+
+## 7일 만료 (#10394)
+
+코드 SHA: 수정 전 `181d01422ba627ced0bbe37ac4465af8d20d7929`, 수정 후 `b858c5811c7a5d38a2a6cc0b0de115ac87248931`.
+`RowAges`는 행이 7일을 넘기는 일, `SourceQuiets`는 원본의 마지막 사본 기록이 7일을 넘기는 일이다. `retention`으로 시작하는
+모드에서만 일어나므로 위 구성의 `NoExpireOwedDirect`, `NoQuietLoss`, `DirectEventuallyPosted`는 그 7일 안의 규칙이다.
+만료는 의무가 없다는 증명(`expired`)과 구분하려고 `lapsed`라는 별도 종결로 둔다.
+
+| 모델 동작 | 제품 코드 |
+|---|---|
+| `Prepare`의 `~aged` | `writer/input_notices/admission.rs`. 7일이 지난 행은 게시만 거절하고 장부에 남긴다. |
+| `Lapse` | `writer/actor/expiry.rs`의 `expire_sources`가 끝난 원본의 미정산 기록을 `Settled::Retention`으로 닫는다. |
+
+| cfg | 조건 | 결과 |
+|---|---|---|
+| NoticeEvidenceRetention.cfg | 끝난 원본, UUID가 끝내 오지 않음 | GREEN |
+| NoticeEvidenceRetentionLate.cfg | 끝난 원본, UUID가 종결 전에 늦게 옴 | GREEN |
+| NoticeEvidenceRetentionKeyed.cfg | UUID가 있어야만 닫음(수정 전) | EveryPendingTerminates RED |
+| NoticeEvidenceRetentionRow.cfg | 행의 나이만 보고 닫음(수정 전) | LapseNeedsEndedSource RED |
+| NoticeEvidenceRetentionLatest.cfg | 최신 원본의 7일 지난 행 | EveryPendingTerminates RED |
+
+`RetentionLatest`의 RED는 받아들인 한계다. 최신 원본의 오래된 행은 게시되지 않고, 그 원본이 끝나 7일이 지날 때까지 장부에 남는다.
+TLC 1.7.4, 이 모델의 구성만: **22/22 일치, 미완료 0, STEP_RC=0**. 기존 17개 구성의 결과는 바뀌지 않았다.
+바인딩 적용 순서, 조각 회수, 종결 뒤에 온 UUID는 [끝난 세션 출력 사본 정리](spool-gc.report.md)의 모델이 확인한다.
 
 ## Counterexample 대응과 증명 범위
 

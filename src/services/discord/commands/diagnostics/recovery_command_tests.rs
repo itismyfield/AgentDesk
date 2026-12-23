@@ -246,7 +246,7 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
         provider,
     };
     tmux.take_calls();
-    let status = deferred_status(&api, &data, channel, false).await;
+    let status = deferred_report(&api, &data, channel, false, false).await;
     assert!(status.contains("- pane: `unsupported-host`"), "{status}");
     assert!(status.contains("- cwd: `없음`"), "{status}");
     assert_eq!(tmux.take_calls(), Vec::<String>::new());
@@ -389,11 +389,12 @@ async fn status_prefers_stored_pane_cwd_and_falls_back_on_pane_get_failure_pg() 
 }
 
 #[cfg(unix)]
-async fn deferred_status(
+async fn deferred_report(
     api: &crate::services::discord::admin_host_guard::tests::Recorder,
     data: &crate::services::discord::Data,
     channel: ChannelId,
     via_skill: bool,
+    health: bool,
 ) -> String {
     use crate::services::discord::commands::cancel_backstop_tests::invoke_real_slash_action_with_options;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
@@ -404,14 +405,19 @@ async fn deferred_status(
         discord_mock::start(discord_mock::DiscordMockState::new()).await;
     let ctx =
         discord_mock::serenity_context(format!("http://127.0.0.1:{}", api.port), gateway_url).await;
+    let report = if health { "health" } else { "status" };
     let (command, name, options) = if via_skill {
         (
             super::super::skill::cmd_skill(),
             "skill",
-            json!([{"name":"skill","type":3,"value":"status"}]),
+            json!([{"name":"skill","type":3,"value":report}]),
         )
     } else {
-        (cmd_status(), "status", json!([]))
+        (
+            if health { cmd_health() } else { cmd_status() },
+            report,
+            json!([]),
+        )
     };
     assert!(
         invoke_real_slash_action_with_options(
@@ -459,7 +465,7 @@ async fn status_defers_before_stored_pane_cwd_failure_pg() {
     let _registry = rig.registry_on_this_thread();
     let (data, _context) = stored_status_data(&pool, channel, &rig).await;
     rig.answer("pane.get", serde_json::json!({"type": "pane_info"}));
-    for via_skill in [false, true] {
+    for (via_skill, health) in [(false, false), (true, false), (false, true), (true, true)] {
         let before = rig.requests().len();
         let reads_at_ack = Arc::new(OnceLock::new());
         let observed = reads_at_ack.clone();
@@ -471,7 +477,7 @@ async fn status_defers_before_stored_pane_cwd_failure_pg() {
             None
         }))
         .await;
-        let status = deferred_status(&api, &data, channel, via_skill).await;
+        let status = deferred_report(&api, &data, channel, via_skill, health).await;
         assert_eq!(reads_at_ack.get(), Some(&0));
         let requests = rig.requests();
         assert_eq!(
@@ -479,11 +485,15 @@ async fn status_defers_before_stored_pane_cwd_failure_pg() {
                 .iter()
                 .filter(|r| r["method"] == "pane.get")
                 .count(),
-            1,
+            usize::from(!health),
             "{requests:?}"
         );
         assert!(status.contains("- pane: `alive`"), "{status}");
-        assert!(status.contains("- cwd: `/cached`"), "{status}");
+        if health {
+            assert!(status.contains("**AgentDesk Health**"), "{status}");
+        } else {
+            assert!(status.contains("- cwd: `/cached`"), "{status}");
+        }
     }
     db.drop().await;
 }

@@ -64,7 +64,6 @@ pub const FIELDS: &[FieldReload] = &[
     row("github.repo_dirs", Restart, "`src/services/cluster/readiness.rs` collect (config captured by readiness::spawn_probe at node_registry::bootstrap)"),
     row("github.sync_interval_minutes", Restart, "`src/server/worker_registry/registry.rs` start_worker (GithubSync arm captures sync_interval)"),
     row("data.dir", Restart, "`src/services/cluster/readiness.rs` collect (boot-captured config; fallback root only when runtime_root() is None)"),
-    row("data.db_name", Live, "`src/cli/doctor/orchestrator.rs` check_db_integrity via run_doctor_report (validated snapshot per doctor run; standalone fallback)"),
     row("database", Restart, "`src/db/postgres.rs` connect (pool built once + install_foreground_reserve)"),
     row("cluster.enabled", Restart, "`src/services/cluster/node_registry.rs` bootstrap"),
     row("cluster.instance_id", Restart, "`src/services/cluster/node_registry.rs` bootstrap (SELF_INSTANCE_ID OnceLock via resolve_instance_id)"),

@@ -1,10 +1,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::services::agy_acp::Launch;
 use crate::services::process::ProcessGroupProbe;
 use crate::test_support::wait::WAIT_CAP;
-
-pub use super::fake_agent::fake_launch;
 
 pub fn pid_file(dir: &Path, name: &str) -> u32 {
     let path = dir.join(name);
@@ -30,6 +29,46 @@ pub fn eventually(cap: Duration, mut done: impl FnMut() -> bool) -> bool {
 
 pub fn alive(pid: u32) -> bool {
     crate::services::process::unix_process_presence(pid) == ProcessGroupProbe::Live
+}
+
+const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
+[ "$mode" = uuid ] && sid=7c9e6679-7425-40de-944b-e07fc1f90ae7
+send() { printf '%s\n' "$1"; }
+chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}}}"; }
+stop() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+  *'"method":"initialize"'*) [ "$mode" = auth ] && { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"see https://login\"}}"; continue; }
+    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}" ;;
+  *'"method":"session/new"'*)
+    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}}" ;;
+  *'"method":"session/prompt"'*) case "$mode" in
+    cancel) held=$id ;;
+    *) chunk hello; stop $id end_turn ;;
+    esac ;;
+  *'"method":"session/cancel"'*) case "$mode" in cancel) stop $held cancelled ;; esac ;;
+  esac
+done
+"#;
+
+pub fn fake_launch(dir: &Path, mode: &str) -> Launch {
+    let script = dir.join("agent.sh");
+    std::fs::write(&script, AGENT).unwrap();
+    let log = dir.join(format!("{mode}.log"));
+    Launch {
+        program: "/bin/sh".into(),
+        resolution: None,
+        args: vec![
+            script.display().to_string(),
+            mode.into(),
+            log.display().to_string(),
+        ],
+        cwd: dir.into(),
+        env: Vec::new(),
+        unset_env: Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -400,6 +439,58 @@ mod recorded_relay {
             );
             assert_eq!(launch.cwd, request.working_directory);
             assert_eq!(launch.unset_env, ["NVIDIA_API_KEY"]);
+        }
+    }
+
+    #[test]
+    fn claude_and_codex_launch_their_adapter_with_the_installed_cli() {
+        use crate::config::TestEnvVarGuard;
+        use crate::services::agy_acp::{CLAUDE_CLI, installed};
+        use crate::services::claude_command::ClaudeBinary;
+        use crate::services::provider::ProviderKind;
+        use crate::services::provider_auth_profile::ProviderAuthOverlay;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let cli = root.join("cli");
+        std::fs::write(&cli, "#!/bin/sh\necho 1.0.0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _root = TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &root);
+        let _clis = ["AGENTDESK_CLAUDE_PATH", "AGENTDESK_CODEX_PATH"]
+            .map(|name| TestEnvVarGuard::set_path_after_shared_test_env_lock(name, &cli));
+        CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, resolution)| resolution));
+        let bin = root.join("acp-agents/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        for (provider, entry, variable) in [
+            (
+                ProviderKind::Claude,
+                "claude-agent-acp",
+                "CLAUDE_CODE_EXECUTABLE",
+            ),
+            (ProviderKind::Codex, "codex-acp", "CODEX_PATH"),
+        ] {
+            let mut overlay = ProviderAuthOverlay::default_for(provider.clone());
+            overlay.env.insert("ACCOUNT_HOME".into(), "account".into());
+            overlay.unset.insert("ACCOUNT_KEY".into());
+            let mut request = acp_request(&root, overlay);
+            request.provider = provider;
+            std::os::unix::fs::symlink(root.join(entry), bin.join(entry)).unwrap();
+            let refused = installed(&request, 41).err().unwrap();
+            assert!(refused.ends_with("ACP adapter not found"), "{refused}");
+            std::fs::write(root.join(entry), "").unwrap();
+            let launch = installed(&request, 41).unwrap();
+            assert_eq!(launch.program, bin.join(entry));
+            assert!(launch.args.is_empty(), "{:?}", launch.args);
+            assert_eq!(
+                launch.env,
+                [
+                    pair("ACCOUNT_HOME", "account"),
+                    pair(variable, cli.to_str().unwrap())
+                ]
+            );
+            assert_eq!(launch.unset_env, ["ACCOUNT_KEY"]);
+            assert_eq!(launch.cwd, request.working_directory);
         }
     }
 

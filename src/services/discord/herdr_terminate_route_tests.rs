@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedCasOutcome, HostedRecord, bind_pg, retire_pg,
+    self, HostedCasOutcome, HostedRecord, bind_pg, retire_pg,
 };
 use crate::services::discord::herdr_terminate::route_tests::{
     JSON, LOOPBACK, body, capture, post, results_of, switch,
@@ -239,6 +239,38 @@ fn act_route_wrong_nonce_zero_effect_pg() {
             herdr::input_pin(&rig.record(&node.shared.token_hash, &node.key)).unwrap();
             assert_eq!(results_of(results.take(), key, nonce), ["refused"]);
         }
+        let managed = rig.record_as(
+            (&node.shared.token_hash, &node.key),
+            herdr::HostedState::Bound,
+            "claude",
+        );
+        let transcript = crate::config::runtime_root().unwrap().join("adopted.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let external = hosted_execution::test_support::externally_owned(&managed, &transcript, "s");
+        sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
+            .bind(&node.key)
+            .bind(serde_json::to_value(&external).unwrap())
+            .execute(&node.pool)
+            .await
+            .unwrap();
+        for (status, reply) in [
+            node.terminate(herdr::EXECUTION).await,
+            node.terminate_by_pane().await,
+        ] {
+            assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+            assert_eq!(reply["detail"], session_host::EXTERNAL_OWNED, "{reply}");
+        }
+        assert!(
+            crate::cli::herdr::retire(&node.pool, CHANNEL)
+                .await
+                .is_err()
+        );
+        let deleted = sqlx::query("DELETE FROM sessions WHERE session_key = $1")
+            .bind(&node.key)
+            .execute(&node.pool)
+            .await;
+        assert!(deleted.is_err());
+        node.assert_untouched(rig).await;
     });
 }
 
