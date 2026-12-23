@@ -375,7 +375,7 @@ pub(crate) async fn v2_effect_clock(
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;
                 let key = owner.active_attempt()?;
-                if key.attempt.target.host != "tmux"
+                if !matches!(key.attempt.target.host.as_str(), "tmux" | "herdr")
                     || !matches!(key.attempt.provider.as_str(), "claude" | "codex")
                 {
                     return Err("provider_unsupported".into());

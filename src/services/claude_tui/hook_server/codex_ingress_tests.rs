@@ -614,8 +614,23 @@ fn codex_restore_after_a_crash_between_source_and_marker_completes_the_hook_sour
     dedupe::reset_state_for_tests();
     binding_events::forget_channel_for_tests(8745);
     dedupe::register_provider_session("codex", &h.command, &h.context.tmux_session);
+    let restored = crate::services::discord::tui_prompt_relay::rehydration::codex_tui_rehydrated_binding_from_rollout_path(
+        &h.context.tmux_session,
+        &current.path,
+        Some(current.session_id.clone()),
+    )
+    .unwrap();
+    session_host::with_tmux_source_authority(&h.context.tmux_session, |authority| {
+        dedupe::pane_registration::register_restored_codex_pane_under_source_authority(
+            authority,
+            8745,
+            restored,
+            current.clone(),
+        )
+    })
+    .expect("restore must register the live pane");
     let (status, body) = h.send(&h.payload, Some(h.context.clone()), "crash");
-    assert_eq!(status, 202);
+    assert_eq!(status, 202, "{body}");
     let expected = current.path.display().to_string();
     assert_eq!(h.binding().output_path, expected);
     assert_eq!(

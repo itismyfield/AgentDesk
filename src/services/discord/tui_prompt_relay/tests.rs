@@ -361,9 +361,9 @@ async fn approved_control_note_on_wire_preserves_mentions_without_claiming_a_tur
     let shared = super::super::make_shared_data_for_tests_with_storage(None);
     let channel = ChannelId::new(74_190_201);
     let logical = format!("p2-mentions-{}", uuid::Uuid::new_v4());
-    let body = "/clear @everyone @here <@&5678> <@1234>";
+    let body = "/loop @everyone @here <@&5678> <@1234> inspect relay";
     let prompt = local_control_prompt(&logical, body, "p2-mentions-entry");
-    let rendered = format_slash_command_control_note(&logical, "/clear", body);
+    let rendered = format_slash_command_control_note(&logical, "/loop", body);
     assert!(rendered.contains("@everyone @here ‹@&5678› ‹@1234›"));
     relay_observed_prompt(&shared, prompt.clone()).await;
     assert!(
@@ -375,7 +375,7 @@ async fn approved_control_note_on_wire_preserves_mentions_without_claiming_a_tur
         channel,
         &prompt,
         InjectedPromptClass::SlashCommandControl,
-        Some("/clear"),
+        Some("/loop"),
     )
     .await;
     let writes: Vec<_> = api

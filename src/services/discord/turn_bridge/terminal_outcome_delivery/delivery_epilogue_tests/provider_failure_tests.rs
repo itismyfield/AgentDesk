@@ -126,8 +126,13 @@ async fn provider_failure_notice_replace_failure_is_not_a_delivery() {
 
 #[tokio::test]
 async fn i9075_terminal_outcome_delivery_tmux_quota_is_owned_by_o() {
+    use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
     use crate::services::agent_protocol::{RuntimeHandoffKind::CodexTui, StreamMessage};
-    use crate::services::codex_tui::rollout_tail::replay_rollout_file;
+    use crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset;
+    use crate::services::discord::turn_presence::activity::tests::{BindingRoot, log_turn_source};
+    use crate::services::provider::{
+        ReadOutputResult, cancel_token_claude_interrupt::HerdrTurnStart,
+    };
 
     let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
     let _o = test_override::force_channels(&[(DRIVER_CHANNEL_ID, CodexTui)]);
@@ -153,12 +158,66 @@ async fn i9075_terminal_outcome_delivery_tmux_quota_is_owned_by_o() {
     )
     .unwrap();
     std::fs::write(
-        session_host::session_temp_path(DRIVER_TMUX_SESSION, "generation"),
-        "1",
+        session_host::session_temp_path(DRIVER_TMUX_SESSION, "host_kind"),
+        "herdr",
     )
     .unwrap();
+    let _binding = BindingRoot::enter(driver._temp.path());
+    let nonce = "9075".repeat(8);
+    log_turn_source(
+        &state.provider,
+        DRIVER_CHANNEL_ID,
+        DRIVER_TMUX_SESSION,
+        &nonce,
+        &path,
+    );
+    let owner = HostedOwner {
+        provider: state.provider.as_str().into(),
+        discord_token_hash: driver.shared.token_hash.clone(),
+        channel_id: DRIVER_CHANNEL_ID.to_string(),
+        logical_key: DRIVER_TMUX_SESSION.into(),
+        owner_node: "node".into(),
+        runtime_root: driver._temp.path().display().to_string(),
+    };
+    let turn = state
+        .cancel_token
+        .prepare_herdr_interrupt(state.provider.clone(), &owner);
+    state
+        .cancel_token
+        .bind_unmanaged_session_name(DRIVER_TMUX_SESSION);
+    assert!(turn.record_turn_start(HerdrTurnStart {
+        execution_nonce: nonce,
+        source: path.clone(),
+        file: None,
+        offset: 0,
+        submitted_at: None,
+    }));
+    assert!(
+        crate::services::discord::mailbox_try_start_turn(
+            &driver.shared,
+            ctx.channel_id,
+            state.cancel_token.clone(),
+            UserId::new(1),
+            MessageId::new(DRIVER_USER_MSG_ID),
+        )
+        .await
+    );
     let (tx, rx) = std::sync::mpsc::channel();
-    let tail = replay_rollout_file(&path, 0, &tx).unwrap();
+    let ReadOutputResult::Completed { offset } = tail_rollout_file_from_offset(
+        &path,
+        0,
+        Some("quota-session"),
+        tx,
+        Some(state.cancel_token.clone()),
+        || true,
+    )
+    .unwrap() else {
+        panic!("the quota record ends the turn")
+    };
+    let frame = rx
+        .try_iter()
+        .find(|frame| matches!(frame, StreamMessage::CodexTuiTerminalDone { .. }))
+        .unwrap();
     let (message, range, _, _) = row
         .admit_tui_terminal_frame(
             &mut baseline,
@@ -166,7 +225,7 @@ async fn i9075_terminal_outcome_delivery_tmux_quota_is_owned_by_o() {
             true,
             (&driver.shared, &state.cancel_token),
             "",
-            rx.try_recv().unwrap(),
+            frame,
         )
         .await
         .unwrap();
@@ -191,7 +250,7 @@ async fn i9075_terminal_outcome_delivery_tmux_quota_is_owned_by_o() {
             .tui_terminal_error
     );
     ctx.codex_tui_terminal_range = range;
-    ctx.tmux_last_offset = Some(tail.final_offset);
+    ctx.tmux_last_offset = Some(offset);
     ctx.transport_error = true;
     ctx.transcript_terminal_error = true;
     let summary = crate::services::turn_summary_line::quota_summary(

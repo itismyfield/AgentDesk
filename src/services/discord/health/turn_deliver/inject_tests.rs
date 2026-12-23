@@ -184,7 +184,23 @@ impl HerdrReadyClaude {
         use crate::services::session_host::herdr_socket_rig_tests::NODE;
         let root = crate::config::runtime_root().expect("isolated fixture root");
         let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, &[channel]);
-        let mut seeded = store.open_channel(&era, channel).unwrap().unwrap();
+        let mut seeded = match store.open_channel(&era, channel).unwrap() {
+            Some(seeded) => seeded,
+            None => {
+                store
+                    .init_fixture_channel(&crate::services::tui_o::store::Initialized {
+                        initial_binding_seq: None,
+                        policy_parent: None,
+                        channel,
+                        sources: Vec::new(),
+                        initial_anchor: 1,
+                        build_digest: "test".into(),
+                        at: chrono::Utc::now(),
+                    })
+                    .unwrap();
+                store.open_channel(&era, channel).unwrap().unwrap()
+            }
+        };
         seeded.set_binding_checkpoint(1).unwrap();
         let stop = root.join("fixture-admission-off");
         Self {

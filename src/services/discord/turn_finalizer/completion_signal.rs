@@ -84,7 +84,7 @@ mod tests {
         for kib in [70, 1100] {
             let path = root.path().join(format!("long-{kib}.jsonl"));
             let mut file = std::fs::File::create(&path).unwrap();
-            let header = json!({"type":"session_meta","payload":{"id":"parent"}});
+            let header = json!({"type":"session_meta","payload":{"id":"parent","cwd":"/tmp"}});
             writeln!(file, "{header}").unwrap();
             writeln!(file, "{opener}").unwrap();
             let reasoning = json!({
@@ -109,7 +109,7 @@ mod tests {
                 let fact = reader.poll(poll_budget).unwrap();
                 let after = reader.observation_progress();
                 assert!(after.0 > before.0);
-                assert!(after.1 - before.1 <= poll_budget);
+                assert!(after.0 - before.0 <= poll_budget);
                 assert_ne!(fact.state, TurnState::Idle);
                 assert_eq!(reader.last_close_aborted(), None);
                 polls += 1;
@@ -149,7 +149,7 @@ mod tests {
         };
         let header = format!(
             "{}\n",
-            json!({"type":"session_meta","payload":{"id":"parent"}})
+            json!({"type":"session_meta","payload":{"id":"parent","cwd":"/tmp"}})
         );
         let opened = header.clone() + &event("task_started", "a");
         for id in ["a", "b"] {

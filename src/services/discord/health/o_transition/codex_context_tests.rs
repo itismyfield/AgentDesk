@@ -161,8 +161,12 @@ impl Fixture {
             &context::context_path("codex", &self.context.execution_nonce).unwrap(),
             false,
         );
-        let mut config = crate::config::Config::default();
-        config.cluster.instance_id = Some(NODE.into());
+        let mut config: crate::config::Config = serde_json::from_value(json!({
+            "server": {}, "cluster": {"instance_id": NODE},
+            "agents": [{"id": "codex", "name": "Codex", "channels": {
+                "codex": {"id": CHANNEL.to_string(), "runtime": "tui"}}}]
+        }))
+        .unwrap();
         let layout = &mut config.session_hosts.herdr;
         layout.channels.insert(CHANNEL.to_string(), ENDPOINT.into());
         layout.endpoints.insert(

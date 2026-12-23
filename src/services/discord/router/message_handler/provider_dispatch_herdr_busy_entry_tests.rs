@@ -1286,7 +1286,7 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
         http_start::finish_answer(&started.path, &started.session, 1);
         source_input_settled(&intake, &next_original, &heads).await;
         source_input_settled(&intake, &original, &heads).await;
-        use crate::services::turn_orchestrator::{queued_head::v2::source_admission::Admitted, v2_queue};
+        use crate::services::turn_orchestrator::{queued_head::v2::source_admission::AdmitError, v2_queue};
         let channel = ChannelId::new(CHANNEL);
         let context = discord::queue_persistence_context(&intake.shared, &ProviderKind::Claude, channel);
         let (path, namespace) = v2_queue(&context, channel).unwrap();
@@ -1295,8 +1295,8 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             assert_eq!(
                 intake.mailbox
                     .v2_admit_ticket((*duplicate).clone(), AdmissionTicket::new().as_str().to_owned())
-                    .await.unwrap(),
-                Admitted::Duplicate,
+                    .await,
+                Err(AdmitError::SourceAlreadyKnown),
             );
         }
         let next = intake.mailbox

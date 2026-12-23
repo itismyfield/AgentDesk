@@ -12,7 +12,10 @@ use tower::ServiceExt;
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::inject_hook;
-use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
+use crate::services::discord::health::{
+    HealthRegistry, HerdrReadyClaude, InjectPane, register_inject_runtime,
+};
+use crate::services::discord::host_defer_gate::tests::map_channel;
 use crate::services::discord::inflight::TurnSource;
 use crate::services::discord::queue_io::queued_head_inject::hook_tests::Probe;
 use crate::services::discord::{SharedData, queue_dispatch, queue_io, router, runtime_store};
@@ -57,6 +60,7 @@ struct Fixture {
     reactions: Arc<std::sync::Mutex<Vec<(Method, u64, String)>>>,
     server: tokio::task::JoinHandle<()>,
     _rest: crate::services::discord::shared_state::test_rest::Guard,
+    _herdr: HerdrReadyClaude,
 }
 
 impl Drop for Fixture {
@@ -145,6 +149,13 @@ impl Fixture {
             .cached_bot_token
             .set("s2b-test-token".into())
             .unwrap();
+        let herdr = HerdrReadyClaude::new(channel);
+        map_channel(
+            &shared,
+            ChannelId::new(channel),
+            &format!("inject-{channel}"),
+        )
+        .await;
         let mut pane = InjectPane::new(channel, mode);
         pane.bind_hosted(&pool, &shared.token_hash).await;
         inject_hook::set_queued_head(channel, true);
@@ -313,6 +324,7 @@ impl Fixture {
             reactions,
             server,
             _rest: rest,
+            _herdr: herdr,
         }
     }
 
@@ -326,6 +338,8 @@ impl Fixture {
         shared.http.cached_bot_token.set(token).unwrap();
         let context = self.context.clone();
         shared.http.cached_serenity_ctx.set(context).unwrap();
+        let name = format!("inject-{}", self.channel);
+        map_channel(&shared, self.channel, &name).await;
         // Startup restores only channels the configuration binds, where the route read the allowlist.
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             &crate::config::runtime_root().unwrap(),

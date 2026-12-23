@@ -337,6 +337,7 @@ impl Host {
         use super::super::provider_dispatch::{INPUT_PROMPT_PROBE, input_result};
         use crate::services::discord::replay_policy::live::{Seen, TerminalKind};
         use crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE;
+        use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
         let response = format!("fixture answer {channel} {phase}");
         let answer = input_result::set_result(channel.get(), response.clone());
         let (capture, submitted) = tokio::sync::oneshot::channel();
@@ -352,6 +353,8 @@ impl Host {
                 .expect("provider dispatch")
                 .unwrap();
             let input = submitted.await.unwrap();
+            let writer_reports_end = self.shared.provider == ProviderKind::Claude
+                && matches!(parent_policy(channel.get()), PolicyHost::Herdr { .. });
             if let Some(reader) = reader {
                 let token = self
                     .shared
@@ -391,7 +394,7 @@ impl Host {
             assert_eq!(self.mock.visible_delivery_count(wire), 1, "{response}");
             assert_eq!(
                 self.terminal_ack.lock().unwrap().take(),
-                (!matches!(reader, Some(Reader::Broken)))
+                (!matches!(reader, Some(Reader::Broken)) && !writer_reports_end)
                     .then(|| (Some(channel.to_string()), true)),
                 "unconfirmed terminal session update for {response}"
             );

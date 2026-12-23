@@ -122,9 +122,10 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
     assert!(after.intervention_queue.is_empty());
 }
 
-use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
-use crate::services::discord::turn_finalizer::{GuardedFinishResidue, TurnKey};
+use crate::services::discord::turn_finalizer::{
+    FinalizeContext, GuardedFinishResidue, TerminalEvent, TurnKey,
+};
 use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support as release_support;
 use std::time::Duration;
 
@@ -336,12 +337,16 @@ async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
     );
     assert_eq!(kicks.load(Ordering::SeqCst), 0);
 
-    shared.turn_finalizer.register_start(
-        TurnKey::new(channel, channel.get() + 1, 0).with_episode_nonce(token.turn_nonce()),
-        ProviderKind::Claude,
-        RelayOwnerKind::None,
-        &shared,
-    );
+    shared
+        .turn_finalizer
+        .submit_terminal(
+            TurnKey::new(ChannelId::new(channel.get() + 1), 0, 0),
+            ProviderKind::Claude,
+            TerminalEvent::Complete,
+            FinalizeContext::watcher(),
+            shared.clone(),
+        )
+        .await;
     yield_tasks().await;
     tokio::time::advance(Duration::from_secs(1)).await;
     wait_idle(&shared, channel).await;

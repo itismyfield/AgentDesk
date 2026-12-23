@@ -52,10 +52,17 @@ struct Fixture {
 impl Fixture {
     async fn new(channel: u64, legacy: bool) -> Self {
         let herdr = (!legacy).then(|| HerdrReadyClaude::new(channel));
-        Self {
-            _herdr: herdr,
-            ..Self::with_server_token(channel, legacy, None).await
+        let mut fixture = Self::with_server_token(channel, legacy, None).await;
+        if herdr.is_some() {
+            crate::services::discord::host_defer_gate::tests::map_channel(
+                &fixture.shared,
+                poise::serenity_prelude::ChannelId::new(channel),
+                &format!("inject-{channel}"),
+            )
+            .await;
         }
+        fixture._herdr = herdr;
+        fixture
     }
 
     async fn announce(channel: u64, token: &str) -> (crate::config::TestRuntimeRootGuard, Self) {
