@@ -171,7 +171,9 @@ pub mod inline_contract_test_support {
         assert_eq!(call.bot, provider_bot_key(provider));
         assert!(call.message_id > 0);
         assert!(call.nonce.len() <= 25);
-        assert!(call.content.starts_with(&format!("-# {icon} ")), "{call:?}");
+        let (visible, _) =
+            crate::domain::outbound::alert_origin::strip_operational_alert_origin(&call.content);
+        assert!(visible.starts_with(&format!("-# {icon} ")), "{call:?}");
         assert!(call.content.contains(text), "{call:?}");
         assert_eq!(call.content.lines().count(), 1, "{call:?}");
         assert!(!call.content.chars().any(char::is_control), "{call:?}");

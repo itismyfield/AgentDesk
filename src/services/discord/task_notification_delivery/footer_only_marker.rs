@@ -1,6 +1,7 @@
 //! Footer-only background completion marker rendering and durable handoff.
 
 use super::{TaskCardEvent, TaskCardPayload};
+use crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin;
 use crate::services::message_outbox::{self, OutboxMessage};
 
 const FOOTER_ONLY_MARKER_DETAIL_LIMIT: usize = 600;
@@ -10,7 +11,7 @@ impl TaskCardEvent {
     pub(in crate::services::discord) fn footer_only_marker_content(&self) -> String {
         use super::super::tui_task_card as card;
         let TaskCardPayload::Task(note) = &self.payload else {
-            return "-# 📋 Task notification".to_string();
+            return "-# 📋 작업 알림".to_string();
         };
         let status = super::clean_line(note.status.as_deref().unwrap_or(""));
         let summary = card::decode_entities_once(note.summary.as_deref().unwrap_or(""));
@@ -29,22 +30,9 @@ impl TaskCardEvent {
             .collect::<Vec<_>>()
             .join(" ");
         let summary = super::clean_line(&summary);
-        let detail = if summary.is_empty() {
-            if status.is_empty() {
-                "Task notification".to_string()
-            } else {
-                format!("Task {status}")
-            }
-        } else {
-            summary
-        };
-        let content = format!(
-            "-# {} {}",
-            card::status_icon(&status),
-            card::sanitize_oneline(&detail)
-        );
-        card::clamp_discord_message_content(&card::truncate_chars_ascii(
-            &content,
+        let (icon, detail) = card::notice_title(&status, &summary);
+        prepend_inline_operational_alert_origin(&card::truncate_chars_ascii(
+            &format!("-# {icon} {}", card::sanitize_oneline(&detail)),
             FOOTER_ONLY_MARKER_DETAIL_LIMIT,
         ))
     }

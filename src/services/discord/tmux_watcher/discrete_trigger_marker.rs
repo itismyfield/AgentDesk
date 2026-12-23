@@ -143,8 +143,8 @@ mod tests {
         );
         assert_eq!(marker.1, "lifecycle.background_task_complete");
         assert_eq!(
-            marker.2,
-            "-# ✅ Background command \"short task\" completed (exit code 0)"
+            crate::domain::outbound::alert_origin::strip_operational_alert_origin(&marker.2).0,
+            "-# ✅ 끝남 · short task"
         );
     }
 }
@@ -201,7 +201,10 @@ mod pg_tests {
                 .unwrap();
         assert_eq!(row.get::<String, _>("bot"), "claude");
         assert_eq!(
-            row.get::<String, _>("content"),
+            crate::domain::outbound::alert_origin::strip_operational_alert_origin(
+                &row.get::<String, _>("content")
+            )
+            .0,
             "-# ✅ Background command done"
         );
         assert!(
