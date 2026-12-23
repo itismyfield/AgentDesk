@@ -199,6 +199,27 @@ pub struct TurnOutput {
 }
 
 impl TurnOutput {
+    pub(crate) fn token_usage(&self) -> Option<crate::db::turns::TurnTokenUsage> {
+        use crate::db::turns::TurnTokenUsage;
+        let mut total = None::<TurnTokenUsage>;
+        for (_, usage) in self.responses.values() {
+            let Some(usage) = usage else { continue };
+            let read = usage.cached_read_tokens.unwrap_or(0);
+            let write = usage.cached_write_tokens.unwrap_or(0);
+            let (input, read, write) = usage
+                .input_tokens
+                .checked_sub(read)
+                .and_then(|v| v.checked_sub(write))
+                .map_or((usage.input_tokens, 0, 0), |input| (input, read, write));
+            let total = total.get_or_insert_with(TurnTokenUsage::default);
+            total.input_tokens = total.input_tokens.saturating_add(input);
+            total.cache_read_tokens = total.cache_read_tokens.saturating_add(read);
+            total.cache_create_tokens = total.cache_create_tokens.saturating_add(write);
+            total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
+        }
+        total
+    }
+
     fn reset(&mut self, model: Option<SelectedModel>) {
         self.tools.retain(|id, _| self.open_tools.contains(id));
         *self = Self {
