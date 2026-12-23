@@ -200,7 +200,6 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     expect(entries.map((e) => [e.agent.name_ko, e.state, Boolean(e.stalled)])).toEqual([
       ["#adk-cc-t1", "working", false],
       ["마바 작업봇", "working", false],
-      ["#game-ag", "resting", true],
       ["하하 최근봇", "resting", false],
       ["가나다 셰프", "resting", false],
     ]);
@@ -236,7 +235,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     expect(formatKstReset(resetEpochSec * 1000, tr)).toBe("11/25 09:00 KST 초기화");
 
     const staleSession = makeSession("camping-ag", {
-      status: "idle",
+      status: "turn_active",
       last_seen_at: now - 9 * 86_400_000,
     });
     const health: HomeHealth = {
@@ -247,7 +246,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     const alerts = buildTriageAlerts({
       usageRows,
       rule: { enabled: true, pct: 95 },
-      sessions: [staleSession],
+      sessions: [staleSession, makeSession("resting-ag", { status: "idle", last_seen_at: now - 9 * 86_400_000 })],
       health,
       tr,
       isKo: true,
