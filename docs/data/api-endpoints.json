@@ -6620,7 +6620,7 @@
   },
   {
     "category": "queue",
-    "description": "Create a project with its first pipeline definition. 422 `pipeline_invalid` lists every `{at, code, detail}` in `context.problems`; 422 `decision_target_missing` when the decision agent has no Discord channel. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Create a project with its first pipeline definition. 422 `pipeline_invalid` lists every `{at, code, detail}` in `context.problems`; 422 `decision_target_missing` when the decision agent has no Discord channel inside a category; 409 `decision_target_unknown` when Discord cannot be asked. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "pipeline": {
@@ -6662,7 +6662,7 @@
   },
   {
     "category": "queue",
-    "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. A new `decision_agent` is checked as on creation. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
       "expected_revision": {
@@ -7037,7 +7037,7 @@
   },
   {
     "category": "queue",
-    "description": "Ask the operator before a stage starts; the stage waits for the answer. 409 `stage_not_waiting` once the stage has begun. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Ask the operator before a stage starts; the stage waits for the answer. 422 `stage_not_waiting` once the stage has begun. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "id": {
@@ -7097,7 +7097,7 @@
   },
   {
     "category": "queue",
-    "description": "Run one agent judge, or the triage role, over samples with known answers. The answer carries the batch id; the result appears under GET. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Run one agent judge, or the triage role, over samples with known answers. 422 `sample_invalid` names the sample that cannot be used. The answer carries the batch id; the result appears under GET. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "candidate": {
@@ -7130,7 +7130,7 @@
   },
   {
     "category": "queue",
-    "description": "Stop a project. Reserved runs settle as `not_started`; the project is `stopped` once no run is open. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Stop a project. Reserved runs settle as `not_started`; the project is `stopped` once no run is open and the sessions of its threads are closed. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "id": {
