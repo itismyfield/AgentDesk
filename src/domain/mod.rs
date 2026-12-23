@@ -19,7 +19,7 @@ pub mod outbound;
 pub mod process_incarnation;
 pub use adk_base::domain::provider;
 pub use adk_base::domain::provider_auth_profile;
-pub(crate) mod provider_error;
+pub mod provider_error;
 pub mod replay_evidence;
 pub mod retry_wait;
 pub use adk_base::domain::session_identity;

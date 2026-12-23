@@ -81,12 +81,6 @@ pub fn automatic_progression(
     channel_id: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
 ) -> AutomaticQueueProgression {
-    if !crate::services::agent_recovery::allows_cli_turn_for_provider(
-        &channel_id.get().to_string(),
-        provider,
-    ) {
-        return AutomaticQueueProgression::Empty;
-    }
     let soft: Vec<&Intervention> = snapshot
         .intervention_queue
         .iter()

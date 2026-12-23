@@ -5,7 +5,6 @@ use super::*;
 use crate::services::provider::ProviderRuntimeExt;
 use crate::services::provider::session_prompt;
 
-mod feature_settings;
 mod intake_dispatch;
 use intake_dispatch::build_intake_inflight_state;
 
@@ -468,7 +467,7 @@ pub(super) async fn handle_text_message(
         };
 
         let fast_mode_channel_id =
-            feature_key(shared, &provider, channel_id, final_thread_parent.as_ref()).await;
+            feature_key(shared, channel_id, final_thread_parent.as_ref()).await;
         super::super::super::commands::reset_provider_session_if_pending(
             http,
             shared,
@@ -1668,8 +1667,11 @@ pub(super) async fn handle_text_message(
             }
         }
 
-        let (native_fast_mode_override, codex_goals_override) =
-            feature_settings::overrides_for_turn(shared, &provider, fast_mode_channel_id).await;
+        let native_fast_mode_override = native_fast_mode_override_for_turn(
+            &provider,
+            super::super::super::commands::channel_fast_mode_setting(shared, fast_mode_channel_id)
+                .await,
+        );
 
         // Fetch context compact percent from ADK settings (provider-specific)
         let ctx_thresholds =
@@ -1774,7 +1776,6 @@ pub(super) async fn handle_text_message(
                                 model: model_for_turn.as_deref(),
                                 native_fast_mode: native_fast_mode_override,
                                 effort: effort_for_turn.as_deref(),
-                                codex_goals: codex_goals_override,
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
