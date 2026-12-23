@@ -139,7 +139,8 @@ pub fn parse(text: &str) -> Option<(Header<'_>, &str)> {
 
 /// Whether `text` opens with a durable-owned plain frame.
 pub(crate) fn opens_inject(text: &str) -> bool {
-    text.starts_with(USER) && history::known(text)
+    let text = text.trim();
+    history::class_inner(text).unwrap_or(text).starts_with(USER) && history::known(text)
 }
 
 /// Whether screen rows, however Claude wrapped them, open with an inject header; whitespace is

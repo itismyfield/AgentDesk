@@ -153,18 +153,15 @@ fn a_recorded_head_needs_the_whole_absorbed_chain() {
         ok(vec![enqueue.clone(), remove.clone(), command.clone()]).as_deref(),
         Some(NONCE)
     );
-    let bare =
-        |record: &Value, key: &[&str]| edit(record.clone(), key, Some(json!(prompt(NONCE, false))));
-    let bare_chain = vec![
-        bare(&enqueue, &["content"]),
-        bare(&remove, &["content"]),
-        bare(&command, &["attachment", "prompt"]),
-    ];
-    assert_eq!(
-        ok(bare_chain).as_deref(),
-        Some(NONCE),
-        "an unwrapped frame proves it too"
+    let proof = |body| Transcript::new(&chain_of(body, NONCE, AFTER)).proven();
+    assert_eq!(proof(frame(NONCE)).as_deref(), Some(NONCE));
+    let folded = format!("\n\n{}\n", prompt(NONCE, true));
+    assert_eq!(proof(folded).as_deref(), Some(NONCE));
+    let attachment = format!(
+        "[File uploaded] photo.png → /tmp/photo.png (24 bytes)\n\n{}",
+        frame(NONCE)
     );
+    assert_eq!(proof(wrap(attachment, true)), None);
     let older = chain("0f0f0f0f", BEFORE);
     let earlier_paste = [
         older.to_vec(),
