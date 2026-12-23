@@ -34,6 +34,10 @@ fn path(provider: &ProviderKind, channel: ChannelId) -> Option<PathBuf> {
 }
 
 pub(super) fn read(provider: &ProviderKind, channel: ChannelId) -> Option<u64> {
+    read_with_origin(provider, channel).map(|(after, _)| after)
+}
+
+pub(super) fn read_with_origin(provider: &ProviderKind, channel: ChannelId) -> Option<(u64, Origin)> {
     read_at(&path(provider, channel)?, provider, channel)
 }
 
@@ -41,14 +45,14 @@ pub(super) fn has_file(provider: &ProviderKind, channel: ChannelId) -> bool {
     path(provider, channel).is_some_and(|path| path.is_file())
 }
 
-fn read_at(path: &std::path::Path, provider: &ProviderKind, channel: ChannelId) -> Option<u64> {
+fn read_at(path: &std::path::Path, provider: &ProviderKind, channel: ChannelId) -> Option<(u64, Origin)> {
     let progress: Progress = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     (progress.version == 1
         && progress.provider == provider.as_str()
         && progress.channel_id == channel.get()
         && progress.after > 0
         && !is_synthetic_headless_message_id_raw(progress.after))
-    .then_some(progress.after)
+    .then_some((progress.after, progress.origin))
 }
 
 pub(super) fn advance(provider: &ProviderKind, channel: ChannelId, after: u64, origin: Origin) {
@@ -62,7 +66,7 @@ pub(super) fn advance(provider: &ProviderKind, channel: ChannelId, after: u64, o
         // Lock the whole read/merge/publish so an older scan cannot undo a clear.
         let guard = CheckpointLock::acquire(&path.with_extension("json.lock"), true)
             .map_err(|error| error.to_string())?;
-        if read_at(&path, provider, channel).is_some_and(|prior| prior >= after) {
+        if read_at(&path, provider, channel).is_some_and(|(prior, _)| prior >= after) {
             return Ok(());
         }
         let progress = Progress {

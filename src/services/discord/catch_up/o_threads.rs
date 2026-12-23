@@ -112,15 +112,7 @@ pub(super) fn has_foreign_owner(foreign_channels: &HashSet<u64>, channel_id: Cha
             .is_some_and(|parent| foreign_channels.contains(&parent))
 }
 
-pub(super) fn agy_parent(channel: u64) -> Option<u64> {
-    cutover::with_boot_channels(|boot| {
-        Some(
-            boot.filter(|b| b.agy_acp_enabled())?
-                .agy_target(channel)?
-                .logical_channel(),
-        )
-    })
-}
+pub(super) use intake_route::agy_parent;
 
 pub(super) fn candidate_allowed(
     settings: &DiscordBotSettings,
@@ -132,7 +124,10 @@ pub(super) fn candidate_allowed(
         return false;
     }
     let channel = candidate.channel_id.get();
-    let parent = agy_parent(channel).unwrap_or_else(|| cutover::writer_policy_channel(channel));
+    let parent = match provider {
+        ProviderKind::Antigravity => agy_parent(channel).unwrap_or(channel),
+        _ => cutover::writer_policy_channel(channel),
+    };
     if crate::config::remote_agents::binding(channel).is_some()
         || crate::config::remote_agents::binding(parent).is_some()
         || super::super::session_runtime::known_thread_parent(candidate.channel_id)

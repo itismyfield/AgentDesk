@@ -81,3 +81,33 @@ async fn an_o_channel_is_placed_only_on_its_ready_gateway_pg() {
     pool.close().await;
     fixture.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_home_keeps_intake_despite_live_foreign_session_pg() {
+    if !test_override::isolated_binding_case(concat!(module_path!(), "::agy_home_keeps_intake_despite_live_foreign_session_pg")) {
+        return;
+    }
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, O);
+    ctx.provider = "antigravity";
+    let worker = json!({"intake_worker": {"enabled": true, "providers": [ctx.provider],
+        "features": ["preserve_on_cancel_v1"]}});
+    seed_worker_node_with_capabilities(&pool, RUNNER, json!([]), "online", worker).await;
+    seed_session_owner(&pool, "agy-4370001", ctx.provider, O, RUNNER, "idle").await;
+    let config = serde_json::from_value(json!({
+        "server": {},
+        "cluster":{"enabled":true,"instance_id":ctx.leader_instance_id,"gateway_preferred_instance_id":ctx.leader_instance_id},
+        "agents":[{"id":"one","name":"One","channels":{"agy":O}}],
+        "agy_acp":{"enabled":true},
+        "tui_o":{"writer":{"channels":[4370001],"all_tui":false}}
+    })).unwrap();
+    crate::services::agy_acp::install(&config);
+    let _boot = test_override::force_boot(crate::services::tui_o::channel_policy::BootChannels::validate(&config).unwrap());
+    assert!(matches!(resolve_session_owner(&pool, ctx.provider, O, ctx.leader_instance_id, 60, false).await.unwrap(), SessionOwnerResolution::LiveForeign { .. }));
+    let decision = try_route_intake(&pool, &ctx).await;
+    assert!(matches!(decision,IntakeRouterDecision::RanLocal { .. }), "{decision:?}");
+    assert_eq!(outbox_rows(&pool,O).await,0);
+    pool.close().await;
+    fixture.drop().await;
+}

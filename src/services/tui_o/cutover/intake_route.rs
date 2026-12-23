@@ -117,6 +117,16 @@ pub fn worker_required(provider: &str) -> bool {
     })
 }
 
+pub fn agy_parent(channel: u64) -> Option<u64> {
+    super::with_boot_channels(|boot| {
+        Some(
+            boot.filter(|b| b.agy_acp_enabled())?
+                .agy_target(channel)?
+                .logical_channel(),
+        )
+    })
+}
+
 pub fn unread_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     remote_writer(provider, channel).filter(|_| routed_home(provider, channel).is_none())
 }
