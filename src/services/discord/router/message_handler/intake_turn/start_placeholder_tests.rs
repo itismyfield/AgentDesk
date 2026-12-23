@@ -406,7 +406,7 @@ async fn attachment_failure_releases_the_claim_clock_reaction_and_fresh_anchor()
         return;
     }
     let host = blocked_host(7_290_400).await;
-    let message = MessageId::new(7_290_401);
+    let message = MessageId::new(940_000_007_290_401);
     host.shared
         .turn_view_reconciler
         .record_test_reactions(host.discord.mock.http.clone());
@@ -443,7 +443,7 @@ async fn race_lost_input_keeps_its_queue_marker_without_a_queue_card() {
     use super::super::race_loss::{QueuedIntakeCause, handle_race_loss_enqueue};
     let host = blocked_host(7_290_500).await;
     let channel = host.channel;
-    let message = MessageId::new(7_290_501);
+    let message = MessageId::new(940_000_007_290_501);
     let http = &host.discord.mock.http;
     host.shared
         .turn_view_reconciler
