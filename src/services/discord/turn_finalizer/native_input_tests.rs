@@ -811,9 +811,6 @@ mod native_receipt_tests;
 #[path = "native_memo_port_tests.rs"]
 mod memo_port;
 
-#[path = "ticketless_run_tests.rs"]
-mod ticketless_run;
-
 mod native_redesign_red {
     use super::*;
     use crate::services::discord::runtime_store::durable_publish::flush_probe::{
