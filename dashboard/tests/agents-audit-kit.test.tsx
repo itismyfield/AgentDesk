@@ -215,8 +215,8 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
     });
     await flush();
 
-    // Row 103 (`reconciled stale ...` with fresh signal) counts as resting; 102 (45m turn_active) + 104 (9d idle) count as stale
-    expect(container.querySelector('[data-testid="unlinked-sessions-summary"]')?.textContent).toBe("작업 중 1 · 멈춤 2 · 쉬는 중 1");
+    // Rows 103 (`reconciled stale ...` with fresh signal) and 104 (9d idle) count as resting; 102 (45m turn_active) is stale
+    expect(container.querySelector('[data-testid="unlinked-sessions-summary"]')?.textContent).toBe("작업 중 1 · 멈춤 1 · 쉬는 중 2");
 
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="agents-unlinked"] button')!.click();
@@ -226,7 +226,7 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
     const sheet = document.body;
     expect(sheet.textContent).not.toContain("#8373");
     expect(sheet.textContent).toContain("#adk-cc-t9000000000000008476 · toolu_01Alpha");
-    expect(sheet.textContent).toContain("7일 넘게 멈춤");
+    expect(sheet.textContent).toContain("7일 넘게 안 씀");
     // Already-reconciled row 103 and 9d-idle row 104 must NOT show a reconcile button (only stale active turns do)
     expect(sheet.querySelector('[data-testid="reconcile-session-103"]')).toBeNull();
     expect(sheet.querySelector('[data-testid="reconcile-session-104"]')).toBeNull();
