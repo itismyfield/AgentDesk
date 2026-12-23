@@ -917,3 +917,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "http_link_previews_tests.rs"]
+mod http_link_previews_tests;
