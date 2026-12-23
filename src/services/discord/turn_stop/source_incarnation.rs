@@ -23,7 +23,7 @@ impl SourceIncarnation {
             spawn: crate::services::tui_prompt_dedupe::binding_context::observe_spawn_nonce_marker(
                 session,
             ),
-            generation: generation(session),
+            generation: tmux_generation_file_mtime_ns(session),
         }
     }
 
@@ -38,11 +38,11 @@ impl SourceIncarnation {
 }
 
 #[cfg(unix)]
-fn generation(session: &str) -> i64 {
-    crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(session)
+pub fn tmux_generation_file_mtime_ns(tmux_session_name: &str) -> i64 {
+    crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(tmux_session_name)
 }
 
 #[cfg(not(unix))]
-fn generation(_session: &str) -> i64 {
+pub fn tmux_generation_file_mtime_ns(_tmux_session_name: &str) -> i64 {
     0
 }

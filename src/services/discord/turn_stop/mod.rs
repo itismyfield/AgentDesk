@@ -43,6 +43,7 @@ use process_table::{provider_cli_pid_in_tmux, send_sigint};
 use stop_host::{LegacyTmuxName, StopOutcome, StopTarget};
 
 pub(super) use session_stop::SessionStop;
+pub use source_incarnation::tmux_generation_file_mtime_ns;
 
 #[cfg(unix)]
 pub use codex_stop_delivery::herdr_marked;
@@ -51,16 +52,6 @@ pub use judged_stop::begin_command_stop;
 pub use judged_stop::{ChannelJudgement, ChannelStop, CommandStop, begin_user_stop, keeps_turn};
 
 pub(super) use interrupt_policy::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON;
-
-#[cfg(unix)]
-pub fn tmux_generation_file_mtime_ns(tmux_session_name: &str) -> i64 {
-    crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(tmux_session_name)
-}
-
-#[cfg(not(unix))]
-pub fn tmux_generation_file_mtime_ns(_tmux_session_name: &str) -> i64 {
-    0
-}
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
