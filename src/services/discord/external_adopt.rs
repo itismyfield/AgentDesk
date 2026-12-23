@@ -417,7 +417,7 @@ pub async fn adopt(
         .await
         .map_err(|error| Refusal::new(409, "server_policy_unverified", error))?;
     let place = place(health, &session.provider, &request, &session).await?;
-    let committed = match commit(pool, &place, &endpoint, &session, &nonce, grant).await {
+    let committed = match commit(pool, &place, &endpoint, &session, &nonce, Some(grant)).await {
         Ok(record) => record,
         Err(refusal) => {
             if refusal.code != "commit_unknown" {

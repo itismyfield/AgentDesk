@@ -1891,7 +1891,7 @@ done"#,
                 for cancelled in [false, true] {
                     let root = tempfile::tempdir_in("/tmp").unwrap();
                     let provider =
-                        crate::services::agy_acp::fake_agent::fake_launch(root.path(), "auth");
+                        crate::services::agy_acp::lifecycle_tests::fake_launch(root.path(), "auth");
                     let relay = TestRelay::start(root.path(), &provider);
                     let gate = OwnershipGate::default();
                     let cancel = CancelToken::new();
@@ -2442,7 +2442,8 @@ done
         await_within(
             async {
                 let root = tempfile::tempdir_in("/tmp").unwrap();
-                let launch = crate::services::agy_acp::fake_agent::fake_launch(root.path(), "uuid");
+                let launch =
+                    crate::services::agy_acp::lifecycle_tests::fake_launch(root.path(), "uuid");
                 let plan = TestRelay::plan();
                 assert!(
                     ExecutionPlan::select(false, true, Some(plan.clone()))

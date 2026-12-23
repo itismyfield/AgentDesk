@@ -603,12 +603,14 @@ mod config_secret_write_tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let endpoint = |node| {
             serde_json::json!({
+                "mode": "user_default",
                 "execution_node": node, "socket_path": root.join("herdr.sock"),
                 "herdr_home": root, "herdr_session": "agentdesk"
             })
         };
         let config = serde_json::json!({
             "server": {}, "data": {"dir": root.join("data")},
+            "cluster": {"instance_id": "audit-node"},
             "agents": [{"id": "hosts-fixture", "name": "Hosts fixture", "channels": {
                 "claude": {"id": "41", "runtime": "tui"},
                 "codex": {"id": "42", "runtime": "tui"},
@@ -645,7 +647,8 @@ mod config_secret_write_tests {
             ),
             (None, pinned, [None, Some("pinned")], true),
         ] {
-            let loaded = load(default, explicit, &[]).unwrap();
+            let loaded = load(default, explicit, &[])
+                .expect("valid Herdr assignments must load before audit");
             let boot = BootSessionHosts::from_config(&loaded.config).unwrap();
             let endpoint = |id| {
                 boot.herdr_endpoint(id)

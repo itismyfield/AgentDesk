@@ -22,7 +22,7 @@ pub trait ApprovalStore {
             "approval_snapshot_corrupt" | "approval_snapshot_unreadable" => "Repair or restore readable compatible approval snapshots, then restart.",
             "approval_snapshot_newer" => "Run the newer binary or restore compatible approval snapshots, then restart.",
             "session_hosts_migration_refused" => "On the approved endpoints' node, run `agentdesk herdr status` and `agentdesk herdr retire <channel>` for each listed row whose execution ended, then restart.",
-            "session_hosts_migration_unverified" => "Restore database and hold-store availability before restarting to verify the proposed migration.",
+            "session_hosts_migration_unverified" => "Restore database availability before restarting to verify the proposed migration.",
             _ => "Run the server to verify the proposed migration before updating approval snapshots.",
         }.into()
     }
@@ -192,7 +192,7 @@ impl ApprovalStore for FileApprovalStore {
                 root.display()
             ),
             "session_hosts_migration_unverified" => format!(
-                "Restore database and hold-store availability before restarting to verify migration; preserve the approved snapshots at {}.",
+                "Restore database availability before restarting to verify migration; preserve the approved snapshots at {}.",
                 root.display()
             ),
             _ => format!(

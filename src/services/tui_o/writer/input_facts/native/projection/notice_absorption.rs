@@ -26,7 +26,7 @@ pub(super) fn removal(value: &Value, line: &[u8]) -> Option<Box<Removal>> {
     {
         return None;
     }
-    let body = receipt::exact_body(&value["content"])?;
+    let body = exact_body(&value["content"])?;
     Some(Box::new(Removal {
         digest: Sha256::digest(line).into(),
         hashes: receipt::exact_hashes(&body),

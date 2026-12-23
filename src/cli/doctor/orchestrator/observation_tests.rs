@@ -393,7 +393,6 @@ fn repair_response_options(run_context: RunContext) -> DoctorOptions {
         fix: true,
         json: true,
         allow_restart: true,
-        repair_sqlite_cache: true,
         allow_remote: false,
         profile: None,
         run_context,
