@@ -402,6 +402,10 @@ impl<'a> ClaudeRecord<'a> {
                     && self.blocks_of("tool_result").next().is_none()))
     }
 
+    pub(crate) fn human_prompt(self) -> bool {
+        self.root_prompt() && !self.native_notification()
+    }
+
     pub(crate) fn root_output(self) -> bool {
         !self.sidechain && matches!(self.kind, Kind::Assistant | Kind::Result)
     }
@@ -543,8 +547,8 @@ impl<'a> ClaudeRecord<'a> {
         }
     }
 
-    fn native_notification(self) -> bool {
-        self.kind == Kind::User && self.meta && self.raw["origin"]["kind"] == "task-notification"
+    pub(crate) fn native_notification(self) -> bool {
+        self.kind == Kind::User && self.raw["origin"]["kind"] == "task-notification"
     }
 
     fn requests_tool(self) -> bool {
