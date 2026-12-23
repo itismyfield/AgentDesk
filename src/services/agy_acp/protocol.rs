@@ -139,16 +139,6 @@ pub fn bound_text(text: &str, limit: usize) -> String {
     format!("{TOOL_TEXT_TRUNCATED}{tail}")
 }
 
-/// Command output keeps its tail, and text bounded once is not bounded again.
-pub fn bound_command_text(text: &str, limit: usize) -> String {
-    let len = char_len(text);
-    let marker = char_len(TOOL_TEXT_TRUNCATED);
-    if len <= limit || (len <= limit + marker && text.starts_with(TOOL_TEXT_TRUNCATED)) {
-        return text.to_owned();
-    }
-    bound_text(text, limit)
-}
-
 /// A command line's program and target are at its start, so it keeps its head.
 pub fn bound_command_line(text: &str, limit: usize) -> String {
     let len = char_len(text);
@@ -165,7 +155,6 @@ pub fn bound_command_line(text: &str, limit: usize) -> String {
 pub struct NativeCommand {
     pub command: Option<String>,
     pub cwd: Option<String>,
-    pub output: Option<String>,
     pub exit_code: Option<i64>,
     /// `completed` becomes `failed` for a non-zero exit, which agy reports as completed.
     pub status: Option<String>,
@@ -188,10 +177,6 @@ const CWD_KEYS: [&str; 5] = [
     "cwd",
 ];
 
-pub fn native_command(call: &ToolCall<'_>) -> NativeCommand {
-    native_command_with_exit(call, None)
-}
-
 pub(super) fn native_command_with_exit(
     call: &ToolCall<'_>,
     prior_exit: Option<i64>,
@@ -208,7 +193,6 @@ pub(super) fn native_command_with_exit(
         .map(str::trim)
         .filter(|cwd| !cwd.is_empty())
         .map(|cwd| bound_text(cwd, TOOL_TEXT_LIMIT));
-    let text = first_text(&[(output, &["combinedOutput", "combined_output"])]);
     let exit_code = ["exitCode", "exit_code"]
         .iter()
         .find_map(|key| output.get(*key).and_then(json_int))
@@ -223,7 +207,6 @@ pub(super) fn native_command_with_exit(
     NativeCommand {
         command,
         cwd,
-        output: text.map(|text| bound_command_text(text, TOOL_TEXT_LIMIT)),
         exit_code,
         status: if failed {
             Some("failed".into())
@@ -243,9 +226,7 @@ mod tests {
     use super::*;
 
     fn round_trip(message: &Value) -> Inbound {
-        let mut line = Vec::new();
-        rpc::write_line(&mut line, message).unwrap();
-        assert_eq!(line.pop(), Some(b'\n'));
+        let line = serde_json::to_vec(message).unwrap();
         rpc::parse(&line).expect("framed message parses")
     }
 
@@ -388,7 +369,7 @@ mod tests {
         let failed_command = json!({"toolCallId": "t1", "kind": "execute", "status": "completed",
             "rawInput": {"CommandLine": "  cargo test  ", "Cwd": "/w"},
             "rawOutput": {"combined_output": "boom", "exit_code": 101}});
-        let native = native_command(&ToolCall::from_update(&failed_command));
+        let native = native_command_with_exit(&ToolCall::from_update(&failed_command), None);
         assert_eq!(native.status.as_deref(), Some("failed"));
         assert_eq!(native.command.as_deref(), Some("cargo test"));
         assert_eq!(
@@ -398,133 +379,14 @@ mod tests {
 
         let float_exit = json!({"kind": "execute", "status": "completed",
             "rawOutput": {"exitCode": 1.0}});
-        let native = native_command(&ToolCall::from_update(&float_exit));
+        let native = native_command_with_exit(&ToolCall::from_update(&float_exit), None);
         assert_eq!(
             (native.exit_code, native.status.as_deref()),
             (Some(1), Some("failed"))
         );
         let clean_exit =
             json!({"kind": "execute", "status": "completed", "rawOutput": {"exitCode": 0.0}});
-        let native = native_command(&ToolCall::from_update(&clean_exit));
+        let native = native_command_with_exit(&ToolCall::from_update(&clean_exit), None);
         assert_eq!(native.status.as_deref(), Some("completed"));
-
-        // agy names the kind on `tool_call` and reports the exit code on a bare update.
-        let mut executing = std::collections::HashSet::new();
-        let frame = |update: Value| json!({"sessionId": "s", "update": update});
-        let announce = frame(json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
-            "kind": "execute", "title": "Run", "rawInput": {"CommandLine": "false"}}));
-        assert!(
-            wire::session_update(&announce, "s")
-                .and_then(|update| wire::stream_update(update, &mut executing))
-                .is_some()
-        );
-        let settle = frame(
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
-            "status": "completed", "rawOutput": {"exitCode": 1.0}}),
-        );
-        let result = wire::session_update(&settle, "s")
-            .and_then(|update| wire::stream_update(update, &mut executing));
-        assert!(matches!(
-            result,
-            Some(wire::Update::ToolResult { is_error: true, .. })
-        ));
-    }
-
-    #[test]
-    fn agy_native_command_terminal_output() {
-        type Case<'a> = (&'a str, bool, Value, Option<(&'a str, bool)>);
-
-        let long = format!("{}END", "가".repeat(700));
-        let tail = format!("…{}END", "가".repeat(664));
-        let announce = json!({"sessionUpdate": "tool_call", "toolCallId": "c",
-            "kind": "execute", "title": "Run", "rawInput": {"CommandLine": "make"}});
-        let settle = |extra: Value| {
-            let mut update = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c",
-                "status": "completed"});
-            update
-                .as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            update
-        };
-        let rows: [Case<'_>; 7] = [
-            (
-                "camel tail, non-zero exit",
-                true,
-                settle(json!({"rawOutput": {"combinedOutput": long, "exitCode": 2}})),
-                Some((&tail, true)),
-            ),
-            (
-                "snake output, kind on final frame",
-                true,
-                settle(json!({"kind": "execute",
-                    "rawOutput": {"combined_output": "ok\n", "exit_code": 0}})),
-                Some(("ok\n", false)),
-            ),
-            (
-                "kind only on final frame",
-                false,
-                settle(
-                    json!({"kind": "execute", "rawOutput": {"combinedOutput": "x", "exitCode": 1}}),
-                ),
-                Some(("x", true)),
-            ),
-            (
-                "execute inferred from final command line",
-                false,
-                settle(json!({"rawOutput": {"commandLine": "make",
-                    "combinedOutput": "build failed", "exitCode": 2}})),
-                Some(("build failed", true)),
-            ),
-            (
-                "no native output falls back to content",
-                true,
-                settle(
-                    json!({"content": [{"type": "content", "content": {"type": "text", "text": "summary"}}],
-                    "rawOutput": {"exitCode": 0}}),
-                ),
-                Some(("summary", false)),
-            ),
-            (
-                "ordinary tool keeps content",
-                false,
-                settle(
-                    json!({"kind": "read", "content": [{"type": "text", "text": "file"}],
-                    "rawOutput": {"combinedOutput": "ignored", "exitCode": 1}}),
-                ),
-                Some(("file", false)),
-            ),
-            (
-                "other session is refused",
-                true,
-                settle(json!({"rawOutput": {"combinedOutput": "x", "exitCode": 0}})),
-                None,
-            ),
-        ];
-        for (name, announced, update, expected) in rows {
-            let mut executing = std::collections::HashSet::new();
-            if announced {
-                let frame = json!({"sessionId": "s", "update": announce});
-                assert!(
-                    wire::session_update(&frame, "s")
-                        .and_then(|update| wire::stream_update(update, &mut executing))
-                        .is_some(),
-                    "{name}"
-                );
-            }
-            let session = if expected.is_some() { "s" } else { "other" };
-            let frame = json!({"sessionId": session, "update": update});
-            let result = wire::session_update(&frame, "s")
-                .and_then(|update| wire::stream_update(update, &mut executing));
-            if let Some(wire::Update::ToolResult { content, .. }) = &result {
-                assert!(content.len() <= 2000, "{name}");
-            }
-            let want = expected.map(|(content, is_error)| wire::Update::ToolResult {
-                id: Some("c".into()),
-                content: content.into(),
-                is_error,
-            });
-            assert_eq!(result, want, "{name}");
-        }
     }
 }

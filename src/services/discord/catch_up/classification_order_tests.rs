@@ -211,8 +211,16 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
 fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
     use CatchUpClassification::NotAllowed;
 
+    let finished =
+        crate::services::discord::task_notification_delivery::TaskCardEvent::from_task_prompt(
+            4_912,
+            "claude",
+            "fixture",
+            "<task-notification><task-id>t</task-id><status>completed</status><summary>Background command \"short task\" completed (exit code 0)</summary></task-notification>",
+        )
+        .footer_only_marker_content();
     for (text, age_secs) in [
-        "-# ✅ Background command \"short task\" completed (exit code 0)",
+        finished.as_str(),
         "-# ⌨️ first \\*\\*bold\\*\\*\n-# second\n-# third",
         "-# ⌨️ tui direct input\n```\nfirst **bold**\nsecond\nthird\n```",
     ]

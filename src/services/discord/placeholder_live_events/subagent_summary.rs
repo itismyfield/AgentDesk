@@ -8,17 +8,16 @@ use crate::services::agent_protocol::SubagentSummary;
 /// included only when present, so a partial summary still renders what it has.
 /// Returns `None` when no part is available.
 pub fn render_subagent_done_summary(summary: &SubagentSummary) -> Option<String> {
-    render_subagent_usage(summary).map(|usage| format!("Done ({usage})"))
+    render_subagent_usage(summary).map(|usage| format!("완료 ({usage})"))
 }
 
 pub fn render_subagent_usage(summary: &SubagentSummary) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(count) = summary.tool_count {
-        let noun = if count == 1 { "tool" } else { "tools" };
-        parts.push(format!("{count} {noun}"));
+        parts.push(format!("도구 {count}회"));
     }
     if let Some(tokens) = summary.tokens {
-        parts.push(format!("{} tokens", format_compact_count(tokens)));
+        parts.push(format!("{} 토큰", format_compact_count(tokens)));
     }
     if let Some(secs) = summary.duration_secs {
         parts.push(format_duration_secs(secs));
@@ -54,17 +53,17 @@ fn trim_one_decimal(value: f64) -> String {
 /// Humanizes a duration in seconds the way the TUI does: `45s`, `19m`, `1h2m`.
 fn format_duration_secs(secs: u64) -> String {
     if secs < 60 {
-        return format!("{secs}s");
+        return format!("{secs}초");
     }
     let minutes = secs / 60;
     if minutes < 60 {
-        return format!("{minutes}m");
+        return format!("{minutes}분");
     }
     let hours = minutes / 60;
     let rem_minutes = minutes % 60;
     if rem_minutes == 0 {
-        format!("{hours}h")
+        format!("{hours}시간")
     } else {
-        format!("{hours}h{rem_minutes}m")
+        format!("{hours}시간 {rem_minutes}분")
     }
 }
