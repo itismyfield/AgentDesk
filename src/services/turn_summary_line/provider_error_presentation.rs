@@ -3,9 +3,7 @@ use chrono_tz::Asia::Seoul;
 use std::fmt::Write;
 
 use crate::domain::provider::ProviderKind;
-use crate::domain::provider_error::{
-    has_account_quota_marker, is_codex_quota_code,
-};
+use crate::domain::provider_error::{has_account_quota_marker, is_codex_quota_code};
 
 mod quota_reset;
 
