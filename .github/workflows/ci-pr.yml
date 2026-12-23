@@ -1066,17 +1066,13 @@ jobs:
   # Scope workers use the same archive and isolated PostgreSQL as the sweep.
   rust_scope:
     name: Rust tests (worker ${{ matrix.worker }})
-    needs: [changes, rust_build, fake_e2e, lint, scripts, scripts_census, scripts_contracts, scripts_contracts2, scripts_contracts3, scripts_e2e, scripts_guards, dashboard, test_non_lib]
+    needs: [changes, rust_build, fake_e2e, lint, scripts, scripts_contracts, scripts_guards, dashboard, test_non_lib]
     if: >-
       ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
       (needs.fake_e2e.result == 'success' || needs.fake_e2e.result == 'skipped') &&
       (needs.lint.result == 'success' || needs.lint.result == 'skipped') &&
       (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') &&
-      (needs.scripts_census.result == 'success' || needs.scripts_census.result == 'skipped') &&
       (needs.scripts_contracts.result == 'success' || needs.scripts_contracts.result == 'skipped') &&
-      (needs.scripts_contracts2.result == 'success' || needs.scripts_contracts2.result == 'skipped') &&
-      (needs.scripts_contracts3.result == 'success' || needs.scripts_contracts3.result == 'skipped') &&
-      (needs.scripts_e2e.result == 'success' || needs.scripts_e2e.result == 'skipped') &&
       (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') &&
       (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') &&
       (needs.test_non_lib.result == 'success' || needs.test_non_lib.result == 'skipped') &&
@@ -1146,17 +1142,13 @@ jobs:
 
   rust_tests:
     name: Rust tests (worker ${{ matrix.worker }})
-    needs: [changes, rust_build, rust_scope, fake_e2e, lint, scripts, scripts_census, scripts_contracts, scripts_contracts2, scripts_contracts3, scripts_e2e, scripts_guards, dashboard, test_non_lib]
+    needs: [changes, rust_build, rust_scope, fake_e2e, lint, scripts, scripts_contracts, scripts_guards, dashboard, test_non_lib]
     if: >-
       ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
       (needs.fake_e2e.result == 'success' || needs.fake_e2e.result == 'skipped') &&
       (needs.lint.result == 'success' || needs.lint.result == 'skipped') &&
       (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') &&
-      (needs.scripts_census.result == 'success' || needs.scripts_census.result == 'skipped') &&
       (needs.scripts_contracts.result == 'success' || needs.scripts_contracts.result == 'skipped') &&
-      (needs.scripts_contracts2.result == 'success' || needs.scripts_contracts2.result == 'skipped') &&
-      (needs.scripts_contracts3.result == 'success' || needs.scripts_contracts3.result == 'skipped') &&
-      (needs.scripts_e2e.result == 'success' || needs.scripts_e2e.result == 'skipped') &&
       (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') &&
       (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') &&
       (needs.test_non_lib.result == 'success' || needs.test_non_lib.result == 'skipped') &&
@@ -1333,11 +1325,7 @@ jobs:
       - lint
       - scripts
       - scripts_guards
-      - scripts_census
       - scripts_contracts
-      - scripts_contracts2
-      - scripts_contracts3
-      - scripts_e2e
       - scripts_windows
       - dashboard
       - pg15_owner_proof
@@ -1378,7 +1366,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh 4ef217d9b3dd4bcf626d9742d7c507470b203c14d319be25e695d6b36ec408d3
+          pin scripts/check-ci-runner-hardening.sh 3a30087609911308736d5a2ade1f39996cb408ec0aef52719ce4367bbc56ca34
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1968,39 +1956,17 @@ jobs:
           GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
+          PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
           SCRIPT_CHECK_SHARD: guards
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
-
-  scripts_e2e:
-    name: Script checks runner (e2e)
-    needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Upload giant-file progress evidence
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Setup script checks environment
-        uses: ./.github/actions/script-checks-setup
-      - name: Run script checks
-        shell: bash
-        run: ./scripts/ci-script-checks.sh
-        env:
-          BASH_ENV: /dev/null
-          PYTHON: python3
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          SCRIPT_CHECK_SHARD: e2e
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
-          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
+          path: target/giant-file-progress/evidence.json
       - name: Upload landing regeneration diff
         if: always()
         continue-on-error: true
@@ -2011,44 +1977,6 @@ jobs:
           path: target/landing-regen/
           if-no-files-found: error
           retention-days: 14
-
-  scripts_census:
-    name: Script checks runner (census)
-    needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Setup script checks environment
-        uses: ./.github/actions/script-checks-setup
-      - name: Run script checks
-        shell: bash
-        run: ./scripts/ci-script-checks.sh
-        env:
-          BASH_ENV: /dev/null
-          PYTHON: python3
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
-          SCRIPT_CHECK_SHARD: census
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
-          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
-      - name: Upload giant-file progress evidence
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          path: target/giant-file-progress/evidence.json
 
   scripts_contracts:
     name: Script checks runner (contracts)
@@ -2096,36 +2024,6 @@ jobs:
           path: target/generated-contracts/user-feature-map/
           if-no-files-found: error
           retention-days: 14
-
-  scripts_contracts2:
-    name: Script checks runner (contracts2)
-    needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Setup script checks environment
-        uses: ./.github/actions/script-checks-setup
-      - name: Run script checks
-        shell: bash
-        run: ./scripts/ci-script-checks.sh
-        env:
-          BASH_ENV: /dev/null
-          PYTHON: python3
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          SCRIPT_CHECK_SHARD: contracts2
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
-          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
       - name: Upload maintainability audit artifact
         if: always()
         continue-on-error: true
@@ -2136,36 +2034,6 @@ jobs:
           path: target/maintainability-audit.yaml
           if-no-files-found: ignore
           retention-days: 14
-
-  scripts_contracts3:
-    name: Script checks runner (contracts3)
-    needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Setup script checks environment
-        uses: ./.github/actions/script-checks-setup
-      - name: Run script checks
-        shell: bash
-        run: ./scripts/ci-script-checks.sh
-        env:
-          BASH_ENV: /dev/null
-          PYTHON: python3
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          SCRIPT_CHECK_SHARD: contracts3
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
-          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   relay_authority_mutations:
     name: Relay authority mutations (${{ matrix.shard }})
