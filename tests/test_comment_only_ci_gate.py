@@ -1064,12 +1064,11 @@ class WorkflowWiringTests(unittest.TestCase):
                     self.assertEqual(run.results[job_id], "success", job_id)
                 self.assertPublishedGreen(run)
 
-    def test_scope_failure_and_unexpected_skip_block_the_required_full_sweep(self) -> None:
-        for outcome, expected in (("success", "success"), ("failure", "skipped"), ("skipped", "skipped")):
+    def test_scope_outcome_does_not_hold_full_workers(self) -> None:
+        for outcome in ("success", "failure", "skipped"):
             with self.subTest(scope=outcome):
                 run = WorkflowSimulation(HEAVY_RAW, "false", forced={"rust_scope": outcome}, scope_workers="[0]")
-                self.assertEqual(run.results["rust_tests"], expected)
-                self.assertEqual(run.gate(), "success" if outcome == "success" else "failure")
+                self.assertEqual(run.results["rust_tests"], "success")
 
     def test_heavy_jobs_still_fail_closed_when_not_comment_only(self) -> None:
         for job_id, contexts in CONTEXTS_OF.items():

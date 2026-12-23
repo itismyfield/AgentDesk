@@ -192,12 +192,12 @@ cfg(unix)는 기존 proof와 동일하게 유지한다. non-unix의 mark_spawned
 | `services/cluster/intake_router_hook/owner_record.rs:708` | Claim | A 호환 owner-fenced claim SQL, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record.rs:847` | Drift(status) | A stale pending retirement, spawned authority 아님 |
 | `services/cluster/intake_router_hook/owner_record/cleanup.rs:223` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:117` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:221` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:244` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:376` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:386` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:438` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `stage` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `promote` held rebase `UPDATE` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `promote` admitted `UPDATE` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `retire_open_on_tx` held `UPDATE` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `retire_open_on_tx` superseded `UPDATE` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `refresh_stage_on_tx` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record/plan.rs:62` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record/plan.rs:199` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
 | `migrations/postgres/0052_intake_node_routing.sql:136–147` | updated_at OOS | 모든 UPDATE의 touch trigger. rollback 보존 대상에 updated_at을 잘못 넣지 않음 |

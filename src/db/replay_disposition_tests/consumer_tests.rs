@@ -84,7 +84,7 @@ async fn normal_retry_parent_absorbed_sources_survive_sweep_and_old_writer_child
         .execute(&pool)
         .await
         .unwrap();
-    let outcome = intake_outbox::sweep_failed_pre_accept_once(&pool, "leader", 3, 60, None)
+    let outcome = intake_outbox::sweep_failed_pre_accept_once(&pool, 3, 60, None)
         .await
         .unwrap();
     assert!(
@@ -108,7 +108,7 @@ async fn normal_retry_parent_absorbed_sources_survive_sweep_and_old_writer_child
 
     // A legitimate child prepared before the hold must keep the earlier source identity too.
     let (parent, authority) = normal_retry_parent(&pool, "child-before-hold").await;
-    let outcome = intake_outbox::sweep_failed_pre_accept_once(&pool, "leader", 3, 60, None)
+    let outcome = intake_outbox::sweep_failed_pre_accept_once(&pool, 3, 60, None)
         .await
         .unwrap();
     let FailedPreAcceptSweepOutcome::Retried {

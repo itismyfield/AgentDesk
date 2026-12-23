@@ -237,9 +237,6 @@ pub async fn auth_middleware(
         return unauthorized_response();
     }
 
-    if path == "/health" || path == "/auth/session" {
-        return run_with_request_principal(req, next, AuthStrength::None).await;
-    }
     let Some(strength) = dashboard_auth_strength(&state.config, &headers, peer) else {
         return unauthorized_response();
     };

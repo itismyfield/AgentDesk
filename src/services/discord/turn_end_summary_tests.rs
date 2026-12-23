@@ -602,6 +602,7 @@ async fn watcher_native_outcome_stops_at_the_consumed_turn_before_followup_error
     for (index, (own, outcome, expected)) in [
         ("{\"type\":\"result\",\"is_error\":false}\n", Outcome::Completed, "-# ✅ 완료"),
         ("{\"type\":\"result\",\"is_error\":true}\n", Outcome::Failed, "-# ⚠️ 오류"),
+        ("{\"type\":\"assistant\",\"isApiErrorMessage\":true,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"The usage limit has been reached\"}]}}\n{\"type\":\"result\",\"is_error\":true}\n", Outcome::AccountLimited, "-# ⚠️ 오류\n계정 사용량 한도에 도달했어요. 한도가 재설정된 뒤 다시 시도하거나, 사용 가능한 다른 계정으로 전환해 주세요."),
         ("{\"type\":\"assistant\",\"isApiErrorMessage\":true}\n{\"type\":\"result\",\"is_error\":false}\n", Outcome::Failed, "-# ⚠️ 오류"),
         ("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n", Outcome::Cancelled, "-# ⏹ 중단"),
     ].into_iter().enumerate() {

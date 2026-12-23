@@ -2,8 +2,8 @@
 
 CI PR runs the full Linux lib inventory and the same non-lib and ClaudeBinary
 doctest commands as CI Main when Rust tests are required. PRs targeting main
-and PRs from `land/` use one wave of 12 workers. Other PRs can still run the
-scope wave first. Eligible first attempts disable input-based skips for script
+and PRs from `land/` use one wave of 12 workers. Other PRs may schedule scope and remaining
+workers in parallel after the build. Eligible first attempts disable input-based skips for script
 self-tests and publish the audited plan and worker records under the tested
 tree SHA. GitHub must report a successful audit, an upload receipt, and green
 build, worker, fake E2E, non-lib, lint and script shard jobs before CI can use a proof.
