@@ -218,7 +218,7 @@ async fn decided_decision_waits(
          LEFT JOIN decision_input_events s
            ON s.request_id = r.request_id AND s.kind = 'selection'
          LEFT JOIN decision_options o
-           ON o.request_id = r.request_id AND o.ordinal = s.option_ordinal
+           ON o.request_id = r.request_id AND o.ordinal = ANY(s.option_ordinals)
          WHERE s.actor_user_id = $3 OR (s.event_id IS NULL AND r.closed_at IS NOT NULL)",
     )
     .bind(&requests)
