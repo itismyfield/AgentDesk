@@ -34,6 +34,7 @@ jobs:
     name: Changed paths
     if: ${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       actions: read
       contents: read
@@ -574,6 +575,7 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -637,6 +639,7 @@ jobs:
     # explicitly selected and enforced through the required-context judge.
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     env:
       SCCACHE_GHA_ENABLED: "true"
       # Cross-OS failures need compiler/test diagnostics, not native debug
@@ -714,6 +717,7 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 95
     env:
       SCCACHE_GHA_ENABLED: "true"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -796,6 +800,7 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.win32_build_token == 'true' }}
     runs-on: windows-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1363,7 +1368,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh 0cad9edc24d7d1f5620d9ebe7fbb021a3bac5e796fd6c6e81adff7506a2149a7
+          pin scripts/check-ci-runner-hardening.sh d0221bb6b20dba90db47fd12b9fdaaf1cea95d7bf4dff11f1ac7dc5c8b95a52d
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1534,6 +1539,7 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 22
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -1643,6 +1649,7 @@ jobs:
     # compile is the existence proof for the `relay_state_contract_refs` blocks.
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 27
     env:
       # Limit simultaneous workspace target checks.
       CARGO_BUILD_JOBS: "2"
@@ -1754,6 +1761,7 @@ jobs:
     needs: [changes, win32_build_token]
     if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1766,6 +1774,7 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1860,12 +1869,22 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
-    timeout-minutes: 45
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
+      - id: mingw_image
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/runner-image
+      - name: Cache MinGW packages
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/mingw-apt/*.deb
+          restore-keys: mingw-ubuntu-24.04-
+          key: mingw-ubuntu-24.04-${{ steps.mingw_image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
