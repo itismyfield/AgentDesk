@@ -247,7 +247,7 @@ class SweepReuse(Fixture):
                     "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
         names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
                  "Non-lib tests", "Lint runner", "CI required", "fake_e2e / Fake Discord and Herdr", "Script checks runner",
-                 *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2", "contracts3", "e2e"))]
+                 *(f"Script checks runner ({shard})" for shard in ("guards", "contracts", "windows"))]
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
         self.audit_job = self.jobs[2]
         self.audit_job["steps"] = [
@@ -343,6 +343,13 @@ class SweepReuse(Fixture):
                     self.assertEqual(self.invoke("pr", bundle=bundle), "", self.out.getvalue())
         self.base_tree = "4" * 40
         self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+
+    def test_missing_windows_check_prevents_sweep_reuse(self):
+        self.prepare_sweep()
+        self.jobs = [job for job in self.jobs if job["name"] != "Script checks runner (windows)"]
+        for mode in ("pr", "main"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(mode), "", self.out.getvalue())
 
     def test_main_reuses_complete_pr_rerun(self):
         self.run["run_attempt"] = 2

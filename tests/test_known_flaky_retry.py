@@ -325,7 +325,7 @@ sys.stdout.write((p / file).read_text())
         for failed, source in (
             ({"lint"}, "Lint runner"),
             ({"relay_authority_mutations"}, "Relay authority mutations (2)"),
-            ({"scripts_contracts2"}, "Script checks runner (contracts2)"),
+            ({"scripts_contracts"}, "Script checks runner (contracts)"),
         ):
             with self.subTest(failed=failed):
                 self.mirrored_failure()
@@ -434,8 +434,8 @@ class Parser(unittest.TestCase):
         self.assertEqual([s["run"] for s in judge["steps"] if s.get("name") == retry.JUDGE_STEP],
                          ["python3 scripts/ci/nextest_ci.py required-gate"])
         judged = {job for groups in nextest_required.CONTEXTS.values() for group, _ in groups for job in group}
-        self.assertIn("scripts_census", judged)
-        self.assertIn("scripts_census", retry.JOB_NAMES)
+        self.assertIn("scripts_guards", judged)
+        self.assertIn("scripts_guards", retry.JOB_NAMES)
         self.assertEqual(judged, set(retry.JOB_NAMES) | {"fake_e2e"})
         self.assertNotIn("fake_e2e", retry.JOB_NAMES)
         self.assertFalse(retry.gate_failure([
