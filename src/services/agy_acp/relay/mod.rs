@@ -39,7 +39,7 @@ pub(super) use idle::sealed_quiet;
 pub use journal::{
     Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
 };
-pub(crate) use steering::{SteerRequest, observe_steering_at_barrier};
+pub(crate) use steering::{SteerRequest, Steered, observe_steering_at_barrier, steering_outcome};
 pub use transport::Controller;
 pub(crate) use transport::{
     cancel_execution, fence_steering, retire_idle, retire_quiet, submit_steering,
@@ -265,6 +265,7 @@ impl RelayChild {
 }
 
 const SPAWN_FAILED: &str = "spawn_failed";
+const GROUP_EXIT: Duration = Duration::from_secs(10);
 
 fn seal_spawn_failure(log: &mut Journal) -> io::Result<()> {
     log.append(&Record::Intent {
@@ -359,9 +360,8 @@ impl Relay {
                 Err(error) => {
                     let (closed, eof) = tokio::sync::oneshot::channel();
                     drop(closed);
-                    let status = reap(&mut child, eof, &self.state, self.progress.clone()).await?;
-                    record_exit(&self.state, status).await?;
-                    self.state.append(Record::Seal).await?;
+                    let exit = reap(&mut child, eof, &self.state, self.progress.clone()).await?;
+                    record_exit(&self.state, exit).await?;
                     return Err(error);
                 }
             };
@@ -393,12 +393,10 @@ impl Relay {
                     self.progress.clone()
                 )),
             );
-            let status = exit?;
+            let exit = exit?;
             output?;
             input?;
-            record_exit(&self.state, status).await?;
-            self.state.append(Record::Seal).await?;
-            Ok(())
+            record_exit(&self.state, exit).await
         };
         tokio::pin!(lifetime);
         let mut clients = JoinSet::new();
@@ -477,7 +475,7 @@ async fn reap(
     stdout_eof: tokio::sync::oneshot::Receiver<()>,
     shared: &Shared,
     progress: watch::Receiver<Progress>,
-) -> io::Result<ExitStatus> {
+) -> io::Result<(ExitStatus, bool)> {
     use tokio::signal::unix::{SignalKind, signal};
     let group = UnreapedChild::new(child.pid()?, matches!(child, RelayChild::Std(_)));
     let mut child_exit = signal(SignalKind::child())?;
@@ -521,17 +519,31 @@ async fn reap(
         sleep_until(deadline).await;
         group.signal_orphans(true)?;
     }
-    Ok(status)
+    Ok((status, vanished(|| group.has_orphans()).await?))
 }
 
-async fn record_exit(shared: &Shared, status: ExitStatus) -> io::Result<()> {
+async fn vanished(mut alive: impl FnMut() -> io::Result<bool>) -> io::Result<bool> {
+    let deadline = Instant::now() + GROUP_EXIT;
+    while alive()? {
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(true)
+}
+
+async fn record_exit(shared: &Shared, (status, gone): (ExitStatus, bool)) -> io::Result<()> {
     shared
         .append(Record::Exit {
             code: status.code(),
             signal: status.signal(),
         })
-        .await
-        .map(drop)
+        .await?;
+    if !gone {
+        return Err(invalid("relay process group outlived its kill"));
+    }
+    shared.append(Record::Seal).await.map(drop)
 }
 
 async fn accept_connection(listener: &UnixListener) -> tokio::net::UnixStream {
@@ -636,6 +648,7 @@ async fn pump(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod steering_tests {
+    use super::super::dialect::Dialect;
     use super::super::recorded_steering::SteeringSeat;
     use super::{Controller, Header, Path, Record, Span, journal, output};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -675,7 +688,7 @@ pub mod steering_tests {
             end = controller.after(end).await.unwrap();
         }
         let epoch = controller.steering_epoch().unwrap();
-        SteeringSeat::register(dir, header, key, epoch, gateway, None)
+        SteeringSeat::register(dir, header, key, epoch, (Dialect::Agy, gateway), None)
     }
 
     pub fn assert_steered(dir: &Path, header: &Header, key: TurnKey, message: u64) {

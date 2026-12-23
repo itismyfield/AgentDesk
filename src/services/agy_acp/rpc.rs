@@ -4,7 +4,7 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
-use super::protocol::{ErrorClass, classify_error};
+use super::protocol::{ErrorClass, classify_error, session_in_use};
 
 /// Longer lines are dropped whole rather than buffered without bound.
 pub(super) const MAX_LINE: usize = 16 << 20;
@@ -18,6 +18,7 @@ pub(super) const METHOD_NOT_FOUND: i64 = -32601;
 pub(super) struct RpcError {
     pub code: i64,
     pub message: String,
+    pub data: Value,
     pub exact: bool,
 }
 
@@ -83,6 +84,7 @@ pub(super) fn parse(line: &[u8]) -> Option<Inbound> {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_owned(),
+                    data: error.get("data").cloned().unwrap_or_default(),
                 }),
                 None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
             };
@@ -98,15 +100,25 @@ pub(super) fn parse(line: &[u8]) -> Option<Inbound> {
 /// An auth refusal names the fix and never relays a login URL.
 /// `method` is the JSON-RPC method the error answered.
 pub(super) fn rpc_message(error: &RpcError, method: &str) -> String {
+    provider_message("agy", error, method)
+}
+
+pub(super) fn provider_message(name: &str, error: &RpcError, method: &str) -> String {
     if error.code == AUTH_REQUIRED {
-        return "agy 인증이 필요합니다. 이 컴퓨터에서 agy에 직접 로그인한 뒤 다시 보내 주세요."
-            .into();
+        return format!(
+            "{name} 인증이 필요합니다. 이 컴퓨터에서 {name}에 직접 로그인한 뒤 다시 보내 주세요."
+        );
+    }
+    if session_in_use(error) {
+        return format!(
+            "{name} 대화가 다른 곳에서 사용 중입니다. 그쪽을 닫은 뒤 다시 보내 주세요."
+        );
     }
     if classify_error(method, error.code) == ErrorClass::SessionNotFound {
-        return format!("agy acp {method}: session not found; the message was not delivered");
+        return format!("{name} acp {method}: session not found; the message was not delivered");
     }
     format!(
-        "agy acp {method} failed ({}): {}",
+        "{name} acp {method} failed ({}): {}",
         error.code, error.message
     )
 }
