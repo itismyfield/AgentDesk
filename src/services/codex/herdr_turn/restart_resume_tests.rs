@@ -493,7 +493,7 @@ mod greeting {
                 DispatchProfile::Full,
                 None,
                 None::<&()>,
-                case != "ordinary",
+                true,
             )
             .await
             .unwrap();
@@ -578,7 +578,10 @@ mod greeting {
                 .lines()
                 .find(|line| line.starts_with("exec "))
                 .unwrap();
-            let fallback = matches!(case, "behind" | "unplanned" | "missing" | "pruned");
+            let fallback = matches!(
+                case,
+                "behind" | "ordinary" | "unplanned" | "missing" | "pruned"
+            );
             let history = fallback || case == "vacant";
             assert_eq!(argv.contains("[직전 세션"), fallback, "{case}");
             assert_eq!(
@@ -602,7 +605,19 @@ mod greeting {
                 }
             }
             options_kept_for_test(&turn, &nonce).unwrap();
+            let (send, confirmed) = std::sync::mpsc::channel();
+            session_prompt::on_fresh_launch_with_recovery(&token, move |_, pairs| {
+                let _ = send.send(pairs);
+            });
             session_prompt::observe(&token, "new-turn-session");
+            assert_eq!(
+                confirmed.try_recv().ok().flatten(),
+                match case {
+                    "empty" => None,
+                    _ => history.then_some(1),
+                },
+                "{case}"
+            );
             drop(scope);
             let expected = format!("{case}:{history}");
             tokio::time::timeout(std::time::Duration::from_secs(5), async {

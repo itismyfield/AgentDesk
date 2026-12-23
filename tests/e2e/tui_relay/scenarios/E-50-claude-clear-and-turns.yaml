@@ -33,6 +33,7 @@ acceptance_criteria:
   - Claude TUI and Herdr observe distinct native provider session IDs before and after clear
   - The post-clear native session starts at the AFTER_CLEAR turn (not a resumed session, reused_session=false)
   - That first prompt carries the restored prior-conversation block with the pre-clear T1 input
+  - The first post-clear turn reports its restored pair count, and the next answer recalls the T1 secret
   - The post-deploy smoke judge also requires zero unexpected tmux kills and cold-resume fallbacks in the dcserver log
 notes: |
   Post-deploy smoke scenario. Turn inputs carry markers and the reset sends
@@ -50,7 +51,9 @@ fresh_session_after_clear:
   cells: [claude-tui, claude-herdr]
   secret: "[E2E:E50:{run_id}:PRIOR_SECRET]"
   # Only the T1 input carries the secret, so finding it after clear proves restoration.
-  remember_prompt: "응답에는 정확히 한 줄로 [E2E:E50:{run_id}:T1]만 출력해줘. 이 대화에서만 비밀 문자열 [E2E:E50:{run_id}:PRIOR_SECRET]를 기억하고 응답에는 비밀을 쓰지 마."
+  remember_prompt: "응답에는 정확히 한 줄로 [E2E:E50:{run_id}:T1]만 출력해줘. 이 대화에서만 비밀 문자열 [E2E:E50:{run_id}:PRIOR_SECRET]를 기억하고 이번 응답에는 비밀을 쓰지 마. 나중에 다시 물으면 그대로 알려줘."
+  recall_marker: "[E2E:E50:{run_id}:RECALL]"
+  recall_prompt: "첫 줄에 [E2E:E50:{run_id}:RECALL]을 쓰고, 둘째 줄에 이 채널의 직전 대화에서 내가 기억해 달라고 한 비밀 문자열을 그대로 써줘."
   assertions:
     - provider_session_changed: {before: before_clear, after: after_clear}
     - fresh_session_first_prompt: {session: after_clear, marker: "[E2E:E50:{run_id}:AFTER_CLEAR]"}
@@ -59,6 +62,8 @@ fresh_session_after_clear:
         header: "[이전 대화 복원 — 새 세션이라"
         restored: "[E2E:E50:{run_id}:PRIOR_SECRET]"
     - previous_session_reference: {session: after_clear, before: before_clear}
+    - restored_pairs_reported: {marker: "[E2E:E50:{run_id}:AFTER_CLEAR]", before: "[E2E:E50:{run_id}:RECALL]"}
+    - prior_turn_recalled: {marker: "[E2E:E50:{run_id}:RECALL]", secret: "[E2E:E50:{run_id}:PRIOR_SECRET]"}
 report_marker_counts:
   - "[E2E:E50:{run_id}:T1]"
   - "[E2E:E50:{run_id}:T2]"
