@@ -30,7 +30,7 @@ fn candidates(
 fn config(channel: u64, herdr: bool) -> Config {
     let extra = if herdr {
         format!(
-            "session_hosts:\n  herdr:\n    endpoints:\n      fixture: {{execution_node: test-node, socket_path: /adk/herdr.sock, herdr_home: /adk/herdr, herdr_session: agentdesk}}\n    channels: {{'{channel}': fixture}}\n"
+            "session_hosts:\n  herdr:\n    endpoints:\n      fixture: {{mode: user_default, execution_node: test-node, socket_path: /adk/herdr.sock, herdr_home: /adk/herdr, herdr_session: agentdesk}}\n    channels: {{'{channel}': fixture}}\n"
         )
     } else {
         String::new()

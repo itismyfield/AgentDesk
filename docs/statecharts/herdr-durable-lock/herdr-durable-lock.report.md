@@ -90,3 +90,5 @@ Retry로 새 inode를 만든다. 공유 읽기의 sidecar 부재 분기는 모�
   JSON 짝, pending 짝과 최근 sidecar는 남는다. 수정 전에는 고아가 남아 실패한다.
 - 범주 ⑥ `HerdrDurableLock.cfg`, `HerdrDurableLockBefore.cfg`,
   `HerdrDurableLockReapUnlocked.cfg`. TLC 안전성 검증과 두 반례를 위에 기록했다.
+
+<!-- doc-path-refs: removed src/services/session_host/herdr/policy/consent.rs src/services/session_host/herdr/policy/consent/settlement.rs -->

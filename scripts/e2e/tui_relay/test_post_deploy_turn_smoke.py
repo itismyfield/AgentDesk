@@ -619,13 +619,13 @@ class UserVisibleTurnVerdict(unittest.TestCase):
 
     def test_cell_path_falls_back_to_herdr_default_endpoint_when_channel_is_unlisted(self):
         self.config.write_text(
-            f"agents:\n"
-            f"  - id: adk-claude-tui-e2e\n"
+            "agents:\n"
+            "  - id: adk-claude-tui-e2e\n"
             f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
-            f"session_hosts:\n"
-            f"  herdr:\n"
-            f"    default_endpoint: mac-book-user\n"
-            f"    channels: {{}}\n",
+            "session_hosts:\n"
+            "  herdr:\n"
+            "    default_endpoint: mac-book-user\n"
+            "    channels: {}\n",
             encoding="utf-8",
         )
         output = io.StringIO()
@@ -634,12 +634,12 @@ class UserVisibleTurnVerdict(unittest.TestCase):
                                   "--channel-id", SAVED_CHANNEL])
         self.assertEqual((rc, output.getvalue().strip()), (0, "herdr"))
         self.config.write_text(
-            f"agents:\n"
-            f"  - id: adk-claude-tui-e2e\n"
+            "agents:\n"
+            "  - id: adk-claude-tui-e2e\n"
             f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
-            f"session_hosts:\n"
-            f"  herdr:\n"
-            f"    channels: {{}}\n",
+            "session_hosts:\n"
+            "  herdr:\n"
+            "    channels: {}\n",
             encoding="utf-8",
         )
         output = io.StringIO()

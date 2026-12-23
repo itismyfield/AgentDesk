@@ -84,7 +84,7 @@ pub(super) struct Registered {
 
 #[cfg(any(test, feature = "test-support"))]
 type TestReads = (
-    fn(&dyn HerdrTransport, &HerdrEndpoint) -> super::herdr::observe::RestoreResume,
+    Result<ServerWitness, super::herdr::policy::Unverified>,
     Arc<dyn super::herdr::pane_probe::ProcessOs>,
 );
 
@@ -97,7 +97,6 @@ pub struct HerdrRegistry {
     pub(super) endpoints: Vec<Registered>,
     #[cfg(unix)]
     launch: Option<SocketHerdrLaunchHost>,
-    /// E7 and process reads every target gets instead of the OS ones.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) reads: Option<TestReads>,
 }
@@ -129,13 +128,6 @@ impl HerdrRegistry {
                     &configured.socket_path,
                     &configured.herdr_session,
                 )
-                .and_then(|endpoint| match configured.mode {
-                    crate::config::session_hosts::EndpointMode::LegacyDedicated => {
-                        endpoint.with_herdr_home(&configured.herdr_home)
-                    }
-                    crate::config::session_hosts::EndpointMode::UserDefault => Ok(endpoint),
-                })
-                .map(|endpoint| endpoint.with_mode(configured.mode))
                 .ok()
             })
             .collect();
@@ -184,6 +176,14 @@ impl HerdrRegistry {
     #[cfg(all(any(test, feature = "test-support"), unix))]
     pub fn with_launch_host(mut self, host: SocketHerdrLaunchHost) -> Self {
         self.launch = Some(host);
+        self
+    }
+
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    pub fn with_own_process_policy_for_test(mut self) -> Self {
+        self.launch = self
+            .launch
+            .map(SocketHerdrLaunchHost::with_own_process_policy_for_test);
         self
     }
 
@@ -482,9 +482,6 @@ impl HerdrRegistry {
                     r.endpoint.config_key() == location.endpoint_config_key
                         && r.endpoint.execution_node() == location.execution_node
                 })
-                .filter(|r| {
-                    r.endpoint.mode() == crate::config::session_hosts::EndpointMode::UserDefault
-                })
                 .and_then(|r| {
                     self.launch.as_ref().map(|launch| {
                         launch.mutation_evidence(&r.endpoint, &stored.execution_nonce)
@@ -508,17 +505,21 @@ impl HerdrRegistry {
             .endpoints
             .iter()
             .find(|entry| on_endpoint(location, &entry.endpoint))?;
-        let target = PlacedPendingTarget::new(
-            registered.endpoint.clone(),
-            Arc::new(registered.transport.clone()),
-            stored,
-            self.existing_mutation_evidence(stored),
-        )?;
+        let create = |evidence| {
+            PlacedPendingTarget::new(
+                registered.endpoint.clone(),
+                Arc::new(registered.transport.clone()),
+                stored,
+                evidence,
+            )
+        };
+        let evidence = self.existing_mutation_evidence(stored);
         #[cfg(any(test, feature = "test-support"))]
-        if let Some((restore, os)) = &self.reads {
-            return Some(target.with_reads(*restore, os.clone()));
+        if let Some((witness, os)) = &self.reads {
+            return create(fixture::evidence(stored, witness, evidence))
+                .map(|target| target.with_reads(os.clone()));
         }
-        Some(target)
+        create(evidence)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -544,21 +545,24 @@ impl HerdrRegistry {
         stored: &HostedExecution,
         evidence: Result<ExistingMutationEvidence, super::herdr::policy::Unverified>,
     ) -> Option<HerdrTarget> {
-        let target = self.endpoints.iter().find_map(|registered| {
-            let transport: Arc<dyn HerdrTransport> = Arc::new(registered.transport.clone());
-            HerdrTarget::new_with_evidence_result(
-                registered.endpoint.clone(),
-                transport,
-                stored,
-                evidence.clone(),
-            )
-        });
+        let create =
+            |evidence: Result<ExistingMutationEvidence, super::herdr::policy::Unverified>| {
+                self.endpoints.iter().find_map(|registered| {
+                    let transport: Arc<dyn HerdrTransport> = Arc::new(registered.transport.clone());
+                    HerdrTarget::new_with_evidence_result(
+                        registered.endpoint.clone(),
+                        transport,
+                        stored,
+                        evidence.clone(),
+                    )
+                })
+            };
         #[cfg(any(test, feature = "test-support"))]
-        let target = match &self.reads {
-            Some((restore, os)) => target.map(|target| target.with_reads(*restore, os.clone())),
-            None => target,
-        };
-        target
+        if let Some((witness, os)) = &self.reads {
+            return create(fixture::evidence(stored, witness, evidence))
+                .map(|target| target.with_reads(os.clone()));
+        }
+        create(evidence)
     }
 
     /// A read-only view of a stored execution located on a registered endpoint; unlike a target
@@ -653,8 +657,12 @@ pub struct ForcedRegistry(Option<&'static HerdrRegistry>);
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_for_test(registry: HerdrRegistry) -> ForcedRegistry {
-    let leaked: &'static HerdrRegistry = Box::leak(Box::new(registry));
-    ForcedRegistry(FORCED.with(|forced| forced.replace(Some(leaked))))
+    force_shared_for_test(Box::leak(Box::new(registry)))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn force_shared_for_test(registry: &'static HerdrRegistry) -> ForcedRegistry {
+    ForcedRegistry(FORCED.with(|forced| forced.replace(Some(registry))))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -667,3 +675,42 @@ impl Drop for ForcedRegistry {
 #[cfg(all(test, unix))]
 #[path = "herdr_registry_census_tests.rs"]
 mod census_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+mod fixture {
+    use super::super::herdr::policy::Unverified;
+    use super::*;
+    pub(super) fn evidence(
+        stored: &HostedExecution,
+        witness: &Result<ServerWitness, Unverified>,
+        evidence: Result<ExistingMutationEvidence, Unverified>,
+    ) -> Result<ExistingMutationEvidence, Unverified> {
+        match (witness, stored.location.as_ref(), evidence) {
+            (Ok(witness), Some(location), Ok(evidence))
+                if evidence.startup.is_none() && evidence.grant.is_none() =>
+            {
+                use crate::services::herdr_launch::HerdrLaunchEndpoint;
+                let endpoint = HerdrLaunchEndpoint {
+                    execution_node: location.execution_node.clone(),
+                    config_key: location.endpoint_config_key.clone(),
+                    socket_addr: location.socket_addr.clone(),
+                    herdr_session: location.named_session.clone(),
+                };
+                Ok(ExistingMutationEvidence {
+                    startup: None,
+                    grant: Some(super::super::herdr::policy::permit::grant_for_test(
+                        &endpoint,
+                        &stored.execution_nonce,
+                        witness.clone(),
+                    )),
+                })
+            }
+            (Err(reason), _, Ok(evidence))
+                if evidence.startup.is_none() && evidence.grant.is_none() =>
+            {
+                Err(*reason)
+            }
+            (_, _, evidence) => evidence,
+        }
+    }
+}

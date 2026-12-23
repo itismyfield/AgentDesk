@@ -49,8 +49,8 @@ use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchHost,
+    HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
@@ -66,7 +66,7 @@ use crate::services::session_backend::{
     read_claude_tui_output_file_until_result_with_harvest as read_output_file_until_result_with_harvest,
 };
 use crate::services::session_host::{
-    EvidenceGap, HerdrTarget, RestoreResume, SocketHerdrLaunchHost, herdr_endpoints,
+    EvidenceGap, HerdrTarget, SocketHerdrLaunchHost, herdr_endpoints,
 };
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, execution_context};
@@ -79,9 +79,6 @@ const SESSION_START_WAIT: Duration = Duration::from_secs(30);
 
 struct Boot<'a>(&'a SocketHerdrLaunchHost);
 impl HerdrLaunchHost for Boot<'_> {
-    fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        self.0.mode(endpoint)
-    }
     fn create_permit<'a>(
         &'a self,
         endpoint: &'a HerdrLaunchEndpoint,
@@ -108,12 +105,6 @@ impl HerdrLaunchHost for Boot<'_> {
         request: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
     ) -> HerdrCreateOutcome {
         self.0.create_user_default(request)
-    }
-    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.0.restore_resume(endpoint)
-    }
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.0.create(request)
     }
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         self.0.launch_evidence(probe)
