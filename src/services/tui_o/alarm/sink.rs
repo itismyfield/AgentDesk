@@ -181,6 +181,10 @@ impl AlarmSink for AlarmRouter {
         self.health.clear_halted(channel);
     }
 
+    fn unresolved_cleared(&self, channel: u64) {
+        self.health.clear_unresolved(channel);
+    }
+
     fn waiting_cleared(&self, channel: u64) {
         self.health.clear_waiting(channel);
     }
@@ -215,6 +219,10 @@ impl AlarmSink for Arc<AlarmRouter> {
 
     fn halt_cleared(&self, channel: u64) {
         self.as_ref().halt_cleared(channel);
+    }
+
+    fn unresolved_cleared(&self, channel: u64) {
+        self.as_ref().unresolved_cleared(channel);
     }
 
     fn waiting_cleared(&self, channel: u64) {

@@ -177,6 +177,10 @@ impl AlarmHealth {
         active.remove(&format!("tui_o:blocked:{channel}"));
     }
 
+    fn clear_unresolved(&self, channel: u64) {
+        locked(&self.active).remove(&format!("tui_o:unresolved:{channel}"));
+    }
+
     /// Conditions in force at `now`; NotFound frequency is re-counted against the window here.
     pub fn current_at(&self, now: Instant) -> Vec<String> {
         let mut current = locked(&self.active).clone();
@@ -894,6 +898,40 @@ mod tests {
             matches!(sent.as_slice(), [(ALERT, text)] if text.contains("released on channel 42")),
             "{sent:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn next_confirmed_post_clears_unresolved_but_keeps_history() {
+        use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
+        use crate::services::tui_o::writer::test_support::{CHANNEL, Harness, Reply, piece};
+        use std::sync::atomic::Ordering;
+
+        let (router, _, health) = router(None);
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let mut writer = ChannelWriter::new(
+            harness.channel(),
+            harness.gate.clone(),
+            harness.port.clone(),
+            harness.lease.clone(),
+            Arc::new(router),
+        );
+        harness
+            .port
+            .replies
+            .lock()
+            .unwrap()
+            .push_back(Reply::Unsent);
+        harness.port.unreadable.store(true, Ordering::SeqCst);
+        assert_eq!(writer.deliver(&piece("m1", "first")).await, Step::Done);
+        let reason = [format!("tui_o:unresolved:{CHANNEL}")];
+        assert_eq!(health.current_at(Instant::now()), reason);
+
+        harness.port.unreadable.store(false, Ordering::SeqCst);
+        assert_eq!(writer.deliver(&piece("m2", "second")).await, Step::Done);
+        assert!(health.current_at(Instant::now()).is_empty());
+        assert_eq!(health.history(), reason);
     }
 
     #[test]
