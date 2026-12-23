@@ -20,7 +20,7 @@ use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
 use crate::services::tui_o::writer::confirm::READ_TIMEOUT;
 use crate::test_support::wait::poll_within;
 
-impl super::super::translate::LatePort for Wire {
+impl super::super::live::LatePort for Wire {
     fn late_port(&self) -> Self {
         Wire {
             messages: self.messages.clone(),
@@ -469,7 +469,10 @@ async fn completed_turn_releases_next_input_before_last_thought_translation_edit
     turn.effects.queued.set(true);
     let finish = async {
         turn.write_second().await;
-        assert!(requests.recv().await.unwrap(), "re-requested first thought");
+        assert!(
+            await_within(requests.recv(), WAIT_CAP).await.unwrap(),
+            "re-requested first thought"
+        );
         turn.shows(SECOND).await;
         let original = messages(&turn.port)[1].0;
         turn.proceed();

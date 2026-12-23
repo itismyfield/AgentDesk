@@ -4,8 +4,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use uuid::Uuid;
 
-use super::live::{CardChanges, VisibleCard, visible_cards};
-use super::translate::{LatePort, ThoughtPiece, Translations};
+use super::live::{CardChanges, LatePort, VisibleCard, finish_translations, visible_cards};
+use super::translate::{ThoughtPiece, Translations};
 use super::{
     Effect, Error, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease,
 };
@@ -508,7 +508,7 @@ pub async fn finish_recorded(
         match replay.advance(port, delivery, projection).await {
             Ok(Progress::More) => {}
             Ok(Progress::Complete) => {
-                Translations::finish(&replay, port);
+                finish_translations(&replay, port);
                 super::clear_post_alarm(port, plan.key, None);
                 return Ok(true);
             }

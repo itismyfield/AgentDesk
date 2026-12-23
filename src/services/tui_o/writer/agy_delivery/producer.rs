@@ -963,7 +963,8 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
                 .live
                 .seal(prompt, Some((self.started, ended)), &members, quota)
                 .map_err(problem)?;
-            std::mem::take(&mut self.translations).park((key, execution), &plan);
+            std::mem::take(&mut self.translations)
+                .park((key, execution), plan.done_body().is_some());
             if !matches!(drained, Ok(super::Progress::Complete)) {
                 return Err(problem(drained));
             }

@@ -2,14 +2,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
-use super::{LiveTransport, Piece, Plan, Post, Replay, Transport, hash_echo};
-use crate::services::tui_o::store::agy_delivery::{Stage, TurnKey};
+use crate::services::tui_o::store::agy_delivery::TurnKey;
 use futures::FutureExt;
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::domain::message_split::{DISCORD_MSG_LIMIT, discord_message_units};
 use crate::services::tui_o::shadow::THINKING_LABEL;
@@ -36,7 +33,7 @@ static CLIENT: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| {
 
 static WARN: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
 
-fn warn_failure(reason: &'static str) {
+pub(super) fn warn_failure(reason: &'static str) {
     let mut warning = WARN.lock().unwrap_or_else(|err| err.into_inner());
     if let Some((last, count)) = warning.as_mut()
         && last.elapsed() < Duration::from_secs(300)
@@ -222,20 +219,10 @@ pub(super) async fn translate_thought(endpoint: Url, source: &str) -> Option<Str
     validate_translation(source, text)
 }
 
-pub trait LatePort: LiveTransport + Send + 'static {
-    fn late_port(&self) -> Self;
-}
-
-impl<P: LiveTransport + Clone + Send + 'static> LatePort for P {
-    fn late_port(&self) -> Self {
-        self.clone()
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Translations {
     jobs: tokio::task::JoinSet<(usize, usize, String, Option<String>)>,
-    requested: HashSet<(usize, usize)>,
+    pub(super) requested: HashSet<(usize, usize)>,
     buffered: Option<(ThoughtPiece, String)>,
 }
 
@@ -256,7 +243,7 @@ impl Translations {
         }
     }
 
-    async fn next(&mut self) -> Option<(ThoughtPiece, String)> {
+    pub(super) async fn next(&mut self) -> Option<(ThoughtPiece, String)> {
         if self.buffered.is_some() {
             return self.buffered.take();
         }
@@ -284,8 +271,8 @@ impl Translations {
     pub(super) fn take(turn: OpenTurn) -> Option<TurnTranslations> {
         turns().remove(&turn)
     }
-    pub(super) fn park(self, turn: OpenTurn, plan: &Plan) {
-        if plan.done_body().is_some() && !self.requested.is_empty() {
+    pub(super) fn park(self, turn: OpenTurn, completed: bool) {
+        if completed && !self.requested.is_empty() {
             turns().insert(turn, Arc::new(self.into()));
         }
     }
@@ -294,80 +281,6 @@ impl Translations {
         let ((ordinal, piece, _), text) = self.next().now_or_never()??;
         self.requested.remove(&(ordinal, piece));
         Some((ordinal, piece, text))
-    }
-
-    pub(super) fn finish(replay: &Replay<'_>, port: &impl LatePort) {
-        let state = replay.journal.state();
-        let turn = replay.lease.key;
-        let Some(live) = &state.live else { return };
-        let Some(owner) = Self::take((turn, live.execution_nonce)) else {
-            return;
-        };
-        let pending = owner.try_lock().ok().map(|work| work.requested.clone());
-        if state.ended != Some(Stage::Complete)
-            || replay.plan.done_body().is_none()
-            || pending.as_ref().is_some_and(HashSet::is_empty)
-        {
-            return;
-        }
-        let channel = turn.destination.get();
-        let identity = Sha256::new()
-            .chain_update(b"agy-live-v1")
-            .chain_update(channel.to_be_bytes())
-            .chain_update(turn.id.get().to_be_bytes())
-            .chain_update(turn.nonce.as_bytes());
-        let (verify, epoch) = (replay.gate.subscribe(), replay.epoch);
-        let mut changed = verify.clone();
-        let (port, origin) = (port.late_port(), live.origin.clone());
-        let Some(bot) = Transport::bot(&port) else {
-            return;
-        };
-        let receipts: HashMap<_, _> = live
-            .cards
-            .iter()
-            .filter_map(|c| {
-                let key = (c.ordinal, c.piece);
-                let known = pending.as_ref().is_none_or(|p| p.contains(&key));
-                let r = c
-                    .receipt
-                    .as_ref()
-                    .filter(|r| r.bot == bot && c.translated_payload.is_none() && known)?;
-                Some((
-                    (key.0, key.1, c.payload.clone()),
-                    (r.message, c.body_offset),
-                ))
-            })
-            .collect();
-        let edit_last = async move {
-            let mut work = std::mem::take(&mut *owner.lock().await);
-            drop(owner);
-            while let Some((slot, text)) = work.next().await {
-                let Some(&(id, offset)) = receipts.get(&slot) else {
-                    continue;
-                };
-                let read = bounded(port.activity(channel, id)).await;
-                if let Ok(Some(e)) = read
-                    && (e.id, e.channel, e.bot) == (id, channel, bot.get())
-                    && hash_echo(&e.content) == hash_echo(&slot.2)
-                    && verify.borrow().epoch() == Some(epoch)
-                {
-                    let key = identity
-                        .clone()
-                        .chain_update((slot.0 as u64).to_be_bytes())
-                        .chain_update((slot.1 as u64).to_be_bytes());
-                    let piece = |s| Piece::new(key.clone(), offset..offset, s, origin.as_ref());
-                    let (before, after) = (piece(slot.2), piece(text));
-                    let request = port.edit_activity(channel, id, &before, &after);
-                    if !matches!(tokio::time::timeout(POST_TIMEOUT, request).await, Ok(Post::Created(ack)) if ack == id)
-                    {
-                        warn_failure("late edit");
-                    }
-                }
-            }
-        };
-        tokio::spawn(async move {
-            tokio::select! { biased; _ = changed.wait_for(|owner| owner.epoch() != Some(epoch)) => {}, () = edit_last => {} }
-        });
     }
 }
 

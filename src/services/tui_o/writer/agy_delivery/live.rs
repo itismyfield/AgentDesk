@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -6,8 +7,9 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
 use super::plan::{DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE};
-use super::translate::{ThoughtPiece, Translations};
+use super::translate::{ThoughtPiece, Translations, warn_failure};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     hash_echo, history_floor,
@@ -18,7 +20,8 @@ use crate::services::agy_acp::relay::output::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardWrite, Journal, Receipt, Seal, State, Terminal, TranscriptSource, TurnLease,
+    Attempt, Card, CardWrite, Journal, Receipt, Seal, Stage, State, Terminal, TranscriptSource,
+    TurnKey, TurnLease,
 };
 use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
@@ -38,6 +41,94 @@ pub trait LiveTransport: Transport + Sync {
         previous: &Piece,
         next: &Piece,
     ) -> impl Future<Output = Post> + Send;
+}
+
+pub trait LatePort: LiveTransport + Send + 'static {
+    fn late_port(&self) -> Self;
+}
+
+impl<P: LiveTransport + Clone + Send + 'static> LatePort for P {
+    fn late_port(&self) -> Self {
+        self.clone()
+    }
+}
+
+fn live_piece(
+    turn: TurnKey,
+    ordinal: usize,
+    piece: usize,
+    offset: usize,
+    text: String,
+    origin: Option<&Origin>,
+) -> Piece {
+    let digest = Sha256::new()
+        .chain_update(b"agy-live-v1")
+        .chain_update(turn.destination.get().to_be_bytes())
+        .chain_update(turn.id.get().to_be_bytes())
+        .chain_update(turn.nonce.as_bytes())
+        .chain_update((ordinal as u64).to_be_bytes())
+        .chain_update((piece as u64).to_be_bytes());
+    Piece::new(digest, offset..offset, text, origin)
+}
+
+pub(super) fn finish_translations(replay: &Replay<'_>, port: &impl LatePort) {
+    let state = replay.journal.state();
+    let turn = replay.lease.key;
+    let Some(live) = &state.live else { return };
+    let Some(owner) = Translations::take((turn, live.execution_nonce)) else {
+        return;
+    };
+    let pending = owner.try_lock().ok().map(|work| work.requested.clone());
+    if state.ended != Some(Stage::Complete)
+        || replay.plan.done_body().is_none()
+        || pending.as_ref().is_some_and(HashSet::is_empty)
+    {
+        return;
+    }
+    let channel = turn.destination.get();
+    let (verify, epoch) = (replay.gate.subscribe(), replay.epoch);
+    let mut changed = verify.clone();
+    let (port, origin) = (port.late_port(), live.origin.clone());
+    let Some(bot) = Transport::bot(&port) else {
+        return;
+    };
+    let receipts: HashMap<_, _> = live
+        .cards
+        .iter()
+        .filter_map(|c| {
+            let key = (c.ordinal, c.piece);
+            let known = pending.as_ref().is_none_or(|p| p.contains(&key));
+            let r = c.receipt.as_ref()?;
+            (known && r.bot == bot && c.translated_payload.is_none())
+                .then(|| ((key.0, key.1, c.payload.clone()), (r.message, c.body_offset)))
+        })
+        .collect();
+    let edit_last = async move {
+        let mut work = std::mem::take(&mut *owner.lock().await);
+        drop(owner);
+        while let Some((slot, text)) = work.next().await {
+            let Some(&(id, offset)) = receipts.get(&slot) else {
+                continue;
+            };
+            let read = bounded(port.activity(channel, id)).await;
+            if let Ok(Some(e)) = read
+                && (e.id, e.channel, e.bot) == (id, channel, bot.get())
+                && hash_echo(&e.content) == hash_echo(&slot.2)
+                && verify.borrow().epoch() == Some(epoch)
+            {
+                let piece = |s| live_piece(turn, slot.0, slot.1, offset, s, origin.as_ref());
+                let (before, after) = (piece(slot.2), piece(text));
+                let request = port.edit_activity(channel, id, &before, &after);
+                if !matches!(tokio::time::timeout(POST_TIMEOUT, request).await, Ok(Post::Created(ack)) if ack == id)
+                {
+                    warn_failure("late edit");
+                }
+            }
+        }
+    };
+    tokio::spawn(async move {
+        tokio::select! { biased; _ = changed.wait_for(|owner| owner.epoch() != Some(epoch)) => {}, () = edit_last => {} }
+    });
 }
 
 pub struct LiveReplay<'a> {
@@ -560,12 +651,9 @@ impl<'a> LiveReplay<'a> {
                                 Attempt::HandedOffWithHistory { floor, bot };
                         })?)
                     });
-                    match tokio::time::timeout(
-                        crate::services::tui_o::writer::deliver::POST_TIMEOUT,
-                        posted,
-                    )
-                    .await
-                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
+                    match tokio::time::timeout(POST_TIMEOUT, posted)
+                        .await
+                        .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
                     {
                         Post::Created(message) if !self.journal.state().has_receipt(message) => {
                             message
@@ -653,7 +741,7 @@ impl<'a> LiveReplay<'a> {
         (previous, next): (&Piece, &Piece),
     ) -> Result<Option<NonZeroU64>, Error> {
         let channel = self.lease.key.destination.get();
-        let read = super::super::confirm::bounded(port.activity(channel, message));
+        let read = bounded(port.activity(channel, message));
         let current = guarded(self.gate, self.epoch, read, || Ok(()))
             .await?
             .map_err(Error::Unconfirmed)?
@@ -687,12 +775,9 @@ impl<'a> LiveReplay<'a> {
                 })?)
             },
         );
-        match tokio::time::timeout(
-            crate::services::tui_o::writer::deliver::POST_TIMEOUT,
-            request,
-        )
-        .await
-        .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
+        match tokio::time::timeout(POST_TIMEOUT, request)
+            .await
+            .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
         {
             Post::Created(id) if id == message => Ok(Some(message)),
             Post::NotSent(reason) if prior.is_none() => Err(Error::Unconfirmed(reason)),
@@ -705,16 +790,11 @@ impl<'a> LiveReplay<'a> {
     }
 
     fn piece(&self, card: &Card, text: &str) -> Piece {
-        let digest = Sha256::new()
-            .chain_update(b"agy-live-v1")
-            .chain_update(self.lease.key.destination.get().to_be_bytes())
-            .chain_update(self.lease.key.id.get().to_be_bytes())
-            .chain_update(self.lease.key.nonce.as_bytes())
-            .chain_update((card.ordinal as u64).to_be_bytes())
-            .chain_update((card.piece as u64).to_be_bytes());
-        Piece::new(
-            digest,
-            card.body_offset..card.body_offset,
+        live_piece(
+            self.lease.key,
+            card.ordinal,
+            card.piece,
+            card.body_offset,
             text.to_owned(),
             self.origin,
         )
@@ -749,7 +829,7 @@ fn publication(existing: bool, hidden: Option<usize>, ordinal: usize, show: bool
 
 pub(super) struct CardChanges {
     hidden_through: Option<usize>,
-    seen: std::collections::HashMap<(usize, usize), Option<String>>,
+    seen: HashMap<(usize, usize), Option<String>>,
 }
 
 impl CardChanges {
