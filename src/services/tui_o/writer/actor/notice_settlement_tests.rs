@@ -166,7 +166,7 @@ async fn body_after_pending_notice_posts_once_when_native_analysis_stops_advanci
     assert!(actor.waiting_incident_for_test().is_none());
     assert_eq!(actor.progress_for_test().notice_pending.count, 1);
     assert_eq!(
-        actor.transition_queue_debt_for_test(),
+        actor.spool_queue_debt_for_test(),
         0,
         "no OutputOwed(Queue)"
     );
@@ -199,7 +199,7 @@ async fn body_first_attempted_after_analysis_went_stale_posts_on_first_attempt()
     }
     assert!(actor.waiting_incident_for_test().is_none());
     assert_eq!(
-        actor.transition_queue_debt_for_test(),
+        actor.spool_queue_debt_for_test(),
         0,
         "no OutputOwed(Queue)"
     );
@@ -270,7 +270,7 @@ async fn waiting_alarm_from_a_held_body_clears_when_the_stalled_body_posts() {
             .contains(&reason)
     );
     assert_eq!(
-        actor.transition_queue_debt_for_test(),
+        actor.spool_queue_debt_for_test(),
         0,
         "no OutputOwed(Queue)"
     );

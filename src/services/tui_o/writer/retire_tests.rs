@@ -18,8 +18,6 @@ mod codex_end_proof_tests;
 #[cfg(unix)]
 #[path = "codex_fresh_boundary_tests.rs"]
 mod codex_fresh_boundary_tests;
-#[path = "transition_actor_tests.rs"]
-pub(crate) mod transition_actor_tests;
 
 fn session_start() -> String {
     HookEventKind::SessionStart.as_str().to_owned()
@@ -1000,7 +998,6 @@ async fn recent_retired_orphan_spool_is_collected_without_a_reader_but_latest_is
     store.set_retired(&old, true).unwrap();
     store.set_retired(&latest, true).unwrap();
     drop(writer);
-    age_segments(&h, &old, 1);
     age_segments(&h, &latest, 8);
     let before = std::fs::read(ledger_path(&h)).unwrap();
     let mut writer = h.writer();

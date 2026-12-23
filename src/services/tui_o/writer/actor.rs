@@ -13,7 +13,6 @@ use super::binding::BindingEvents;
 use super::deliver::{ChannelWriter, Step, StopCause};
 use super::pieces::{Derived, UnitDeriver};
 use super::rotation::{Owe, Sources};
-use super::transition_port;
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
 use crate::services::tui_o::store::rotation::{Boundary, UnsettledCache};
@@ -165,7 +164,6 @@ mod state {
         pub(super) verified: Option<super::super::owed::OwedLog>,
         pub(super) sources: Sources<B>,
         pub(super) bindings: Arc<B>,
-        pub(super) transitions: transition::Transitions,
         /// The binding log's latest seq, watched once the channel first publishes what it owes.
         pub(super) notice: Option<watch::Receiver<u64>>,
         pub(super) waiting: Waiting,
@@ -226,7 +224,7 @@ where
         (stop, resumed),
         projections,
         (None, None, false, None),
-        (None, None),
+        None,
     )
     .await
 }
@@ -256,7 +254,7 @@ where
         (stop, watch::channel(false).0),
         (watch::channel(None).0, Owing::default()),
         (Some(utc), None, false, None),
-        (None, None),
+        None,
     )
     .await
 }
@@ -271,12 +269,11 @@ mod notice_work;
 pub mod notice_work;
 #[cfg(any(test, feature = "test-support"))]
 pub use fresh_resume::{BEFORE_SCOPE_ATTEMPT, work_for_tests};
-mod automatic;
 pub(in crate::services::tui_o::writer) mod automatic_age;
-mod codex_age;
 pub mod codex_retention;
-mod transition;
-mod transition_snapshot;
+#[cfg(test)]
+#[path = "actor/codex_history.rs"]
+mod codex_history;
 // Test seams for the actor tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
@@ -627,12 +624,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
     }
 
-    fn collect_settled(&mut self) {
+    fn collect_settled(&mut self, now: std::time::SystemTime, archive_ready: bool) {
         if !self.delivery_allowed() {
             return;
         }
         let open = self.writer.store().ledger().unresolved().is_some();
         if self.writer.is_stopped()
+            || self.replay_deferred
+            || self.writer.has_local_retry()
             || open
             || !self.owed.is_empty()
             || !self.notice_raw_independent()
@@ -641,30 +640,37 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             return;
         }
         let protected = self.verified.as_ref().map(super::owed::protected);
-        let upload_input = self.deriver.upload_input_source();
-        let collectable = self.sources.collectable(&self.deriver).into_iter();
-        let mut collectable = collectable.filter(|(source, _)| {
-            upload_input != Some(source)
-                && !protected
-                    .as_ref()
-                    .is_some_and(|keys| keys.contains(&source_key(source)))
-        });
+        let collectable = self.sources.collectable(&self.deriver, self.writer.store(), now, archive_ready);
         let mut freed = false;
-        for (source, keep) in collectable.by_ref() {
-            if !crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(
-                self.writer.channel(),
-                &source,
-            ) {
+        for (source, mut keep, scope) in collectable {
+            if self.deriver.upload_input_source() == Some(&source)
+                || protected.as_ref().is_some_and(|keys| keys.contains(&source_key(&source)))
+                || self.writer.store().pending_spool_notice(&source)
+                || !crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(self.writer.channel(), &source)
+            {
                 continue;
             }
-            let keep = match self.sources.certify_ended(self.writer.store(), &source) {
-                Ok(least) => keep.max(least),
-                Err(alarm) => {
-                    self.writer.stop(alarm);
+            let _publication = match self.writer.store().spool_collection_guard(&source) {
+                Ok(Some(guard)) => guard,
+                Ok(None) => continue,
+                Err(error) => {
+                    self.writer.stop(WriterAlarm::Halted { detail: format!("spool retention: {error:?}") });
                     return;
                 }
             };
+            let mut archive = false;
+            if let Some(scope) = scope && self.sources.retention_caught_up() {
+                match self.writer.store().certify_spool_collection(&source, scope, now) {
+                    Ok(true) => { keep = 0; archive = true; }
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.writer.stop(WriterAlarm::Halted { detail: format!("spool retention: {error:?}") });
+                        return;
+                    }
+                }
+            }
             while self.writer.store().retained_segments(&source) > keep
+                && (!archive || self.sources.retention_caught_up())
                 && self.writer.store().settled_replay_allows_gc(&source)
             {
                 if let Err(error) = self.writer.store().gc_oldest_segment(&source) {
@@ -692,9 +698,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     fn unsettled_with_cache(&mut self, cache: &mut UnsettledCache) -> Option<usize> {
-        if self.transitions.applying() {
-            return None;
-        }
         self.writer.store().unsettled_rotation(cache).ok()
     }
 
@@ -798,15 +801,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.persist_notice_evidence()
     }
 }
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use transition::scoped_support::{
-    exercise_local_retry_retention_for_tests, exercise_scope_waiting_job_for_tests,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use transition::test_hooks as transition_hooks;
-#[cfg(any(test, feature = "test-support"))]
-pub use transition_snapshot::{execution_read, execution_sources, force_execution_for_tests};
 
 #[cfg(all(test, unix))]
 #[path = "p5a2_actor_tests.rs"]

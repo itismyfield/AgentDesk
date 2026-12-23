@@ -29,7 +29,6 @@ HELPER = ROOT / "scripts/ci/script_check_inputs.py"
 TIMING = "scripts/ci/script_check_timing.sh"
 QUALITY = "Python source quality"
 SRC_SCAN_CHECKS = {
-    "hrot transition sender surface",
     "Destructive call-site per-file ratchet (#5071 T3-A4)",
     "Durable frontier writer per-file call-site allowlist (#5071)",
     "Input thread mapping census",

@@ -4,7 +4,7 @@ use crate::services::tui_o::store::spool::{
     ExecutionEnd, RetentionBasisV1, RetentionClaimV1, source_key,
 };
 use crate::services::tui_o::writer::codex_snapshot::{Observation, Snapshot};
-use crate::services::tui_o::writer::transition_cleanup::scope::codex::identity;
+use crate::services::tui_o::writer::retention_identity::identity;
 use crate::services::tui_prompt_dedupe::binding_context;
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingEvent, BindingTarget,

@@ -282,7 +282,7 @@ fn pending_claude_rotation_keeps_drained_history_out_but_counts_live_growth() {
         .unwrap();
     sources.tend(&mut writer).unwrap();
     assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(LAST_HOP));
-    assert_eq!(sources.reading_count(), ids.len());
+    assert_eq!(crate::services::tui_o::writer::rotation::probe::reading_count(&sources), ids.len());
     assert!(!active(&health).contains(&reason));
     bindings.commit(pending(LAST_HOP + 2, "pane-b"));
     bindings.commit(rebound(LAST_HOP + 3, "tmux"));
@@ -353,7 +353,7 @@ fn pending_claude_rotation_keeps_drained_history_out_but_counts_live_growth() {
                 .values()
                 .all(|next| next.replaced_by.is_some())
         );
-        assert_eq!(sources.reading_count(), ids.len());
+        assert_eq!(crate::services::tui_o::writer::rotation::probe::reading_count(&sources), ids.len());
         assert_eq!(counts.lock().unwrap().last(), Some(&1));
         assert!(!active(&health).contains(&reason));
     }

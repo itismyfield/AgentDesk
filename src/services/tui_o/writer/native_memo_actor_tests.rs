@@ -18,6 +18,7 @@ pub(super) struct Unregistered {
     registry_revision: std::sync::atomic::AtomicU64,
     snapshot_seen: tokio::sync::Notify,
     blocked: AtomicBool,
+    snapshot_failed: AtomicBool,
 }
 impl EvidencePort for Unregistered {
     fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
@@ -30,6 +31,9 @@ impl EvidencePort for Unregistered {
     fn snapshot(&self, _: NoticeOrigin) -> Held<'_, Result<Snapshot, String>> {
         self.snapshots.fetch_add(1, Ordering::SeqCst);
         self.snapshot_seen.notify_one();
+        if self.snapshot_failed.load(Ordering::SeqCst) {
+            return Box::pin(async { Err("native registry snapshot temporarily unavailable".into()) });
+        }
         let revision = self.registry_revision.load(Ordering::SeqCst);
         let (generation, registrations) = (1, Default::default());
         Box::pin(async move {
@@ -373,4 +377,80 @@ async fn idle_tick_hook_bind_wakes_and_posts_once_in_source_order() {
     polls(16).await;
     assert_eq!(harness.port.posts(), ["old tail", "new head"]);
     halt(stop, task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_spool_waits_for_initial_and_changed_native_observations() {
+    use crate::services::tui_o::store::{SPOOL_DIR, spool::source_key};
+    use std::time::{Duration, SystemTime};
+
+    for first_pending in [true, false] {
+        let (h, path, old) = switched_over(b"");
+        h.gate.acquired();
+        let end = format!("{}\n", serde_json::json!({"type":"system","subtype":"stop_hook_summary",
+            "timestamp":Utc::now().to_rfc3339()}));
+        append(&path, &[row("old", "old answer"), end.as_bytes().to_vec()].concat());
+        let mut writer = h.writer();
+        let bindings = startup_log(&mut writer);
+        let (stop, task) = spawn_with(writer, ShadowProvider::Claude, bindings.clone());
+        polls(3).await;
+        halt(stop, task).await;
+        assert_eq!(h.port.posts(), ["old answer"]);
+        assert_eq!(h.channel().retained_segments(&old), 1);
+        let original = std::fs::read(&path).unwrap();
+        let prefix = format!("{}-", source_key(&old));
+        let segment = std::fs::read_dir(ledger_path(&h).with_file_name(SPOOL_DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.file_name().unwrap().to_string_lossy().starts_with(&prefix))
+            .unwrap();
+        std::fs::File::open(&segment).unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(8 * 86400)).unwrap();
+        let next_path = path.with_file_name("next.jsonl");
+        std::fs::write(&next_path, [row("next", "next answer"), end.into_bytes()].concat()).unwrap();
+        let next = source_id_for("s2", &next_path).unwrap();
+        let bind_next = || bindings.commit(bound(2, Some(&old), BindingTarget::Source(next.clone()),
+            BindingCause::Clear, Some(&old)));
+        let port = Arc::new(Unregistered::default());
+        if first_pending {
+            port.blocked.store(true, Ordering::SeqCst);
+            bind_next();
+        }
+        let (stop, task) = spawn_bound(h.writer(), bindings.clone(), &port);
+        polls(3).await;
+        if !first_pending {
+            assert!(port.snapshots.load(Ordering::SeqCst) > 0);
+            port.blocked.store(true, Ordering::SeqCst);
+            port.registry_revision.fetch_add(1, Ordering::SeqCst);
+            bind_next();
+            polls(3).await;
+        }
+        assert!(!task.is_finished());
+        assert_eq!(h.channel().binding_checkpoint().unwrap(), Some(2));
+        assert_eq!(h.channel().retained_segments(&old), 1,
+            "native stamp is deferred, first_pending={first_pending}");
+        assert_eq!(h.port.posts(), ["old answer", "next answer"]);
+        let snapshots = port.snapshots.load(Ordering::SeqCst);
+        let protected_ledger = std::fs::read(ledger_path(&h)).unwrap();
+
+        port.snapshot_failed.store(true, Ordering::SeqCst);
+        port.blocked.store(false, Ordering::SeqCst);
+        port.registry_revision.fetch_add(1, Ordering::SeqCst);
+        crate::services::tui_o::store::wake_writer(h.channel_id);
+        polls(3).await;
+        assert!(port.snapshots.load(Ordering::SeqCst) > snapshots);
+        assert_eq!(h.channel().retained_segments(&old), 1, "native offer is incomplete");
+
+        port.snapshot_failed.store(false, Ordering::SeqCst);
+        port.registry_revision.fetch_add(1, Ordering::SeqCst);
+        crate::services::tui_o::store::wake_writer(h.channel_id);
+        polls(4).await;
+        assert!(!task.is_finished());
+        assert_eq!(h.channel().retained_segments(&old), 0, "native registry is known and quiet");
+        assert_eq!(h.channel().retained_segments(&next), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(std::fs::read(ledger_path(&h)).unwrap().starts_with(&protected_ledger));
+        assert_eq!(h.port.posts(), ["old answer", "next answer"]);
+        halt(stop, task).await;
+    }
 }
