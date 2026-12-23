@@ -212,7 +212,7 @@ pub(crate) fn dispatch_live_text_intake<'a>(
                 != Ok(false);
         if !waits {
             checkpoint();
-            finish_admission(deps, admission, submission).await?;
+            Box::pin(finish_admission(deps, admission, submission)).await?;
             return Ok(());
         }
         finish_deferred(deps, admission, submission, checkpoint).await
@@ -297,7 +297,8 @@ async fn finish_deferred(
     submission: IntakeSubmission,
     checkpoint: impl FnOnce(),
 ) -> Result<(), super::super::Error> {
-    if finish_admission(deps, admission, submission).await? == SourceDisposition::Checkpoint {
+    let disposition = Box::pin(finish_admission(deps, admission, submission)).await?;
+    if disposition == SourceDisposition::Checkpoint {
         checkpoint();
     }
     Ok(())
