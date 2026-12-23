@@ -166,6 +166,7 @@ mod runtime_results {
         let Ok(providers) = fs::read_dir(root) else {
             return 0;
         };
+        let (bindings, complete) = crate::services::channel_roles::registered_channel_snapshot();
         providers
             .flatten()
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
@@ -173,6 +174,7 @@ mod runtime_results {
                 crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files(
                     &entry.path(),
                     runtime_retention::RETENTION,
+                    complete.then_some(bindings.as_slice()),
                 )
             })
             .sum()

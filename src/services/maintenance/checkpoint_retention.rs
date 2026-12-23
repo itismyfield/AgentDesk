@@ -1,4 +1,5 @@
 use super::runtime_retention;
+use adk_runtime::services::channel_roles::RegisteredChannelBinding;
 use adk_runtime::services::discord::runtime_store::checkpoint_lock::CheckpointLock;
 use std::{
     collections::HashSet,
@@ -7,7 +8,14 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub fn prune_stale_checkpoint_files(dir: &Path, max_checkpoint_age: Duration) -> usize {
+pub fn prune_stale_checkpoint_files(
+    dir: &Path,
+    max_checkpoint_age: Duration,
+    registered: Option<&[RegisteredChannelBinding]>,
+) -> usize {
+    let Some(registered) = registered else {
+        return 0;
+    };
     let now = SystemTime::now();
     let Some(cutoff) = runtime_retention::cutoff(now) else {
         return 0;
@@ -15,10 +23,15 @@ pub fn prune_stale_checkpoint_files(dir: &Path, max_checkpoint_age: Duration) ->
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
-    let channels: HashSet<_> = entries
+    let mut channels: HashSet<_> = entries
         .flatten()
         .filter_map(|entry| channel_stem(entry.file_name().to_str()?))
         .collect();
+    for binding in registered {
+        if dir.ends_with(binding.owner_provider.as_str()) {
+            channels.remove(&binding.channel_id);
+        }
+    }
     channels
         .into_iter()
         .map(|channel| prune_channel(dir, channel, now, max_checkpoint_age, cutoff))
@@ -99,6 +112,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unavailable_registration_defers_expired_checkpoint_until_known_empty() {
+        let temp = tempfile::tempdir().unwrap();
+        let scan = temp.path().join("41.sweep.json");
+        fs::write(&scan, "checkpoint").unwrap();
+        filetime::set_file_mtime(&scan, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+        prune_stale_checkpoint_files(temp.path(), runtime_retention::RETENTION, None);
+        assert_eq!(fs::read_to_string(&scan).unwrap(), "checkpoint");
+        prune_stale_checkpoint_files(temp.path(), runtime_retention::RETENTION, Some(&[]));
+        assert!(!scan.exists());
+    }
+
+    #[test]
     fn runtime_hygiene_checkpoint_prunes_old_unlocked_sidecars() {
         let temp = tempfile::tempdir().unwrap();
         let old = filetime::FileTime::from_system_time(
@@ -127,7 +152,7 @@ mod tests {
             file
         });
 
-        prune_stale_checkpoint_files(temp.path(), Duration::from_secs(600));
+        prune_stale_checkpoint_files(temp.path(), Duration::from_secs(600), Some(&[]));
 
         for channel in [22, 23, 24] {
             for suffix in suffixes {

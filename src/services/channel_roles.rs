@@ -30,15 +30,18 @@ pub struct RegisteredChannelBinding {
 }
 
 pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
-    let mut bindings = BTreeMap::new();
-    if org_schema::org_schema_exists() {
-        for binding in org_schema::list_registered_channel_bindings() {
-            bindings.insert(binding.channel_id, binding);
-        }
-    }
+    registered_channel_snapshot().0
+}
 
+pub fn registered_channel_snapshot() -> (Vec<RegisteredChannelBinding>, bool) {
+    let org = org_schema::try_registered_channel_bindings();
+    let complete = org.is_some();
+    let mut bindings = BTreeMap::new();
+    for binding in org.into_iter().flatten() {
+        bindings.insert(binding.channel_id, binding);
+    }
     let Some(config) = crate::config::runtime_config_optional() else {
-        return bindings.into_values().collect();
+        return (bindings.into_values().collect(), false);
     };
     for agent in &config.agents {
         for (provider_key, channel) in agent.channels.iter() {
@@ -71,7 +74,7 @@ pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
         }
     }
 
-    bindings.into_values().collect()
+    (bindings.into_values().collect(), complete)
 }
 
 pub fn channels_owned_by_other_providers(
