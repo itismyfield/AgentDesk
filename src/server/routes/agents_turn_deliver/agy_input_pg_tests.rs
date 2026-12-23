@@ -239,7 +239,10 @@ async fn s1b_watcher_start_queues_once_behind_busy_claude_pg() {
     let mut input = assistant_input(fixture.destination);
     input["provider"] = json!("claude");
 
-    let start = fixture.watcher_start(&input).await;
+    let start = crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
+        fixture.watcher_start(&input),
+    )
+    .await;
     assert_eq!(start.0, StatusCode::OK, "{}", start.1);
     assert_eq!(start.1["status"], "queued");
     assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 0);

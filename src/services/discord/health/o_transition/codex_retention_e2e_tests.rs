@@ -3,8 +3,9 @@ use super::*;
 use crate::services::discord::health::o_transition::automatic::test_support;
 use crate::services::session_host;
 use crate::services::tui_o::shadow::SourceId;
+use crate::services::tui_o::writer::actor::{POLL_INTERVAL, transition_hooks};
+use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
 use crate::services::tui_o::writer::test_support::codex_ready::with_ready_codex_backlog;
-use crate::services::tui_o::writer::{actor::transition_hooks, rotation::RETIRE_QUIET};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, registry_purge::MailboxRefusal};
 use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
 
@@ -316,16 +317,34 @@ async fn sweep_with_quiet(
     configured: bool,
 ) {
     let (entered_quiet, mut quiet) = tokio::sync::mpsc::unbounded_channel();
+    let skip = async |by| {
+        tokio::time::pause();
+        tokio::time::advance(by).await;
+        tokio::time::resume();
+    };
     tokio::join!(
         async {
             let _quiet = transition_hooks::on_quiet(move || entered_quiet.send(()).unwrap());
             assert_sweep(fixture, shared, count, configured).await;
         },
         async {
-            while await_within(quiet.recv(), WAIT_CAP).await.is_some() {
-                tokio::time::pause();
-                tokio::time::advance(RETIRE_QUIET).await;
-                tokio::time::resume();
+            let (mut probed, mut polls) = (transition_hooks::started(), 0);
+            loop {
+                let step = std::time::Duration::from_millis(20);
+                match tokio::time::timeout(step, quiet.recv()).await {
+                    Ok(Some(())) => skip(RETIRE_QUIET).await,
+                    Ok(None) => break,
+                    Err(_) => {
+                        if transition_hooks::started() > probed {
+                            transition_hooks::settle_workers();
+                            (probed, polls) = (transition_hooks::started(), 2);
+                        }
+                        if polls > 0 {
+                            polls -= 1;
+                            skip(POLL_INTERVAL).await;
+                        }
+                    }
+                }
             }
         }
     );
@@ -391,7 +410,7 @@ fn codex_twenty_readers_survive_missing_owner_and_extra_pane_census_pg() {
                     sources,
                     fixture.context.tmux_session.clone(),
                     false,
-                    WAIT_CAP * 3,
+                    std::time::Duration::from_secs(elapsed) + WAIT_CAP * 3,
                     |ready, _| async move {
                         assert_eq!(
                             test_support::codex_sweep_for_test(&registry, &ready, CHANNEL)

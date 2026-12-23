@@ -168,6 +168,29 @@ impl HostedPaneRig {
     pub(crate) fn calls(&self) -> usize {
         self.peer.sends().len()
     }
+
+    pub(crate) fn reads(&self) -> usize {
+        let requests = self.peer.requests().into_iter();
+        requests.filter(|r| r["method"] == "pane.read").count()
+    }
+
+    pub(crate) fn configure(
+        &self,
+        channel: u64,
+    ) -> crate::config::session_hosts::ForcedSessionHosts {
+        use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, SESSION};
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {}, "cluster": {"instance_id": NODE},
+            "agents": [{"id": "inject", "name": "Inject", "channels": {
+                "claude": {"id": channel.to_string(), "runtime": "tui"}}}],
+            "session_hosts": {"herdr": {
+                "endpoints": {(KEY): {"execution_node": NODE, "socket_path": self.peer.socket(),
+                    "herdr_home": "/adk/herdr", "herdr_session": SESSION}},
+                "channels": {(channel.to_string()): KEY}}}
+        }))
+        .unwrap();
+        crate::config::session_hosts::force_config_for_test(&config)
+    }
 }
 
 pub(crate) struct HerdrReadyClaude {
@@ -382,6 +405,15 @@ impl InjectPane {
 
     pub(crate) fn host_calls(&self) -> usize {
         self.hosted.as_ref().map_or(0, HostedPaneRig::calls)
+    }
+
+    pub(crate) fn host_reads(&self) -> usize {
+        self.hosted.as_ref().map_or(0, HostedPaneRig::reads)
+    }
+
+    pub(crate) fn configure_host(&self) -> crate::config::session_hosts::ForcedSessionHosts {
+        let host = self.hosted.as_ref().expect("hosted pane");
+        host.configure(self.channel)
     }
 
     pub(crate) fn read(&self, name: &str) -> Option<String> {

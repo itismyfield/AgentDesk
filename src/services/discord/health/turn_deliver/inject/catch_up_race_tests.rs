@@ -238,10 +238,10 @@ async fn catch_up_mended_head_clears_pending_marker_without_another_paste_pg() {
     let channel = ChannelId::new(940_720_200_000_300);
     let message = MessageId::new(channel.get() + 100);
     let generation = crate::services::discord::runtime_store::process_generation();
-    let shared =
-        register_inject_runtime(&HealthRegistry::new(), &[channel.get()], Some(pool)).await;
+    let registry = HealthRegistry::new();
+    let shared = register_inject_runtime(&registry, &[channel.get()], Some(pool.clone())).await;
     claim_kinded(&shared, channel.get(), ActiveTurnKind::Background).await;
-    let pane = InjectPane::new(channel.get(), "all");
+    let pane = InjectPane::hosted(channel.get(), "all", &pool, &shared.token_hash).await;
     test_hook::set_queued_head(channel.get(), true);
     let transport = Transport::new().await;
     shared

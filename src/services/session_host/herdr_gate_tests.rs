@@ -279,7 +279,8 @@ fn a_marker_not_naming_herdr_refuses_every_write() {
         }
     };
     let cases = [
-        (Some("tmux"), Why::MarkerOtherHost),
+        (Some("process"), Why::MarkerOtherHost),
+        (Some("tmux"), Why::MarkerUnverified),
         (Some("zellij"), Why::MarkerUnverified),
         (None, Why::MarkerUnverified),
         (Some("<dir>"), Why::MarkerUnverified),
@@ -515,7 +516,8 @@ fn by_pane_override_admits_only_an_absent_marker_for_terminate() {
     let close = || terminate_herdr_once(OperatorTerminateWarrant::issue(target.clone()));
     let path = marker_path();
     for (marker, why) in [
-        (Some("tmux"), Why::MarkerOtherHost),
+        (Some("process"), Why::MarkerOtherHost),
+        (Some("tmux"), Why::MarkerUnverified),
         (Some("zellij"), Why::MarkerUnverified),
         (Some("<dir>"), Why::MarkerUnverified),
     ] {

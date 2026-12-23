@@ -17,7 +17,10 @@ async fn intake_at_provider(user_text: &str) -> String {
     let channel = ChannelId::new(7_030_872);
     let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
     crate::services::discord::internal_api::init(api.port, None);
-    let mut shared = crate::services::discord::make_shared_data_for_tests();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let own = Arc::get_mut(&mut shared).unwrap();
     own.provider = ProviderKind::Codex;
     own.api_port = api.port;
@@ -79,6 +82,8 @@ async fn intake_at_provider(user_text: &str) -> String {
         .unwrap()
         .unwrap();
     shared.mailboxes.remove_fixture_for_test(channel);
+    pool.close().await;
+    db.drop().await;
     submitted.prompt
 }
 

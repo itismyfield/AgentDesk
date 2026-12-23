@@ -25,7 +25,7 @@ async fn codex_notice_after_admission_creates_no_second_turn() {
         &prompt,
         channel,
         &decision,
-        observation,
+        observation.as_ref(),
     )
     .await;
     let writes: Vec<_> = api

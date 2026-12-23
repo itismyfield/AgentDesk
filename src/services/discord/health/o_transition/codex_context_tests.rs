@@ -449,19 +449,19 @@ async fn verified_fresh_durable_source_and_marker_reach_actual_codex_sweep_pg() 
         dev: meta.dev(),
         ino: meta.ino(),
     };
-    dedupe::register_launched_tmux_runtime_binding(
-        &fixture.context.tmux_session,
-        fixture.binding(),
-    );
     let host = fixture.connect_test_pool_hosted().await;
     let before_publication = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL).await;
     assert_eq!(
         before_publication.err().unwrap().component.as_str(),
         "hosted_execution"
     );
-    fixture.append_native_source(Some(predecessor));
+    dedupe::register_launched_tmux_runtime_binding(
+        &fixture.context.tmux_session,
+        fixture.binding(),
+    );
     let history = p5::codex::observe_channel(CHANNEL, census::LIMIT).unwrap();
     assert_eq!(history.events.len(), 2);
+    assert_eq!(history.events[0].new, BindingTarget::Source(predecessor));
     assert_eq!(
         history.events[1].execution_nonce.as_deref(),
         Some(fixture.context.execution_nonce.as_str())
