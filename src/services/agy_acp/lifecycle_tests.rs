@@ -1216,6 +1216,58 @@ mod recorded_relay {
         }
     }
 
+    #[test]
+    fn claude_and_codex_launch_their_adapter_with_the_installed_cli() {
+        use crate::config::TestEnvVarGuard;
+        use crate::services::agy_acp::{CLAUDE_CLI, installed};
+        use crate::services::claude_command::ClaudeBinary;
+        use crate::services::provider::ProviderKind;
+        use crate::services::provider_auth_profile::ProviderAuthOverlay;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let cli = root.join("cli");
+        std::fs::write(&cli, "#!/bin/sh\necho 1.0.0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _root = TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &root);
+        let _clis = ["AGENTDESK_CLAUDE_PATH", "AGENTDESK_CODEX_PATH"]
+            .map(|name| TestEnvVarGuard::set_path_after_shared_test_env_lock(name, &cli));
+        CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, resolution)| resolution));
+        let bin = root.join("acp-agents/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        for (provider, entry, variable) in [
+            (
+                ProviderKind::Claude,
+                "claude-agent-acp",
+                "CLAUDE_CODE_EXECUTABLE",
+            ),
+            (ProviderKind::Codex, "codex-acp", "CODEX_PATH"),
+        ] {
+            let mut overlay = ProviderAuthOverlay::default_for(provider.clone());
+            overlay.env.insert("ACCOUNT_HOME".into(), "account".into());
+            overlay.unset.insert("ACCOUNT_KEY".into());
+            let mut request = acp_request(&root, overlay);
+            request.provider = provider;
+            std::os::unix::fs::symlink(root.join(entry), bin.join(entry)).unwrap();
+            let refused = installed(&request, 41).err().unwrap();
+            assert!(refused.ends_with("ACP adapter not found"), "{refused}");
+            std::fs::write(root.join(entry), "").unwrap();
+            let launch = installed(&request, 41).unwrap();
+            assert_eq!(launch.program, bin.join(entry));
+            assert!(launch.args.is_empty(), "{:?}", launch.args);
+            assert_eq!(
+                launch.env,
+                [
+                    pair("ACCOUNT_HOME", "account"),
+                    pair(variable, cli.to_str().unwrap())
+                ]
+            );
+            assert_eq!(launch.unset_env, ["ACCOUNT_KEY"]);
+            assert_eq!(launch.cwd, request.working_directory);
+        }
+    }
+
     #[tokio::test]
     async fn blocked_stdin_and_detach_preserve_accepted_work_across_barrier() {
         tokio::time::timeout(WAIT_CAP, async {
