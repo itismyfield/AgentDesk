@@ -284,7 +284,8 @@ async fn resolve_target(
     }
 
     let blocked = |reason| apply_observe_mode(ctx.mode, IntakeRouterDecision::Blocked { reason });
-    let owner = if check_owner {
+    let agy_home = intake_route::is_agy_home(ctx.provider, ctx.channel_id);
+    let owner = if check_owner && !agy_home {
         session_owner::resolve(
             pool,
             ctx.provider,
@@ -383,6 +384,21 @@ async fn resolve_target(
         | SessionOwnerResolution::ConflictingLiveOwners { .. }
         | SessionOwnerResolution::LiveForeignIncompatible { .. } => {
             unreachable!("owner fail-safe outcomes return before the open-route fence")
+        }
+        SessionOwnerResolution::NoOwner if agy_home => {
+            if let Some(blocked) =
+                check_required_target(pool, ctx, ctx.leader_instance_id, &requirements).await
+            {
+                return Err(blocked);
+            }
+            Ok((
+                audit::Selection::fixed(
+                    policy.agent_id.as_deref(),
+                    "agy_acp_home",
+                    !requirements.is_empty(),
+                ),
+                Destination::Local(RanLocalReason::AgentDefaultIsLeader),
+            ))
         }
         SessionOwnerResolution::NoOwner => {
             if let Some(target) = explicit_node_override {
@@ -525,8 +541,7 @@ async fn route_to_instance(
     requirements: &ExecutionRequirements,
 ) -> IntakeRouterDecision {
     if target != ctx.leader_instance_id
-        && intake_route::route_text_for_placement(ctx.provider, ctx.channel_id)
-            != IntakeRoute::Unselected
+        && !intake_route::is_unselected_for_placement(ctx.provider, ctx.channel_id)
     {
         return apply_observe_mode(
             ctx.mode,

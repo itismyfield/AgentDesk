@@ -49,7 +49,7 @@ pub(super) fn noticed_messages(
 }
 
 pub(super) fn is_restart_gap_notice(text: &str) -> bool {
-    text.starts_with(super::CATCH_UP_TOO_OLD_NOTICE_PREFIX)
+    text.starts_with(super::api::CATCH_UP_TOO_OLD_NOTICE_PREFIX)
 }
 /// Eligible/rejection buckets for catch-up scans. These are logged separately so
 /// "no recovery" is distinguishable from filter, dedupe, and age-window skips.

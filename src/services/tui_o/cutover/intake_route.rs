@@ -117,6 +117,21 @@ pub fn worker_required(provider: &str) -> bool {
     })
 }
 
+pub(crate) fn is_agy_home(provider: &str, channel: &str) -> bool {
+    provider == crate::services::provider::ProviderKind::Antigravity.as_str()
+        && channel.parse().ok().and_then(agy_parent).is_some()
+}
+
+pub fn agy_parent(channel: u64) -> Option<u64> {
+    super::with_boot_channels(|boot| {
+        Some(
+            boot.filter(|b| b.agy_acp_enabled())?
+                .agy_target(channel)?
+                .logical_channel(),
+        )
+    })
+}
+
 pub fn unread_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     remote_writer(provider, channel).filter(|_| routed_home(provider, channel).is_none())
 }
@@ -126,10 +141,13 @@ pub(super) fn remote_in(
     provider: &str,
     channel: u64,
 ) -> Option<RemoteWriter> {
-    if snapshot.kind(channel)? != provider_kind(provider)? {
+    let agy = provider == crate::services::provider::ProviderKind::Antigravity.as_str()
+        && snapshot.agy_acp_enabled()
+        && snapshot.kind(channel).is_none();
+    if !agy && snapshot.kind(channel)? != provider_kind(provider)? {
         return None;
     }
-    if let Some(view) = snapshot.execution(channel) {
+    if !agy && let Some(view) = snapshot.execution(channel) {
         return Some(RemoteWriter {
             owner: view.remote_owner?.0,
             detail: view.permit.err()?,
@@ -159,6 +177,10 @@ pub(crate) async fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
 /// For a textual destination; an unparseable one is held once any channel is O-owned.
 pub(crate) fn route_text(provider: &str, channel: &str) -> IntakeRoute {
     route_parsed(provider, || channel.parse().ok())
+}
+
+pub(crate) fn is_unselected_for_placement(provider: &str, channel: &str) -> bool {
+    route_text_for_placement(provider, channel) == IntakeRoute::Unselected
 }
 
 pub(crate) fn route_text_for_placement(provider: &str, channel: &str) -> IntakeRoute {

@@ -15,6 +15,8 @@ use super::super::{
     reaction_cleanup, resolve_runtime_channel_binding_status,
 };
 
+pub(super) const CATCH_UP_TOO_OLD_NOTICE_PREFIX: &str = "⚠️ 재시작 공백으로";
+
 /// Page request as the sweep builds it; the adapter turns it into the REST
 /// builder, which has no public accessors for tests to read back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +108,20 @@ pub(super) trait CatchUpDiscordApi: Sync {
                 observed,
             )
             .await
+        })
+    }
+
+    fn agy_expired(&self, channel: ChannelId, count: usize) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let text = format!(
+                "{CATCH_UP_TOO_OLD_NOTICE_PREFIX} 24시간이 지난 agy 요청 {count}건을 실행하지 않았습니다. 필요하면 다시 보내주세요."
+            );
+            if let Some(http) = self.discord_http()
+                && let Err(error) =
+                    super::super::http::send_channel_message(http, channel, &text).await
+            {
+                tracing::warn!(%error, %channel, count, "agy expiry notice failed");
+            }
         })
     }
 
