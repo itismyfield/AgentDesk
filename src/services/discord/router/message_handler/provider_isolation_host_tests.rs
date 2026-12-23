@@ -179,6 +179,22 @@ fn a_channel_keeps_its_worktree_and_conversation_when_another_holds_the_repo_fir
                 Some(own.as_str()),
                 "{provider:?}"
             );
+            drop(data);
+
+            sqlx::query(
+                "UPDATE sessions SET channel_id = NULL, identity_kind = NULL,
+                     discord_token_hash = NULL WHERE session_key = $1",
+            )
+            .bind(&key)
+            .execute(&pool)
+            .await
+            .unwrap();
+            crate::services::discord::rebind_channel_session(&shared, channel, &repo, "kept").await;
+            crate::services::discord::rebind_channel_session(&shared, audit, &own, "other").await;
+            let mut path = repo.clone();
+            ensure_provider_worktree_isolation(&shared, channel, &mut path, &provider, Some(&name))
+                .await;
+            assert_ne!(path, own, "{provider:?}");
         }
         pool.close().await;
         db.drop().await;

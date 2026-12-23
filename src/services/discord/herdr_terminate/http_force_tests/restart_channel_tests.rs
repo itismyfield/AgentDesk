@@ -1415,14 +1415,27 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
 
 #[test]
 fn resume_rebinds_the_running_agy_conversation_and_worktree_pg() {
+    resume_agy_channel(
+        "restart_channel_tests::resume_rebinds_the_running_agy_conversation_and_worktree_pg",
+        false,
+    );
+}
+
+#[test]
+fn resume_restores_an_agy_channel_without_a_screen_record_pg() {
+    resume_agy_channel(
+        "restart_channel_tests::resume_restores_an_agy_channel_without_a_screen_record_pg",
+        true,
+    );
+}
+
+fn resume_agy_channel(test: &str, unhosted: bool) {
     use crate::services::agy_acp::relay::{
         Action, Controller, Direction, Relay, launch::RelayLaunch,
     };
     use crate::services::session_resume::{ResumePreviousOptions, perform_resume_rebind};
     use crate::services::tui_o::writer::agy_delivery;
-    let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::resume_rebinds_the_running_agy_conversation_and_worktree_pg",
-    ) else {
+    let Some((rig, runtime)) = rig_child(test) else {
         return;
     };
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -1483,6 +1496,19 @@ fn resume_rebinds_the_running_agy_conversation_and_worktree_pg() {
             agy_delivery::recorded_conversation(&record).is_some()
         })
         .await;
+        let logical = node.key.rsplit_once(':').unwrap().1;
+        let resume = async |options: ResumePreviousOptions| {
+            perform_resume_rebind(
+                &node.pool, crate::services::discord::health::resume_ports(Some(&node.registry)),
+                &node.key, Some(provider.clone()), Some(channel()), logical, &options,
+            )
+            .await
+        };
+        let (own, conversation) = (own.to_str().unwrap(), "7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        if unhosted {
+            record.state = herdr::HostedState::Retired;
+            (record.location, record.expected) = (None, None);
+        }
         sqlx::query("UPDATE sessions SET cwd = $2, hosted_execution = $3 WHERE session_key = $1")
             .bind(&node.key)
             .bind(rotated.to_str().unwrap())
@@ -1491,15 +1517,9 @@ fn resume_rebinds_the_running_agy_conversation_and_worktree_pg() {
             .await
             .unwrap();
 
-        let logical = node.key.rsplit_once(':').unwrap().1;
-        let resumed = perform_resume_rebind(
-            &node.pool, crate::services::discord::health::resume_ports(Some(&node.registry)),
-            &node.key, Some(provider.clone()), Some(channel()), logical,
-            &ResumePreviousOptions::default(),
-        )
-        .await
-        .unwrap();
-        let (own, conversation) = (own.to_str().unwrap(), "7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        let resumed = resume(ResumePreviousOptions::default()).await.unwrap();
+        let other = Some("01234567-1234-4123-8123-0123456789ab".into());
+        assert!(resume(ResumePreviousOptions { session_id: other, cwd: None }).await.is_err());
         assert_eq!((resumed.target_cwd.as_str(), resumed.target_session_id.as_str()), (own, conversation));
         let cwd: String = sqlx::query_scalar("SELECT cwd FROM sessions WHERE session_key = $1")
             .bind(&node.key)
