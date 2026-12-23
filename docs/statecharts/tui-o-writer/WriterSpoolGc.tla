@@ -18,6 +18,7 @@ vars == <<bytes,base,through,owed,held,open,proof,prefix,retired,seal,rotated,gr
 \*   quiet   sources whose last spool write is seven days old
 \*   keyed   the held notice of "done" has its UUID
 \*   shut    units closed without a post, and "only" once its open turn was dropped
+\*   again   the unit whose post came back not found, until the ledger has sent it once more
 \*   wrong, leaked   a close of the source the log names last, a post of a quiet replaced one
 Ended == {"done", "only", "fork", "child"}
 Sources == Ended \cup {"live"}
@@ -44,9 +45,9 @@ Init == /\ bytes = [s \in Sources |-> CASE s = "done" -> 2
         /\ up = "run" /\ boots = IF Aging THEN 1 ELSE 2
         /\ \E k \in {k \in BOOLEAN : k \/ (Aging /\ held)} :
              x = [last |-> "live", view |-> "live", behind |-> FALSE, quiet |-> {}, keyed |-> k,
-                  shut |-> {}, binds |-> IF Aging THEN 2 ELSE 0, wrong |-> FALSE, leaked |-> FALSE]
+                  shut |-> {}, again |-> {}, binds |-> IF Aging THEN 2 ELSE 0, wrong |-> FALSE, leaked |-> FALSE]
 
-Queue == IF held THEN owed \ {"done"} ELSE owed
+Queue == (IF held THEN owed \ {"done"} ELSE owed) \cup x.again
 QueueEmpty == Queue = {} /\ seal # "spooled"
 Sealed(s) == IF GlobalUnsealed THEN open = {} ELSE Fault = "unsealed" \/ s \notin open
 Certified(s) == proof[s] = "end" \/ (ExtendProof /\ (s = "child" => prefix))
@@ -64,13 +65,20 @@ Collect(s) == /\ up = "run" /\ CanCollect(s)
 Retire(s) == /\ up = "run" /\ ~retired[s] /\ x.view # s /\ retired' = [retired EXCEPT ![s] = TRUE]
              /\ UNCHANGED <<bytes,base,through,owed,held,open,proof,prefix,seal,rotated,grown,posts,up,boots,x>>
 \* Both queued units come from "done". Once it is quiet they wait until the applied log says
-\* whether it is still the latest source.
-Postable == "unheld" \in Expiry \/ "done" \notin x.quiet \/ (~x.behind /\ x.view = "done")
-Deliver == /\ up = "run" /\ Postable
-           /\ \E u \in Queue : /\ owed' = owed \ {u}
-                               /\ posts' = [posts EXCEPT ![u] = @ + 1]
-           /\ x' = [x EXCEPT !.leaked = @ \/ ("done" \in x.quiet /\ x.last # "done")]
+\* whether it is still the latest source. The writer holds back only what is in its queue.
+Postable(u) == \/ "unheld" \in Expiry \/ "done" \notin x.quiet \/ u \notin owed
+               \/ (~x.behind /\ x.view = "done")
+Deliver == /\ up = "run"
+           /\ \E u \in IF x.again = {} THEN Queue ELSE x.again :
+                /\ Postable(u) /\ owed' = owed \ {u} /\ posts' = [posts EXCEPT ![u] = @ + 1]
+           /\ x' = [x EXCEPT !.again = {}, !.leaked = @ \/ ("done" \in x.quiet /\ x.last # "done")]
            /\ UNCHANGED <<bytes,base,through,held,open,proof,prefix,retired,seal,rotated,grown,up,boots>>
+\* A post that came back not found is sent once more, before the rest of the queue. The unit
+\* keeps its place until then. The mutant gives the place up.
+Miss == /\ up = "run" /\ x.again = {}
+        /\ \E u \in Queue : /\ Postable(u) /\ x' = [x EXCEPT !.again = {u}]
+                            /\ owed' = IF "forget" \in Expiry THEN owed \ {u} ELSE owed
+        /\ UNCHANGED <<bytes,base,through,held,open,proof,prefix,retired,seal,rotated,grown,posts,up,boots>>
 \* A row seven days old is refused, and one without a UUID cannot be admitted.
 Release == /\ up = "run" /\ held /\ x.keyed /\ "done" \notin x.quiet /\ held' = FALSE
            /\ UNCHANGED <<bytes,base,through,owed,open,proof,prefix,retired,seal,rotated,grown,posts,up,boots,x>>
@@ -121,7 +129,7 @@ Closes(s) == IF s # "done" THEN {}
              ELSE owed \ (IF "keyed" \in Expiry /\ held /\ ~x.keyed THEN {"done"} ELSE {})
 Shut(s, units) == /\ owed' = owed \ units /\ open' = open \ {s}
                   /\ held' = (held /\ "done" \notin units)
-                  /\ x' = [x EXCEPT !.shut = @ \cup units \cup (open \cap {s}),
+                  /\ x' = [x EXCEPT !.shut = @ \cup units \cup (open \cap {s}), !.again = @ \ units,
                                     !.wrong = @ \/ x.last \in {s, "wait"}]
                   /\ UNCHANGED <<bytes,base,through,proof,prefix,retired,seal,rotated,grown,posts,up,boots>>
 Expire(s) == /\ up = "run" /\ s \in x.quiet /\ x.view # s /\ ("stale" \in Expiry \/ ~x.behind)
@@ -143,7 +151,7 @@ Opens(s) == IF bytes[s] > 0 THEN base[s] < through[s]
 Restart == /\ boots > 0 /\ boots' = boots - 1
            /\ up' = IF \A s \in Ended : Opens(s) THEN "run" ELSE "halt"
            /\ owed' = {u \in Replayed \ x.shut : posts[u] = 0} \cup (IF held THEN {"done"} ELSE {})
-           /\ x' = [x EXCEPT !.behind = Aging]
+           /\ x' = [x EXCEPT !.behind = Aging, !.again = @ \ x.shut]
            /\ open' = (IF bytes["only"] > 0 THEN {"only"} ELSE {})
                       \cup (IF seal = "unread" THEN {"live"} ELSE {})
            /\ prefix' \in {TRUE, Aging}
@@ -153,7 +161,7 @@ Restart == /\ boots > 0 /\ boots' = boots - 1
            /\ UNCHANGED <<bytes,base,through,held,retired,seal,rotated,grown,posts>>
 
 Step == \/ \E s \in Ended : Collect(s) \/ Retire(s)
-        \/ Deliver \/ Release \/ SpoolSeal \/ PostSeal \/ Clear \/ Halt \/ Grow \/ Restart
+        \/ Deliver \/ Miss \/ Release \/ SpoolSeal \/ PostSeal \/ Clear \/ Halt \/ Grow \/ Restart
         \/ Bind \/ Resolve \/ Follow \/ CloseRow \/ Key
         \/ \E s \in {"done", "only"} : Quiet(s) \/ Expire(s)
 Next == Step \/ UNCHANGED vars

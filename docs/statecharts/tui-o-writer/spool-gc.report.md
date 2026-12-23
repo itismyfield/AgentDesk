@@ -2,6 +2,7 @@
 
 코드 SHA: 수정 전 `2c2b2332da33d0ead5070e2326eb42d0b5754d6a`, 수정 후 `234f7cfdd3f1675a181a42a61ea420d2ef7ef53d`.
 7일 만료(#10394)의 코드 SHA: 수정 전 `181d01422ba627ced0bbe37ac4465af8d20d7929`, 수정 후 `b858c5811c7a5d38a2a6cc0b0de115ac87248931`.
+재전송을 기다리는 글의 7일 만료(#10394)의 코드 SHA: 수정 전 `221f90710090fbb7a1a4a5318a73a627cbc0f43a`, 수정 후 `c25ec1f02f95e5fb6b7a689a1c1959a4613b1ed0`.
 
 채널의 출력 사본(spool)은 64 MiB 조각으로 쌓이고 1 GiB에서 새 기록을 거절한다.
 수정 전에는 끝난 원본도 마지막 조각을 하나씩 남겼고, 봉인되지 않은 문장이 하나라도 있으면
@@ -30,6 +31,7 @@
 | `Bind`, `Resolve`, `Follow` | 바인딩 로그의 커밋과 `writer/rotation.rs`의 `follow`. 아직 이름 없는 `Pending` 앞에서 멈춘다. |
 | `Quiet` | `store/spool.rs`의 `retained_spools`가 주는 마지막 기록 시각에 `SPOOL_RETENTION`을 더한 시각이 지남 |
 | `Postable` | `writer/rotation/spool_retention.rs`의 `expire_turns`. 적용하지 않은 바인딩이 있으면 7일이 지난 원본을 `Err`로 돌려주고, `expire_sources`가 그 원본의 글만 보류한다. |
+| `Miss` | `writer/actor.rs`의 `deliver_owed`. 보낸 글이 채널에 없다고 확인되면 `writer/local_retry.rs`의 `retry_local_with_boot_hold`가 한 번 더 보낼 때까지 대기열에 그대로 둔다. `Postable`과 `Expire`는 대기열에 있는 글만 본다. |
 | `Expire`, `Shut` | `writer/actor/expiry.rs`의 `expire_sources`. `retention_caught_up`과 `historical`을 모두 만족하는 원본의 알림(`Settled::Retention`), 본문(`output_expired`), 열린 턴을 닫는다. `expire_turns`가 바인딩 위치를 한 번만 읽어, 보류와 만료 가운데 정확히 하나를 고른다. |
 | `Release`의 7일 조건 | `writer/input_notices/admission.rs`. 7일이 지난 행은 게시만 거절한다. |
 | `Key` | `store/ledger/input_notices/settlement.rs`의 `apply`. 늦게 온 UUID도 이미 닫힌 기록을 따른다. |
@@ -55,6 +57,7 @@
 | `ExpireKeyed` | UUID가 없는 알림은 닫지 못함 | 없음 | `QuietEndedFreed` |
 | `ExpireRow` | 행의 나이만 보고 알림을 닫음 | `LatestNeverExpires` | 없음 |
 | `ExpireReopen` | 늦게 온 UUID가 닫힌 알림을 되살림 | `ExpiredStaysClosed` | 없음 |
+| `ExpireForget` | 재전송을 기다리는 글을 대기열에서 뺌 | `QuietEndedNeverPosts` | 없음 |
 
 `LatestNeverExpires`는 바인딩 로그가 마지막으로 가리키는 원본을 닫지 않는지 본다. 아직 이름 없는 `Pending`이 마지막이면
 어느 원본도 닫지 않아야 한다. `QuietEndedNeverPosts`는 7일이 지난 끝난 원본의 글이 게시되지 않는지, `QuietEndedFreed`는
@@ -65,7 +68,7 @@
 읽어야 하고, 그 파일이 없어지면 채널이 멈춘다. `NoDuplicatePost`는 재시작을 두 번까지 넣고
 각 단위가 한 번만 게시되는지 본다.
 
-TLC 1.7.4, `scripts/ci/statecharts_tlc.py`, 이 모델의 구성만: **17/17 일치, 미완료 0, STEP_RC=0**.
+TLC 1.7.4, `scripts/ci/statecharts_tlc.py`, 이 모델의 구성만: **18/18 일치, 미완료 0, STEP_RC=0**.
 
 모델 밖의 한계:
 
@@ -80,7 +83,8 @@ TLC 1.7.4, `scripts/ci/statecharts_tlc.py`, 이 모델의 구성만: **17/17 일
 - 모델은 만료 판정과 장부 기록을 한 단계로 본다. 제품은 폴마다 판정한 직후 기록하므로, 그 사이에 커밋된 바인딩은
   만료보다 나중에 일어난 일로 처리된다.
 - 바인딩 기록이 손상되어 최신 원본을 알 수 없으면 제품은 만료도 회수도 하지 않고 종전처럼 게시한다. 모델은 이 상태를 다루지 않는다.
-- 보류된 글이 이미 재전송을 기다리던 글이면, 바인딩이 적용될 때까지 채널의 다른 글도 함께 기다린다. 모델은 이 순서를 다루지 않는다.
+- 보류된 글이 이미 재전송을 기다리던 글이면, 바인딩이 적용될 때까지 채널의 다른 글도 함께 기다린다. 모델은 `done`의 글 사이에서만 이 순서를 다룬다.
+- 다시 보낸 글도 채널에 없다고 확인되면 제품은 경보를 올리고 그 글을 끝낸다. 모델은 다시 보낸 글이 게시되는 경우만 다룬다.
 - 조각 경계, 파일 지문, 정산 증명의 형식은 Rust 시험이 확인한다.
 
 [모델](WriterSpoolGc.tla)
