@@ -8,9 +8,10 @@ export const decisionFixture = (patch: Partial<Decision> = {}): Decision => ({
   created_at: "2026-12-22T00:00:00Z",
   lifecycle: "open",
   selectable: true,
+  multiple: false,
   options: [
-    { ordinal: 1, label: "전부 끄기", detail: "- 고르면: 링크만 보여요.", recommendation_percent: 92 },
-    { ordinal: 2, label: "그대로 두기", detail: "- 고르면: 바뀌지 않아요.", recommendation_percent: null },
+    { ordinal: 1, label: "전부 끄기", detail: "- 고르면: 링크만 보여요.", recommendation_percent: 92, recommended: false },
+    { ordinal: 2, label: "그대로 두기", detail: "- 고르면: 바뀌지 않아요.", recommendation_percent: null, recommended: false },
   ],
   selection: null,
   delivery: null,

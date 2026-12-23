@@ -185,7 +185,7 @@ mod tests {
         // Now demonstrate frame delivery through the sink (any relay against
         // the same sink/binding is equivalent at the sink layer).
         let probe = spawn_stream_relay(m.clone(), sink_trait.clone());
-        assert!(probe.try_send_frame("frame-1".into()));
+        assert!(probe.producer().try_send_frame("frame-1".into()));
         for _ in 0..200 {
             if sink_arc.frames_for(&m.expected_session_name) >= 1 {
                 break;

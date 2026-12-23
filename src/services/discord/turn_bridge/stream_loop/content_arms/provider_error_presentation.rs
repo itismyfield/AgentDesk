@@ -1,6 +1,6 @@
 use crate::services::discord::formatting::{owner_error_response, provider_error_detail};
 use crate::services::turn_summary_line::{
-    PROVIDER_FAILURE_SUMMARY, codex_quota_code, quota_summary,
+    PROVIDER_FAILURE_SUMMARY, explicit_account_limit, quota_summary,
 };
 use chrono::{DateTime, Utc};
 
@@ -24,7 +24,7 @@ pub(super) fn provider_error_presentation(
         || combined.contains("context window")
         || combined.contains("token limit");
     let detail = provider_error_detail(message, stderr);
-    if prompt_too_long && !codex_quota_code(provider_name, &combined) {
+    if prompt_too_long && !explicit_account_limit(provider_name, &combined) {
         return ProviderErrorPresentation::PromptTooLong(
             super::super::super::response_delivery::prompt_too_long_guidance(&detail),
         );
@@ -133,11 +133,23 @@ mod tests {
                 "",
                 Some(("Codex", None)),
             ),
+            (
+                ProviderKind::Claude,
+                "You've hit your 5-hour usage limit · resets 7pm (Asia/Seoul)",
+                "",
+                Some(("Claude", Some("2026-12-04 19:00:00 KST"))),
+            ),
             (ProviderKind::Claude, "request failed", "", None),
             (
                 ProviderKind::Claude,
                 "API Error: Server is temporarily limiting requests (not your usage limit) · The usage limit has been reached",
                 "",
+                Some(("Claude", None)),
+            ),
+            (
+                ProviderKind::Claude,
+                "HTTP 429: Server is temporarily limiting requests (not your usage limit)",
+                "rate_limit_error",
                 None,
             ),
             (ProviderKind::Antigravity, "HTTP 429", "", None),
@@ -165,7 +177,16 @@ mod tests {
                     assert!(!summary.contains("재설정 시각"), "{response}");
                     assert!(!summary.contains("KST"), "{response}");
                 }
-                assert!(!summary.contains("다시 시도"), "{response}");
+                assert_eq!(
+                    summary.contains("다시 시도"),
+                    name == "Claude",
+                    "{response}"
+                );
+                assert_eq!(
+                    summary.contains("계정으로 전환"),
+                    name == "Claude",
+                    "{response}"
+                );
                 assert!(!summary.contains("!clear"), "{response}");
             } else {
                 assert_eq!(
@@ -176,6 +197,75 @@ mod tests {
                     "{response}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn claude_failed_result_distinguishes_account_limits_from_transport_failures() {
+        use crate::services::agent_protocol::StreamMessage;
+        use crate::services::session_backend::{StreamLineState, parse_stream_message_with_state};
+
+        for (raw, limited) in [
+            (
+                "API Error: 429 rate_limit_error: your organization's rate limit was exceeded",
+                true,
+            ),
+            (
+                "API Error: quota_exceeded: account token limit reached",
+                true,
+            ),
+            ("quota_exceeded", true),
+            ("API Error: weekly limit reached", true),
+            (
+                "You have reached your specified API usage limits. You will regain access on 2026-12-31 at 00:00 UTC.",
+                true,
+            ),
+            ("You've hit your Opus usage limit", true),
+            ("RESOURCE_EXHAUSTED", true),
+            ("The proxy exceeded the rate limit", false),
+            (
+                "Usage limit lookup timed out: retry deadline exceeded",
+                false,
+            ),
+            (
+                "You haven't reached your usage limit; the server is busy",
+                false,
+            ),
+            ("Could not fetch usage limits: service unavailable", false),
+            ("HTTP 429 Too Many Requests", false),
+            ("API connection timed out", false),
+        ] {
+            let row = serde_json::json!({"type":"result","is_error":true,"errors":[],"result":raw});
+            let Some(StreamMessage::Error {
+                message, stderr, ..
+            }) = parse_stream_message_with_state(&row, &StreamLineState::new())
+            else {
+                panic!("expected error")
+            };
+            if limited {
+                assert!(
+                    super::super::super::provider_recovery::profile_retry_eligible(
+                        1, false, "", &message, &stderr
+                    ),
+                    "{raw}"
+                );
+                assert!(super::explicit_account_limit("Claude", raw), "{raw}");
+            }
+            let ProviderErrorPresentation::Failure(notice) =
+                provider_error_presentation("Claude", &message, &stderr, Utc::now())
+            else {
+                panic!("expected notice")
+            };
+            let (summary, detail) = notice.split_once("||**상세**").unwrap();
+            assert_eq!(
+                summary.contains("Claude 계정 사용량 한도"),
+                limited,
+                "{raw}"
+            );
+            assert_eq!(summary.contains("재설정된 뒤 다시 시도"), limited, "{raw}");
+            assert_eq!(summary.contains("계정으로 전환"), limited, "{raw}");
+            assert_eq!(summary.contains("!clear"), !limited, "{raw}");
+            assert!(detail.contains(raw));
         }
     }
 

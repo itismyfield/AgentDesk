@@ -90,7 +90,7 @@ impl Fixture {
             &identity,
         )
         .unwrap();
-        store::put(&self.pool, &bundle).await.unwrap()
+        store::put_checked(&self.pool, &bundle).await.unwrap()
     }
     pub async fn finish(self) {
         self.pool.close().await;
