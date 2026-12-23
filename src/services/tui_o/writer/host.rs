@@ -55,6 +55,9 @@ pub trait HostIo: Send + Sync + 'static {
     type Lease: DeliveryLease + 'static;
     type Alarms: AlarmSink + Clone + 'static;
     type Bindings: BindingEvents;
+    fn presence_due(&self) -> impl FnMut() -> bool + Send + 'static {
+        || true
+    }
     /// Resolves once the gateway's HTTP client and the bot's own id are known.
     fn port(&self) -> impl Future<Output = Arc<Self::Port>> + Send;
     fn port_for(
