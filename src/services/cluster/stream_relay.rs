@@ -94,8 +94,6 @@ pub struct RelayMetrics {
     pub dropped_frames: AtomicU64,
     pub sink_errors: AtomicU64,
     last_delivered_sequence_plus_one: AtomicU64,
-    last_terminal_committed_sequence_plus_one: AtomicU64,
-    last_terminal_skipped_sequence_plus_one: AtomicU64,
     last_dropped_sequence_plus_one: AtomicU64,
     last_sink_error_sequence_plus_one: AtomicU64,
     /// #3041 P1-3 R5: bounded ring of recently-resolved per-sequence terminal
@@ -118,14 +116,6 @@ impl RelayMetrics {
             sink_errors: self.sink_errors.load(Ordering::Acquire),
             last_delivered_sequence: decode_sequence_marker(
                 self.last_delivered_sequence_plus_one
-                    .load(Ordering::Acquire),
-            ),
-            last_terminal_committed_sequence: decode_sequence_marker(
-                self.last_terminal_committed_sequence_plus_one
-                    .load(Ordering::Acquire),
-            ),
-            last_terminal_skipped_sequence: decode_sequence_marker(
-                self.last_terminal_skipped_sequence_plus_one
                     .load(Ordering::Acquire),
             ),
             last_dropped_sequence: decode_sequence_marker(
@@ -187,8 +177,6 @@ pub struct RelayMetricsSnapshot {
     pub dropped_frames: u64,
     pub sink_errors: u64,
     pub last_delivered_sequence: Option<u64>,
-    pub last_terminal_committed_sequence: Option<u64>,
-    pub last_terminal_skipped_sequence: Option<u64>,
     pub last_dropped_sequence: Option<u64>,
     pub last_sink_error_sequence: Option<u64>,
 }
@@ -313,9 +301,8 @@ impl RelayProducer {
         !self.shutdown.load(Ordering::Acquire)
     }
 
-    /// Non-blocking enqueue. See [`StreamRelayHandle::try_send_frame`] for
-    /// the contract (drop-on-full, returns `false` only when the relay task
-    /// has exited). Callers in production must always go through this entry
+    /// Non-blocking enqueue: a full queue drops its oldest frame, and `false`
+    /// means the relay task has exited. Callers in production must always go through this entry
     /// point — the producer registry hands out clones of this struct.
     pub fn try_send_frame(&self, payload: String) -> bool {
         self.try_send_frame_with_sequence(payload).is_alive()
@@ -519,11 +506,6 @@ impl StreamRelayHandle {
         &self.matched
     }
 
-    #[allow(dead_code)] // diagnostic accessor; exercised only by #[cfg(test)] tests
-    pub fn metrics(&self) -> &Arc<RelayMetrics> {
-        &self.metrics
-    }
-
     /// Return a clonable [`RelayProducer`] sharing the relay's underlying
     /// queue and atomics. Used by E5 (#2412) to expose `try_send_frame` to
     /// the production tmux frame producer via
@@ -536,38 +518,6 @@ impl StreamRelayHandle {
             metrics: self.metrics.clone(),
             sequence: self.sequence.clone(),
         }
-    }
-
-    /// Non-blocking enqueue. If the queue is full, the oldest queued frame
-    /// is dropped (we drain one then enqueue) and the dropped counter
-    /// increments. Returns `false` only if the relay task has already exited
-    /// — the upstream caller should then treat the relay as dead.
-    #[allow(dead_code)] // handle-side sender; exercised only by #[cfg(test)] tests (prod uses RelayProducer)
-    pub fn try_send_frame(&self, payload: String) -> bool {
-        self.try_send_frame_with_sequence(payload).is_alive()
-    }
-
-    /// Test/diagnostic variant of [`Self::try_send_frame`] that exposes the
-    /// assigned sequence for delivery-ack logic.
-    #[allow(dead_code)] // test/diagnostic sender; exercised only by #[cfg(test)] tests
-    pub fn try_send_frame_with_sequence(&self, payload: String) -> RelaySendOutcome {
-        try_send_frame_inner(
-            &self.matched,
-            &self.queue,
-            &self.shutdown,
-            &self.metrics,
-            &self.sequence,
-            RelayFrameRequest {
-                payload,
-                terminal: None,
-                identity: None,
-                range: None,
-                generation: None,
-                stamp: None,
-                span: None,
-                read_source: None,
-            },
-        )
     }
 
     /// Test helper: synchronously check whether the underlying relay task is
@@ -737,16 +687,10 @@ async fn deliver_frame(
                 .fetch_max(encode_sequence_marker(frame.sequence), Ordering::AcqRel);
             if outcome.terminal_delivered() {
                 metrics.terminal_commits.fetch_add(1, Ordering::AcqRel);
-                metrics
-                    .last_terminal_committed_sequence_plus_one
-                    .fetch_max(encode_sequence_marker(frame.sequence), Ordering::AcqRel);
                 metrics.record_terminal_outcome(frame.sequence, DeliveryOutcome::Delivered);
             }
             if let Some((committed_to, persistence_recorded)) = outcome.terminal_fresh_delivered() {
                 metrics.terminal_commits.fetch_add(1, Ordering::AcqRel);
-                metrics
-                    .last_terminal_committed_sequence_plus_one
-                    .fetch_max(encode_sequence_marker(frame.sequence), Ordering::AcqRel);
                 metrics.record_terminal_outcome(
                     frame.sequence,
                     DeliveryOutcome::FreshDelivered {
@@ -757,9 +701,6 @@ async fn deliver_frame(
             }
             if outcome.terminal_not_delivered() {
                 metrics.terminal_skips.fetch_add(1, Ordering::AcqRel);
-                metrics
-                    .last_terminal_skipped_sequence_plus_one
-                    .fetch_max(encode_sequence_marker(frame.sequence), Ordering::AcqRel);
                 metrics.record_terminal_outcome(frame.sequence, DeliveryOutcome::NotDelivered);
             }
             if outcome.terminal_unknown() {
@@ -789,6 +730,20 @@ mod tests {
     use crate::services::provider::ProviderKind;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    impl StreamRelayHandle {
+        fn metrics(&self) -> &Arc<RelayMetrics> {
+            &self.metrics
+        }
+
+        fn try_send_frame(&self, payload: String) -> bool {
+            self.producer().try_send_frame(payload)
+        }
+
+        fn try_send_frame_with_sequence(&self, payload: String) -> RelaySendOutcome {
+            self.producer().try_send_frame_with_sequence(payload)
+        }
+    }
 
     /// Captures every delivered frame in memory. The Mutex is fine here —
     /// each test spawns its own sink and the relay only emits one frame at

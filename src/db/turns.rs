@@ -131,7 +131,6 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
         session_key.as_deref(),
         None,
         thread_id.as_deref(),
-        dispatch_id.as_deref(),
         Some(channel_id),
     )
     .await;
