@@ -61,7 +61,8 @@ impl<'a> FooterViewWriter<'a> {
         channel_id: ChannelId,
         edit: &registry::CompletionFooterEdit,
     ) -> Result<(), String> {
-        self.edit_channel_message(channel_id, edit.message_id, &edit.text, edit.carries_body).await
+        self.edit_channel_message(channel_id, edit.message_id, &edit.text, edit.carries_body)
+            .await
     }
 
     async fn edit_channel_message(
@@ -276,8 +277,7 @@ pub(in crate::services::discord) async fn note_turn_completed_footer(
     ))
     .await;
     if let Some(edit) = plan.supersede_edit
-        && let Err(error) =
-            Box::pin(writer.edit_registered(channel_id, &edit)).await
+        && let Err(error) = Box::pin(writer.edit_registered(channel_id, &edit)).await
     {
         tracing::warn!(
             "[footer_view_reconciler] failed to supersede completion footer message {} in channel {} from {}: {}",
@@ -381,9 +381,7 @@ pub(in crate::services::discord) async fn note_background_refresh_due(
     if !registry::completion_footer_edit_still_registered(channel_id, &edit) {
         return false;
     }
-    let edited = match Box::pin(writer.edit_registered(channel_id, &edit))
-    .await
-    {
+    let edited = match Box::pin(writer.edit_registered(channel_id, &edit)).await {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!(
@@ -422,7 +420,14 @@ pub(in crate::services::discord) async fn note_footer_suppressed_for_tui_mirror(
     else {
         return true;
     };
-    match Box::pin(writer.edit_channel_message(channel_id, msg_id, &finalized, !finalized.trim().is_empty())).await {
+    match Box::pin(writer.edit_channel_message(
+        channel_id,
+        msg_id,
+        &finalized,
+        !finalized.trim().is_empty(),
+    ))
+    .await
+    {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!(
