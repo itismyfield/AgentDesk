@@ -87,12 +87,16 @@ async fn dispatched_row_is_reclaimed_by_sweep_pg() {
         .unwrap();
     let cutoff = now - Duration::minutes(30);
     assert_eq!(
-        SettlementPhase::Dispatched.stale(&pool, cutoff, 10).await.unwrap(),
+        SettlementPhase::Dispatched
+            .stale(&pool, cutoff, 10)
+            .await
+            .unwrap(),
         vec![id]
     );
     let mut transaction = pool.begin().await.unwrap();
     assert!(
-        SettlementPhase::Dispatched.settle(&mut transaction, id, cutoff, now - Duration::seconds(30))
+        SettlementPhase::Dispatched
+            .settle(&mut transaction, id, cutoff, now - Duration::seconds(30))
             .await
             .unwrap()
     );
