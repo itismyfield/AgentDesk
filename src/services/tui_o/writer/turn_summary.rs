@@ -17,7 +17,7 @@ use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
 use crate::services::turn_summary_line::{
-    Footer, Model, Outcome, codex_terminal_notice, quota, render,
+    Footer, Model, Outcome, codex_terminal_notice, quota, recovery, render,
 };
 
 pub const TURN_SUMMARY_OPEN: &str = "turn_summary_open";
@@ -423,6 +423,18 @@ impl TurnSummaryRun {
             .map(|(used, window)| {
                 ((used.min(u128::from(window)) * 100) / u128::from(window)) as u8
             });
+        let restored_pairs = turn.started.and_then(|started| {
+            recovery::for_turn(
+                match self.provider {
+                    ShadowProvider::Claude => "claude",
+                    ShadowProvider::Codex => "codex",
+                    ShadowProvider::Antigravity => return None,
+                },
+                self.channel,
+                started,
+                &key.native_key,
+            )
+        });
         key.kind = UnitKind::Tool;
         key.native_key.push_str(TURN_SUMMARY_SUFFIX);
         let completed = outcome == Outcome::Completed;
@@ -467,22 +479,26 @@ impl TurnSummaryRun {
                 snapshot.model_between(turn.started.zip(ended))
             })
         };
+        let mut payload = render(
+            outcome,
+            Footer {
+                elapsed_ms: elapsed,
+                started: turn.started,
+                ended,
+                model,
+                context_pct: percent,
+                quota,
+            },
+        );
+        if let Some(pairs) = restored_pairs {
+            payload.push_str(&format!("\n-# (최근 대화 {pairs}개를 읽어들였습니다)"));
+        }
         vec![Derived::Piece(PieceWork {
             tool_card_members: Vec::new(),
             output_origin: None,
             unit_key: key,
             index: 0,
-            payload: render(
-                outcome,
-                Footer {
-                    elapsed_ms: elapsed,
-                    started: turn.started,
-                    ended,
-                    model,
-                    context_pct: percent,
-                    quota,
-                },
-            ),
+            payload,
             notice_origin: None,
             reply: None,
         })]

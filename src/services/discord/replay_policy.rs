@@ -187,7 +187,6 @@ pub async fn hand_over<F: std::future::Future>(
         .await
 }
 
-#[cfg(unix)]
 pub fn has_continuation() -> bool {
     CONTINUATION
         .try_with(|slot| slot.borrow().permit.is_some())
