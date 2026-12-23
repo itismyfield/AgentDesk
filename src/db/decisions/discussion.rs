@@ -50,7 +50,9 @@ pub async fn moderated(
     id: Uuid,
     error: Option<&str>,
     refused: bool,
+    showed_scores: bool,
 ) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE decision_publications
          SET moderation_tried_at = CASE WHEN $3 THEN NOW() END, moderation_error = $2,
@@ -60,9 +62,19 @@ pub async fn moderated(
     .bind(id)
     .bind(error)
     .bind(refused)
-    .execute(pool)
-    .await
-    .map(drop)
+    .execute(&mut *tx)
+    .await?;
+    if error.is_none() && !showed_scores {
+        sqlx::query(
+            "UPDATE decision_publications SET moderated_at = NULL WHERE request_id = $1
+             AND EXISTS (SELECT 1 FROM decision_options WHERE request_id = $1
+                         AND recommendation_percent IS NOT NULL)",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
 }
 
 pub async fn reopen_moderation(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {

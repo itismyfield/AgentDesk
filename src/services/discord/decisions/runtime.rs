@@ -10,7 +10,7 @@ use crate::db::decisions::requests::RequestRow;
 use crate::services::discord::{Error, SharedData};
 use crate::services::provider::ProviderKind;
 
-pub(super) use crate::db::decisions::requests::PUBLICATION_LOCK as LOCK;
+pub(super) const LOCK: &str = "decision_publication";
 
 pub(super) static WAKE: Notify = Notify::const_new();
 

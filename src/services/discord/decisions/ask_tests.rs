@@ -54,7 +54,10 @@ fn decision_recommendation_rounds_to_a_hundred_in_option_order() {
         ([0.33, 0.33, 0.33], [34, 33, 33]),
         ([0.0, 0.0, 1.0], [0, 0, 100]),
     ] {
-        let weights = (1..).zip(weights).map(|(i, p)| (format!("o{i}"), p)).collect();
+        let weights = (1..)
+            .zip(weights)
+            .map(|(i, p)| (format!("o{i}"), p))
+            .collect();
         assert_eq!(recommendation::percentages(&weights), expected);
     }
 }
@@ -71,7 +74,7 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     let body = json!({"agent_id": "a", "target": {"channel_id": "7"}, "ref": "r", "title": "t",
         "options": [{"label": "Proceed"}, {"label": "Pause"}]});
     let ask: Ask = serde_json::from_value(body).unwrap();
-    let (id, created, initial) = store(&pool, &ask, scope, capability, None).await.unwrap();
+    let (id, created, initial) = store(&pool, &ask, scope, capability).await.unwrap();
     assert!(created);
     assert_eq!(initial.publication, PublicationState::Pending);
 
@@ -85,7 +88,7 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
             .await
             .unwrap()
     );
-    let (same, created, posting) = store(&pool, &ask, scope, capability, None).await.unwrap();
+    let (same, created, posting) = store(&pool, &ask, scope, capability).await.unwrap();
     assert_eq!((same, created), (id, false));
     assert_eq!(posting.publication, PublicationState::Posting);
     assert!(matches!(
@@ -110,7 +113,7 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
             .await
             .unwrap()
     );
-    let (_, _, settled) = store(&pool, &ask, scope, capability, None).await.unwrap();
+    let (_, _, settled) = store(&pool, &ask, scope, capability).await.unwrap();
     let shown = requests::load_owned(&pool, id, capability)
         .await
         .unwrap()
@@ -132,7 +135,7 @@ async fn decision_ask_stored_before_record_only_is_still_the_same_request_pg() {
     let body = json!({"agent_id": "a", "target": {"channel_id": "7"}, "ref": "r", "title": "t",
         "options": [{"label": "Proceed"}, {"label": "Pause"}]});
     let ask: Ask = serde_json::from_value(body.clone()).unwrap();
-    let (id, ..) = store(&pool, &ask, scope, capability, None).await.unwrap();
+    let (id, ..) = store(&pool, &ask, scope, capability).await.unwrap();
     let before = json!(["a", 7, "r", "t", "", ask.stored_options().unwrap()]);
     sqlx::query("UPDATE decision_requests SET payload_sha256 = $1")
         .bind(hex::encode(Sha256::digest(before.to_string().as_bytes())))
@@ -140,13 +143,13 @@ async fn decision_ask_stored_before_record_only_is_still_the_same_request_pg() {
         .await
         .unwrap();
 
-    let (same, created, _) = store(&pool, &ask, scope, capability, None).await.unwrap();
+    let (same, created, _) = store(&pool, &ask, scope, capability).await.unwrap();
     assert_eq!((same, created), (id, false));
     let mut record_only = body;
     record_only["record_only"] = json!(true);
     let record_only: Ask = serde_json::from_value(record_only).unwrap();
     assert!(matches!(
-        store(&pool, &record_only, scope, capability, None).await,
+        store(&pool, &record_only, scope, capability).await,
         Err(AskError::Conflict)
     ));
     pool.close().await;
@@ -323,7 +326,11 @@ mod forum {
         Json(result)
     }
 
-    async fn edit_starter(State(mock): State<Mock>, Path(target): Path<(u64, u64)>, Json(body): Json<Value>) -> Response {
+    async fn edit_starter(
+        State(mock): State<Mock>,
+        Path(target): Path<(u64, u64)>,
+        Json(body): Json<Value>,
+    ) -> Response {
         let mut forum = mock.lock().unwrap();
         let clears = body.get("content").is_some_and(Value::is_null);
         if body["flags"] == 1 << 15 && !forum.messages[0].2.is_empty() && !clears {
@@ -503,7 +510,7 @@ mod forum {
                 body[key] = value.clone();
             }
             let ask: Ask = serde_json::from_value(body).unwrap();
-            let stored = super::super::store(&self.pool, &ask, (CHANNEL, CHILD), CAPABILITY, None).await;
+            let stored = super::super::store(&self.pool, &ask, (CHANNEL, CHILD), CAPABILITY).await;
             stored.unwrap().0
         }
 
@@ -615,10 +622,34 @@ mod forum {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_retries_recommendation_and_projects_same_closed_post_pg() {
+        use crate::services::decision_gate::DecisionGate;
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use axum::body::{Body, to_bytes};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Notify;
-        use crate::services::decision_gate::DecisionGate;
+        use tower::ServiceExt;
+
+        const PROBE: &str = "ADK_TEST_FORUM_RECOMMENDATION_RETRY";
+        if std::env::var_os(PROBE).is_none() {
+            let name = format!(
+                "{}::decision_retries_recommendation_and_projects_same_closed_post_pg",
+                module_path!()
+            );
+            let (_, name) = name.split_once("::").unwrap();
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .env(PROBE, "1")
+                .args([name, "--exact", "--nocapture"])
+                .kill_on_drop(true);
+            let output = await_within(child.output(), WAIT_CAP * 3).await.unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
 
         #[derive(Default)]
         struct Scorer {
@@ -652,23 +683,63 @@ mod forum {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/v1beta/decisions", listener.local_addr().unwrap());
         let upstream = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let gate = Arc::new(DecisionGate::for_test(Default::default(), [Some("forum-test"), None], endpoint));
+        assert!(
+            DecisionGate::for_test(Default::default(), [Some("forum-test"), None], endpoint,)
+                .install_for_test()
+        );
         let body = json!({
-            "agent_id": "asker", "target": {"channel_id": CHILD.to_string()}, "ref": "r1",
+            "agent_id": "asker", "target": {"channel_id": CHANNEL.to_string()}, "ref": "r1",
             "record_only": true, "title": "배포", "context": "배경",
             "images": [{"file":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}],
             "options": [{"label": "진행", "key":"full", "detail":"전부 게시"},
                         {"label": "축소", "key":"part", "detail":"일부 게시"}],
         });
-        let ask: Ask = serde_json::from_value(body).unwrap();
-        let (id, created, initial) = await_within(
-            super::super::store(&rig.pool, &ask, (CHANNEL, CHILD), CAPABILITY, Some(&gate)),
-            WAIT_CAP,
-        ).await.unwrap();
-        assert!(created);
-        assert_eq!(initial.publication, PublicationState::Pending);
+        let ask: Ask = serde_json::from_value(body.clone()).unwrap();
+        let mut config = crate::config::Config::default();
+        config.server.host = "127.0.0.1".into();
+        config.data.dir = rig._root.path().join("data");
+        let api = crate::server::routes::api_router_with_pg(
+            config,
+            crate::eventbus::new_broadcast(),
+            Default::default(),
+            Some(rig.registry.clone()),
+            Some(rig.pool.clone()),
+        );
+        let capability = "ab".repeat(32);
+        let ask_http = |owner: Option<&str>| {
+            let mut request =
+                axum::http::Request::post("/decisions").header("content-type", "application/json");
+            if let Some(owner) = owner {
+                request = request.header("x-agentdesk-decision-owner", owner);
+            }
+            let mut request = request.body(Body::from(body.to_string())).unwrap();
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                "127.0.0.1:9".parse::<std::net::SocketAddr>().unwrap(),
+            ));
+            let api = api.clone();
+            async move {
+                let response = api.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+        for refused in [None, Some("invalid")] {
+            let (status, answer) = ask_http(refused).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        }
+        assert_eq!(scorer.calls.load(Ordering::SeqCst), 0);
+        let (status, initial) = await_within(ask_http(Some(&capability)), WAIT_CAP).await;
+        assert!(
+            matches!(status, StatusCode::CREATED | StatusCode::ACCEPTED),
+            "{initial}"
+        );
+        assert_eq!(initial["created"], true);
+        let id: Uuid = initial["request_id"].as_str().unwrap().parse().unwrap();
         await_within(scorer.retry.notified(), WAIT_CAP).await;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared).await.unwrap();
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
         let open = rig.read(id).await;
         assert_eq!(open.publication.publication, PublicationState::Disabled);
         assert_eq!(open.options, ask.stored_options().unwrap());
@@ -678,8 +749,13 @@ mod forum {
         assert_eq!(rig.mock.lock().unwrap().posts, 1);
 
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
-        assert_eq!(discussion::select(&chosen, &rig.shared).await.unwrap(), discussion::Selection::Recorded);
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared).await.unwrap();
+        assert_eq!(
+            discussion::select(&chosen, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
         let closed = rig.read(id).await;
         assert_eq!(closed.lifecycle, Lifecycle::Closed);
         assert_eq!(closed.selected_option, Some(2));
@@ -687,18 +763,27 @@ mod forum {
         let before = rig.mock.lock().unwrap().starter_edits;
 
         scorer.release.notify_one();
-        let updated = await_within(async {
-            loop {
-                let changed = super::super::runtime::WAKE.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                let request = rig.read(id).await;
-                if request.moderated_at.is_none() && request.options.iter().all(|o| o.recommendation_percent.is_some()) {
-                    break request;
+        let updated = await_within(
+            async {
+                loop {
+                    let changed = super::super::runtime::WAKE.notified();
+                    tokio::pin!(changed);
+                    changed.as_mut().enable();
+                    let request = rig.read(id).await;
+                    if request.moderated_at.is_none()
+                        && request
+                            .options
+                            .iter()
+                            .all(|o| o.recommendation_percent.is_some())
+                    {
+                        break request;
+                    }
+                    changed.await;
                 }
-                changed.await;
-            }
-        }, WAIT_CAP).await;
+            },
+            WAIT_CAP,
+        )
+        .await;
         let mut expected = ask.stored_options().unwrap();
         expected[0].recommendation_percent = Some(25);
         expected[1].recommendation_percent = Some(75);
@@ -709,10 +794,28 @@ mod forum {
         assert_eq!(updated.selected_option, closed.selected_option);
         assert_eq!(updated.selected_at, closed.selected_at);
         assert!(updated.moderated_at.is_none());
+        let mut finishing = closed;
+        finishing.moderated_at = None;
+        let ctx = rig.shared.http.cached_serenity_ctx.get().unwrap();
+        super::super::publication::project(
+            &rig.pool,
+            &*rig.registry,
+            &ctx.http,
+            &finishing,
+            serenity::UserId::new(OWNER),
+        )
+        .await
+        .unwrap();
+        assert!(rig.read(id).await.moderated_at.is_none());
 
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared).await.unwrap();
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
         let (text, disabled) = rig.starter();
-        assert!(text.contains("**1. 진행** · 추천 25%") && text.contains("**2. 축소** · 추천 75%"), "{text}");
+        assert!(
+            text.contains("**1. 진행** · 추천 25%") && text.contains("**2. 축소** · 추천 75%"),
+            "{text}"
+        );
         for part in ["배경", "전부 게시", "일부 게시", "선택: 2. 축소", "기록됨"] {
             assert!(text.contains(part), "{text}");
         }
@@ -723,14 +826,21 @@ mod forum {
             assert_eq!(forum.starter_edits, before + 1);
             assert_eq!(forum.last_edit_target, Some((800, 800)));
             assert!(forum.archived && forum.locked);
-            let handles: Vec<_> = forum.starter["components"][0]["components"].as_array().unwrap().iter()
-                .filter_map(|part| part["accessory"]["custom_id"].as_str().map(str::to_owned)).collect();
+            let handles: Vec<_> = forum.starter["components"][0]["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|part| part["accessory"]["custom_id"].as_str().map(str::to_owned))
+                .collect();
             assert_eq!(handles, open.button_handles);
         }
         assert!(rig.read(id).await.moderated_at.is_some());
-        let (same, created, publication) = super::super::store(&rig.pool, &ask, (CHANNEL, CHILD), CAPABILITY, Some(&gate)).await.unwrap();
-        assert_eq!((same, created), (id, false));
-        assert_eq!(publication, open.publication);
+        let (status, again) = ask_http(Some(&capability)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{again}");
+        assert_eq!(again["request_id"], initial["request_id"]);
+        assert_eq!(again["created"], false);
+        assert_eq!(again["forum_thread_id"], "800");
+        assert_eq!(again["forum_message_id"], "800");
         assert_eq!(scorer.calls.load(Ordering::SeqCst), 2);
         assert_eq!(rig.read(id).await.options, expected);
         upstream.abort();

@@ -137,15 +137,11 @@ pub async fn create_on_tx(
     Ok(Some(request_id))
 }
 
-pub const PUBLICATION_LOCK: &str = "decision_publication";
-
-pub async fn fill_recommendation(pool: &PgPool, id: Uuid, values: &[i16]) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
-        .bind(PUBLICATION_LOCK)
-        .bind(id.to_string())
-        .execute(&mut *tx)
-        .await?;
+pub async fn fill_recommendation(
+    pool: &PgPool,
+    id: Uuid,
+    values: &[i16],
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "WITH filled AS (
             UPDATE decision_options o SET recommendation_percent = p.value
@@ -153,13 +149,13 @@ pub async fn fill_recommendation(pool: &PgPool, id: Uuid, values: &[i16]) -> Res
             WHERE o.request_id = $1 AND o.ordinal = p.ordinal AND o.recommendation_percent IS NULL
             RETURNING o.request_id)
          UPDATE decision_publications SET moderated_at = NULL
-         WHERE request_id IN (SELECT request_id FROM filled) AND moderated_at IS NOT NULL",
+         WHERE request_id IN (SELECT request_id FROM filled)",
     )
     .bind(id)
     .bind(values)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await
+    .execute(pool)
+    .await
+    .map(drop)
 }
 
 #[derive(sqlx::FromRow)]
