@@ -22,6 +22,15 @@ def fixture_json(root,relative,value):
     path.write_text(json.dumps(value));path.chmod(0o600)
 
 
+def keeper_fixture(test, root, record):
+    from scripts.dev_instance import keeper
+    owner = {'state': 'RUNNING', 'nonce': record['nonce'], 'root': str(root), 'purpose': 'gateway', 'sockets': {}}
+    fixture_json(root, keeper.OWNER_FILE, owner)
+    stub = mock.patch.object(keeper, 'request', autospec=True, return_value=owner)
+    test.addCleanup(stub.stop)
+    return stub.start()
+
+
 def lifecycle_fixture(channel, mid, provider, ids, prompt):
     sent = dict(id=mid, channel_id=channel, author={'id': ids['notify_bot_token']}, content=prompt,
                 reactions=[{'count': 1, 'emoji': {'name': '✅', 'id': None}}])
@@ -57,7 +66,7 @@ class DriverTests(unittest.TestCase):
                        'port':self.manifest['api']['port'],'binary_sha256':'a'*64,
                        'live_ready':True,'verified':True,'identities':self.observed}
         self.write_record()
-        fixture_json(self.root, 'runtime/resources-owner.json', {'sockets':{}})
+        self.keeper = keeper_fixture(self, self.root, self.record)
         self.reads = []
         self.claude_transcripts = []
         def transcripts(url, deadline, **options):
@@ -92,6 +101,42 @@ class DriverTests(unittest.TestCase):
         driver, _, _ = self.modules()
         return driver.run(self.fixture.base,self.root.name,'claude',10,
                           identity_request=self.request, **kwargs)
+
+    def test_second_admission_requires_fresh_keeper_witness_for_new_pane_socket(self):
+        import os
+        import socket
+        _, gate, _ = self.modules()
+        def admit():
+            return gate.admit(self.fixture.base, self.root.name, time.monotonic() + 10, request=self.request)
+
+        self.assertEqual(admit().observed, self.observed)
+        pane = self.root / 'tmp/cc-socks/987654.sock'
+        pane.parent.mkdir(mode=0o700)
+        with socket.socket(socket.AF_UNIX) as endpoint:
+            cwd = Path.cwd()
+            try:
+                os.chdir(pane.parent)
+                endpoint.bind(pane.name)
+            finally:
+                os.chdir(cwd)
+            current = pane.lstat()
+            witness = {**self.keeper.return_value, 'sockets': {str(pane): [current.st_dev, current.st_ino]}}
+            self.keeper.return_value = witness
+            self.assertEqual(admit().observed, self.observed)
+            self.assertEqual(self.keeper.call_count, 2)
+            for call in self.keeper.call_args_list:
+                self.assertEqual(call.args, (self.root, self.record['nonce'], 'witness'))
+                self.assertTrue(0 < call.kwargs['timeout'] <= 10)
+            self.reads.clear()
+            for fields in ({'sockets': {}}, {'sockets': {str(pane): [current.st_dev, current.st_ino + 1]}},
+                           {'root': str(pane.parent)}, {'nonce': str(uuid.uuid4())}, {'state': 'HOLD'}):
+                with self.subTest(fields=fields), self.assertRaises(gate.IdentityRefused):
+                    self.keeper.return_value = {**witness, **fields}
+                    admit()
+            self.keeper.side_effect = EOFError()
+            with self.assertRaises(gate.IdentityRefused):
+                admit()
+            self.assertFalse(self.reads)
 
     def test_codex_identity_refusal_reports_safe_reason(self):
         driver, _, _ = self.modules()
@@ -1180,7 +1225,7 @@ class AgyDriverAdmissionTests(unittest.TestCase):
                   'verified':True, 'identities':[{'name':name, 'application_id':ids[name], **identity._credential(root, name)[0]}
                                                  for name in sorted(ids)]}
         fixture_json(root, 'runtime/instance-run.json', record)
-        fixture_json(root, 'runtime/resources-owner.json', {'sockets':{}})
+        keeper_fixture(self, root, record)
         def request(answer):
             def call(url, deadline, token=None):
                 if url.endswith('/users/@me'):
