@@ -115,7 +115,7 @@ name의 NFC/NFD를 hash 단계에서 합치지 않는다. `session_temp_path`, `
 
 manifest는 **새 할당 예약만** 담당한다. artifact 준비 전에 create-new로 runtime/host/name/owner를 예약하고 read-back한다. 정상 다른 owner면 CandidateOccupied→다음 후보, 손상/미지원/읽기 실패면 allocation만 보류한다. formatter/read/restore/cleanup은 manifest를 보지 않는다. 기존 live에는 enrollment나 layout manifest를 새로 요구하지 않는다. 동명 다른 채널의 선점 경합·manifest만 남은 foreign 예약은 overwrite 없이 다음 후보로 간다. scope/owner가 같은 재시도는 기존 admission/nonce를 재검증한다.
 
-P2-6의 [pre-T3 capture L40](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/capture.rs#L40), `confirm.rs:102`, `discord/health/o_transition/codex_context.rs:236`은 기존 tmux_owner_path가 이 total formatter를 사용하므로 새 layout-Unknown 적응 대상에서 제외한다. 기존 marker의 NotFound/auth/owner 의미는 변경하지 않는다. d1의 G32/R19 개별 layout gateway와 S7a~d의 4조각은 폐기한다. source authority·fence가 서로 다른 prefix를 만들지 않는 시험은 유지한다. 부록 E에 정확한 수정 표면과 삭제 사유를 적는다.
+P2-6의 [pre-T3 capture L40](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/capture.rs#L40), `confirm.rs:102`, codex_context.rs(removed #10394)은 기존 tmux_owner_path가 이 total formatter를 사용하므로 새 layout-Unknown 적응 대상에서 제외한다. 기존 marker의 NotFound/auth/owner 의미는 변경하지 않는다. d1의 G32/R19 개별 layout gateway와 S7a~d의 4조각은 폐기한다. source authority·fence가 서로 다른 prefix를 만들지 않는 시험은 유지한다. 부록 E에 정확한 수정 표면과 삭제 사유를 적는다.
 
 ## 전환 순서와 rollback
 
@@ -994,7 +994,7 @@ HashedV2 basename = "adk-v2-" + lowercase_hex(SHA256(domain, runtime, host, exac
 |---|---|---|
 | [pre-T3 capture L40](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/capture.rs#L40) | `tmux_owner_path` 읽은 owner와 execution context owner 일치 | `tmux_owner_path→session_temp_path→class formatter` 경유이므로 자동 올바른 v1/v2 위치. 새 v2 owner+nonce/context fixture에서 capture 성공, raw legacy 경로만 둔 fixture는 불일치로 거절 |
 | [pre-T3 confirm L102](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/confirm.rs#L102) | vacancy/nonce 확인 후 owner NotFound는 현 정책상 허용 | formatter가 total이므로 manifest unknown을 NotFound로 압축하는 새 실패가 사라짐. 현 NotFound 의미를 넓히지 않고 v2 correct owner/changed owner fixture로 기존 조건 유지 확인 |
-| `src/services/discord/health/o_transition/codex_context.rs:236` | context/nonce/owner/watcher binding 일치 | 같은 중앙 formatter로 자동 해결. v2 owner marker fixture와 원인 제거 hash formatter mutant RED |
+| codex_context.rs(removed #10394) | context/nonce/owner/watcher binding 일치 | 같은 중앙 formatter로 자동 해결. v2 owner marker fixture와 원인 제거 hash formatter mutant RED |
 
 남은 두 reader가 source authority를 잃는 문제가 해결됐다는 것이 아니다. **manifest layout Unknown 때문에 독립 적응해야 한다는 요구가 사라진 것**이며 기존 owner/nonce/vacancy guard는 그대로다. P2-6의 별도 prod 수정 항목은 이 사유로 삭제하고 위 contract fixture에 포함한다.
 
