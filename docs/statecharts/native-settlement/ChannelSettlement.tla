@@ -152,7 +152,7 @@ TypeOK ==
     /\ ack \in [Channels -> 0..MaxEpoch]
     /\ replaced \subseteq Channels
     /\ sent \in [Channels -> [count : 0..2, live : BOOLEAN, synced : BOOLEAN, current : BOOLEAN, committed : BOOLEAN]]
-    /\ caseState.lane \in {"Base", "Effects", "Clear", "Stop", "Boot", "Source"}
+    /\ caseState.lane \in {"Base", "Effects", "Clear", "Stop", "Boot", "Source", "SameChannelOutOfOrderBind"}
     /\ caseState.owner \in {1, 2}
     /\ caseState.clearFence \in {"None", "Staged", "Durable"}
     /\ caseState.turnOutcome \in {"None", "Executed", "Cancelled"}
@@ -1001,5 +1001,86 @@ HeldNoNewNotice == caseState.posted = {}
 EndedHeldEventuallyClears ==
     caseState.selector = "current" ~>
         (caseState.phase["old"] = "Retired" /\ "old" \notin caseState.held /\ caseState.cleared)
+
+
+BindingAttempts == {1, 2}
+
+BindingOffset == [a \in BindingAttempts |-> IF a = 1 THEN 0 ELSE 2]
+
+BindingInit ==
+    [route |-> [serial |-> 0, from |-> "None", floor |-> 0, latest |-> 0],
+     phase |-> [a \in BindingAttempts |-> IF a = 1 THEN "Keyed" ELSE "Planned"], bound |-> {}, rows |-> {},
+     firstBound |-> 0]
+
+BindingCaseInit ==
+    /\ BaseInit
+    /\ \/ caseState = [NewCase("Source") EXCEPT !.detail = SourceInit]
+       \/ caseState = [NewCase("SameChannelOutOfOrderBind") EXCEPT !.detail = BindingInit]
+
+BindAttempt(a) ==
+    /\ caseState.lane = "SameChannelOutOfOrderBind"
+    /\ LET b == caseState.detail
+           offset == BindingOffset[a]
+       IN /\ a \notin b.bound
+          /\ IF a = 1 THEN b.phase[a] = "Keyed" ELSE b.phase[a] = "Planned"
+          /\ b.route.serial = 0 \/ b.route.floor <= offset
+          /\ caseState' = [caseState EXCEPT !.detail.bound = @ \cup {a},
+                 !.detail.firstBound = IF @ = 0 THEN a ELSE @,
+                 !.detail.route = IF @.serial = 0
+                     THEN [serial |-> 1, from |-> "None", floor |-> IF After THEN 0 ELSE offset, latest |-> a]
+                     ELSE [@ EXCEPT !.latest = Max(@, a)]]
+
+ResolveLater ==
+    /\ caseState.lane = "SameChannelOutOfOrderBind"
+    /\ 2 \in caseState.detail.bound
+    /\ caseState.detail.phase[2] = "Planned"
+    /\ \E result \in {"Keyed", "NotSent"} :
+           caseState' = [caseState EXCEPT !.detail.phase[2] = result]
+
+RecordBoundReceipt(a) ==
+    /\ caseState.lane = "SameChannelOutOfOrderBind"
+    /\ LET b == caseState.detail IN
+          /\ a \in b.bound /\ b.phase[a] = "Keyed"
+          /\ \E row \in IF a = 1 THEN {0} ELSE {0, 2} :
+                 /\ row >= BindingOffset[a] /\ row >= b.route.floor
+                 /\ \A r \in b.rows : r[2] # row
+                 /\ caseState' = [caseState EXCEPT !.detail.phase[a] = "Receipted",
+                                                 !.detail.rows = @ \cup {<<a, row>>}]
+
+SameChannelOutOfOrderBind ==
+    (\E a \in BindingAttempts : BindAttempt(a) \/ RecordBoundReceipt(a)) \/ ResolveLater
+
+BindingCaseNext ==
+    IF caseState.lane = "Source" THEN SourceNext ELSE SameChannelOutOfOrderBind
+
+BindingCaseSpec ==
+    /\ BindingCaseInit
+    /\ [][BindingCaseNext /\ UNCHANGED legacyVars]_vars
+    /\ WF_caseState(BindAttempt(1))
+    /\ WF_caseState(ResolveLater)
+    /\ WF_caseState(RecordBoundReceipt(1))
+
+InitialRouteFloorIsZero ==
+    caseState.lane = "SameChannelOutOfOrderBind" =>
+       LET r == caseState.detail.route IN
+           r.serial = 1 /\ r.from = "None" => r.floor = 0
+
+AttemptOffsetGuardsOwnReceipt ==
+    caseState.lane = "SameChannelOutOfOrderBind" =>
+       LET b == caseState.detail IN
+          \A r \in b.rows :
+             /\ r[1] \in b.bound
+             /\ r[2] >= BindingOffset[r[1]]
+             /\ r[2] >= b.route.floor
+
+LatestRouteBindingPreserved ==
+    caseState.lane = "SameChannelOutOfOrderBind" =>
+       LET b == caseState.detail IN
+          /\ b.route.latest \in b.bound \cup {0}
+          /\ \A a \in b.bound : a <= b.route.latest
+
+EarlierPreSourceEventuallyBindsAndReceipts ==
+    (caseState.lane = "SameChannelOutOfOrderBind" /\ caseState.detail.phase[1] = "Keyed") ~>
+    (caseState.lane = "SameChannelOutOfOrderBind" /\ caseState.detail.phase[1] = "Receipted")
 
 =============================================================================

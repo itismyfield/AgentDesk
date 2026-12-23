@@ -8,6 +8,10 @@ use crate::services::agent_protocol::SubagentSummary;
 /// included only when present, so a partial summary still renders what it has.
 /// Returns `None` when no part is available.
 pub fn render_subagent_done_summary(summary: &SubagentSummary) -> Option<String> {
+    render_subagent_usage(summary).map(|usage| format!("Done ({usage})"))
+}
+
+pub fn render_subagent_usage(summary: &SubagentSummary) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(count) = summary.tool_count {
         let noun = if count == 1 { "tool" } else { "tools" };
@@ -19,10 +23,7 @@ pub fn render_subagent_done_summary(summary: &SubagentSummary) -> Option<String>
     if let Some(secs) = summary.duration_secs {
         parts.push(format_duration_secs(secs));
     }
-    if parts.is_empty() {
-        return None;
-    }
-    Some(format!("Done ({})", parts.join(" · ")))
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// Compact count formatting mirroring the TUI (`28824` → `28.8k`, `1_500_000`
