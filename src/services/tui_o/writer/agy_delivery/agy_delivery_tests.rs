@@ -1115,6 +1115,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
                 provider: &provider,
                 token_hash: "fixture",
             },
+            None,
             std::future::ready(Some(Wire {
                 messages: messages.clone(),
                 ..Wire::default()
@@ -3695,7 +3696,7 @@ IFS= read -r stop
                         retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
                     };
                     let admission = (&transition, (&gate, epoch), port);
-                    available(&pool, &owner, &endpoint, host.clone(), admission).await
+                    available(&pool, &owner, &endpoint, host.clone(), admission, None).await
                 };
                 if stale {
                     let authority = "agy recorded custody held: Authority";
@@ -3823,3 +3824,5 @@ IFS= read -r stop
 }
 
 mod thinking_translation;
+
+pub(super) mod timer_custody_tests;

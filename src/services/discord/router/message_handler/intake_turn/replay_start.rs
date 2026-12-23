@@ -211,7 +211,16 @@ pub(in crate::services::discord::router::message_handler) async fn defer_unsettl
                 .map_err(|_| "agy preservation notice failed".to_string())
         }
     };
-    hand_back_setup(shared, state, cancel, elapsed, error, notify).await
+    let timer = matches!(&error, SetupError::Failed(reason) if reason == "timer_woken");
+    let result = hand_back_setup(shared, state, cancel, elapsed, error, notify).await;
+    if timer && result.is_ok() {
+        crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
+            http,
+            shared,
+            state.channel_id,
+        );
+    }
+    result
 }
 
 #[cfg(unix)]
@@ -249,6 +258,7 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
             return Ok(consumed);
         }
         SetupError::PreviousTurnOpen => (None, "앞 턴이 아직 끝나지 않음"),
+        SetupError::Failed(reason) if reason == "timer_woken" => (None, "타이머 출력 게시 대기"),
         SetupError::Failed(detail) => (
             Some(retry::record_attempt(
                 &provider,
