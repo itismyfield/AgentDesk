@@ -364,9 +364,9 @@ fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRe
 // `crate::config::shared_test_env_lock`, so the global recorder never races.
 pub struct ReactionCleanupRecord {
     pub(super) channel_id: u64,
-    pub(super) message_id: u64,
-    pub(super) emoji: char,
-    pub(super) add: bool,
+    pub message_id: u64,
+    pub emoji: char,
+    pub add: bool,
     pub(super) source: &'static str,
 }
 
@@ -959,13 +959,26 @@ mod tests {
 
     #[test]
     fn standby_relay_completion_finalizer_removes_hourglass_and_marks_complete() {
-        for (offset, terminal, expected) in [
+        for (offset, terminal, context, expected) in [
             (
                 170,
                 TerminalEvent::Complete,
+                FinalizeContext::watcher(),
                 &[('⏳', false), ('✅', true)][..],
             ),
-            (180, TerminalEvent::Cancel, &[][..]),
+            (
+                180,
+                TerminalEvent::Cancel,
+                FinalizeContext::watcher(),
+                &[][..],
+            ),
+            #[cfg(unix)]
+            (
+                190,
+                TerminalEvent::HostTerminated,
+                FinalizeContext::host_terminated(),
+                &[('⏳', false)][..],
+            ),
         ] {
             with_isolated_runtime_root(|_| {
                 test_rt().block_on(async {
@@ -1009,7 +1022,7 @@ mod tests {
                             key,
                             ProviderKind::Claude,
                             terminal,
-                            FinalizeContext::watcher(),
+                            context,
                             shared.clone(),
                         )
                         .await;

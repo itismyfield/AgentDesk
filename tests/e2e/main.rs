@@ -1782,9 +1782,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 })
             ).await;
             let sent = std::time::Instant::now();
-            t.send("held10184");
-            t.until("active provider", || {
-                t.evidence.join("streaming.json").is_file()
+            let event = t.send("held10184");
+            t.until("active provider and hourglass", || {
+                t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
             })
             .await;
             assert!(!t.inflight_path().try_exists().unwrap());
@@ -1803,6 +1803,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let reply = t.slash("clear", "fixture-active-clear").await;
                 assert!(reply.starts_with(cleared), "{reply}");
             }
+            t.until("cleared input without reactions", || {
+                t.reactions(&event).is_empty()
+            })
+            .await;
             let starts = t.receipts("starts");
             assert_eq!(starts.len(), 1);
             assert!(
