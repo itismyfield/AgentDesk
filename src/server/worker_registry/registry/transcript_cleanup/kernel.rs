@@ -84,11 +84,12 @@ fn codex_id(name: &str) -> Option<Uuid> {
         .flatten()
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
     identity: (u64, u64),
     modified: SystemTime,
     changed: (i64, i64),
+    links: u64,
     owner: u32,
     mode: u32,
     len: u64,
@@ -97,13 +98,14 @@ struct Stamp {
 
 impl Stamp {
     fn new(meta: &Metadata) -> io::Result<Self> {
-        if meta.ino() == 0 || !(meta.is_dir() || meta.is_file() && meta.nlink() == 1) {
+        if meta.ino() == 0 || !(meta.is_dir() || meta.is_file()) {
             return Err(invalid());
         }
         Ok(Self {
             identity: (meta.dev(), meta.ino()),
             modified: meta.modified()?,
             changed: (meta.ctime(), meta.ctime_nsec()),
+            links: meta.nlink(),
             owner: meta.uid(),
             mode: meta.mode(),
             len: meta.len(),
@@ -150,7 +152,7 @@ fn snapshot(path: &Path, now: SystemTime, agy: bool) -> io::Result<BTreeMap<Path
             return Err(invalid());
         }
         let meta = read_optional(&next)?.ok_or_else(invalid)?;
-        if !old(&meta, now)? {
+        if !old(&meta, now)? || (!agy && meta.nlink() != 1) {
             return Err(invalid());
         }
         let stamp = Stamp::new(&meta)?;
@@ -361,7 +363,7 @@ fn unlink_verified(
     before: &Stamp,
     expected_ancestors: &[(PathBuf, (u64, u64))],
     verify: impl FnOnce(&File) -> bool,
-) -> io::Result<()> {
+) -> io::Result<Option<Stamp>> {
     let root = Path::new("/");
     let mut dir = OpenOptions::new()
         .read(true)
@@ -404,7 +406,21 @@ fn unlink_verified(
     if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
+    if before.dir {
+        return Ok(None);
+    }
+    let after = Stamp::new(&leaf.metadata()?)?;
+    let links = before.links.checked_sub(1).ok_or_else(invalid)?;
+    if after
+        != (Stamp {
+            changed: after.changed,
+            links,
+            ..*before
+        })
+    {
+        return Err(invalid());
+    }
+    Ok((links > 0).then_some(after))
 }
 
 fn codex_rollout(file: &File, candidate: &Candidate, held: &TranscriptProtection) -> bool {
@@ -496,7 +512,9 @@ pub(super) fn cleanup(
                 continue;
             }
             let mut removed = true;
+            let mut shared = BTreeMap::new();
             for (path, before) in candidate.files.iter().rev() {
+                let before = shared.remove(&before.identity).unwrap_or(*before);
                 let expected = path
                     .ancestors()
                     .skip(1)
@@ -511,13 +529,15 @@ pub(super) fn cleanup(
                     })
                     .chain(candidate.ancestors.iter().cloned().map(Ok))
                     .collect::<io::Result<Vec<_>>>();
-                if !expected.is_ok_and(|ancestors| {
-                    unlink_verified(path, home, before, &ancestors, |_| !stopping()).is_ok()
-                }) {
+                let Ok(after) = expected.and_then(|ancestors| {
+                    unlink_verified(path, home, &before, &ancestors, |_| !stopping())
+                }) else {
                     removed = false;
                     break;
-                }
-                if !before.dir {
+                };
+                if let Some(after) = after {
+                    shared.insert(after.identity, after);
+                } else if !before.dir {
                     report.agy_freed_bytes = report.agy_freed_bytes.saturating_add(before.len);
                 }
             }
@@ -708,6 +728,68 @@ mod tests {
         assert!(!cli.join(format!("conversations/{old}.pb")).exists());
         assert!(acp.join(format!("conversations/{recent}.db")).exists());
         assert!(acp.join(format!("conversations/{active}.db")).exists());
+    }
+
+    #[test]
+    fn old_agy_build_hardlinks_only_unlink_conversation_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let brain = home.join(".gemini/antigravity-acp/brain");
+        let dir = brain.join(Uuid::new_v4().to_string());
+        let nested = dir.join("target");
+        fs::create_dir_all(&nested).unwrap();
+        let external = home.join("outside");
+        fs::write(&external, b"outside stays").unwrap();
+        fs::hard_link(&external, dir.join("external-a")).unwrap();
+        fs::hard_link(&external, nested.join("external-b")).unwrap();
+        let internal = dir.join("internal");
+        fs::write(&internal, b"inside").unwrap();
+        fs::hard_link(&internal, nested.join("internal-link")).unwrap();
+        let now = SystemTime::now();
+        for path in [&external, &internal, &nested, &dir] {
+            stamp(path, now - Duration::from_secs(31 * 86_400));
+        }
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || both(TranscriptProtection::default()),
+        );
+        assert!(
+            !dir.exists(),
+            "old conversation with hardlinks still exists"
+        );
+        assert_eq!(fs::read(&external).unwrap(), b"outside stays");
+        assert_eq!(fs::metadata(external).unwrap().nlink(), 1);
+        assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (1, 6));
+    }
+
+    #[test]
+    fn new_hardlink_after_scan_preserves_the_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let dir = home
+            .join(".gemini/antigravity-cli/brain")
+            .join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let leaf = dir.join("artifact");
+        fs::write(&leaf, b"data").unwrap();
+        let now = SystemTime::now();
+        for path in [&leaf, &dir] {
+            stamp(path, now - Duration::from_secs(31 * 86_400));
+        }
+        let external = home.join("added-link");
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || {
+                fs::hard_link(&leaf, &external).unwrap();
+                both(TranscriptProtection::default())
+            },
+        );
+        assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (0, 0));
+        assert_eq!(fs::read(leaf).unwrap(), fs::read(external).unwrap());
     }
 
     #[test]
