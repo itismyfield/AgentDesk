@@ -1025,6 +1025,15 @@ async fn a_clear_leaves_an_adopted_thread_this_process_has_not_restored_pg() {
 
 #[tokio::test]
 async fn a_thread_configured_after_adoption_keeps_its_input_when_pg_is_down_pg() {
+    assert_adopted_input_survives_pg_outage(Some(826_500)).await;
+}
+
+#[tokio::test]
+async fn a_thread_without_parent_keeps_its_input_when_pg_is_down_pg() {
+    assert_adopted_input_survives_pg_outage(None).await;
+}
+
+async fn assert_adopted_input_survives_pg_outage(parent: Option<u64>) {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::discord::external_adopt::external_refusal;
     const SID: &str = "82650000-0000-4000-8000-000000000092";
@@ -1042,20 +1051,22 @@ async fn a_thread_configured_after_adoption_keeps_its_input_when_pg_is_down_pg()
     let record = test_support::externally_owned(&managed, &transcript, SID);
     test_support::insert_session(&pool, &record).await;
     seed_backlog(&shared, &provider, channel).await;
-    let org = crate::runtime_layout::org_schema_path(&root);
-    std::fs::create_dir_all(org.parent().unwrap()).unwrap();
-    std::fs::write(
-        org,
-        format!(
-            "version: 1\nagents: {{ag: {{display_name: ag, provider: claude}}}}\nchannels: {{by_id: {{'{channel}': {{agent: ag}}}}}}\n"
-        ),
-    )
-    .unwrap();
+    if parent.is_some() {
+        let org = crate::runtime_layout::org_schema_path(&root);
+        std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+        std::fs::write(
+            org,
+            format!(
+                "version: 1\nagents: {{ag: {{display_name: ag, provider: claude}}}}\nchannels: {{by_id: {{'{channel}': {{agent: ag}}}}}}\n"
+            ),
+        )
+        .unwrap();
+    }
     pool.close().await;
 
     let http = Arc::new(serenity::Http::new(""));
     let mock = discord_mock::DiscordMockState::new();
-    mock.add_thread(channel.get(), 826_500);
+    mock.add_thread_kind(channel.get(), parent, 11);
     let (proxy, _, server) = discord_mock::start(mock).await;
     let thread_read = serenity::HttpBuilder::new("test-token")
         .proxy(proxy)
