@@ -45,8 +45,6 @@ fn watcher_rollover_action<'a>(
     }
 }
 
-/// Select the only payload that the common (non-rollover) watcher tick may
-/// hand to either its edit-existing or send-initial branch.
 pub(super) fn guard_streaming_frame(
     provider: &crate::services::provider::ProviderKind,
     unsent_response: &str,
