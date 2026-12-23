@@ -1,3 +1,3 @@
-if run_check contracts2 "Inventory prod/test split regression tests (#4394)"; then
+if run_check contracts "Inventory prod/test split regression tests (#4394)"; then
 "$PYTHON" -m unittest tests.test_giant_file_progress tests.test_inventory_giant_split
 fi

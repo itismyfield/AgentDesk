@@ -92,7 +92,7 @@ PR_SCRIPT_TOOLS_SETUP = {
     "scripts_guards": _pr_script_tool_setup("shellcheck"),
     "scripts_contracts": _pr_script_tool_setup("zsh"),
 }
-FAST_CHECKS = ("fake_e2e", "lint", *sorted(SCRIPT_JOBS.keys() - {"scripts_windows"}), "dashboard", "test_non_lib")
+FAST_CHECKS = ("fake_e2e", "lint", *sorted(SCRIPT_JOBS), "dashboard", "test_non_lib")
 PR_NEXTEST_WIRING = "scripts/ci/pr_nextest_wiring.rb"
 PR_NEXTEST_WORKER = "scripts/ci/nextest-pr-worker.sh"
 RUNNER_MEMORY_OBSERVER_NAMES = {
@@ -1395,7 +1395,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "GFP_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
             "GFP_HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
         self.assertLessEqual(expected_pr_env.items(), run_step["env"].items())
-        upload = next(step for step in parsed_pr["jobs"]["scripts_census"]["steps"] if step.get("name") == "Upload giant-file progress evidence")
+        upload = next(step for step in parsed_pr["jobs"]["scripts_guards"]["steps"] if step.get("name") == "Upload giant-file progress evidence")
         self.assertEqual(upload["if"], "always()")
         self.assertEqual(upload["with"]["path"], "target/giant-file-progress/evidence.json")
         main_jobs = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -1404,7 +1404,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(main_run["env"]["GFP_CANDIDATE_SHA"], "${{ github.sha }}")
         self.assertEqual(main_run["env"]["GFP_REF"], "${{ github.ref }}")
         self.assertEqual(main_run["env"]["GFP_REF_PROTECTED"], "${{ github.ref_protected }}")
-        self.assertTrue(any(step.get("name") == "Upload giant-file progress evidence" for step in main_jobs["scripts_census"]["steps"]))
+        self.assertTrue(any(step.get("name") == "Upload giant-file progress evidence" for step in main_jobs["scripts_guards"]["steps"]))
         mutated = workflow.replace(f"          GFP_BASE_SHA: {expected_pr_env['GFP_BASE_SHA']}\n", "", 1)
         self.assertNotEqual(self.run_hardening_fixture(mutated).returncode, 0)
         main = MAIN_WORKFLOW.read_text()
@@ -2225,7 +2225,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertFalse(eval_step_if(inner_setup["if"], disabled))
         self.assertTrue(eval_step_if(clear["if"], disabled))
         self.assert_hosted_sccache_reset(clear["run"])
-        for job_id in ("rust_build", "lint", "test_non_lib", "scripts", "scripts_windows"):
+        for job_id in ("rust_build", "lint", "test_non_lib", "scripts"):
             name = "Setup sccache for lib inventory" if job_id == "scripts" else "Setup sccache"
             steps = jobs[job_id]["steps"]
             index = next(i for i, step in enumerate(steps) if step.get("name") == name)
@@ -2274,7 +2274,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             env = {**workflow["env"], **job.get("env", {}), **step.get("env", {})}
             prefixes = ("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST")
             key_envs.add(tuple(sorted((k, str(v)) for k, v in env.items() if k.startswith(prefixes))))
-        shared = {"rust_build", "lint", "test_non_lib", "scripts", "scripts_windows"}
+        shared = {"rust_build", "lint", "test_non_lib", "scripts"}
         self.assertEqual(users, {(path.name, job) for path in (PR_WORKFLOW, MAIN_WORKFLOW) for job in shared}
                          | {(FAKE_WORKFLOW.name, "test"), (LINUX_WARM_WORKFLOW.name, "linux_cache_warm")})
         self.assertEqual(len(key_envs), 1, "a differing CARGO/RUST env changes the rust-cache key and misses silently")
@@ -2359,14 +2359,14 @@ class FastCheckCiWiringTests(unittest.TestCase):
         budget = sum(step.get("timeout-minutes", 0) for step in warm["steps"])
         self.assertGreaterEqual(warm["timeout-minutes"], budget + 30)
         for path in (PR_WORKFLOW, MAIN_WORKFLOW):
-            job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["scripts_windows"]
+            job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["scripts"]
             run = next(step for step in job["steps"] if step.get("name") == "Run script checks")
             for name in ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"):
                 self.assertEqual(run["env"][name], warm["env"][name])
 
     def test_pr_script_checks_restore_the_archive_only_on_github_hosted_runners(self) -> None:
         for name, job_id, _, _, step in self.shared_target_archive_steps():
-            if name == PR_WORKFLOW.name and job_id in ("rust_build", "scripts", "scripts_windows"):
+            if name == PR_WORKFLOW.name and job_id in ("rust_build", "scripts"):
                 with self.subTest(job=job_id):
                     for environment in ("github-hosted", "self-hosted"):
                         self.assertEqual(eval_step_if(step.get("if"), {"runner.environment": environment}), environment == "github-hosted")
@@ -2735,8 +2735,8 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Run script checks" step must not continue on error'),
             (scripts, aggregate, "./scripts/ci-script-checks.sh", "true", '"Run script checks" step must run exactly'),
             (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
-            ("scripts_census", aggregate, "vars.PR_CAP_MODE || 'enforce'", "'off'", "Script checks shard job scripts_census must retain the exact fixed job surface"),
-            ("scripts_census", evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
+            ("scripts_guards", aggregate, "vars.PR_CAP_MODE || 'enforce'", "'off'", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
+            ("scripts_guards", evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
             ("scripts_guards", None, "    timeout-minutes: 45\n", "    timeout-minutes: 46\n", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
             # Raw YAML sees the last spelling of shell. Psych treats the tagged key as distinct.
             ("scripts_guards", aggregate, "        shell: bash\n", "        shell: sh\n        !!binary shell: bash\n", "Script checks shard scripts_guards effective execution changed"),

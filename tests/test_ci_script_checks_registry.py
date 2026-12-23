@@ -28,7 +28,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Claude login binding tests'),
     ('cargo', 'Isolated instance credential binary tests'),
     ('guards', 'PG audit guard'),
-    ('e2e', 'Writer namespace Windows exact-target runner fixtures (#5670)'),
+    ('guards', 'Writer namespace Windows exact-target runner fixtures (#5670)'),
     ('guards', 'Test wait cap source check'),
     ('guards', 'CI setup-node reads .nvmrc'),
     ('guards', 'GitHub Actions are pinned to commit SHAs'),
@@ -39,24 +39,24 @@ SPLIT_INVENTORY = (
     ('guards', 'hrot transition sender surface'),
     ('guards', 'Alert dedupe/authority/routing wiring contract (#4448/#4449)'),
     ('guards', 'State/lint hardening guard'),
-    ('census', 'Destructive call-site per-file ratchet (#5071 T3-A4)'),
+    ('guards', 'Destructive call-site per-file ratchet (#5071 T3-A4)'),
     ('guards', 'Reachability row-independence + change-surface gate (#5071 T4-B1)'),
     ('guards', 'Reachability judgment-authority source lint'),
     ('guards', 'Operator routine scripts must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'Repo agent contract files must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'External toolchain draft/approval/smoke tests (#4555)'),
-    ('windows', 'Windows GNU workspace compile'),
+    ('cargo', 'Windows GNU workspace compile'),
     ('guards', 'Crate split equivalence check tests'),
     ('guards', 'await_holding_lock ratchet guard'),
     ('guards', 'DeliveryJournal raw-writer allowlist'),
-    ('census', 'Durable frontier writer per-file call-site allowlist (#5071)'),
-    ('contracts2', 'Input thread mapping census'),
-    ('census', 'Dependency crate test-only cfg ratchet'),
-    ('census', 'Production-only Rust cfg ratchet (#9106)'),
-    ('census', 'TUI O activation and retired panel boot wiring'),
-    ('census', 'Config snapshot disk-reader zero guard'),
-    ('census', 'Dormant boot retirement census'),
-    ('e2e', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),
+    ('guards', 'Durable frontier writer per-file call-site allowlist (#5071)'),
+    ('contracts', 'Input thread mapping census'),
+    ('guards', 'Dependency crate test-only cfg ratchet'),
+    ('guards', 'Production-only Rust cfg ratchet (#9106)'),
+    ('guards', 'TUI O activation and retired panel boot wiring'),
+    ('guards', 'Config snapshot disk-reader zero guard'),
+    ('guards', 'Dormant boot retirement census'),
+    ('guards', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),
     ('guards', 'Comment-only change checker self-tests'),
     ('guards', 'Hotfile LOC ratchet guard (#3565)'),
     ('guards', 'Dead-code suppression ratchet'),
@@ -74,11 +74,11 @@ SPLIT_INVENTORY = (
     ('guards', 'CI timeout wrapper tests (#4413)'),
     ('guards', 'Relay-authority fixed mutation gate (#5071)'),
     ('guards', 'Relay-authority mutation wiring digest (#5997)'),
-    ('e2e', 'TUI relay e2e harness unit tests (#5065/#5997)'),
+    ('guards', 'TUI relay e2e harness unit tests (#5065/#5997)'),
     ('guards', 'Relay-authority named-target floor contract (#5071)'),
     ('contracts', 'User feature map source contract'),
     ('contracts', 'User feature map generation contract'),
-    ('contracts2', 'Fast compile check PR/main/nightly split contract (#4747)'),
+    ('contracts', 'Fast compile check PR/main/nightly split contract (#4747)'),
     ('contracts', 'Script checks shard ownership + result mirror contract'),
     ('contracts', 'Union list merge guard and required CI contract'),
     ('contracts', 'Script checks input selection contract'),
@@ -91,7 +91,7 @@ SPLIT_INVENTORY = (
     ('contracts', 'Rust test source wiring and PG classification'),
     ('contracts', 'D4-B acceptance manifest (#5340)'),
     ('contracts', 'New production file comment-ratio gate'),
-    ('contracts3', 'Process-global Mutex<()> poison-recovery gate (#5185)'),
+    ('cargo', 'Process-global Mutex<()> poison-recovery gate (#5185)'),
     ('contracts', 'Test ROOT file-reference policy'),
     ('contracts', 'High-risk recovery path-filter selection contract (#5232)'),
     ('contracts', 'Scratch file guard'),
@@ -99,36 +99,36 @@ SPLIT_INVENTORY = (
     ('contracts', 'Portable deployable path lint'),
     ('contracts', 'PG tunnel supervisor tests'),
     ('contracts', 'Session anchor CLI tests'),
-    ('contracts2', 'Build token serialization tests (#5663)'),
+    ('contracts', 'Build token serialization tests (#5663)'),
     ('contracts', 'Build token fairness tests (#5968)'),
     ('cargo', 'vistool end-to-end on a cargo fixture'),
     ('cargo', 'Release Cargo witness cache parity'),
-    ('census', 'Generate inventory docs (refresh workspace; gate source-of-truth invariants, #3036)'),
-    ('e2e', 'Generate env + CLI reference docs (README source-of-truth tables)'),
-    ('contracts2', 'Inventory prod/test split regression tests (#4394)'),
+    ('guards', 'Generate inventory docs (refresh workspace; gate source-of-truth invariants, #3036)'),
+    ('guards', 'Generate env + CLI reference docs (README source-of-truth tables)'),
+    ('contracts', 'Inventory prod/test split regression tests (#4394)'),
     ('contracts', 'Structural Clippy allow occurrence ratchet (#4519)'),
     ('contracts', 'API docs coverage gate (#3719)'),
-    ('census', 'Contract symbol-ref doc<->code sync gate (#4268)'),
-    ('census', 'Agent maintenance freshness gate (warn, #1432; targeted hard gates)'),
+    ('guards', 'Contract symbol-ref doc<->code sync gate (#4268)'),
+    ('guards', 'Agent maintenance freshness gate (warn, #1432; targeted hard gates)'),
     ('contracts', 'Repository source shell contracts'),
-    ('contracts3', 'Shell test suites (tests/*.sh)'),
-    ('census', 'Agent maintenance freshness tests'),
-    ('contracts2', 'Maintainability audit tests'),
+    ('cargo', 'Shell test suites (tests/*.sh)'),
+    ('guards', 'Agent maintenance freshness tests'),
+    ('contracts', 'Maintainability audit tests'),
     ('guards', 'Low-level accessor ratchet tests'),
     ('guards', 'Rust SQL inventory tests'),
     ('guards', 'Repeated condition advisory tests'),
-    ('contracts2', 'Maintainability audit'),
+    ('contracts', 'Maintainability audit'),
     ('contracts', 'Landing regeneration contracts'),
     ('guards', 'Error string ratchet (#9101)'),
-    ('census', 'Production PR cap'),
+    ('guards', 'Production PR cap'),
     ('contracts', 'Config example top-level keys (#9111)'),
-    ('e2e', 'Check generated documentation at PR head'),
+    ('guards', 'Check generated documentation at PR head'),
     ('guards', 'Dashboard response parser ratchet (#9108)'),
     ('guards', 'dashboard build/test'),
-    ('contracts3', 'Prompt correction evaluation runner tests'),
-    ('contracts3', 'Decision ask recommendation helper tests (#8211)'),
-    ('contracts3', 'Remote agent mailbox sidecar contracts'),
-    ('contracts3', 'Tracker usage ingest adapter'),
+    ('cargo', 'Prompt correction evaluation runner tests'),
+    ('cargo', 'Decision ask recommendation helper tests (#8211)'),
+    ('cargo', 'Remote agent mailbox sidecar contracts'),
+    ('cargo', 'Tracker usage ingest adapter'),
     ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 
@@ -276,6 +276,26 @@ class ScriptCheckRegistry(unittest.TestCase):
                     self.assertIn("invalid script check registration", stray.stderr)
                     self.assertNotIn("stray fixture", stray.stdout)
                     self.assertNotIn("ran fixture first", stray.stdout)
+
+    def test_checks_overlap_without_mixing_output_except_inside_one_serial_group(self) -> None:
+        meet = ('touch "$PWD/{me}"\nfor _ in $(seq 200); do [ ! -e "$PWD/{peer}" ] || break; sleep 0.1; done\n'
+                'test -e "$PWD/{peer}"\n')
+        alone = '# serial-group: shared-port\nmkdir "$PWD/busy"\nsleep 0.3\nrmdir "$PWD/busy"\n'
+        report = 'echo "ran {me}"\necho "error {me}" >&2\ntouch "$TMPDIR/own"\ntest "$(ls "$TMPDIR")" = own\n'
+        with tempfile.TemporaryDirectory(prefix="script-check-parallel-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            names = ("one", "two", "three", "four")
+            for index, me in enumerate(names):
+                body = alone if index > 1 else meet.format(me=me, peer=names[1 - index])
+                (checks / f"00{index}0-{me}.sh").write_text(
+                    f'if run_check guards "{me}"; then\n{body}{report.format(me=me)}fi\n')
+            done = run_runner(root, "--shard", "guards")
+            self.assertEqual(ran(done), [f"ran {me}" for me in names])
+            self.assertEqual(done.stderr.splitlines(), [f"error {me}" for me in names])
+            invalid = run_runner(root, "--shard", "guards", SCRIPT_CHECK_JOBS="0")
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertNotIn("ran one", invalid.stdout)
 
     def test_shard_runs_all_checks_after_failure_and_reports_every_failure(self) -> None:
         with tempfile.TemporaryDirectory(prefix="script-check-failures-") as tmp:

@@ -26,7 +26,7 @@ MAX_EXPANDED_BYTES = 4 * MAX_ZIP_BYTES
 MISS = (ValueError, KeyError, TypeError, AttributeError, OSError, BadZipFile,
         subprocess.SubprocessError, nextest.PlanError)
 COMMON_JOBS = {"Rust tests build and plan", "Rust tests evidence", "fake_e2e / Fake Discord and Herdr"}
-SCRIPT_SUFFIXES = ("", " (guards)", " (census)", " (contracts)", " (contracts2)", " (contracts3)", " (e2e)")
+SCRIPT_SUFFIXES = ("", " (guards)", " (contracts)")
 PR_JOBS = COMMON_JOBS | {
     "Rust tests base comparison", "Non-lib tests", "Lint runner", "CI required",
     *(f"Script checks runner{suffix}" for suffix in SCRIPT_SUFFIXES),

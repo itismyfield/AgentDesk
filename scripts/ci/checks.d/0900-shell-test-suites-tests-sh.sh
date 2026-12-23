@@ -1,4 +1,4 @@
-if run_check contracts3 "Shell test suites (tests/*.sh)"; then
+if run_check cargo "Shell test suites (tests/*.sh)"; then
 # self-test-inputs: @script-tests .github/** .config/** skills/** src/cli/build_info.rs Cargo.toml defaults.json Makefile .gitignore .githooks/**
 # #4255: these suites existed but NOTHING executed them — `tests/**` appears in
 # ci-pr.yml only as a path filter that triggers the Rust jobs. Their assertions
