@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::super::{AppState, domains};
+use super::error;
 use crate::config::{Config, set_agentdesk_root_for_test};
-use crate::db::projects::runs;
+use crate::db::projects::{conflict, invalid, missing, runs};
 use crate::db::test_postgres_db::TestPostgresDb;
 
 const TOKEN: &str = "projects-test-token";
@@ -120,6 +121,29 @@ impl Site {
         assert!(reply.status.is_success(), "{path}: {}", reply.json());
         reply.json()
     }
+}
+
+#[test]
+fn a_store_error_answers_with_its_own_reason_and_context() {
+    for (refused, status, code) in [
+        (invalid("odd", "안 됩니다."), 422, "validation"),
+        (conflict("busy", "겹칩니다."), 409, "conflict"),
+        (missing("item", "a"), 404, "not_found"),
+    ] {
+        let refused = refused.with_context("move", json!({"with": ["a"]}));
+        let body = json!({"error": refused.message, "code": code, "context": refused.context});
+        let answer = error(refused);
+        assert_eq!(
+            (answer.status().as_u16(), answer.to_json_value()),
+            (status, body)
+        );
+    }
+    let answer = error(sqlx::Error::PoolClosed);
+    let body = json!({"error": "project store failed", "code": "database", "context": {}});
+    assert_eq!(
+        (answer.status().as_u16(), answer.to_json_value()),
+        (500, body)
+    );
 }
 
 #[tokio::test]
@@ -249,6 +273,21 @@ async fn an_item_goes_from_creation_to_done_over_http_pg() {
     assert_eq!(
         (&ready["item"]["status"], &ready["item"]["board_stage"]),
         (&json!("ready"), &json!("land"))
+    );
+    let other = json!({"id": "docs", "workspace_id": "lab", "name": "문서"});
+    let other = json!({"project": other, "pipeline": pipeline("batched")});
+    site.done("POST", "/projects", other).await;
+    let guide = json!({"id": "guide", "title": "안내"});
+    site.done("POST", "/projects/docs/items", guide).await;
+    let needs = json!({"expected_revision": 2, "depends_on": ["guide"]});
+    let refused = site.send("PATCH", "/projects/code/items/fix", needs).await;
+    let refused = refused.refused(422, "dependency_in_other_project");
+    let way = json!({
+        "method": "POST", "path": "/api/projects/code/items/fix/move",
+        "body": {"to_project": "docs", "with": [], "dry_run": true}});
+    assert_eq!(
+        (&refused["code"], &refused["context"]["move"]),
+        (&json!("validation"), &way)
     );
     let next = site.get("/projects/code/next?owner=coord").await;
     assert_eq!(next["next"][0]["stage_id"], "land");

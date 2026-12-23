@@ -1,7 +1,7 @@
 use serde::Serialize;
 use sqlx::{FromRow, PgPool};
 
-use crate::error::AppResult;
+use super::error::Result;
 
 #[derive(Clone, Debug, FromRow, Serialize)]
 pub struct Stored {
@@ -12,7 +12,7 @@ pub struct Stored {
     pub name: String,
 }
 
-pub async fn put(pool: &PgPool, new: &Stored) -> AppResult<Stored> {
+pub async fn put(pool: &PgPool, new: &Stored) -> Result<Stored> {
     let stored = sqlx::query_as(
         "INSERT INTO artifacts (hash, node_id, bytes, media_type, name) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (hash) DO UPDATE SET hash = EXCLUDED.hash
@@ -28,7 +28,7 @@ pub async fn put(pool: &PgPool, new: &Stored) -> AppResult<Stored> {
     Ok(stored)
 }
 
-pub async fn get(pool: &PgPool, hash: &str) -> AppResult<Option<Stored>> {
+pub async fn get(pool: &PgPool, hash: &str) -> Result<Option<Stored>> {
     let stored = sqlx::query_as(
         "SELECT hash, node_id, bytes, media_type, name FROM artifacts WHERE hash = $1",
     );

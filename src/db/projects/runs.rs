@@ -7,6 +7,7 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use super::error::Result;
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::{
@@ -18,7 +19,6 @@ use crate::domain::pipeline::{
     Candidate, Case, Definition, Desk, Executor, ItemStatus, Owner, Plan, Run, Stage, StageView,
     State,
 };
-use crate::error::AppResult;
 
 const TOKEN: &str = "token";
 const TOOL_HASH: &str = "tool_hash";
@@ -85,7 +85,7 @@ pub(super) async fn load(
     project: &Project,
     items: Vec<Item>,
     workspaces: &Workspaces,
-) -> AppResult<Vec<Open>> {
+) -> Result<Vec<Open>> {
     let uids: Vec<_> = items.iter().map(|item| item.uid).collect();
     let pins: Vec<_> = items
         .iter()
@@ -171,7 +171,7 @@ pub(super) async fn open(
     uid: Uuid,
     whole: bool,
     workspaces: &Workspaces,
-) -> AppResult<Open> {
+) -> Result<Open> {
     let project = sqlx::query_scalar("SELECT project_id FROM project_items WHERE uid = $1");
     let project: Option<String> = project.bind(uid).fetch_optional(&mut *conn).await?;
     let project = project.ok_or_else(|| missing("item", uid))?;
@@ -240,7 +240,7 @@ impl Open {
         plan
     }
 
-    pub(super) async fn save(&mut self, conn: &mut PgConnection, actor: &str) -> AppResult<()> {
+    pub(super) async fn save(&mut self, conn: &mut PgConnection, actor: &str) -> Result<()> {
         self.item.cap_usd = self.case.cap_usd;
         if self.project.paid_cap_usd != self.case.paid_cap_usd {
             self.project.paid_cap_usd = self.case.paid_cap_usd;
@@ -321,7 +321,7 @@ fn row(run: &&Run) -> Value {
     row
 }
 
-async fn store(conn: &mut PgConnection, old: &[&Run], new: &[&Run]) -> AppResult<()> {
+async fn store(conn: &mut PgConnection, old: &[&Run], new: &[&Run]) -> Result<()> {
     if !old.is_empty() {
         sqlx::query(
             "UPDATE stage_runs r
@@ -354,7 +354,7 @@ pub async fn views(
     project: &str,
     item: Option<&str>,
     workspaces: &Workspaces,
-) -> AppResult<Vec<ItemView>> {
+) -> Result<Vec<ItemView>> {
     let items = items::all(conn, project, item).await?;
     let project = find(conn, project).await?;
     let opened = load(conn, &project, items, workspaces).await?;
@@ -367,7 +367,7 @@ pub async fn plan(
     uid: Uuid,
     seat: Seat<'_>,
     actor: &str,
-) -> AppResult<(Plan, Vec<Run>)> {
+) -> Result<(Plan, Vec<Run>)> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, false, workspaces).await?;
     let plan = open.replan(seat);
@@ -383,7 +383,7 @@ pub async fn next(
     workspaces: &Workspaces,
     project: &str,
     owner: Owner,
-) -> AppResult<Vec<Run>> {
+) -> Result<Vec<Run>> {
     let items = items::all(&mut *pool.acquire().await?, project, None).await?;
     let mut runs = Vec::new();
     for item in items {
@@ -409,7 +409,7 @@ pub async fn claim(
     uid: Uuid,
     (stage, key): (&str, &str),
     actor: &str,
-) -> AppResult<Run> {
+) -> Result<Run> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, false, workspaces).await?;
     let owners = &open.project.stage_owners;
@@ -448,8 +448,8 @@ pub async fn change<T>(
     uid: Uuid,
     whole: bool,
     actor: &str,
-    act: impl FnOnce(&mut Open) -> AppResult<T>,
-) -> AppResult<(T, Plan)> {
+    act: impl FnOnce(&mut Open) -> Result<T>,
+) -> Result<(T, Plan)> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, whole, workspaces).await?;
     let done = act(&mut open)?;
@@ -464,7 +464,7 @@ pub async fn change<T>(
     Ok((done, plan))
 }
 
-pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> AppResult<Vec<Uuid>> {
+pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<Uuid>> {
     let rows = sqlx::query_scalar(
         "SELECT uid FROM project_items i WHERE project_id = $1 AND EXISTS (
              SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
@@ -473,7 +473,7 @@ pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> AppResult<Ve
     Ok(rows.bind(project).fetch_all(conn).await?)
 }
 
-pub async fn close_down(pool: &PgPool, id: &str) -> AppResult<()> {
+pub async fn close_down(pool: &PgPool, id: &str) -> Result<()> {
     let project = find(&mut *pool.acquire().await?, id).await?;
     if project.control != Control::Stopping {
         return Ok(());
@@ -497,7 +497,7 @@ pub async fn close_down(pool: &PgPool, id: &str) -> AppResult<()> {
     Ok(())
 }
 
-async fn item_of(pool: &PgPool, run: Uuid) -> AppResult<Uuid> {
+async fn item_of(pool: &PgPool, run: Uuid) -> Result<Uuid> {
     let uid = sqlx::query_scalar("SELECT item_uid FROM stage_runs WHERE id = $1");
     let uid = uid.bind(run).fetch_optional(pool).await?;
     uid.ok_or_else(|| missing("run", run))
@@ -510,7 +510,7 @@ pub async fn submit(
     token: Option<&str>,
     report: &Value,
     actor: &str,
-) -> AppResult<(bool, Plan)> {
+) -> Result<(bool, Plan)> {
     let uid = item_of(pool, id).await?;
     change(pool, workspaces, uid, false, actor, |open| {
         let run = open.case.runs.iter().find(|run| run.id == id);
@@ -532,7 +532,7 @@ pub async fn choose(
     choice: &str,
     note: Option<&str>,
     actor: &str,
-) -> AppResult<(bool, Plan)> {
+) -> Result<(bool, Plan)> {
     let uid = item_of(pool, id).await?;
     let choose = |open: &mut Open| Ok(open.case.choose(id, choice, note)?);
     change(pool, workspaces, uid, true, actor, choose).await
@@ -545,7 +545,7 @@ struct Mate {
     project_id: String,
 }
 
-async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> AppResult<Vec<Mate>> {
+async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mate>> {
     let mates = sqlx::query_as(concat!(
         "SELECT r.id, r.item_uid, i.project_id
          FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
@@ -574,7 +574,7 @@ pub async fn consume(
     seats: &BTreeMap<String, u32>,
     id: Uuid,
     node: &str,
-) -> AppResult<Vec<Run>> {
+) -> Result<Vec<Run>> {
     let mut tx = pool.begin().await?;
     let lead = one(&mut tx, id).await?;
     if lead.owner != Owner::Server {
@@ -686,7 +686,7 @@ pub async fn consume(
     Ok(runs)
 }
 
-async fn one(conn: &mut PgConnection, id: Uuid) -> AppResult<Run> {
+async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {
     let run: Option<Json<Run>> = runs!("WHERE id = $1").bind(id).fetch_optional(conn).await?;
     run.map(|run| run.0).ok_or_else(|| missing("run", id))
 }
@@ -698,7 +698,7 @@ fn redacted(mut run: Run) -> Run {
     run
 }
 
-pub async fn get(pool: &PgPool, id: Uuid) -> AppResult<Run> {
+pub async fn get(pool: &PgPool, id: Uuid) -> Result<Run> {
     one(&mut *pool.acquire().await?, id).await.map(redacted)
 }
 
@@ -706,7 +706,7 @@ pub async fn since(
     pool: &PgPool,
     stage: Option<&str>,
     since: Option<DateTime<Utc>>,
-) -> AppResult<Vec<Run>> {
+) -> Result<Vec<Run>> {
     let runs: Vec<Json<Run>> = runs!(
         "WHERE ($1::TEXT IS NULL OR stage_id = $1)
            AND ($2::TIMESTAMPTZ IS NULL OR reserved_at >= $2)

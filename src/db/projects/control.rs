@@ -2,6 +2,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::error::Result;
 use super::events::record;
 use super::items::{Item, ItemInput};
 use super::runs::{Open, busy, change, close_down, open};
@@ -10,7 +11,6 @@ use super::{
     overlaid, pipelines, write,
 };
 use crate::domain::pipeline::{Executor, ItemStatus, Owner, Plan, Run};
-use crate::error::AppResult;
 
 pub async fn stop(
     pool: &PgPool,
@@ -19,7 +19,7 @@ pub async fn stop(
     mode: StopMode,
     actor: &str,
     reason: &str,
-) -> AppResult<(Project, Vec<Uuid>)> {
+) -> Result<(Project, Vec<Uuid>)> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
     let hurried = (project.stop_mode, mode) == (Some(StopMode::Finish), StopMode::Immediate);
@@ -46,7 +46,7 @@ pub async fn stop(
     Ok((find(&mut *pool.acquire().await?, id).await?, cancel))
 }
 
-pub async fn resume(pool: &PgPool, id: &str, actor: &str, reason: &str) -> AppResult<Project> {
+pub async fn resume(pool: &PgPool, id: &str, actor: &str, reason: &str) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
     if project.control != Control::Stopped {
@@ -75,7 +75,7 @@ pub async fn own(
     (stage, owner): (&str, Owner),
     actor: &str,
     reason: &str,
-) -> AppResult<Project> {
+) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
     project.editable()?;
@@ -111,7 +111,7 @@ pub async fn patch(
     expected: i64,
     patch: Map<String, Value>,
     actor: &str,
-) -> AppResult<Item> {
+) -> Result<Item> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
     project.editable()?;
@@ -166,7 +166,7 @@ impl Action {
         }
     }
 
-    fn apply(&self, open: &mut Open) -> AppResult<Vec<Uuid>> {
+    fn apply(&self, open: &mut Open) -> Result<Vec<Uuid>> {
         open.project.editable()?;
         let started = open.item.pipeline_revision_id.is_some();
         match self {
@@ -197,7 +197,7 @@ pub async fn act(
     (project, item): (&str, &str),
     action: &Action,
     actor: &str,
-) -> AppResult<Vec<Uuid>> {
+) -> Result<Vec<Uuid>> {
     if action.reason().trim().is_empty() {
         return Err(invalid("reason_missing", "이유를 적으세요."));
     }
@@ -216,7 +216,7 @@ pub async fn repin(
     (project, item): (&str, &str),
     actor: &str,
     reason: &str,
-) -> AppResult<Plan> {
+) -> Result<Plan> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
     project.editable()?;

@@ -5,10 +5,10 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use super::error::{ProjectError, Result};
 use super::events::record;
 use super::{Project, conflict, invalid, lock, missing, revise, write};
 use crate::domain::pipeline::{Definition, Problem};
-use crate::error::{AppError, AppResult};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Revision {
@@ -22,16 +22,16 @@ pub struct Revision {
     pub created_at: DateTime<Utc>,
 }
 
-pub fn refused(problems: Vec<Problem>) -> AppError {
+pub fn refused(problems: Vec<Problem>) -> ProjectError {
     let refused = invalid("pipeline_invalid", "정의에 고칠 곳이 있습니다.");
     refused.with_context("problems", problems)
 }
 
-pub fn parse(source: &Value) -> AppResult<Definition> {
+pub fn parse(source: &Value) -> Result<Definition> {
     Definition::parse(source).map_err(refused)
 }
 
-pub async fn get(conn: &mut PgConnection, project: &str, revision: i64) -> AppResult<Revision> {
+pub async fn get(conn: &mut PgConnection, project: &str, revision: i64) -> Result<Revision> {
     let row: Option<Json<Revision>> = sqlx::query_scalar(
         "SELECT to_jsonb(r) FROM project_pipeline_revisions r
          WHERE project_id = $1 AND revision = $2",
@@ -44,12 +44,12 @@ pub async fn get(conn: &mut PgConnection, project: &str, revision: i64) -> AppRe
         .ok_or_else(|| missing("revision", revision))
 }
 
-pub(super) async fn current(conn: &mut PgConnection, project: &Project) -> AppResult<Definition> {
+pub(super) async fn current(conn: &mut PgConnection, project: &Project) -> Result<Definition> {
     let row = get(conn, &project.id, project.pipeline_revision).await?;
     parse(&row.definition)
 }
 
-pub async fn history(pool: &PgPool, project: &str) -> AppResult<Vec<Revision>> {
+pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
     let rows: Vec<Json<Revision>> = sqlx::query_scalar(
         "SELECT to_jsonb(r) - 'definition' FROM project_pipeline_revisions r
          WHERE project_id = $1 ORDER BY revision DESC",
@@ -67,7 +67,7 @@ pub async fn save(
     definition: &Value,
     actor: &str,
     reason: &str,
-) -> AppResult<Project> {
+) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, project).await?;
     project.editable()?;

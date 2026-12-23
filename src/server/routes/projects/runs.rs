@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Author, Body, Reply, Scope, ok, strict_body};
+use super::{Author, Body, Reply, Scope, error, ok, strict_body};
 use crate::db::projects::runs;
 use crate::domain::pipeline::Owner;
 use crate::error::AppResult;
@@ -16,12 +16,13 @@ pub struct Listed {
 }
 
 pub async fn list(scope: Scope, Query(query): Query<Listed>) -> AppResult<Reply> {
-    let listed = runs::since(&scope.pool, query.stage.as_deref(), query.since).await?;
-    Ok(ok(json!({"runs": listed})))
+    let listed = runs::since(&scope.pool, query.stage.as_deref(), query.since).await;
+    Ok(ok(json!({"runs": listed.map_err(error)?})))
 }
 
 pub async fn get(scope: Scope, Path(id): Path<Uuid>) -> AppResult<Reply> {
-    Ok(ok(json!({"run": runs::get(&scope.pool, id).await?})))
+    let run = runs::get(&scope.pool, id).await.map_err(error)?;
+    Ok(ok(json!({"run": run})))
 }
 
 #[derive(Deserialize)]
@@ -35,8 +36,8 @@ pub async fn next(
     Query(query): Query<For>,
 ) -> AppResult<Reply> {
     let workspaces = &scope.config.workspaces;
-    let runs = runs::next(&scope.pool, workspaces, &id, query.owner).await?;
-    Ok(ok(json!({"next": runs})))
+    let runs = runs::next(&scope.pool, workspaces, &id, query.owner).await;
+    Ok(ok(json!({"next": runs.map_err(error)?})))
 }
 
 #[derive(Deserialize)]
@@ -55,8 +56,8 @@ pub async fn submit(
     let body = strict_body(body)?;
     let workspaces = &scope.config.workspaces;
     let token = body.token.as_deref();
-    let (accepted, _) =
-        runs::submit(&scope.pool, workspaces, id, token, &body.report, &actor).await?;
-    let run = runs::get(&scope.pool, id).await?;
+    let sent = runs::submit(&scope.pool, workspaces, id, token, &body.report, &actor).await;
+    let (accepted, _) = sent.map_err(error)?;
+    let run = runs::get(&scope.pool, id).await.map_err(error)?;
     Ok(ok(json!({"accepted": accepted, "run": run})))
 }

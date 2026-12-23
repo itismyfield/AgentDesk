@@ -7,10 +7,10 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use super::error::{ProjectError, Result};
 use super::events::{Place, record};
 use super::{Project, conflict, find, invalid, lock, missing, named, pipelines};
 use crate::domain::pipeline::{Criterion, ItemStatus, Spec};
-use crate::error::{AppError, AppResult};
 use crate::utils::dag::{self, DagError};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -79,7 +79,7 @@ impl Item {
     }
 }
 
-pub(super) async fn insert(conn: &mut PgConnection, item: &Item) -> AppResult<()> {
+pub(super) async fn insert(conn: &mut PgConnection, item: &Item) -> Result<()> {
     sqlx::query(
         "INSERT INTO project_items SELECT * FROM jsonb_populate_record(NULL::project_items, $1)",
     )
@@ -89,7 +89,7 @@ pub(super) async fn insert(conn: &mut PgConnection, item: &Item) -> AppResult<()
     Ok(())
 }
 
-pub(super) async fn write(conn: &mut PgConnection, item: &Item) -> AppResult<()> {
+pub(super) async fn write(conn: &mut PgConnection, item: &Item) -> Result<()> {
     sqlx::query(
         "UPDATE project_items i
          SET (project_id, title, body, acceptance, input, skip, repo, issue_number, closes_issue,
@@ -107,7 +107,7 @@ pub(super) async fn write(conn: &mut PgConnection, item: &Item) -> AppResult<()>
     Ok(())
 }
 
-pub(super) async fn uid(conn: &mut PgConnection, project: &str, id: &str) -> AppResult<Uuid> {
+pub(super) async fn uid(conn: &mut PgConnection, project: &str, id: &str) -> Result<Uuid> {
     let uid = sqlx::query_scalar("SELECT uid FROM project_items WHERE project_id = $1 AND id = $2");
     let uid = uid.bind(project).bind(id).fetch_optional(conn).await?;
     uid.ok_or_else(|| missing("item", id))
@@ -117,7 +117,7 @@ pub(super) async fn locked(
     conn: &mut PgConnection,
     project: &str,
     uids: &[Uuid],
-) -> AppResult<Vec<Item>> {
+) -> Result<Vec<Item>> {
     let rows: Vec<Json<Item>> = sqlx::query_scalar(
         "SELECT to_jsonb(i) FROM project_items i
          WHERE project_id = $1 AND uid = ANY($2) ORDER BY uid FOR UPDATE",
@@ -136,7 +136,7 @@ pub(super) async fn locked(
 pub(super) async fn edges(
     conn: &mut PgConnection,
     project: &str,
-) -> AppResult<HashMap<String, Vec<String>>> {
+) -> Result<HashMap<String, Vec<String>>> {
     let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
         "SELECT i.id, COALESCE(array_agg(d.id ORDER BY d.id) FILTER (WHERE d.id IS NOT NULL), '{}')
          FROM project_items i LEFT JOIN project_item_deps e ON e.item_uid = i.uid
@@ -149,7 +149,7 @@ pub(super) async fn edges(
     Ok(rows.into_iter().collect())
 }
 
-pub(super) fn acyclic(edges: &HashMap<String, Vec<String>>) -> AppResult<()> {
+pub(super) fn acyclic(edges: &HashMap<String, Vec<String>>) -> Result<()> {
     let ids = edges.keys().enumerate();
     let ids = ids.map(|(index, id)| (&**id, index)).collect();
     let nodes = edges.iter().map(|(id, needs)| (&**id, &**needs));
@@ -166,7 +166,7 @@ pub(super) fn acyclic(edges: &HashMap<String, Vec<String>>) -> AppResult<()> {
     })
 }
 
-fn unknown(dependency: &str) -> AppError {
+fn unknown(dependency: &str) -> ProjectError {
     let refused = invalid("dependency_not_found", "선행으로 적은 일감이 없습니다.");
     refused.with_context("dependency", dependency)
 }
@@ -176,7 +176,7 @@ async fn elsewhere(
     item: &Item,
     stored: bool,
     dependency: &str,
-) -> AppResult<AppError> {
+) -> Result<ProjectError> {
     let found: Option<(String, String)> = sqlx::query_as(
         "SELECT project_id, title FROM project_items WHERE id = $1 ORDER BY project_id LIMIT 1",
     )
@@ -216,7 +216,7 @@ pub(super) async fn depend(
     item: &Item,
     stored: bool,
     needs: &[String],
-) -> AppResult<()> {
+) -> Result<()> {
     let mut graph = edges(conn, &item.project_id).await?;
     if let Some(other) = needs.iter().find(|need| !graph.contains_key(*need)) {
         return Err(elsewhere(conn, item, stored, other).await?);
@@ -239,7 +239,7 @@ pub(super) async fn depend(
     Ok(())
 }
 
-pub(super) async fn refresh(conn: &mut PgConnection, uids: &[Uuid], actor: &str) -> AppResult<()> {
+pub(super) async fn refresh(conn: &mut PgConnection, uids: &[Uuid], actor: &str) -> Result<()> {
     sqlx::query("SELECT 1 FROM project_items WHERE uid = ANY($1) ORDER BY uid FOR UPDATE")
         .bind(uids)
         .execute(&mut *conn)
@@ -274,7 +274,7 @@ pub(super) async fn refresh(conn: &mut PgConnection, uids: &[Uuid], actor: &str)
     Ok(())
 }
 
-pub(super) async fn followers(conn: &mut PgConnection, uid: Uuid) -> AppResult<Vec<Uuid>> {
+pub(super) async fn followers(conn: &mut PgConnection, uid: Uuid) -> Result<Vec<Uuid>> {
     let rows =
         sqlx::query_scalar("SELECT item_uid FROM project_item_deps WHERE depends_on_uid = $1");
     Ok(rows.bind(uid).fetch_all(conn).await?)
@@ -284,7 +284,7 @@ pub(super) async fn valid(
     conn: &mut PgConnection,
     project: &Project,
     input: &ItemInput,
-) -> AppResult<()> {
+) -> Result<()> {
     named(&input.id)?;
     if input.title.trim().is_empty() {
         return Err(invalid("item_invalid", "제목이 있어야 합니다."));
@@ -311,12 +311,7 @@ pub(super) async fn valid(
     }
 }
 
-pub async fn create(
-    pool: &PgPool,
-    project: &str,
-    input: ItemInput,
-    actor: &str,
-) -> AppResult<Item> {
+pub async fn create(pool: &PgPool, project: &str, input: ItemInput, actor: &str) -> Result<Item> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
     project.editable()?;
@@ -351,7 +346,7 @@ pub async fn create(
     Ok(items.remove(0))
 }
 
-pub async fn all(conn: &mut PgConnection, project: &str, id: Option<&str>) -> AppResult<Vec<Item>> {
+pub async fn all(conn: &mut PgConnection, project: &str, id: Option<&str>) -> Result<Vec<Item>> {
     find(conn, project).await?;
     let rows: Vec<Json<Item>> = sqlx::query_scalar(
         "SELECT to_jsonb(i) FROM project_items i

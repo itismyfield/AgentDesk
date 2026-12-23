@@ -12,11 +12,9 @@ async fn a_dependency_in_another_project_is_refused_with_the_way_out_pg() {
     let refused =
         control::patch(&lab.pool, &lab.workspaces, ("audio", "sound"), 1, needs, ME).await;
     let refused = refused.unwrap_err();
-    assert_eq!(refused.status().as_u16(), 422);
-    let body = refused.to_json_value();
-    assert_eq!(body["code"], "validation");
+    assert_eq!(refused.cause, Cause::Invalid);
     assert_eq!(
-        body["context"],
+        json!(refused.context),
         json!({
             "reason": "dependency_in_other_project", "item": "sound",
             "dependency": {
@@ -28,7 +26,7 @@ async fn a_dependency_in_another_project_is_refused_with_the_way_out_pg() {
     );
     let refused = lab.add("audio", "new", &["storyboard"]).await.unwrap_err();
     assert_eq!(
-        refused.context()["create"]["path"],
+        refused.context["create"]["path"],
         "/api/projects/movie/items"
     );
     let refused = lab.add("audio", "new", &["nowhere"]).await.unwrap_err();
@@ -101,7 +99,7 @@ async fn a_running_item_moves_whole_or_not_at_all_pg() {
     let refused = go(&[], false).await.unwrap_err();
     assert_eq!(reason(&refused), "dependency_split");
     assert_eq!(
-        refused.context()["suggested_with"],
+        refused.context["suggested_with"],
         json!(["second", "third"])
     );
     let halt = StopMode::Finish;

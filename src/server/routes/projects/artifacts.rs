@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tower_http::services::ServeFile;
 
 use super::super::respond::{Reply, ok};
-use super::{Author, Scope, Site};
+use super::{Author, Scope, Site, error};
 use crate::db::projects::{artifacts, conflict, invalid, missing};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::cluster::session_routing::worker_api_base_url_from_capabilities;
@@ -40,10 +40,10 @@ pub async fn put(
     let media = headers.get(header::CONTENT_TYPE);
     let media = media.and_then(|value| value.to_str().ok());
     let (Some(media), false) = (media, named.name.trim().is_empty()) else {
-        return Err(invalid(
+        return Err(error(invalid(
             "artifact_invalid",
             "이름과 Content-Type을 적으세요.",
-        ));
+        )));
     };
     let node = site.node.clone();
     let dir = root()?;
@@ -76,7 +76,7 @@ pub async fn put(
         media_type: media.to_owned(),
         name: named.name,
     };
-    let stored = artifacts::put(&scope.pool, &new).await?;
+    let stored = artifacts::put(&scope.pool, &new).await.map_err(error)?;
     Ok(ok(json!({"artifact": stored})))
 }
 
@@ -86,22 +86,23 @@ pub async fn get(
     Path(hash): Path<String>,
     request: Request,
 ) -> AppResult<Response> {
-    let stored = artifacts::get(&scope.pool, &hash).await?;
-    let stored = stored.ok_or_else(|| missing("artifact", &hash))?;
+    let stored = artifacts::get(&scope.pool, &hash).await.map_err(error)?;
+    let stored = stored.ok_or_else(|| error(missing("artifact", &hash)))?;
     if site.node != stored.node_id {
         let row =
             sqlx::query_scalar("SELECT capabilities FROM worker_nodes WHERE instance_id = $1");
         let row: Option<Value> = row
             .bind(&stored.node_id)
             .fetch_optional(&scope.pool)
-            .await?;
+            .await
+            .map_err(error)?;
         let base = row.as_ref().and_then(worker_api_base_url_from_capabilities);
         let base = base.ok_or_else(|| {
             let refused = conflict(
                 "artifact_node_unknown",
                 "산출물을 가진 노드의 주소를 모릅니다.",
             );
-            refused.with_context("node", &stored.node_id)
+            error(refused.with_context("node", &stored.node_id))
         })?;
         let url = format!(
             "{}/api/project-artifacts/{hash}",
@@ -113,7 +114,7 @@ pub async fn get(
     let served = ServeFile::new(path).try_call(request).await?;
     let mut response = served.map(Body::new);
     if response.status() == StatusCode::NOT_FOUND {
-        return Err(missing("artifact", &hash));
+        return Err(error(missing("artifact", &hash)));
     }
     let headers = response.headers_mut();
     let media = HeaderValue::from_str(&stored.media_type);

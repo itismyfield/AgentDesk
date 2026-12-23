@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
 
+use super::error::Result;
 use super::events::record;
 use super::items::{self, Item};
 use super::runs::open;
 use super::{Control, Workspaces, conflict, fresh, invalid, lock, write};
 use crate::domain::pipeline::Executor;
-use crate::error::AppResult;
 use crate::utils::dag;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -40,7 +40,7 @@ fn split(
     released: &BTreeSet<&str>,
     ended: &BTreeSet<&str>,
     moved: &BTreeSet<&str>,
-) -> AppResult<Vec<(String, String)>> {
+) -> Result<Vec<(String, String)>> {
     let mut pulls: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut detached = Vec::new();
     for (item, needs) in edges {
@@ -72,7 +72,7 @@ pub async fn transfer(
     (from, id): (&str, &str),
     wanted: &Move,
     actor: &str,
-) -> AppResult<Moved> {
+) -> Result<Moved> {
     let to = &*wanted.to_project;
     if from == to || !wanted.dry_run && wanted.reason.trim().is_empty() {
         let rule = "다른 프로젝트와 옮기는 이유를 적으세요.";
