@@ -10,7 +10,7 @@ use serenity::{ChannelId, MessageId, UserId};
 
 use super::super::SESSION_CLEARED_RESPONSE;
 use super::clear_channel_session_state;
-use super::clear_persist_failure_tests::{queue_len, seed_backlog, session_state};
+use super::clear_persist_failure_tests::{boundary_rows, queue_len, seed_backlog, session_state};
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::{SharedData, make_shared_data_for_tests_with_storage};
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -1001,12 +1001,43 @@ async fn a_clear_leaves_an_adopted_thread_this_process_has_not_restored_pg() {
     test_support::insert_session(&pool, &record).await;
     seed_backlog(&shared, &provider, channel).await;
 
+    let mut sessions_lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *sessions_lock)
+        .await
+        .unwrap();
+    let http = Arc::new(serenity::Http::new(""));
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+        sessions_lock.rollback().await.unwrap();
+    };
+    let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+    let (cleared, ()) = tokio::join!(clear, release);
+
+    assert_eq!(queue_len(&shared, channel).await, 1, "waiting input stays");
+    assert!(boundary_rows(&pool, channel).await.is_empty());
+    assert!(cleared.is_err());
+    drop(shared);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_clear_keeps_waiting_input_when_a_threads_owner_is_unreadable_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    pool.close().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool));
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(826_592);
+    map_channel(&shared, channel, "unread").await;
+    seed_backlog(&shared, &provider, channel).await;
+
     let http = Arc::new(serenity::Http::new(""));
     let cleared = clear_channel_session_state(&http, &shared, &provider, channel, "/clear").await;
 
     assert_eq!(queue_len(&shared, channel).await, 1, "waiting input stays");
     assert!(cleared.is_err());
     drop(shared);
-    pool.close().await;
     db.drop().await;
 }

@@ -451,6 +451,15 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         let unreachable =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(closed));
         seed_session(&unreachable, channel_id).await;
+        let org = crate::runtime_layout::org_schema_path(root.path());
+        std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+        std::fs::write(
+            org,
+            format!(
+                "version: 1\nagents: {{ag: {{display_name: ag, provider: claude}}}}\nchannels: {{by_id: {{'{channel_id}': {{agent: ag}}}}}}\n"
+            ),
+        )
+        .unwrap();
         let report = clear(unreachable.clone())
             .await
             .expect("a clear always commits");
