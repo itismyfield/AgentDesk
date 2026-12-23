@@ -1986,7 +1986,7 @@ async fn invoke_text_stop(rig: &Rig, channel: ChannelId) {
 #[tokio::test]
 async fn text_stop_without_local_turn_reaches_remote_owner_lookup_pg() {
     let rig = Rig::start().await;
-    let channel = ChannelId::new(1_479_671_304_259_004_001);
+    let channel = ChannelId::new(104_571);
     sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, instance_id, last_heartbeat) VALUES ('remote-stop-fixture', $1, 'turn_active', $2, 'unavailable-stop-owner', NOW())")
         .bind(rig.data.provider.as_str()).bind(channel.to_string()).execute(&rig.pool).await.unwrap();
     invoke_text_stop(&rig, channel).await;
@@ -2003,7 +2003,7 @@ async fn text_stop_without_local_turn_reaches_remote_owner_lookup_pg() {
 #[tokio::test]
 async fn text_stop_cancels_local_turn_when_pg_is_unavailable_pg() {
     let rig = Rig::start().await;
-    let channel = ChannelId::new(1_479_671_304_259_004_002);
+    let channel = ChannelId::new(104_581);
     let token = Arc::new(CancelToken::new());
     assert!(
         rig.shared()
@@ -2024,7 +2024,7 @@ async fn text_stop_cancels_local_turn_when_pg_is_unavailable_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn text_stop_remote_owner_answers_once_through_forwarding_pg() {
     let rig = Rig::start().await;
-    let channel = ChannelId::new(1_479_671_304_259_004_003);
+    let channel = ChannelId::new(104_591);
     let holder = "remote-text-stop-holder";
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
