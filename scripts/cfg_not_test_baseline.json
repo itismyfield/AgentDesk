@@ -23,7 +23,6 @@
   "src/services/discord/herdr_terminate/root_replaced.rs": 1,
   "src/services/discord/queue_io/input_owner/ingress.rs": 1,
   "src/services/discord/replay_policy/live.rs": 1,
-  "src/services/discord/router/turn_start.rs": 2,
   "src/services/discord/runtime_store.rs": 5,
   "src/services/discord/runtime_store/durable_publish.rs": 1,
   "src/services/discord/session_relay_sink.rs": 3,
