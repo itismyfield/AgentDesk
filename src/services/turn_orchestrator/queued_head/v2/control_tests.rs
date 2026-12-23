@@ -433,3 +433,68 @@ fn a_reservation_whose_save_was_unconfirmed_returns_to_the_queue() {
         released.await.unwrap();
     });
 }
+
+#[test]
+fn a_cleared_input_owes_nothing_and_frees_its_number_a_day_later() {
+    use crate::services::claude_tui::owner_input::{capture_scope, vetoed};
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    use crate::services::turn_orchestrator::{Waiting, waiting_origin};
+    use std::sync::Arc;
+    let _root = TestRuntimeRootGuard::new();
+    let automatic = SYNTHETIC_KEY_BASE + 9_055;
+    let cases = ["answered", "opaque", "unsent"];
+    run(async {
+        let mut left = Vec::new();
+        for (n, case) in cases.into_iter().enumerate() {
+            let channel = ChannelId::new(7_272_830 + n as u64);
+            let first = if case == "opaque" { 300 } else { automatic };
+            let handle = queued(channel, vec![item(first)]).await;
+            if case == "opaque" {
+                let mut bundle = item(automatic);
+                bundle.source_message_ids.push(300);
+                bundle.pending_uploads.push("upload".into());
+                let context = json!({"origin":"headless",
+                    "metadata":{"human_input":{"origin_id":"o-cleared"}}});
+                let admitted =
+                    handle.v2_admit_ticket_with_context(bundle, "opaque".into(), context);
+                admitted.await.unwrap();
+            }
+            let cleared = handle.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let now = super::super::origin::now_ms();
+                if case == "unsent" {
+                    let key = owner.reserve(attempt(300), unit())?;
+                    drop(owner.arm(&key, 0)?);
+                    let (_, proof) = capture_scope(
+                        "claude".into(),
+                        json!({"host":"none","_attempt":key}),
+                        channel.get(),
+                        Arc::new(|_| Ok(())),
+                        Arc::new(|_, _| Ok(())),
+                        Arc::new(|_| Ok(())),
+                        || vetoed("pane_busy"),
+                    );
+                    owner.retain_not_sent(&key, proof.ok_or("no proof")?)?;
+                    let (fence, settled) =
+                        owner.capture_native_clear(&ctx(), channel, |_| false)?;
+                    let request = uuid::Uuid::new_v4();
+                    owner.remove_native_clear(&ctx(), channel, request, &fence, &settled)?;
+                } else {
+                    if case == "answered" {
+                        let key = owner.reserve(attempt(300), unit())?;
+                        owner.retain_settled(&key, &[(automatic, "BelowFloor".into())], now)?;
+                    }
+                    let told = owner.snapshot.retained_inputs[0].input.identity.clone();
+                    owner.attemptless_notice_enqueued(told)?;
+                    owner.clear_waiting()?;
+                }
+                let kept = owner.replay_evidence(now + 86_460_000)?.held;
+                Ok((owner.snapshot.holds_input(), kept.contains(&automatic)))
+            });
+            let (input, number) = cleared.await.unwrap();
+            let origin = waiting_origin("claude", channel.get(), "o-cleared").unwrap();
+            left.push((case, input, number, origin == Some(Waiting::Accepted)));
+        }
+        assert_eq!(left, cases.map(|case| (case, false, false, false)));
+    });
+}
