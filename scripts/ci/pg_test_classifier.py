@@ -55,6 +55,7 @@ class StripState:
         self.raw_hashes: int | None = None
 
 
+@lru_cache(maxsize=None)
 def strip_rust(source: str) -> str:
     """Blank Rust strings/comments while preserving offsets and newlines."""
     state = StripState()

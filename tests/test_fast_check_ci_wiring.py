@@ -629,6 +629,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
             else:
                 self.assertNotIn("continue-on-error", step)
 
+    def test_failed_test_replay_is_pr_only_and_uses_read_only_actions(self):
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text())["jobs"]
+        for job_id in ("rust_tests", "rust_scope"):
+            job = jobs[job_id]
+            self.assertEqual(job.get("permissions"), {"contents": "read", "actions": "read"})
+            step = next(s for s in job["steps"] if s.get("name") == "Run planned tests")
+            self.assertEqual(step["env"]["BASE_SHA"], "${{ github.event.pull_request.base.sha }}")
+            self.assertEqual(step["env"]["GH_TOKEN"], "${{ github.token }}")
+        self.assertNotIn("nextest-pr-worker.sh", MAIN_WORKFLOW.read_text())
+
     def test_nextest_jobs_reject_fail_open_and_artifact_mutants_after_repin(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         hardening = (REPO_ROOT / "scripts/check-ci-runner-hardening.sh").read_text()
@@ -636,6 +646,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("rust_build", "if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}", "if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}", "required needs closure"),
             ("rust_build", "          nextest_phase selector python3 scripts/ci/nextest_ci.py selector-audit --plan \"$NEXTEST_DIR/plan/plan.json\"\n", "", "exact cargo/test command list"),
             ("rust_build", "          name: nextest-plan\n", "          name: nextest-plan-copy\n", "artifact uploads"),
+            ("rust_scope", "BASE_SHA: ${{ github.event.pull_request.base.sha }}", "BASE_SHA: ${{ github.sha }}", "step env"),
+            ("rust_tests", "actions: read", "actions: write", "read-only"),
             ("rust_scope", "fail-fast: false", "fail-fast: true", "matrix"),
             ("rust_tests", "include: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}", "worker: [0, 1, 2, 3, 4]", "matrix"),
             ("rust_tests", "-attempt-${{ github.run_attempt }}", "", "artifact uploads"),
@@ -2583,7 +2595,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             shutil.copytree(REPO_ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb", "actions_supply_chain.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
-                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh", "nextest-timing-prefetch.sh",
+                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "nextest_base_rerun.py", "runner-memory.sh", "nextest-timing-prefetch.sh",
                            "prepare-fake-e2e.sh"):
                 (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
             # Workflow fixtures isolate wiring; the real checker has its own declaration tests.
