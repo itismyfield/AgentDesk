@@ -148,8 +148,8 @@ fn resolve_claude_binary() -> Result<ClaudeResolution, String> {
     crate::services::claude_command::ClaudeBinary::resolve()
 }
 
-pub(crate) fn append_claude_mcp_config_arg(args: &mut Vec<String>, dispatch_type: Option<&str>) {
-    if let Some(config_json) = crate::services::mcp_config::claude_mcp_config_arg(dispatch_type) {
+pub(crate) fn append_claude_mcp_config_arg(args: &mut Vec<String>) {
+    if let Some(config_json) = crate::services::mcp_config::claude_mcp_config_arg() {
         args.push("--mcp-config".to_string());
         args.push(config_json);
     }
@@ -361,7 +361,6 @@ pub fn execute_command_streaming(
     effort: Option<&str>,
     _compact_percent: Option<u64>,
     _compact_lower_bound_tokens: u64,
-    dispatch_type: Option<&str>,
 ) -> Result<(), String> {
     debug_log("========================================");
     debug_log("=== execute_command_streaming START ===");
@@ -391,7 +390,6 @@ pub fn execute_command_streaming(
     let effective_prompt = system_prompt.filter(|prompt| !prompt.is_empty());
     let launch_effort = LaunchEffort::parse(effort)?;
     let mut args = headless_launch::args(
-        dispatch_type,
         fast_mode_enabled,
         model_override,
         effective_prompt,
