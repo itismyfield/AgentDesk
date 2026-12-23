@@ -36,6 +36,33 @@ pub(super) struct Member {
     pub(super) row: Option<String>,
 }
 
+pub(super) fn matches_input<B>(
+    inputs: &[Input<'_, B>],
+    at: usize,
+    absorption: bool,
+    command: bool,
+    body: Option<&str>,
+) -> bool {
+    let input = &inputs[at];
+    match (input.stage, absorption, command) {
+        (Stage::Removed, _, _) => false,
+        (_, true, _) => !input.absorbed,
+        (_, _, true) => !input.command,
+        (Stage::Taken | Stage::Attached, ..) => true,
+        (Stage::Running, ..) => false,
+        (Stage::Waiting, ..) => {
+            let Some((queued, prompt)) = input.exact.as_deref().zip(body) else {
+                return false;
+            };
+            input.owner.is_some()
+                && dequeue_key(queued) == dequeue_key(prompt)
+                && !inputs[..at]
+                    .iter()
+                    .any(|i| i.fifo || i.stage == Stage::Taken)
+        }
+    }
+}
+
 pub(super) fn match_dequeue<B>(
     inputs: &mut [Input<'_, B>],
     (body, end): (&str, u64),

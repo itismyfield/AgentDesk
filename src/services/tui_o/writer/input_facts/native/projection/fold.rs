@@ -1,6 +1,6 @@
 //! The evidence reduction: one pass over a prefix's facts that settles each registered input.
 use super::super::enqueued::{
-    Input, Member, PendingMembership, Stage, match_dequeue, settle_removed,
+    Input, Member, PendingMembership, Stage, match_dequeue, matches_input, settle_removed,
 };
 use super::*;
 use std::collections::HashMap;
@@ -276,11 +276,7 @@ pub(super) fn reduce(
                             }))
                 })
                 .collect();
-            if candidates.len() == 1 {
-                candidates.first().copied()
-            } else {
-                None
-            }
+            (candidates.len() == 1).then(|| candidates[0])
         };
         let Some(event) = &record.event else {
             continue;
@@ -413,23 +409,9 @@ pub(super) fn reduce(
                 let matches: Vec<_> = bodies
                     .candidates(body)
                     .into_iter()
-                    .filter(|&at| {
-                        let i = &inputs[at];
-                        i.stage != Stage::Removed
-                            && if absorption {
-                                !i.absorbed
-                            } else if command {
-                                !i.command
-                            } else {
-                                matches!(i.stage, Stage::Taken | Stage::Attached)
-                            }
-                    })
+                    .filter(|&at| matches_input(&inputs, at, absorption, command, exact(record)))
                     .collect();
-                let at = if let [at] = matches.as_slice() {
-                    Some(*at)
-                } else {
-                    None
-                };
+                let at = (matches.len() == 1).then(|| matches[0]);
                 let owner = receipt
                     .or_else(|| {
                         at.and_then(|at| inputs[at].owner)

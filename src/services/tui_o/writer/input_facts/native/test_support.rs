@@ -2,7 +2,9 @@
 //! The unit tests in `tests` import it from here.
 
 use super::super::dequeue_text;
-use super::enqueued::{Input, Member, PendingMembership, Stage, match_dequeue, settle_removed};
+use super::enqueued::{
+    Input, Member, PendingMembership, Stage, match_dequeue, matches_input, settle_removed,
+};
 use super::*;
 
 impl Evidence {
@@ -339,27 +341,17 @@ pub(crate) fn analyze_batch(
                 {
                     continue;
                 }
+                let prompt = dequeue_text(&record.value);
                 let matches: Vec<_> = inputs
                     .iter()
                     .enumerate()
-                    .filter(|(_, i)| {
+                    .filter(|&(at, i)| {
                         i.holds(&body)
-                            && i.stage != Stage::Removed
-                            && if absorption {
-                                !i.absorbed
-                            } else if command {
-                                !i.command
-                            } else {
-                                matches!(i.stage, Stage::Taken | Stage::Attached)
-                            }
+                            && matches_input(&inputs, at, absorption, command, prompt.as_deref())
                     })
                     .map(|(at, _)| at)
                     .collect();
-                let at = if let [at] = matches.as_slice() {
-                    Some(*at)
-                } else {
-                    None
-                };
+                let at = (matches.len() == 1).then(|| matches[0]);
                 let owner = receipt
                     .or_else(|| {
                         at.and_then(|at| inputs[at].owner)
