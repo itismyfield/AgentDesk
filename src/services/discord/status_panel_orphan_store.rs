@@ -488,34 +488,19 @@ async fn reclaim_subagent_card(
         Ok(raw) => raw,
         Err(error) => return super::http::is_unknown_message(&error),
     };
-    let Ok(msg) = serde_json::from_value::<serenity::Message>(raw.clone()) else {
-        return false;
-    };
-    if bot_id(http, shared).await != Some(msg.author.id) {
+    let bot = bot_id(http, shared).await.map(|id| id.to_string());
+    if bot.as_deref() != raw["author"]["id"].as_str() {
         return false;
     }
     let parts = &raw["components"][0]["components"];
     let boxed = parts[0]["content"].as_str();
-    let text = boxed.unwrap_or(&msg.content);
-    let line = match boxed {
-        Some(text) => text.lines().last(),
-        None => text.lines().next(),
-    }
-    .unwrap_or_default();
-    let open = ["진행 중", SUBAGENT_WAITING]
-        .into_iter()
-        .find(|status| line.contains(&["백그라운드 서브에이전트 · ", status].concat()));
-    let Some(status) = open else {
+    let start = if boxed.is_some() { "\n-# " } else { "**" };
+    let text = boxed.or(raw["content"].as_str()).unwrap_or_default();
+    let label = |status| format!("{start}백그라운드 서브에이전트 · {status}");
+    let mut open = ["진행 중", SUBAGENT_WAITING].map(label).into_iter();
+    let Some(open) = open.find(|open| text.contains(open)) else {
         return true;
     };
-    if msg
-        .edited_timestamp
-        .unwrap_or(msg.timestamp)
-        .unix_timestamp()
-        >= boot
-    {
-        return false;
-    }
     let target = match source {
         Some(source) => match tokio::task::spawn_blocking(move || source.outcome()).await {
             Ok(Some(status)) => status,
@@ -523,7 +508,7 @@ async fn reclaim_subagent_card(
         },
         None => "알 수 없음",
     };
-    let text = text.replacen(line, &line.replacen(status, target, 1), 1);
+    let text = text.replacen(&open, &label(target), 1);
     if boxed.is_some() {
         let body = subagent_message(&text, target, parts.get(1).cloned());
         let edit = super::http::dispatch_channel_edit(http, channel, id, body).await;

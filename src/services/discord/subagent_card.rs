@@ -26,6 +26,7 @@ pub(super) const CONNECT: &str = "adk:bg:connect";
 const LABEL: &str = "백그라운드 서브에이전트";
 
 type ThreadBinding = Arc<Mutex<Relay>>;
+type CardId = (ChannelId, MessageId);
 type SharedView = Arc<Mutex<View>>;
 
 #[derive(Default)]
@@ -78,9 +79,11 @@ impl Relay {
                 tracing::warn!(%error, terminal, "background subagent relay failed");
                 if terminal && let Some(thread) = self.channel.take() {
                     let card = MessageId::new(thread.get());
-                    let parent = CARDS.get(&card).map(|entry| entry.0);
-                    if let Some(parent) = parent {
-                        let _ = set_button(http, parent, card, false).await;
+                    let entry = CARDS.get(&card).map(|entry| (entry.0, entry.2.clone()));
+                    if let Some((parent, view)) = entry {
+                        let mut view = view.lock().await;
+                        view.connected = Some(false);
+                        let _ = view.edit(http, (parent, card)).await;
                     }
                 }
                 !terminal
@@ -290,15 +293,10 @@ impl View {
         status_panel_orphan_store::subagent_message(&text, status, button)
     }
 
-    async fn edit(
-        &self,
-        http: &serenity::Http,
-        channel: ChannelId,
-        card: MessageId,
-    ) -> serenity::Result<bool> {
-        match super::http::dispatch_channel_edit(http, channel, card, self.message()).await {
+    async fn edit(&self, http: &serenity::Http, id: CardId) -> serenity::Result<bool> {
+        match super::http::dispatch_channel_edit(http, id.0, id.1, self.message()).await {
             Err(error) if super::http::is_unknown_message(&error) => {
-                CARDS.remove(&card);
+                CARDS.remove(&id.1);
                 Ok(false)
             }
             edit => edit.map(|_| true),
@@ -502,6 +500,17 @@ fn terminal_status(success: bool) -> &'static str {
 }
 
 impl Running {
+    async fn show(
+        &self,
+        http: &serenity::Http,
+        status: &'static str,
+        detail: String,
+    ) -> serenity::Result<bool> {
+        let mut view = self.view.lock().await;
+        (view.status, view.detail) = (status, detail);
+        view.edit(http, (self.channel, self.message)).await
+    }
+
     fn record(&self) {
         if let Some(hash) = &self.token_hash {
             status_panel_orphan_store::record_subagent_card(
@@ -550,19 +559,10 @@ impl Agent {
     ) -> serenity::Result<()> {
         if let Some(run) = &self.running {
             let elapsed = (Utc::now() - run.source.launched).to_std().ok();
-            let elapsed = SubagentSummary {
-                duration_secs: elapsed.map(|elapsed| elapsed.as_secs()),
-                ..Default::default()
-            };
-            let mut view = run.view.lock().await;
-            view.status = status;
-            view.detail = summary
-                .as_ref()
-                .and_then(render_subagent_done_summary)
-                .or_else(|| render_subagent_done_summary(&elapsed))
-                .unwrap_or_default();
-            view.edit(http, run.channel, run.message).await?;
-            drop(view);
+            let mut summary = summary.unwrap_or_default();
+            summary.duration_secs = summary.duration_secs.or(elapsed.map(|time| time.as_secs()));
+            let detail = render_subagent_done_summary(&summary).unwrap_or_default();
+            run.show(http, status, detail).await?;
             if let Some(hash) = &run.token_hash {
                 status_panel_orphan_store::forget_subagent_card(
                     hash,
@@ -577,22 +577,15 @@ impl Agent {
     }
 
     async fn wait(&mut self, http: &serenity::Http) -> serenity::Result<()> {
-        let restored = self.running.is_none();
         let Some(run) = self.running.as_mut().or(self.early.as_mut()) else {
             return Ok(());
         };
-        let mut view = run.view.lock().await;
-        view.status = SUBAGENT_WAITING;
-        view.detail = started(run.source.launched);
-        let shown = view.edit(http, run.channel, run.message).await?;
-        drop(view);
-        run.native = None;
-        if restored && shown {
+        let detail = started(run.source.launched);
+        if run.show(http, SUBAGENT_WAITING, detail).await? {
             run.record();
-        }
-        run.source.resumed = false;
-        if restored {
-            self.running = self.early.take().filter(|_| shown);
+            run.native = None;
+            run.source.resumed = false;
+            self.running = self.running.take().or_else(|| self.early.take());
         }
         Ok(())
     }
@@ -646,41 +639,26 @@ fn connect_row(connected: bool) -> Value {
     json!({"type": 1, "components": [button]})
 }
 
-async fn set_button(
-    http: &serenity::Http,
-    channel: ChannelId,
-    card: MessageId,
-    connected: bool,
-) -> serenity::Result<()> {
-    let view = CARDS.get(&card).map(|entry| entry.2.clone());
-    if let Some(view) = view {
-        let mut view = view.lock().await;
-        view.connected = Some(connected);
-        return view.edit(http, channel, card).await.map(drop);
-    }
-    let mut old = super::http::channel_message_value(http, channel, card).await?;
-    let row = connect_row(connected);
-    match old.pointer_mut("/components/0/components/1") {
-        Some(slot) => *slot = row,
-        None => old["components"] = json!([row]),
-    }
-    let body = json!({"components": old["components"], "allowed_mentions": {"parse": []}});
-    super::http::dispatch_channel_edit(http, channel, card, body)
-        .await
-        .map(drop)
-}
-
-async fn join(
-    http: &serenity::Http,
-    (channel, card): (ChannelId, MessageId),
-    thread: ChannelId,
-    user: serenity::UserId,
-) {
-    let mut joined = thread.add_thread_member(http, user).await;
-    if joined.is_ok() {
-        joined = set_button(http, channel, card, true).await;
-    }
-    if let Err(error) = joined {
+async fn join(http: &serenity::Http, id: CardId, thread: ChannelId, user: serenity::UserId) {
+    let view = CARDS.get(&id.1).map(|entry| entry.2.clone());
+    let joined = async {
+        thread.add_thread_member(http, user).await?;
+        if let Some(view) = view {
+            let mut view = view.lock().await;
+            view.connected = Some(true);
+            return view.edit(http, id).await.map(drop);
+        }
+        let mut old = super::http::channel_message_value(http, id.0, id.1).await?;
+        let row = connect_row(true);
+        match old.pointer_mut("/components/0/components/1") {
+            Some(slot) => *slot = row,
+            None => old["components"] = json!([row]),
+        }
+        let body = json!({"components": old["components"], "allowed_mentions": {"parse": []}});
+        let edit = super::http::dispatch_channel_edit(http, id.0, id.1, body);
+        edit.await.map(drop)
+    };
+    if let Err(error) = joined.await {
         tracing::warn!(%thread, %error, "subagent thread join failed");
     }
 }
