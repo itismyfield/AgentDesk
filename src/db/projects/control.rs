@@ -10,7 +10,7 @@ use super::{
     Control, Project, StopMode, Workspaces, conflict, find, fresh, invalid, items, lock, missing,
     overlaid, pipelines, write,
 };
-use crate::domain::pipeline::{Executor, ItemStatus, Owner, Plan, Run};
+use crate::domain::pipeline::{ItemStatus, Owner, Plan};
 
 pub async fn stop(
     pool: &PgPool,
@@ -90,9 +90,8 @@ pub async fn own(
     write(&mut tx, &project).await?;
     for uid in busy(&mut tx, id).await? {
         let mut open = open(&mut tx, uid, true, workspaces).await?;
-        let kept = |run: &Run| run.stage_id != stage || run.owner == owner;
         open.case
-            .release(|run| kept(run) || run.executor == Executor::Decision);
+            .release(|run| run.stage_id != stage || run.owner == owner);
         open.save(&mut tx, actor).await?;
     }
     let changed = json!({
@@ -134,7 +133,7 @@ pub async fn patch(
     items::refresh(&mut tx, &[uid], actor).await?;
     if rewired {
         let mut open = open(&mut tx, uid, true, workspaces).await?;
-        open.case.release(|run| run.executor == Executor::Decision);
+        open.case.release(|_| false);
         open.save(&mut tx, actor).await?;
     }
     let next = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);

@@ -5,6 +5,35 @@ async fn answer(lab: &Lab, run: &Run, key: &str) {
     assert!(chosen.unwrap().0);
 }
 
+fn unstarted() -> Value {
+    json!({"status": "pending", "started": false, "check_after_s": 0})
+}
+
+async fn send_over(lab: &Lab, id: &str) {
+    let wanted = Move {
+        to_project: "to".to_owned(),
+        expected_revision: Some(1),
+        reason: "시험".to_owned(),
+        ..Move::default()
+    };
+    let moved = transfer(&lab.pool, &lab.workspaces, ("from", id), &wanted, ME).await;
+    moved.unwrap();
+}
+
+async fn wait_for_first(lab: &Lab, id: &str) {
+    let needs = json!({"depends_on": ["first"]});
+    let needs = needs.as_object().unwrap().clone();
+    let patched = control::patch(&lab.pool, &lab.workspaces, ("code", id), 1, needs, ME).await;
+    patched.unwrap();
+}
+
+async fn gone(lab: &Lab, run: &Run, outcome: Outcome) {
+    let refused = lab.take(run.id).await.unwrap_err();
+    assert_eq!(reason(&refused), "run_not_ready");
+    let run = get(&lab.pool, run.id).await.unwrap();
+    assert_eq!(run.outcome, Some(outcome));
+}
+
 #[tokio::test]
 async fn an_accepted_result_that_is_sent_back_keeps_its_approval_on_record_pg() {
     let lab = Lab::new().await;
@@ -117,5 +146,118 @@ async fn a_paid_stage_starts_only_under_a_confirmed_cap_pg() {
     let run = lab.start(first, "paint", "").await;
     lab.report(&run, made(json!({"image": 1}))).await;
     assert_eq!(lab.view("art", "a").await.spent_usd, 2.0);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn review_budget_pg() {
+    let lab = Lab::new().await;
+    for id in ["from", "to"] {
+        lab.project(id, "paid").await;
+    }
+    for (id, choice, next) in [("all", "project", "$budget"), ("one", "item", "paint")] {
+        let uid = lab.add("from", id, &[]).await.unwrap().uid;
+        let asked = lab.plan(uid).await.1.remove(0);
+        send_over(&lab, id).await;
+        answer(&lab, &asked, choice).await;
+        let project = find(&mut lab.pool.acquire().await.unwrap(), "to").await;
+        assert_eq!(project.unwrap().paid_cap_usd, None);
+        lab.plan(uid).await;
+        let mut runs = lab.runs(uid).await;
+        runs.retain(Run::open);
+        assert_eq!((runs.len(), &*runs[0].stage_id), (1, next));
+    }
+    let other = lab.add("to", "other", &[]).await.unwrap().uid;
+    assert_eq!(lab.plan(other).await.1[0].stage_id, "$budget");
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn review_dependency_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    let first = lab.add("code", "first", &[]).await.unwrap().uid;
+    let busy = lab.add("code", "busy", &[]).await.unwrap().uid;
+    let run = lab.start(busy, "land", "").await;
+    lab.report(&run, json!({"status": "pending", "check_after_s": 0}))
+        .await;
+    wait_for_first(&lab, "busy").await;
+    assert_eq!(lab.take(run.id).await.unwrap()[0].id, run.id);
+    lab.report(&run, made(json!({"pr": 1}))).await;
+    let mut waiting = Vec::new();
+    for (id, late) in [("told", false), ("late", true)] {
+        let uid = lab.add("code", id, &[]).await.unwrap().uid;
+        let run = lab.start(uid, "land", "").await;
+        if late {
+            wait_for_first(&lab, id).await;
+            lab.report(&run, unstarted()).await;
+        } else {
+            lab.report(&run, unstarted()).await;
+            wait_for_first(&lab, id).await;
+        }
+        gone(&lab, &run, Outcome::NotStarted).await;
+        assert!(lab.plan(uid).await.1.is_empty());
+        waiting.push(uid);
+    }
+    lab.finish(first, "land", "", made(json!({"pr": 1}))).await;
+    for uid in waiting {
+        assert_eq!(lab.plan(uid).await.1.len(), 1);
+    }
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn review_cancel_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    let why = || "시험".to_owned();
+    let cancel = Action::Cancel { reason: why() };
+    let reopen = Action::Reopen { reason: why() };
+    let turn = |id, action| act(&lab.pool, &lab.workspaces, ("code", id), action, ME);
+    let busy = lab.add("code", "busy", &[]).await.unwrap().uid;
+    let run = lab.start(busy, "land", "").await;
+    turn("busy", &cancel).await.unwrap();
+    lab.report(&run, json!({"status": "pending", "check_after_s": 0}))
+        .await;
+    assert_eq!(lab.take(run.id).await.unwrap()[0].id, run.id);
+    lab.report(&run, made(json!({"pr": 1}))).await;
+
+    let uid = lab.add("code", "late", &[]).await.unwrap().uid;
+    let run = lab.start(uid, "land", "").await;
+    assert_eq!(turn("late", &cancel).await.unwrap(), [run.id]);
+    lab.report(&run, unstarted()).await;
+    gone(&lab, &run, Outcome::Cancelled).await;
+    assert!(lab.plan(uid).await.1.is_empty());
+    turn("late", &reopen).await.unwrap();
+    assert_eq!(lab.plan(uid).await.1.len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn review_budget_deferred_pg() {
+    let lab = Lab::new().await;
+    for id in ["from", "to"] {
+        lab.project(id, "paid").await;
+    }
+    let first = lab.add("from", "first", &[]).await.unwrap().uid;
+    let asked = lab.plan(first).await.1.remove(0);
+    answer(&lab, &asked, "project").await;
+    for (id, late) in [("told", false), ("late", true)] {
+        let uid = lab.add("from", id, &[]).await.unwrap().uid;
+        let run = lab.start(uid, "paint", "").await;
+        if late {
+            send_over(&lab, id).await;
+            lab.report(&run, unstarted()).await;
+        } else {
+            lab.report(&run, unstarted()).await;
+            send_over(&lab, id).await;
+        }
+        gone(&lab, &run, Outcome::NotStarted).await;
+        lab.plan(uid).await;
+        assert!(lab.open(uid, "paint", "").await.is_empty());
+        let asked = lab.open(uid, "$budget", "").await.remove(0);
+        answer(&lab, &asked, "item").await;
+        assert_eq!(lab.plan(uid).await.1[0].stage_id, "paint");
+    }
     lab.close().await;
 }

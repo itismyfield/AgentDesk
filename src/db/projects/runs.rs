@@ -11,8 +11,8 @@ use super::error::Result;
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::{
-    Control, Project, ProjectStatus, StopMode, Workspaces, conflict, find, invalid, lock, missing,
-    pipelines, share, write,
+    Control, Project, ProjectStatus, Workspaces, conflict, find, invalid, lock, missing, pipelines,
+    share, write,
 };
 use crate::config::WorkspaceConfig;
 use crate::domain::pipeline::{
@@ -453,9 +453,9 @@ pub async fn change<T>(
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, whole, workspaces).await?;
     let done = act(&mut open)?;
-    if open.project.control == Control::Stopping {
-        let immediate = open.project.stop_mode == Some(StopMode::Immediate);
-        open.case.halt(immediate);
+    let stopping = open.project.control == Control::Stopping;
+    if stopping || open.item.status == ItemStatus::Cancelled {
+        open.case.halt(false);
     }
     let plan = open.replan(NO_SEAT);
     open.save(&mut tx, actor).await?;
