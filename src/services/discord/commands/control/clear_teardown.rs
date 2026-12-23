@@ -29,10 +29,23 @@ mod codex_end_tests;
 pub(super) mod resume_fence;
 
 pub(super) async fn finish(
+    http: &Arc<serenity::Http>,
     shared: &SharedData,
+    provider: &ProviderKind,
     channel: serenity::ChannelId,
     mut report: ClearReport,
 ) -> anyhow::Result<ClearReport> {
+    #[cfg(not(unix))]
+    let _ = (http, provider);
+    #[cfg(unix)]
+    let undone = report.native_completion.is_some() || report.execution.is_some();
+    #[cfg(unix)]
+    if *provider == ProviderKind::Claude
+        && (report.conversation_reset || !(undone || report.end_unconfirmed))
+    {
+        let archive = super::super::super::subagent_card::archive_threads(http.clone(), channel);
+        drop(tokio::spawn(archive));
+    }
     if report.confirmed() {
         let readiness = crate::services::tui_o::writer::host::process_readiness();
         let wait = super::super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;

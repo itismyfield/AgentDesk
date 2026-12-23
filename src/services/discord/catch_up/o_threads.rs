@@ -7,7 +7,7 @@ use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
 
-async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<GuildChannel> {
+pub async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<GuildChannel> {
     match guild.get_active_threads(http).await {
         Ok(result) => result.threads,
         Err(error) => {
