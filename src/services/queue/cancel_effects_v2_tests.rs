@@ -702,6 +702,7 @@ async fn agy_steering_member_cannot_get_a_waiting_drop_before_or_after_delivery_
                 outcome: TerminalOutcome::Completed,
                 ..receipt
             },
+            None,
         )
         .await
         .unwrap();

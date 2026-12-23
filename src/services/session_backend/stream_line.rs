@@ -42,7 +42,7 @@ pub struct StreamLineState {
     pub turn_ended: bool,
     pub interrupted: bool,
     claude_prompts: OpenPrompts,
-    output_by_request: HashMap<String, u64>,
+    output_by_id: HashMap<(&'static str, String), u64>,
 }
 
 impl StreamLineState {
@@ -71,15 +71,14 @@ impl StreamLineState {
         self.accum_cache_read_tokens = cache_read.unwrap_or(0);
         self.accum_cache_create_tokens = cache_create.unwrap_or(0);
         if let Some(output) = usage["output_tokens"].as_u64() {
-            let old = frame["requestId"]
-                .as_str()
-                .filter(|id| !id.trim().is_empty())
-                .and_then(|id| self.output_by_request.insert(id.to_owned(), output))
+            let old = [("requestId", frame), ("id", message)]
+                .into_iter()
+                .filter_map(|(key, row)| Some((key, row[key].as_str()?)))
+                .find(|(_, id)| !id.trim().is_empty())
+                .and_then(|(key, id)| self.output_by_id.insert((key, id.to_owned()), output))
                 .unwrap_or(0);
-            self.accum_output_tokens = self
-                .accum_output_tokens
-                .saturating_sub(old)
-                .saturating_add(output);
+            let total = self.accum_output_tokens.saturating_sub(old);
+            self.accum_output_tokens = total.saturating_add(output);
         }
         let (Some(sender), Some(input_tokens), Some(cache_create_tokens), Some(cache_read_tokens)) =
             (sender, input, cache_create, cache_read)
