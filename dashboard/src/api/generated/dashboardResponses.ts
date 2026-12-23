@@ -22,7 +22,7 @@ export type AgentStatusCounts = { total: number, working: number, idle: number, 
 export type AgentTimelineDetail = { dispatch_id: string, };
 export type AgentTimelineEvent = { id: string, source: string, type: string, title: string | null, status: string | null, timestamp: number | null, duration_ms: number | null, detail?: AgentTimelineDetail, decision_trace?: RoutingDecisionTrace, };
 export type AgentTimelineResponse = { events: Array<AgentTimelineEvent>, };
-export type AgentTranscriptsResponse = { agent_id: string, transcripts: Array<TranscriptView>, };
+export type AgentTranscriptsResponse = { agent_id: string, transcripts: Array<TranscriptView>, next_before: string | null, channels?: Array<TranscriptChannelSummary>, };
 export type AgentTurnResponse = { turn_presence: JsonValue, agent_id: string, status: string, started_at: string | null, updated_at: string | null, recent_output: string | null, recent_output_source: string, session_key: string | null, tmux_session: string | null, provider: string | null, thread_channel_id: string | null, active_dispatch_id: string | null, last_heartbeat: string | null, current_tool_line: string | null, prev_tool_status: string | null, tool_events: Array<TurnToolEvent>, tool_count: number, host_unsupported?: string, active_sessions: Array<ActiveAgentSession>, };
 export type AgentTurnStopResponse = { ok: boolean, agent_id: string, session_key: string, status: string, };
 export type AgentUpdateResponse = { agent: ManagedAgent, prompt: JsonValue | null, };
@@ -46,7 +46,7 @@ export type CheckKind = "ci" | "log" | "api" | "e2e" | "human";
 export type CheckReceipt = { verdict: Verdict, evidence_ref: string, };
 export type Claim = { id: string, expires_at: string, };
 export type DailyTokenUsage = { date: string, input_tokens: number, output_tokens: number, cache_read_tokens: number, cache_creation_tokens: number, total_tokens: number, cost: number, };
-export type DashboardDispatchedSession = { active_dispatch_id: string | null, agent_id: string | null, avatar_emoji: string, connected_at: number | null, cwd: string | null, delivery_state: string, dispatch_created_at: string | null, dispatch_row_status: string | null, dispatch_sent_at: string | null, dispatch_thread_id: string | null, dispatch_type: string | null, id: string, instance_id: string | null, last_heartbeat: string | null, last_seen_at: string | null, linked_agent_id: string | null, model: string | null, name: string | null, owner?: SessionOwnerResponse, provider: string | null, recovery_identifiers: DashboardRecoveryIdentifiers, resolved_thread_channel_id: string | null, session_info: string | null, session_info_raw: string | null, session_key: string | null, sprite_number: number | null, status: string, thread_channel_id: string | null, tmux_session: string | null, tokens: number, };
+export type DashboardDispatchedSession = { active_dispatch_id: string | null, agent_id: string | null, avatar_emoji: string, connected_at: number | null, cwd: string | null, delivery_state: string, dispatch_created_at: string | null, dispatch_row_status: string | null, dispatch_sent_at: string | null, dispatch_thread_id: string | null, dispatch_type: string | null, id: string, instance_id: string | null, last_heartbeat: string | null, last_seen_at: string | null, linked_agent_id: string | null, model: string | null, name: string | null, owner?: SessionOwnerResponse, provider: string | null, recovery_identifiers: DashboardRecoveryIdentifiers, resolved_thread_channel_id: string | null, session_info: string | null, session_info_raw: string | null, status_raw: string | null, session_key: string | null, sprite_number: number | null, status: string, thread_channel_id: string | null, tmux_session: string | null, tokens: number, };
 export type DashboardRecoveryIdentifiers = { active_dispatch_id: string | null, session_key: string | null, thread_channel_id: string | null, tmux_session: string | null, };
 export type DashboardSession = { ok: boolean, auth_enabled: boolean, authenticated: boolean, csrf_token: string, };
 export type DashboardSocketTicket = { ticket: string, expires_in: number, };
@@ -188,7 +188,9 @@ export type TokenAnalyticsData = { period: string, period_label: string, days: n
 export type TokenAnalyticsSummary = { total_tokens: number, total_cost: number, cache_discount: number, total_messages: number, total_sessions: number, active_days: number, average_daily_tokens: number, peak_day: TokenPeakDay | null, };
 export type TokenHeatmapCell = { date: string, week_index: number, weekday: number, total_tokens: number, cost: number, level: number, future: boolean, };
 export type TokenPeakDay = { date: string, total_tokens: number, cost: number, };
-export type TranscriptView = { id: number, turn_id: string, session_key: string | null, channel_id: string | null, agent_id: string | null, provider: string | null, dispatch_id: string | null, kanban_card_id: string | null, dispatch_title: string | null, card_title: string | null, github_issue_number: number | null, user_message: string, assistant_message: string, input_tokens?: number, output_tokens?: number, cache_create_tokens?: number, cache_read_tokens?: number, model?: string, cost_usd?: number, parent_turn_id?: string, child_turn_ids?: Array<string>, events: Array<SessionTranscriptEvent>, duration_ms: number | null, created_at: string, };
+export type TranscriptChannelSummary = { channel_id: string, name: string | null, parent_channel_id: string | null, last_at: string, };
+export type TranscriptEventSummary = { tools: number, errors: number, thinking: number, };
+export type TranscriptView = { id: number, turn_id: string, session_key: string | null, channel_id: string | null, agent_id: string | null, provider: string | null, dispatch_id: string | null, kanban_card_id: string | null, dispatch_title: string | null, card_title: string | null, github_issue_number: number | null, user_message: string, assistant_message: string, input_tokens?: number, output_tokens?: number, cache_create_tokens?: number, cache_read_tokens?: number, model?: string, cost_usd?: number, parent_turn_id?: string, child_turn_ids?: Array<string>, events: Array<JsonValue>, event_summary?: TranscriptEventSummary, duration_ms: number | null, created_at: string, };
 export type TurnToolEvent = { kind: string, status: string, tool_name: string | null, summary: string, line: string, };
 export type Verdict = "passed" | "failed";
 export type Verification = { attempt_id: string, stage: Stage, merge_sha: string, deploy_target: string, targets: Array<string>, armed_at: string, deployment_deadline: string, checks: Array<Check>, observation: Observation | null, claim: Claim | null, last_claimed_at: string | null, };
@@ -255,6 +257,7 @@ export interface DashboardResponses {
   PromptAuditResponse: PromptAuditResponse;
   AgentAnchorsResponse: AgentAnchorsResponse;
   AgentTranscriptsResponse: AgentTranscriptsResponse;
+  TranscriptView: TranscriptView;
   AgentTimelineResponse: AgentTimelineResponse;
   AgentTurnResponse: AgentTurnResponse;
   AgentTurnStopResponse: AgentTurnStopResponse;

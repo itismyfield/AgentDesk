@@ -133,15 +133,20 @@ impl AgentTurnSessionRow {
         })
     }
 
-    fn resolve(self, resolver: &mut SessionActivityResolver) -> AgentTurnSession {
+    fn resolve(
+        self,
+        resolver: &mut SessionActivityResolver,
+        busy: Option<bool>,
+    ) -> AgentTurnSession {
         let session_key =
             (!self.session_key.trim().is_empty()).then_some(self.session_key.as_str());
-        let effective = resolver.resolve_db_only(
+        let mut effective = resolver.resolve_db_only(
             session_key,
             self.raw_status.as_deref(),
             self.active_dispatch_id.as_deref(),
             self.last_heartbeat.as_deref(),
         );
+        effective.apply_presence(self.raw_status.as_deref(), busy);
         AgentTurnSession {
             session_key: self.session_key,
             provider: self.provider,
@@ -189,7 +194,7 @@ fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnS
 fn resolve_agent_turn_sessions(rows: Vec<AgentTurnSessionRow>) -> Vec<AgentTurnSession> {
     let mut resolver = SessionActivityResolver::new();
     rows.into_iter()
-        .map(|row| row.resolve(&mut resolver))
+        .map(|row| row.resolve(&mut resolver, None))
         .collect()
 }
 
@@ -240,13 +245,15 @@ async fn load_agent_turn_rows_pg(
 pub async fn load_agent_turn_status_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
+    turn_busy: fn(Option<&str>) -> Option<bool>,
 ) -> Result<(AgentTurnStatus, AgentChannelBindings), AgentQueryLookupError> {
     let started = Instant::now();
     let bindings = load_agent_channel_bindings_pg(pool, agent_id)
         .await?
         .ok_or(AgentQueryLookupError::AgentNotFound)?;
     let raw = load_agent_turn_rows_pg(pool, agent_id).await?;
-    let rows = raw
+    let mut resolver = SessionActivityResolver::new();
+    let sessions = raw
         .iter()
         .map(|row| {
             let mut session = AgentTurnSessionRow::from_pg(row, agent_id)?;
@@ -256,10 +263,15 @@ pub async fn load_agent_turn_status_pg(
                 }
                 _ => None,
             };
-            Ok(session)
+            let busy = turn_busy(
+                session
+                    .thread_channel_id
+                    .as_deref()
+                    .or(row.try_get("channel_id").ok()),
+            );
+            Ok(session.resolve(&mut resolver, busy))
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
-    let sessions = resolve_agent_turn_sessions(rows);
     let session = select_agent_turn_session(&sessions);
     let status = build_agent_turn_status(agent_id, session, &sessions);
     tracing::debug!(

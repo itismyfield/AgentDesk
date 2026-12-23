@@ -17,10 +17,12 @@ use sqlx::postgres::PgRow;
 use super::respond::require_db_pool;
 use super::{AppState, agents_setup};
 use crate::db::agent_read::{AgentChannelColumns, AgentColumnValue, NewAgentRow};
+use crate::db::session_status::presence_status;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::agent_prompt::{resolve_agent_prompt_path, write_prompt_if_changed};
 use crate::services::agents::query::agent_exists_pg;
 use crate::services::cluster::{node_registry, session_routing};
+use crate::services::discord::health::turn_busy;
 use crate::services::discord::org_schema::api_agent_identity;
 use crate::services::observability::session_inventory::derive_visual_status;
 use crate::utils::input_validation::validate_agent_id;
@@ -103,29 +105,6 @@ struct AgentManagementFields {
     prompt_content: Option<String>,
 }
 
-fn visual_status_fields(row: &PgRow, agent_status: Option<&str>) -> (String, String, String) {
-    let session_status = row
-        .try_get::<Option<String>, _>("current_session_status")
-        .ok()
-        .flatten();
-    let last_tool_at = row
-        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("current_last_tool_at")
-        .ok()
-        .flatten();
-    let active_children = row
-        .try_get::<Option<i32>, _>("current_active_children")
-        .ok()
-        .flatten()
-        .unwrap_or(0);
-    let status = session_status.as_deref().or(agent_status);
-    let visual = derive_visual_status(status, last_tool_at, active_children, chrono::Utc::now());
-    (
-        visual.display(),
-        visual.emoji().to_string(),
-        visual.code().to_string(),
-    )
-}
-
 fn clean_optional_text(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())
@@ -171,8 +150,13 @@ fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {
     };
     let provider = text("provider");
     let status = text("status");
-    let (visual_status, visual_status_emoji, visual_status_code) =
-        visual_status_fields(row, status.as_deref());
+    let visual = derive_visual_status(
+        text("current_session_status")
+            .as_deref()
+            .or(status.as_deref()),
+        turn_busy(text("runtime_channel_id").as_deref()),
+        row.try_get("current_active_children").unwrap_or(0),
+    );
     let discord_channel_cdx = text("discord_channel_cdx");
     AgentListItem {
         id: id.to_owned(),
@@ -188,9 +172,9 @@ fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {
         discord_channel_id_codex: discord_channel_cdx.clone(),
         discord_channel_cdx,
         status,
-        visual_status,
-        visual_status_emoji,
-        visual_status_code,
+        visual_status: visual.display(),
+        visual_status_emoji: visual.emoji().into(),
+        visual_status_code: visual.code().into(),
         stats_tasks_done: number("tasks_done").unwrap_or(0),
         stats_tokens: number("total_tokens").unwrap_or(0),
         sprite_number: number("sprite_number"),
@@ -635,6 +619,12 @@ pub(super) async fn list_sessions(
             }
         })
         .collect();
+    for (session, row) in sessions.iter_mut().zip(&rows) {
+        let channel = row.try_get::<&str, _>("runtime_channel_id").ok();
+        if let Some(status) = presence_status(session.status.as_deref(), turn_busy(channel)) {
+            session.status = Some(status.into());
+        }
+    }
     Ok((StatusCode::OK, Json(SessionListResponse { sessions })))
 }
 
