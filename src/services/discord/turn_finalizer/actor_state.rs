@@ -28,10 +28,6 @@ impl TurnFinalizer {
     ) {
         let _ = self.tx.send(FinalizeMsg::Start {
             key,
-            recovery_lease: crate::services::agent_recovery::lease_for_provider(
-                &key.channel_id.get().to_string(),
-                &provider,
-            ),
             provider,
             relay_owner,
             completion_admission_plan,
@@ -48,7 +44,6 @@ pub enum Phase {
 }
 
 pub struct LedgerEntry {
-    pub(super) recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
     pub phase: Phase,
     pub(super) relay_owner: RelayOwnerKind,
     pub(super) provider: ProviderKind,
@@ -69,11 +64,9 @@ impl LedgerEntry {
         key: TurnKey,
         provider: ProviderKind,
         relay_owner: RelayOwnerKind,
-        recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
         plan: CompletionAdmissionPlan,
     ) -> Self {
         Self {
-            recovery_lease,
             phase: Phase::Pending,
             relay_owner,
             provider,
@@ -95,7 +88,6 @@ pub struct PendingCompletionAdmission {
 pub enum FinalizeMsg {
     Start {
         key: TurnKey,
-        recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
         provider: ProviderKind,
         relay_owner: RelayOwnerKind,
         completion_admission_plan: CompletionAdmissionPlan,
@@ -146,7 +138,6 @@ pub fn handle_start(
 ) {
     let FinalizeMsg::Start {
         key,
-        recovery_lease,
         provider,
         relay_owner,
         completion_admission_plan,
@@ -160,9 +151,13 @@ pub fn handle_start(
     // until TTL GC instead of pre-settling the current turn.
     let exact_key = key.exact_key();
     let pending = take_exact_pending_completion_admission(pending_admission, exact_key);
-    let (lease, plan) = (recovery_lease, completion_admission_plan);
     let entry = ledger.entry(exact_key).or_insert_with(|| {
-        LedgerEntry::registered(key, provider.clone(), relay_owner, lease, plan)
+        LedgerEntry::registered(
+            key,
+            provider.clone(),
+            relay_owner,
+            completion_admission_plan,
+        )
     });
     if entry.phase != Phase::Finalized {
         entry.relay_owner = relay_owner;

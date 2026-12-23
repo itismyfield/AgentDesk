@@ -111,7 +111,6 @@ fn direct_launch(provider: ProviderKind) {
                 None,
                 None,
                 None,
-                None,
             ),
             _ => unreachable!(),
         });

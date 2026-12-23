@@ -14,7 +14,6 @@ pub struct CommandStreamingRequest<'a> {
     pub model: Option<&'a str>,
     pub fast_mode_enabled: Option<bool>,
     pub effort: Option<&'a str>,
-    pub goals_enabled: Option<bool>,
     pub compact_token_limit: Option<u64>,
 }
 
@@ -62,7 +61,6 @@ fn execute_direct(request: CommandStreamingRequest<'_>) -> Result<(), String> {
         model,
         fast_mode_enabled,
         effort,
-        goals_enabled,
         compact_token_limit,
     } = request;
     if tmux_session_name.is_some() {
@@ -88,7 +86,6 @@ fn execute_direct(request: CommandStreamingRequest<'_>) -> Result<(), String> {
         model,
         fast_mode_enabled,
         effort,
-        goals_enabled,
         working_dir,
         sender,
         cancel_token,

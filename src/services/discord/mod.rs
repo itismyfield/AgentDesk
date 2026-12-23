@@ -15,6 +15,7 @@ pub(crate) mod session_locator_fixture_test_support;
 // #3479 item-2: restart-gap message recovery extracted to its catch-up sibling.
 mod catch_up;
 pub(crate) mod commands;
+mod thread_api;
 #[cfg(unix)]
 pub(crate) use commands::stop::run_herdr_agent_stop;
 pub(crate) mod decision_forums;

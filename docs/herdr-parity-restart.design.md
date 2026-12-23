@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/runtime.rs src/services/dispatched_sessions/termination/task_effects.rs src/services/dispatches/thread_reuse.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs -->
 # Herdr `/restart` 사용자 동작 일치 설계

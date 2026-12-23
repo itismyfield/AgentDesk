@@ -28,7 +28,6 @@ pub(in crate::services::discord) use attachments::TEST_DOWNLOADS;
 mod busy_retry;
 mod control;
 mod foreign_row;
-mod goal_lifecycle;
 mod headless_turn;
 #[cfg(all(test, unix))]
 pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
@@ -70,7 +69,6 @@ mod unverified_thread_resume;
 pub(in crate::services::discord) use crate::services::discord::turn_presence::typing_indicator;
 mod writer_turn;
 
-use self::goal_lifecycle::*;
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{

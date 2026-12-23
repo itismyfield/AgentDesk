@@ -88,9 +88,8 @@ pub(in crate::services::discord::health::turn_deliver) fn start<'a>(
         begun.notify_one();
         let channel = request.channel_id;
         let owner = poise::serenity_prelude::UserId::new(request.author_id);
-        let identity = (request.provider.clone(), None);
         let claim = crate::services::discord::router::claim_reserved_headless_turn;
-        match claim(shared, channel, owner, reservation, identity, None).await {
+        match claim(shared, channel, owner, reservation, None).await {
             Ok(_) => StartAttempt::Started(reservation.turn_id(channel)),
             Err(_) => StartAttempt::Busy,
         }

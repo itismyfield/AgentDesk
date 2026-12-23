@@ -141,7 +141,7 @@ or poll-time-current tmux generation. The proof also does not cover power-loss
 durability, every provider/call site, long/fallback/recovery/headless paths,
 completed-ledger persistence, lease acquisition/clear/restart reconciliation,
 continuous health, or S8 rollout. E-35 PASS does not distinguish the spawn writer
-from the `restore.rs` old-generation adoption writer because the durable record
+from the `restore.rs` (removed) old-generation adoption writer because the durable record
 does not encode which writer produced it.
 
 The durable funnel depends on exactly **five symbols** arranged as **four

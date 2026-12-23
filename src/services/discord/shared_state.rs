@@ -348,12 +348,6 @@ impl SharedData {
     }
 }
 
-/// #3038 cluster D — session-scoped override / reset-pending state:
-/// per-channel model override, native fast mode, and Codex goals, plus the
-/// session-reset bookkeeping they drive (the per-cause
-/// `*_session_reset_pending` sets, the aggregated `session_reset_pending` set
-/// kept in sync by `commands::config::sync_session_reset_pending`, and the
-/// staged `/model` picker selections).
 pub struct SessionOverrideState {
     /// Per-channel model override, independent of session lifecycle.
     /// Takes priority over role-map model. Cleared via the `/model` picker default option.
@@ -363,10 +357,6 @@ pub struct SessionOverrideState {
     /// Provider-scoped pending native fast-mode resets, encoded as
     /// `provider:channel_id` strings for mixed-provider dispatch safety.
     pub fast_mode_session_reset_pending: dashmap::DashSet<String>,
-    /// Channels that must restart Codex before the next turn because goals changed.
-    pub codex_goals_session_reset_pending: dashmap::DashSet<ChannelId>,
-    /// Per-channel selected cluster node instance for Discord intake routing.
-    pub node_overrides: dashmap::DashMap<ChannelId, String>,
     /// Channels that must start a fresh provider session on the next turn
     /// because the effective model override changed.
     pub model_session_reset_pending: dashmap::DashSet<ChannelId>,
@@ -508,10 +498,6 @@ pub fn sync_session_reset_pending(shared: &Arc<SharedData>, channel_id: serenity
     if any_fast_mode_reset_pending(shared, channel_id)
         || shared
             .overrides
-            .codex_goals_session_reset_pending
-            .contains(&channel_id)
-        || shared
-            .overrides
             .model_session_reset_pending
             .contains(&channel_id)
     {
@@ -526,17 +512,6 @@ pub fn channel_fast_mode_enabled(
     channel_id: serenity::ChannelId,
 ) -> bool {
     shared.overrides.fast_mode_channels.contains(&channel_id)
-}
-
-pub fn clear_codex_goals_reset_pending_for_channel(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> bool {
-    shared
-        .overrides
-        .codex_goals_session_reset_pending
-        .remove(&channel_id)
-        .is_some()
 }
 
 /// #3038 cluster E — restart-lifecycle state: per-channel recovery/reconcile

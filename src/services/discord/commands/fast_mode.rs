@@ -82,11 +82,9 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
         &ctx.data().token,
         channel_id,
         &effective_provider,
-        ctx.data().shared.feature_command_channel_id(
-            &ctx.serenity_context().http,
-            &effective_provider,
-            channel_id,
-        ),
+        ctx.data()
+            .shared
+            .feature_command_channel_id(&ctx.serenity_context().http, channel_id),
     )
     .await;
     ctx.say(notice.unwrap_or_else(|error| format!("설정을 저장하지 못했습니다: {error}")))
