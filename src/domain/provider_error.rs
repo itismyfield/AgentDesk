@@ -4,11 +4,21 @@ pub(crate) fn claude_result_error(row: &Value) -> Option<String> {
     if row["type"] != "result" || row["is_error"] != true {
         return None;
     }
-    Some(row["errors"].as_array()
-        .map(|items| items.iter().filter_map(Value::as_str).filter(|text| !text.trim().is_empty()).collect::<Vec<_>>().join("; "))
-        .filter(|text| !text.is_empty())
-        .or_else(|| row["result"].as_str().map(String::from))
-        .unwrap_or_else(|| "Unknown error".to_owned()))
+    Some(
+        row["errors"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|text| !text.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .filter(|text| !text.is_empty())
+            .or_else(|| row["result"].as_str().map(String::from))
+            .unwrap_or_else(|| "Unknown error".to_owned()),
+    )
 }
 
 pub(crate) fn is_codex_quota_code(value: &str) -> bool {

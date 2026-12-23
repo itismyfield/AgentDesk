@@ -171,8 +171,16 @@ mod tests {
                     assert!(!summary.contains("재설정 시각"), "{response}");
                     assert!(!summary.contains("KST"), "{response}");
                 }
-                assert_eq!(summary.contains("다시 시도"), name == "Claude", "{response}");
-                assert_eq!(summary.contains("계정으로 전환"), name == "Claude", "{response}");
+                assert_eq!(
+                    summary.contains("다시 시도"),
+                    name == "Claude",
+                    "{response}"
+                );
+                assert_eq!(
+                    summary.contains("계정으로 전환"),
+                    name == "Claude",
+                    "{response}"
+                );
                 assert!(!summary.contains("!clear"), "{response}");
             } else {
                 assert_eq!(
@@ -192,21 +200,44 @@ mod tests {
         use crate::services::session_backend::{StreamLineState, parse_stream_message_with_state};
 
         for (raw, limited) in [
-            ("API Error: 429 rate_limit_error: your organization's rate limit was exceeded", true),
-            ("API Error: quota_exceeded: account token limit reached", true),
-            ("Usage limit lookup timed out: retry deadline exceeded", false),
-            ("You haven't reached your usage limit; the server is busy", false),
+            (
+                "API Error: 429 rate_limit_error: your organization's rate limit was exceeded",
+                true,
+            ),
+            (
+                "API Error: quota_exceeded: account token limit reached",
+                true,
+            ),
+            (
+                "Usage limit lookup timed out: retry deadline exceeded",
+                false,
+            ),
+            (
+                "You haven't reached your usage limit; the server is busy",
+                false,
+            ),
             ("Could not fetch usage limits: service unavailable", false),
             ("HTTP 429 Too Many Requests", false),
             ("API connection timed out", false),
         ] {
             let row = serde_json::json!({"type":"result","is_error":true,"errors":[],"result":raw});
-            let Some(StreamMessage::Error { message, stderr, .. }) =
-                parse_stream_message_with_state(&row, &StreamLineState::new()) else { panic!("expected error") };
+            let Some(StreamMessage::Error {
+                message, stderr, ..
+            }) = parse_stream_message_with_state(&row, &StreamLineState::new())
+            else {
+                panic!("expected error")
+            };
             let ProviderErrorPresentation::Failure(notice) =
-                provider_error_presentation("Claude", &message, &stderr, Utc::now()) else { panic!("expected notice") };
+                provider_error_presentation("Claude", &message, &stderr, Utc::now())
+            else {
+                panic!("expected notice")
+            };
             let (summary, detail) = notice.split_once("||**상세**").unwrap();
-            assert_eq!(summary.contains("Claude 계정 사용량 한도"), limited, "{raw}");
+            assert_eq!(
+                summary.contains("Claude 계정 사용량 한도"),
+                limited,
+                "{raw}"
+            );
             assert_eq!(summary.contains("재설정된 뒤 다시 시도"), limited, "{raw}");
             assert_eq!(summary.contains("계정으로 전환"), limited, "{raw}");
             assert_eq!(summary.contains("!clear"), !limited, "{raw}");

@@ -4,13 +4,17 @@ use regex::Regex;
 use std::{fmt::Write, sync::LazyLock};
 
 use crate::domain::provider::ProviderKind;
-use crate::domain::provider_error::{TEMPORARY_USAGE_LIMIT_MARKER, claude_result_error, has_account_quota_marker, is_codex_quota_code};
+use crate::domain::provider_error::{
+    TEMPORARY_USAGE_LIMIT_MARKER, claude_result_error, has_account_quota_marker,
+    is_codex_quota_code,
+};
 
 mod quota_reset;
 
 pub const PROVIDER_FAILURE_SUMMARY: &str = "provider가 응답을 완료하지 못했어요.";
 
-pub(super) const ACCOUNT_LIMIT_ACTION: &str = "한도가 재설정된 뒤 다시 시도하거나, 사용 가능한 다른 계정으로 전환해 주세요.";
+pub(super) const ACCOUNT_LIMIT_ACTION: &str =
+    "한도가 재설정된 뒤 다시 시도하거나, 사용 가능한 다른 계정으로 전환해 주세요.";
 
 pub fn explicit_account_limit(provider: &str, diagnostic: &str) -> bool {
     if provider == ProviderKind::Claude.display_name() {
@@ -35,24 +39,40 @@ fn claude_account_quota(diagnostic: &str) -> bool {
             | rate\s+limit\s+exceeded\s+for\s+(?:your|this)\s+(?:account|organization)
         )\b").expect("valid Claude account limit pattern")
     });
-    diagnostic.replace(['_', '-'], " ").replace('’', "'")
-        .split(TEMPORARY_USAGE_LIMIT_MARKER).any(|part| LIMIT.find_iter(part).any(|hit|
-            !part[..hit.start()].split_whitespace().next_back().is_some_and(|word| word == "not" || word.ends_with("n't"))
-        ))
+    diagnostic
+        .replace(['_', '-'], " ")
+        .replace('’', "'")
+        .split(TEMPORARY_USAGE_LIMIT_MARKER)
+        .any(|part| {
+            LIMIT.find_iter(part).any(|hit| {
+                !part[..hit.start()]
+                    .split_whitespace()
+                    .next_back()
+                    .is_some_and(|word| word == "not" || word.ends_with("n't"))
+            })
+        })
 }
 
 pub fn claude_failure(row: &serde_json::Value) -> Option<super::Outcome> {
     let limited = |text: &str| claude_account_quota(&text.to_lowercase());
     let is_quota = match row["type"].as_str()? {
-        "assistant" if row["isApiErrorMessage"] == true =>
-            row["isSidechain"] != true && row["message"]["stop_reason"] != "refusal"
-            && row["message"]["content"].as_array().is_some_and(|blocks| blocks.iter().any(|block|
-                block["type"] == "text" && block["text"].as_str().is_some_and(limited)
-            )),
+        "assistant" if row["isApiErrorMessage"] == true => {
+            row["isSidechain"] != true
+                && row["message"]["stop_reason"] != "refusal"
+                && row["message"]["content"].as_array().is_some_and(|blocks| {
+                    blocks.iter().any(|block| {
+                        block["type"] == "text" && block["text"].as_str().is_some_and(limited)
+                    })
+                })
+        }
         "result" => limited(&claude_result_error(row)?),
         _ => return None,
     };
-    Some(if is_quota { super::Outcome::AccountLimited } else { super::Outcome::Failed })
+    Some(if is_quota {
+        super::Outcome::AccountLimited
+    } else {
+        super::Outcome::Failed
+    })
 }
 
 pub fn quota_summary(
@@ -64,7 +84,9 @@ pub fn quota_summary(
 ) -> Option<String> {
     let combined = format!("{message} {code}").to_lowercase();
     let claude = provider == ProviderKind::Claude.display_name();
-    if !explicit_account_limit(provider, &combined) && (claude || !has_account_quota_marker(&combined)) {
+    if !explicit_account_limit(provider, &combined)
+        && (claude || !has_account_quota_marker(&combined))
+    {
         return None;
     }
     let mut summary =

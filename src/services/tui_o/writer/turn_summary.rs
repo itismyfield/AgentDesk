@@ -396,7 +396,9 @@ impl TurnSummaryRun {
             }
             ShadowProvider::Antigravity => return Vec::new(),
         };
-        let failure = if self.provider == ShadowProvider::Claude && turn.failure != Some(Outcome::AccountLimited) {
+        let failure = if self.provider == ShadowProvider::Claude
+            && turn.failure != Some(Outcome::AccountLimited)
+        {
             claude_failure(value).or(turn.failure)
         } else {
             turn.failure

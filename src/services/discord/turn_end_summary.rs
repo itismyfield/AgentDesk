@@ -261,7 +261,11 @@ impl WatcherOutcome {
     }
 
     pub(in crate::services::discord) fn outcome(self) -> Outcome {
-        if self.aborted { Outcome::Cancelled } else { self.failure.unwrap_or(Outcome::Completed) }
+        if self.aborted {
+            Outcome::Cancelled
+        } else {
+            self.failure.unwrap_or(Outcome::Completed)
+        }
     }
 }
 
