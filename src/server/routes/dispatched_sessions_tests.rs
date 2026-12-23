@@ -1667,7 +1667,8 @@ async fn force_kill_audits_the_resolved_target_and_verified_actor_once_pg() {
                 .unwrap();
             assert_eq!(response.status(), expected);
         }
-        let mut detail = serde_json::json!({"session_key":key,"channel_id":channel});
+        let mut detail =
+            serde_json::json!({"session_key":key,"channel_id":channel,"outcome":"completed"});
         let actor = if authenticated {
             "api:server-admin"
         } else {
