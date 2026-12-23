@@ -467,6 +467,37 @@ fn an_inject_header_is_neither_a_relayed_prompt_nor_a_machine_event() {
 }
 
 #[test]
+fn context_prefixed_relays_do_not_inherit_a_plain_frames_injection_history() {
+    use crate::services::tui_input::human_frame::{history, idle};
+
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let transcript = tempfile::NamedTempFile::new().unwrap();
+    let pane = "context-prefixed-relay";
+    let plain = idle("ann", "7", "same body");
+    let observe = |prompt: &str| observe_prompt_by_tmux("claude", pane, prompt);
+    assert!(is_discord_relayed_user_prompt(&plain));
+    assert_eq!(observe(&plain), PromptObservation::Ignored);
+
+    history::register(
+        ("claude", pane, "abcdef12", "7"),
+        transcript.path(),
+        0,
+        &plain,
+    )
+    .unwrap();
+    assert!(!is_discord_relayed_user_prompt(&plain));
+    assert_eq!(observe(&plain), PromptObservation::InjectedSteer);
+    for prefix in [
+        "[File uploaded] photo.png → /tmp/photo.png (24 bytes)",
+        "[Reply context — replied-to message]\nAuthor: ann\nprior text",
+    ] {
+        let prompt = format!("{prefix}\n\n{plain}");
+        assert!(is_discord_relayed_user_prompt(&prompt), "{prefix}");
+        assert_eq!(observe(&prompt), PromptObservation::Ignored, "{prefix}");
+    }
+}
+
+#[test]
 fn observe_skips_discord_relayed_user_line_without_ledger_3527() {
     // #3527: a re-observed `[User:]` relay line WITHOUT a discord-originated
     // ledger entry (simulating a quiescence-timeout re-observation after the
