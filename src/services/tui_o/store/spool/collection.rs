@@ -23,6 +23,11 @@ impl super::super::rotation::SourceLink {
 }
 
 impl ChannelStore {
+    pub(in crate::services::tui_o) fn outlived_retention(at: SystemTime, now: SystemTime) -> bool {
+        now.duration_since(at)
+            .is_ok_and(|age| age >= SPOOL_RETENTION)
+    }
+
     pub(in crate::services::tui_o) fn retained_spools(
         &self,
     ) -> impl Iterator<Item = (&Cursor, usize, Option<SystemTime>)> {
@@ -106,9 +111,7 @@ impl ChannelStore {
             {
                 return Ok(false);
             }
-            let expired = now
-                .duration_since(stamp.modified)
-                .is_ok_and(|age| age >= SPOOL_RETENTION);
+            let expired = Self::outlived_retention(stamp.modified, now);
             if !expired && !spool.cursor.retired {
                 return Ok(false);
             }

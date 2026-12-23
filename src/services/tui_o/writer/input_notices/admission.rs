@@ -3,7 +3,7 @@
 use super::super::pieces::PieceWork;
 use super::{NoticeOrigin, NoticeOwnership, observed_notice_attempt};
 use crate::services::tui_input::human_frame::history;
-use crate::services::tui_o::shadow::{SourceId, SourceRange, UnitKind};
+use crate::services::tui_o::shadow::{SourceId, SourceRange, UnitKind, capture::same_file};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::exclusion_reason::{
     INPUT_NOTICE_CLEAR, INPUT_NOTICE_MIGRATION_FLOOR, INPUT_NOTICE_SOURCE,
@@ -11,6 +11,8 @@ use crate::services::tui_o::store::ledger::exclusion_reason::{
 use crate::services::tui_o::store::ledger::{LedgerEntry, SettledCoord};
 use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingEvent, BindingTarget};
 use crate::services::{discord::session_notice::input_notice, session_host};
+use chrono::{DateTime, Utc};
+use std::time::SystemTime;
 
 mod refusal {
     #[derive(Debug, PartialEq, Eq)]
@@ -116,6 +118,7 @@ pub(crate) fn admit_notice<R>(
         return exclude(piece, store, record, coord, INPUT_NOTICE_MIGRATION_FLOOR);
     }
     let absorbed = evidence.is_absorbed_remove();
+    let written_at = evidence.raw_record().and_then(super::evidence::written_at);
     let command_row_uuid = evidence.command_row_uuid();
     let receipt_uuid = command_row_uuid
         .as_deref()
@@ -130,11 +133,12 @@ pub(crate) fn admit_notice<R>(
         if input_notice::input_notice_content(&prompt).is_none() {
             return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
         }
+        let reader = reader_of(&events, origin, written_at);
         let mut legacy_lookup = true;
         if let Some(lookup) = native {
             use super::ownership::NoticeOwner;
             match lookup(
-                origin,
+                &reader,
                 &prompt,
                 &piece.unit_key.native_key,
                 command_row_uuid.as_deref(),
@@ -182,9 +186,14 @@ pub(crate) fn admit_notice<R>(
                 NoticeOwnership::Unowned => {}
             }
         }
+        if written_at
+            .is_some_and(|at| ChannelStore::outlived_retention(at.into(), SystemTime::now()))
+        {
+            return Err(withheld("input notice outlived its retention"));
+        }
         match session_host::thread_host::current_execution_cached(store.init().channel).endpoint() {
             Some(endpoint) => {
-                session_host::try_notice_fence(&endpoint, &origin.execution_nonce, || start(store))
+                session_host::try_notice_fence(&endpoint, &reader.execution_nonce, || start(store))
                     .map_err(|reason| match reason {
                         session_host::HerdrGateRefusal::MutationBusy => NoticeRefusal::Busy,
                         _ => withheld(format!("input notice execution fence: {reason:?}")),
@@ -194,6 +203,29 @@ pub(crate) fn admit_notice<R>(
         }
     })
     .ok_or(NoticeRefusal::Busy)?
+}
+
+fn reader_of(
+    events: &[BindingEvent],
+    origin: &NoticeOrigin,
+    written_at: Option<DateTime<Utc>>,
+) -> NoticeOrigin {
+    let bound = events.iter().rev().find(|event| {
+        !matches!(event.new, BindingTarget::Resolved { .. })
+            && event.seq > origin.binding_seq
+            && event.tmux_session == origin.logical_session
+            && written_at.is_some_and(|at| event.committed_at <= at)
+            && bound_source(events, event)
+                .is_ok_and(|source| same_file(source, &origin.record.source))
+    });
+    match bound.and_then(|event| Some((event.seq, event.execution_nonce.clone()?))) {
+        Some((binding_seq, execution_nonce)) => NoticeOrigin {
+            binding_seq,
+            execution_nonce,
+            ..origin.clone()
+        },
+        None => origin.clone(),
+    }
 }
 
 fn bound_source<'a>(
@@ -286,7 +318,7 @@ fn cleared(
             };
             (event.cause == p5::BindingCause::SameSessionVerified
                 && event.tmux_session == origin.logical_session
-                && crate::services::tui_o::shadow::capture::same_file(source, attached))
+                && same_file(source, attached))
             .then_some((event.seq, source))
         });
     if let Some((seq, source)) = current
