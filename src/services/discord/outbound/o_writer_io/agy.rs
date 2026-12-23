@@ -255,6 +255,8 @@ pub mod projection {
     use super::serenity::ChannelId;
     use crate::services::discord::{self, SharedData};
     use crate::services::provider::ProviderKind;
+    #[cfg(unix)]
+    use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
     use crate::services::tui_o::writer::agy_delivery::{
         Effect, Projection, QueueEvidence, TurnLease,
     };
@@ -321,14 +323,11 @@ pub mod projection {
         async fn confirm_delivery(
             &self,
             lease: TurnLease,
-            (execution, inputs, source): (
-                uuid::Uuid,
-                &[String],
-                Option<&crate::services::tui_o::writer::agy_delivery::TranscriptSource>,
-            ),
+            (execution, inputs, source): (uuid::Uuid, &[String], Option<&TranscriptSource>),
             outcome: crate::db::turns::TerminalOutcome,
             body: Option<&str>,
             (steered, fingerprint): (&[u64], [u8; 32]),
+            usage: Option<crate::db::turns::TurnTokenUsage>,
         ) -> Result<(), String> {
             use super::serenity::MessageId;
             use crate::db::session_transcripts::{
@@ -451,9 +450,11 @@ pub mod projection {
                         .await;
                 }
             }
-            crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
-                .await
-                .map_err(|error| error.to_string())?;
+            crate::services::agy_acp::steering::delivered(
+                pool, lease.key, execution, &receipt, usage,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
             owner.receipt_committed(&self.0, delivery).await
         }
 

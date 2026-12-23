@@ -1,6 +1,7 @@
 use serde_json::Value;
 use sqlx::PgPool;
 
+pub use crate::config::channel_snowflake;
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
 use crate::domain::provider::ProviderKind;
 
@@ -209,13 +210,6 @@ impl AgentProviderChannels {
             model: choice.model.clone(),
         })
     }
-}
-
-pub fn channel_snowflake(channel: &str) -> Option<u64> {
-    let channel = channel.trim();
-    crate::config::resolve_channel_alias(channel)
-        .or_else(|| channel.parse().ok())
-        .filter(|id| *id != 0)
 }
 
 /// Read Discord's parent relation. A failed lookup remains distinct from a non-thread.

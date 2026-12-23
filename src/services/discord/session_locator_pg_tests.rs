@@ -110,6 +110,7 @@ async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
             axum::Json(crate::services::dispatched_sessions::ForceKillOptions {
                 reason: Some("manual: isolated stop".into()),
             }),
+            Default::default(),
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::OK, "{body}");
