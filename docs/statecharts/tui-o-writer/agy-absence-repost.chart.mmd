@@ -1,0 +1,59 @@
+---
+title: "agy lost POST: absence proof and one repost"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Ready to POST
+    lg1: POST result unknown
+    lg2: Receipt saved
+  }
+  class lg0 blue
+  class lg1 orange
+  class lg2 teal
+  s0: Ready to POST
+  s1: POST result unknown #183; request in flight
+  s2: POST result unknown #183; message absent
+  s3: POST result unknown #183; message present
+  s4: Receipt saved
+  s5: POST result unknown #183; message absent #183; clean passes 1
+  s6: POST result unknown #183; message absent #183; clean passes 2
+  s7: Receipt saved #183; next one posted
+  s8: Ready to POST #183; repost spent
+  s9: POST result unknown #183; request in flight #183; repost spent
+  s10: POST result unknown #183; message absent #183; repost spent
+  s11: POST result unknown #183; message present #183; repost spent
+  s12: Receipt saved #183; repost spent
+  s13: Receipt saved #183; repost spent #183; next one posted
+  [*] --> s0
+  s0 --> s1: save the history floor and POST
+  s1 --> s2: Discord drops the request
+  s1 --> s3: Discord keeps the message
+  s2 --> s5: a full history pass finds nothing
+  s3 --> s4: one exact match in history
+  s4 --> s7: the next card or piece posts
+  s5 --> s2: process restart forgets the passes
+  s5 --> s6: a full history pass finds nothing
+  s6 --> s2: process restart forgets the passes
+  s6 --> s8: return to Prepared once
+  s8 --> s9: save the history floor and POST
+  s9 --> s10: Discord drops the request
+  s9 --> s11: Discord keeps the message
+  s9 --> s1: process restart forgets the passes
+  s10 --> s2: process restart forgets the passes
+  s11 --> s12: one exact match in history
+  s11 --> s3: process restart forgets the passes
+  s12 --> s13: the next card or piece posts
+  class s0 blue
+  class s1 orange
+  class s2 orange
+  class s3 orange
+  class s4 teal
+  class s5 orange
+  class s6 orange
+  class s7 teal
+  class s8 blue
+  class s9 orange
+  class s10 orange
+  class s11 orange
+  class s12 teal
+  class s13 teal

@@ -590,12 +590,17 @@ impl<'a> LiveReplay<'a> {
                         port,
                         &next,
                         bot,
-                        (floor, true),
+                        (floor, true, serial),
                         self.journal.state(),
                     )
                     .await
                     {
-                        Ok(message) if !self.journal.state().has_receipt(message) => message,
+                        Ok(Some(message)) if !self.journal.state().has_receipt(message) => message,
+                        Ok(None) => {
+                            return self.commit(|state| {
+                                activity_write(state, index).attempt = Attempt::Prepared;
+                            });
+                        }
                         Ok(_) => return held(true, "receipt_already_used"),
                         Err(Error::PostEvidence { ambiguous, reason }) => {
                             return held(ambiguous, reason);

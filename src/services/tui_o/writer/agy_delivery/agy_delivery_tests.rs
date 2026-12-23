@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::plan::{Seal, Terminal};
 use super::*;
 use crate::domain::message_split::DISCORD_MSG_LIMIT;
+use crate::services::tui_o::repost::io::probe::evidence::SECOND_PASS_AFTER;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::store::{Initialized, OEra, OStore, StoreConfig, fault};
 use crate::services::tui_o::writer::DeliveryLease;
@@ -108,6 +109,7 @@ pub(super) struct Wire {
     calls: AtomicUsize,
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
+    history_failed: AtomicBool,
     unavailable: Mutex<Option<(NonZeroU64, bool)>>,
     next: Mutex<Option<Post>>,
     minted: Mutex<Option<NonZeroU64>>,
@@ -125,6 +127,27 @@ impl Wire {
             bot: 8,
             content: "unrelated Discord message".into(),
         }));
+    }
+
+    fn lose_next(&self) {
+        *self.next.lock().unwrap() = Some(Post::Unknown("503".into()));
+    }
+
+    fn drop_last(&self) {
+        self.messages.lock().unwrap().pop().unwrap();
+    }
+
+    fn own(&self, message: u64, content: &str) {
+        self.messages.lock().unwrap().push(Evidence {
+            id: id(message),
+            channel: 7,
+            bot: 9,
+            content: content.into(),
+        });
+    }
+
+    fn posts(&self) -> usize {
+        self.calls.load(Ordering::Relaxed)
     }
 }
 
@@ -174,6 +197,9 @@ impl Transport for Wire {
         channel: u64,
         before: Option<NonZeroU64>,
     ) -> Result<Vec<Evidence>, String> {
+        if self.history_failed.load(Ordering::Relaxed) {
+            return Err("history read failed".into());
+        }
         let messages = self.messages.lock().unwrap();
         let mut newest_first: Vec<&Evidence> = messages.iter().collect();
         newest_first.sort_by_key(|item| std::cmp::Reverse(item.id));
@@ -2315,6 +2341,121 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     assert_eq!(messages.len(), 5);
     assert_eq!(messages[3].content, plan.body[2].payload);
     assert_eq!(messages[4].content, DONE_FOOTER);
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent() {
+    use crate::services::agy_acp::relay::output::RenderedActivity;
+
+    let root = tempfile::tempdir().unwrap();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let key = TurnKey {
+        destination: id(7),
+        id: id(100),
+        nonce: Uuid::new_v4(),
+    };
+    let lease = TurnLease {
+        key,
+        revision: id(1),
+    };
+    let source = (Uuid::new_v4(), &[][..], None);
+    let wire = Wire::default();
+    wire.own(900, "earlier answer");
+    let mut live =
+        LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, source, None).unwrap();
+    for (ordinal, payload) in ["thinking", "tool ✓"].into_iter().enumerate() {
+        let card = RenderedActivity {
+            ordinal,
+            piece: 0,
+            body_offset: 0,
+            payload: payload.into(),
+        };
+        live.queue(card, true).unwrap();
+    }
+    wire.lose_next();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    wire.drop_last();
+    wire.history_failed.store(true, Ordering::Relaxed);
+    for _ in 0..4 {
+        tokio::time::advance(SECOND_PASS_AFTER).await;
+        let held = live.drain_all(&wire, &Delivery).await.unwrap();
+        assert!(matches!(held, Progress::UnconfirmedPost(_)));
+    }
+    assert_eq!(wire.posts(), 1);
+    wire.history_failed.store(false, Ordering::Relaxed);
+    let mut progress = live.drain_all(&wire, &Delivery).await.unwrap();
+    assert_eq!(wire.posts(), 1, "one empty look is no proof");
+    for _ in 0..2 {
+        tokio::time::advance(SECOND_PASS_AFTER).await;
+        progress = live.drain_all(&wire, &Delivery).await.unwrap();
+    }
+    assert_eq!(progress, Progress::Complete);
+    let sent = |wire: &Wire| {
+        let messages = wire.messages.lock().unwrap();
+        messages[1..]
+            .iter()
+            .map(|m| m.content.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sent(&wire), ["thinking", "tool ✓"]);
+    assert_eq!(wire.posts(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_body_piece_is_posted_again_once_unless_history_is_ambiguous() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(&"long answer\n".repeat(300));
+    assert_eq!(plan.body.len(), 2);
+    let (wire, effects) = (Wire::default(), Effects::default());
+    let mut store = fixture.open_store();
+    let (gate, epoch) = (&fixture.gate, fixture.epoch());
+    let mut replay = Replay::open(&mut store, gate, epoch, fixture.lease, &plan).unwrap();
+    for _ in 0..3 {
+        replay.advance(&wire, &Delivery, &effects).await.unwrap();
+    }
+    wire.lose_next();
+    replay.advance(&wire, &Delivery, &effects).await.unwrap();
+    wire.drop_last();
+    let look = async |replay: &mut Replay<'_>| {
+        tokio::time::advance(SECOND_PASS_AFTER).await;
+        replay.advance(&wire, &Delivery, &effects).await.unwrap()
+    };
+    wire.own(1500, &plan.body[1].payload);
+    wire.own(1501, &plan.body[1].payload);
+    for _ in 0..4 {
+        assert!(matches!(
+            look(&mut replay).await,
+            Progress::UnconfirmedPost(UnconfirmedPost {
+                ambiguous: true,
+                ..
+            })
+        ));
+    }
+    wire.drop_last();
+    wire.drop_last();
+    for _ in 0..2 {
+        assert!(matches!(
+            look(&mut replay).await,
+            Progress::UnconfirmedPost(_)
+        ));
+    }
+    assert_eq!(wire.posts(), 2);
+    assert_eq!(look(&mut replay).await, Progress::More);
+    wire.lose_next();
+    look(&mut replay).await;
+    assert_eq!(wire.posts(), 3);
+    let landed = wire.messages.lock().unwrap().pop().unwrap();
+    for _ in 0..4 {
+        assert!(matches!(
+            look(&mut replay).await,
+            Progress::UnconfirmedPost(_)
+        ));
+    }
+    assert_eq!(wire.posts(), 3, "a piece is posted again only once");
+    wire.messages.lock().unwrap().push(landed);
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(wire.messages.lock().unwrap().len(), plan.body.len() + 1);
 }
 
 #[tokio::test]

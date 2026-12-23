@@ -1,0 +1,5 @@
+tui-o-writer/WriterAgyAbsenceRepost.cfg	WriterAgyAbsenceRepost	-	-
+tui-o-writer/WriterAgyAbsenceRepostBefore.cfg	WriterAgyAbsenceRepost	-	FirstLossRecovers
+tui-o-writer/WriterAgyAbsenceRepostEarly.cfg	WriterAgyAbsenceRepost	NoDuplicate,RepostNeedsProof	-
+tui-o-writer/WriterAgyAbsenceRepostUnreadable.cfg	WriterAgyAbsenceRepost	HoldsWithoutEvidence,NoDuplicate,RepostNeedsProof	-
+tui-o-writer/WriterAgyAbsenceRepostAmbiguous.cfg	WriterAgyAbsenceRepost	HoldsWithoutEvidence,NoDuplicate,RepostNeedsProof	-
