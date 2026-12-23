@@ -32,17 +32,6 @@ impl From<String> for SourceFailure {
     }
 }
 
-/// Verifies the exact old source; a resume may retain a source born before this execution.
-#[cfg(unix)]
-pub(crate) fn verify_source(
-    context: &BindingContext,
-    source: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
-) -> Result<std::path::PathBuf, String> {
-    verify_source_detail(context, source).map_err(|failure| match failure {
-        SourceFailure::Pending(reason) | SourceFailure::Rejected(reason) => reason,
-    })
-}
-
 #[cfg(unix)]
 pub(crate) fn verify_source_detail(
     context: &BindingContext,

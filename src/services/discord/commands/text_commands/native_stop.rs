@@ -11,28 +11,6 @@ pub(super) async fn handle(
         let stop_lookup =
             cancel_text_stop_token_mailbox(&data.shared, &data.provider, channel_id, "!stop").await;
         match stop_lookup {
-            CommandStop::Native(stop) => {
-                if stop.should_reply() {
-                    let _ = crate::services::discord::http::send_channel_message_reply(
-                        &ctx.http,
-                        msg,
-                        stop.text(),
-                    )
-                    .await;
-                }
-                if stop.finish().await.token.is_some() {
-                    super::super::stop::after_native_publish(
-                        &data.shared,
-                        &data.provider,
-                        channel_id,
-                        Some("!stop"),
-                    )
-                    .await;
-                }
-            }
-            CommandStop::Session(stop) => {
-                stop.interrupt("!stop").await;
-            }
             CommandStop::Stop(stop) => {
                 let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession;
                 let termination_recorded = stop.stop(policy, "!stop").await.termination_recorded;

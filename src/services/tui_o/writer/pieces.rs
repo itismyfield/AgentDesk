@@ -390,6 +390,19 @@ impl UnitDeriver {
         }
     }
 
+    pub(super) fn expire_turn(&mut self, source: &SourceId, path_is_live: bool) {
+        self.seals.forget(source);
+        self.restart.forget(source);
+        if self.source.as_ref() == Some(source) {
+            self.user_uploads = UserUploads::default();
+        }
+        if path_is_live {
+            self.classifier_prompts.remove(&Some(source.clone()));
+        } else {
+            self.close_turn(source);
+        }
+    }
+
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
         if let Some(boot) = &mut self.boot_backlog {
             boot.physical_end(&ended.source, ended.record.end);

@@ -51,7 +51,7 @@ fn session(path: &std::path::Path) -> DiscordSession {
         pending_uploads: vec!["U".into()],
         cleared: false,
         channel_id: None,
-        channel_name: Some("r1-test".into()),
+        channel_name: None,
         category_name: None,
         last_active: tokio::time::Instant::now(),
         worktree: None,
@@ -64,6 +64,7 @@ struct Fixture {
     provider: ProviderKind,
     http: Arc<serenity::Http>,
     task: tokio::task::JoinHandle<()>,
+    _hosting: crate::services::provider_hosting::ForcedHosting,
     _env: crate::config::TestEnvVarGuard,
     _routing: crate::config::TestEnvVarGuard,
     _config: crate::config::TestEnvVarGuard,
@@ -86,6 +87,7 @@ impl Fixture {
             "disabled".as_ref(),
         );
         let config = super::local_admission_config_after_shared_test_env_lock(root.path());
+        let hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("codex");
         let channel = ChannelId::new(channel);
         let app = axum::Router::new().route("/gateway", axum::routing::get(
             |ws: axum::extract::ws::WebSocketUpgrade| async {
@@ -124,6 +126,7 @@ impl Fixture {
             provider: ProviderKind::Codex,
             http,
             task,
+            _hosting: hosting,
             _env: env,
             _routing: routing,
             _config: config,
@@ -152,15 +155,8 @@ impl Fixture {
         assert!(result.enqueued && result.persistence_error.is_none());
     }
     async fn take(&self) -> queue_dispatch::MailboxTakeNextSoftOutcome {
-        let ready = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "ADK_TEST_CODEX_PROMOTE_READY",
-            "1".as_ref(),
-        );
-        let taken =
-            discord::idle_queue_take_next_soft_if_ready(&self.shared, &self.provider, self.channel)
-                .await;
-        drop(ready);
-        taken
+        discord::idle_queue_take_next_soft_if_ready(&self.shared, &self.provider, self.channel)
+            .await
     }
     async fn admit(
         &self,

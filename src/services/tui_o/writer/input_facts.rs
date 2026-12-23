@@ -728,7 +728,9 @@ impl InputFacts {
             self.queued.read(provider, &value, open, open && !was_open);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             if let Some(records) = &mut self.native_records
-                && (classify_queued_record(&value).is_some() || self.events.len() > event_start)
+                && (classify_queued_record(&value).is_some()
+                    || self.events.len() > event_start
+                    || ClaudeRecord::new(&value).assistant_reply())
             {
                 records.push(native::Record {
                     range,

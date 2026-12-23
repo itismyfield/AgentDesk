@@ -18,8 +18,6 @@ mod turn_start;
 pub(in crate::services::discord) use super::queue_io::input_owner::ingress::TRANSIENT_HELD;
 pub(crate) use crate::services::cluster::intake_turn::IntakeExecution;
 pub(crate) use crate::services::cluster::intake_turn::TurnKind;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use intake_dispatch::IntakeAdmission;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use intake_dispatch::abort_transient_watch_for_test;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -52,14 +50,10 @@ pub(in crate::services::discord) use transition_wake::wake_installed_owner;
 #[cfg(test)]
 pub(super) use turn_start::claim_reserved_headless_turn;
 pub(super) use turn_start::reserve_headless_turn;
-#[cfg(test)]
-pub(crate) use turn_start::try_intake_runtime_transition_after_redirect;
 pub(crate) use turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
 
 // Re-export items used across submodules
 
-pub(in crate::services::discord) use intake_gate::busy_inject::{
-    covers as live_intake_inject_covers, queued_head_covers as queued_head_inject_covers,
-};
+pub(in crate::services::discord) use intake_gate::busy_inject::queued_head_covers as queued_head_inject_covers;

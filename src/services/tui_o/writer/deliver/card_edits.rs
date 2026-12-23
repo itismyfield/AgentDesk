@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::tui_o::store::ledger::{
-    exclusion_reason::STALE_BACKLOG, tool_cards::CardEntry,
+    exclusion_reason::{OUTPUT_EXPIRED, STALE_BACKLOG},
+    tool_cards::CardEntry,
 };
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
@@ -9,7 +10,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         key: &crate::services::tui_o::shadow::UnitKey,
         edit: &super::super::tool_cards::edits::Edit,
     ) -> bool {
-        if self.store.ledger().excluded(key) == Some(STALE_BACKLOG) {
+        if matches!(
+            self.store.ledger().excluded(key),
+            Some(STALE_BACKLOG | OUTPUT_EXPIRED)
+        ) {
             return true;
         }
         if self.is_stopped() || self.stopping() || !self.delivery_allowed(true) {

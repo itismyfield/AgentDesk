@@ -8,37 +8,37 @@ The chart is drawn by hand from the model. The TLC table is measured.
 
 | Transition | Model action | Code | Rule |
 |---|---|---|---|
-| None -> Bound | `Check`, `Commit` | `src/services/discord/external_adopt.rs:380`, `src/db/dispatched_sessions/hosted_execution/external.rs:205`, `src/db/dispatched_sessions/hosted_execution/external.rs:120` | Locks in the order thread, pane, provider session; one transaction writes owner and session rows |
-| Bound -> Connected | `Restore`, `Reconnect` | `src/services/discord/external_adopt.rs:446`, `src/services/session_host/adopted.rs:67`, `src/services/tui_o/writer/host/first_init.rs:301` | Registry, permit, then binding log and output store from the pinned offsets |
-| Connected -> Hold | `Disconnect` | `src/services/session_host/pane_state.rs:19`, `src/services/discord/external_adopt.rs:634` | Unreachable server or unproven end keeps row and ownership |
-| Connected output | `Produce`, `Post` | `src/services/tui_o/writer/rotation/adopted_children.rs:38`, `src/services/tui_o/writer/rotation/claude_boundary.rs:332` | Parent and child transcripts share one writer and its message seals |
-| Connected input | `Queue`, `Admit`, `Write` | `src/services/session_host/herdr_gate.rs:1144`, `src/db/dispatched_sessions/hosted_execution/record.rs:114` | Adoption-time server witness, pinned process and conversation at the judgment; the Bound row and its owner are held in PostgreSQL until the write returns |
-| Bound -> Closing | `Close` | `src/services/discord/external_adopt.rs:552`, `src/services/session_host/herdr_gate.rs:177` | Refused while a mutation is in flight; no new write after the fence |
-| Closing -> Bound | `Reopen` | `src/services/discord/external_adopt.rs:544` | A failed drain or refused retirement reopens input |
+| None -> Bound | `Check`, `Commit` | `src/services/discord/external_adopt.rs:398`, `src/db/dispatched_sessions/hosted_execution/external.rs:205`, `src/db/dispatched_sessions/hosted_execution/external.rs:123` | Locks in the order thread, pane, provider session; one transaction writes owner and session rows |
+| Bound -> Connected | `Restore`, `Reconnect` | `src/services/discord/external_adopt.rs:480`, `src/services/session_host/adopted.rs:67`, `src/services/tui_o/writer/host/first_init.rs:301` | Registry, permit, then binding log and output store from the pinned offsets |
+| Connected -> Hold | `Disconnect` | `src/services/session_host/pane_state.rs:16`, `src/services/discord/external_adopt.rs:668` | Unreachable server or unproven end keeps row and ownership |
+| Connected output | `Produce`, `Post` | `src/services/tui_o/writer/rotation/adopted_children.rs:39`, `src/services/tui_o/writer/rotation/claude_boundary.rs:332` | Parent and child transcripts share one writer and its message seals |
+| Connected input | `Queue`, `Admit`, `Write` | `src/services/session_host/herdr_gate.rs:1129`, `src/db/dispatched_sessions/hosted_execution/record.rs:114` | Adoption-time server witness, pinned process and conversation at the judgment; the Bound row and its owner are held in PostgreSQL until the write returns |
+| Bound -> Closing | `Close` | `src/services/discord/external_adopt.rs:586`, `src/services/session_host/herdr_gate.rs:177` | Refused while a mutation is in flight; no new write after the fence |
+| Closing -> Bound | `Reopen` | `src/services/discord/external_adopt.rs:578` | A failed drain or refused retirement reopens input |
 | Closing -> Retired | `Retire` | `src/services/cluster/intake_router_hook/owner_record/plan.rs:273`, `src/db/dispatched_sessions/hosted_execution/external.rs:294` | One transaction: row, owner release, open input cancel, unbind notice |
-| Bound -> Retired, offline | outside model: operator asserts the node is gone | `src/services/discord/external_adopt.rs:619` | Database only; the retirement waits for a write already holding the row and refuses every later one, on any node |
+| Bound -> Retired, offline | outside model: operator asserts the node is gone | `src/services/discord/external_adopt.rs:653` | Database only; the retirement waits for a write already holding the row and refuses every later one, on any node |
 | Restart | `Restart`, `Restore` | `src/services/discord/runtime_bootstrap/owner_execution.rs:151`, `src/services/session_host/adopted.rs:88` | Bound rows restore the registry; the output permit also needs the server, process and conversation proof |
-| External exit | `Exit`, `ReplaceServer`, then `Close`, `Retire` | `src/services/discord/runtime_bootstrap/owner_cleanup.rs:125`, `src/services/discord/external_adopt.rs:646` | The permit proof names the end or the moved conversation; remaining output is drained, then the row retires without a close call |
+| External exit | `Exit`, `ReplaceServer`, then `Close`, `Retire` | `src/services/discord/runtime_bootstrap/owner_cleanup.rs:128`, `src/services/discord/external_adopt.rs:680` | The permit proof names the end or the moved conversation; remaining output is drained, then the row retires without a close call |
 
 ## Entry points that must refuse an adopted session
 
 | Entry | Code |
 |---|---|
-| Thread's first ordinary owner claim | `src/services/cluster/intake_router_hook/owner_record.rs:186` |
+| Thread's first ordinary owner claim | `src/services/cluster/intake_router_hook/owner_record.rs:114` |
 | Owner adoption of a legacy session | `src/services/cluster/intake_router_hook/owner_record/adoption.rs:35` |
 | Hosted row install and state change | `src/db/dispatched_sessions/hosted_execution.rs:491` |
-| Provider session resume | `src/services/session_resume.rs:405` |
-| Thread host launch | `src/services/session_host/thread_launch.rs:103` |
+| Provider session resume | `src/services/session_resume.rs:346` |
+| Thread host launch | `src/services/session_host/thread_launch.rs:99` |
 | Codex pane replacement | `src/services/codex/herdr_turn/replacement.rs:54` |
 | Replaced server recovery | `src/services/discord/herdr_terminate/root_replaced.rs:16` |
 | Operator terminate | `src/services/discord/herdr_terminate.rs:636` |
 | Audited host termination | `src/services/termination_audit/host_terminate.rs:85` |
-| Idle cleanup | `src/services/session_host/idle_cleanup.rs:113` |
-| Clear | `src/services/discord/commands/control.rs:592` |
+| Idle cleanup | `src/services/session_host/idle_cleanup.rs:63` |
+| Clear | `src/services/discord/commands/control.rs:369` |
 | Restart command | `src/services/discord/commands/restart/herdr.rs:215` |
-| Admin host guard | `src/services/discord/admin_host_guard.rs:147` |
-| Previous provider session cleanup | `src/services/discord/previous_provider_session.rs:413` |
-| Worktree isolation | `src/services/discord/router/message_handler/provider_isolation.rs:648` |
+| Admin host guard | `src/services/discord/admin_host_guard.rs:131` |
+| Previous provider session cleanup | `src/services/discord/previous_provider_session.rs:430` |
+| Worktree isolation | `src/services/discord/router/message_handler/provider_isolation.rs:256` |
 | Row deletion | `migrations/postgres/20261222192526_sessions_external_adoption.sql:36` |
 
 ## Invariants

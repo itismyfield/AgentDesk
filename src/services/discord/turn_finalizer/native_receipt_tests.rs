@@ -28,6 +28,11 @@ fn user(id: &str, text: &str) -> Value {
     json!({"type":"user", "uuid":id, "sessionId":"native", "message":{"content":text}})
 }
 
+fn refusal(target: &str) -> Value {
+    json!({"type":"system", "subtype":"model_refusal_no_fallback", "uuid":format!("{target}-stop"),
+        "sessionId":"native", "isSidechain":false, "content":"", "refusedUserMessageUuid":target})
+}
+
 fn command(text: &str) -> Value {
     json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
         "type":"queued_command", "prompt":text, "commandMode":"prompt", "origin":{"kind":"human"}
@@ -145,6 +150,10 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
         .open(&f.ticket.source.as_ref().unwrap().transcript)
         .unwrap();
     for row in [
+        json!({"type":"user", "uuid":"refused-note", "sessionId":"native",
+            "origin":{"kind":"task-notification"},
+            "message":{"content":"<task-notification>done</task-notification>"}}),
+        refusal("refused-note"),
         json!({"type":"attachment", "uuid":"note", "attachment":{
             "type":"queued_command", "prompt":text, "commandMode":"task-notification",
             "origin":{"kind":"task-notification"}
@@ -784,6 +793,15 @@ const ORIGINAL: &str = "C 원문 그대로 전달";
 
 #[test]
 fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg() {
+    run_receipt_kickoff(false);
+}
+
+#[test]
+fn a_refused_turn_runs_the_input_waiting_behind_it_pg() {
+    run_receipt_kickoff(true);
+}
+
+fn run_receipt_kickoff(refused: bool) {
     use crate::config::TestEnvVarGuard as Guard;
     use crate::services::herdr_admission;
     use crate::services::tui_o::{
@@ -850,7 +868,7 @@ fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg(
         .on_thread_stop(|| WORKER.with(|slot| *slot.borrow_mut() = None))
         .build()
         .unwrap()
-        .block_on(receipt_kickoff(runtime.path(), &rig));
+        .block_on(receipt_kickoff(runtime.path(), &rig, refused));
 }
 
 async fn receipt_pane(
@@ -1059,7 +1077,7 @@ async fn receipt_fixture(owner: &EffectOwner, id: &AttemptId, path: &Path) -> Fi
     }
 }
 
-async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
+async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     use crate::services::claude_tui::owner_input;
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
@@ -1182,7 +1200,10 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
     native_poll(&mut capture, &shared).await;
     retired(&owner, &older, ResultKind::Executed).await;
     assert_eq!(owned_receipts(&owner, &older).await, ["own-command"]);
-    writeln!(transcript, "{}", user("next-turn", body)).unwrap();
+    let submitted = chrono::Utc::now();
+    let mut prompt = user("next-turn", body);
+    prompt["timestamp"] = json!(submitted);
+    writeln!(transcript, "{prompt}").unwrap();
     native_poll(&mut capture, &shared).await;
     assert_eq!(owned_receipts(&owner, &next).await, ["next-turn"]);
     assert!(matches!(
@@ -1209,14 +1230,46 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
     assert_eq!(probe::owner_wakes(channel), baseline);
     assert!(rig.sends().is_empty());
     let mut events = discord::turn_completion_events::subscribe_turn_completion_events(&shared);
-    writeln!(
-        transcript,
-        "{}\n{CLOSE}",
-        answer("next-answer", "the next answer")
-    )
-    .unwrap();
+    let ending = if refused {
+        let mut notice = user("note", "<task-notification>done</task-notification>");
+        notice["origin"] = json!({"kind":"task-notification"});
+        let stop = refusal("next-turn");
+        let reply = answer("task-answer", "task answer");
+        format!("{notice}\n{stop}\n{reply}\n{CLOSE}")
+    } else {
+        let answered = answer("next-answer", "the next answer");
+        format!("{answered}\n{CLOSE}")
+    };
+    writeln!(transcript, "{ending}").unwrap();
+    if refused {
+        use crate::services::agent_protocol::NativeTerminalKind;
+        use crate::services::claude::herdr_turn::replay_herdr_turn;
+        let mut file = File::open(&source.transcript).unwrap();
+        let len = file.metadata().unwrap().len();
+        assert_eq!(
+            replay_herdr_turn(&mut file, submitted, len).map(|(start, kind, _)| (start, kind)),
+            Some((source.offset, NativeTerminalKind::Aborted))
+        );
+    }
     native_poll(&mut capture, &shared).await;
-    retired(&owner, &next, ResultKind::Executed).await;
+    if refused {
+        let mut visible = std::collections::BTreeSet::new();
+        for op in shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.target.message_id.get() == message)
+        {
+            if op.add {
+                visible.insert(op.emoji);
+            } else {
+                visible.remove(&op.emoji);
+            }
+        }
+        assert!(visible.is_empty(), "refused input still marked {visible:?}");
+    } else {
+        retired(&owner, &next, ResultKind::Executed).await;
+    }
 
     tokio::time::timeout(WAIT_CAP, entered)
         .await
@@ -1291,13 +1344,18 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
             .count()
     };
     assert!(owner.lock().await.settlement().input_not_sent(CHANNEL + 2));
-    assert_eq!(checks(&shared, message), 1);
+    assert_eq!(checks(&shared, message), usize::from(!refused));
     assert_eq!(checks(&shared, CHANNEL + 1), 0);
     let event = events.try_recv().unwrap();
     assert!(event.queue_is_eligible() && event.turn_id == Some(message));
     let terminal = receipts(&pool, turn).await;
-    assert_eq!(terminal.len(), 1);
-    assert_eq!(terminal[0].1.as_deref(), Some("completed"));
+    let completed = |row: &(Vec<String>, Option<String>)| row.1.as_deref() == Some("completed");
+    if refused {
+        assert!(!terminal.iter().any(completed), "{terminal:?}");
+    } else {
+        assert_eq!(terminal.len(), 1);
+        assert!(completed(&terminal[0]));
+    }
     let snapshot = mailbox.snapshot().await;
     assert_ne!(snapshot.active_turn_nonce.as_deref(), actor.turn_nonce());
     if let Some(token) = snapshot.cancel_token {
@@ -1322,7 +1380,7 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
             .settled()
     );
     assert_eq!(rig.sends(), sent);
-    assert_eq!(checks(&shared, message), 1);
+    assert_eq!(checks(&shared, message), usize::from(!refused));
     while let Ok(event) = events.try_recv() {
         assert_ne!(event.turn_id, Some(message));
     }
@@ -1445,7 +1503,8 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
     let mut file = File::create(&source.transcript).unwrap();
     for row in [
         json!({"type":"session_meta","payload":{"id":source.session_id}}),
-        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}),
+        json!({"type":"event_msg","timestamp":"2026-12-05T03:00:00.250Z",
+            "payload":{"type":"task_started","turn_id":"one"}}),
     ] {
         writeln!(file, "{row}").unwrap();
     }
@@ -1456,6 +1515,9 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
     writeln!(file, "{prompt}").unwrap();
     let end = file.metadata().unwrap().len();
     for row in [
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one",
+            "item":{"type":"CommandExecution","id":"command"},
+            "started_at_ms":1_796_439_600_350_i64,"completed_at_ms":1_796_439_600_600_i64}}),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant",
             "phase":"final_answer","content":[{"type":"output_text","text":"codex answer"}]}}),
         json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}),
@@ -1600,8 +1662,8 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
         .await
         .unwrap();
     let saved = receipts(&pool, turn).await;
-    let answers = sqlx::query_scalar::<_, String>(
-        "SELECT assistant_message FROM session_transcripts WHERE turn_id = $1",
+    let answers = sqlx::query_as::<_, (String, Value)>(
+        "SELECT assistant_message, events_json->0 FROM session_transcripts WHERE turn_id = $1",
     )
     .bind(turn_id)
     .fetch_all(&pool)
@@ -1618,10 +1680,12 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     db.drop().await;
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].1.as_deref(), Some("completed"));
+    let span = json!({"kind":"task","tool_name":"CommandExecution","is_error":false,
+        "span_id":"command","offset_ms":100,"exec_ms":250});
     assert_eq!(
         (answers, selector),
         (
-            vec!["codex answer".to_owned()],
+            vec![("codex answer".to_owned(), span)],
             Some(source.session_id.clone())
         )
     );

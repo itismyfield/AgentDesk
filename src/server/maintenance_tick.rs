@@ -2,11 +2,10 @@ pub(super) mod slo;
 
 use super::{
     Arc, AtomicBool, Duration, HealthRegistry, Ordering, PgPool, node_registry,
-    release_pg_singleton_lock, stale_sweep_port, try_acquire_pg_singleton_lock,
+    release_pg_singleton_lock, try_acquire_pg_singleton_lock,
 };
 use crate::services::{
-    discord::health::health_port::AxisBSite, dispatched_sessions::IdleCleanupScan,
-    session_forwarding::ForwardCallerContext,
+    dispatched_sessions::IdleCleanupScan, session_forwarding::ForwardCallerContext,
 };
 use slo::{run_leader_epoch_slo_api_friction_kickstart, should_run_slo_api_friction_aggregation};
 
@@ -152,9 +151,6 @@ impl MaintenanceEpoch<'_> {
         }
         if count % 2 == 0 {
             work(Work::Minute).await;
-            if let Some(pool) = self.pool {
-                self.reconcile_minute(pool).await;
-            }
         }
         if is_five_min_policy_tick(count) {
             let context = ForwardCallerContext {
@@ -175,29 +171,6 @@ impl MaintenanceEpoch<'_> {
             release_pg_singleton_lock(conn, POLICY_TICK_ADVISORY_LOCK_ID, "policy-tick").await;
         }
         true
-    }
-
-    async fn reconcile_minute(&self, pool: &PgPool) {
-        match crate::services::stale_turn_reconciler::reconcile_stale_turns_pg(
-            pool,
-            stale_sweep_port(self.health_registry.as_deref()),
-            AxisBSite::PolicyTickStaleSweep,
-        )
-        .await
-        {
-            Ok(reconciled) if reconciled > 0 => {
-                tracing::warn!(target: LOG_TARGET,
-                    reconciled,
-                    "[policy-tick] reconciled stale busy sessions blocking mailbox injection"
-                );
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET,
-                    "[policy-tick] stale busy session reconcile failed: {error}"
-                );
-            }
-        }
     }
 }
 

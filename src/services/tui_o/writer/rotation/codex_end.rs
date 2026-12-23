@@ -1,11 +1,10 @@
 //! A sealed execution end proves only its recorded old-to-fresh edge, including after restore.
 
 use super::*;
-use crate::services::codex_tui::execution_end::{identity, producer};
+use crate::services::codex_tui::execution_end::identity;
 use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot, EndBasis};
 use crate::services::tui_prompt_dedupe::binding_context::{
-    BindingContext, SpawnNonceMarker, execution_context, observe_spawn_nonce_marker,
-    stable_host_identity,
+    BindingContext, execution_context, stable_host_identity,
 };
 use crate::services::{session_host, tui_o::store::ChannelStore};
 
@@ -26,20 +25,6 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(());
         }
         self.codex_end_due = false;
-        let panes: HashSet<_> = self
-            .rotation
-            .successors
-            .values()
-            .filter(|next| next.proof.is_none())
-            .filter_map(|next| next.tmux_session.as_deref())
-            .collect();
-        for pane in panes {
-            session_host::with_tmux_source_authority(pane, |authority| {
-                if let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(pane) {
-                    producer::retry_bound_candidate(self.channel, authority, &nonce);
-                }
-            });
-        }
         let store = writer.store();
         // A preliminary read avoids re-publishing seals whose edges already hold durable proof.
         let relevant = match store.codex_ends() {

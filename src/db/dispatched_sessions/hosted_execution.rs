@@ -668,9 +668,8 @@ impl CleanupRow {
         Ok(record)
     }
 
-    /// Payload and canonical row ownership only; the service judges Legacy markers.
     pub fn record_deletable(&self) -> bool {
-        self.hosted_record().is_ok_and(|record| record.deletable())
+        !self.is_legacy() && self.hosted_record().is_ok_and(|record| record.deletable())
     }
 
     pub fn is_legacy(&self) -> bool {

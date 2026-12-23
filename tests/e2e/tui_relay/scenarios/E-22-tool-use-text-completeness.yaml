@@ -3,8 +3,7 @@ title: tool_use 이후 후속 텍스트 head-to-tail 완결성
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-# Herdr: Discord tool-text checks run; durable hold witness is not_applicable; no TUI-specific known-gap exemption.
-cells: [claude-pipe, claude-tui, claude-herdr]
+cells: [claude-pipe, claude-herdr]
 isolation: required
 acceptance_criteria:
   - Emit visible pre-tool assistant text.
@@ -61,9 +60,7 @@ assertions:
   - completion_per_turn:
       exact: 1
       marker: "[E2E:E22:TAIL]"
-  - no_duplicate_marker_with_known_gap:
-      marker: "[E2E:E22:PRE]"
-      known_gap: e22_headless_cumulative_republication_v1 # #5731: content 예외 필요0, 기존 검사 유지
+  - no_duplicate_marker: "[E2E:E22:PRE]"
   - no_duplicate_marker: "[E2E:E22:HEAD]"
   - no_duplicate_marker: "[E2E:E22:TAIL]"
   - no_duplicate_content: true

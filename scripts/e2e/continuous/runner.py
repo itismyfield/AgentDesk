@@ -28,13 +28,16 @@ AGY_DEFERRALS = {"DEFERRED_BUSY", "DEFERRED_DEPLOY"}
 
 
 def load_config(path):
-    config = read_json(path, {"enabled": False})
+    return resolve_config(path, read_json(path, {"enabled": False}))
+
+
+def resolve_config(path, config):
     if not isinstance(config, dict):
         raise ValueError("runner config must be a JSON object")
     if isinstance(config.get("runner"), dict):
         # The agy cell file: its switch governs the runner, whose state sits under the cell's own state.
         state, lock = config.get("state_dir"), config.get("deploy_lock")
-        config = {"state_dir": f"{state}/runner" if isinstance(state, str) else None,
+        config = {"state_dir": f"{state}/runner" if isinstance(state, (str, Path)) else None,
                   "driver": ["python3", "-E", "-s", "-m", "scripts.e2e.agy_cell.driver", "run", "--config", str(path)],
                   **config["runner"], "release_host": {"deploy_lock": lock, **config["runner"].get("release_host", {})},
                   "enabled": config.get("enabled"), "agy_cell_config": str(path)}
@@ -47,10 +50,12 @@ def settings(config):
     if not isinstance(state, str) or not os.path.isabs(state):
         raise ValueError("state_dir must be an absolute path")
     channel_lock.resource_key(config.get("resource"))
-    plan.agy_cell(config)
+    cell = plan.agy_cell(config)
     interval = config.get("rotation_interval_s")
     if interval is not None and (type(interval) is not int or interval <= 0):
         raise ValueError("rotation_interval_s must be null or a positive integer")
+    if cell is not None and (interval is None or interval > budget.WINDOW_S):
+        raise ValueError("agy rotation must be due at least once per day")
     if config.get("daily_full_at") is not None:
         raise ValueError("daily_full_at stays null: the full census run is not part of this runner")
     tick_interval = config.get("tick_interval_s", 60)

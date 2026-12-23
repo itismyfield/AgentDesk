@@ -98,6 +98,11 @@ impl SealRegistry {
             .any(|sources| sources.is_empty() || sources.contains_key(source))
     }
 
+    pub(crate) fn forget(&mut self, source: &SourceId) {
+        self.announced
+            .retain(|_, sources| sources.remove(source).is_none() || !sources.is_empty());
+    }
+
     pub(crate) fn end_announced(
         &mut self,
         source: &SourceId,

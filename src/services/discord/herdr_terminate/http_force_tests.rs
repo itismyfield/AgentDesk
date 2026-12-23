@@ -204,7 +204,6 @@ impl Node {
                     &ProviderKind::Claude,
                     name,
                 );
-                crate::services::session_host::record_tmux_host_marker(name);
                 let switches = rig.bind_legacy(&pool, &shared.token_hash, &key).await;
                 (key, switches)
             }
@@ -725,7 +724,10 @@ fn force_o_and_legacy_output_continuity_pg() {
             .try_lock_owned();
         assert!(free.is_ok(), "another channel's transition is free");
         drop(free);
+        let hosted = [(OTHER, herdr::NODE)];
+        let hosts = crate::config::session_hosts::force_for_test(Some(herdr::NODE), &hosted);
         let taken = test_queue::take_queued(&node.shared, other).await;
+        drop(hosts);
         assert_eq!(taken.as_deref(), Some(test_queue::ORIGINAL));
         pause.release.send(()).unwrap();
         let (status, reply) = request.await.unwrap();

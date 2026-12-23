@@ -9,7 +9,6 @@ use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::test_io::{Alarms, AnyLease, Posts, TestHost};
 use crate::services::tui_o::writer::host::{self, Custody, HostIo, HostParts, Readiness};
-use std::sync::atomic::Ordering;
 
 const CHANNEL: u64 = 7_530;
 
@@ -69,38 +68,21 @@ fn body(id: &str, text: &str) -> Vec<u8> {
     line
 }
 
-fn append(path: &Path, bytes: &[u8]) {
+fn append(path: &std::path::Path, bytes: &[u8]) {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
     file.write_all(bytes).unwrap();
 }
 
-/// Whether Legacy's idle body task ever started here: its spawn flips this flag first.
-fn legacy_body_task_started() -> bool {
-    super::super::super::CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED.load(Ordering::SeqCst)
-}
-
 #[test]
 fn a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy() {
-    let name =
-        "o_restart::a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy";
-    if !in_child(name) {
-        return;
-    }
-    assert!(!legacy_body_task_started(), "[legacy:absent] at the start");
     let (root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
     let ingress = Ingress::new();
-    let _reset = Reset;
     let race = RegistrationRace::new(root.path(), CHANNEL);
-    let dir = ingress_transcript_dir(&race);
-    let (a_path, b_path) = (
-        dir.join(format!("{}.jsonl", race.a)),
-        dir.join(format!("{}.jsonl", race.b)),
-    );
+    let (a_path, b_path) = (race.a_path.clone(), race.b_path.clone());
     // A new pane: its launch transcript holds no bytes yet, so O activates without Legacy.
     std::fs::write(&a_path, b"").unwrap();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    rehydrate_existing_claude_tui_bindings(&shared);
+    race.restore(&a_path);
     let bound = || dedupe::runtime_binding_for_tmux_session(&race.tmux).and_then(|b| b.session_id);
     assert_eq!(bound(), Some(race.a.clone()), "the restart pass bound A");
 
@@ -151,7 +133,7 @@ fn a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy
     dedupe::reset_state_for_tests();
     dedupe::clear_claude_session_rotation(&race.tmux);
     forget_channel_for_tests(CHANNEL);
-    rehydrate_existing_claude_tui_bindings(&shared);
+    race.restore(&a_path);
     assert_eq!(
         bound(),
         Some(race.a.clone()),
@@ -183,9 +165,5 @@ fn a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy
     let alarms = io.alarms.0.lock().unwrap().clone();
     let halted = |(_, alarm): &(u64, WriterAlarm)| matches!(alarm, WriterAlarm::Halted { .. });
     assert!(!alarms.iter().any(halted), "{alarms:?}");
-    assert!(
-        !legacy_body_task_started(),
-        "[legacy:absent] the idle body task never started"
-    );
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
 }

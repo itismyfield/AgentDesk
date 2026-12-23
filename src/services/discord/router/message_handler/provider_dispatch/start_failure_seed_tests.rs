@@ -121,7 +121,7 @@ mod unwind {
             state.finish_input(&mut input, ended.0, ended.1);
         }
         let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
-        let host = TurnHost::Tmux;
+        let host = TurnHost::NonTerminal;
         let turn = StreamingTurn {
             shared: Some(&shared),
             cancel: token.clone(),

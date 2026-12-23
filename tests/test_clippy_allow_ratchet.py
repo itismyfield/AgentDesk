@@ -46,14 +46,6 @@ class ClippyAllowRatchetTest(unittest.TestCase):
         self.assertIn("src/collector.rs", problems[0])
         self.assertIn("baseline 0", problems[0])
 
-    def test_collector_state_allowance_is_relocated_not_duplicated(self) -> None:
-        # PR #5927 extracted CollectOutcome verbatim. Admit the same one item
-        # in its child module, not a second allowance at the old root.
-        baseline = RATCHET.load_baseline()
-        root = "src/services/discord/tmux_watcher/turn_stream_collector"
-        self.assertEqual(baseline[(root + ".rs", "large_enum_variant")], 0)
-        self.assertEqual(baseline[(root + "/state.rs", "large_enum_variant")], 1)
-
     def _collect_source(self, text: str) -> Counter[tuple[str, str]]:
         with tempfile.TemporaryDirectory(dir=ROOT) as temp_dir:
             root = Path(temp_dir)

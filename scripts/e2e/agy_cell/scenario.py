@@ -615,9 +615,10 @@ def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None
                          request=identity_request)
     except IdentityRefused:
         return {"scenario": spec["id"], "status": "UNEVALUABLE(identity)", "transmissions": 0}
-    if admitted.manifest["profile"]["name"] not in profiles:
+    name = admitted.manifest["profile"]["name"]
+    if name not in profiles or name not in spec["cells"]:
         return {"scenario": spec["id"], "status": "UNEVALUABLE(identity)", "transmissions": 0}
-    if admitted.manifest["profile"]["name"] == "agy-acp":
+    if name == "agy-acp":
         # The instance allows this user as a human author; without one, nothing can be delivered.
         author = admitted.manifest["profile"].get("human_user")
         if not author:

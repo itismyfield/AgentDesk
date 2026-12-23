@@ -26,11 +26,6 @@ pub(super) async fn bound_pane(
     channel: u64,
     session: &str,
 ) -> Option<HerdrTarget> {
-    if *provider != ProviderKind::Claude
-        || !crate::services::session_host::thread_host::runs_herdr(channel)
-    {
-        return None;
-    }
     let hashes = [shared.token_hash.clone()];
     let derive = crate::services::discord::host_key_derivation::derive_hosted_lookup;
     let lookup = derive(
@@ -48,7 +43,8 @@ pub(super) async fn bound_pane(
         return None;
     };
     let owner = &record.owner;
-    let ours = owner.provider == provider.as_str()
+    let ours = owner.discord_token_hash == shared.token_hash
+        && owner.provider == provider.as_str()
         && owner.channel_id == channel.to_string()
         && owner.logical_key == session;
     (record.state == HostedState::Bound && ours)

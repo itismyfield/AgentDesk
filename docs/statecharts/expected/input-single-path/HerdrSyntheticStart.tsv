@@ -45,6 +45,3 @@ input-single-path/HerdrSyntheticStartOwnerClaudeConst.cfg	HerdrSyntheticStart	-	
 input-single-path/HerdrSyntheticStartRejectAsCompleted.cfg	HerdrSyntheticStart	RejectedIsFailed	-
 input-single-path/HerdrSyntheticStartRetireOnHeld.cfg	HerdrSyntheticStart	NoAutoRetireLive	-
 input-single-path/HerdrSyntheticStartRetireUnderTurn.cfg	HerdrSyntheticStart	NoAutoRetireUnderTurn	-
-input-single-path/HerdrSyntheticStartTmuxBusy.cfg	HerdrSyntheticStart	-	-
-input-single-path/HerdrSyntheticStartTmuxDead.cfg	HerdrSyntheticStart	-	-
-input-single-path/HerdrSyntheticStartTmuxNoPresenceWake.cfg	HerdrSyntheticStart	NoDeadlock	OwnedStartDelivered,SyntheticSettles

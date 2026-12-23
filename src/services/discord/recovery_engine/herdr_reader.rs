@@ -208,7 +208,8 @@ pub fn reconnect_restarted_herdr_with_shared(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
 ) {
-    reconnect_pass(shared, provider, &pass_store(), false);
+    crate::logging::pg_census::path("turn_presence.rehydrate")
+        .in_scope(|| reconnect_pass(shared, provider, &pass_store(), false));
 }
 pub fn reconnect_restarted_herdr_forced(shared: &Arc<SharedData>, provider: &ProviderKind) {
     reconnect_pass(shared, provider, &pass_store(), true);

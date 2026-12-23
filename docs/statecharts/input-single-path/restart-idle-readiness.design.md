@@ -158,8 +158,8 @@ composer::when_idle 루프 (기존)
 | herdr 첫 입력 | `claude/herdr_turn/composer.rs:113-167` | (호출자) | observe_restored + S1 |
 | herdr 보류 감시 | `claude/herdr_turn/first_input.rs:148-171` | (호출자) | observe_restored + S1 |
 | herdr Busy 재관측 | `claude_tui/host_input/busy/herdr.rs:271-289` | 예약 후 즉시 not_sent | 변경 없음. 화면이 실행 중일 때의 Busy 분류라 대상이 아님 |
-| tmux 대기·초안 정리 | `claude_tui/input.rs:375-435`, `readiness/wait.rs:7` | (호출자) | 변경 없음(범위 밖). 특히 `claude_tui/input.rs:408` 초안 정리는 observe()에 묶여 있어 넓히지 않는다 |
-| tmux submission | `claude_tui/input/submission.rs:154-180` | (호출자) | 변경 없음 |
+| tmux 대기·초안 정리 | `claude_tui/input.rs`, [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs#L7) | (호출자) | 변경 없음(범위 밖). 특히 `claude_tui/input.rs` 초안 정리는 observe()에 묶여 있어 넓히지 않는다 |
+| tmux submission | [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L154-L180) | (호출자) | 변경 없음 |
 | 활동 표시 | `discord/turn_presence/activity/claude_activity.rs:82` | 읽기 | 변경 없음 |
 | watch_draft/current/modal | `readiness/mod.rs:625-676` | 감시 등록 | 변경 없음(tmux) |
 

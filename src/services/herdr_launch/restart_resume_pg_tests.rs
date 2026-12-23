@@ -14,7 +14,6 @@ use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::claude::herdr_turn::{
     AttachRequest, HerdrTurn, HerdrTurnPorts, launched_source_for_test,
 };
-use crate::services::claude::session_handoff::{EarlierExecution, ExitSend, Liveness};
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
 use crate::services::claude_tui::readiness;
 use crate::services::provider::{CancelToken, ProviderKind, session_prompt};
@@ -424,18 +423,6 @@ struct ResumePorts {
     hooks: broadcast::Sender<HookEvent>,
 }
 
-struct Ended;
-
-impl EarlierExecution for Ended {
-    fn liveness(&mut self) -> Liveness {
-        Liveness::Ended
-    }
-
-    fn send_exit(&mut self) -> ExitSend {
-        panic!("the retired predecessor needs no exit")
-    }
-}
-
 impl HerdrTurnPorts for ResumePorts {
     fn child(
         &self,
@@ -479,10 +466,6 @@ impl HerdrTurnPorts for ResumePorts {
         _: &HerdrTarget,
     ) -> Result<(), String> {
         panic!("no SessionStart arrived")
-    }
-
-    fn earlier_tmux<'a>(&self, _: &'a str) -> Box<dyn EarlierExecution + 'a> {
-        Box::new(Ended)
     }
 
     fn auth_overlay(&self, _: &str) -> Result<ProviderAuthOverlay, String> {
