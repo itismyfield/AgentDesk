@@ -129,14 +129,13 @@ class PortablePathLintTests(unittest.TestCase):
         self.assertIn(f"{captured}:2: private-home", result.stderr)
         self.assertIn(f"{ordinary}:1: cannot scan as UTF-8 text", result.stderr)
 
-    def test_pinned_ledger_link_does_not_exempt_a_host_on_the_same_line(self) -> None:
+    def test_pinned_ledger_link_with_a_host_name_is_rejected_in_docs(self) -> None:
         ref = "1" * 40
         pin = "/".join(("scripts", "test_only_module_skip_pin.d", "mac-mini-7353-sample.txt"))
         link = f"https://github.com/itismyfield/AgentDesk/blob/{ref}/{pin}"
-        result = self.scan_checkout({"docs/pins.md": f"{link}\n{link} ssh {REJECTED_MACHINE}\n"})
+        result = self.scan_checkout({"docs/pins.md": f"{link}\n"})
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertNotIn("docs/pins.md:1:", result.stderr)
-        self.assertIn("docs/pins.md:2: private-host", result.stderr)
+        self.assertIn("docs/pins.md:1: private-host", result.stderr)
 
     def test_operator_agent_branch_in_product_code_is_rejected(self) -> None:
         branch = 'const label = agentId === "personal-sample" ? "Sample" : agentId;\n'
