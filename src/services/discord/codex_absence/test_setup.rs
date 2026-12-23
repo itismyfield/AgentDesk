@@ -105,8 +105,8 @@ fn setup_constructs_and_drops_a_non_send_guard_on_the_worker_once() {
     assert_eq!(*dropped.lock().unwrap(), vec![worker]);
 }
 
-#[tokio::test]
-async fn uninstalled_runtime_ports_refuse_without_authorizing_or_acknowledging() {
+#[test]
+fn uninstalled_runtime_ports_refuse_without_authorizing_or_acknowledging() {
     use super::row::load_read_only_with;
     use crate::services::tui_prompt_dedupe::{
         binding_context::BindingContext,
@@ -165,45 +165,4 @@ async fn uninstalled_runtime_ports_refuse_without_authorizing_or_acknowledging()
     };
     assert_eq!(retains_channel_with(CHANNEL, Some(&readers)), Ok(true));
     assert!(codex_absent_launch_clear_with(&captured, Some(&readers)));
-
-    #[cfg(unix)]
-    {
-        use crate::services::tui_o::{exact_episode, exact_pg::append_exact};
-        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-
-        let record = exact_episode::tests::fixture().remove(0);
-        assert!(record.supported());
-        let pool = PgPoolOptions::new()
-            .connect_lazy_with(PgConnectOptions::new().socket("/nonexistent/strict-port-test"));
-        assert_eq!(
-            append_exact(pool.clone(), &record, None).await,
-            Err("strict journal append not installed".into())
-        );
-        assert_eq!(
-            append_exact(
-                pool.clone(),
-                &record,
-                Some(|_, _| { Box::pin(async { Err("append refused".into()) }) })
-            )
-            .await,
-            Err("append refused".into())
-        );
-        let ack = append_exact(
-            pool.clone(),
-            &record,
-            Some(|pool, metadata| {
-                Box::pin(async move {
-                    assert!(metadata.supported());
-                    assert!(!pool.is_closed());
-                    pool.close().await;
-                    Ok(())
-                })
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(pool.is_closed());
-        assert_eq!(pool.size(), 0);
-        assert_eq!((ack.record, ack.version), (record.record, record.version));
-    }
 }

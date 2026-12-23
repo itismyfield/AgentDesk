@@ -1830,12 +1830,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   classified `Failed` (never `Standby`), so a restart never skips leader
   drain-ack on an ambiguous lease result: every incomplete/failed/missing signal
   falls back to the existing drain path (fail-closed).
-- #5071 S-R2c preparatory safety gate — **no runtime authority yet**: the gate
-  pins both intake-outbox `done` symbols. While
-  `src/services/discord/runtime_bootstrap/intake_delivery_reconciler.rs` is
-  present, the proof writer requires exactly one canonical call there and,
-  within the gate's declared lexical bounds, rejects a stray protected import
-  or call anywhere. The source-contract test pins the present state, so module
-  removal cannot silently return the gate to its preparatory zero-site state.
-  B2 adds only a dormant reducer; it adds no task, configuration, lease, routing
-  decision, or reachable database write.
+- #9307 removed the delivery journal reconciler and its proof writer.
+  The intake sweep calls `settle_dispatched_unknown` for stale dispatched rows.
+  The source gate pins the remaining `mark_done` call to
+  `src/services/cluster/intake_worker.rs`.
