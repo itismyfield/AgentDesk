@@ -21,7 +21,7 @@ use parser::{
     RolloutParseState, emit_done, process_rollout_line_bytes,
     task_complete_fallback_supersedes_final_text,
 };
-pub use parser::{RolloutRecordDecoder, recover_captured_rollout_response};
+pub use parser::RolloutRecordDecoder;
 
 mod parser;
 pub(crate) mod provenance;

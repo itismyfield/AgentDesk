@@ -73,7 +73,7 @@ impl Node {
         rig: &herdr::P11TerminationRig,
         state: impl Into<Option<herdr::HostedState>>,
     ) -> Self {
-        let node = Self::bind_execution(rig, state.into(), Some(DISPATCH)).await;
+        let node = Self::bind_execution(rig, state.into(), None).await;
         let channel = CHANNEL.to_string();
         sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, 'E08', 'claude', $2)")
             .bind(AGENT).bind(&channel).execute(&node.pool).await.unwrap();
@@ -139,13 +139,13 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
-        node.sql("UPDATE sessions SET status = 'idle', active_dispatch_id = NULL, last_heartbeat = NULL WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
+        node.sql("UPDATE sessions SET status = 'idle', last_heartbeat = NULL WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         let marker = json!({"session_key": node.key, "status": "turn_active", "provider": "claude",
-            "channel_id": CHANNEL.to_string(), "dispatch_id": DISPATCH, "agent_id": AGENT,
+            "channel_id": CHANNEL.to_string(), "agent_id": AGENT,
             "turn_start_nonce": "turn-a", "dispatched_origin": true});
         let (status, reply) = node.post("/dispatched-sessions/webhook", marker).await;
         assert!(status.is_success(), "{status}: {reply}");
-        assert_eq!(node.killed(&rig).await.session, kept("turn_active", Some(DISPATCH)));
+        assert_eq!(node.killed(&rig).await.session, kept("turn_active", None));
         node.start_with_waiting_input().await;
         let untouched = node.killed(&rig).await;
         let boot = Authority::register_for_test(&node.pool, herdr::NODE, true, json!({})).await;
@@ -252,7 +252,7 @@ fn e08_force_kill_failure_matrix_pg() {
         // A successor execution taking the row before the retire leaves it the successor's.
         let closed = node.killed(&rig).await.closes();
         let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         let (flag, pool, key) = (ran(), node.pool.clone(), node.key.clone());
         let probe_flag = flag.clone();
         probe_after_close(Box::new(move || {
@@ -266,22 +266,22 @@ fn e08_force_kill_failure_matrix_pg() {
         assert!(flag.load(Ordering::SeqCst));
         assert_eq!((status, reply["termination"].clone()), failed("retire CAS stale"));
         let after = node.killed(&rig).await;
-        assert_eq!((after.closes(), after.session.clone()), (closed, kept("turn_active", Some(DISPATCH))));
+        assert_eq!((after.closes(), after.session.clone()), (closed, kept("turn_active", None)));
 
         // The retire landed but the turn's settlement failed: past the retire, still no effect.
         let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         test_turn::arm_settlement_panic();
         let (status, reply) = node.kill().await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
         let detail = reply["termination"]["detail"].as_str().unwrap();
         assert!(detail.starts_with("retired, hold released; "), "{detail}");
         let after = node.killed(&rig).await;
-        assert_eq!((after.row.clone(), after.session.clone()), (retired(), kept("turn_active", Some(DISPATCH))));
+        assert_eq!((after.row.clone(), after.session.clone()), (retired(), kept("turn_active", None)));
 
         // The switch turned off between the pick and the adapter: Disabled, nothing run or wired back.
         let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         let flag = ran();
         let probe_flag = flag.clone();
         probe_before_selection(Box::new(move || {
@@ -299,7 +299,7 @@ fn e08_force_kill_failure_matrix_pg() {
         // A successor execution took the row before the effects: its row is never disconnected
         // and no dispatch outcome follows.
         let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         let (flag, pool, key) = (ran(), node.pool.clone(), node.key.clone());
         let probe_flag = flag.clone();
         probe_before_postlude(Box::new(move || {
@@ -314,7 +314,7 @@ fn e08_force_kill_failure_matrix_pg() {
         assert_eq!((status, reply["termination"].clone()), (StatusCode::INTERNAL_SERVER_ERROR, result("retired", "retired")));
         assert!(reply["error"].as_str().unwrap().contains("session row moved on"), "{reply}");
         let after = node.killed(&rig).await;
-        assert_eq!(after.session, kept("turn_active", Some(DISPATCH)), "never disconnected");
+        assert_eq!(after.session, kept("turn_active", None), "never disconnected");
         node.finish().await;
     });
 }
@@ -328,7 +328,7 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         let mut hold = rig.hold_next_write();
         let request = node.spawn_kill();
         tokio::time::timeout(Duration::from_secs(10), &mut hold.reached)
@@ -355,7 +355,7 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
         drop(hold);
 
         let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         let (first, second) = tokio::join!(node.kill(), node.kill());
         let mut statuses = [first.0, second.0];
         statuses.sort();
@@ -374,9 +374,6 @@ pub(super) fn successor_takes_over(node: &Node, flag: Arc<AtomicBool>) -> Settle
             let a = test_turn::active(&shared, channel()).await.unwrap();
             test_turn::finish_naturally(&shared, channel(), 51, "turn-a", &a).await;
             test_turn::start(&shared, channel(), 61, "turn-b").await;
-            let mut row = inflight::load_inflight_state(&ProviderKind::Claude, CHANNEL).unwrap();
-            row.dispatch_id = Some(SUCCESSOR.into());
-            inflight::save_inflight_state(&row).unwrap();
             sqlx::query("UPDATE sessions SET active_dispatch_id = $2 WHERE session_key = $1")
                 .bind(&key)
                 .bind(SUCCESSOR)

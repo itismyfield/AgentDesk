@@ -1,7 +1,5 @@
 use super::*;
 
-use super::source_tick::CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES;
-
 #[cfg(unix)]
 pub(in crate::services::discord) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
     super::super::subagent_card::start_observing();
@@ -12,20 +10,8 @@ pub(in crate::services::discord) fn spawn_claude_idle_transcript_relay(shared: A
             loop {
                 super::source_tick::claude_rehydrate_source_phase(&shared, &mut next_rehydrate)
                     .await;
-                let mut candidates = Vec::new();
-                for phase in CLAUDE_IDLE_TICK_PHASES {
-                    match phase {
-                        ClaudeIdleTickPhase::SettleSessionRotations => {
-                            settle_claude_session_rotations(&shared).await;
-                        }
-                        ClaudeIdleTickPhase::Source => {
-                            candidates = super::source_tick::claude_source_phase(&shared).await;
-                        }
-                        ClaudeIdleTickPhase::Input => {
-                            relay_claude_inputs(&shared, std::mem::take(&mut candidates)).await;
-                        }
-                    }
-                }
+                settle_claude_session_rotations(&shared).await;
+                super::source_tick::claude_source_phase(&shared).await;
 
                 tokio::time::sleep(CODEX_IDLE_ROLLOUT_POLL_INTERVAL).await;
             }
@@ -37,249 +23,9 @@ pub(in crate::services::discord) fn spawn_claude_idle_transcript_relay(shared: A
         )),
     );
 }
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClaudeIdleTickPhase {
-    /// Drain/settle whatever a Claude session rotation left behind.
-    SettleSessionRotations,
-    Source,
-    Input,
-}
-
-#[cfg(unix)]
-pub(super) const CLAUDE_IDLE_TICK_PHASES: [ClaudeIdleTickPhase; 3] = [
-    ClaudeIdleTickPhase::SettleSessionRotations,
-    ClaudeIdleTickPhase::Source,
-    ClaudeIdleTickPhase::Input,
-];
-
-#[cfg(unix)]
-async fn relay_claude_inputs(
-    shared: &Arc<SharedData>,
-    candidates: Vec<super::source_tick::ClaudeIdleSource>,
-) {
-    for super::source_tick::ClaudeIdleSource {
-        tmux_session_name,
-        channel_id,
-        binding,
-        transcript_path,
-    } in candidates
-    {
-        let Some(transcript_path) = transcript_path else {
-            continue;
-        };
-        let context_path = super::launch_script::claude_launch_observation(&tmux_session_name).1;
-        let original_context =
-            crate::services::tui_prompt_dedupe::hosted_source::scan_context_from_path(
-                "claude",
-                &tmux_session_name,
-                channel_id.get(),
-                context_path.as_deref(),
-            );
-        // #3402: restore footer slots a restart wiped while tasks kept
-        // running (one-shot per channel+session; footer-mode gated inside).
-        shared
-            .ui
-            .placeholder_live_events
-            .rehydrate_slots_once_for_session(
-                channel_id,
-                binding.session_id.as_deref(),
-                &transcript_path,
-            );
-        let path_changed = Path::new(&binding.output_path) != transcript_path;
-        let scan_offset = if path_changed {
-            // #2843 (codex P1): path changed — scan a bounded lookback
-            // instead of starting at EOF so a prompt already written to
-            // the freshly-resolved transcript is still found.
-            claude_tui_rehydrate_start_offset(&transcript_path)
-                .saturating_sub(CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES)
-        } else {
-            binding.last_offset
-        };
-        let transcript_eof = std::fs::metadata(&transcript_path)
-            .ok()
-            .map(|metadata| metadata.len());
-        // #4549/#4841: `/compact` rewrites the same UUID/path in place.
-        // Re-anchor only to a complete JSONL boundary: a mid-write EOF falls
-        // back to zero so the next poll re-reads the entire partial line.
-        // Durable same-generation evidence preserves restart detection; a
-        // real rotation still uses the bounded newest-prompt lookback below.
-        let mut observed_durable_frontier_end = None;
-        let compaction_reanchor = transcript_eof.and_then(|eof| {
-            let reanchor_offset = claude_idle_safe_reanchor_offset(&transcript_path, eof).ok()?;
-            observed_durable_frontier_end = dr::delivered_frontier_exceeding_current_eof(
-                &ProviderKind::Claude,
-                channel_id,
-                &tmux_session_name,
-                eof,
-            );
-            claude_idle_compaction_reanchor(
-                path_changed,
-                binding.last_offset,
-                reanchor_offset,
-                observed_durable_frontier_end.is_some(),
-            )
-        });
-        // #2843 (codex round-2 P1): the lookback can hold several finished
-        // turns — on a path change select the NEWEST prompt (the just-typed
-        // one); unchanged-path tailing keeps first-prompt semantics.
-        let scan_result = if let Some(scan) = compaction_reanchor {
-            Ok(scan)
-        } else if path_changed {
-            scan_claude_idle_transcript_for_last_prompt(&transcript_path, scan_offset)
-        } else {
-            scan_claude_idle_transcript_for_prompt(&transcript_path, scan_offset)
-        };
-        let scan = match scan_result {
-            Ok(scan) => scan,
-            Err(error) => {
-                tracing::debug!(
-                    tmux_session_name = %tmux_session_name,
-                    transcript_path = %transcript_path.display(),
-                    error = %error,
-                    "Claude idle transcript relay scan skipped"
-                );
-                continue;
-            }
-        };
-
-        match scan {
-            ClaudeIdleTranscriptScan::NoPrompt { offset } => {
-                if offset != scan_offset {
-                    advance_claude_tmux_runtime_binding_offset(
-                        &tmux_session_name,
-                        &transcript_path,
-                        offset,
-                    );
-                }
-            }
-            ClaudeIdleTranscriptScan::CompactionReanchor { offset } => {
-                let durable_reanchored = if let Some(expected_frontier_end) =
-                    observed_durable_frontier_end
-                {
-                    match dr::reanchor_current_generation_frontier(
-                        &ProviderKind::Claude,
-                        channel_id,
-                        &tmux_session_name,
-                        expected_frontier_end,
-                        offset,
-                    ) {
-                        Ok(true) => true,
-                        Ok(false) => {
-                            tracing::debug!(
-                                tmux_session_name = %tmux_session_name,
-                                channel_id = channel_id.get(),
-                                transcript_path = %transcript_path.display(),
-                                reanchored_offset = offset,
-                                expected_frontier_end,
-                                "Claude idle transcript relay deferred compaction reanchor after durable frontier changed"
-                            );
-                            continue;
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                tmux_session_name = %tmux_session_name,
-                                channel_id = channel_id.get(),
-                                transcript_path = %transcript_path.display(),
-                                reanchored_offset = offset,
-                                expected_frontier_end,
-                                error = %error,
-                                "Claude idle transcript relay deferred compaction reanchor after durable frontier write failed"
-                            );
-                            continue;
-                        }
-                    }
-                } else {
-                    false
-                };
-                super::super::relay_coord::watermark::reset_stale_relay_watermark_if_output_regressed(
-                    shared.as_ref(),
-                    channel_id,
-                    &tmux_session_name,
-                    offset,
-                    "claude_idle_compaction_reanchor",
-                );
-                advance_claude_tmux_runtime_binding_offset(
-                    &tmux_session_name,
-                    &transcript_path,
-                    offset,
-                );
-                tracing::info!(
-                    tmux_session_name = %tmux_session_name,
-                    channel_id = channel_id.get(),
-                    transcript_path = %transcript_path.display(),
-                    previous_offset = binding.last_offset,
-                    reanchored_offset = offset,
-                    durable_reanchored,
-                    "Claude idle transcript relay fast-forwarded compacted history to a complete JSONL boundary"
-                );
-            }
-            ClaudeIdleTranscriptScan::Prompt {
-                prompt,
-                prompt_start_offset,
-                line_end_offset,
-                entry_id,
-                prompt_id,
-                ..
-            } => {
-                advance_claude_tmux_runtime_binding_offset(
-                    &tmux_session_name,
-                    &transcript_path,
-                    line_end_offset,
-                );
-                let observed_at = chrono::Utc::now();
-                // Row uuid and `promptId` suppress replay; otherwise use the content window.
-                let pin = if context_path.is_some() && original_context.is_none() {
-                    None
-                } else {
-                    crate::services::tui_prompt_dedupe::hosted_source::capture_scanned(
-                        "claude",
-                        &tmux_session_name,
-                        channel_id.get(),
-                        &transcript_path,
-                        original_context.as_ref(),
-                        crate::services::tui_prompt_dedupe::hosted_source::claude_record_created_at(
-                            &transcript_path,
-                            prompt_start_offset,
-                        ),
-                    )
-                };
-                let observation =
-                    crate::services::tui_prompt_dedupe::hosted_source::observe_claude_record_at(
-                        &tmux_session_name,
-                        &prompt,
-                        (entry_id.as_deref(), prompt_id.as_deref()),
-                        observed_at,
-                        pin,
-                    );
-                tracing::info!(
-                    tmux_session_name = %tmux_session_name,
-                    channel_id = channel_id.get(),
-                    observation = ?observation,
-                    entry_id = entry_id.as_deref().unwrap_or(""),
-                    prompt_id = prompt_id.as_deref().unwrap_or(""),
-                    "Claude idle transcript relay observed prompt"
-                );
-            }
-        }
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_idle_tick_settles_session_rotations_before_relaying_bindings() {
-        assert_eq!(
-            CLAUDE_IDLE_TICK_PHASES,
-            [
-                ClaudeIdleTickPhase::SettleSessionRotations,
-                ClaudeIdleTickPhase::Source,
-                ClaudeIdleTickPhase::Input,
-            ],
-        );
-    }
 
     #[test]
     fn plain_tmux_names_cannot_claim_a_rehydrated_claude_channel() {
@@ -403,17 +149,4 @@ pub(super) fn claude_tui_rehydrate_start_offset(transcript_path: &Path) -> u64 {
     std::fs::metadata(transcript_path)
         .map(|metadata| metadata.len())
         .unwrap_or(0)
-}
-
-#[cfg(unix)]
-pub(super) fn advance_claude_tmux_runtime_binding_offset(
-    tmux_session_name: &str,
-    transcript_path: &Path,
-    offset: u64,
-) -> bool {
-    crate::services::tui_prompt_dedupe::advance_tmux_runtime_binding_offset(
-        tmux_session_name,
-        transcript_path.to_str().unwrap_or_default(),
-        offset,
-    )
 }

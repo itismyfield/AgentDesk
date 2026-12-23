@@ -441,9 +441,7 @@ fn posted(f: &Fixture, rows: &[Value], version: u32) -> Vec<String> {
 
 #[test]
 fn a_refused_prompt_leaves_the_joined_prompt_to_complete() {
-    use crate::services::provider::ProviderKind::Claude;
     use crate::services::tui_o::shadow::IDENTITY_VERSION;
-    use crate::services::tui_turn_state::jsonl_completion_scan_idle;
 
     let f = Fixture::new();
     let first = f.register_as("refused", "first", true);
@@ -462,9 +460,6 @@ fn a_refused_prompt_leaves_the_joined_prompt_to_complete() {
     assert_eq!(refused.len(), 1);
     assert_eq!(refused[0].ticket, first);
     assert_eq!(refused[0].disposition, Disposition::Cancelled);
-    let path = &f.binding.source.path;
-    assert!(!jsonl_completion_scan_idle(&Claude, path));
-
     let reply = json!({"type":"assistant","uuid":"answer","sessionId":"parent","apiBlockIndex":0,
         "message":{"id":"reply","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}});
     let rest = [reply, close()];
@@ -477,7 +472,6 @@ fn a_refused_prompt_leaves_the_joined_prompt_to_complete() {
     };
     assert_eq!(disposition(&first), Some(&Disposition::Cancelled));
     assert_eq!(disposition(&joined), Some(&Disposition::Executed));
-    assert!(jsonl_completion_scan_idle(&Claude, path));
     assert_eq!(
         posted(&f, &rows, IDENTITY_VERSION),
         ["u1#safety_classifier", "reply:0"]
@@ -486,9 +480,7 @@ fn a_refused_prompt_leaves_the_joined_prompt_to_complete() {
 
 #[test]
 fn an_api_refusal_alone_closes_its_turn_with_one_notice() {
-    use crate::services::provider::ProviderKind::Claude;
     use crate::services::tui_o::shadow::{IDENTITY_VERSION, SAFETY_REFUSAL_VERSION};
-    use crate::services::tui_turn_state::jsonl_completion_scan_idle;
 
     let f = Fixture::new();
     let ticket = f.register("api-refused", "first");
@@ -498,7 +490,6 @@ fn an_api_refusal_alone_closes_its_turn_with_one_notice() {
     let evidence = f.read();
     assert_eq!(evidence.len(), 1);
     assert_eq!(evidence[0].disposition, Disposition::Cancelled);
-    assert!(jsonl_completion_scan_idle(&Claude, &f.binding.source.path));
     assert_eq!(
         posted(&f, &rows, IDENTITY_VERSION),
         ["u1#safety_classifier"]

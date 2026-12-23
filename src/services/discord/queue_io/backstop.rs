@@ -296,38 +296,19 @@ async fn release_cancelled_backstop_anchor(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
 ) -> bool {
-    if matching_residue_owns_anchor(shared, channel_id, snapshot) {
-        return false;
-    }
     let snapshot = super::mailbox_snapshot(shared.as_ref(), channel_id).await;
-    if !idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
-        || matching_residue_owns_anchor(shared, channel_id, &snapshot)
-    {
+    if !idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot) {
         return false;
     }
-    super::zombie_foreground_release::release_zombie_foreground_turn_guarded(
+    super::zombie_foreground_release::release_zombie_foreground_turn(
         shared,
         provider,
         channel_id,
         "idle_queue_backstop",
-        |observed| !matching_residue_owns_anchor(shared, channel_id, observed),
     )
     .await
     .released
-}
-
-fn matching_residue_owns_anchor(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) -> bool {
-    shared
-        .turn_finalizer
-        .guarded_finish_residues()
-        .get(&channel_id)
-        .is_some_and(|residue| residue.matches_observed_owner(snapshot))
 }
 
 fn queued_lane_backlog_units(
@@ -518,7 +499,7 @@ async fn run_single_slow_idle_queue_backstop(
             );
         }
         let may_kick = !idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
-            || release_cancelled_backstop_anchor(shared, provider, channel_id, &snapshot).await;
+            || release_cancelled_backstop_anchor(shared, provider, channel_id).await;
         if may_kick {
             let kickoff =
                 kick_idle_queue_channel_if_context_available(shared, provider, channel_id, reason);

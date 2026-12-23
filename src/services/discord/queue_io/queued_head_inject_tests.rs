@@ -13,7 +13,6 @@ use tower::ServiceExt;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::inject_hook;
 use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
-use crate::services::discord::inflight::TurnSource;
 use crate::services::discord::queue_io::queued_head_inject::hook_tests::Probe;
 use crate::services::discord::{SharedData, queue_dispatch, queue_io, router, runtime_store};
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -149,7 +148,7 @@ impl Fixture {
         pane.bind_hosted(&pool, &shared.token_hash).await;
         inject_hook::set_queued_head(channel, true);
         let holder_message = MessageId::new(channel + 500);
-        pane.reseat_row(TurnSource::Managed, holder_message.get());
+        crate::services::discord::health::start_without_gateway(channel);
         let holder = Arc::new(CancelToken::new());
         let channel = ChannelId::new(channel);
         let probe = Probe::install(channel);
@@ -271,8 +270,6 @@ impl Fixture {
                 .build(),
         );
         let rest = crate::services::discord::shared_state::test_rest::install(http.clone());
-        // A Managed row proceeds through the route's normal start veto before enqueue.
-        // Give it a ready local gateway Context, retaining the real route and actor admission.
         let context =
             crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::serenity_context(
                 proxy, gateway,
@@ -514,13 +511,6 @@ impl Fixture {
         );
         assert_eq!(snapshot.active_user_message_id, Some(self.holder_message));
         assert_eq!(snapshot.active_request_owner, Some(UserId::new(100)));
-        let row = crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            self.channel.get(),
-        )
-        .unwrap();
-        assert_eq!(row.user_msg_id, self.holder_message.get());
-        assert_eq!(row.turn_source, TurnSource::Managed);
     }
 }
 
@@ -1131,7 +1121,7 @@ async fn s2b_actor_rechecks_both_gates_and_the_admitted_channel_before_reserving
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn s2b_a_definite_not_sent_releases_the_head_even_if_the_row_changes_after_the_effect_pg() {
+async fn s2b_a_definite_not_sent_releases_the_head_after_the_effect_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(6_813_426, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
@@ -1144,9 +1134,6 @@ async fn s2b_a_definite_not_sent_releases_the_head_even_if_the_row_changes_after
     assert_eq!(fixture.disk()["head_injection"]["phase"], "may_have_sent");
     assert!(fixture.pane.host_calls() > 0);
     assert!(fixture.pane.keys().is_empty());
-    fixture
-        .pane
-        .reseat_row(TurnSource::Managed, fixture.holder_message.get() + 1);
     resume.notify_one();
     caller.await.unwrap();
     assert!(fixture.pane.keys().is_empty());
@@ -1157,23 +1144,7 @@ async fn s2b_a_definite_not_sent_releases_the_head_even_if_the_row_changes_after
         disk.is_array() || disk["head_injection"].is_null(),
         "a proven NotSent must release H rather than quarantine it as UNKNOWN"
     );
-    let snapshot = fixture.shared.mailbox(fixture.channel).snapshot().await;
-    assert!(
-        snapshot
-            .cancel_token
-            .as_ref()
-            .is_some_and(|token| Arc::ptr_eq(token, &fixture.holder))
-    );
-    assert_eq!(
-        snapshot.active_user_message_id,
-        Some(fixture.holder_message)
-    );
-    let row = crate::services::discord::inflight::load_inflight_state_read_only(
-        &ProviderKind::Claude,
-        fixture.channel.get(),
-    )
-    .unwrap();
-    assert_eq!(row.user_msg_id, fixture.holder_message.get() + 1);
+    fixture.assert_holder_kept().await;
 }
 
 /// Through the real deliver route, a busy pane takes a new input past a backlog that is all

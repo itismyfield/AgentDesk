@@ -191,7 +191,7 @@ pub(super) async fn channel_entries<'s>(
         relay_thread_proof_for_channel(
             &entry.shared,
             *channel,
-            snapshot.cancel_token.is_some() || session.bridge_active || session.attached,
+            snapshot.cancel_token.is_some() || session.attached,
             Some(deadline),
         )
     }));
@@ -259,7 +259,6 @@ pub(super) async fn channel_entries<'s>(
             watcher_owner_channel_id: session.watcher_owner_channel_id,
             tmux_session: session.tmux_session.clone(),
             tmux_alive: None,
-            delivery_active: session.bridge_active,
             watcher_owns_live_relay: session.watcher_owner_channel_id == Some(channel.get())
                 && !session.watcher_attached_stale,
             last_relay_ts_ms: session.last_relay_ts_ms,
@@ -335,10 +334,11 @@ pub(super) async fn channel_entries<'s>(
                 recovery_started: snapshot.recovery_started_at.is_some(),
                 active_request_owner: snapshot.active_request_owner.map(|id| id.get()),
                 active_user_message_id: mailbox_active_user_msg_id,
-                agent_turn_status: super::super::mailbox::mailbox_agent_turn_status(
-                    mailbox_has_cancel_token,
-                    super::super::mailbox::residual_occupancy(&entry.shared, channel, &snapshot),
-                ),
+                agent_turn_status: if mailbox_has_cancel_token {
+                    "active"
+                } else {
+                    "idle"
+                },
                 watcher_attached: session.attached,
                 tmux_present: false,
                 process_present: false,

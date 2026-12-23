@@ -1,10 +1,8 @@
 use super::super::*;
-use super::response_format::retry_prompt_context::store;
 use crate::services::discord::session_runtime::load_session_runtime_state;
-use crate::services::discord::turn_bridge::{emit_session_strategy_lifecycle, retry_prompt_store};
-use crate::services::observability::recovery_audit::RecoveryAuditRecord;
 use crate::services::observability::turn_lifecycle::{
-    SessionStrategyDetails, TurnEvent, provider_session_fingerprint,
+    SessionStrategyDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
+    provider_session_fingerprint,
 };
 use crate::services::turn_orchestrator::TurnAdmissionOrder;
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -19,7 +17,6 @@ pub(crate) use crate::services::turn_orchestrator::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HeadlessTurnReservation {
     pub(super) user_msg_id: MessageId,
-    pub(super) placeholder_msg_id: MessageId,
     /// How the start claims the mailbox: at once, or behind input queued or reserved before it.
     admission: TurnAdmissionOrder,
     pub(super) http_input: bool,
@@ -134,11 +131,9 @@ fn headless_turn_message_id_seed_impl(now_millis: u64, process_id: u32) -> u64 {
 pub(in crate::services::discord) fn owner_headless_turn(
     message: MessageId,
 ) -> HeadlessTurnReservation {
-    let placeholder_msg_id = next_headless_turn_message_id();
     let admission = TurnAdmissionOrder::BehindQueue;
     HeadlessTurnReservation {
         user_msg_id: message,
-        placeholder_msg_id,
         admission,
         http_input: false,
         preserve_prompt_whitespace: false,
@@ -148,7 +143,6 @@ pub(in crate::services::discord) fn owner_headless_turn(
 pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReservation {
     HeadlessTurnReservation {
         user_msg_id: next_headless_turn_message_id(),
-        placeholder_msg_id: next_headless_turn_message_id(),
         admission: TurnAdmissionOrder::Immediate,
         http_input: false,
         preserve_prompt_whitespace: false,
@@ -191,7 +185,7 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
         .await
         .map_err(|_| ClaimBusy::Transition(channel))?;
     let cancel_token = Arc::new(CancelToken::new());
-    cancel_token.native_stop.receipt_sink().arm_first_key();
+    cancel_token.native_stop.first_key().arm();
     let (token, message) = (cancel_token.clone(), reservation.user_msg_id);
     let started = match reservation.admission {
         TurnAdmissionOrder::Immediate if front.is_none() => {
@@ -210,105 +204,6 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
 }
 
 // idle/턴수와 무관하게 resume id를 보존한다. 명시적 초기화는 !clear 또는 /clear로 한다.
-
-#[derive(Debug, Clone)]
-pub(super) struct FormattedSessionRetryContext {
-    pub(super) raw_context: String,
-    pub(super) formatted_context: String,
-    pub(super) audit_record: Option<RecoveryAuditRecord>,
-}
-
-impl FormattedSessionRetryContext {
-    pub(super) fn recovery_message_count(&self) -> usize {
-        count_recovery_message_lines(&self.raw_context)
-    }
-}
-
-pub(super) fn count_recovery_message_lines(raw_context: &str) -> usize {
-    raw_context
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .count()
-}
-
-pub(super) async fn take_session_retry_context(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    turn_id: Option<&str>,
-) -> Option<FormattedSessionRetryContext> {
-    let context = super::super::turn_bridge::take_session_retry_context_for_turn_with_audit(
-        shared.pg_pool.as_ref(),
-        channel_id.get(),
-        turn_id,
-    )
-    .await?;
-    let formatted_context =
-        super::response_format::format_session_retry_context(&context.raw_context)?;
-    Some(FormattedSessionRetryContext {
-        raw_context: context.raw_context,
-        formatted_context,
-        audit_record: context.audit_record,
-    })
-}
-
-pub(super) async fn put_back_session_retry_context(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    context: Option<&FormattedSessionRetryContext>,
-    reason: Option<&str>,
-) {
-    let Some(context) = context else {
-        return;
-    };
-    if let Err(error) =
-        super::super::turn_bridge::recovery_text::restore_session_retry_context_after_take(
-            shared.pg_pool.as_ref(),
-            channel_id.get(),
-            &context.raw_context,
-        )
-        .await
-    {
-        tracing::warn!(
-            channel_id = channel_id.get(),
-            reason = reason.unwrap_or("unknown"),
-            error = %error,
-            "failed to put back recovery context after TUI-busy enqueue refusal"
-        );
-    }
-}
-
-/// Borrow the provider-scoped WIP warning until input and answer delivery are confirmed.
-pub(super) async fn take_turn_end_wip_warning(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    deadline: Option<Instant>,
-) -> Option<String> {
-    store::peek(
-        shared.pg_pool.as_ref(),
-        &retry_prompt_store::key("turn_end_wip_warning", provider, channel_id.get()),
-        deadline,
-    )
-    .await
-}
-
-/// Select one WIP warning; requeue returns raw context while the stash keeps ownership.
-pub(super) async fn take_and_merge_wip_warning(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    reply_context: Option<String>,
-    deadline: Option<Instant>,
-) -> (Option<String>, Option<String>) {
-    let wip_warning = take_turn_end_wip_warning(shared, provider, channel_id, deadline).await;
-    let reply_context = super::response_format::merge_reply_contexts(
-        reply_context,
-        wip_warning
-            .as_deref()
-            .and_then(super::response_format::format_turn_end_wip_warning_injection),
-    );
-    (wip_warning, reply_context)
-}
 
 type PlannedSessionSelection = (Option<String>, &'static str, Option<usize>);
 
@@ -356,7 +251,7 @@ pub(super) async fn emit_planned_session_strategy(
                 };
                 runtime.spawn(async move {
                     emit_session_strategy_lifecycle(
-                        Some(&pool),
+                        &pool,
                         channel_id,
                         &turn,
                         key.as_deref(),
@@ -382,15 +277,47 @@ pub(super) async fn emit_planned_session_strategy(
     {
         return;
     }
-    emit_session_strategy_lifecycle(
-        Some(pool),
-        channel_id,
-        turn_id,
-        session_key,
-        dispatch_id,
+    emit_session_strategy_lifecycle(pool, channel_id, turn_id, session_key, dispatch_id, event)
+        .await;
+}
+
+async fn emit_session_strategy_lifecycle(
+    pool: &sqlx::PgPool,
+    channel_id: ChannelId,
+    turn_id: &str,
+    session_key: Option<&str>,
+    dispatch_id: Option<&str>,
+    event: TurnEvent,
+) {
+    let summary = match &event {
+        TurnEvent::SessionResumed(details) => format!(
+            "selected resumed provider session strategy: {}",
+            details.reason
+        ),
+        TurnEvent::SessionFresh(details) => format!(
+            "selected fresh provider session strategy: {}",
+            details.reason
+        ),
+        _ => return,
+    };
+    let mut emit = TurnLifecycleEmit::new(
+        turn_id.to_string(),
+        channel_id.get().to_string(),
         event,
-    )
-    .await;
+        summary,
+    );
+    if let Some(session_key) = session_key.map(str::trim).filter(|value| !value.is_empty()) {
+        emit = emit.session_key(session_key.to_string());
+    }
+    if let Some(dispatch_id) = dispatch_id.map(str::trim).filter(|value| !value.is_empty()) {
+        emit = emit.dispatch_id(dispatch_id.to_string());
+    }
+    if let Err(error) = emit_turn_lifecycle(pool, emit).await {
+        tracing::warn!(
+            "failed to emit session strategy lifecycle event for turn {}: {error}",
+            turn_id
+        );
+    }
 }
 
 pub(super) fn planned_session_strategy_event(
@@ -441,7 +368,6 @@ pub(super) async fn log_session_strategy_diagnostic(
     provider_session_id: Option<&str>,
     adk_session_key: Option<&str>,
     tmux_session_name: Option<&str>,
-    recovery_context_present: bool,
     memento_context_loaded: bool,
 ) {
     let provider_session = provider_session_id
@@ -454,7 +380,7 @@ pub(super) async fn log_session_strategy_diagnostic(
     crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Strategy);
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
-        "  [{ts}] [session-strategy] channel={} provider={} dispatch={} reason={} provider_session_fp={} adk_key_present={} logical={} recovery_context_present={} memento_context_loaded={}",
+        "  [{ts}] [session-strategy] channel={} provider={} dispatch={} reason={} provider_session_fp={} adk_key_present={} logical={} memento_context_loaded={}",
         channel_id.get(),
         provider.as_str(),
         super::response_format::dispatch_profile_label(dispatch_profile),
@@ -462,7 +388,6 @@ pub(super) async fn log_session_strategy_diagnostic(
         provider_session,
         adk_session_key.is_some(),
         tmux_label,
-        recovery_context_present,
         memento_context_loaded
     );
 }
@@ -542,23 +467,4 @@ pub(crate) async fn try_intake_runtime_transition_after_redirect(
         intake_runtime_transition_with_guard(shared, effective_channel_id, fallback_state, guard)
             .await,
     )
-}
-
-pub(in crate::services::discord) async fn release_mailbox_after_placeholder_post_failure(
-    shared: &Arc<SharedData>,
-    provider: &super::super::ProviderKind,
-    channel_id: ChannelId,
-) -> bool {
-    let finish = super::super::mailbox_finish_turn(shared, provider, channel_id).await;
-    if finish.mailbox_online && finish.has_pending {
-        super::super::schedule_deferred_idle_queue_kickoff(
-            shared.clone(),
-            provider.clone(),
-            channel_id,
-            "intake_placeholder_post_failed",
-        );
-        true
-    } else {
-        false
-    }
 }

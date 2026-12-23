@@ -375,7 +375,7 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
     let registry = HealthRegistry::new();
     let claude = main.block_on(provider(&registry, "claude"));
     let base = 6_871_340_000;
-    let (parked_channel, row_channel) = (channel(base, 1), channel(base, 5));
+    let (parked_channel, idle_channel) = (channel(base, 1), channel(base, 5));
     let source = base + 90;
     let parked = parked_runtime();
     let queued = parked.block_on(async {
@@ -396,24 +396,9 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
             .await
             .unwrap()
     });
-    let row = crate::services::discord::inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        row_channel.get(),
-        None,
-        7,
-        row_channel.get() + 1,
-        row_channel.get() + 2,
-        "b2 row fixture".to_string(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    crate::services::discord::test_fixtures::seed_backfill_row(&row);
     let files_before = super::super::super::test_support::tree_fingerprint(&root);
     let json = main.block_on(async {
-        claude.mailboxes.handle(row_channel);
+        claude.mailboxes.handle(idle_channel);
         let (json, elapsed) = detail(&registry).await;
         assert!(elapsed < BUDGET, "detail snapshot took {elapsed:?}");
         json

@@ -229,13 +229,6 @@ pub fn is_start_anchored_task_notification(prompt: &str) -> bool {
     starts_with_xmlish_tag(&normalized, "task-notification")
 }
 
-/// Detects Codex `<subagent_notification>` envelopes as neutral machine events.
-/// This is deliberately START-ANCHORED: a human prompt that quotes the XML-ish
-/// tag mid-body remains a normal TUI-direct prompt.
-pub fn is_start_anchored_subagent_notification(prompt: &str) -> bool {
-    subagent_notification_card::is_start_anchored_subagent_notification(prompt)
-}
-
 fn normalized_start_anchored_injection(prompt: &str) -> String {
     let normalized = strip_terminal_controls(prompt);
     let normalized = normalized.trim_start();

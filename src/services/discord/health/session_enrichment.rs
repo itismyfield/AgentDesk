@@ -37,7 +37,6 @@ pub(super) struct SessionEnrichment {
     pub watcher_owner_channel_id: Option<u64>,
     pub watcher_output_path: Option<String>,
     pub tmux_session: Option<String>,
-    pub bridge_active: bool,
     pub last_relay_offset: u64,
     pub last_relay_ts_ms: i64,
     pub reconnect_count: u64,
@@ -71,10 +70,6 @@ impl SessionEnrichment {
             .flatten()
             .map(|binding| binding.output_path)
         });
-        let bridge_active = !crate::services::tui_o::cutover::owns_output(channel.get())
-            && provider.is_some_and(|provider| {
-                super::super::live_bridge::is_live(provider, channel.get())
-            });
         let coord = shared.tmux_relay_coords.get(&channel).map(|entry| {
             (
                 entry.confirmed_end_offset.load(Acquire),
@@ -105,7 +100,6 @@ impl SessionEnrichment {
             watcher_attached_stale: false,
             watcher_output_path,
             tmux_session,
-            bridge_active,
             last_relay_offset,
             last_relay_ts_ms,
             reconnect_count,
@@ -165,8 +159,7 @@ mod tests {
             "the poll must not create the entry it failed to find"
         );
 
-        let coord = std::sync::Arc::new(discord::TmuxRelayCoord::new(channel));
-        shared.tmux_relay_coords.insert(channel, coord);
+        shared.delivery_lease(channel);
         let present = SessionEnrichment::load(&shared, None, channel).await;
         assert_eq!(
             present.coord_observation,

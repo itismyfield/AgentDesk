@@ -18,9 +18,6 @@ fn shared() -> Arc<SharedData> {
             global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
         },
-        UiFeatureFlags {
-            two_message_panel_enabled: false,
-        },
         RestoredSessionState {
             model_overrides: &[],
             fast_mode_channels: &[],

@@ -761,9 +761,6 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
     dedupe::reset_state_for_tests();
 }
 
-#[path = "source_observation_tests/codex_launch_cause.rs"]
-mod codex_launch_cause;
-
 #[test]
 fn additive_launch_context_round_trips_with_the_schema_one_old_parser() {
     #[derive(serde::Serialize, serde::Deserialize)]

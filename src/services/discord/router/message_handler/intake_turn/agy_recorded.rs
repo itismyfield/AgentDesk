@@ -1,15 +1,13 @@
 use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
-    CancelToken, ChannelId, HeadlessTurnStartError, InflightTurnState, IntakeExecution, MessageId,
+    CancelToken, ChannelId, ExecutionContext, HeadlessTurnStartError, IntakeExecution, MessageId,
     ProviderKind, SharedData, intake_turn::replay_start::SetupError, serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::AgyProjection,
 };
-use crate::services::discord::replay_policy::permit::EffectTarget;
-use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
 use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
@@ -31,7 +29,7 @@ pub(super) fn expects_recorded_writer(
     channel: ChannelId,
     logical: ChannelId,
 ) -> bool {
-    selected(provider, false) && recorded_endpoint(channel.get(), logical.get()).is_some()
+    selected(provider) && recorded_endpoint(channel.get(), logical.get()).is_some()
 }
 
 pub(super) fn admission(
@@ -39,13 +37,9 @@ pub(super) fn admission(
     (resolved, provider): (&ProviderKind, &ProviderKind),
     logical: ChannelId,
     turn: (ChannelId, MessageId),
-    dispatch: bool,
 ) -> Option<bool> {
-    if dispatch {
-        return Some(true);
-    }
     (resolved == provider && expects_recorded_writer(provider, turn.0, logical))
-        .then(|| candidate(shared, provider, turn, false).is_some())
+        .then(|| candidate(shared, provider, turn).is_some())
 }
 
 struct ReadyChannel {
@@ -62,11 +56,10 @@ pub(super) struct Candidate {
     message: MessageId,
 }
 
-fn selected(provider: &ProviderKind, dispatch: bool) -> bool {
+fn selected(provider: &ProviderKind) -> bool {
     crate::services::agy_acp::plan::allows_input(
         crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed),
         provider,
-        dispatch,
     )
 }
 
@@ -74,10 +67,9 @@ fn ready_channel(
     shared: &SharedData,
     provider: &ProviderKind,
     destination: ChannelId,
-    dispatch: bool,
     observed_gate: impl FnOnce(&str) -> Option<(Arc<OwnershipGate>, ownership::GatewayOwnership)>,
 ) -> Result<ReadyChannel, &'static str> {
-    if !selected(provider, dispatch) || shared.provider != *provider {
+    if !selected(provider) || shared.provider != *provider {
         return Err("ACP recorded input is not selected");
     }
     if shared.pg_pool.is_none() {
@@ -116,17 +108,11 @@ pub(in crate::services::discord) fn agy_recorded_input_readiness(
     shared: &SharedData,
     channel: ChannelId,
 ) -> Result<(), &'static str> {
-    ready_channel(
-        shared,
-        &ProviderKind::Antigravity,
-        channel,
-        false,
-        |provider| {
-            let gate = ownership::try_registered_gate(provider)?;
-            let observed = gate.try_current().ok()?;
-            Some((gate, observed))
-        },
-    )
+    ready_channel(shared, &ProviderKind::Antigravity, channel, |provider| {
+        let gate = ownership::try_registered_gate(provider)?;
+        let observed = gate.try_current().ok()?;
+        Some((gate, observed))
+    })
     .map(drop)
 }
 
@@ -134,9 +120,8 @@ pub(super) fn candidate(
     shared: &SharedData,
     provider: &ProviderKind,
     (destination, message): (ChannelId, MessageId),
-    dispatch: bool,
 ) -> Option<Candidate> {
-    let channel = ready_channel(shared, provider, destination, dispatch, |provider| {
+    let channel = ready_channel(shared, provider, destination, |provider| {
         let gate = ownership::gate(provider);
         let observed = gate.current();
         Some((gate, observed))
@@ -162,7 +147,7 @@ pub(super) struct Input<'a> {
 
 pub(super) struct Handoff {
     candidate: Candidate,
-    state: Box<InflightTurnState>,
+    state: Box<ExecutionContext>,
     http: Arc<serenity::Http>,
     placement: Placement,
     request: ProviderTurnRequest,
@@ -190,7 +175,7 @@ impl Candidate {
         id
     }
 
-    pub(super) fn stamp_target(&self, state: &mut InflightTurnState) {
+    pub(super) fn stamp_target(&self, state: &mut ExecutionContext) {
         if state.agy_imessage_source_sha256.is_none() && state.channel_id == self.destination.get()
         {
             state.logical_channel_id = Some(self.channel.target.logical_channel());
@@ -201,9 +186,8 @@ impl Candidate {
         self,
         http: &Arc<serenity::Http>,
         shared: &Arc<SharedData>,
-        state: &InflightTurnState,
+        state: &ExecutionContext,
         input: Input<'_>,
-        start: &ReplayStart,
     ) -> Result<(Handoff, TurnHost), SetupError> {
         let provider = ProviderKind::Antigravity;
         let channel = self.destination.get();
@@ -216,11 +200,10 @@ impl Candidate {
         }
         if state.channel_id != channel
             || state.user_msg_id != self.message.get()
-            || state.provider_kind() != Some(provider.clone())
+            || state.provider != provider
             || state.logical_channel_id != Some(self.channel.target.logical_channel())
             || self.channel.gate.current().epoch() != Some(self.channel.epoch.get())
             || state.turn_nonce.as_deref() != input.cancel.turn_nonce()
-            || start.receipt_id().is_some()
             || crate::services::provider::cancel_requested(Some(input.cancel.as_ref()))
         {
             return Err("agy recorded handoff is no longer the original channel turn".into());
@@ -306,7 +289,7 @@ impl Candidate {
             provider.as_str(),
             &channel.to_string(),
             &key.id.to_string(),
-            state.intake_outbox_id(),
+            state.intake_outbox_id,
         )
         .await?;
         let artifact = origin.as_ref().map(|origin| origin.seal(""));
@@ -364,11 +347,11 @@ impl Candidate {
                     session_key: session.to_owned(),
                     logical_channel: target.logical_channel(),
                     channel_name: state.channel_name.clone(),
-                    dispatch_id: state.dispatch_id.clone(),
+                    dispatch_id: None,
                     user_text: state.user_text.clone(),
                     started_at: state.started_at.clone(),
                     default_usage_profile,
-                    channel_context: !state.routine_presentation.out_of_conversation(),
+                    channel_context: true,
                 },
             },
             host,
@@ -416,7 +399,7 @@ impl Start {
         &self,
         http: &Arc<serenity::Http>,
         shared: &Arc<SharedData>,
-        state: &InflightTurnState,
+        state: &ExecutionContext,
         cancel: &Arc<CancelToken>,
         elapsed: Duration,
         error: SetupError,
@@ -457,15 +440,9 @@ fn recorded_failure(failure: ProduceFailure) -> SetupError {
 }
 
 impl Handoff {
-    pub(super) async fn run(
-        self,
-        shared: Arc<SharedData>,
-        start: ReplayStart,
-        mut entry: Start,
-    ) -> StartResult {
+    pub(super) async fn run(self, shared: Arc<SharedData>, mut entry: Start) -> StartResult {
         use HeadlessTurnStartError::Internal;
         let channel = self.candidate.destination.get();
-        let provider = ProviderKind::Antigravity;
         let projection = AgyProjection(shared.clone());
         let epoch = self.candidate.channel.epoch;
         let root = &self.candidate.channel.root;
@@ -500,13 +477,6 @@ impl Handoff {
             projection.note_released(lease).await;
             outcome
         };
-        let target = EffectTarget::ProviderStart {
-            provider: provider.as_str().into(),
-            channel: channel.to_string(),
-        };
-        if let Err(error) = start.spend(&target, &self.request.prompt, &self.cancel) {
-            return unsent(format!("{error:?}").into()).await;
-        }
         let leases = ChannelLeases::from_shared(shared.clone());
         let Some(pool) = shared.pg_pool.as_ref() else {
             return unsent("agy recorded pool missing".into()).await;

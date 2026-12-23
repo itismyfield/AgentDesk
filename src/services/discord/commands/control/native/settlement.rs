@@ -128,8 +128,6 @@ async fn ack(store: &mut ChannelStore, ack: ClearAck) -> Result<(), String> {
 }
 
 async fn settle_episode(
-    shared: &SharedData,
-    channel: ChannelId,
     owner: &ChannelOwner,
     fence: &ClearFence,
     retired: bool,
@@ -142,14 +140,7 @@ async fn settle_episode(
             .attempt(&episode.attempt)
             .is_some_and(|a| a.phase.unresolved());
         if pending && (retired || !fence.cancel_after_host()) {
-            cancel_captured(
-                owner,
-                &shared.provider,
-                channel.get(),
-                &episode.attempt,
-                retired,
-            )
-            .await?;
+            cancel_captured(owner, &episode.attempt).await?;
         }
         let mut state = owner.lock().await;
         progress(&state, fence.request)?;
@@ -198,7 +189,7 @@ pub(super) async fn commit_verified_clear_host(
         (discarded, superseded, deferred)
     };
     if let Some(fence) = deferred {
-        settle_episode(shared, channel, owner, &fence, true).await?;
+        settle_episode(owner, &fence, true).await?;
     }
 
     apply_memory(shared, channel, discarded, superseded).await;
@@ -528,7 +519,7 @@ async fn settle(
         .host
         .as_ref()
         .is_some_and(|host| host.execution.state == HostedState::Retired);
-    settle_episode(shared, channel, owner, &fence, retired).await?;
+    settle_episode(owner, &fence, retired).await?;
     let effects_pending = !owner.lock().await.settlement().clear_removal_ready();
     let transition = if let Some(episode) = &fence.episode
         && effects_pending

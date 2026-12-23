@@ -21,25 +21,11 @@ pub(super) fn run<'a>(
         IntakeOrigin::QueuedDrain((at, route)) => (Some(at), route),
         _ => (None, None),
     };
-    let discord_message = matches!(
-        submission.origin,
-        IntakeOrigin::LiveMessage | IntakeOrigin::RawAttachment
-    )
-    .then_some(submission.request.user_msg_id)
-    .or_else(|| {
-        (queued_at.is_some()
-            && submission.provider == ProviderKind::Antigravity
-            && crate::services::tui_input::input_key::is_discord_key(
-                submission.request.user_msg_id.get(),
-            ))
-        .then_some(submission.request.user_msg_id)
-    });
     Box::pin(message_handler::finish_admitted_local(
         deps,
         submission.request,
         preserve_on_cancel,
         (queued_at, queued, submission.owner),
         submission.preloaded_uploads,
-        discord_message,
     ))
 }

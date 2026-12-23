@@ -87,7 +87,7 @@ async fn claude_retire_withholds_same_nonce_admission_pg() {
     let bound = record(&owner, "n1", HostedState::Bound);
     for (listed, admitted) in [("n1", false), ("n2", true)] {
         let raw = Some(wire(&bound));
-        inflight::seed_session_row_hashed(&pool, &key, CHANNEL, &hash, raw).await;
+        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(&pool, &key, CHANNEL, &hash, raw).await;
         let HostedLookup::Found(row) =
             load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(&key)).await
         else {

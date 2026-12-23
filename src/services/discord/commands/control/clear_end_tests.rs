@@ -185,7 +185,6 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
 #[tokio::test]
 async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
     use super::{ManagedReset, reset_channel_provider_state};
-    use crate::services::discord::inflight::{InflightTurnState, save_inflight_state};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
@@ -209,22 +208,7 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
         let channel = ChannelId::new(1_479_671_304_930_000_000 + i as u64);
         let name = format!("adk-reset-k06-{i}-{}", uuid::Uuid::new_v4().simple());
         let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
-        let mut row = InflightTurnState::new(
-            provider.clone(),
-            channel.get(),
-            Some(name),
-            1,
-            channel.get() + 10,
-            0,
-            "fixture".into(),
-            Some(OLD_SESSION.into()),
-            Some(managed.tmux.clone()),
-            None,
-            None,
-            0,
-        );
         let dispatch = format!("k06-reset-{i}");
-        row.dispatch_id = Some(dispatch.clone());
         let active = matches!(case, "successor" | "starting" | "unknown")
             .then(|| Arc::new(CancelToken::new()));
         if let Some(token) = &active {
@@ -242,14 +226,13 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
         let nonce = match case {
             "successor" | "unknown" => active.as_ref().unwrap().turn_nonce().unwrap(),
             "starting" | "released" => "prior-turn",
-            _ => row.turn_nonce.as_deref().unwrap(),
+            _ => "own-turn",
         };
         occupy_session(&pool, &managed.key, nonce, &dispatch).await;
         if case == "missing" {
             sqlx::query("UPDATE sessions SET active_turn_nonce = NULL, active_dispatch_id = NULL WHERE session_key = $1")
                 .bind(&managed.key).execute(&pool).await.unwrap();
         }
-        save_inflight_state(&row).unwrap();
         let guard = if matches!(case, "starting" | "successor" | "released" | "leased") {
             Some(
                 shared

@@ -991,9 +991,6 @@ impl host::HostIo for OutputHost {
     fn intake_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
         self.base.intake_busy(channel)
     }
-    fn relaying(&self, channel: u64) -> bool {
-        self.base.relaying(channel)
-    }
 }
 
 pub(super) fn start_writer(

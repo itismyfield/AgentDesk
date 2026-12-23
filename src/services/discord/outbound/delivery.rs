@@ -435,9 +435,8 @@ where
     }
 
     let chunks = split_content(&message.content, chunk_char_limit);
-    let chunk_count = chunks.len();
-    let mut messages = Vec::with_capacity(chunk_count);
-    for (index, chunk) in chunks.iter().enumerate() {
+    let mut messages = Vec::with_capacity(chunks.len());
+    for chunk in &chunks {
         let raw_message_id = match send_content(
             client,
             message,
@@ -458,11 +457,9 @@ where
                 return post_failure_result(error);
             }
         };
-        messages.push(DeliveredMessage::chunk_raw(
+        messages.push(DeliveredMessage::single_raw(
             super::message::outbound_channel_id(delivered_channel_id),
             raw_message_id,
-            index,
-            chunk_count,
         ));
     }
 
@@ -1061,13 +1058,6 @@ mod tests {
             } => {
                 assert_eq!(fallback_used, FallbackUsed::LengthSplit);
                 assert_eq!(messages.len(), 3);
-                assert_eq!(
-                    messages
-                        .iter()
-                        .map(|message| (message.chunk_index, message.chunk_count))
-                        .collect::<Vec<_>>(),
-                    vec![(Some(0), Some(3)), (Some(1), Some(3)), (Some(2), Some(3))]
-                );
             }
             other => panic!("expected split fallback, got {other:?}"),
         }
@@ -1078,13 +1068,7 @@ mod tests {
             DeliveryResult::Duplicate {
                 existing_messages, ..
             } => {
-                assert_eq!(
-                    existing_messages
-                        .iter()
-                        .map(|message| (message.chunk_index, message.chunk_count))
-                        .collect::<Vec<_>>(),
-                    vec![(Some(0), Some(3)), (Some(1), Some(3)), (Some(2), Some(3))]
-                );
+                assert_eq!(existing_messages.len(), 3);
             }
             other => panic!("expected duplicate, got {other:?}"),
         }

@@ -78,10 +78,6 @@ impl HostIo for Gateway {
     fn intake_busy(&self, _: u64) -> impl std::future::Future<Output = bool> + Send {
         std::future::ready(false)
     }
-
-    fn relaying(&self, _: u64) -> bool {
-        false
-    }
 }
 
 /// The channel's O writer host as the gateway runs it, started and stopped whole.

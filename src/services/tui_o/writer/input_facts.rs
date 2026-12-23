@@ -883,6 +883,8 @@ fn aborted(provider: ShadowProvider, value: &Value) -> bool {
     }
 }
 
+#[cfg(all(test, unix))]
+mod held_turn_tests;
 #[cfg(test)]
 mod receipt_tests;
 #[cfg(test)]

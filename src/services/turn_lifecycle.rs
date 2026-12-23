@@ -332,10 +332,10 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
             let Some(runtime) = verdict.runtime else {
                 return kept_by_host_guard(None);
             };
-            let (Some(provider), Some(channel)) = (keys.1, keys.2) else {
+            let (Some(_), Some(channel)) = (keys.1, keys.2) else {
                 return kept_by_host_guard(None);
             };
-            if !R::runtime_target_holds(&runtime, provider, channel, None).await {
+            if !R::runtime_target_holds(&runtime, channel, None).await {
                 return kept_by_host_guard(None);
             }
             (Some(runtime), verdict.execution)
@@ -348,7 +348,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     let mut lifecycle_path = DIRECT_FALLBACK_PATH;
     let mut queue_depth = None;
     let mut termination_recorded = false;
-    let mut runtime_persistent_inflight_cleared = false;
     let mut mailbox_foreground_free = None;
     let cleanup_tmux = cleanup_policy.should_cleanup_tmux();
 
@@ -389,14 +388,13 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
                 let observed = tmux_session_observed;
                 return stop_result::native_preserved(path, runtime.queue_depth, free, observed);
             }
-            // A stop that was not a legacy one leaves the turn's row and session to its owner.
+            // A stop that was not a legacy one leaves the turn's session to its owner.
             if runtime.inflight == InflightDisposition::PreservedByHostGuard {
                 return kept_by_host_guard(tmux_session_observed);
             }
             lifecycle_path = runtime.lifecycle_path;
             queue_depth = Some(runtime.queue_depth);
             termination_recorded = runtime.termination_recorded;
-            runtime_persistent_inflight_cleared = runtime.inflight == InflightDisposition::Cleared;
             mailbox_foreground_free = Some(runtime.mailbox_foreground_free);
         }
     }
@@ -414,7 +412,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     }
 
     let tmux_killed = false;
-    let inflight_cleared = runtime_persistent_inflight_cleared;
 
     // #1672: assert the queue-preservation invariant by observation, not
     // by hardcoded contract. A canonical/runtime cancel that quietly
@@ -436,7 +433,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     let result = TurnLifecycleStopResult {
         lifecycle_path,
         tmux_killed,
-        inflight_cleared,
+        inflight_cleared: false,
         queue_depth,
         queue_preserved,
         termination_recorded,

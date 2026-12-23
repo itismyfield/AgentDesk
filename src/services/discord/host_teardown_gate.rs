@@ -6,16 +6,8 @@ use super::SharedData;
 use super::shared_state::health_ports::ChannelRuntimeLookup;
 use crate::services::provider::ProviderKind;
 
-pub fn expiry_inflight_empty(provider: &ProviderKind, channel: ChannelId) -> bool {
-    matches!(
-        super::inflight::legacy_channel_state_result(provider, channel.get()),
-        Ok(None)
-    )
-}
-
 pub async fn runtime_target_holds(
     shared: &SharedData,
-    provider: &ProviderKind,
     channel_id: ChannelId,
     approved: Option<&str>,
 ) -> bool {
@@ -28,22 +20,10 @@ pub async fn runtime_target_holds(
     let Ok(Some(token)) = actor.cancel_token().await else {
         return false;
     };
-    let Some(nonce) = token.turn_nonce().filter(|nonce| !nonce.trim().is_empty()) else {
-        return false;
-    };
-    if token.tmux_session_name().is_some() || token.herdr_interrupt_state().is_some() {
+    if token.turn_nonce().is_none_or(|nonce| nonce.trim().is_empty()) {
         return false;
     }
-    let Ok(inflight) = super::inflight::legacy_channel_state_result(provider, channel_id.get())
-    else {
-        return false;
-    };
-    if inflight.as_ref().is_some_and(|row| {
-        row.provider != provider.as_str()
-            || row.channel_id != channel_id.get()
-            || row.tmux_session_name.is_some()
-            || row.turn_nonce.as_deref() != Some(nonce)
-    }) {
+    if token.tmux_session_name().is_some() || token.herdr_interrupt_state().is_some() {
         return false;
     }
     token.captured_child_process().is_some_and(|process| {
@@ -63,7 +43,7 @@ pub async fn nameless_runtime_teardown(
         .shared_for_provider_on_channel(provider, channel_id)
         .await?;
     if super::host_defer_gate::nameless_channel_deferred(&shared, provider, channel_id.get()).await
-        || !runtime_target_holds(&shared, provider, channel_id, None).await
+        || !runtime_target_holds(&shared, channel_id, None).await
     {
         tracing::warn!(
             caller,

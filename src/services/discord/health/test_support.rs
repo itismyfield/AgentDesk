@@ -1,4 +1,4 @@
-//! Durable-record fingerprints and runtime port installation for health tests.
+//! Durable-record fingerprints and shared fixtures for health tests.
 
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
@@ -34,10 +34,6 @@ pub(in crate::services::discord) fn tree_fingerprint(
         }
     }
     out
-}
-
-pub(in crate::services::discord) fn install_runtime_ports_for_tests() {
-    crate::services::discord::terminal_delivery_custody::install_dl_ports_for_tests();
 }
 
 #[cfg(unix)]

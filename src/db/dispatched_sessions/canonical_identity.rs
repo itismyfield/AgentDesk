@@ -127,7 +127,6 @@ pub struct HookSessionUpsertOutcome {
 /// Durable actor state observed before admitting a new mailbox actor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HookSessionActorPin {
-    Missing,
     Existing {
         id: i64,
         active_turn_nonce: Option<String>,
@@ -142,31 +141,6 @@ impl HookSessionActorPin {
                 && active_turn_nonce.as_deref().zip(actor_nonce)
                     .is_none_or(|(owner, actor)| owner != actor || actor.trim().is_empty()))
     }
-}
-
-pub async fn capture_hook_session_actor_pin_pg(
-    pool: &PgPool,
-    session_key: &str,
-) -> Result<HookSessionActorPin, HookSessionUpsertError> {
-    let mut tx = pool.begin().await.map_err(database_error)?;
-    let pin = match resolve_session_id_for_mutation_pg(&mut tx, session_key).await? {
-        Some(id) => {
-            let (active_turn_nonce, status) =
-                sqlx::query_as("SELECT active_turn_nonce, status FROM sessions WHERE id = $1")
-                    .bind(id)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-            HookSessionActorPin::Existing {
-                id,
-                active_turn_nonce,
-                status,
-            }
-        }
-        None => HookSessionActorPin::Missing,
-    };
-    tx.commit().await.map_err(database_error)?;
-    Ok(pin)
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -276,7 +250,7 @@ pub(crate) async fn begin_hook_session_pg<'a>(
             .await?;
     }
     let expected_actor = match (actor_pin, target.as_ref()) {
-        (None, _) | (Some(HookSessionActorPin::Missing), None) => None,
+        (None, _) => None,
         (
             Some(HookSessionActorPin::Existing {
                 id,

@@ -1,35 +1,11 @@
-//! Placeholder lifecycle controller (#1255).
-//!
-//! Centralises the live-turn placeholder card lifecycle so every entry point
-//! that wants to drive the live placeholder -> terminal transition flow
-//! goes through the same FSM and the same edit-coalescer.
-//!
-//! Lifecycle FSM:
-//!   `NotCreated` → `Queued | Active` → `Completed | Aborted`
-//!   `Queued` → `Active` (when a mailbox-queued turn is dispatched)
-//!
-//! Operating rules:
-//!   - One `PlaceholderKey` (provider + channel + message) maps to exactly one
-//!     Discord message id (1:1).
-//!   - Repeated `ensure_active` / `ensure_queued` calls with identical content
-//!     collapse into a single Discord PATCH (coalescing).
-//!   - Terminal transitions (`Completed` / `Aborted`) are
-//!     idempotent — the second call only emits a trace, never a PATCH.
-//!   - Once a key has reached a terminal state any further `ensure_active` /
-//!     `ensure_queued` calls are no-ops; `placeholder_sweeper` is responsible
-//!     for cleaning up stale `Active` entries via its own TTL path.
-
 use poise::serenity_prelude::{ChannelId, MessageId};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 use crate::services::provider::ProviderKind;
 
-use super::formatting::{
-    MonitorHandoffReason, MonitorHandoffStatus, build_monitor_handoff_placeholder_with_context,
-    build_monitor_handoff_placeholder_with_live_events,
-};
+use super::formatting::build_queued_placeholder;
 use super::gateway::TurnGateway;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -39,62 +15,10 @@ pub struct PlaceholderKey {
     pub message_id: MessageId,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlaceholderLifecycle {
-    NotCreated,
-    /// Mailbox-queued turn waiting for the active turn to finish (#1332).
-    /// Visually distinct from `Active` so the user is not misled into thinking
-    /// processing has already begun.
-    Queued,
-    Active,
-    Completed,
-    Aborted,
-}
-
-#[derive(Debug, Clone)]
-pub struct PlaceholderActiveInput {
-    pub reason: MonitorHandoffReason,
-    pub started_at_unix: i64,
-    pub tool_summary: Option<String>,
-    pub command_summary: Option<String>,
-    pub reason_detail: Option<String>,
-    pub context_line: Option<String>,
-    pub request_line: Option<String>,
-    pub progress_line: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-struct PlaceholderEntry {
-    state: PlaceholderLifecycle,
-    /// Last-rendered placeholder text — used to coalesce duplicate `ensure_active`
-    /// calls so we don't burn Discord rate-limit budget on no-op edits.
-    last_rendered: Option<String>,
-    /// Snapshot of the last `Active` input. Terminal transitions reuse the
-    /// snapshot to render the consistent header/footer pair.
-    active_snapshot: Option<PlaceholderActiveInput>,
-    last_live_events_block: Option<String>,
-    last_live_events_edit_at: Option<Instant>,
-}
-
-impl Default for PlaceholderEntry {
-    fn default() -> Self {
-        Self {
-            state: PlaceholderLifecycle::NotCreated,
-            last_rendered: None,
-            active_snapshot: None,
-            last_live_events_block: None,
-            last_live_events_edit_at: None,
-        }
-    }
-}
-
 /// Cap on retained `PlaceholderController` entries. Each Discord message id is
 /// unique, so an unbounded map would leak entries across the lifetime of a
-/// long-running dcserver — codex round-3 #1308 P2. Sized for ~hours of heavy
-/// background-tool activity; eviction prefers terminal entries over Active
-/// ones so we never drop a live card mid-flight.
+/// long-running dcserver — codex round-3 #1308 P2.
 const PLACEHOLDER_ENTRIES_MAX: usize = 4096;
-const PLACEHOLDER_LIVE_EVENTS_MIN_EDIT_INTERVAL: Duration = Duration::from_secs(3);
 
 /// PR #5 — bounded retry budget for placeholder edits. Discord routinely
 /// hands back rate-limit (429) and transient gateway (5xx) errors that the
@@ -220,17 +144,7 @@ pub async fn edit_message_with_retry<G: TurnGateway + ?Sized>(
 
 #[derive(Debug, Default)]
 pub struct PlaceholderEntrySlot {
-    state: Mutex<PlaceholderEntry>,
-}
-
-/// Exact process-local authority for one controller entry incarnation.
-///
-/// The inner `Arc` is intentionally opaque: capability operations use it
-/// directly and never recover authority by looking up (or creating) a key.
-#[derive(Debug, Clone)]
-pub struct PlaceholderIncarnation {
-    key: PlaceholderKey,
-    slot: Arc<PlaceholderEntrySlot>,
+    last_rendered: Mutex<Option<String>>,
 }
 
 #[derive(Debug, Default)]
@@ -245,13 +159,8 @@ pub enum PlaceholderControllerOutcome {
     /// Lifecycle transition succeeded but coalesced — no PATCH was issued.
     /// The caller should treat this as success.
     Coalesced,
-    /// Terminal transition called twice — idempotent no-op.
-    AlreadyTerminal,
     /// PATCH attempted but failed; caller decides whether to retry.
     EditFailed,
-    /// Transition was rejected because the FSM forbids it (e.g. `Active` after
-    /// terminal state).  Treated as a no-op with a trace.
-    Rejected,
 }
 
 impl PlaceholderController {
@@ -260,7 +169,7 @@ impl PlaceholderController {
             return existing.clone();
         }
         if self.entries.len() >= PLACEHOLDER_ENTRIES_MAX {
-            self.evict_terminal_entries();
+            self.evict_unrendered_entries();
         }
         self.entries
             .entry(key.clone())
@@ -268,30 +177,16 @@ impl PlaceholderController {
             .clone()
     }
 
-    pub fn incarnation(&self, key: &PlaceholderKey) -> PlaceholderIncarnation {
-        PlaceholderIncarnation {
-            key: key.clone(),
-            slot: self.entry(key),
-        }
-    }
-
-    /// Sweep entries whose state is terminal (Completed/Aborted) or
-    /// `NotCreated` (initial edit failed; nobody committed) so the map cannot
-    /// grow without bound on a long-running process. `Active` entries are
-    /// left in place — they own a live Discord card. Uses `try_lock` to avoid
-    /// blocking on entries the caller is mid-edit on.
-    fn evict_terminal_entries(&self) {
+    fn evict_unrendered_entries(&self) {
         let mut to_remove: Vec<PlaceholderKey> = Vec::new();
         for kv in self.entries.iter() {
-            if let Ok(guard) = kv.value().state.try_lock() {
-                if matches!(
-                    guard.state,
-                    PlaceholderLifecycle::NotCreated
-                        | PlaceholderLifecycle::Completed
-                        | PlaceholderLifecycle::Aborted
-                ) {
-                    to_remove.push(kv.key().clone());
-                }
+            if kv
+                .value()
+                .last_rendered
+                .try_lock()
+                .is_ok_and(|rendered| rendered.is_none())
+            {
+                to_remove.push(kv.key().clone());
             }
         }
         for key in to_remove {
@@ -299,190 +194,21 @@ impl PlaceholderController {
         }
     }
 
-    /// Drive the placeholder into `Active`. Issues a Discord PATCH only if the
-    /// rendered content actually changed since the last call. Safe to call on
-    /// every assistant token / tool event tick. Allowed source states:
-    /// `NotCreated`, `Queued` (mailbox dequeue path, #1332), `Active` (re-render).
-    pub(super) async fn ensure_active<G: TurnGateway + ?Sized>(
-        &self,
-        gateway: &G,
-        key: PlaceholderKey,
-        input: PlaceholderActiveInput,
-    ) -> PlaceholderControllerOutcome {
-        self.ensure_active_inner(gateway, key, input, None).await
-    }
-
-    pub(super) async fn ensure_active_with_live_events<G: TurnGateway + ?Sized>(
-        &self,
-        gateway: &G,
-        key: PlaceholderKey,
-        input: PlaceholderActiveInput,
-        live_events_block: String,
-    ) -> PlaceholderControllerOutcome {
-        self.ensure_active_inner(gateway, key, input, Some(live_events_block))
-            .await
-    }
-
-    async fn ensure_active_inner<G: TurnGateway + ?Sized>(
-        &self,
-        gateway: &G,
-        key: PlaceholderKey,
-        input: PlaceholderActiveInput,
-        live_events_block: Option<String>,
-    ) -> PlaceholderControllerOutcome {
-        let incarnation = self.incarnation(&key);
-        self.ensure_active_incarnation_inner(gateway, &incarnation, input, live_events_block)
-            .await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn ensure_active_incarnation<G: TurnGateway + ?Sized>(
-        &self,
-        gateway: &G,
-        incarnation: &PlaceholderIncarnation,
-        input: PlaceholderActiveInput,
-    ) -> PlaceholderControllerOutcome {
-        self.ensure_active_incarnation_inner(gateway, incarnation, input, None)
-            .await
-    }
-
-    async fn ensure_active_incarnation_inner<G: TurnGateway + ?Sized>(
-        &self,
-        gateway: &G,
-        incarnation: &PlaceholderIncarnation,
-        input: PlaceholderActiveInput,
-        live_events_block: Option<String>,
-    ) -> PlaceholderControllerOutcome {
-        let key = &incarnation.key;
-        let mut guarded = incarnation.slot.state.lock().await;
-        // Forbid re-activating after a terminal transition — placeholder_sweeper
-        // owns stale-Active recovery and we never want to drag a closed card
-        // back into the Active state.
-        if matches!(
-            guarded.state,
-            PlaceholderLifecycle::Completed | PlaceholderLifecycle::Aborted
-        ) {
-            return PlaceholderControllerOutcome::Rejected;
-        }
-
-        let rendered = build_monitor_handoff_placeholder_with_live_events(
-            MonitorHandoffStatus::Active,
-            input.reason,
-            input.started_at_unix,
-            input.tool_summary.as_deref(),
-            input.command_summary.as_deref(),
-            input.reason_detail.as_deref(),
-            input.context_line.as_deref(),
-            input.request_line.as_deref(),
-            input.progress_line.as_deref(),
-            live_events_block.as_deref(),
-        );
-
-        // Coalesce identical re-renders into a single PATCH.  Tool-stream
-        // ticks can fire several times per second and Discord rate-limits
-        // PATCHes <100ms apart. `Queued` content always differs from `Active`
-        // (different header), so the Queued → Active transition correctly
-        // forces a PATCH even when last_rendered is set.
-        if guarded.last_rendered.as_deref() == Some(rendered.as_str())
-            && matches!(guarded.state, PlaceholderLifecycle::Active)
-        {
-            return PlaceholderControllerOutcome::Coalesced;
-        }
-
-        if let Some(block) = live_events_block.as_deref()
-            && matches!(guarded.state, PlaceholderLifecycle::Active)
-            && guarded.last_live_events_block.as_deref() != Some(block)
-            && guarded
-                .last_live_events_edit_at
-                .is_some_and(|last| last.elapsed() < PLACEHOLDER_LIVE_EVENTS_MIN_EDIT_INTERVAL)
-        {
-            return PlaceholderControllerOutcome::Coalesced;
-        }
-
-        let edit_result =
-            edit_message_with_retry(gateway, key.channel_id, key.message_id, &rendered).await;
-
-        match edit_result {
-            Ok(_) => {
-                guarded.state = PlaceholderLifecycle::Active;
-                guarded.last_rendered = Some(rendered);
-                guarded.active_snapshot = Some(input);
-                if live_events_block.is_some() {
-                    guarded.last_live_events_edit_at = Some(Instant::now());
-                }
-                guarded.last_live_events_block = live_events_block;
-                PlaceholderControllerOutcome::Edited
-            }
-            Err(err) => {
-                tracing::warn!(
-                    key = ?key,
-                    error = %err,
-                    site = "ensure_active",
-                    "placeholder edit failed",
-                );
-                // codex round-9 P2 on PR #1308: leave the `NotCreated` row
-                // in the map. Concurrent `ensure_active` callers may already
-                // hold a clone of the same `Arc` and could commit on a
-                // detached row, so future `transition` / `lifecycle` lookups
-                // would create a fresh `NotCreated` and the visible card
-                // would never reach a terminal state.
-                // `evict_terminal_entries` now sweeps `NotCreated` rows
-                // alongside terminal states, so failed initial edits still
-                // bound the map under `PLACEHOLDER_ENTRIES_MAX`.
-                PlaceholderControllerOutcome::EditFailed
-            }
-        }
-    }
-
-    /// Drive the placeholder into `Queued` (#1332) — used when a user message
-    /// loses the `mailbox_try_start_turn` race and is enqueued for later
-    /// dispatch. Visually distinct from `Active` so the user knows the turn
-    /// has not started yet. Allowed only from `NotCreated` / `Queued`; rejected
-    /// once the card has reached `Active` or any terminal state.
     pub async fn ensure_queued<G: TurnGateway + ?Sized>(
         &self,
         gateway: &G,
         key: PlaceholderKey,
-        input: PlaceholderActiveInput,
+        started_at_unix: i64,
     ) -> PlaceholderControllerOutcome {
         let entry = self.entry(&key);
-        let mut guarded = entry.state.lock().await;
-
-        if matches!(
-            guarded.state,
-            PlaceholderLifecycle::Active
-                | PlaceholderLifecycle::Completed
-                | PlaceholderLifecycle::Aborted
-        ) {
-            return PlaceholderControllerOutcome::Rejected;
-        }
-
-        let rendered = build_monitor_handoff_placeholder_with_context(
-            MonitorHandoffStatus::Queued,
-            input.reason,
-            input.started_at_unix,
-            input.tool_summary.as_deref(),
-            input.command_summary.as_deref(),
-            input.reason_detail.as_deref(),
-            input.context_line.as_deref(),
-            input.request_line.as_deref(),
-            input.progress_line.as_deref(),
-        );
-
-        if guarded.last_rendered.as_deref() == Some(rendered.as_str())
-            && matches!(guarded.state, PlaceholderLifecycle::Queued)
-        {
+        let mut last_rendered = entry.last_rendered.lock().await;
+        let rendered = build_queued_placeholder(started_at_unix);
+        if last_rendered.as_deref() == Some(rendered.as_str()) {
             return PlaceholderControllerOutcome::Coalesced;
         }
-
-        let edit_result =
-            edit_message_with_retry(gateway, key.channel_id, key.message_id, &rendered).await;
-
-        match edit_result {
-            Ok(_) => {
-                guarded.state = PlaceholderLifecycle::Queued;
-                guarded.last_rendered = Some(rendered);
-                guarded.active_snapshot = Some(input);
+        match edit_message_with_retry(gateway, key.channel_id, key.message_id, &rendered).await {
+            Ok(()) => {
+                *last_rendered = Some(rendered);
                 PlaceholderControllerOutcome::Edited
             }
             Err(err) => {
@@ -495,92 +221,6 @@ impl PlaceholderController {
                 PlaceholderControllerOutcome::EditFailed
             }
         }
-    }
-
-    /// Drive the placeholder into a terminal state. Idempotent: a second call
-    /// for the same `(key, status)` pair returns `AlreadyTerminal` without
-    /// emitting a PATCH.  Calling with a different terminal status after a
-    /// terminal transition is also rejected (returns `AlreadyTerminal`) — once
-    /// closed, the card stays closed.
-    pub(super) async fn transition<G: TurnGateway + ?Sized>(
-        &self,
-        gateway: &G,
-        key: PlaceholderKey,
-        target: PlaceholderLifecycle,
-    ) -> PlaceholderControllerOutcome {
-        debug_assert!(
-            matches!(
-                target,
-                PlaceholderLifecycle::Completed | PlaceholderLifecycle::Aborted
-            ),
-            "transition() expects a terminal target, got {:?}",
-            target
-        );
-        let entry = self.entry(&key);
-        let mut guarded = entry.state.lock().await;
-
-        if matches!(
-            guarded.state,
-            PlaceholderLifecycle::Completed | PlaceholderLifecycle::Aborted
-        ) {
-            return PlaceholderControllerOutcome::AlreadyTerminal;
-        }
-
-        // Reject terminal transitions before the placeholder ever became
-        // `Active` — there is nothing on Discord to update, so silently no-op.
-        let snapshot = match guarded.active_snapshot.clone() {
-            Some(snapshot) => snapshot,
-            None => {
-                // Mark terminal anyway so future Active calls remain rejected.
-                guarded.state = target;
-                return PlaceholderControllerOutcome::Rejected;
-            }
-        };
-
-        let status = match target {
-            PlaceholderLifecycle::Completed => MonitorHandoffStatus::Completed,
-            PlaceholderLifecycle::Aborted => MonitorHandoffStatus::Aborted,
-            other => unreachable!("non-terminal target {:?}", other),
-        };
-
-        let rendered = build_monitor_handoff_placeholder_with_context(
-            status,
-            snapshot.reason,
-            snapshot.started_at_unix,
-            snapshot.tool_summary.as_deref(),
-            snapshot.command_summary.as_deref(),
-            snapshot.reason_detail.as_deref(),
-            snapshot.context_line.as_deref(),
-            snapshot.request_line.as_deref(),
-            snapshot.progress_line.as_deref(),
-        );
-
-        let edit_result =
-            edit_message_with_retry(gateway, key.channel_id, key.message_id, &rendered).await;
-
-        match edit_result {
-            Ok(_) => {
-                guarded.state = target;
-                guarded.last_rendered = Some(rendered);
-                PlaceholderControllerOutcome::Edited
-            }
-            Err(err) => {
-                tracing::warn!(
-                    key = ?key,
-                    error = %err,
-                    target = ?target,
-                    site = "transition",
-                    "placeholder edit failed",
-                );
-                PlaceholderControllerOutcome::EditFailed
-            }
-        }
-    }
-
-    /// Drop a key from the controller without emitting any Discord PATCH.
-    /// Used by rollover-retarget paths that do not retain a PATCH incarnation.
-    pub(super) fn detach(&self, key: &PlaceholderKey) {
-        self.entries.remove(key);
     }
 
     /// #1332: drop every entry whose `(channel_id, message_id)` matches the
@@ -608,8 +248,6 @@ impl PlaceholderController {
 mod edit_retry_tests {
     use super::*;
     use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
-    use poise::serenity_prelude::{ChannelId, MessageId};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Programmable gateway: replays a fixed `responses` queue, one per call,
@@ -632,14 +270,6 @@ mod edit_retry_tests {
     }
 
     impl TurnGateway for ScriptedGateway {
-        fn send_message<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _content: &'a str,
-        ) -> GatewayFuture<'a, Result<MessageId, String>> {
-            Box::pin(async { Ok(MessageId::new(1)) })
-        }
-
         fn edit_message<'a>(
             &'a self,
             _channel_id: ChannelId,
@@ -657,82 +287,28 @@ mod edit_retry_tests {
                 }
             })
         }
-
-        fn replace_message_with_outcome<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _message_id: MessageId,
-            _content: &'a str,
-        ) -> GatewayFuture<
-            'a,
-            Result<crate::services::discord::formatting::ReplaceLongMessageOutcome, String>,
-        > {
-            Box::pin(async {
-                Ok(crate::services::discord::formatting::ReplaceLongMessageOutcome::EditedOriginal)
-            })
-        }
-
-        fn schedule_retry_with_history<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _user_message_id: MessageId,
-            _user_text: &'a str,
-        ) -> GatewayFuture<'a, ()> {
-            Box::pin(async {})
-        }
-
-        fn dispatch_queued_turn<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _intervention: &'a crate::services::discord::Intervention,
-            _request_owner_name: &'a str,
-            _has_more_queued_turns: bool,
-            _dispatch_lease: Option<
-                std::sync::Arc<crate::services::turn_orchestrator::DispatchLease>,
-            >,
-        ) -> GatewayFuture<'a, Result<(), String>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn validate_live_routing<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-        ) -> GatewayFuture<'a, Result<(), String>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn requester_mention(&self) -> Option<String> {
-            None
-        }
-
-        fn can_chain_locally(&self) -> bool {
-            false
-        }
-
-        fn bot_owner_provider(&self) -> Option<crate::services::provider::ProviderKind> {
-            Some(crate::services::provider::ProviderKind::Codex)
-        }
     }
 
     #[tokio::test(start_paused = true)]
     async fn cancelled_edit_releases_incarnation_mutex_without_claiming_wire_result() {
-        use super::live_events_tests::{input, key};
-
         let controller = PlaceholderController::default();
         let gateway = ScriptedGateway::new(vec![Ok(())]);
-        let key = key();
-        let incarnation = controller.incarnation(&key);
+        let key = PlaceholderKey {
+            provider: ProviderKind::Codex,
+            channel_id: ChannelId::new(1),
+            message_id: MessageId::new(2),
+        };
         let pending = gateway.responses.lock().await;
         tokio::select! {
             _ = gateway.edit_started.notified() => {}
-            result = controller.ensure_active_incarnation(&gateway, &incarnation, input()) => {
+            result = controller.ensure_queued(&gateway, key.clone(), 1_700_000_000) => {
                 panic!("edit finished before PATCH response: {result:?}")
             }
         }
         drop(pending);
         let queued = tokio::time::timeout(
             Duration::from_secs(1),
-            controller.ensure_queued(&gateway, key, input()),
+            controller.ensure_queued(&gateway, key, 1_700_000_000),
         )
         .await
         .expect("cancelled edit blocked the next card update");
@@ -862,158 +438,6 @@ mod edit_retry_tests {
             elapsed,
             no_final_sleep_ceiling
         );
-    }
-}
-
-#[cfg(test)]
-mod live_events_tests {
-    use super::*;
-    use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
-    use crate::services::provider::ProviderKind;
-    use poise::serenity_prelude::{ChannelId, MessageId};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct CountingGateway {
-        edits: AtomicUsize,
-        last_edit: tokio::sync::Mutex<Option<String>>,
-    }
-
-    impl CountingGateway {
-        fn new() -> Self {
-            Self {
-                edits: AtomicUsize::new(0),
-                last_edit: tokio::sync::Mutex::new(None),
-            }
-        }
-    }
-
-    impl TurnGateway for CountingGateway {
-        fn send_message<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _content: &'a str,
-        ) -> GatewayFuture<'a, Result<MessageId, String>> {
-            Box::pin(async { Ok(MessageId::new(1)) })
-        }
-
-        fn edit_message<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _message_id: MessageId,
-            content: &'a str,
-        ) -> GatewayFuture<'a, Result<(), String>> {
-            let content = content.to_string();
-            Box::pin(async move {
-                self.edits.fetch_add(1, Ordering::SeqCst);
-                *self.last_edit.lock().await = Some(content);
-                Ok(())
-            })
-        }
-
-        fn replace_message_with_outcome<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _message_id: MessageId,
-            _content: &'a str,
-        ) -> GatewayFuture<
-            'a,
-            Result<crate::services::discord::formatting::ReplaceLongMessageOutcome, String>,
-        > {
-            Box::pin(async {
-                Ok(crate::services::discord::formatting::ReplaceLongMessageOutcome::EditedOriginal)
-            })
-        }
-
-        fn schedule_retry_with_history<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _user_message_id: MessageId,
-            _user_text: &'a str,
-        ) -> GatewayFuture<'a, ()> {
-            Box::pin(async {})
-        }
-
-        fn dispatch_queued_turn<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _intervention: &'a crate::services::discord::Intervention,
-            _request_owner_name: &'a str,
-            _has_more_queued_turns: bool,
-            _dispatch_lease: Option<
-                std::sync::Arc<crate::services::turn_orchestrator::DispatchLease>,
-            >,
-        ) -> GatewayFuture<'a, Result<(), String>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn validate_live_routing<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-        ) -> GatewayFuture<'a, Result<(), String>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn requester_mention(&self) -> Option<String> {
-            None
-        }
-
-        fn can_chain_locally(&self) -> bool {
-            false
-        }
-
-        fn bot_owner_provider(&self) -> Option<ProviderKind> {
-            Some(ProviderKind::Codex)
-        }
-    }
-
-    pub(super) fn key() -> PlaceholderKey {
-        PlaceholderKey {
-            provider: ProviderKind::Codex,
-            channel_id: ChannelId::new(1),
-            message_id: MessageId::new(2),
-        }
-    }
-
-    pub(super) fn input() -> PlaceholderActiveInput {
-        PlaceholderActiveInput {
-            reason: MonitorHandoffReason::ExplicitCall,
-            started_at_unix: 1_700_000_000,
-            tool_summary: Some("Monitor".to_string()),
-            command_summary: Some("session=foo".to_string()),
-            reason_detail: None,
-            context_line: None,
-            request_line: None,
-            progress_line: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn ensure_active_with_live_events_appends_block_and_throttles_changes() {
-        let gateway = Arc::new(CountingGateway::new());
-        let controller = PlaceholderController::default();
-        let outcome = controller
-            .ensure_active_with_live_events(
-                gateway.as_ref(),
-                key(),
-                input(),
-                "```text\n[Bash] echo 1\n```".to_string(),
-            )
-            .await;
-        assert_eq!(outcome, PlaceholderControllerOutcome::Edited);
-        let last = gateway.last_edit.lock().await.clone().unwrap();
-        assert!(last.contains("[Bash] echo 1"));
-
-        let outcome = controller
-            .ensure_active_with_live_events(
-                gateway.as_ref(),
-                key(),
-                input(),
-                "```text\n[Bash] echo 2\n```".to_string(),
-            )
-            .await;
-        assert_eq!(outcome, PlaceholderControllerOutcome::Coalesced);
-        assert_eq!(gateway.edits.load(Ordering::SeqCst), 1);
     }
 }
 

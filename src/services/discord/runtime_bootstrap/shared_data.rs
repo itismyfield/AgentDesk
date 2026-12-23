@@ -26,12 +26,6 @@ pub(super) struct ProcessLifecycleCounters {
     pub(super) shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-/// #3479 Item 3: UI feature gates for the live-placeholder / status-panel surface.
-pub(super) struct UiFeatureFlags {
-    /// Two-message panel rollout gate (default OFF).
-    pub(super) two_message_panel_enabled: bool,
-}
-
 /// #3479 Item 3: session state restored from persisted bot settings. Borrowed
 /// because run_bot reuses these slices for logging + session-reset bootstrap
 /// after the builder returns.
@@ -45,7 +39,7 @@ pub(super) struct RestoredSessionState<'a> {
 /// Build all owned `SharedData` fields and wrap in an `Arc`. Side-effecting
 /// initializers (`TurnFinalizer::spawn`,
 /// `runtime_store::allocate_process_generation`, `load_queue_exit_placeholder_clears`,
-/// the `inflight_signals` and `turn_completion_events` broadcast channels) run here in the exact same order
+/// the `recorded_prompt_ends` and `turn_completion_events` broadcast channels) run here in the exact same order
 /// as the original inline struct literal. `bot_settings`, `services.initial_skills`,
 /// `counters.global_active`, `counters.global_finalizing`, `services.pg_pool`, and
 /// `services.engine` are consumed by move; the `restored.*` slices are borrowed
@@ -55,7 +49,6 @@ pub(super) fn run_bot_build_shared_data(
     provider: &ProviderKind,
     services: RuntimeServices,
     counters: ProcessLifecycleCounters,
-    flags: UiFeatureFlags,
     restored: RestoredSessionState<'_>,
 ) -> Arc<SharedData> {
     // Keep supplied handles as owned inputs at the bootstrap boundary.
@@ -72,9 +65,6 @@ pub(super) fn run_bot_build_shared_data(
         global_finalizing,
         shutdown_remaining,
     } = counters;
-    let UiFeatureFlags {
-        two_message_panel_enabled,
-    } = flags;
     let RestoredSessionState {
         model_overrides: restored_model_overrides,
         fast_mode_channels: restored_fast_mode_channels,
@@ -106,17 +96,9 @@ pub(super) fn run_bot_build_shared_data(
         // #3038 S4: wrapped verbatim at the first-member position
         // (evaluation-order preserved).
         ui: PlaceholderState {
-            placeholder_cleanup: Arc::new(
-                crate::services::discord::placeholder_cleanup::PlaceholderCleanupRegistry::default(
-                ),
-            ),
             placeholder_controller: Arc::new(
                 crate::services::discord::placeholder_controller::PlaceholderController::default(),
             ),
-            placeholder_live_events: Arc::new(
-                crate::services::discord::placeholder_live_events::PlaceholderLiveEvents::with_tool_activity_display(crate::config::runtime_config().placeholder.tool_activity_display),
-            ),
-            two_message_panel_enabled,
         },
         // #3038 S1: wrapped verbatim at the first-member position (evaluation-order preserved).
         queued: QueuedPlaceholderState {
@@ -134,9 +116,6 @@ pub(super) fn run_bot_build_shared_data(
             },
             queued_placeholders_persist_locks: dashmap::DashMap::new(),
         },
-        answer_flush_barrier: std::sync::Arc::new(
-            crate::services::discord::answer_flush_barrier::AnswerFlushBarrier::default(),
-        ),
         // #3038 S3: wrapped at the first-member position with member
         // expressions byte-identical. The three trailing members
         // (`global_finalizing` / `shutdown_remaining` / `shutdown_counted`)
@@ -157,7 +136,6 @@ pub(super) fn run_bot_build_shared_data(
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             intake_worker_lifecycle:
                 crate::services::cluster::intake_worker::IntakeWorkerLifecycle::default(),
-            finalizing_turns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             current_generation: process_generation,
             restoring_inputs:Default::default(),
  restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -230,7 +208,7 @@ pub(super) fn run_bot_build_shared_data(
         // #2448: capacity 256 gives ~hundreds of in-flight turns headroom
         // before a slow listener triggers `RecvError::Lagged`. The standby
         // relay subscriber falls back to file polling on lag.
-        inflight_signals: tokio::sync::broadcast::channel(256).0,
+        recorded_prompt_ends: tokio::sync::broadcast::channel(256).0,
         turn_completion_events: tokio::sync::broadcast::channel(
             crate::services::discord::turn_completion_events::TURN_COMPLETION_EVENT_BUS_CAPACITY,
         )
@@ -262,9 +240,6 @@ pub(crate) fn shared_data_without_policy_for_tests(
             global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
-        },
-        UiFeatureFlags {
-            two_message_panel_enabled: false,
         },
         RestoredSessionState {
             model_overrides: &[],
@@ -481,9 +456,6 @@ mod tests {
                     global_active: Arc::new(0.into()),
                     global_finalizing: Arc::new(0.into()),
                     shutdown_remaining: Arc::new(1.into()),
-                },
-                UiFeatureFlags {
-                    two_message_panel_enabled: false,
                 },
                 RestoredSessionState {
                     model_overrides: &[],

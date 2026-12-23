@@ -10,7 +10,6 @@ use poise::serenity_prelude::ChannelId;
 use super::HumanInputRequest;
 use super::inject::{self, InjectAttempt, InjectMode, test_hook};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::inflight::{InflightTurnState, TurnSource};
 use crate::services::provider::ProviderKind;
 
 const TURN: &str = "turn-open";
@@ -45,7 +44,7 @@ fn steerable() -> String {
     started() + &context() + &user()
 }
 
-/// A scripted Codex pane over `rollout`, its row/binding and a per-channel mode/program override.
+/// A scripted Codex pane over `rollout`, its binding and a per-channel mode/program override.
 /// This does not force the Codex capability.
 pub(super) struct CodexPane {
     pub(super) dir: tempfile::TempDir,
@@ -69,23 +68,6 @@ impl CodexPane {
         pane.set("tmux", &script);
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let session = pane.session();
-        let mut row = InflightTurnState::new(
-            ProviderKind::Codex,
-            channel,
-            None,
-            0,
-            0,
-            0,
-            "typed over ssh".to_string(),
-            None,
-            Some(session.clone()),
-            None,
-            None,
-            0,
-        );
-        row.turn_source = TurnSource::ExternalInput;
-        crate::services::discord::inflight::save_inflight_state_create_new(&row)
-            .expect("external turn row");
         let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
             runtime_kind: runtime,
             output_path: pane.path("rollout.jsonl").display().to_string(),
@@ -834,15 +816,9 @@ async fn codex_missing_receipt_does_not_fail_or_lock_the_next_input_pg() {
     );
 }
 
-/// An admitted origin keeps its episode through Codex injection; route authorization is upstream.
 #[tokio::test(flavor = "current_thread")]
-async fn codex_obligated_input_keeps_reply_episode_and_optional_message_id_pg() {
+async fn codex_obligated_input_is_not_injected_into_a_busy_pane_pg() {
     use crate::db::imsg_reply::{AdmissionIdentity, read_obligation, reserve_admission};
-    use crate::services::discord::inflight::{load_inflight_state_read_only, save_inflight_state};
-    use crate::services::imsg_reply::{ReplyObligation, episode};
-    use crate::services::tui_input::human_frame::{self, history};
-    use crate::services::tui_prompt_dedupe::{self as dedupe, PromptObservation};
-    use history::append::{self, Decision};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -853,22 +829,6 @@ async fn codex_obligated_input_keeps_reply_episode_and_optional_message_id_pg() 
     let mut pane = CodexPane::new(channel, &steerable(), RuntimeHandoffKind::CodexTui);
     pane.bind_hosted(&shared).await;
     test_hook::enable_codex(channel);
-    let session = pane.session();
-    let mut holder = load_inflight_state_read_only(&ProviderKind::Codex, channel).unwrap();
-    holder.turn_start_offset = Some(0);
-    save_inflight_state(&holder).unwrap();
-    let expected_episode = episode::busy(
-        &ProviderKind::Codex,
-        channel,
-        &episode::Holder {
-            session: &session,
-            user_msg_id: holder.user_msg_id,
-            started_at: &holder.started_at,
-            start_offset: holder.turn_start_offset,
-            native_turn: Some(TURN),
-        },
-    )
-    .expect("the original holder names one native turn");
     let origin_id = "p:0/CODEX-7504-OBLIGATED";
     let channel_id = channel.to_string();
     assert!(
@@ -885,7 +845,6 @@ async fn codex_obligated_input_keeps_reply_episode_and_optional_message_id_pg() 
         .await
         .unwrap()
     );
-    let reply = ReplyObligation::new(pool.clone(), origin_id);
     let request = HumanInputRequest {
         channel_id: ChannelId::new(channel),
         provider: ProviderKind::Codex,
@@ -895,95 +854,19 @@ async fn codex_obligated_input_keeps_reply_episode_and_optional_message_id_pg() 
         metadata: None,
         channel_name_hint: None,
     };
-    let mut rx = dedupe::subscribe_observed_prompts();
     assert_eq!(
-        inject::attempt(&shared, &request, inject::Origin::Obligated(reply.clone())).await,
+        inject::attempt(&shared, &request, inject::Origin::Obligated).await,
+        InjectAttempt::NotSent("episode_unidentified")
+    );
+    assert_eq!(pane.keys(), "");
+    let open = read_obligation(&pool, origin_id).await.unwrap().unwrap();
+    assert_eq!(open.episode_key, None);
+    assert_eq!(open.inject_nonce, None);
+    assert_eq!(open.queued_message_id, None);
+    assert_eq!(open.resolution, "open");
+    assert_eq!(
+        inject::attempt(&shared, &request, inject::Origin::External).await,
         InjectAttempt::Injected { turn_id: None }
     );
-    assert_eq!(pane.keys(), "paste-buffer+send-keys");
-
-    let bound = read_obligation(&pool, origin_id).await.unwrap().unwrap();
-    assert_eq!(
-        bound.episode_key.as_deref(),
-        Some(expected_episode.as_str())
-    );
-    assert_eq!(bound.queued_message_id, None);
-    let nonce = bound
-        .inject_nonce
-        .as_deref()
-        .expect("paste bound its nonce");
-    let buffer = fs::read_to_string(pane.path("buffer")).unwrap();
-    let expected = human_frame::plain_inject(
-        "imessage",
-        "200",
-        "imessage:200",
-        nonce,
-        &reply.frame(&request.text),
-    );
-    assert_eq!(buffer, expected);
-    assert_eq!(buffer.matches(reply.contract().as_str()).count(), 1);
-    assert_eq!(buffer.matches(request.text.as_str()).count(), 1);
-    let row = pane.receipt_id();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let observed = dedupe::observe_codex_prompt_in_turn_at(
-            &session,
-            &buffer,
-            Some(&row),
-            Some(TURN),
-            chrono::Utc::now(),
-        );
-        if observed == PromptObservation::InjectedSteer {
-            break;
-        }
-        assert_eq!(observed, PromptObservation::InjectedDeferred);
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the real receipt diagnostic must bind the complete multiline frame"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    let projection = append::projection("codex", &session, nonce).unwrap();
-    assert_eq!(projection.id, nonce);
-    assert_eq!(projection.message_id, None);
-    assert_eq!(projection.target_turn, TURN);
-    assert!(projection.admitted && projection.bound);
-    assert_eq!(projection.row.as_deref(), Some(row.as_str()));
-    assert_eq!(projection.decision, Some(Decision::Joined));
-    assert_eq!(
-        history::receipt_row(nonce, &pane.path("rollout.jsonl")),
-        Some(row.clone())
-    );
-    let native: Vec<serde_json::Value> = fs::read_to_string(pane.path("rollout.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|record: &serde_json::Value| {
-            record
-                .pointer("/payload/item/id")
-                .and_then(serde_json::Value::as_str)
-                == Some(row.as_str())
-        })
-        .collect();
-    assert_eq!(native.len(), 1);
-    assert_eq!(
-        native[0]["payload"]["item"]["content"][0]["text"].as_str(),
-        Some(buffer.as_str())
-    );
-    assert_eq!(
-        std::iter::from_fn(|| rx.try_recv().ok())
-            .filter(|event| event.tmux_session_name == session)
-            .count(),
-        0
-    );
-    let settled = read_obligation(&pool, origin_id).await.unwrap().unwrap();
-    assert_eq!(settled.origin_id, origin_id);
-    assert_eq!(settled.source, "imessage");
-    assert_eq!(settled.person_id, 200);
-    assert_eq!(settled.request_hash, "codex-obligated-request");
-    assert_eq!(settled.episode_key, bound.episode_key);
-    assert_eq!(settled.inject_nonce, bound.inject_nonce);
-    assert_eq!(settled.queued_message_id, None);
-    assert_eq!(settled.resolution, "open");
     assert_eq!(pane.keys(), "paste-buffer+send-keys");
 }

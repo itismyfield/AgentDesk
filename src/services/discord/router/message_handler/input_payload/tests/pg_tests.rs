@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::{self as assets, uploads::Upload};
-use crate::services::discord::turn_bridge::retry_prompt_store;
+use crate::services::discord::turn_end_wip_warning;
 
 fn records_bytes(records: &[String]) -> Vec<Vec<u8>> {
     records
@@ -30,14 +30,9 @@ async fn normal_and_busy_preparation_preserve_attachment_bytes_and_retention_pg(
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    crate::services::discord::turn_bridge::recovery_text::store_turn_end_wip_warning(
-        Some(&pool),
-        &ProviderKind::Claude,
-        727373,
-        "dirty",
-    )
-    .await
-    .unwrap();
+    turn_end_wip_warning::store(Some(&pool), &ProviderKind::Claude, 727373, "dirty")
+        .await
+        .unwrap();
     let raw_reply = "raw quote\r\n_ WIP literal";
     let (selected, rendered) = selected_reply(
         &shared,
@@ -57,7 +52,7 @@ async fn normal_and_busy_preparation_preserve_attachment_bytes_and_retention_pg(
     assert_eq!(
         crate::services::discord::router::response_format::retry_prompt_context::store::peek(
             Some(&pool),
-            &retry_prompt_store::key("turn_end_wip_warning", &ProviderKind::Claude, 727373),
+            &turn_end_wip_warning::stash_key(&ProviderKind::Claude, 727373),
             None,
         )
         .await

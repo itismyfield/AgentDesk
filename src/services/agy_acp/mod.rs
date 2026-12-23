@@ -1,6 +1,3 @@
-mod actor;
-#[cfg(unix)]
-pub use actor::recorded_steering;
 mod child;
 mod child_record;
 #[cfg(unix)]
@@ -13,31 +10,27 @@ mod model;
 pub mod plan;
 pub mod protocol;
 #[cfg(unix)]
+pub mod recorded_steering;
+#[cfg(unix)]
 pub mod relay;
 mod rpc;
 pub mod session_files;
 pub mod steering;
 pub mod support;
-mod turn;
 pub mod turn_outcome;
 mod wire;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod lifecycle_tests;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use crate::services::agent_protocol::StreamMessage;
 use crate::services::platform::BinaryResolution;
 use crate::services::stream_json_cli::ProviderTurnRequest;
 use crate::services::stream_json_cli::policy::ToolPolicy;
-use crate::services::tui_o::store::agy_spool::{AgySpool, Failure as SpoolFailure};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyAcpConfig {
@@ -84,87 +77,6 @@ pub struct Launch {
     pub unset_env: Vec<String>,
 }
 
-pub struct AcpTurn<'a> {
-    pub destination: u64,
-    pub request: ProviderTurnRequest,
-    /// The turn's provider-session value, returned to turn_bridge byte for byte.
-    pub shared_session: Option<&'a str>,
-    /// `None` starts the installed `agy acp`.
-    pub launch: Option<Launch>,
-    pub spool: Option<&'a mut AgySpool>,
-}
-
-pub fn run_turn(turn: AcpTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), String> {
-    let AcpTurn {
-        destination,
-        request,
-        shared_session,
-        launch,
-        mut spool,
-    } = turn;
-    let launch = match launch.map_or_else(|| installed(&request, destination), Ok) {
-        Ok(launch) => launch,
-        Err(error) => {
-            if let Some(spool) = spool.as_deref_mut()
-                && let Err(storage) = spool.fail(SpoolFailure::Preparation)
-            {
-                tracing::warn!(%storage, "agy acp preparation failure could not be recorded");
-            }
-            return Err(error);
-        }
-    };
-    static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
-    let (events, _) = std::sync::mpsc::channel();
-    let actor_request = actor::TurnRequest {
-        turn: NEXT_TURN.fetch_add(1, Ordering::Relaxed),
-        launch,
-        text: request.prompt.clone(),
-        model: request.model,
-        system: request
-            .system_prompt
-            .clone()
-            .filter(|system| !system.is_empty()),
-        uuid_session: spool.is_some(),
-        events,
-    };
-    let outputs = turn::Outputs {
-        sender,
-        spool,
-        shared_session: shared_session.map(str::to_owned),
-        cancel: request.cancel.as_deref(),
-        conversation: None,
-    };
-    turn::drive(&actor_for(destination), actor_request, outputs)
-}
-
-static ACTORS: LazyLock<Mutex<HashMap<u64, actor::Handle>>> = LazyLock::new(Default::default);
-
-pub async fn invalidate_selector(destination: u64) -> Result<(), String> {
-    let handle = ACTORS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&destination)
-        .cloned();
-    let Some(handle) = handle else { return Ok(()) };
-    let (reply, result) = tokio::sync::oneshot::channel();
-    if !handle.send(actor::Event::Invalidate { reply }) {
-        return Err("agy resident unavailable".into());
-    }
-    tokio::time::timeout(std::time::Duration::from_secs(5), result)
-        .await
-        .map_err(|_| "agy resident invalidation timed out")?
-        .map_err(|_| "agy resident stopped")?
-}
-
-fn actor_for(destination: u64) -> actor::Handle {
-    ACTORS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(destination)
-        .or_insert_with(|| actor::spawn(state_dir(destination), actor::CANCEL_GRACE))
-        .clone()
-}
-
 fn state_dir(destination: u64) -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join("agy_acp").join(destination.to_string()))
 }
@@ -207,10 +119,7 @@ pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Resu
 #[cfg(all(any(test, feature = "test-support"), unix))]
 mod fake_agent {
     use super::*;
-    use crate::services::provider::CancelToken;
     use std::path::Path;
-    use std::sync::{Arc, mpsc::channel};
-    use std::time::Duration;
 
     /// Scripted ACP agent: answers the handshake, then behaves per mode.
     const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
@@ -286,97 +195,5 @@ done
             env: Vec::new(),
             unset_env: Vec::new(),
         }
-    }
-
-    /// A turn on `destination`'s production actor, run as `run_turn` runs it, cancelled by `cancel`.
-    pub fn acp_turn(
-        destination: u64,
-        dir: &Path,
-        mode: &str,
-        cancel: Arc<CancelToken>,
-    ) -> std::thread::JoinHandle<(Result<(), String>, Vec<String>)> {
-        acp_turn_with_model(destination, dir, mode, Some(cancel), None)
-    }
-
-    pub(super) fn acp_turn_with_model(
-        destination: u64,
-        dir: &Path,
-        mode: &str,
-        cancel: Option<Arc<CancelToken>>,
-        model: Option<&str>,
-    ) -> std::thread::JoinHandle<(Result<(), String>, Vec<String>)> {
-        acp_turn_map(destination, dir, mode, cancel, model, |message| {
-            format!("{message:?}")
-        })
-    }
-
-    fn acp_turn_map<T: Send + 'static>(
-        destination: u64,
-        dir: &Path,
-        mode: &str,
-        cancel: Option<Arc<CancelToken>>,
-        model: Option<&str>,
-        map_message: fn(StreamMessage) -> T,
-    ) -> std::thread::JoinHandle<(Result<(), String>, Vec<T>)> {
-        use crate::services::provider_auth_profile::ProviderAuthOverlay;
-        let request = ProviderTurnRequest {
-            provider: crate::services::provider::ProviderKind::Antigravity,
-            prompt: "hi".into(),
-            system_prompt: None,
-            tool_policy: Default::default(),
-            model: model.map(str::to_owned),
-            working_directory: dir.into(),
-            session: None,
-            timeout: Duration::ZERO,
-            cancel,
-            auth_overlay: ProviderAuthOverlay::default_for(
-                crate::services::provider::ProviderKind::Antigravity,
-            ),
-        };
-        let launch = Some(fake_launch(dir, mode));
-        std::thread::spawn(move || {
-            let (sender, rx) = channel();
-            let turn = AcpTurn {
-                destination,
-                request,
-                shared_session: None,
-                launch,
-                spool: None,
-            };
-            let result = run_turn(turn, sender);
-            (result, rx.try_iter().map(map_message).collect())
-        })
-    }
-
-    pub fn assert_refusal_account_quota_outcome() {
-        use crate::domain::provider_error::has_account_quota_marker;
-        use crate::test_support::wait::{WAIT_CAP, join_within};
-
-        let dir = tempfile::tempdir().unwrap();
-        let destination = rand::random();
-        let turn = acp_turn_map(
-            destination,
-            dir.path(),
-            "refusal",
-            None,
-            None,
-            std::convert::identity,
-        );
-        let (result, messages) = join_within(turn, WAIT_CAP);
-        actor_for(destination).send(actor::Event::Shutdown);
-
-        assert_eq!(result, Ok(()));
-        let [
-            StreamMessage::Text { content },
-            StreamMessage::Error { message, .. },
-        ] = messages.as_slice()
-        else {
-            panic!("expected text and one error, got {messages:?}");
-        };
-        assert_eq!(content, "hello");
-        assert!(
-            has_account_quota_marker(&message.to_lowercase()),
-            "{message}"
-        );
     }
 }

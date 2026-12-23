@@ -517,7 +517,6 @@ mod greeting {
                 case == "snapshot",
                 DispatchProfile::Full,
                 None,
-                None::<&()>,
                 case != "ordinary",
             )
             .await
@@ -537,7 +536,6 @@ mod greeting {
                 None,
                 false,
                 false,
-                None,
                 Some(&recent),
                 Some(case),
             );

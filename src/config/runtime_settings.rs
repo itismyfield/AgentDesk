@@ -5,8 +5,6 @@ use super::*;
 #[serde(default)]
 pub struct RuntimeSettingsConfig {
     #[serde(default, skip_serializing_if = "is_default")]
-    pub publication_permit_mode: PublicationPermitMode,
-    #[serde(default, skip_serializing_if = "is_default")]
     pub relay_verdict_source: RelayVerdictSource,
     /// Heartbeat-absence TTL for stale dispatched debt; unset defaults to 1800 seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -17,23 +15,15 @@ pub struct RuntimeSettingsConfig {
     /// Per-state sweep batch limit; unset defaults to 200 and values clamp to 1..=500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_delivery_sweep_batch_limit: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_compact_percent: Option<u64>,
     /// Minimum transcript size for rotation; absence disables the rotation endpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_rotation_soft_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_compact_percent_codex: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_compact_percent_claude: Option<u64>,
     /// YAML-only Claude TUI window. Unset exports nothing; all set values,
     /// including zero, clamp to 100_000..=1_000_000 at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_compact_window_claude: Option<u64>,
-    /// Provider-neutral minimum token occupancy for requesting context compaction.
-    /// Unset uses the live consumer default (currently 300_000 tokens for Claude).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_compact_lower_bound_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit_warning_pct: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,25 +93,6 @@ impl RuntimeSettingsConfig {
                 .unwrap_or(200)
                 .clamp(1, 500) as i64,
         )
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PublicationPermitMode {
-    #[default]
-    Legacy,
-    /// The retired `enforce` name only ever recorded telemetry, so it still loads as Observe.
-    #[serde(alias = "enforce")]
-    Observe,
-}
-
-impl PublicationPermitMode {
-    pub const fn records_publication_observations(self) -> bool {
-        match self {
-            Self::Legacy => false,
-            Self::Observe => true,
-        }
     }
 }
 

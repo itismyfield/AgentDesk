@@ -340,48 +340,14 @@ fn append_local_compact(r: &Rig) {
 
 #[cfg(unix)]
 #[test]
-fn compact_completion_reads_past_idle_metadata_after_its_output() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let r = Rig::new();
-    r.assistant("done");
-    r.terminal();
-    let floor = Stamp::read(&r.path).unwrap();
-    append_local_compact(&r);
-    for kind in ["repl-mode", "tools-used", "pr-link", "frame-link"] {
-        r.append(json!({"type":kind}));
-    }
-    r.append(json!({"type":"system","subtype":"informational"}));
-    let native = r.ctx.expected_native_session_id.as_deref().unwrap();
-    assert_eq!(
-        compact::completion::read(&r.path, &floor, native, false),
-        Some(true)
-    );
-    assert_eq!(
-        compact::completion::read(&r.path, &floor, native, true),
-        Some(true)
-    );
-}
-
-#[cfg(unix)]
-#[test]
 fn compact_completed_prefix_cannot_hide_a_new_native_turn_or_require_its_submit_hook() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
     r.assistant("done");
     r.terminal();
-    let floor = Stamp::read(&r.path).unwrap();
     append_local_compact(&r);
     r.append(json!({"type":"user","message":{"content":"a new busy original"}}));
     r.assistant("new turn still running");
-    let native = r.ctx.expected_native_session_id.as_deref().unwrap();
-    assert_eq!(
-        compact::completion::read(&r.path, &floor, native, false),
-        Some(true)
-    );
-    assert_eq!(
-        compact::completion::read(&r.path, &floor, native, true),
-        None
-    );
     assert!(!r.ready());
     r.terminal();
     assert!(r.ready());

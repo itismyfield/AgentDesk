@@ -722,10 +722,6 @@ impl crate::services::tui_o::writer::host::HostIo for LaunchedLog {
     fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
-
-    fn relaying(&self, _: u64) -> bool {
-        false
-    }
 }
 
 // A Herdr launch on a channel O owns: the writer posts its result, and after a stop with the next
@@ -867,43 +863,31 @@ fn idle_polls_leave_the_herdr_source(
     shared: &Arc<crate::services::discord::SharedData>,
 ) {
     use super::super::source_tick::{claude_source_phase, codex_source_phase};
-    let logical = herdr.logical();
     let _hosts =
         crate::config::session_hosts::force_for_test(None, &[(herdr.channel, "test-node")]);
     let bound = herdr.bound();
     let provenance = herdr.log();
     for _ in 0..3 {
-        let polled = herdr.rt.block_on(async {
+        herdr.rt.block_on(async {
             if herdr.owner.provider == ProviderKind::Codex.as_str() {
                 let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
-                codex_source_phase(shared, &mut next)
-                    .await
-                    .into_iter()
-                    .map(|source| source.tmux_session_name)
-                    .collect::<Vec<_>>()
+                codex_source_phase(shared, &mut next).await;
             } else {
-                claude_source_phase(shared)
-                    .await
-                    .into_iter()
-                    .map(|source| source.tmux_session_name)
-                    .collect::<Vec<_>>()
+                claude_source_phase(shared).await;
             }
         });
-        assert!(!polled.iter().any(|name| name == logical), "{polled:?}");
         assert_eq!(herdr.bound(), bound);
         assert_eq!(herdr.log(), provenance);
     }
 }
 
 #[test]
-fn an_idle_poll_requires_the_exact_admitted_herdr_source_and_episode_pg() {
-    use super::super::RelayEmissionKind::{ObservedPrompt, Poll};
-    use crate::services::discord::inflight::{self, InflightTurnState, TurnSource};
+fn an_observed_prompt_names_its_channel_only_while_a_host_is_configured_pg() {
     use poise::serenity_prelude::ChannelId;
 
     let herdr = &mut Herdr::new("idle-poll");
     let session = uuid();
-    let transcript = herdr.ingress.transcript(&session);
+    herdr.ingress.transcript(&session);
     let nonce = herdr.launch(&session);
     let attached = herdr.launched(&nonce, &session, &herdr.pane(&nonce, |_| {}));
     assert!(matches!(
@@ -915,88 +899,11 @@ fn an_idle_poll_requires_the_exact_admitted_herdr_source_and_episode_pg() {
     idle_polls_leave_the_herdr_source(herdr, &shared);
     let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
     let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "test-node")]);
-    let owner = |kind| {
-        super::super::owner_channel_for_tmux_session(&shared, &ProviderKind::Claude, &logical, kind)
-    };
-    assert_eq!(owner(ObservedPrompt), Some(ChannelId::new(channel)));
-    assert_eq!(owner(Poll), None);
-    let before = herdr.log();
-    withhold_herdr_execution(&logical, Some(&nonce));
-    assert_eq!(owner(Poll), None);
-    dedupe::release_herdr_execution(&logical, &nonce);
-    let other_nonce = uuid::Uuid::new_v4().simple().to_string();
-    dedupe::install_herdr_execution(&logical, &other_nonce);
-    admit_herdr_execution(&logical, &other_nonce);
-    assert_eq!(owner(Poll), None);
-    assert_eq!(herdr.log(), before);
-    dedupe::release_herdr_execution(&logical, &other_nonce);
-    dedupe::install_herdr_execution(&logical, &nonce);
-    admit_herdr_execution(&logical, &nonce);
-
-    let HostedLookup::Found(observation) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner))
-    else {
-        panic!("attached execution requires a canonical hosted row");
-    };
-    let mut row = InflightTurnState::new(
-        ProviderKind::Claude,
-        channel,
-        None,
-        1,
-        channel + 1,
-        channel + 1,
-        "original input".into(),
-        Some(session),
-        Some(logical.clone()),
-        Some(transcript.display().to_string()),
-        None,
-        0,
-    );
-    row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-    row.turn_source = TurnSource::ExternalInput;
-    row.turn_nonce = Some("existing-episode".into());
-    row.hosted_record_id = Some(observation.session_id());
-    row.hosted_execution_nonce = Some("another-execution".into());
-    inflight::save_inflight_state(&row).unwrap();
-    assert_eq!(owner(Poll), None);
-    row.hosted_execution_nonce = Some(nonce);
-    inflight::save_inflight_state(&row).unwrap();
-    assert_eq!(owner(Poll), Some(ChannelId::new(channel)));
-
-    let marker = std::path::PathBuf::from(
-        crate::services::session_host::session_temp_path_read_only(&logical, "spawn_nonce"),
-    );
-    let current = std::fs::read(&marker).unwrap();
-    let owned = herdr.bound().unwrap();
-    let recorded = herdr.log();
-    let write_marker = |bytes: Option<&[u8]>| {
-        crate::services::session_host::with_tmux_source_authority(&logical, |_| match bytes {
-            Some(bytes) => std::fs::write(&marker, bytes),
-            None => std::fs::remove_file(&marker),
-        })
-        .unwrap();
-    };
-    let replacement = uuid::Uuid::new_v4().simple().to_string();
-    for (shape, bytes) in [
-        ("successor", Some(replacement.as_bytes())),
-        ("unreadable", Some(&[0xff][..])),
-        ("missing", None),
-    ] {
-        write_marker(bytes);
-        assert_eq!(
-            owner(Poll),
-            None,
-            "{shape} must not offer the previous transcript"
-        );
-        assert_eq!(herdr.log(), recorded);
-        write_marker(Some(&current));
-        assert_eq!(herdr.bound(), Some(owned.clone()));
-        assert_eq!(owner(Poll), Some(ChannelId::new(channel)));
-    }
-
+    let owner = || super::super::owner_channel_for_tmux_session(&ProviderKind::Claude, &logical);
+    assert_eq!(owner(), Some(ChannelId::new(channel)));
     drop(hosts);
     let _unconfigured = crate::config::session_hosts::force_for_test(None, &[]);
-    assert_eq!(owner(ObservedPrompt), None);
-    assert_eq!(owner(Poll), None);
+    assert_eq!(owner(), None);
 }
 
 // A Codex pane whose launch published its source and the real attach admitted it is read the same
@@ -1140,16 +1047,6 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     assert_eq!(posted.len(), 2, "{posted:?}");
     assert_eq!(posted[0], "codex answer");
     crate::services::turn_summary_line::assert_completed_footer(&posted[1]);
-    let _unconfigured = crate::config::session_hosts::force_for_test(None, &[]);
-    let candidates = herdr.rt.block_on(async {
-        let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
-        super::super::source_tick::codex_source_phase(&shared, &mut next).await
-    });
-    assert!(
-        !candidates
-            .iter()
-            .any(|source| source.tmux_session_name == logical)
-    );
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
     polls(2);
 }

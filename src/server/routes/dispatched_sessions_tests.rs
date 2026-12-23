@@ -711,10 +711,6 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     assert!(host::mailbox_turn_active(&active, channel).await);
                     assert!(!crate::services::provider::cancel_requested(Some(token.as_ref())));
                     assert_eq!(closes(), 0);
-
-                    let disk = host_runtime::shared_on(&pool).await;
-                    host::busy_turn(&disk, channel, logical).await;
-                    assert!(host::inflight_needing_backfill(channel).exists());
                     scan.set_hosted_port(Some(registry));
                 }
                 IdleScanCase::Ended => {

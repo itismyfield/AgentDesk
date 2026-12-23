@@ -36,21 +36,17 @@ pub(super) fn rehydrate(
     };
     Some(tokio::spawn(async move {
         tokio::time::sleep(delay).await;
-        let restored = dedupe::reconcile_rehydrated_tmux_runtime_binding_with_authority(
-            "codex",
-            CANARY_TMUX,
-            CANARY_CHANNEL,
-            || {},
-            |_, existing| {
-                assert!(
-                    existing.is_none(),
-                    "the writer must not synthesize a runtime binding"
-                );
-                Some((binding.unwrap(), true))
-            },
+        assert!(
+            dedupe::runtime_binding_for_tmux_session(CANARY_TMUX).is_none(),
+            "the writer must not synthesize a runtime binding"
         );
         assert!(
-            restored.is_some(),
+            dedupe::register_rehydrated_tmux_runtime_binding(
+                "codex",
+                CANARY_TMUX,
+                CANARY_CHANNEL,
+                binding.unwrap(),
+            ),
             "real rehydration publication must succeed"
         );
         assert!(dedupe::codex_verified_channel_delivery_allowed(

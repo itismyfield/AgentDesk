@@ -98,7 +98,7 @@ fn e07_initial_execution_identity_is_immutable_pg() {
         for dispatch in [Some(DISPATCH), None] {
             for (edit, nonce, root) in EDITS {
                 node = rebind(node, &rig, dispatch).await;
-                node.start(51, "turn-a", dispatch).await;
+                node.start(51, "turn-a").await;
                 test_queue::queue_original(&node.shared, channel()).await;
                 let untouched = node.effects(&rig).await;
                 let flag = ran();
@@ -123,7 +123,7 @@ fn e07_initial_execution_identity_is_immutable_pg() {
             owner,
         )
         .await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         let untouched = node.effects(&rig).await;
         let flag = ran();
         probe_before_selection(rewrite(&node, NONCE_SWAP, flag.clone()));
@@ -141,13 +141,13 @@ fn e07_initial_execution_identity_is_immutable_pg() {
 
         // No dispatch selected is an expectation too: a dispatched successor turn is refused.
         node = rebind(node, &rig, None).await;
-        node.start(51, "turn-a", None).await;
+        node.start(51, "turn-a").await;
         let untouched = node.effects(&rig).await;
         let flag = ran();
         probe_before_selection(successor_takes_over(&node, flag.clone()));
         let (status, reply) = node.cancel().await;
         assert!(flag.load(Ordering::SeqCst));
-        let refused = result("refused", "captured turn runs another dispatch");
+        let refused = result("refused", "row changed under fence");
         assert_eq!(
             termination(status, &reply),
             (StatusCode::CONFLICT, refused),
@@ -165,7 +165,7 @@ fn e07_initial_execution_identity_is_immutable_pg() {
 
         // The production order: A's turn ends, A retires, B launches fresh and runs a turn.
         node = rebind(node, &rig, None).await;
-        node.start(51, "turn-a", None).await;
+        node.start(51, "turn-a").await;
         let untouched = node.effects(&rig).await;
         let (flag, launched) = (ran(), Arc::new(Mutex::new(None)));
         probe_before_selection(successor_launched(&node, flag.clone(), launched.clone()));
@@ -205,7 +205,7 @@ fn e08_initial_execution_identity_is_immutable_pg() {
             for (edit, nonce, root) in EDITS {
                 node = Node::again_e08(node, &rig).await;
                 node.sql(undispatched, dispatch).await;
-                node.start(51, "turn-a", dispatch).await;
+                node.start(51, "turn-a").await;
                 let untouched = node.killed(&rig).await;
                 let flag = ran();
                 probe_before_selection(rewrite(&node, edit, flag.clone()));
@@ -230,7 +230,7 @@ fn e08_initial_execution_identity_is_immutable_pg() {
             owner,
         )
         .await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         let untouched = node.killed(&rig).await;
         let flag = ran();
         probe_before_selection(rewrite(&node, NONCE_SWAP, flag.clone()));
@@ -249,13 +249,13 @@ fn e08_initial_execution_identity_is_immutable_pg() {
         // No dispatch selected is an expectation too: a dispatched successor turn is refused.
         node = Node::again_e08(node, &rig).await;
         node.sql(undispatched, None).await;
-        node.start(51, "turn-a", None).await;
+        node.start(51, "turn-a").await;
         let untouched = node.killed(&rig).await;
         let flag = ran();
         probe_before_selection(successor_takes_over(&node, flag.clone()));
         let (status, reply) = node.kill().await;
         assert!(flag.load(Ordering::SeqCst));
-        let refused = result("refused", "captured turn runs another dispatch");
+        let refused = result("refused", "row changed under fence");
         let answered = (status, reply["termination"].clone());
         assert_eq!(answered, (StatusCode::CONFLICT, refused), "{reply}");
         let session = kept("turn_active", Some(SUCCESSOR));

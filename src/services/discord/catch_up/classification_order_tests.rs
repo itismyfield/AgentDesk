@@ -834,19 +834,20 @@ fn delivery_frontier_without_ledger_append_is_not_settled() {
         );
 
     // The delivery committed (frontier written)...
-    crate::services::discord::outbound::delivery_record::write_delivered_frontier(
-        &provider,
-        channel_id.get(),
-        tmux_session_name,
-        crate::services::discord::outbound::delivery_record::DeliveredCommit {
+    use crate::services::discord::outbound::delivery_record::{self, DeliveredCommit};
+    let record = delivery_record::DeliveryRecord {
+        delivered_frontier: Some(DeliveredCommit {
             range: (0, 128),
             generation_mtime_ns,
             attempts: 1,
             panel_msg_id: Some(message.message_id),
             panel_channel_id: Some(channel_id.get()),
-        },
-    )
-    .expect("write delivery frontier");
+        }),
+        ..Default::default()
+    };
+    let path = delivery_record::delivery_record_path(&provider, channel_id.get()).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&record).unwrap()).unwrap();
 
     // ...but the ledger was never appended, so the consult set is empty.
     let settled = crate::services::discord::outbound::completed_turn_ledger::settled_user_msg_ids(

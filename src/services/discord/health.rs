@@ -90,7 +90,7 @@ pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
-    HerdrReadyClaude, InjectPane, claim_kinded, end_turn, inject_hook, queue_texts,
+    BusyChannel, HerdrReadyClaude, InjectPane, claim_kinded, end_turn, hold_busy_channel, inject_hook, queue_texts,
     register_inject_runtime, register_inject_runtime_for_provider, start_without_gateway,
 };
 pub use turn_deliver::{HumanInputRequest, deliver_human_input};
@@ -98,8 +98,7 @@ pub(crate) use turn_deliver::{InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_
 pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
 #[cfg(test)]
 pub(crate) use turn_deliver::{
-    inflight_rows_for_tests, register_bot_auth_for_tests, seed_external_turn_row_for_tests,
-    set_human_input_auth_for_tests,
+    register_bot_auth_for_tests, set_human_input_auth_for_tests,
 };
 // #5147: re-exported as a module (not as loose constants) so a consumer reads
 // `self_watchdog::TCP_TIMEOUT` — a name that says which timeout — rather than a
@@ -288,9 +287,6 @@ impl HealthRegistry {
         runtime_registry::install_owner_actor();
         // A live registry implies the observer hook, so every registry install path publishes.
         super::tui_prompt_relay::install_observer_publication();
-        // Recorded Herdr turn starts reach their durable rows through this writer.
-        super::inflight::install_turn_start_sink();
-        super::terminal_delivery_custody::install_runtime_reads();
         Self {
             providers: Arc::default(),
             registrations: AtomicU64::new(0),

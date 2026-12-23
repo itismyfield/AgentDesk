@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use serenity::{ChannelId, ChannelType, MessageId};
 use tokio::sync::Mutex;
 
-use super::placeholder_live_events::{render_subagent_done_summary, render_subagent_usage};
 use super::session_runtime::timed_channel_read;
 use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
@@ -23,6 +22,8 @@ use adk_discord::services::discord::a2ui::DiscordMessage;
 use adk_discord::services::discord::subagent_events::{Batch, Event, read_events};
 
 pub(super) use super::thread_api::CONNECT;
+mod usage_summary;
+use usage_summary::{render_subagent_done_summary, render_subagent_usage};
 const LABEL: &str = "백그라운드 서브에이전트";
 
 type ThreadBinding = Arc<Mutex<Relay>>;

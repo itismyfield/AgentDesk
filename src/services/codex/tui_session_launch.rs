@@ -383,7 +383,6 @@ mod tests {
         assert_eq!(std::fs::read(archive).unwrap(), bytes);
         let nonce = &prepared.context.execution_nonce;
         assert!(binding_context::execution_context("codex", nonce).is_err());
-        assert!(binding_context::input_context("codex", nonce).is_none());
     }
 
     #[test]

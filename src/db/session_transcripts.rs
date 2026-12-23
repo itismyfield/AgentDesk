@@ -106,17 +106,6 @@ pub(crate) async fn channel_clear_fence_tx<'a>(
     ))
 }
 
-/// First observation is immutable, including a failed observation.
-/// The caller owns the slot; later captures cannot replace its channel or generation.
-pub async fn observe_channel_clear_fence_once(
-    slot: &tokio::sync::OnceCell<ChannelClearFence>,
-    pool: Option<&PgPool>,
-    channel_id: &str,
-) {
-    slot.get_or_init(|| capture_channel_clear_fence(pool, channel_id))
-        .await;
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub async fn capture_channel_clear_fence_for_test(
     pool: Option<&PgPool>,
@@ -125,6 +114,7 @@ pub async fn capture_channel_clear_fence_for_test(
     capture_channel_clear_fence(pool, channel_id).await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn capture_channel_clear_fence(pool: Option<&PgPool>, channel_id: &str) -> ChannelClearFence {
     if let Some(pool) = pool {
         if let Ok((tx, fence)) = channel_clear_fence_tx(pool, channel_id).await {

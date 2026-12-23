@@ -12,7 +12,6 @@ pub struct Evidence {
     pub file: [u64; 2],
     pub range: (u64, u64),
     pub row_digest: String,
-    pub frame_digest: String,
     snapshot: Value,
     class_hash: String,
     fingerprint: crate::services::tui_o::shadow::capture::Fingerprint,
@@ -145,7 +144,7 @@ pub fn lookup(
         true,
     )?;
     let text = native_prompt(&native.record, sid)?;
-    let frame = native_frames(&text).find(|frame| hash(frame) == registration.frame.hash)?;
+    native_frames(&text).find(|frame| hash(frame) == registration.frame.hash)?;
     if native.range.1 > through
         || native.digest != *digests.get(&taken.offset)?
         || native.record["uuid"] != taken.uuid
@@ -164,7 +163,6 @@ pub fn lookup(
         file: native.file,
         range: native.range,
         row_digest: native.digest,
-        frame_digest: blake3::hash(frame.as_bytes()).to_hex().to_string(),
     };
     Some(if taken.user {
         Consumed::User { row }

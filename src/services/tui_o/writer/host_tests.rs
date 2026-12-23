@@ -115,27 +115,24 @@ async fn a_gate_lost_while_activation_facts_are_read_creates_nothing_until_owned
 async fn a_closed_bound_turn_is_pinned_at_eof_without_reposting() {
     let closed = serde_json::json!({"type":"system", "subtype":"turn_duration", "durationMs":5});
     let history = [row("m0", "old body"), format!("{closed}\n").into_bytes()].concat();
-    for custody in [Custody::Row, Custody::Free] {
-        let (harness, path) = fresh(startup);
-        append(&path, &history);
-        let eof = std::fs::metadata(&path).unwrap().len();
-        harness.gate.acquired();
-        let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
-        let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-        *io.custody.lock().unwrap() = Ok(custody.clone());
-        let tasks = start_host(&harness, &io, &ready);
-        polls(3).await;
-        assert_eq!(adoption(CHANNEL), Adoption::Committed, "{custody:?}");
-        assert!(ready.is_ready(CHANNEL), "{custody:?}");
-        let init = harness.store.read_init(CHANNEL).unwrap().unwrap();
-        assert_eq!(init.sources[0].delivery_start, eof, "{custody:?}");
-        assert!(harness.port.posts().is_empty(), "{custody:?}");
-        assert!(io.alarms.0.lock().unwrap().is_empty(), "{custody:?}");
-        append(&path, &row("m1", "new body"));
-        polls(6).await;
-        assert_eq!(harness.port.posts(), ["new body"], "{custody:?}");
-        abort(tasks);
-    }
+    let (harness, path) = fresh(startup);
+    append(&path, &history);
+    let eof = std::fs::metadata(&path).unwrap().len();
+    harness.gate.acquired();
+    let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+    let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
+    let tasks = start_host(&harness, &io, &ready);
+    polls(3).await;
+    assert_eq!(adoption(CHANNEL), Adoption::Committed);
+    assert!(ready.is_ready(CHANNEL));
+    let init = harness.store.read_init(CHANNEL).unwrap().unwrap();
+    assert_eq!(init.sources[0].delivery_start, eof);
+    assert!(harness.port.posts().is_empty());
+    assert!(io.alarms.0.lock().unwrap().is_empty());
+    append(&path, &row("m1", "new body"));
+    polls(6).await;
+    assert_eq!(harness.port.posts(), ["new body"]);
+    abort(tasks);
 }
 
 #[path = "deferred_tests.rs"]
@@ -226,14 +223,10 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
                 Ok(true)
             );
         }
-        let ran = std::cell::Cell::new(false);
-        let body = cutover::claim_then_send(
-            Some(cutover::BodyClaim::new(CHANNEL, Some(ClaudeTui))),
-            || async { ran.set(true) },
-        )
-        .await;
-        assert_eq!(body, Ok(cutover::BodySend::OwnedByO));
-        assert!(!ran.get(), "no Legacy body or fallback closure");
+        assert_eq!(
+            cutover::o_owns_tui_output_for_channel(CHANNEL, Some(ClaudeTui)),
+            Ok(true)
+        );
         let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
         let tasks = start_host(&harness, &io, &ready);
         assert_eq!(tasks.len(), usize::from(registered));

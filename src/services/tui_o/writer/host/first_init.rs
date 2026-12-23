@@ -457,7 +457,6 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
             return Err("the pending launch or its settlement changed".into());
         }
         Ok(io.local_custody(channel, provider)? != Custody::Free
-            || ((prelaunch || fresh_thread) && io.relaying(channel))
             || (fresh_thread && candidate.sends().0 != 0))
     };
     let recheck = |pinned: &adoption::PrelaunchPin| pinned.recheck(log, channel);

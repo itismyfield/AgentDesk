@@ -24,8 +24,4 @@ impl TmuxCleanupPolicy {
     pub const fn should_cleanup_tmux(self) -> bool {
         matches!(self, Self::CleanupSession { .. })
     }
-
-    pub const fn should_clear_inflight(self) -> bool {
-        !matches!(self, Self::PreserveSessionAndInflight { .. })
-    }
 }

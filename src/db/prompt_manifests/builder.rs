@@ -84,7 +84,3 @@ impl PromptManifestBuilder {
         Ok(manifest)
     }
 }
-
-pub fn estimate_tokens_from_chars(chars: usize) -> i64 {
-    usize_to_i64(chars / 4)
-}

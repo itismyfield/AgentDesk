@@ -15,46 +15,6 @@ pub async fn receipt_disposition(
     Ok(disposition.flatten())
 }
 
-/// The `sources` that belong to no started request of `provider`, in input order.
-pub async fn unblocked_sources(
-    pool: &PgPool,
-    provider: &str,
-    channel: &str,
-    sources: &[String],
-) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT source FROM unnest($3::TEXT[]) WITH ORDINALITY AS s(source, n)
-          WHERE NOT replay_sources_blocked($1, $2, ARRAY[source])
-          ORDER BY n",
-    )
-    .bind(provider)
-    .bind(channel)
-    .bind(sources)
-    .fetch_all(pool)
-    .await
-}
-
-pub async fn blocked_receipt_for_sources(
-    pool: &PgPool,
-    provider: &str,
-    channel: &str,
-    sources: &[String],
-) -> Result<Option<(i64, String)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT id, replay_disposition FROM intake_outbox
-          WHERE lower(btrim(provider)) = lower(btrim($1)) AND channel_id = $2
-            AND replay_source_message_ids && $3::TEXT[]
-            AND replay_disposition_blocks_rerun(replay_disposition)
-          ORDER BY id LIMIT 1",
-    )
-    .bind(provider)
-    .bind(channel)
-    .bind(sources)
-    .fetch_optional(pool)
-    .await
-}
-
-pub mod hold_notice;
 pub mod receipt;
 #[cfg(test)]
 mod register_tests;

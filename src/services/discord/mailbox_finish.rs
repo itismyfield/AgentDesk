@@ -6,10 +6,12 @@ use std::sync::Arc;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::registry_purge::MailboxRefusal;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, ClearChannelResult, FinishTurnResult, HydratePendingQueueResult,
-    TokenFinish,
+    ChannelMailboxHandle, ClearChannelResult, EnqueueRefusalReason, FinishTurnResult,
+    HydratePendingQueueResult, TokenFinish,
 };
 
+use super::queue_dispatch::busy_followup_retry::requeue_inflight;
+use super::turn_finalizer::execution_context::ExecutionContext;
 use super::{
     SharedData, apply_queue_exit_feedback, queue_persistence_context, turn_completion_events,
 };
@@ -145,6 +147,7 @@ pub async fn mailbox_finish_cancelled_turn_on(
     result
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn mailbox_finish_turn(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -172,16 +175,7 @@ pub async fn mailbox_finish_turn(
     result
 }
 
-/// #3016 — identity-guarded variant of [`mailbox_finish_turn`]. Finalizes the
-/// channel's active turn ONLY when the mailbox's current
-/// `active_user_message_id` still matches `expected_user_message_id`. Used by
-/// the `TurnFinalizer` when the terminal carries a real `user_msg_id` so a
-/// stale / channel-only terminal arriving in the narrow window between one
-/// turn finalizing and the next turn's `try_start_turn` (or after ledger GC)
-/// cannot release the WRONG (newer) turn's token or decrement `global_active`.
-/// On mismatch it returns `removed_token = None`, exactly like an idempotent
-/// second `mailbox_finish_turn`, so the finalizer's counter-decrement gate is
-/// a no-op.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn mailbox_finish_turn_if_matches(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -259,6 +253,98 @@ pub async fn unwind_unstarted_turn(
     true
 }
 
+/// Releases an unstarted turn's mailbox claim and, when asked, front-requeues its prompt
+/// behind the slow backstop only; returns whether the prompt is queued for a retry.
+pub async fn defer_unstarted_turn(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    turn: &ExecutionContext,
+    cancel: &Arc<CancelToken>,
+    requeue: bool,
+    reason: &'static str,
+) -> bool {
+    let channel = ChannelId::new(turn.channel_id);
+    let requeue = requeue && !turn.silent_turn && turn.delivery_bot.is_none();
+    // A busy-turn injection must see the claim or the requeued prompt, never the gap between.
+    let transition = if requeue {
+        fence_handback(shared, channel).await
+    } else {
+        None
+    };
+    let finish =
+        mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
+            shared,
+            provider,
+            channel,
+            serenity::MessageId::new(turn.user_msg_id),
+            turn.turn_nonce.clone(),
+            std::time::Instant::now(),
+            Some(cancel.clone()),
+        )
+        .await;
+    if let Some(removed) = finish.removed_token {
+        removed.mark_completion_cleanup();
+        removed
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        super::saturating_decrement_global_active(shared);
+    }
+    if !requeue {
+        tracing::warn!(
+            channel_id = turn.channel_id,
+            provider = provider.as_str(),
+            accepted = false,
+            "{reason}"
+        );
+        return false;
+    }
+    let queued = Box::pin(requeue_inflight(
+        shared,
+        provider,
+        channel,
+        turn,
+        cancel.input_created_at,
+    ))
+    .await;
+    drop(transition);
+    tracing::warn!(
+        channel_id = turn.channel_id,
+        provider = provider.as_str(),
+        accepted = queued.enqueued,
+        "{reason}"
+    );
+    let accepted = queued.persistence_error.is_none()
+        && (queued.enqueued
+            || queued.merged
+            || matches!(
+                queued.refusal_reason,
+                Some(
+                    EnqueueRefusalReason::SourceIdAlreadyQueued
+                        | EnqueueRefusalReason::LastItemDedup
+                )
+            ));
+    if accepted {
+        super::arm_slow_idle_queue_backstop_if_queue_nonempty(shared, provider, channel, reason)
+            .await;
+    }
+    accepted
+}
+
+/// The bounded wait fails open: a handback that cannot take the transition keeps its old order.
+async fn fence_handback(
+    shared: &SharedData,
+    channel: ChannelId,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let guard = shared.session_transition_locks.acquire(channel).await.ok();
+    if guard.is_none() {
+        tracing::warn!(
+            channel_id = channel.get(),
+            "session transition stayed busy; claim handback runs unfenced"
+        );
+    }
+    guard
+}
+
 async fn mailbox_finish_turn_if_matches_episode_started_before_inner(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -313,26 +399,6 @@ pub async fn mailbox_finish_turn_if_matches_episode_started_before(
         &result,
     );
     result
-}
-
-pub(in crate::services::discord) async fn mailbox_finish_turn_if_matches_episode_started_before_without_completion(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    expected_user_message_id: serenity::model::id::MessageId,
-    expected_turn_nonce: Option<String>,
-    active_started_before: std::time::Instant,
-) -> FinishTurnResult {
-    mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
-        shared,
-        provider,
-        channel_id,
-        expected_user_message_id,
-        expected_turn_nonce,
-        active_started_before,
-        None,
-    )
-    .await
 }
 
 pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(

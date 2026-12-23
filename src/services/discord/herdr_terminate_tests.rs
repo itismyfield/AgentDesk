@@ -111,18 +111,7 @@ fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
         let shared = super::super::make_shared_data_for_tests();
         let channel = ChannelId::new(5_340_113);
-        let token = Arc::new(CancelToken::from_persisted_turn_nonce(Some("turn-a".into())));
-        shared.mailbox(channel).restore_active_turn(token.clone(), UserId::new(7), MessageId::new(51)).await;
-        shared.restart.global_active.store(1, Ordering::Relaxed);
-        let key = TurnKey::new(channel, 51, shared.restart.current_generation).with_episode_nonce(Some("turn-a"));
-        shared.turn_finalizer.register_start_with_completion_admission(key, ProviderKind::Claude,
-            super::super::inflight::RelayOwnerKind::Watcher,
-            super::super::turn_finalizer::CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
-            &shared);
-        let mut row = super::super::inflight::InflightTurnState::new(ProviderKind::Claude,
-            channel.get(), None, 7, 51, 52, "original prompt".into(), None, None, None, None, 0);
-        row.turn_nonce = Some("turn-a".into());
-        super::super::inflight::save_inflight_state(&row).unwrap();
+        let token = test_turn::start(&shared, channel, 51, "turn-a").await;
         let captured = capture_turn(&shared, &ProviderKind::Claude, channel).await.unwrap();
         crate::services::claude::herdr_turn::hold("execution-a").unwrap();
         let mut events = super::super::turn_completion_events::subscribe_turn_completion_events(&shared);
@@ -137,7 +126,7 @@ fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
         assert!(crate::services::claude::herdr_turn::input_holds().unwrap().is_empty());
         let mut eligible = 0;
         while let Ok(event) = events.try_recv() { if event.queue_is_eligible() { eligible += 1; } }
-        assert_eq!(eligible, 1, "host settlement authorizes exactly one queue edge despite missing output barriers");
+        assert_eq!(eligible, 1, "host settlement authorizes exactly one queue edge");
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
         assert!(shared.mailbox(channel).snapshot().await.cancel_token.is_none());
         assert!(!token.cancelled.load(Ordering::Relaxed));
@@ -202,10 +191,6 @@ fn m2_natural_a_then_b_late_settlement_preserves_b() {
             assert!(Arc::ptr_eq(&active, &token_b));
             assert!(!token_b.cancelled.load(Ordering::Relaxed));
             assert_eq!(token_b.turn_nonce(), Some("turn-b"));
-            assert_eq!(
-                test_turn::inflight(channel),
-                Some((61, Some("turn-b".into())))
-            );
             let holds = crate::services::claude::herdr_turn::input_holds().unwrap();
             assert!(holds.iter().any(|(nonce, _)| nonce == "execution-b"));
             assert!(!holds.iter().any(|(nonce, _)| nonce == "execution-a"));
@@ -258,15 +243,12 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let shared = super::super::make_shared_data_for_tests();
         let channel = ChannelId::new(10_184_001);
-        let start = |nonce| {
-            test_turn::start_without_inflight(&shared, provider.clone(), channel, 51, nonce)
-        };
+        let start = |nonce| test_turn::start(&shared, channel, 51, nonce);
         let first = start("first").await;
         let capture = || capture_turn(&shared, &provider, channel);
         let old = capture().await.unwrap().unwrap();
         assert_eq!(old.nonce(), Some("first"));
         assert!(Arc::ptr_eq(&old.token, &first));
-        assert!(old.dispatch_id.is_none());
         let duplicate = capture().await.unwrap();
         assert_eq!(
             settle_captured(&shared, &provider, Some(old)).await,
@@ -281,11 +263,6 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
             &next
         ));
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-        assert!(
-            super::super::inflight::load_inflight_state_read_only_result(&provider, channel.get())
-                .unwrap()
-                .is_none()
-        );
     }
 }
 
@@ -296,7 +273,7 @@ async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
     let channel = ChannelId::new(10_184_002);
     let provider = ProviderKind::Claude;
     let mailbox = shared.mailbox(channel);
-    test_turn::start_without_inflight(&shared, provider.clone(), channel, 51, "expired").await;
+    test_turn::start(&shared, channel, 51, "expired").await;
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .unwrap()
@@ -305,7 +282,6 @@ async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
         idle_channel_expired(
             &shared,
             Some(&mailbox),
-            &provider,
             channel,
             Some((&turn, 360)),
             None,
@@ -328,27 +304,6 @@ async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
     assert!(Arc::ptr_eq(
         &test_turn::active(&shared, channel).await.unwrap(),
         &replacement
-    ));
-}
-
-#[tokio::test]
-async fn another_inflight_nonce_does_not_authorize_a_close() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = super::super::make_shared_data_for_tests();
-    let channel = ChannelId::new(10_184_003);
-    test_turn::start(&shared, channel, 51, "old").await;
-    let provider = ProviderKind::Claude;
-    let token = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
-        "current".into(),
-    )));
-    shared
-        .mailbox(channel)
-        .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(51))
-        .await;
-    assert!(capture_turn(&shared, &provider, channel).await.is_err());
-    assert!(Arc::ptr_eq(
-        &test_turn::active(&shared, channel).await.unwrap(),
-        &token
     ));
 }
 

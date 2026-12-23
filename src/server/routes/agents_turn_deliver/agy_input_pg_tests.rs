@@ -5,9 +5,10 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
+#[cfg(unix)]
+use crate::services::discord::health::hold_busy_channel;
 use crate::services::discord::health::{
-    HealthRegistry, InjectPane, queue_texts, register_inject_runtime_for_provider,
-    seed_external_turn_row_for_tests,
+    HealthRegistry, queue_texts, register_inject_runtime_for_provider,
 };
 use crate::services::imsg_reply::agy_input::{self, SELECTED_WRITER, WriterGate, WriterSelection};
 use crate::services::provider::ProviderKind;
@@ -118,6 +119,7 @@ fn assistant_input(destination: u64) -> Value {
     })
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_pg() {
     let fixture = Fixture::new(7_896_450).await;
@@ -135,7 +137,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     );
     assert_eq!(std::fs::read_dir(fixture.spool.path()).unwrap().count(), 0);
 
-    seed_external_turn_row_for_tests(&ProviderKind::Antigravity, fixture.destination);
+    let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let probe = DeliveryProbe {
@@ -158,7 +160,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     assert_eq!(racing.1["error"], "admission_pending");
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     assert_eq!(first.1["delivery"], "queued", "{}", first.1);
-    assert_eq!(first.1["reason"], "external_turn_active");
+    assert_eq!(first.1["reason"], "turn_active");
     assert_eq!(
         fixture
             .request_with_gate(input.clone(), WriterGate::unready(fixture.destination))
@@ -226,32 +228,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     fixture.finish().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn s1b_watcher_start_queues_once_behind_busy_claude_pg() {
-    let fixture = Fixture::with_provider(7_896_453, ProviderKind::Claude).await;
-    let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
-    let _gateway = crate::services::discord::health::test_support::gateway_ready_for_tests(
-        &fixture.shared,
-        &[fixture.destination],
-    )
-    .await;
-    let pane = InjectPane::new(fixture.destination, "external");
-    let mut input = assistant_input(fixture.destination);
-    input["provider"] = json!("claude");
-
-    let start = fixture.watcher_start(&input).await;
-    assert_eq!(start.0, StatusCode::OK, "{}", start.1);
-    assert_eq!(start.1["status"], "queued");
-    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 0);
-    assert!(pane.records().is_empty());
-    assert_eq!(
-        queue_texts(&fixture.shared, fixture.destination).await,
-        ["status?"]
-    );
-    drop(pane);
-    fixture.finish().await;
-}
-
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
     let fixture = Fixture::new(7_896_451).await;
@@ -310,7 +287,7 @@ async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
             .is_empty()
     );
 
-    seed_external_turn_row_for_tests(&ProviderKind::Antigravity, fixture.destination);
+    let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
     input["source"] = json!("imessage");
     input["origin_id"] = Value::Null;
     let disabled = ADMISSION_ENABLED_FOR_TEST
@@ -322,10 +299,11 @@ async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
     fixture.finish().await;
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn agy_card_origin_delivers_once_pg() {
     let fixture = Fixture::new(7_896_459).await;
-    seed_external_turn_row_for_tests(&ProviderKind::Antigravity, fixture.destination);
+    let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
     let mut body = assistant_input(fixture.destination);
     let token = uuid::Uuid::new_v4().simple().to_string();
     let origin = format!("a2ui:{token}:r1:0");

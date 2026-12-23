@@ -22,10 +22,7 @@ mod completion_scan;
 pub mod idle_compaction_tests;
 #[cfg(unix)]
 pub use self::completion_scan::jsonl_relay_inactive;
-pub use self::completion_scan::{
-    envelope_is_turn_end_terminator, jsonl_completion_scan_idle, jsonl_strict_terminator_idle,
-    jsonl_turn_end_terminator_idle,
-};
+pub use self::completion_scan::{envelope_is_turn_end_terminator, jsonl_strict_terminator_idle};
 #[cfg(test)]
 use self::completion_scan::{is_interactive_mode_housekeeping_type, is_torn_trailing_fragment};
 #[path = "tui_turn_state/tool_open.rs"]
@@ -543,9 +540,7 @@ mod tests {
         file
     }
 
-    // Exercise the real file readers together: drain readiness is deliberately
-    // weaker than finalize authority (native task_complete is not turn.completed).
-    fn assert_codex_s1_tail(events: &[&str], observer: TuiTurnState, drain: bool, finalize: bool) {
+    fn assert_codex_s1_tail(events: &[&str], observer: TuiTurnState, drain: bool) {
         let lines: Vec<String> = events
             .iter()
             .map(|event| match *event {
@@ -558,15 +553,11 @@ mod tests {
             .collect();
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let file = write_jsonl(&refs);
-        // Collect every consumer before asserting, so a failed observer cannot
-        // mask the independent drain/finalize actual values in a regression.
         let actual = (
             observe_codex_jsonl_turn_state(file.path()),
             jsonl_strict_terminator_idle(&ProviderKind::Codex, file.path()),
-            jsonl_completion_scan_idle(&ProviderKind::Codex, file.path()),
-            jsonl_turn_end_terminator_idle(&ProviderKind::Codex, file.path()),
         );
-        assert_eq!(actual, (observer, drain, finalize, finalize), "{events:?}");
+        assert_eq!(actual, (observer, drain), "{events:?}");
     }
 
     #[test]
@@ -625,10 +616,6 @@ mod tests {
                         &ProviderKind::Claude,
                         file.path()
                     ));
-                    assert!(!jsonl_completion_scan_idle(
-                        &ProviderKind::Claude,
-                        file.path()
-                    ));
                 }
             }
         }
@@ -668,19 +655,11 @@ mod tests {
                     &ProviderKind::Codex,
                     complete.path()
                 ));
-                assert!(jsonl_completion_scan_idle(
-                    &ProviderKind::Codex,
-                    complete.path()
-                ));
                 let claude = write_jsonl(&[&huge, r#"{"type":"result"}"#, &" ".repeat(shift)]);
                 assert_eq!(
                     observe_claude_jsonl_turn_state(claude.path()),
                     TuiTurnState::Idle
                 );
-                assert!(jsonl_completion_scan_idle(
-                    &ProviderKind::Claude,
-                    claude.path()
-                ));
             }
         }
     }
@@ -699,10 +678,6 @@ mod tests {
                 TuiTurnState::Unknown
             );
             assert!(!jsonl_strict_terminator_idle(
-                &ProviderKind::Codex,
-                file.path()
-            ));
-            assert!(!jsonl_completion_scan_idle(
                 &ProviderKind::Codex,
                 file.path()
             ));
@@ -746,21 +721,19 @@ mod tests {
     }
 
     #[test]
-    fn codex_s1_task_complete_settings_preserves_drain_not_finalize() {
+    fn codex_s1_task_complete_settings_preserves_drain() {
         assert_codex_s1_tail(
             &["task_complete", "thread_settings_applied"],
             TuiTurnState::Idle,
             true,
-            false,
         );
     }
 
     #[test]
-    fn codex_s1_turn_completed_settings_preserves_finalize() {
+    fn codex_s1_turn_completed_settings_preserves_drain() {
         assert_codex_s1_tail(
             &["turn.completed", "thread_settings_applied"],
             TuiTurnState::Idle,
-            true,
             true,
         );
     }
@@ -772,7 +745,6 @@ mod tests {
                 &[complete, "thread_settings_applied", "task_started"],
                 TuiTurnState::Streaming,
                 false,
-                false,
             );
         }
     }
@@ -783,12 +755,10 @@ mod tests {
             &["task_complete", "token_count"],
             TuiTurnState::Idle,
             true,
-            false,
         );
         assert_codex_s1_tail(
             &["turn.completed", "token_count"],
             TuiTurnState::Idle,
-            true,
             true,
         );
     }
@@ -799,7 +769,6 @@ mod tests {
             &["turn.completed", "item_completed", "token_count"],
             TuiTurnState::Streaming,
             false,
-            false,
         );
     }
 
@@ -808,7 +777,6 @@ mod tests {
         assert_codex_s1_tail(
             &["turn.completed", "agent_reasoning"],
             TuiTurnState::Streaming,
-            false,
             false,
         );
     }
@@ -819,7 +787,6 @@ mod tests {
             &["turn.completed", "future_event"],
             TuiTurnState::Streaming,
             false,
-            false,
         );
     }
 
@@ -829,7 +796,6 @@ mod tests {
             &["thread_settings_applied"],
             TuiTurnState::Unknown,
             false,
-            false,
         );
     }
 
@@ -838,7 +804,6 @@ mod tests {
         assert_codex_s1_tail(
             &["turn.completed", "torn"],
             TuiTurnState::Unknown,
-            false,
             false,
         );
     }
@@ -1966,164 +1931,41 @@ mod tests {
         assert!(!is_torn_trailing_fragment("not-json-at-all"));
     }
 
-    // =======================================================================
-    // #3016 S3 (Concern 1): the STRICTER turn-END-only terminator probe
-    // (`jsonl_turn_end_terminator_idle`) vs. the lenient drain probe
-    // (`jsonl_strict_terminator_idle`). The finalize `Done` decision must read
-    // the turn-END probe so a non-terminator Idle-class envelope (a completed
-    // Codex `agent_message` mid-turn, a Claude `system{init}`) cannot
-    // over-finalize a LIVE turn.
-    // =======================================================================
-
-    // Codex: a completed `agent_message` written right before a tool call is
-    // MID-TURN. The lenient drain probe reports Idle (it is ready for input by
-    // its definition), but the turn-END probe must NOT — the turn has not ended.
     #[test]
-    fn codex_completed_agent_message_is_not_turn_end_but_is_lenient_idle() {
-        let file = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"on it"}}"#,
-        ]);
-        assert!(
-            jsonl_strict_terminator_idle(&ProviderKind::Codex, file.path()),
-            "lenient drain probe treats a completed agent_message as at-rest"
-        );
-        assert!(
-            !jsonl_turn_end_terminator_idle(&ProviderKind::Codex, file.path()),
-            "turn-END probe must NOT treat a completed agent_message as a turn boundary"
-        );
-    }
-
-    // Codex: the AUTHORITATIVE turn terminator `turn.completed` → BOTH probes
-    // Idle. This is the only Codex envelope the turn-END probe accepts.
-    #[test]
-    fn codex_turn_completed_is_turn_end() {
-        let file = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"done"}}"#,
-            r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#,
-        ]);
-        assert!(jsonl_strict_terminator_idle(
-            &ProviderKind::Codex,
-            file.path()
-        ));
-        assert!(
-            jsonl_turn_end_terminator_idle(&ProviderKind::Codex, file.path()),
-            "turn.completed is the authoritative Codex turn-end terminator"
-        );
-    }
-
-    // Codex: `event_msg{task_complete}` and `session_meta`/`thread.started` are
-    // Idle-class to the lenient probe but are NOT turn-end terminators.
-    #[test]
-    fn codex_task_complete_and_session_markers_are_not_turn_end() {
-        let task_complete = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#,
-        ]);
-        assert!(jsonl_strict_terminator_idle(
-            &ProviderKind::Codex,
-            task_complete.path()
-        ));
-        assert!(
-            !jsonl_turn_end_terminator_idle(&ProviderKind::Codex, task_complete.path()),
-            "event_msg{{task_complete}} is not the turn record terminator"
-        );
-
-        let session_only = write_jsonl(&[r#"{"type":"thread.started","thread_id":"t"}"#]);
-        assert!(jsonl_strict_terminator_idle(
-            &ProviderKind::Codex,
-            session_only.path()
-        ));
-        assert!(
-            !jsonl_turn_end_terminator_idle(&ProviderKind::Codex, session_only.path()),
-            "thread.started is session bring-up, not a turn end"
-        );
-    }
-
-    // Codex: the turn-END probe still walks BACK across trailing non-terminator
-    // Idle-class markers to a real `turn.completed` beneath them (housekeeping
-    // walk-back preserved). A completed agent_message AFTER the terminator that
-    // does NOT belong to a new turn boundary is skipped; the terminator wins.
-    #[test]
-    fn codex_turn_end_walks_back_across_trailing_session_meta() {
-        let file = write_jsonl(&[
-            r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#,
-            r#"{"type":"session_meta","payload":{"id":"s2","cwd":"/repo"}}"#,
-        ]);
-        assert!(
-            jsonl_turn_end_terminator_idle(&ProviderKind::Codex, file.path()),
-            "a trailing session_meta is walked past to the real turn.completed beneath"
-        );
-    }
-
-    // Claude: a mid-turn assistant message → neither probe Idle (streaming is
-    // Busy). And `system{init}` is a SESSION-start marker the lenient probe
-    // trusts as idle, but the turn-END probe must NOT.
-    #[test]
-    fn claude_mid_turn_assistant_is_not_turn_end() {
-        let streaming = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
-        ]);
-        assert!(!jsonl_strict_terminator_idle(
-            &ProviderKind::Claude,
-            streaming.path()
-        ));
-        assert!(
-            !jsonl_turn_end_terminator_idle(&ProviderKind::Claude, streaming.path()),
-            "a mid-turn assistant message is not a turn end"
-        );
-
-        let init_only = write_jsonl(&[r#"{"type":"system","subtype":"init","session_id":"s"}"#]);
-        assert!(
-            jsonl_strict_terminator_idle(&ProviderKind::Claude, init_only.path()),
-            "lenient probe treats system{{init}} as at-rest (ready for input)"
-        );
-        assert!(
-            !jsonl_turn_end_terminator_idle(&ProviderKind::Claude, init_only.path()),
-            "system{{init}} is a session-start marker, NOT a turn-end terminator"
-        );
-    }
-
-    // Claude: `result` and `system{turn_duration|stop_hook_summary}` ARE the real
-    // turn terminators → turn-END probe Idle.
-    #[test]
-    fn claude_real_terminators_are_turn_end() {
-        for terminator in [
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#,
-            r#"{"type":"system","subtype":"stop_hook_summary","session_id":"s"}"#,
-        ] {
-            let file = write_jsonl(&[
-                r#"{"type":"user","message":{"content":"hi"}}"#,
-                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
-                terminator,
-            ]);
-            assert!(
-                jsonl_turn_end_terminator_idle(&ProviderKind::Claude, file.path()),
-                "{terminator} is a real Claude turn-end terminator"
+    fn drain_probe_accepts_at_rest_markers_and_refuses_streaming() {
+        use ProviderKind::{Claude, Codex};
+        const META: &str = r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#;
+        const REPLY: &str =
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"on it"}}"#;
+        const DONE: &str =
+            r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#;
+        const TASK: &str = r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#;
+        const WORKING: &str =
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#;
+        let cases: [(ProviderKind, &[&str], bool); 6] = [
+            (Codex, &[META, REPLY], true),
+            (Codex, &[META, REPLY, DONE], true),
+            (Codex, &[META, TASK], true),
+            (Codex, &[r#"{"type":"thread.started","thread_id":"t"}"#], true),
+            (
+                Claude,
+                &[r#"{"type":"user","message":{"content":"hi"}}"#, WORKING],
+                false,
+            ),
+            (
+                Claude,
+                &[r#"{"type":"system","subtype":"init","session_id":"s"}"#],
+                true,
+            ),
+        ];
+        for (provider, lines, idle) in cases {
+            let file = write_jsonl(lines);
+            assert_eq!(
+                jsonl_strict_terminator_idle(&provider, file.path()),
+                idle,
+                "{lines:?}"
             );
         }
-    }
-
-    // Claude: the turn-END probe still walks BACK across trailing post-turn
-    // housekeeping (`mode`, `permission-mode`, `pr-link`) to the real terminator
-    // beneath (the #3030 walk-back is preserved under the stricter mode).
-    #[test]
-    fn claude_turn_end_walks_back_across_trailing_housekeeping() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"type":"mode","mode":"default"}"#,
-            r#"{"type":"permission-mode","mode":"default"}"#,
-            r#"{"type":"pr-link","url":"https://example.com/pr/1"}"#,
-        ]);
-        assert!(
-            jsonl_turn_end_terminator_idle(&ProviderKind::Claude, file.path()),
-            "trailing housekeeping is walked past to the real result terminator"
-        );
     }
 
     // The turn-END terminator classifier directly: only the narrow per-provider

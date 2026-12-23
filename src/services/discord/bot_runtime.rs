@@ -4,7 +4,7 @@
 use super::fs;
 use super::{
     Arc, AtomicUsize, ChannelId, Duration, MessageId, Ordering, ProviderKind, SharedData,
-    runtime_store, single_message_panel,
+    runtime_store,
 };
 
 pub const UPLOAD_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -29,22 +29,6 @@ pub fn advance_last_message_checkpoint(
         .or_insert(message_id);
     runtime_store::save_last_message_id(provider.as_str(), channel_id.get(), checkpoint);
     checkpoint
-}
-
-pub fn single_message_panel_enabled() -> bool {
-    single_message_panel::enabled()
-}
-
-/// Parse `var` as a `u64` seconds `Duration`, falling back to `default_secs`.
-pub(super) fn env_duration_secs(var: &str, default_secs: u64) -> Duration {
-    let secs = (std::env::var(var).ok()).and_then(|s| s.parse::<u64>().ok());
-    Duration::from_secs(secs.unwrap_or(default_secs))
-}
-
-/// Minimum interval between Discord placeholder progress edits (AGENTDESK_STATUS_INTERVAL_SECS, default 5s).
-pub fn status_update_interval() -> Duration {
-    static CACHED: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| env_duration_secs("AGENTDESK_STATUS_INTERVAL_SECS", 5))
 }
 
 /// Consume a legacy deferred-restart signal.

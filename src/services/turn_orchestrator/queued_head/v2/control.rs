@@ -43,8 +43,6 @@ pub(in crate::services::turn_orchestrator) fn route(
         | M::FinishTurn { .. }
         | M::FinishTurnIfToken { .. }
         | M::FinishTurnIfMatches { .. }
-        | M::PolicyClose { .. }
-        | M::ClaimPolicyTail(_)
         | M::FinishCancelledTurn { .. }
         | M::CloseIfIdle { .. }
         | M::Injection(_)

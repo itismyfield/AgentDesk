@@ -1479,9 +1479,9 @@ mod work_dispatch {
         assert!(report.stopped_turn(), "{report:?}");
         let reactions: Vec<_> = take_reaction_cleanup_records()
             .iter()
-            .map(|record| (record.message_id, record.emoji, record.add))
+            .map(|record| record.message_id)
             .collect();
-        let cleared = [(key.user_msg_id, '⏳', false)];
+        let cleared = [key.user_msg_id];
         assert_eq!(reactions, &cleared[usize::from(executed)..]);
         assert_eq!(report.discarded_count(), Some(1));
         assert_eq!(rig.writes(), exact_close);
@@ -2827,12 +2827,7 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
                     dedupe::record_claude_session_rotation(dedupe::ClaudeSessionRotation {
                         tmux_session_name: "pane-rotated".into(),
                         old_session_id: Some(run.clone()),
-                        old_output_path: String::new(),
-                        old_last_offset: 0,
                         new_session_id: "moved-on".into(),
-                        new_output_path: String::new(),
-                        observed_drain_frontier: 0,
-                        polls_without_drain_progress: 0,
                         selector_followed: false,
                         left_session_ids: Vec::new(),
                     });

@@ -184,7 +184,7 @@ use self::publish as publish_servers;
 
 fn desired_servers(config: &Config, home: &Path) -> Result<BTreeMap<String, Value>, String> {
     let mut desired = BTreeMap::new();
-    for (name, server) in resolved_mcp_servers(config, None) {
+    for (name, server) in resolved_mcp_servers(config) {
         let mut entry = json!({"disabled":false,"serverUrl":server.url});
         if let Some(token) = server
             .bearer_token_env_var

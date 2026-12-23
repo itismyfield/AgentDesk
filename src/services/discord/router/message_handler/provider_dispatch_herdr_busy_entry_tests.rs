@@ -91,9 +91,6 @@ impl HostIo for SourceHost {
     fn intake_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
         self.io.intake_busy(channel)
     }
-    fn relaying(&self, channel: u64) -> bool {
-        self.io.relaying(channel)
-    }
 }
 
 struct Intake {

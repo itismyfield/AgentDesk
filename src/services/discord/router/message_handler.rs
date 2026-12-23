@@ -1,6 +1,3 @@
-use super::super::gateway::{
-    DiscordGateway, HeadlessGateway, LiveDiscordTurnContext, send_intake_placeholder,
-};
 use super::super::*;
 use super::response_format::{
     build_headless_trigger_context, build_memory_injection_plan, build_race_requeued_intervention,
@@ -11,14 +8,13 @@ pub(crate) use super::turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
 use super::turn_start::{
-    emit_planned_session_strategy, log_session_strategy_diagnostic, put_back_session_retry_context,
-    refresh_session_strategy_after_pending_reset, release_mailbox_after_placeholder_post_failure,
-    take_and_merge_wip_warning, take_session_retry_context,
-    try_intake_runtime_transition_after_redirect,
+    emit_planned_session_strategy, log_session_strategy_diagnostic,
+    refresh_session_strategy_after_pending_reset, try_intake_runtime_transition_after_redirect,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_turn::{IntakeExecution, TurnKind};
 use crate::services::discord::session_runtime::load_session_runtime_state;
+use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use url::Url;
@@ -27,7 +23,6 @@ pub(super) mod attachments;
 pub(in crate::services::discord) use attachments::TEST_DOWNLOADS;
 mod busy_retry;
 mod control;
-mod foreign_row;
 mod headless_turn;
 #[cfg(all(test, unix))]
 pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
@@ -48,10 +43,21 @@ mod agy_recorded;
 #[cfg(unix)]
 pub(in crate::services::discord) use agy_recorded::agy_recorded_input_readiness;
 mod agy_claim {
-    pub(super) fn matches(
-        state: &crate::services::discord::inflight::InflightTurnState,
-        claim: &crate::services::imsg_reply::agy_input::ClaimedInput,
-    ) -> bool {
+    use super::ExecutionContext;
+    use crate::services::imsg_reply::agy_input;
+
+    pub(super) fn stamp_http(state: &mut ExecutionContext) {
+        if let Some(claim) = agy_input::claimed() {
+            state.agy_imessage_source_sha256 = Some(claim.source.digest().to_string());
+            state
+                .input_origin_ids
+                .retain(|id| crate::services::agents::origin_metadata::is_receipt_reference(id));
+            state.input_origin_ids.push(claim.guid);
+            state.logical_channel_id = Some(claim.selection.logical_channel);
+        }
+    }
+
+    pub(super) fn matches(state: &ExecutionContext, claim: &agy_input::ClaimedInput) -> bool {
         state.channel_id == claim.selection.destination
             && state.logical_channel_id == Some(claim.selection.logical_channel)
             && state.user_msg_id == claim.message
@@ -230,7 +236,7 @@ pub(in crate::services::discord) use self::headless_turn::{
     start_headless_turn, start_reserved_headless_turn, start_reserved_headless_turn_with_owner,
 };
 pub(in crate::services::discord) use self::intake_turn::IntakeDeps;
-pub(crate) use self::intake_turn::{IntakeRequest, execute_intake_turn_core, start_exact_retry};
+pub(crate) use self::intake_turn::{IntakeRequest, execute_intake_turn_core};
 // #4270 — pre-teardown hosted-TUI readiness probe + live-dispatch defer for the
 // queued-turn promote entrypoints (idle kickoff in discord/mod.rs, live
 // dispatch in gateway.rs).
@@ -248,7 +254,6 @@ pub(super) async fn finish_admitted_local(
         Option<OwnerTurn>,
     ),
     preloaded_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    discord_message: Option<serenity::MessageId>,
 ) -> Result<IntakeExecution, Error> {
     intake_turn::handle_text_message(
         deps,
@@ -256,36 +261,13 @@ pub(super) async fn finish_admitted_local(
         request,
         queued,
         preloaded_uploads,
-        (false, discord_message),
+        false,
     )
     .await
 }
 
-/// Test seam: holds the next provider effect on `channel` until the returned sender fires.
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn hold_input_effect_for_tests(
-    channel: u64,
-) -> (
-    tokio::sync::oneshot::Receiver<std::thread::ThreadId>,
-    std::sync::mpsc::Sender<()>,
-) {
-    let (entered, at) = tokio::sync::oneshot::channel();
-    let (release, wait) = std::sync::mpsc::channel();
-    let probe = provider_dispatch::InputEffectProbe {
-        channel,
-        entered,
-        release: wait,
-        terminal_before_release: false,
-    };
-    *provider_dispatch::INPUT_EFFECT_PROBE.lock().unwrap() = Some(probe);
-    (at, release)
-}
-
 #[cfg(test)]
 mod session_strategy_lifecycle_tests;
-
-#[cfg(all(test, unix))]
-mod turn_mark_admission_tests;
 
 mod turn_context;
 use input_payload::TurnContext;

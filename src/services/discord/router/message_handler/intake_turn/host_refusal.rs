@@ -26,7 +26,11 @@ pub(super) async fn admitted_owner_uploads(
         )
         .await
         .filter(|refusal| {
-            agy_ready != Some(true) || !matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
+            agy_ready != Some(true)
+                || !matches!(
+                    refusal,
+                    HerdrRefusal::ProviderUnsupported { .. } | HerdrRefusal::HostUnconfigured
+                )
         })
     };
     let Some(refusal) = refusal else {

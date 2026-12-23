@@ -106,10 +106,6 @@ pub fn discord_uploads_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_uploads"))
 }
 
-pub fn discord_inflight_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_inflight"))
-}
-
 pub fn discord_restart_reports_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_restart_reports"))
 }
@@ -132,25 +128,6 @@ pub fn discord_pending_queue_root() -> Option<PathBuf> {
 /// dcserver restart mid-wait neither loses the turn nor resubmits the prompt.
 pub fn tui_direct_pending_start_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_tui_direct_pending_start"))
-}
-
-/// #3296: durable aborted-anchor markers for TUI-direct synthetic turn-starts
-/// that ABORTed after the input was already provider-submitted. The anchor
-/// keeps its `⏳`; the watcher terminal-commit drain flips it to `✅` when the
-/// prior owner covers it, and the placeholder sweeper flips it to `⚠` after
-/// the TTL when nothing did. See `tui_direct_abort_marker`.
-pub fn tui_direct_abort_marker_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_tui_direct_abort_marker"))
-}
-
-/// #3296 codex r2: durable terminal-commit tombstones for `(provider, tmux,
-/// channel)`. The tmux watcher's terminal-commit chokepoint records one BEFORE
-/// it clears the inflight row, so the aborted-anchor reconcilers can
-/// distinguish "the foreign row vanished because its owner committed" (`✅`)
-/// from a non-commit deletion (force-clear/stop/recovery → bounded `⚠`).
-/// Short-lived: the marker sweep GC's tombstones past the marker hard cap.
-pub fn tui_direct_commit_tombstone_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_tui_direct_commit_tombstone"))
 }
 
 /// #3003: durable retry store for orphaned status-panel-v2 message deletes that

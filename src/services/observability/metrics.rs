@@ -347,14 +347,6 @@ impl ObservabilityCounters {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// #2838: finalization cleared inflight while a non-empty `full_response`
-    /// had not been committed to Discord (the missing-answer vector).
-    pub fn record_relay_uncommitted_inflight_cleared(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .relay_uncommitted_inflight_cleared
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
     /// #5175: a terminal frame ended with no delivery owner (sink unacknowledged
     /// AND soft-terminal watcher authority denied).
     pub fn record_relay_terminal_authority_denied(&self, channel_id: u64, provider: &str) {
@@ -380,13 +372,6 @@ impl ObservabilityCounters {
     pub fn record_relay_read_source_switched(&self, channel_id: u64, provider: &str) {
         self.slot(channel_id, provider)
             .relay_read_source_switched
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// #2838: a turn began relay with `RelayOwnerKind::Unknown`.
-    pub fn record_relay_owner_unknown(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .relay_owner_unknown
             .fetch_add(1, Ordering::Relaxed);
     }
 
@@ -535,11 +520,6 @@ pub fn global() -> Arc<ObservabilityCounters> {
         .clone()
 }
 
-/// Convenience wrappers so call-sites don't have to pull `global()` each time.
-pub fn record_attempt(channel_id: u64, provider: &str) {
-    global().record_attempt(channel_id, provider);
-}
-
 pub fn record_watcher_replacement(channel_id: u64, provider: &str) {
     global().record_watcher_replacement(channel_id, provider);
 }
@@ -568,55 +548,6 @@ pub fn record_session_identity_conflict(
     kind: crate::db::dispatched_session_canonical_identity::SessionIdentityConflictKind,
 ) {
     global().record_session_identity_conflict(channel_id, provider, kind);
-}
-
-/// #2838: convenience wrapper for `ObservabilityCounters::record_relay_terminal_ack_timeout`.
-pub fn record_relay_terminal_ack_timeout(channel_id: u64, provider: &str) {
-    global().record_relay_terminal_ack_timeout(channel_id, provider);
-    super::emit::emit_relay_root_cause_counter(provider, channel_id, "relay_terminal_ack_timeout");
-}
-
-/// #5175: convenience wrapper for
-/// `ObservabilityCounters::record_relay_terminal_authority_denied`.
-///
-/// The AGGREGATE denial signal. #5941 gave it a threshold-1 alert row, which is
-/// safe only because its caller fires it on ADMITTED losses; the cause counter
-/// that used to ride along moved to [`record_relay_terminal_denial_cause`].
-pub fn record_relay_terminal_authority_denied(channel_id: u64, provider: &str) {
-    global().record_relay_terminal_authority_denied(channel_id, provider);
-    super::emit::emit_relay_root_cause_counter(
-        provider,
-        channel_id,
-        "relay_terminal_authority_denied",
-    );
-}
-
-/// #2838: convenience wrapper for `ObservabilityCounters::record_relay_uncommitted_inflight_cleared`.
-pub fn record_relay_uncommitted_inflight_cleared(channel_id: u64, provider: &str) {
-    global().record_relay_uncommitted_inflight_cleared(channel_id, provider);
-    super::emit::emit_relay_root_cause_counter(
-        provider,
-        channel_id,
-        "relay_uncommitted_inflight_cleared",
-    );
-}
-
-/// #2838: convenience wrapper for `ObservabilityCounters::record_relay_owner_unknown`.
-pub fn record_relay_owner_unknown(channel_id: u64, provider: &str) {
-    global().record_relay_owner_unknown(channel_id, provider);
-    super::emit::emit_relay_root_cause_counter(provider, channel_id, "relay_owner_unknown");
-}
-
-/// #5948: convenience wrapper for
-/// `ObservabilityCounters::record_relay_resend_suppressed`.
-///
-/// Emitting the root-cause counter — not just bumping the atomic — is what gives
-/// the suppression a consumer: the atomics reset on restart, while
-/// `observability_events` is the restart-safe stream the #3561 operator alert job
-/// reads (`RELAY_SIGNAL_DEFINITIONS`).
-pub fn record_relay_resend_suppressed(channel_id: u64, provider: &str) {
-    global().record_relay_resend_suppressed(channel_id, provider);
-    super::emit::emit_relay_root_cause_counter(provider, channel_id, "relay_resend_suppressed");
 }
 
 /// See `ObservabilityCounters::record_relay_stale_source_frame_dropped`.

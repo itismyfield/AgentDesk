@@ -25,8 +25,6 @@ use crate::services::tui_o::shadow::binding_reader::source_id_for;
 
 mod observation;
 pub use observation::observe_hook_at;
-#[cfg(unix)]
-pub use observation::{observe_claude_record_at, observe_codex_record_at};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostedSourcePin {
@@ -65,37 +63,6 @@ pub fn herdr_evidence(
         || matches!(record, Some(HostedRecord::Known(row)) if row.state != HostedState::Retired))
 }
 
-/// Reads the original file's binding history; a current binding cannot supply a missing origin.
-pub fn capture(
-    provider: &str,
-    logical: &str,
-    channel: u64,
-    path: &Path,
-    native_session: Option<&str>,
-) -> Option<HostedSourcePin> {
-    capture_native(provider, logical, channel, Some(path), native_session, None)
-}
-
-/// The provider's captured launch context disambiguates a source reused by a resume.
-pub(crate) fn capture_in_context(
-    provider: &str,
-    logical: &str,
-    channel: u64,
-    path: &Path,
-    native_session: Option<&str>,
-    context: &BindingContext,
-) -> Option<HostedSourcePin> {
-    context_matches(provider, logical, channel, context).then_some(())?;
-    capture_native(
-        provider,
-        logical,
-        channel,
-        Some(path),
-        native_session,
-        Some(&context.execution_nonce),
-    )
-}
-
 /// Locate a bound native transcript for the captured execution and selector.
 pub fn capture_session_in_context(
     channel: u64,
@@ -124,116 +91,6 @@ fn context_matches(provider: &str, logical: &str, channel: u64, context: &Bindin
         && context.owner_runtime_root == session_host::current_tmux_owner_marker()
         && binding_context::execution_context(provider, &context.execution_nonce).as_ref()
             == Ok(context)
-}
-
-/// Capture before a scanner opens the file; its immutable selector names the execution.
-pub fn scan_context_from_path(
-    provider: &str,
-    logical: &str,
-    channel: u64,
-    path: Option<&Path>,
-) -> Option<BindingContext> {
-    let path = path?;
-    let CapturedContext::Captured(context) =
-        HookBindingEnvelope::capture_from_env(provider, |key| {
-            (key == "AGENTDESK_BINDING_CONTEXT").then(|| path.as_os_str().to_owned())
-        })
-        .context
-    else {
-        return None;
-    };
-    context_current(provider, logical, channel, &context).then_some(*context)
-}
-
-fn context_current(provider: &str, logical: &str, channel: u64, context: &BindingContext) -> bool {
-    session_host::with_tmux_source_authority(logical, |_| {
-        context_matches(provider, logical, channel, context)
-            && binding_context::observe_spawn_nonce_marker(logical)
-                == SpawnNonceMarker::Known(context.execution_nonce.clone())
-    })
-}
-
-/// A scanner's record must belong to its captured execution, even if older history is missing.
-pub fn capture_scanned(
-    provider: &str,
-    logical: &str,
-    channel: u64,
-    path: &Path,
-    context: Option<&BindingContext>,
-    record_created_at: Option<chrono::DateTime<chrono::Utc>>,
-) -> Option<HostedSourcePin> {
-    let Some(context) = context else {
-        return capture(provider, logical, channel, path, None);
-    };
-    context_current(provider, logical, channel, context).then_some(())?;
-    let pin = capture_in_context(provider, logical, channel, path, None, context)?;
-    let Some(created) = record_created_at else {
-        static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            tracing::warn!(
-                event = "hosted_source_scanned_record_untimed",
-                provider,
-                channel_id = channel,
-                path = %path.display(),
-                execution_nonce = %context.execution_nonce,
-                "a scanned source record has no native creation time"
-            );
-        }
-        return None;
-    };
-    if created < context.created_at {
-        return None;
-    }
-    Some(pin)
-}
-
-pub fn claude_record_created_at(path: &Path, start: u64) -> Option<chrono::DateTime<chrono::Utc>> {
-    use std::io::{BufRead, Seek, SeekFrom};
-    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut line = String::new();
-    file.read_line(&mut line).ok()?;
-    let row: serde_json::Value = serde_json::from_str(&line).ok()?;
-    chrono::DateTime::parse_from_rfc3339(row.get("timestamp")?.as_str()?)
-        .ok()
-        .map(|at| at.with_timezone(&chrono::Utc))
-}
-
-/// Rechecks the execution already carried by a source; it never chooses a newer execution.
-pub fn validate(pin: &HostedSourcePin) -> bool {
-    capture_native(
-        &pin.provider,
-        &pin.logical_key,
-        pin.channel_id,
-        Some(&pin.source.path),
-        Some(&pin.source.session_id),
-        Some(&pin.execution_nonce),
-    )
-    .is_some_and(|mut observed| {
-        // Host evidence belongs to the original capture, not a later source validation.
-        observed.hosted_admission_required = pin.hosted_admission_required;
-        observed == *pin
-    })
-}
-
-/// An exact saved episode supplies the original native session and execution nonce.
-pub fn restore(
-    provider: &str,
-    logical: &str,
-    channel: u64,
-    captured_source: &(String, u64),
-    (native_session, execution_nonce): (&str, &str),
-) -> Option<HostedSourcePin> {
-    let path = Path::new(&captured_source.0);
-    (std::fs::metadata(path).ok()?.len() >= captured_source.1).then_some(())?;
-    capture_native(
-        provider,
-        logical,
-        channel,
-        Some(path),
-        Some(native_session),
-        Some(execution_nonce),
-    )
 }
 
 fn capture_native(

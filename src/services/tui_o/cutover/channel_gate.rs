@@ -4,7 +4,7 @@ use tokio::time::Instant as Deadline;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::{
     alarm::AlarmRouter,
-    channel_policy::{self, BodyClaimed, BootChannels, ClaimReason, LegacySend, SendStage},
+    channel_policy::{self, BodyClaimed, BootChannels, ClaimReason},
     writer::WriterAlarm,
 };
 
@@ -38,8 +38,6 @@ enum Use {
     Peek,
 }
 
-/// The raw claim behind [`claim_then_send`]: a pending adoption is released to Legacy, whose send
-/// stays counted until the answer's guard drops. Callers outside it are pinned in the census.
 #[track_caller]
 pub fn o_owns_tui_output_for_channel_reserving(
     channel_id: u64,
@@ -75,26 +73,11 @@ pub fn peek_o_owns_tui_output_for_channel(
     BodyClaim::new(channel_id, kind).peek()
 }
 
-/// Observe capture eligibility without raising a writer alarm when no body is offered.
-#[cfg(unix)]
-pub fn peek_o_owns_tui_output_for_channel_quiet(
-    channel_id: u64,
-    kind: Option<RuntimeHandoffKind>,
-) -> Result<bool, IdentityError> {
-    super::test_override::with_channels(|snapshot| {
-        BodyClaim::new(channel_id, kind).quiet_peek(snapshot)
-    })
-    .map(|peeked| peeked.owned)
-}
-
 /// Where a Legacy body goes, with how the destination's runtime kind is found.
 #[derive(Clone, Copy)]
 pub struct BodyClaim<'a> {
     channel_id: u64,
     kind: KindOf<'a>,
-    direct: bool,
-    nonce: Option<[u8; 32]>,
-    reserved: bool,
     origin: &'static std::panic::Location<'static>,
 }
 
@@ -111,9 +94,6 @@ impl<'a> BodyClaim<'a> {
         Self {
             channel_id,
             kind,
-            direct: true,
-            nonce: None,
-            reserved: false,
             origin: std::panic::Location::caller(),
         }
     }
@@ -124,38 +104,12 @@ impl<'a> BodyClaim<'a> {
         Self {
             channel_id,
             kind,
-            direct: true,
-            nonce: None,
-            reserved: false,
             origin: std::panic::Location::caller(),
         }
     }
 
-    pub fn for_turn(self, nonce: Option<&str>) -> Self {
-        Self {
-            nonce: nonce.map(channel_policy::first_nonce_id),
-            ..self
-        }
-    }
-
-    /// Pin a row's reserved launch before dropping the row used to create this offer.
-    pub fn for_tmux_session(self, session: Option<&str>) -> Self {
-        let reserved = session
-            .is_some_and(|session| super::claude_thread::holds_tmux_body(self.channel_id, session));
-        Self { reserved, ..self }
-    }
-
     pub fn peek(self) -> Result<bool, IdentityError> {
         self.judge(Use::Peek).map(|claimed| claimed.owned)
-    }
-
-    pub fn peek_o_owns_tui_output_for_channel(self) -> Result<bool, IdentityError> {
-        self.peek()
-    }
-
-    /// A caller without a direct gateway; see [`o_keeps_body`].
-    pub fn direct(self, direct: bool) -> Self {
-        Self { direct, ..self }
     }
 
     /// Resolve the execution kind with the same evidence used for the ownership claim.
@@ -191,197 +145,6 @@ impl<'a> BodyClaim<'a> {
             result
         })
     }
-
-    fn claim(self) -> Result<BodyClaimed, IdentityError> {
-        let claimed = self.judge(Use::Body)?;
-        let owned = o_keeps_body(self.channel_id, claimed.owned, self.direct);
-        Ok(BodyClaimed { owned, ..claimed })
-    }
-}
-
-/// An owned channel's body is O's whatever the caller's gateway. A caller without a direct one
-/// alarms the channel when this process's writer is not taking it, as that body waits for O.
-pub fn o_keeps_body(channel_id: u64, owned: bool, direct: bool) -> bool {
-    if owned && !direct && !super::intake_route::accepts(channel_id) {
-        let detail = "writer is not taking a body from a caller without a direct gateway".into();
-        let alarm = WriterAlarm::Halted { detail };
-        AlarmRouter::for_process(None, None).raise_at(channel_id, &alarm, Instant::now());
-    }
-    owned
-}
-
-/// What became of a body offered to [`claim_then_send`].
-#[derive(Debug, PartialEq, Eq)]
-pub enum BodySend<T> {
-    /// O owns the channel, so nothing was sent.
-    OwnedByO,
-    Sent(T),
-}
-
-impl<T> BodySend<Result<T, String>> {
-    /// The send's own result, with O owning the channel or a held identity as a failed send.
-    pub fn flatten(sent: Result<Self, IdentityError>) -> Result<T, String> {
-        match sent {
-            Ok(Self::Sent(result)) => result,
-            Ok(Self::OwnedByO) => Err("O owns this channel's body".to_string()),
-            Err(error) => Err(format!("TUI output identity held: {error}")),
-        }
-    }
-}
-
-/// The one place a Legacy body ends a pending adoption: claim, then send at once unless O owns
-/// the channel. Callers settle guards and no-ops on a peek first; `None` sends without a claim.
-/// The claimed send stays counted until `send` completes.
-pub async fn claim_then_send<T, F: std::future::Future<Output = T>>(
-    claim: Option<BodyClaim<'_>>,
-    send: impl FnOnce() -> F,
-) -> Result<BodySend<T>, IdentityError> {
-    let (sent, held) = claim_then_send_held(claim, send).await?;
-    if let Some(held) = &held {
-        held.reached(SendStage::SentUnsettled);
-    }
-    Ok(sent)
-}
-
-/// [`claim_then_send`] for a body sent in more than one step: the claimed send is handed back
-/// so the caller keeps it counted until its last step is done.
-pub(crate) async fn claim_then_send_held<T, F: std::future::Future<Output = T>>(
-    claim: Option<BodyClaim<'_>>,
-    send: impl FnOnce() -> F,
-) -> Result<(BodySend<T>, Option<LegacySend>), IdentityError> {
-    if let Some(claim) = claim {
-        super::wait_codex_first_id(claim.channel_id, claim.nonce).await;
-    }
-    let claimed = reserve_body(claim)?;
-    if claimed.owned {
-        return Ok((BodySend::OwnedByO, None));
-    }
-    Ok((BodySend::Sent(send().await), claimed.send))
-}
-
-#[derive(Clone, Copy)]
-pub enum BodySite {
-    WatcherTerminal,
-    WatcherDirectFallback,
-    WatcherReplace,
-    WatcherPostFallback,
-    WatcherShortController,
-    WatcherLongController,
-    WatcherLongChunks,
-    WatcherStreaming,
-    WatcherProviderGuard,
-    FooterInitial,
-    FooterStrip,
-    FooterRefresh,
-    StandbyRelay,
-    BridgeTerminal,
-    BridgeShortController,
-    BridgeLongController,
-    BridgeLongChunks,
-    BridgePinnedTerminal,
-    BridgeCancelled,
-    BridgeForeignTerminal,
-    BridgeStreaming,
-    BridgeRollover,
-    BridgeRolloverRestore,
-    BridgeBlockedRollover,
-    BridgeHeadless,
-    OutputController,
-    RecoveryNotice,
-    RecoveryController,
-    RecoveredTerminal,
-    RecoveryChunks,
-    HealthRecovery,
-    RestartHandoff,
-    RestartAnchor,
-    SessionSink,
-    SessionShortController,
-    SessionChunks,
-    SessionTaskResponse,
-    TaskResponse,
-    WatcherTaskResponse,
-}
-
-pub struct BodyTransport {
-    _send: Option<LegacySend>,
-}
-
-impl BodyTransport {
-    /// The holder's report of how far its claimed send got; an unclaimed transport has none.
-    pub fn reached(&self, stage: SendStage) {
-        if let Some(send) = &self._send {
-            send.reached(stage);
-        }
-    }
-}
-
-pub async fn claim_then_send_at<T, F: std::future::Future<Output = T>>(
-    site: BodySite,
-    claim: Option<BodyClaim<'_>>,
-    send: impl FnOnce() -> F,
-) -> Result<BodySend<T>, IdentityError> {
-    let (sent, context) = claim_then_send_held_at(site, claim, send).await?;
-    context.reached(SendStage::SentUnsettled);
-    Ok(sent)
-}
-
-pub async fn claim_then_send_held_at<T, F: std::future::Future<Output = T>>(
-    _: BodySite,
-    claim: Option<BodyClaim<'_>>,
-    send: impl FnOnce() -> F,
-) -> Result<(BodySend<T>, BodyTransport), IdentityError> {
-    if let Some(claim) = claim {
-        super::wait_codex_first_id(claim.channel_id, claim.nonce).await;
-    }
-    let claimed = reserve_body(claim)?;
-    let context = BodyTransport {
-        _send: claimed.send,
-    };
-    if claimed.owned {
-        return Ok((BodySend::OwnedByO, context));
-    }
-    let sent = send().await;
-    Ok((BodySend::Sent(sent), context))
-}
-
-fn reserve_body(claim: Option<BodyClaim<'_>>) -> Result<BodyClaimed, IdentityError> {
-    let Some(claim) = claim else {
-        return Ok(legacy(ClaimReason::NoClaim));
-    };
-    let claimed = claim.claim()?;
-    #[cfg(any(test, feature = "test-support"))]
-    CLAIMS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push((claim.channel_id, claimed.owned));
-    Ok(claimed)
-}
-
-/// For a stuck report: the Legacy send counters and oldest open send of the adoption a body
-/// claim on `channel_id` counts against; none when no adoption is selected for it.
-pub fn legacy_sends_report(channel_id: u64) -> Option<String> {
-    super::test_override::with_channels(|snapshot| {
-        let snapshot = snapshot?;
-        let candidate = snapshot
-            .unresolved_child(channel_id)
-            .or_else(|| Some(snapshot.child(channel_id)?.ok()?.candidate))
-            .or_else(|| snapshot.candidate(channel_id).cloned())?;
-        Some(candidate.sends_report())
-    })
-}
-
-/// Test builds: every body claim this process judged, with whether O took the body.
-#[cfg(any(test, feature = "test-support"))]
-static CLAIMS: std::sync::Mutex<Vec<(u64, bool)>> = std::sync::Mutex::new(Vec::new());
-
-/// The body claims judged for `channel` so far, true where O took the body.
-#[cfg(any(test, feature = "test-support"))]
-pub fn claims_judged(channel: u64) -> Vec<bool> {
-    let claims = CLAIMS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let judged = claims.iter().filter(|(c, _)| *c == channel);
-    judged.map(|(_, owned)| *owned).collect()
 }
 
 fn session_kind(channel: u64, session: Option<&str>) -> Option<RuntimeHandoffKind> {
@@ -515,11 +278,11 @@ fn decide_with_snapshot(
         }
     };
     let fenced = |candidate: &channel_policy::Candidate, parent: Option<u64>| {
-        let fence = (matches!(usage, Use::Body) && (parent.is_some() || claim.reserved))
+        let fence = (matches!(usage, Use::Body) && parent.is_some())
             .then(|| candidate.lock_thread_body());
         if fence.is_some()
             && !candidate.peek().owned()
-            && (claim.reserved || super::claude_thread::resume_fenced(channel_id, session, parent))
+            && super::claude_thread::resume_fenced(channel_id, session, parent)
         {
             return Err(IdentityError::ChildDeliveryHeld);
         }
@@ -534,9 +297,8 @@ fn decide_with_snapshot(
         None => {
             // Membership comes before runtime lookup so unrelated Legacy channels stay independent.
             if !snapshot.channels().contains(&channel_id)
-                && (claim.reserved
-                    || (session.is_some()
-                        && super::claude_thread::holds_body(snapshot, channel_id, session)))
+                && session.is_some()
+                && super::claude_thread::holds_body(snapshot, channel_id, session)
             {
                 return Err(IdentityError::ChildDeliveryHeld);
             }
@@ -550,7 +312,7 @@ fn decide_with_snapshot(
     if expected == Some(RuntimeHandoffKind::ClaudeTui)
         && let Some(child) = child.as_ref()
         && !child.candidate.peek().owned()
-        && (claim.reserved || super::claude_thread::holds_body(snapshot, channel_id, session))
+        && super::claude_thread::holds_body(snapshot, channel_id, session)
     {
         return Err(IdentityError::ChildDeliveryHeld);
     }

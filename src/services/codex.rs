@@ -1,14 +1,9 @@
-mod command_streaming;
 mod effort;
 pub(crate) mod fresh_start;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "codex/actual_submit_tests/source_io_tests.rs"]
 pub mod source_io;
 use crate::services::process::reaping::CommandReapExt;
-mod direct_reader;
-#[cfg(any(test, feature = "test-support"))]
-pub use command_streaming::execute_command_streaming_with_launch;
-pub use command_streaming::{CommandStreamingRequest, execute_command_streaming_request};
 #[cfg(unix)]
 pub mod herdr_turn;
 #[cfg(test)]
@@ -49,39 +44,6 @@ use crate::services::provider::{
     CancelToken, ProviderKind, cancel_requested, is_readonly_tool_policy, register_child_pid,
     spawn_cancel_watchdog,
 };
-pub const CODEX_BACKGROUND_TASK_NOTIFICATION_ID: &str = "codex-background-event";
-pub const CODEX_BACKGROUND_TASK_NOTIFICATION_STATUS: &str = "completed";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CodexRuntimeKind {
-    DirectHeadless,
-    SimpleHeadless,
-}
-
-impl CodexRuntimeKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::DirectHeadless => "direct-headless",
-            Self::SimpleHeadless => "simple-headless",
-        }
-    }
-
-    fn uses_codex_exec_json(self) -> bool {
-        match self {
-            Self::DirectHeadless | Self::SimpleHeadless => true,
-        }
-    }
-}
-
-fn log_codex_runtime_kind(entrypoint: &'static str, runtime_kind: CodexRuntimeKind) {
-    tracing::info!(
-        provider = "codex",
-        runtime_kind = runtime_kind.as_str(),
-        uses_codex_exec_json = runtime_kind.uses_codex_exec_json(),
-        entrypoint,
-        "codex runtime kind selected"
-    );
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodexLaunchOptions {
@@ -533,9 +495,12 @@ pub fn execute_command_simple_cancellable(
             false,
         );
     session_selection.log_start("codex.execute_command_simple");
-    log_codex_runtime_kind(
-        "codex.execute_command_simple",
-        CodexRuntimeKind::SimpleHeadless,
+    tracing::info!(
+        provider = "codex",
+        runtime_kind = "simple-headless",
+        uses_codex_exec_json = true,
+        entrypoint = "codex.execute_command_simple",
+        "codex runtime kind selected"
     );
 
     let resolution = resolve_codex_binary();
@@ -616,41 +581,6 @@ pub fn execute_command_simple_cancellable(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[allow(clippy::too_many_arguments)]
-pub fn execute_command_streaming(
-    prompt: &str,
-    session_id: Option<&str>,
-    working_dir: &str,
-    sender: Sender<StreamMessage>,
-    system_prompt: Option<&str>,
-    allowed_tools: Option<&[String]>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: Option<&str>,
-    report_channel_id: Option<u64>,
-    report_provider: Option<ProviderKind>,
-    model: Option<&str>,
-    fast_mode_enabled: Option<bool>,
-    compact_token_limit: Option<u64>,
-) -> Result<(), String> {
-    execute_command_streaming_request(CommandStreamingRequest {
-        prompt,
-        session_id,
-        working_dir,
-        sender,
-        system_prompt,
-        allowed_tools,
-        cancel_token,
-        tmux_session_name,
-        report_channel_id,
-        report_provider,
-        model,
-        fast_mode_enabled,
-        effort: None,
-        compact_token_limit,
-    })
-}
-
 pub fn compose_codex_developer_instructions(
     system_prompt: Option<&str>,
     _allowed_tools: Option<&[String]>,
@@ -665,363 +595,6 @@ pub fn compose_codex_developer_instructions(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute_streaming_direct(
-    prompt: &str,
-    session_id: Option<&str>,
-    model: Option<&str>,
-    fast_mode_enabled: Option<bool>,
-    effort: Option<&str>,
-    working_dir: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    report_channel_id: Option<u64>,
-    report_provider: Option<ProviderKind>,
-    developer_instructions: Option<&str>,
-    readonly_mode: bool,
-    compact_token_limit: Option<u64>,
-) -> Result<(), String> {
-    let tap =
-        crate::services::discord::replay_policy::live::RawTap::for_codex(cancel_token.as_deref());
-    let resolution = resolve_codex_binary();
-    let codex_bin = resolution
-        .resolved_path
-        .clone()
-        .ok_or_else(|| "Codex CLI not found".to_string())?;
-    let args = build_codex_exec_args(
-        &CodexLaunchOptions::new(prompt)
-            .with_resume_session_id(session_id)
-            .with_developer_instructions(developer_instructions)
-            .with_model(model)
-            .with_reasoning_effort(effort::resolve(effort, Some("high")).as_deref())
-            .with_compact_token_limit(compact_token_limit)
-            .with_readonly_mode(readonly_mode)
-            .with_fast_mode_enabled(fast_mode_enabled)
-            .with_cwd(Some(working_dir)),
-    );
-
-    let mut command = Command::new(&codex_bin);
-    crate::services::platform::apply_binary_resolution(&mut command, &resolution);
-    command
-        .args(&args)
-        .current_dir(working_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(channel_id) = report_channel_id {
-        command.env(RESTART_REPORT_CHANNEL_ENV, channel_id.to_string());
-    }
-    if let Some(provider) = report_provider {
-        command.env(RESTART_REPORT_PROVIDER_ENV, provider.as_str());
-    }
-    let overlay = crate::services::discord::org_schema::spawn_auth_overlay(
-        ProviderKind::Codex,
-        report_channel_id,
-    )?;
-    crate::services::provider_auth_profile::apply_overlay_to_command(&mut command, &overlay)?;
-    crate::services::process::configure_child_process_group(&mut command);
-
-    let mut child = command
-        .spawn_reaping()
-        .map_err(|e| format!("Failed to start Codex: {}", e))?;
-
-    register_child_pid(cancel_token.as_deref(), child.id());
-    child.track_cancel_token(cancel_token.as_ref());
-    let _cancel_watchdog = spawn_cancel_watchdog(cancel_token.clone(), "codex-direct-stream");
-    if cancel_requested(cancel_token.as_deref()) {
-        kill_child_tree(&mut child);
-        let _ = child.wait();
-        return Ok(());
-    }
-
-    direct_reader::read(child, sender, session_id, tap, |child| {
-        if cancel_requested(cancel_token.as_deref()) {
-            kill_child_tree(child);
-            true
-        } else {
-            false
-        }
-    })
-}
-
-fn normalize_codex_mcp_segment(value: &str) -> Option<String> {
-    let normalized = value
-        .trim()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join("_");
-    if normalized.is_empty() {
-        None
-    } else {
-        Some(normalized)
-    }
-}
-
-fn codex_mcp_invocation(json: &Value) -> Option<&Value> {
-    json.get("invocation")
-        .or_else(|| json.get("item").and_then(|item| item.get("invocation")))
-}
-
-fn codex_mcp_tool_name(invocation: &Value) -> Option<String> {
-    let server = invocation.get("server").and_then(Value::as_str)?;
-    let tool = invocation.get("tool").and_then(Value::as_str)?;
-    Some(format!(
-        "mcp__{}__{}",
-        normalize_codex_mcp_segment(server)?,
-        normalize_codex_mcp_segment(tool)?,
-    ))
-}
-
-fn codex_mcp_arguments(invocation: &Value) -> String {
-    match invocation.get("arguments") {
-        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
-            .ok()
-            .and_then(|value| serde_json::to_string(&value).ok())
-            .unwrap_or_else(|| Value::String(text.clone()).to_string()),
-        Some(value) => serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string()),
-        None => "{}".to_string(),
-    }
-}
-
-fn codex_mcp_error_text(value: &Value) -> String {
-    value
-        .as_str()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default())
-}
-
-fn codex_mcp_payload_content(payload: &Value) -> String {
-    if let Some(structured) = payload
-        .get("structuredContent")
-        .or_else(|| payload.get("structured_content"))
-        .filter(|value| !value.is_null())
-    {
-        return serde_json::to_string(structured).unwrap_or_default();
-    }
-
-    if let Some(content_items) = payload.get("content").and_then(Value::as_array) {
-        let text_items = content_items
-            .iter()
-            .filter_map(|item| item.get("text").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-
-        if text_items.len() == 1 && serde_json::from_str::<Value>(&text_items[0]).is_ok() {
-            return text_items[0].clone();
-        }
-        if !text_items.is_empty() {
-            return text_items.join("\n\n");
-        }
-        if !content_items.is_empty() {
-            return serde_json::to_string(content_items).unwrap_or_default();
-        }
-    }
-
-    serde_json::to_string(payload).unwrap_or_default()
-}
-
-fn codex_mcp_result(result: &Value) -> (String, bool) {
-    if let Some(error) = result.get("Err").or_else(|| result.get("err")) {
-        return (codex_mcp_error_text(error), true);
-    }
-
-    let payload = result
-        .get("Ok")
-        .or_else(|| result.get("ok"))
-        .unwrap_or(result);
-    let is_error = payload
-        .get("isError")
-        .or_else(|| payload.get("is_error"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    (codex_mcp_payload_content(payload), is_error)
-}
-
-pub fn codex_background_event_summary(json: &Value) -> Option<&str> {
-    if json.get("type").and_then(Value::as_str) != Some("background_event") {
-        return None;
-    }
-
-    json.get("message")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|message| !message.is_empty())
-}
-
-fn handle_codex_json_line(
-    line: &str,
-    sender: &Sender<StreamMessage>,
-    current_thread_id: &mut Option<String>,
-    final_text: &mut String,
-    started_at: std::time::Instant,
-) -> Result<Option<bool>, String> {
-    if line.trim().is_empty() {
-        return Ok(None);
-    }
-
-    let json = serde_json::from_str::<Value>(line)
-        .map_err(|e| format!("Failed to parse Codex JSON: {}", e))?;
-
-    match json.get("type").and_then(|v| v.as_str()).unwrap_or("") {
-        "thread.started" => {
-            if let Some(thread_id) = json.get("thread_id").and_then(|v| v.as_str()) {
-                *current_thread_id = Some(thread_id.to_string());
-                let _ = sender.send(StreamMessage::Init {
-                    session_id: thread_id.to_string(),
-                    raw_session_id: None,
-                });
-            }
-        }
-        "item.started" => {
-            if let Some(item) = json.get("item") {
-                match item.get("type").and_then(|v| v.as_str()).unwrap_or("") {
-                    "command_execution" => {
-                        let command = item.get("command").and_then(|v| v.as_str()).unwrap_or("");
-                        let input = serde_json::json!({ "command": command }).to_string();
-                        let tool_use_id =
-                            item.get("id").and_then(|v| v.as_str()).map(str::to_string);
-                        let _ = sender.send(StreamMessage::ToolUse {
-                            name: "Bash".to_string(),
-                            input,
-                            tool_use_id,
-                        });
-                    }
-                    "reasoning" => {
-                        let _ = sender.send(StreamMessage::redacted_thinking());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "mcp_tool_call_begin" => {
-            if let Some(invocation) = codex_mcp_invocation(&json)
-                && let Some(name) = codex_mcp_tool_name(invocation)
-            {
-                let tool_use_id = json
-                    .get("call_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                let _ = sender.send(StreamMessage::ToolUse {
-                    name,
-                    input: codex_mcp_arguments(invocation),
-                    tool_use_id,
-                });
-            }
-        }
-        "mcp_tool_call_end" => {
-            let (content, is_error) = codex_mcp_result(json.get("result").unwrap_or(&Value::Null));
-            let tool_use_id = json
-                .get("call_id")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let _ = sender.send(StreamMessage::ToolResult {
-                content,
-                is_error,
-                tool_use_id,
-            });
-        }
-        "background_event" => {
-            if let Some(summary) = codex_background_event_summary(&json) {
-                let _ = sender.send(StreamMessage::TaskNotification {
-                    task_id: CODEX_BACKGROUND_TASK_NOTIFICATION_ID.to_string(),
-                    tool_use_id: None,
-                    status: CODEX_BACKGROUND_TASK_NOTIFICATION_STATUS.to_string(),
-                    summary: summary.to_string(),
-                    kind: crate::services::agent_protocol::TaskNotificationKind::Background,
-                });
-            }
-        }
-        "item.completed" => {
-            if let Some(item) = json.get("item") {
-                match item.get("type").and_then(|v| v.as_str()).unwrap_or("") {
-                    "agent_message" => {
-                        let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                        if !text.is_empty() {
-                            // #3431: each codex `agent_message` is a COMPLETE block
-                            // (item.completed, never a mid-token delta), so a second+
-                            // message must carry the SAME `\n\n` paragraph separator
-                            // that `final_text` uses — otherwise the bridge consumer
-                            // (`full_response.push_str`) butts two messages together
-                            // (`완료했습니다.#3089`). Mirror the separator into the
-                            // streamed `Text` so the relayed body matches `final_text`.
-                            let separated = if final_text.is_empty() {
-                                text.to_string()
-                            } else {
-                                final_text.push_str("\n\n");
-                                format!("\n\n{text}")
-                            };
-                            final_text.push_str(text);
-                            let _ = sender.send(StreamMessage::Text { content: separated });
-                        }
-                    }
-                    "command_execution" => {
-                        let content = item
-                            .get("aggregated_output")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let is_error = item
-                            .get("exit_code")
-                            .and_then(|v| v.as_i64())
-                            .map(|code| code != 0)
-                            .unwrap_or(false);
-                        let tool_use_id =
-                            item.get("id").and_then(|v| v.as_str()).map(str::to_string);
-                        let _ = sender.send(StreamMessage::ToolResult {
-                            content,
-                            is_error,
-                            tool_use_id,
-                        });
-                    }
-                    "reasoning" => {
-                        let _ = sender.send(StreamMessage::redacted_thinking());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "turn.completed" => {
-            let usage = json.get("usage").cloned().unwrap_or_default();
-            let input_tokens = usage.get("input_tokens").and_then(|v| v.as_u64());
-            let output_tokens = usage.get("output_tokens").and_then(|v| v.as_u64());
-            let _ = sender.send(StreamMessage::StatusUpdate {
-                model: Some("codex".to_string()),
-                cost_usd: None,
-                total_cost_usd: None,
-                duration_ms: Some(started_at.elapsed().as_millis() as u64),
-                num_turns: None,
-                input_tokens,
-                cache_create_tokens: None,
-                cache_read_tokens: None,
-                output_tokens,
-            });
-            let _ = sender.send(StreamMessage::Done {
-                result: final_text.clone(),
-                session_id: current_thread_id.clone(),
-            });
-            return Ok(Some(true));
-        }
-        "error" => {
-            let message = json
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Unknown Codex error");
-            let _ = sender.send(StreamMessage::Error {
-                message: message.to_string(),
-                stdout: String::new(),
-                stderr: String::new(),
-                exit_code: None,
-            });
-            return Ok(Some(true));
-        }
-        _ => {}
-    }
-
-    Ok(Some(false))
-}
-
 #[cfg(test)]
 mod tui_hosting_tests {
     #[cfg(unix)]
@@ -1033,7 +606,7 @@ mod tui_hosting_tests {
     }
 
     use super::{
-        CodexLaunchOptions, CodexRuntimeKind, append_codex_config_overrides, build_codex_tui_args,
+        CodexLaunchOptions, append_codex_config_overrides, build_codex_tui_args,
         codex_resume_help_mentions_hook_trust_bypass,
     };
 
@@ -1148,87 +721,6 @@ mod tui_hosting_tests {
             .position(|arg| arg == "--")
             .expect("expected prompt delimiter");
         assert!(override_index < delimiter_index);
-    }
-
-    #[test]
-    fn codex_runtime_kind_records_exec_json_policy() {
-        assert!(CodexRuntimeKind::DirectHeadless.uses_codex_exec_json());
-        assert!(CodexRuntimeKind::SimpleHeadless.uses_codex_exec_json());
-    }
-
-    #[test]
-    fn managed_non_tui_request_is_refused_before_any_launch() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let result = super::execute_command_streaming(
-            "prompt",
-            None,
-            "/missing/codex-managed-refusal",
-            tx,
-            None,
-            None,
-            None,
-            Some("adk-codex-managed-refusal"),
-            Some(584_534),
-            None,
-            None,
-            None,
-            None,
-        );
-        let error = result.unwrap_err();
-        assert!(error.contains("require a configured Herdr host"), "{error}");
-        assert!(rx.try_iter().next().is_none());
-    }
-}
-
-#[cfg(test)]
-mod relay_separator_tests {
-    use super::handle_codex_json_line;
-    use crate::services::agent_protocol::StreamMessage;
-
-    fn agent_message_line(text: &str) -> String {
-        format!(r#"{{"type":"item.completed","item":{{"type":"agent_message","text":"{text}"}}}}"#)
-    }
-
-    #[test]
-    fn codex_second_agent_message_carries_paragraph_separator_3431() {
-        // #3431: the bridge accumulates streamed `Text` via `push_str` with NO
-        // separator, so a 2nd+ codex agent_message must itself carry the `\n\n`
-        // paragraph separator that `final_text` uses — otherwise two complete
-        // messages butt together in the relayed body (`완료했습니다.#3089`). The
-        // FIRST message emits raw text (no leading separator); the SECOND carries
-        // a `\n\n` prefix. `final_text` keeps its own joined form unchanged.
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut thread_id = None;
-        let mut final_text = String::new();
-        let started = std::time::Instant::now();
-
-        handle_codex_json_line(
-            &agent_message_line("first"),
-            &tx,
-            &mut thread_id,
-            &mut final_text,
-            started,
-        )
-        .unwrap();
-        handle_codex_json_line(
-            &agent_message_line("second"),
-            &tx,
-            &mut thread_id,
-            &mut final_text,
-            started,
-        )
-        .unwrap();
-        drop(tx);
-
-        let texts: Vec<String> = rx
-            .iter()
-            .filter_map(|m| match m {
-                StreamMessage::Text { content } => Some(content),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts, vec!["first".to_string(), "\n\nsecond".to_string()]);
-        assert_eq!(final_text, "first\n\nsecond");
     }
 }
 

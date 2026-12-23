@@ -207,9 +207,6 @@ impl HostIo for HttpIo {
     async fn intake_busy(&self, c: u64) -> bool {
         self.base.intake_busy(c).await
     }
-    fn relaying(&self, c: u64) -> bool {
-        self.base.relaying(c)
-    }
 }
 impl Fixture {
     pub async fn new(root: &Path) -> Self {

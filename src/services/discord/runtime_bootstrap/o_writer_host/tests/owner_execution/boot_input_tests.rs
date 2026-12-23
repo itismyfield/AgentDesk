@@ -79,9 +79,6 @@ impl<I: HostIo> HostIo for Paused<I> {
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.io.intake_busy(channel)
     }
-    fn relaying(&self, channel: u64) -> bool {
-        self.io.relaying(channel)
-    }
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         self.io.adopted(channel, provider);
     }

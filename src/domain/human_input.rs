@@ -51,7 +51,6 @@ pub const TURN_ACTIVITY_UNKNOWN: &str = "turn_activity_unknown";
 /// What keeps a start off a channel whose mailbox may be free.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExternalHold {
-    Row,
     Busy,
     Unknown,
 }
@@ -59,7 +58,7 @@ pub enum ExternalHold {
 impl ExternalHold {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::Row | Self::Busy => EXTERNAL_TURN_ACTIVE,
+            Self::Busy => EXTERNAL_TURN_ACTIVE,
             Self::Unknown => TURN_ACTIVITY_UNKNOWN,
         }
     }
@@ -87,7 +86,6 @@ mod tests {
     #[test]
     fn external_hold_reasons_are_stable() {
         for (hold, name, reason) in [
-            (ExternalHold::Row, "Row", "external_turn_active"),
             (ExternalHold::Busy, "Busy", "external_turn_active"),
             (ExternalHold::Unknown, "Unknown", "turn_activity_unknown"),
         ] {

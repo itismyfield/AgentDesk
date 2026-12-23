@@ -7,13 +7,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
     let _guard = super::super::test_runtime_lock();
     super::super::reset_for_tests();
 
-    emit_turn_started(
-        "Codex",
-        42,
-        Some("dispatch-started"),
-        Some("session-started"),
-        Some("turn-started"),
-    );
     emit_turn_finished_with_dispatch_kind(
         "Codex",
         42,
@@ -42,15 +35,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
             Some(false),
             true,
         ),
-    );
-    emit_inflight_lifecycle_event(
-        "Codex",
-        42,
-        Some("dispatch-inflight"),
-        Some("session-inflight"),
-        Some("turn-inflight"),
-        "delegated_to_watcher",
-        json!({"owner": "watcher"}),
     );
     assert!(!record_invariant_check(
         false,
@@ -89,11 +73,9 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
     before_observe();
     let events = crate::services::observability::events::test_capture::snapshot();
     for expected in [
-        "turn_started",
         "turn_finished",
         "watcher_replaced",
         "turn_cancelled",
-        "inflight_lifecycle",
         "invariant_violation",
         "intake_placeholder_post_failed",
         "agent_quality_event",
@@ -210,44 +192,4 @@ pub fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
     assert_eq!(logs[2].severity, InvariantSeverity::Debug);
     assert_eq!(logs[2].invariant, "debug_route_4422");
     assert_eq!(logs[2].rendered_message, "[invariant] guarded rewind");
-}
-
-pub const ROOT_CAUSE_ACTIONS: [fn(u64, &str); 3] = [
-    metrics::record_relay_terminal_ack_timeout,
-    metrics::record_relay_uncommitted_inflight_cleared,
-    metrics::record_relay_owner_unknown,
-];
-
-pub fn relay_root_cause_metric_wrappers_record_persistent_events_scenario(
-    actions: &[fn(u64, &str)],
-    before_observe: impl FnOnce(),
-) {
-    let _guard = super::super::test_runtime_lock();
-    super::super::reset_for_tests();
-
-    for action in actions {
-        action(77, "Codex");
-    }
-
-    before_observe();
-    let events = crate::services::observability::events::test_capture::snapshot();
-    let counters = events
-        .iter()
-        .filter(|event| event.event_type == "relay_root_cause_counter")
-        .map(|event| event.payload["counter"].as_str().unwrap_or_default())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        counters,
-        vec![
-            "relay_terminal_ack_timeout",
-            "relay_uncommitted_inflight_cleared",
-            "relay_owner_unknown"
-        ]
-    );
-    assert!(
-        events
-            .iter()
-            .all(|event| event.provider.as_deref() == Some("codex"))
-    );
-    assert!(events.iter().all(|event| event.channel_id == Some(77)));
 }

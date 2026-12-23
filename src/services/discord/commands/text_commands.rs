@@ -30,14 +30,14 @@ pub(in crate::services::discord) async fn clear_from_component(
     }
 }
 
-/// A text stop judges the turn, by its inflight row when the token has no name, before any write.
+/// A text stop judges the turn before any write.
 async fn cancel_text_stop_token_mailbox(
     shared: &Arc<SharedData>,
     provider: &crate::services::provider::ProviderKind,
     channel_id: serenity::ChannelId,
     reason: &str,
 ) -> CommandStop {
-    super::super::turn_stop::begin_user_stop(shared, provider, channel_id, true, reason).await
+    super::super::turn_stop::begin_user_stop(shared, provider, channel_id, reason).await
 }
 
 /// After `!stop`, kicks the deferred idle-queue drain so input preserved across the cancel

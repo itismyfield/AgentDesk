@@ -284,26 +284,5 @@ pub fn select_for_launch(
     router.select_for_launch(provider.as_str(), channel, candidates, now, available)
 }
 
-pub(crate) fn fail(
-    provider: &ProviderKind,
-    channel: u64,
-    request: u64,
-    policy: &FallbackPolicy,
-    catalog: &HashMap<String, ProviderAuthProfileDef>,
-    available: impl Fn(&str) -> bool,
-) -> Option<(String, String)> {
-    if !policy.enabled {
-        return None;
-    }
-    let mut router = router().lock().unwrap_or_else(|p| p.into_inner());
-    let id = provider.as_str();
-    let route = router.routes.get_mut(&(id.to_string(), channel))?;
-    let primary = route.candidates.first()?.clone();
-    route.candidates = policy.candidates(provider, &primary, catalog);
-    let now = chrono::Utc::now().timestamp();
-    let cooldown = policy.cooldown_secs;
-    router.fail(id, channel, request, cooldown, now, available)
-}
-
 #[cfg(test)]
 mod tests;

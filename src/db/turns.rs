@@ -354,23 +354,6 @@ pub async fn carry_turn_origins(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Res
     Ok(())
 }
 
-/// Whether `turn_id` still has no terminal and carries origins including `origins`.
-pub async fn turn_origins_carried(
-    pool: &PgPool,
-    turn_id: &str,
-    origins: &[String],
-) -> Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id = $1 AND terminal_outcome IS NULL
-                AND cardinality(consumed_origin_ids) > 0 AND consumed_origin_ids @> $2::TEXT[])",
-    )
-    .bind(turn_id)
-    .bind(origins)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| anyhow!("read carried turn origins failed: {e}"))
-}
-
 /// A committed terminal receipt naming one origin.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct OriginReceipt {

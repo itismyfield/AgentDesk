@@ -142,6 +142,14 @@ impl TaskNotification {
             "subagent"
         }
     }
+
+    pub fn is_background_status(&self) -> bool {
+        self.kind() == "background"
+            && self
+                .status
+                .as_deref()
+                .is_some_and(|status| !status.trim().is_empty())
+    }
 }
 
 /// #3169: format a raw millisecond duration as a human-readable string
@@ -763,6 +771,33 @@ mod tests {
         let parsed = parse_task_notification(&bg_agent);
         assert_eq!(parsed.tool_use_id, None);
         assert_eq!(parsed.kind(), "subagent");
+    }
+
+    #[test]
+    fn only_a_background_command_with_a_status_is_a_background_status() {
+        for (fields, expected) in [
+            (
+                &[
+                    ("status", "completed"),
+                    ("summary", "Background command \"wait\" completed (exit code 0)"),
+                ][..],
+                true,
+            ),
+            (&[("summary", "Background command \"wait\" is running")], false),
+            (
+                &[
+                    ("status", "completed"),
+                    ("summary", "Agent \"Scout\" completed"),
+                ],
+                false,
+            ),
+        ] {
+            assert_eq!(
+                parse_task_notification(&payload(fields)).is_background_status(),
+                expected,
+                "{fields:?}"
+            );
+        }
     }
 
     #[test]

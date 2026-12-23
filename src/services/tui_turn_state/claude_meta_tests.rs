@@ -174,10 +174,6 @@ fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
                 Some(len / 2),
             );
             assert_eq!(strict, Some(TuiReadyState::Ready), "{name}");
-            assert!(
-                jsonl_completion_scan_idle(&ProviderKind::Claude, file.path()),
-                "{name}"
-            );
         }
     }
     let empty = transcript(&[]);

@@ -5,9 +5,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::{fs, io, path::Path};
 
-/// Request owner id stamped on TUI-direct synthetic turn rows in place of a Discord user.
-pub const TUI_DIRECT_SYNTHETIC_OWNER_USER_ID: u64 = 1;
-
 mod state;
 #[cfg(unix)]
 pub(in crate::services::discord) use state::no_pending_channel_start;
@@ -60,17 +57,6 @@ pub fn holds_for_retention(
         }
     }
     Ok(false)
-}
-
-type ChannelLocks = HashMap<(String, u64), Arc<tokio::sync::Mutex<()>>>;
-static CHANNEL_LOCKS: LazyLock<Mutex<ChannelLocks>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub fn channel_lock(provider: &str, channel_id: u64) -> Arc<tokio::sync::Mutex<()>> {
-    let mut table = CHANNEL_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
-    table
-        .entry((provider.to_string(), channel_id))
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
 }
 
 fn release_prompt_anchor_slot(record: &TuiDirectPendingStart) -> bool {

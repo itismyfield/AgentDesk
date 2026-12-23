@@ -395,7 +395,6 @@ async fn register_boot_catch_up_candidates(
     provider: &ProviderKind,
     foreign: &HashSet<u64>,
     candidates: &BTreeMap<u64, CatchUpChannelCandidate>,
-    inflight: &HashSet<ChannelId>,
     register_candidates: RegisterCandidates,
 ) {
     let settings = shared.settings.read().await;
@@ -410,8 +409,7 @@ async fn register_boot_catch_up_candidates(
                 || shared
                     .catch_up_scan_in_progress
                     .get(&channel)
-                    .is_some_and(|slot| slot.1.is_some())
-                || inflight.contains(&channel);
+                    .is_some_and(|slot| slot.1.is_some());
             (channel, has_history)
         })
         .collect();
@@ -624,28 +622,9 @@ fn retire_unowned_candidate(
     }
 }
 
-fn boot_inflight_channels(provider: &ProviderKind) -> HashSet<ChannelId> {
-    let dir = inflight::inflight_runtime_root().map(|root| root.join(provider.as_str()));
-    dir.and_then(|dir| fs::read_dir(dir).ok())
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            entry
-                .file_name()
-                .to_str()?
-                .strip_suffix(".json")?
-                .parse::<std::num::NonZeroU64>()
-                .ok()
-                .map(ChannelId::from)
-        })
-        .collect()
-}
-
 async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
     deps: &CatchUpDeps<'_, A>,
     candidates: BTreeMap<u64, CatchUpChannelCandidate>,
-    inflight: &HashSet<ChannelId>,
 ) -> Vec<CatchUpChannelCandidate> {
     use std::cmp::Reverse;
     if deps.boot.is_none() {
@@ -655,9 +634,7 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
     let mut ranked =
         futures::future::join_all(candidates.into_values().map(|candidate| async move {
             let channel = candidate.channel_id;
-            let busy = if inflight.contains(&channel) {
-                true
-            } else if let Some(mailbox) = deps.shared.mailbox_peek(channel) {
+            let busy = if let Some(mailbox) = deps.shared.mailbox_peek(channel) {
                 tokio::time::timeout_at(deadline, mailbox.try_snapshot())
                     .await
                     .is_ok_and(|reply| {
@@ -750,23 +727,6 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         false
     });
     let boot_tenure = super::gateway_tenure::tenure_sequence(shared);
-    let inflight = if boot.is_some() {
-        let inflight = boot_inflight_channels(provider);
-        for &channel in &inflight {
-            if !o_threads::has_foreign_owner(&foreign_channels, channel) {
-                insert_configured_catch_up_candidate(
-                    &mut candidates,
-                    provider,
-                    provider,
-                    channel.get(),
-                    None,
-                );
-            }
-        }
-        inflight
-    } else {
-        HashSet::new()
-    };
     o_threads::collect(api, shared, provider, &foreign_channels, &mut candidates).await;
     if let Some(register) = boot {
         register_boot_catch_up_candidates(
@@ -774,7 +734,6 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             provider,
             &foreign_channels,
             &candidates,
-            &inflight,
             register,
         )
         .await;
@@ -811,7 +770,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let mut total_recovered = 0;
     let mut phase2_recovered = 0;
     let mut scanned = false;
-    for candidate in prioritize_candidates(&context.deps, candidates, &inflight).await {
+    for candidate in prioritize_candidates(&context.deps, candidates).await {
         let channel = candidate.channel_id;
         if boot.is_none()
             && shared.restart.channel_recovery.get().is_some()

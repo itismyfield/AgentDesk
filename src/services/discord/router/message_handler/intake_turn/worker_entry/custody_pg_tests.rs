@@ -1,9 +1,8 @@
 use super::*;
 use crate::db::{intake_outbox as outbox, test_postgres_db::TestPostgresDb};
-use crate::services::cluster::intake_router_hook::owner_record::{custody, input_start};
+use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
 use custody::SwitchReadiness::{Unavailable, Wait};
 use serde_json::json;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn payload(channel: &str, message: &str, gateway: &str) -> outbox::InsertPendingPayload {
     outbox::InsertPendingPayload {
@@ -119,12 +118,7 @@ fn request(row: &outbox::IntakeOutboxRow) -> IntakeRequest {
         preserve_on_cancel: false,
     }
 }
-async fn prepare(
-    pool: &sqlx::PgPool,
-    id: i64,
-    executor: &str,
-    frame: &str,
-) -> input_start::OwnerStartPermit {
+async fn start(pool: &sqlx::PgPool, id: i64, executor: &str) {
     let status: String = sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id=$1")
         .bind(id)
         .fetch_one(pool)
@@ -137,19 +131,13 @@ async fn prepare(
                 .unwrap()
         );
     }
-    input_start::prepare(
+    output::tests::start_delivery(
         pool,
-        input_start::StartRequest {
-            delivery_id: id,
-            executor,
-            claim_owner: "worker-token",
-            incarnation: "runtime-one",
-            frame,
-            native_binding: &json!({"native":"exact-session","driver":"tui"}),
-        },
+        id,
+        (executor, "worker-token", "runtime-one"),
+        &json!({"native":"exact-session","driver":"tui"}),
     )
-    .await
-    .unwrap()
+    .await;
 }
 
 struct RuntimeRoot {
@@ -230,19 +218,7 @@ async fn custody_pg_preexisting_unreceipted_open_delivery_is_preserved_not_repla
                 .await
                 .unwrap()
         );
-        let permit = prepare(&pool, fresh, "home", "fresh").await;
-        let count = AtomicUsize::new(0);
-        permit
-            .submit(
-                "fresh",
-                &json!({"native":"exact-session","driver":"tui"}),
-                |_| async {
-                    count.fetch_add(1, Ordering::SeqCst);
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(count.load(Ordering::SeqCst), 1);
+        start(&pool, fresh, "home").await;
         let preserved: (String, String) =
             sqlx::query_as("SELECT status,replay_disposition FROM intake_outbox WHERE id=$1")
                 .bind(old)
@@ -343,23 +319,7 @@ async fn owner_cleanup_unclaimed_legacy_pending_keeps_fifo_and_executes_once_pg(
                 .await
                 .unwrap()
         );
-        let counter = AtomicUsize::new(0);
-        let permit = prepare(&pool, old_id, target, &row.user_text).await;
-        permit
-            .submit(
-                &row.user_text,
-                &json!({"native":"exact-session","driver":"tui"}),
-                |_| async {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            counter.load(Ordering::SeqCst),
-            1,
-            "actual first effect must run once after handoff"
-        );
+        start(&pool, old_id, target).await;
         assert!(
             outbox::claim_pending_for_target_except(&pool, old, "claude", "old-control", &[])
                 .await

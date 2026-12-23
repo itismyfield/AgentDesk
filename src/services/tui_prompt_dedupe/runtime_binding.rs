@@ -46,7 +46,6 @@ pub use codex_verified::{
 };
 pub mod pane_registration;
 pub use adopt_skip::*;
-pub use pane_registration::register_rehydrated_tmux_runtime_binding_under_source_authority;
 struct RuntimeBindingPublication<'a, 'b> {
     target: &'a mut TuiPromptDedupeState,
     staged: TuiPromptDedupeState,
@@ -225,12 +224,14 @@ pub fn register_tmux_channel_under_source_authority(
     );
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn register_tmux_runtime_binding(tmux_session_name: &str, binding: TuiRuntimeBinding) {
     with_tmux_source_authority(tmux_session_name, |authority| {
         register_tmux_runtime_binding_under_source_authority(authority, binding)
     });
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn register_tmux_runtime_binding_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     binding: TuiRuntimeBinding,
@@ -338,15 +339,20 @@ fn publish_runtime_binding(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn register_rehydrated_tmux_runtime_binding(
     provider: &str,
     tmux_session_name: &str,
     channel_id: u64,
     binding: TuiRuntimeBinding,
 ) -> bool {
-    #[rustfmt::skip]
-    let registered = with_tmux_source_authority(tmux_session_name, |authority| register_rehydrated_tmux_runtime_binding_under_source_authority(authority, provider, channel_id, binding));
-    registered
+    with_tmux_source_authority(tmux_session_name, |authority| {
+        let (record, cause) = (Record::Stat, CauseSource::Observed);
+        register_rehydrated_under_source_authority(
+            authority, provider, channel_id, binding, record, cause,
+        )
+        .is_some_and(Persisted::published)
+    })
 }
 
 /// `None` when nothing was published; otherwise what the record left, published only if it says so.
@@ -412,39 +418,6 @@ fn register_rehydrated_under_source_authority(
         );
     }
     Some(persisted)
-}
-
-/// Resolve and optionally replace one binding while its source authority stays held.
-#[rustfmt::skip]
-pub fn reconcile_rehydrated_tmux_runtime_binding(
-    provider: &str, tmux_session_name: &str, channel_id: u64,
-    observe_before_replace: impl FnOnce(),
-    decide: impl FnOnce(Option<TuiRuntimeBinding>) -> Option<(TuiRuntimeBinding, bool)>,
-) -> Option<TuiRuntimeBinding> {
-    reconcile_rehydrated_tmux_runtime_binding_with_authority(
-        provider, tmux_session_name, channel_id, observe_before_replace,
-        |_, existing| decide(existing),
-    )
-}
-
-#[rustfmt::skip]
-pub fn reconcile_rehydrated_tmux_runtime_binding_with_authority(
-    provider: &str, tmux_session_name: &str, channel_id: u64,
-    observe_before_replace: impl FnOnce(),
-    decide: impl FnOnce(&TmuxSourceAuthority<'_>, Option<TuiRuntimeBinding>) -> Option<(TuiRuntimeBinding, bool)>,
-) -> Option<TuiRuntimeBinding> {
-    with_tmux_source_authority(tmux_session_name, |authority| {
-        let (binding, replace) = decide(authority, runtime_binding_for_tmux_session_under_source_authority(authority))?;
-        if replace {
-            observe_before_replace();
-            // An unpublished binding reports none; a published one reports what restore stored.
-            if !register_rehydrated_tmux_runtime_binding_under_source_authority(authority, provider, channel_id, binding.clone()) {
-                return None;
-            }
-            return runtime_binding_for_tmux_session_under_source_authority(authority);
-        }
-        codex_verified::consumer_allowed(authority, &binding).then_some(binding)
-    })
 }
 
 /// Return the expiry-based channel mirror for diagnostics and rehydration hints.
@@ -542,6 +515,7 @@ pub fn take_prompt_anchor_for_response(
     Some(anchor)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn prompt_anchor_for_response(
     provider: &str,
     tmux_session_name: &str,
@@ -843,41 +817,18 @@ fn adopt_continuation(
     Some((tmux_session_name, new_output_path))
 }
 
-pub fn refresh_tmux_runtime_binding_activity(tmux_session_name: &str, output_path: &str) -> bool {
-    let tmux_session_name = tmux_session_name.trim();
-    let output_path = output_path.trim();
-    if tmux_session_name.is_empty() || output_path.is_empty() {
-        return false;
-    }
-    with_runtime_binding_authority(tmux_session_name, |state| {
-        let Some(entry) = state.runtime_by_tmux.get_mut(tmux_session_name) else {
-            return false;
-        };
-        if entry.value.output_path == output_path
-            || entry.value.relay_output_path.as_deref() == Some(output_path)
-        {
-            entry.recorded_at = Instant::now();
-            return true;
-        }
-        false
-    })
-}
-
 pub fn clear_tmux_runtime_binding(tmux_session_name: &str) -> bool {
     let tmux_session_name = tmux_session_name.trim();
     if tmux_session_name.is_empty() {
         return false;
     }
-    let removed = with_runtime_binding_authority(tmux_session_name, |state| {
+    with_runtime_binding_authority(tmux_session_name, |state| {
         let removed_runtime = state.runtime_by_tmux.remove(tmux_session_name).is_some();
         pane_registration::forget_restore_scope(state, tmux_session_name);
         let removed_provider_sessions =
             state.remove_provider_session_mappings_for_tmux(tmux_session_name);
         removed_runtime || removed_provider_sessions
-    });
-    crate::services::claude_compact_context::clear_launch_provenance_for_tmux(tmux_session_name);
-    crate::services::claude_compact_trigger::clear_for_tmux(tmux_session_name);
-    removed
+    })
 }
 
 /// Forget both runtime and channel mirrors for an independently judged dead pane.
@@ -887,11 +838,9 @@ pub fn evict_dead_tmux_mirror(tmux_session_name: &str) -> bool {
     if tmux_session_name.is_empty() {
         return false;
     }
-    let removed = with_runtime_binding_authority(tmux_session_name, |state| {
+    with_runtime_binding_authority(tmux_session_name, |state| {
         remove_tmux_mirror(state, tmux_session_name)
-    });
-    clear_evicted_mirror_compact_state(tmux_session_name);
-    removed
+    })
 }
 
 fn remove_tmux_mirror(state: &mut TuiPromptDedupeState, tmux_session_name: &str) -> bool {
@@ -902,11 +851,7 @@ fn remove_tmux_mirror(state: &mut TuiPromptDedupeState, tmux_session_name: &str)
     runtime || channel || sessions
 }
 
-fn clear_evicted_mirror_compact_state(tmux_session_name: &str) {
-    crate::services::claude_compact_context::clear_launch_provenance_for_tmux(tmux_session_name);
-    crate::services::claude_compact_trigger::clear_for_tmux(tmux_session_name);
-}
-
+#[cfg(any(test, feature = "test-support"))]
 pub fn advance_tmux_runtime_binding_offset(
     tmux_session_name: &str,
     output_path: &str,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::{intake_outbox as outbox, test_postgres_db::TestPostgresDb};
-use crate::services::cluster::intake_router_hook::owner_record::{input_start, output};
+use crate::services::cluster::intake_router_hook::owner_record::output;
 use crate::services::session_host;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
 use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership::execution};
@@ -207,30 +207,13 @@ async fn origin(
     std::fs::write(marker, &nonce).unwrap();
     let binding =
         json!({"host":"tmux","endpoint":local,"owner":owner,"root":root,"execution_nonce":nonce});
-    let permit = input_start::prepare(
+    output::tests::start_delivery(
         pool,
-        input_start::StartRequest {
-            delivery_id: delivery,
-            executor: local,
-            claim_owner: "owner-http",
-            incarnation: "owner-http-runtime",
-            frame: "frame",
-            native_binding: &binding,
-        },
+        delivery,
+        (local, "owner-http", "owner-http-runtime"),
+        &binding,
     )
     .await
-    .unwrap();
-    let origin = permit.output_origin();
-    let submitted = Arc::new(AtomicUsize::new(0));
-    let count = submitted.clone();
-    permit
-        .submit("frame", &binding, move |_| async move {
-            count.fetch_add(1, Ordering::SeqCst);
-        })
-        .await
-        .unwrap();
-    assert_eq!(submitted.load(Ordering::SeqCst), 1);
-    origin
 }
 
 #[tokio::test]

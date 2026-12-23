@@ -6,12 +6,11 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_even
     pool: Option<&PgPool>,
     event: &TaskCardEvent,
     bot: &str,
-    intent: StoreIntent,
     metadata: Option<
         &crate::services::discord::completion_footer_metadata::CompletionFooterMetadata,
     >,
 ) -> Result<CardClaim, String> {
-    if event.payload.is_monitor() && intent == StoreIntent::Observation {
+    if event.payload.is_monitor() {
         return match required_store(pool)? {
             Store::Postgres(pool) => monitor::claim(pool, event, bot).await,
             #[cfg(any(test, feature = "test-support"))]
@@ -43,7 +42,7 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_even
                 });
             }
         }
-        if let Some(claim) = repin(pool, event, bot, &content, &hash, intent).await? {
+        if let Some(claim) = repin(pool, event, bot, &content, &hash).await? {
             return Ok(claim);
         }
     }
@@ -60,9 +59,9 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_even
                 });
             }
         }
-        repin_memory(event, bot, &content, &hash, intent);
+        repin_memory(event, bot, &content, &hash);
     }
-    claim_card(pool, &event.scope, bot, &content, &hash, intent).await
+    claim_card(pool, &event.scope, bot, &content, &hash).await
 }
 
 async fn repin(
@@ -71,7 +70,6 @@ async fn repin(
     bot: &str,
     content: &str,
     hash: &str,
-    intent: StoreIntent,
 ) -> Result<Option<CardClaim>, String> {
     let scope = &event.scope;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
@@ -100,11 +98,7 @@ async fn repin(
     } else {
         &old_bot
     };
-    let next = state == "card_posted"
-        && old_bot != bot
-        && can_change_owner
-        && !same
-        && intent == StoreIntent::Observation;
+    let next = state == "card_posted" && old_bot != bot && can_change_owner && !same;
     let unused = state != "card_posted"
         && row
             .get::<Option<DateTime<Utc>>, _>("post_started_at")
@@ -139,7 +133,7 @@ async fn repin(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn repin_memory(event: &TaskCardEvent, bot: &str, content: &str, hash: &str, intent: StoreIntent) {
+fn repin_memory(event: &TaskCardEvent, bot: &str, content: &str, hash: &str) {
     let Ok(mut rows) = MEMORY_STORE.lock() else {
         return;
     };
@@ -157,7 +151,6 @@ fn repin_memory(event: &TaskCardEvent, bot: &str, content: &str, hash: &str, int
         && row.bot_key != bot
         && can_change_owner
         && !same
-        && intent == StoreIntent::Observation
     {
         row.revision = row.revision.saturating_add(1);
         row.nonce = stable_nonce(&event.scope, row.revision);
@@ -175,67 +168,4 @@ fn repin_memory(event: &TaskCardEvent, bot: &str, content: &str, hash: &str, int
         row.rendered_content = content.to_string();
         row.content_hash = hash.to_string();
     }
-}
-
-pub(in crate::services::discord::task_notification_delivery) async fn restore_completion_event(
-    pool: Option<&PgPool>,
-    event: &TaskCardEvent,
-) -> Result<TaskCardEvent, String> {
-    if event.payload.is_completion_card() || event.payload.is_monitor() {
-        return Ok(event.clone());
-    }
-    let content = match select_store(pool) {
-        Some(Store::Postgres(pool)) => sqlx::query_scalar::<_,String>("SELECT rendered_content FROM task_notification_card_state WHERE channel_id=$1 AND provider=$2 AND session_key=$3 AND event_key=$4")
-            .bind(event.scope.channel_id as i64).bind(&event.scope.provider).bind(&event.scope.session_key)
-            .bind(&event.scope.event_key).fetch_optional(pool).await.map_err(|e|e.to_string())?,
-        #[cfg(any(test, feature = "test-support"))]
-        Some(Store::Memory) => MEMORY_STORE
-            .lock()
-            .map_err(|e| e.to_string())?
-            .get(&event.scope)
-            .map(|row| row.rendered_content.clone()),
-        None => None,
-    };
-    let mut event = event.clone();
-    if let Some(content) = content.filter(|content| {
-        !super::super::super::session_notice::is_inline(content)
-            && content.split_once("\n\n").is_some_and(|(_, body)| {
-                body.lines()
-                    .any(|line| !line.trim().is_empty() && !line.starts_with("-# "))
-            })
-    }) {
-        event.payload = super::super::TaskCardPayload::Subagent(normalize_completion(&content));
-    }
-    Ok(event)
-}
-
-pub(super) fn normalize_completion(content: &str) -> String {
-    let mut lines = content.lines();
-    let first = lines.next().unwrap_or("");
-    let legacy = first
-        .split_once(' ')
-        .is_some_and(|(_, title)| title.starts_with("Task "));
-    let mut result = if legacy {
-        let icon = first.split_whitespace().next().unwrap_or("📋");
-        format!("{icon} {}", lines.next().unwrap_or("Task notification"))
-    } else {
-        first.to_string()
-    };
-    for line in lines {
-        let line = if let Some(footer) = line.strip_prefix("-# ").filter(|_| legacy) {
-            let items = footer
-                .split(" · ")
-                .filter(|item| !item.trim_start().starts_with("task "))
-                .collect::<Vec<_>>();
-            if items.is_empty() {
-                continue;
-            }
-            format!("-# {}", items.join(" · "))
-        } else {
-            line.to_string()
-        };
-        result.push('\n');
-        result.push_str(&line);
-    }
-    result.trim_end().to_string()
 }

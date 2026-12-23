@@ -1,11 +1,3 @@
-//! #3405: terminal-usage adoption + analytics re-parser cluster, split verbatim
-//! out of `session_backend.rs`. Owns the #3344 provenance/magnitude gate
-//! (`adopt_terminal_result_usage`) shared by the watcher and the analytics
-//! re-parser, plus the offset-range re-parse entry points
-//! (`extract_turn_analytics_from_output*`). The stream-line processor it drives
-//! (`process_stream_line`) and the `StreamLineState` it accumulates into live in
-//! the sibling `stream_line` child and resolve through the parent glob below.
-
 use super::*;
 
 /// #3344: backstop ceiling for impossible-magnitude session-cumulative terminal
@@ -16,9 +8,7 @@ use super::*;
 const MAX_PLAUSIBLE_PER_CALL_CONTEXT_TOKENS: u64 = 2_000_000;
 
 /// #3344: adopt a terminal `result` frame's nested `usage` into `state`'s
-/// per-call accumulators with provenance + magnitude gating. Shared by the
-/// watcher (`process_watcher_lines`) and the analytics re-parser
-/// (`process_stream_line`) so both consumers stay in sync.
+/// per-call accumulators with provenance + magnitude gating.
 ///
 /// Provenance gate (primary): the codex legacy wrapper's `emit_success_result`
 /// ALWAYS stamps top-level `input_tokens`/`output_tokens` (some clients emit a nested
@@ -60,113 +50,41 @@ pub fn adopt_terminal_result_usage(frame: &Value, state: &mut StreamLineState) {
     }
 }
 
-pub fn extract_turn_analytics_from_output_range(
-    output_path: &str,
-    start_offset: u64,
-    end_offset: Option<u64>,
-) -> (Option<String>, Option<TurnTokenUsage>) {
-    let Ok(bytes) = std::fs::read(output_path) else {
-        return (None, None);
-    };
-    let end = end_offset
-        .and_then(|offset| usize::try_from(offset).ok())
-        .map(|offset| offset.min(bytes.len()))
-        .unwrap_or(bytes.len());
-    let start = usize::try_from(start_offset)
-        .ok()
-        .map(|offset| offset.min(end))
-        .unwrap_or(end);
-
-    let (sender, _receiver) = std::sync::mpsc::channel::<StreamMessage>();
-    let mut state = StreamLineState::new();
-    for line in String::from_utf8_lossy(&bytes[start..end]).lines() {
-        let _ = process_stream_line(line, &sender, &mut state);
-    }
-
-    let usage = TurnTokenUsage {
-        input_tokens: state.accum_input_tokens,
-        cache_create_tokens: state.accum_cache_create_tokens,
-        cache_read_tokens: state.accum_cache_read_tokens,
-        output_tokens: state.accum_output_tokens,
-    };
-    let has_usage = usage.input_tokens > 0
-        || usage.cache_create_tokens > 0
-        || usage.cache_read_tokens > 0
-        || usage.output_tokens > 0;
-
-    (state.last_session_id, has_usage.then_some(usage))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// #3344 round 2 — analytics-path parity (Finding 2): the analytics
-    /// re-parser (`extract_turn_analytics_from_output_range` →
-    /// `process_stream_line`) is the SECOND consumer of terminal `result.usage`,
-    /// and `turn_analytics::resolve_output_analytics_snapshot` PREFERS its
-    /// output over the live snapshot. It must apply the same provenance gate:
-    /// the codex legacy wrapper's terminal frame (top-level
-    /// `input_tokens`/`output_tokens` marker) carries known-cumulative
-    /// accounting, so its nested `usage` is NOT adopted. The re-parse returns
-    /// the session id but `None` usage, so analytics never carries poisoned
-    /// context numbers. (On base this nested usage was adopted unconditionally.)
-    #[test]
-    fn extract_turn_analytics_suppresses_codex_wrapper_result_usage() {
-        let dir = tempfile::tempdir().unwrap();
-        let output_path = dir.path().join("codex-wrapper.jsonl");
-        std::fs::write(
-            &output_path,
-            concat!(
-                "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-cdx\"}\n",
-                "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"codex reply\"}]}}\n",
-                "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"codex reply\",\"session_id\":\"sess-cdx\",\"duration_ms\":12,\"input_tokens\":8325687,\"output_tokens\":41600,\"usage\":{\"input_tokens\":500000,\"cache_read_input_tokens\":600,\"output_tokens\":50}}\n",
-            ),
+    fn adopted(frame: Value) -> (u64, u64, u64) {
+        let mut state = StreamLineState::new();
+        adopt_terminal_result_usage(&frame, &mut state);
+        (
+            state.accum_input_tokens,
+            state.accum_cache_read_tokens,
+            state.accum_output_tokens,
         )
-        .unwrap();
-
-        let (session_id, usage) = extract_turn_analytics_from_output_range(
-            output_path.to_string_lossy().as_ref(),
-            0,
-            None,
-        );
-
-        assert_eq!(session_id.as_deref(), Some("sess-cdx"));
-        // Codex-legacy provenance → nested usage suppressed → no poisoned
-        // analytics. `has_usage` is false so the re-parser returns None.
-        assert!(
-            usage.is_none(),
-            "codex-legacy terminal usage must be suppressed from analytics"
-        );
     }
 
-    /// #3344 round 2 — analytics-path backstop: a non-codex provider whose
-    /// nested occupancy clears the 2M ceiling is rejected by the magnitude
-    /// backstop even with no codex marker, so impossible-magnitude garbage from
-    /// any provider never poisons analytics.
     #[test]
-    fn extract_turn_analytics_backstop_rejects_millions_usage() {
-        let dir = tempfile::tempdir().unwrap();
-        let output_path = dir.path().join("other-wrapper.jsonl");
-        std::fs::write(
-            &output_path,
-            concat!(
-                "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-x\"}\n",
-                "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"reply\"}]}}\n",
-                "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"reply\",\"session_id\":\"sess-x\",\"duration_ms\":7,\"usage\":{\"input_tokens\":3000000,\"cache_read_input_tokens\":1000000,\"output_tokens\":256}}\n",
-            ),
-        )
-        .unwrap();
+    fn a_codex_wrapper_result_usage_is_never_adopted() {
+        let mut frame = serde_json::json!({
+            "type": "result", "input_tokens": 8_325_687, "output_tokens": 41_600,
+            "usage": {"input_tokens": 500_000, "cache_read_input_tokens": 600, "output_tokens": 50}
+        });
+        assert_eq!(adopted(frame.clone()), (0, 0, 0));
+        let top = frame.as_object_mut().unwrap();
+        top.remove("input_tokens");
+        top.remove("output_tokens");
+        assert_eq!(adopted(frame), (500_000, 600, 50));
+    }
 
-        let (_session_id, usage) = extract_turn_analytics_from_output_range(
-            output_path.to_string_lossy().as_ref(),
-            0,
-            None,
-        );
-
-        assert!(
-            usage.is_none(),
-            "millions-scale terminal usage must be rejected by the backstop"
-        );
+    #[test]
+    fn an_impossible_result_usage_is_never_adopted() {
+        let usage = |input: u64| {
+            serde_json::json!({"type": "result", "usage": {
+                "input_tokens": input, "cache_read_input_tokens": 1_000_000, "output_tokens": 256
+            }})
+        };
+        assert_eq!(adopted(usage(3_000_000)), (0, 0, 0));
+        assert_eq!(adopted(usage(1_000_000)), (1_000_000, 1_000_000, 256));
     }
 }

@@ -243,10 +243,8 @@ class RuntimeSettingsContractTest(unittest.TestCase):
             )
             for name in use_tree.strip().removeprefix("{").removesuffix("}").split(",")
         }
-        for mode in ("PublicationPermitMode", "RelayVerdictSource"):
-            with self.subTest(mode=mode):
-                self.assertTrue(re.search(rf"(?m)^pub\s+enum\s+{mode}\b", settings), mode)
-                self.assertIn(mode, exports)
+        self.assertTrue(re.search(r"(?m)^pub\s+enum\s+RelayVerdictSource\b", settings))
+        self.assertIn("RelayVerdictSource", exports)
 
 
 class ProdTestSplitTest(unittest.TestCase):

@@ -3,7 +3,6 @@ use crate::services::discord::session_runtime::{
     reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
     restore_cwd::persist_session_cwd_to_db,
 };
-pub(super) const ROUTINE_EXECUTION_MODE: &str = "scheduled_routine";
 
 pub(super) fn execution_context(
     provider: &ProviderKind,
@@ -174,15 +173,6 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     _generation: Option<u64>,
 ) -> Option<(String, bool)> {
     None
-}
-
-pub(super) fn apply_prelaunch_runtime_kind(
-    state: &mut InflightTurnState,
-    runtime_kind: Option<RuntimeHandoffKind>,
-) {
-    if let Some(kind) = runtime_kind {
-        state.runtime_kind = Some(kind);
-    }
 }
 
 pub(super) fn metadata_silent_flag(metadata: Option<&serde_json::Value>) -> bool {
@@ -493,7 +483,6 @@ mod thread_role_inheritance_tests {
             Some(&memory),
             true,
             true,
-            None,
             None,
             None,
         );

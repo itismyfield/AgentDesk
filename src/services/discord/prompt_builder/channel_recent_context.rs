@@ -92,7 +92,7 @@ impl ChannelRecentContextManifestInput {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn load_channel_recent_context<T>(
+pub async fn load_channel_recent_context(
     pg_pool: Option<&PgPool>,
     channel_id: ChannelId,
     session_id: Option<&str>,
@@ -105,7 +105,6 @@ pub async fn load_channel_recent_context<T>(
     scheduled_snapshot: bool,
     dispatch_profile: DispatchProfile,
     active_dispatch_id_for_prompt: Option<&str>,
-    session_retry_context: Option<&T>,
     defer_restart: bool,
 ) -> Option<ChannelRecentContextManifestInput> {
     let recent_pairs = configured_recent_pairs();
@@ -116,11 +115,9 @@ pub async fn load_channel_recent_context<T>(
         dispatch_profile,
         active_dispatch_id_for_prompt,
     };
-    let retry = session_retry_context.is_some();
     if let Some(reason) = injection_disabled_reason(&gate) {
         let mut disabled = ChannelRecentContextManifestInput::disabled(reason);
         disabled.allow_launch_previous = session_id.is_some()
-            && !retry
             && injection_disabled_reason(&InjectionGateInputs {
                 session_id: None,
                 ..gate
@@ -143,19 +140,14 @@ pub async fn load_channel_recent_context<T>(
         if session_id.is_some() {
             return deferred(&[]);
         }
-        Some(ChannelRecentContextManifestInput::disabled(if retry {
-            "session_retry_context_active"
-        } else {
-            reason
-        }))
+        Some(ChannelRecentContextManifestInput::disabled(reason))
     };
     let Some(pool) = pg_pool else {
         return disabled("postgres_unavailable");
     };
     let channel_id_text = channel_id.get().to_string();
-    let limit = if retry { 0 } else { recent_pairs };
     let (pairs, boundary) =
-        match fetch_recent_channel_prompt_context(pool, &channel_id_text, limit).await {
+        match fetch_recent_channel_prompt_context(pool, &channel_id_text, recent_pairs).await {
             Ok(context) => context,
             Err(error) => {
                 tracing::warn!(
@@ -168,14 +160,6 @@ pub async fn load_channel_recent_context<T>(
         };
     let kind = boundary.as_ref().map(|boundary| boundary.kind);
     let previous = boundary.as_ref().and_then(|b| b.previous_session.as_ref());
-    if retry {
-        return match (kind, previous) {
-            (Some(RecentContextBoundaryKind::ResumeFailed), Some(previous)) => {
-                Some(render_recent_context(&[], "resume_failed", Some(previous)))
-            }
-            _ => disabled("session_retry_context_active"),
-        };
-    }
     let reason = match (kind, force_fresh_provider_session, session_was_cleared) {
         (Some(RecentContextBoundaryKind::ContextSevered), _, _) | (None, true, _) => {
             "context_severed"
@@ -477,7 +461,6 @@ mod tests {
                 snapshot,
                 profile,
                 dispatch,
-                Option::<&()>::None,
                 false,
             )
             .await
@@ -614,20 +597,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retry_reads_only_the_failed_session_until_the_next_transcript_pg() -> anyhow::Result<()>
-    {
+    async fn a_failed_session_is_named_until_the_next_transcript_pg() -> anyhow::Result<()> {
         use crate::db::session_transcripts::{
             RecentContextBoundary, capture_channel_clear_fence_for_test,
             record_recent_context_boundary,
         };
 
-        async fn load(pool: &PgPool, retry: bool) -> ChannelRecentContextManifestInput {
+        async fn load(pool: &PgPool) -> ChannelRecentContextManifestInput {
             let pg = Some(pool);
             let id = ChannelId::new(8452);
             let profile = DispatchProfile::Full;
-            let retry = retry.then_some(&());
             let input = load_channel_recent_context(
-                pg, id, None, false, false, false, profile, None, retry, false,
+                pg, id, None, false, false, false, profile, None, false,
             );
             input.await.unwrap()
         }
@@ -638,8 +619,6 @@ mod tests {
         let path = root.path().join("private-native.jsonl");
         std::fs::write(&path, "{}")?;
         let path = path.canonicalize()?;
-        let disabled = "session_retry_context_active;pairs=0";
-        assert_eq!(load(&pool, true).await.audit_reason, disabled);
         let insert =
             "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
                       VALUES ($1, '8452', $1, 'prior answer')";
@@ -647,12 +626,11 @@ mod tests {
             .bind("prior question")
             .execute(&pool)
             .await?;
-        for (retry, snapshot, profile, active, pairs) in [
-            (false, false, DispatchProfile::Full, None, true),
-            (true, false, DispatchProfile::Full, None, false),
-            (false, true, DispatchProfile::Full, None, false),
-            (false, false, DispatchProfile::Lite, None, false),
-            (false, false, DispatchProfile::Full, Some("job"), false),
+        for (snapshot, profile, active, pairs) in [
+            (false, DispatchProfile::Full, None, true),
+            (true, DispatchProfile::Full, None, false),
+            (false, DispatchProfile::Lite, None, false),
+            (false, DispatchProfile::Full, Some("job"), false),
         ] {
             let planned = load_channel_recent_context(
                 Some(&pool),
@@ -663,7 +641,6 @@ mod tests {
                 snapshot,
                 profile,
                 active,
-                retry.then_some(&()),
                 true,
             )
             .await
@@ -702,8 +679,8 @@ mod tests {
                 );
             }
         }
-        let mut boundary = RecentContextBoundary {
-            kind: RecentContextBoundaryKind::Cleared,
+        let boundary = RecentContextBoundary {
+            kind: RecentContextBoundaryKind::ResumeFailed,
             previous_session: Some(PreviousProviderSession {
                 provider: "codex".into(),
                 session_id: "failed-native".into(),
@@ -711,42 +688,34 @@ mod tests {
             }),
         };
         record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
-        assert_eq!(load(&pool, true).await.audit_reason, disabled);
-        boundary.kind = RecentContextBoundaryKind::ResumeFailed;
-        record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
-        let retry = load(&pool, true).await;
-        let text = &retry.rendered_context;
-        let audit = "resume_failed;pairs=0;previous_session=true";
-        assert_eq!(retry.audit_reason, audit);
+        let named = load(&pool).await;
+        let text = &named.rendered_context;
         assert_eq!(
-            (retry.pair_count, retry.pair_context_offset),
-            (0, text.len())
+            named.audit_reason,
+            "resume_failed;pairs=1;previous_session=true"
         );
+        assert_eq!(named.pair_count, 1);
         assert!(text.contains("provider=codex session_id=failed-native"));
         assert!(text.contains(&format!("{path:?}")));
-        assert!(!text.contains("prior question"));
-        let layer = channel_recent_context_manifest_layer(Some(&retry));
-        assert!(layer.enabled && layer.redacted_preview.is_none() && layer.full_content.is_none());
+        let layer = channel_recent_context_manifest_layer(Some(&named));
+        assert!(layer.enabled && layer.full_content.is_none());
         assert_eq!(layer.content_sha256, prompt_manifest_content_sha256(text));
         pool.close().await;
 
         let pool = db.connect_and_migrate().await;
-        assert_eq!(load(&pool, true).await, retry);
+        assert_eq!(load(&pool).await, named);
         std::fs::remove_file(path)?;
-        let missing = load(&pool, true).await;
         let id_only = "[직전 세션 session_id=failed-native]\n\n";
-        assert_eq!(missing.rendered_context, format!("{id_only}{END}"));
-        let fresh = load(&pool, false).await;
+        let fresh = load(&pool).await;
         assert_eq!(fresh.pair_count, 1);
         assert!(fresh.rendered_context.starts_with(id_only));
         assert!(fresh.rendered_context.contains("prior question"));
         sqlx::query(insert).bind("after").execute(&pool).await?;
-        assert_eq!(load(&pool, true).await.audit_reason, disabled);
-        let after = load(&pool, false).await;
+        let after = load(&pool).await;
         assert!(!after.rendered_context.contains("failed-native"));
         let fence = capture_channel_clear_fence_for_test(Some(&pool), "8452").await;
         record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
-        let repeated = load(&pool, false).await;
+        let repeated = load(&pool).await;
         assert_eq!(repeated.pair_count, 1);
         assert!(repeated.rendered_context.contains("after"));
         assert!(!repeated.rendered_context.contains("prior question"));
@@ -755,7 +724,7 @@ mod tests {
             fence
         );
         sqlx::query(insert).bind("next").execute(&pool).await?;
-        let committed = load(&pool, false).await;
+        let committed = load(&pool).await;
         assert_eq!(committed.pair_count, 2);
         assert!(!committed.rendered_context.contains("failed-native"));
         pool.close().await;

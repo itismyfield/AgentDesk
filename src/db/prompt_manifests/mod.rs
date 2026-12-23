@@ -9,7 +9,7 @@ mod storage_stats;
 mod tests;
 
 #[allow(unused_imports)]
-pub use builder::{PromptManifestBuilder, estimate_tokens_from_chars};
+pub use builder::PromptManifestBuilder;
 #[allow(unused_imports)]
 pub use model::{PromptContentVisibility, PromptManifest, PromptManifestLayer};
 #[allow(unused_imports)]

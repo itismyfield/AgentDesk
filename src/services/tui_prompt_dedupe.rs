@@ -124,12 +124,8 @@ pub struct ObservedTuiPrompt {
     /// publish no lease/SSH state at all.
     pub external_input_lease_generation: u64,
     pub ssh_direct_observation_generation: u64,
-    /// Hook-submitted Claude `prompt_id`, held unannounced until the relay's
-    /// announcement POST result settles it.
+    /// Hook-submitted Claude `prompt_id`.
     pub hook_prompt_id: Option<String>,
-    /// A transcript row's `prompt_id` that was still unannounced when the scanner published the
-    /// row; only looked up again before the relay announces, never settled by it.
-    pub row_prompt_id: Option<String>,
     /// Codex native turn this input opened, when its hook or record named one.
     pub native_turn_id: Option<String>,
     /// A steering input that joined its running native turn: its text is shown, nothing is owned.
@@ -318,9 +314,6 @@ struct TuiPromptDedupeState {
     // (30min) — long enough to span the rotation+self-loop window, bounded so
     // the set cannot grow without limit; additionally ring-capped per key.
     relayed_entry_ids_by_tmux: HashMap<PromptKey, VecDeque<TimedValue<String>>>,
-    // Hook `prompt_id` -> its text, so the idle scanner's later row (`promptId`,
-    // fresh uuid) is suppressed as the same input once the hook was announced.
-    relayed_prompt_ids_by_tmux: HashMap<PromptKey, VecDeque<TimedValue<RelayedPromptId>>>,
     // Latest Codex native turn an observed input opened; a later input naming it steers that turn.
     native_turn_by_tmux: HashMap<PromptKey, TimedValue<NativeTurnSlot>>,
     // Nonces pasted into a running Codex turn; the first observation naming a native turn settles each.
@@ -350,18 +343,6 @@ enum NativeTurnOwner {
     Worker(u64),
     /// A row or a Discord turn.
     Answer,
-}
-
-#[derive(Clone, Debug)]
-struct RelayedPromptId {
-    prompt_id: String,
-    prompt: String,
-    ambiguous: bool,
-    /// False until the relay's announcement POST was sent or may have been; an
-    /// unannounced id still tracks text conflicts but suppresses nothing.
-    announced: bool,
-    /// Observation generation of the hook that recorded the id; only its POST result settles it.
-    observed_by: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -395,7 +376,6 @@ mod runtime_binding;
 mod session_rotation;
 mod shadow_peek;
 mod state;
-pub mod terminal_custody;
 
 pub use session_rotation::*;
 pub use shadow_peek::peek_tmux_runtime_binding;
@@ -419,7 +399,7 @@ pub use handoff::{
     reserve_discord_handoff,
 };
 #[cfg(unix)]
-pub use handoff::{codex_replay_restored_handoff_inputs, codex_restore_has_custody};
+pub use handoff::codex_restore_has_custody;
 #[cfg(any(test, feature = "test-support"))]
 pub use handoff::{durable_handoff_present_for_tests, held_handoff_inputs_for_tests};
 pub use injected_steer::retain_injected_steer;
@@ -430,14 +410,10 @@ use observation::clear_ssh_direct_observation_pending;
 pub use observation::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt_identity::age_observed_prompt_records_for_tests;
-pub use prompt_identity::{
-    ClaudePromptId, extract_claude_transcript_prompt_id, extract_prompt_id_from_hook_payload,
-    record_announced_prompt_id, withdraw_unannounced_prompt_id,
-};
-use prompt_identity::{PromptIdMatch, check_relayed_prompt_id, record_observed_hook_prompt_id};
+pub use prompt_identity::extract_prompt_id_from_hook_payload;
 pub use runtime_binding::*;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use runtime_binding::{codex_restore_observation_for_tests, codex_restore_settled_for_tests};
+pub use runtime_binding::codex_restore_settled_for_tests;
 #[cfg(test)]
 pub(crate) use state::assert_marker_publication_unlocked_for_tests;
 pub use state::prompt_anchor_names;
@@ -557,7 +533,6 @@ mod test_clock {
                 pending_by_tmux,
                 recent_observed_by_tmux,
                 relayed_entry_ids_by_tmux,
-                relayed_prompt_ids_by_tmux,
                 injected_steer_by_tmux
             );
             *offset() += age;

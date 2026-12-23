@@ -279,72 +279,17 @@ pub fn install_codex_tui_runtime_binding(
     binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
 ) {
     with_tmux_source_authority(tmux_session_name, |authority| {
-        install_codex_tui_runtime_binding_under_source_authority(
+        write_codex_tui_rollout_marker_under_source_authority(
             authority,
+            Path::new(&binding.output_path),
+            binding.session_id.as_deref(),
             rollout_start_offset,
-            binding,
         )
+        .expect("write the fixture rollout marker");
+        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding_under_source_authority(
+            authority, binding,
+        );
     });
-}
-
-pub fn install_codex_tui_runtime_binding_under_source_authority(
-    authority: &TmuxSourceAuthority<'_>,
-    rollout_start_offset: Option<u64>,
-    binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-) -> bool {
-    install_binding_under_source_authority(authority, rollout_start_offset, binding, false, false)
-}
-
-fn install_binding_under_source_authority(
-    authority: &TmuxSourceAuthority<'_>,
-    rollout_start_offset: Option<u64>,
-    binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    launched: bool,
-    required: bool,
-) -> bool {
-    use crate::services::tui_prompt_dedupe as dedupe;
-    let tmux_session_name = authority.session();
-    let rollout_path = PathBuf::from(&binding.output_path);
-    let session_id = binding.session_id.clone();
-    if !dedupe::codex_verified_publication_allowed(authority, &binding) {
-        return false;
-    }
-    let verified =
-        dedupe::codex_verified_marker_metadata(authority, &rollout_path, session_id.as_deref())
-            .is_ok_and(|metadata| metadata.is_some());
-    // A recovery install with hooks on gets the same check; its reader keeps the old source.
-    if (launched || crate::services::codex::codex_direct_tui_hook_overrides_enabled())
-        && dedupe::codex_tail_source_retired(authority, &binding)
-    {
-        tracing::info!(
-            tmux_session_name,
-            "Codex tail source retired by a hook or held on an unreadable hook history"
-        );
-        return false;
-    }
-    source_observation::observe(&rollout_path, session_id.as_deref());
-    if dedupe::codex_tui_binding_is_subagent(tmux_session_name, &binding) {
-        return false;
-    }
-    if let Err(error) = write_codex_tui_rollout_marker_under_source_authority(
-        authority,
-        &rollout_path,
-        session_id.as_deref(),
-        rollout_start_offset,
-    ) {
-        tracing::warn!(
-            tmux_session_name,
-            error,
-            "failed to persist Codex TUI rollout marker; runtime binding unchanged"
-        );
-        return !required && !verified;
-    }
-    let registered = if launched {
-        dedupe::register_launched_tmux_runtime_binding_under_source_authority(authority, binding)
-    } else {
-        dedupe::register_tmux_runtime_binding_under_source_authority(authority, binding)
-    };
-    (!required && !verified) || registered
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -354,143 +299,14 @@ pub fn advance_codex_tui_rollout_marker_start_offset(
     rollout_start_offset: u64,
 ) -> Result<(), String> {
     with_tmux_source_authority(tmux_session_name, |authority| {
-        advance_codex_tui_rollout_marker_start_offset_under_source_authority(
+        let existing_session_id = read_codex_tui_rollout_marker(authority.session())
+            .filter(|marker| codex_tui_rollout_paths_same(&marker.rollout_path, rollout_path))
+            .and_then(|marker| marker.session_id);
+        write_codex_tui_rollout_marker_under_source_authority(
             authority,
             rollout_path,
-            rollout_start_offset,
-        )
-    })
-}
-
-pub(crate) fn advance_codex_tui_rollout_marker_start_offset_under_source_authority(
-    authority: &TmuxSourceAuthority<'_>,
-    rollout_path: &Path,
-    rollout_start_offset: u64,
-) -> Result<(), String> {
-    let existing_session_id = read_codex_tui_rollout_marker(authority.session())
-        .filter(|marker| codex_tui_rollout_paths_same(&marker.rollout_path, rollout_path))
-        .and_then(|marker| marker.session_id);
-    write_codex_tui_rollout_marker_under_source_authority(
-        authority,
-        rollout_path,
-        existing_session_id.as_deref(),
-        Some(rollout_start_offset),
-    )
-}
-
-pub fn advance_codex_tui_runtime_binding_and_marker_offset(
-    tmux_session_name: &str,
-    rollout_path: &Path,
-    offset: u64,
-) {
-    #[cfg(unix)]
-    if crate::services::tui_prompt_dedupe::codex_restore_observed_end(tmux_session_name).is_none() {
-        let handled = with_tmux_source_authority(tmux_session_name, |authority| {
-            let path = rollout_path.to_str().unwrap_or_default();
-            let legacy = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
-                .is_some_and(|binding| binding.runtime_kind == crate::services::agent_protocol::RuntimeHandoffKind::CodexTui
-                    && binding.output_path == path && offset < binding.last_offset);
-            // Existing unplanned input recovery resets its reader cursor, never bootstrap progress.
-            if legacy
-                && checkpoint::at(rollout_path, offset).ok() == Some(offset)
-                && advance_codex_tui_rollout_marker_start_offset_under_source_authority(
-                    authority,
-                    rollout_path,
-                    offset,
-                )
-                .is_ok()
-            {
-                let _ = crate::services::tui_prompt_dedupe::advance_tmux_runtime_binding_offset_under_source_authority(authority, path, offset);
-            }
-            legacy
-        });
-        if handled {
-            return;
-        }
-    }
-    let _ = advance_codex_tui_checkpoint(tmux_session_name, rollout_path, None, offset);
-}
-
-pub fn advance_codex_tui_checkpoint(
-    tmux_session_name: &str,
-    rollout_path: &Path,
-    expected: Option<u64>,
-    offset: u64,
-) -> checkpoint::Advance {
-    use checkpoint::Advance;
-    with_tmux_source_authority(tmux_session_name, |authority| {
-        let path = rollout_path.to_str().unwrap_or_default();
-        let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
-            authority,
-        );
-        let eligible = binding.as_ref().is_some_and(|binding| {
-            binding.runtime_kind == crate::services::agent_protocol::RuntimeHandoffKind::CodexTui
-                && binding.output_path == path
-        });
-        if !eligible {
-            return Advance::SourceChanged;
-        }
-        #[cfg(unix)]
-        if !crate::services::tui_prompt_dedupe::codex_restore_source_current(
-            tmux_session_name,
-            rollout_path,
-        ) {
-            return Advance::SourceChanged;
-        }
-        let start = binding.as_ref().map_or(0, |binding| binding.last_offset);
-        if expected.is_some_and(|expected| expected != start) || offset < start {
-            return Advance::StartMismatch;
-        }
-        if offset == start {
-            // A launch binds past the marker; sync a lagging marker to this complete record end.
-            let lagging = read_codex_tui_rollout_marker(tmux_session_name)
-                .filter(|marker| codex_tui_rollout_paths_same(&marker.rollout_path, rollout_path))
-                .and_then(|marker| marker.rollout_start_offset)
-                .is_some_and(|marker| marker < offset);
-            if lagging
-                && checkpoint::at(rollout_path, offset).ok() == Some(offset)
-                && crate::services::tui_prompt_dedupe::migrate_codex_raw_marker(
-                    authority,
-                    binding.as_ref().expect("eligible binding"),
-                )
-                .is_ok()
-            {
-                let _ = advance_codex_tui_rollout_marker_start_offset_under_source_authority(
-                    authority,
-                    rollout_path,
-                    offset,
-                );
-            }
-            return Advance::AlreadyAdvanced;
-        }
-        if checkpoint::at(rollout_path, offset).ok() != Some(offset) {
-            return Advance::SourceChanged;
-        }
-        if crate::services::tui_prompt_dedupe::migrate_codex_raw_marker(
-            authority,
-            binding.as_ref().expect("eligible binding"),
-        )
-        .is_err()
-        {
-            return Advance::PersistFailed;
-        }
-        if let Err(error) = advance_codex_tui_rollout_marker_start_offset_under_source_authority(
-            authority,
-            rollout_path,
-            offset,
-        ) {
-            tracing::warn!(
-                tmux_session_name,
-                error,
-                "failed to advance Codex TUI source cursor; runtime binding unchanged"
-            );
-            return Advance::PersistFailed;
-        }
-        crate::services::tui_prompt_dedupe::advance_codex_offset_checked(
-            authority,
-            path,
-            Some(start),
-            offset,
+            existing_session_id.as_deref(),
+            Some(rollout_start_offset),
         )
     })
 }
@@ -912,55 +728,6 @@ mod tests {
                 .and_then(|marker| marker.rollout_start_offset),
             Some(144)
         );
-    }
-
-    #[test]
-    fn already_advanced_checkpoint_syncs_only_a_lagging_marker_at_a_record_end() {
-        use crate::services::agent_protocol::RuntimeHandoffKind;
-        use crate::services::tui_prompt_dedupe::{
-            TuiRuntimeBinding, clear_tmux_runtime_binding, runtime_binding_for_tmux_session,
-        };
-        let _lock = lock_test_env();
-        let _dedupe = crate::services::tui_prompt_dedupe::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        crate::services::tui_prompt_dedupe::reset_state_for_tests();
-        let dir = tempfile::tempdir().unwrap();
-        let _env = EnvRestore::set_agentdesk_root_and_host(dir.path(), "codex-marker-sync-host");
-        let tmux = "AgentDesk-codex-marker-sync";
-        let rollout = dir.path().join("rollout-sync.jsonl");
-        // Without Unix file identity, migration must keep the original marker offset.
-        let complete = [&[b'x'; 63][..], b"\n"].concat();
-        for (bytes, marker, expected) in [
-            (complete.clone(), 0, if cfg!(unix) { 64 } else { 0 }),
-            (complete, 96, 96),
-            (vec![b'x'; 64], 0, 0),
-        ] {
-            std::fs::write(&rollout, bytes).unwrap();
-            let binding = TuiRuntimeBinding {
-                runtime_kind: RuntimeHandoffKind::CodexTui,
-                output_path: rollout.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some("sync-session".into()),
-                last_offset: 64,
-                relay_last_offset: None,
-            };
-            let marker_path = session_temp_path(tmux, CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
-            let _ = std::fs::remove_file(marker_path);
-            install_codex_tui_runtime_binding(tmux, Some(marker), binding);
-            assert_eq!(
-                advance_codex_tui_checkpoint(tmux, &rollout, None, 64),
-                checkpoint::Advance::AlreadyAdvanced
-            );
-            let marker = read_codex_tui_rollout_marker(tmux).unwrap();
-            assert_eq!(marker.rollout_start_offset, Some(expected));
-            assert_eq!(
-                runtime_binding_for_tmux_session(tmux).unwrap().last_offset,
-                64
-            );
-        }
-        clear_tmux_runtime_binding(tmux);
     }
 
     #[test]

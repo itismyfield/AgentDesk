@@ -23,7 +23,7 @@ use crate::services::discord::herdr_terminate::{
     probe_before_postlude, test_queue, test_turn,
 };
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
-use crate::services::discord::{ChannelId, SharedData, inflight, runtime_store};
+use crate::services::discord::{ChannelId, SharedData, runtime_store};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
@@ -271,17 +271,12 @@ impl Node {
         })
     }
 
-    /// The turn `nonce` runs on message `id` for `dispatch`, as a dispatched turn's inflight row
-    /// records it.
-    async fn start(&self, id: u64, nonce: &str, dispatch: Option<&str>) {
+    async fn start(&self, id: u64, nonce: &str) {
         test_turn::start(&self.shared, channel(), id, nonce).await;
-        let mut row = inflight::load_inflight_state(&ProviderKind::Claude, CHANNEL).unwrap();
-        row.dispatch_id = dispatch.map(str::to_string);
-        inflight::save_inflight_state(&row).unwrap();
     }
 
     async fn start_with_waiting_input(&self) {
-        self.start(51, "turn-a", Some(DISPATCH)).await;
+        self.start(51, "turn-a").await;
         test_queue::queue_original(&self.shared, channel()).await;
     }
 
@@ -439,14 +434,14 @@ fn e07_force_retires_then_applies_effects_once_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         // The turn start's origin marker, as the bridge posts it, is what marks the row active.
         node.sql("UPDATE sessions SET status = 'idle', last_heartbeat = NULL WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         let marker = json!({"session_key": node.key, "status": "turn_active", "provider": "claude",
             "channel_id": CHANNEL.to_string(), "turn_start_nonce": "turn-a", "dispatched_origin": true});
         let (status, reply) = node.post("/dispatched-sessions/webhook", marker).await;
         assert!(status.is_success(), "{status}: {reply}");
-        assert_eq!(node.effects(&rig).await.session, active(Some(DISPATCH)));
+        assert_eq!(node.effects(&rig).await.session, active(None));
         node.start_with_waiting_input().await;
         let before = cancelled_events();
 
@@ -490,7 +485,7 @@ impl Node {
     /// A fresh database and runtime for the next case, the previous one dropped.
     async fn bind_again(previous: Self, rig: &herdr::P11TerminationRig) -> Self {
         previous.finish().await;
-        Self::bind(rig, herdr::HostedState::Bound, Some(DISPATCH)).await
+        Self::bind(rig, herdr::HostedState::Bound, None).await
     }
 }
 
@@ -515,13 +510,18 @@ fn force_terminal_failure_matrix_pg() {
         let failed = |detail: &str| (StatusCode::INTERNAL_SERVER_ERROR, result("indeterminate", detail));
 
         // A stored Retired record is refused: no close and no replay of anything.
-        let node = Node::bind(&rig, herdr::HostedState::Retired, Some(DISPATCH)).await;
+        let node = Node::bind(&rig, herdr::HostedState::Retired, None).await;
         test_queue::queue_original(&node.shared, channel()).await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
         node.finish().await;
 
-        // An execution another node owns is never closed from here.
         let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
+        node.start_with_waiting_input().await;
+        refused_case(&node, conflict("refused", "captured turn runs another dispatch"), 0).await;
+        node.finish().await;
+
+        // An execution another node owns is never closed from here.
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,owner_node}', '\"other-node\"'), '{location,execution_node}', '\"other-node\"') WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         node.start_with_waiting_input().await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
@@ -570,7 +570,7 @@ fn force_terminal_failure_matrix_pg() {
         assert!(flag.load(Ordering::SeqCst));
         assert_eq!(termination(status, &reply), failed("retire CAS stale"));
         let after = node.effects(&rig).await;
-        assert_eq!((after.closes(), after.session.clone()), (closed, active(Some(DISPATCH))));
+        assert_eq!((after.closes(), after.session.clone()), (closed, active(None)));
         assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert_eq!((after.queued, after.held), (vec![test_queue::ORIGINAL.to_string()], true));
 
@@ -586,7 +586,7 @@ fn force_terminal_failure_matrix_pg() {
         assert!(detail.starts_with("retired, hold released; "), "{detail}");
         let after = node.effects(&rig).await;
         assert_eq!((after.row.clone(), after.held), (retired(), false));
-        assert_eq!(after.session, active(Some(DISPATCH)));
+        assert_eq!(after.session, active(None));
         assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert_eq!(after.queued, [test_queue::ORIGINAL]);
         assert!(after.dead_lettered.is_empty());
@@ -637,7 +637,7 @@ fn force_duplicate_abort_restart_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         node.start_with_waiting_input().await;
         let mut hold = rig.hold_next_write();
         let request = node.spawn_cancel();
@@ -668,7 +668,7 @@ fn force_duplicate_abort_restart_pg() {
         node.finish().await;
 
         // Two requests at once on a live row whose pane already ended: one retire, one refusal.
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         node.start_with_waiting_input().await;
         // Both requests must capture the live turn before either may retire it.
         let overlap = Arc::new(tokio::sync::Barrier::new(2));
@@ -707,8 +707,8 @@ fn force_o_and_legacy_output_continuity_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        node.start(51, "turn-a").await;
         let other = ChannelId::new(OTHER);
         test_queue::queue_original(&node.shared, other).await;
         let mut pause = rig.pause_end_check();

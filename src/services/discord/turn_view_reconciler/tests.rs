@@ -2066,7 +2066,7 @@ async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
         ..TurnViewReconciler::default()
     };
     let sources = [SourceMessageQueuedGeneration::new(target.message_id, 7832)];
-    super::super::queue_marker::drain_dispatched_queue_markers(
+    super::super::queue_marker::start_and_drain_kickoff_markers(
         &restarted,
         &http,
         target.channel_id,
@@ -2211,7 +2211,7 @@ async fn reg_7832_legacy_plus_cleanup_retries_before_receipt_and_dispatch_drain(
         target.message_id,
         record.owner_generation,
     )];
-    super::super::queue_marker::drain_dispatched_queue_markers(
+    super::super::queue_marker::start_and_drain_kickoff_markers(
         &shared,
         &http,
         target.channel_id,

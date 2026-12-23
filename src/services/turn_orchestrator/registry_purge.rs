@@ -40,8 +40,8 @@ fn close_if_idle_verdict(state: &mut ChannelMailboxState) -> Result<(), &'static
 mod idle_verdict;
 pub(super) use idle_verdict::answer_close_if_idle;
 
-/// Tombstone gate run before the actor's arm match: a closed actor passes reads and a receipt-only
-/// policy reconcile, refuses the rest (`None` skips the match) and never retries a policy close.
+/// Tombstone gate run before the actor's arm match: a closed actor passes reads and refuses the
+/// rest (`None` skips the match).
 pub(super) fn gate_closed_arm(
     state: &ChannelMailboxState,
     channel_id: ChannelId,
@@ -86,9 +86,6 @@ pub(super) fn gate_closed_arm(
             });
             "RequeueFront"
         }
-        M::PolicyClose { ref request, .. } if request.reconciles(state, channel_id) => return Some(msg),
-        M::PolicyClose { reply, .. } => super::policy_close::refuse_closed(reply),
-        M::ClaimPolicyTail(claim) => claim.closed(),
         // Reply dropped: the handle's offline fallback is the refusal, and what an idle closed
         // actor would answer anyway; finish wrappers read `mailbox_online: false` and stop.
         M::CancelActiveTurn { .. }

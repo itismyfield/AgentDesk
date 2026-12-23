@@ -21,7 +21,6 @@ async fn seed_bigint_receipt(
         "notify",
         &rich,
         &hash,
-        StoreIntent::Observation,
     )
     .await
     .expect("claim new PG fixture card");
@@ -108,7 +107,6 @@ async fn known_receipt_metadata_cleanup_decodes_bigint_count_pg() {
         &clients,
         &transport,
         &event,
-        EnsureIntent::Promotion,
         None,
     )
     .await

@@ -489,7 +489,7 @@ async fn scenario(role: &str, wake: Wake) {
         &ProviderKind::Claude,
         &pane,
     );
-    crate::services::discord::inflight::seed_session_row_hashed(
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
         &pool,
         &key,
         channel,

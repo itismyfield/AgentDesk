@@ -3,17 +3,12 @@
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::SharedData;
-use super::inflight::InflightTurnState;
-use super::placeholder_cleanup::TerminalCleanupDeleteProtection;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{CleanupReach, cleanup_reach};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum OwnerSource {
-    Terminal(TerminalCleanupDeleteProtection),
     PendingStart,
-    AbortMarker,
-    Inflight,
     QueuedCard,
     ResponseAnchor,
     BoundNotice,
@@ -29,7 +24,6 @@ pub(in crate::services::discord) enum DeleteOwnership {
 /// Which materials a check reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Extent {
-    /// Terminal cleanup, pending start, abort marker and inflight row.
     Base,
     /// Base, response anchor and bound notice, for the gate under the queue persist lock; the
     /// queue mapping there is the gate's own, and the durable copy may lag a batch in progress.
@@ -58,19 +52,6 @@ pub(in crate::services::discord) fn extent_for(
     }
 }
 
-/// The channel's cleanup reach, judged with the kind of its inflight row; an absent or
-/// unreadable row falls back to the boot kind.
-pub(in crate::services::discord) fn reach_for_target(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> CleanupReach {
-    let row = super::inflight::load_inflight_state_read_only_result(provider, channel_id);
-    cleanup_reach(
-        channel_id,
-        row.ok().flatten().and_then(|row| row.runtime_kind),
-    )
-}
-
 /// The last check before an unlocked cleanup DELETE. O or unknown reach reads `OReach`; Legacy
 /// reads `legacy`, and `None` leaves the caller's own check final. A kept message is observed.
 pub fn delete_permitted(
@@ -79,7 +60,7 @@ pub fn delete_permitted(
     legacy: Option<Extent>,
     source: &str,
 ) -> bool {
-    let reach = reach_for_target(target.provider, target.channel_id);
+    let reach = cleanup_reach(target.channel_id);
     let Some(extent) = extent_for(reach, false).or(legacy) else {
         return true;
     };
@@ -91,8 +72,7 @@ pub fn delete_permitted(
     false
 }
 
-/// Reads TM, PS, AM, IF, then QCm, QCd, RA and BN as `extent` allows, stopping at the first
-/// owner or failed read. Queue cards are compared by card id, never by the queued input id.
+/// Queue cards are compared by card id, never by the queued input id.
 pub(in crate::services::discord) fn recheck(
     shared: &SharedData,
     target: DeleteTarget<'_>,
@@ -111,43 +91,12 @@ pub(in crate::services::discord) fn recheck(
         Ok(true) => Owned(source),
         Err(()) => Unreadable(source),
     };
-    let cleanup = &shared.ui.placeholder_cleanup;
-    if let Some(protection) = super::placeholder_cleanup::terminal_cleanup_protects_delete(
-        cleanup, provider, channel, message,
-    ) {
-        return Owned(OwnerSource::Terminal(protection));
-    }
     let pending = super::tui_direct_pending_start::holds_for_retention(
         provider,
         channel_id,
         Some(message_id),
     );
     let verdict = judged(pending.map_err(drop), OwnerSource::PendingStart);
-    if verdict != ConfirmedAbsent {
-        return verdict;
-    }
-    let marker =
-        super::tui_direct_abort_marker::holds_for_retention(provider, channel_id, message_id);
-    let verdict = judged(marker.map_err(drop), OwnerSource::AbortMarker);
-    if verdict != ConfirmedAbsent {
-        return verdict;
-    }
-    let row = super::inflight::load_inflight_state_read_only_result(provider, channel_id);
-    let names = |row: InflightTurnState| {
-        row.provider != provider.as_str()
-            || row.channel_id != channel_id
-            || [
-                row.user_msg_id,
-                row.current_msg_id,
-                row.status_message_id.unwrap_or(0),
-                row.injected_prompt_message_id.unwrap_or(0),
-            ]
-            .contains(&message_id)
-    };
-    let verdict = judged(
-        row.map(|row| row.is_some_and(names)).map_err(drop),
-        OwnerSource::Inflight,
-    );
     if verdict != ConfirmedAbsent || extent == Extent::Base {
         return verdict;
     }
@@ -185,19 +134,10 @@ pub(in crate::services::discord) fn recheck(
 impl OwnerSource {
     fn outcomes(self) -> (&'static str, &'static str) {
         match self {
-            Self::Terminal(protection) => (
-                protection.relay_delete_outcome(),
-                "skipped_unreadable:terminal",
-            ),
             Self::PendingStart => (
                 "skipped_owned:pending_start",
                 "skipped_unreadable:pending_start",
             ),
-            Self::AbortMarker => (
-                "skipped_owned:abort_marker",
-                "skipped_unreadable:abort_marker",
-            ),
-            Self::Inflight => ("skipped_owned:inflight", "skipped_unreadable:inflight"),
             Self::QueuedCard => (
                 "skipped_owned:queued_card",
                 "skipped_unreadable:queued_card",
@@ -238,7 +178,7 @@ fn observe_kept(
         None,
         None,
         source,
-        super::placeholder_cleanup::PlaceholderCleanupOperation::DeleteNonterminal.as_str(),
+        "delete_nonterminal",
         verdict.relay_delete_outcome(),
         (reach == CleanupReach::Unknown).then_some("reach=unknown"),
     );
@@ -267,22 +207,6 @@ mod tests {
     }
 
     fn setup(case: &str, shared: &SharedData) {
-        let row = |current| {
-            json(InflightTurnState::new(
-                ProviderKind::Claude,
-                CH,
-                None,
-                0,
-                INPUT,
-                current,
-                String::new(),
-                None,
-                None,
-                None,
-                None,
-                0,
-            ))
-        };
         let card = |key: u64, card: u64| {
             let queued = shared.queued.queued_placeholders.insert(
                 (ChannelId::new(CH), MessageId::new(key)),
@@ -305,19 +229,10 @@ mod tests {
             anchor_message_id: MSG,
             ..Default::default()
         };
-        let marker = serde_json::json!({"provider": "claude", "channel_id": CH, "anchor_message_id": MSG,
-            "tmux_session_name": "recheck", "aborted_at_ms": 1u64});
-        let (file, row_file) = (
-            format!("claude_{CH}_{MSG}.json"),
-            format!("claude/{CH}.json"),
-        );
+        let file = format!("claude_{CH}_{MSG}.json");
         match case {
             "pending start" => write(rs::tui_direct_pending_start_root(), &file, &json(start)),
             "pending start unreadable" => write(rs::tui_direct_pending_start_root(), &file, b"{"),
-            "abort marker" => write(rs::tui_direct_abort_marker_root(), &file, &json(marker)),
-            "inflight names it" => write(rs::discord_inflight_root(), &row_file, &row(MSG)),
-            "inflight other" => write(rs::discord_inflight_root(), &row_file, &row(MSG + 1)),
-            "inflight unreadable" => write(rs::discord_inflight_root(), &row_file, b"{"),
             "queue memory card" => card(INPUT, MSG),
             "queue memory key" => card(MSG, INPUT),
             "queue disk card" => disk(INPUT, MSG),
@@ -353,10 +268,6 @@ mod tests {
             ("nothing", [A, A, A]),
             ("pending start", [O(PendingStart); 3]),
             ("pending start unreadable", [U(PendingStart); 3]),
-            ("abort marker", [O(AbortMarker); 3]),
-            ("inflight names it", [O(Inflight); 3]),
-            ("inflight other", [A, A, A]),
-            ("inflight unreadable", [U(Inflight); 3]),
             ("queue memory card", [A, A, O(QueuedCard)]),
             ("queue memory key", [A, A, A]),
             ("queue disk card", [A, A, O(QueuedCard)]),

@@ -30,7 +30,7 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
     let key =
         adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, &owner.logical_key);
     let raw = Some(wire(&pending(&owner, "n1")));
-    inflight::seed_session_row_keyed(&pool, &key, CHANNEL, raw).await;
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(&pool, &key, CHANNEL, raw).await;
     let unsent = HerdrLaunchError::NotSent("connect refused".into());
     assert_eq!(
         retire_unsent(&pool, &owner, "n1", unsent.clone()).await,
@@ -86,7 +86,7 @@ async fn unplaced_pending_or_foreign_owner_still_holds_pg() {
     ];
     for (label, execution) in cases {
         let raw = Some(wire(&execution));
-        inflight::seed_session_row_keyed(&pool, &key, CHANNEL, raw).await;
+        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(&pool, &key, CHANNEL, raw).await;
         let found = lookup(&pool, &key).await;
         let result = read(&owner, &key, &found);
         assert!(matches!(result, Scope::Hold(_)), "{label}: {result:?}");

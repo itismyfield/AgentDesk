@@ -4,10 +4,9 @@ use crate::services::discord::outbound::raw_output::test_support::Reply;
 pub(in crate::services::discord) use crate::services::discord::outbound::raw_output::test_support::{
     CHANNEL, Mock, client, isolated, message, reply,
 };
-use crate::services::discord::outbound::raw_output;
 use crate::services::tui_o::repost::send::WireOutcome;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
-use poise::serenity_prelude::{self as serenity, ChannelId, MessageId};
+use poise::serenity_prelude::{ChannelId, MessageId};
 use std::{sync::Arc, time::Duration};
 
 #[tokio::test]
@@ -150,7 +149,6 @@ async fn raw_requests_observe_body_operations_and_retry_once() {
             1,
         ),
         ("unreadable", vec![reply("200 OK", &[], "{")], 1),
-        ("retry", vec![route_429("0"), message(9001)], 2),
     ] {
         let mock = Mock::start(replies).await;
         let http = client(&mock);
@@ -158,11 +156,6 @@ async fn raw_requests_observe_body_operations_and_retry_once() {
             match case {
                 "edit" => crate::services::discord::http::edit_channel_message(&http, channel, MessageId::new(9001), "body").await.map(|_| ()),
                 "delete" => crate::services::discord::http::delete_channel_message(&http, channel, MessageId::new(9001)).await,
-                "retry" => raw_output::request(channel, async {
-                    let first = channel.send_message(&http, serenity::CreateMessage::new().content("body")).await;
-                    assert!(matches!(&first, Err(serenity::Error::Http(e)) if e.status_code().is_some_and(|s| s.as_u16()==429)));
-                    channel.send_message(&http, serenity::CreateMessage::new().content("body")).await.map(|_| ())
-                }).await,
                 _ => crate::services::discord::http::send_channel_message(&http, channel, "body").await.map(|_| ()),
             }
         }.await;
@@ -176,11 +169,11 @@ async fn raw_requests_observe_body_operations_and_retry_once() {
 }
 
 #[tokio::test]
-async fn nested_observation_preserves_owner_fences_and_uncertain_results_pg() {
+async fn owner_fence_withholds_changed_or_revoked_output_and_bounds_the_request_pg() {
     if isolated(
         concat!(
             module_path!(),
-            "::nested_observation_preserves_owner_fences_and_uncertain_results_pg"
+            "::owner_fence_withholds_changed_or_revoked_output_and_bounds_the_request_pg"
         )
         .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
     ) {
@@ -193,19 +186,11 @@ async fn nested_observation_preserves_owner_fences_and_uncertain_results_pg() {
     };
     let artifact = origin.seal("body");
     let channel = ChannelId::new(CHANNEL);
-    for case in [
-        "owner",
-        "changed_payload",
-        "timeout",
-        "cancelled",
-        "revoked",
-        "revoked_nested",
-    ] {
+    for case in ["owner", "changed_payload", "timeout", "cancelled", "revoked"] {
         if case == "revoked" {
             output::tests::revoke(&pool, &origin).await;
         }
         let stalled = matches!(case, "timeout" | "cancelled");
-        let blocked = case == "changed_payload" || case.starts_with("revoked");
         let mock = Mock::start(vec![if stalled { Reply::Stall } else { message(9001) }]).await;
         let http = client(&mock);
         let body = if case == "changed_payload" {
@@ -213,24 +198,18 @@ async fn nested_observation_preserves_owner_fences_and_uncertain_results_pg() {
         } else {
             "body"
         };
-        let send = || crate::services::discord::http::send_channel_message(&http, channel, body);
-        let mut call = raw_output::scope(Some(scope.clone()), Some(&artifact), body, async {
-            if case == "owner" {
-                let unsealed =
-                    crate::services::discord::http::send_channel_message(&http, channel, "wrong");
-                let error =
-                    raw_output::scope(Some(scope.clone()), Some(&artifact), "wrong", unsealed)
-                        .await
-                        .unwrap_err();
-                assert!(error.to_string().contains("payload changed"));
-                assert!(mock.requests().is_empty());
-            }
-            if case == "revoked_nested" {
-                raw_output::scope(Some(scope.clone()), Some(&artifact), body, send()).await
-            } else {
-                send().await
-            }
-        });
+        let guard =
+            output::acquire(Some(&scope), &CHANNEL.to_string(), body, Some(&artifact)).await;
+        if matches!(case, "changed_payload" | "revoked") {
+            assert!(
+                matches!(guard, Err(output::AcquireError::Withheld(_))),
+                "{case}"
+            );
+            assert!(mock.requests().is_empty(), "{case}");
+            continue;
+        }
+        let send = crate::services::discord::http::send_channel_message(&http, channel, body);
+        let mut call = Box::pin(guard.unwrap().run(send));
         if stalled {
             tokio::select! {
                 value = &mut call => panic!("request ended before the recording server: {value:?}"),
@@ -246,16 +225,15 @@ async fn nested_observation_preserves_owner_fences_and_uncertain_results_pg() {
                     .await
                     .expect("the original raw deadline must remain bounded")
                     .unwrap_err();
-                assert!(error.to_string().contains("deadline"));
+                assert!(error.contains("deadline"));
                 tokio::time::resume();
             } else {
                 drop(call);
             }
-            assert_eq!(mock.requests().len(), 1);
         } else {
-            assert_eq!(call.await.is_ok(), !blocked, "{case}");
-            assert_eq!(mock.requests().len(), usize::from(!blocked), "{case}");
+            assert!(call.await.unwrap().is_ok(), "{case}");
         }
+        assert_eq!(mock.requests().len(), 1, "{case}");
     }
     pool.close().await;
 }
@@ -320,111 +298,4 @@ async fn o_ack_counts_only_fresh_created_responses() {
         .await;
         assert_eq!(mock.requests().len(), 1, "{case}");
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn claim_api_scopes_no_claim_transport_without_creating_a_tag() {
-    if isolated(
-        concat!(
-            module_path!(),
-            "::claim_api_scopes_no_claim_transport_without_creating_a_tag"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    let mock = Mock::start(vec![message(9010)]).await;
-    let http = client(&mock);
-    let result = async {
-        crate::services::tui_o::cutover::claim_then_send_at(
-            crate::services::tui_o::cutover::BodySite::StandbyRelay,
-            None,
-            || async {
-                crate::services::discord::http::send_channel_message(
-                    &http,
-                    ChannelId::new(CHANNEL),
-                    "body",
-                )
-                .await
-            },
-        )
-        .await
-    }
-    .await;
-    assert!(matches!(
-        result,
-        Ok(crate::services::tui_o::cutover::BodySend::Sent(Ok(_)))
-    ));
-    assert_eq!(mock.requests().len(), 1);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn claim_held_context_preserves_lifetime_none_guard_and_outer_site() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::tui_o::cutover::{self, BodyClaim, BodySite};
-    if isolated(
-        concat!(
-            module_path!(),
-            "::claim_held_context_preserves_lifetime_none_guard_and_outer_site"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    for claimed in [true, false] {
-        let _boot = cutover::test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
-        let candidate = cutover::test_override::with_channels(|boot| {
-            boot.unwrap().candidate(CHANNEL).unwrap().clone()
-        });
-        let mock = Mock::start(vec![message(9011), message(9011)]).await;
-        let http = client(&mock);
-        let claim = claimed.then(|| BodyClaim::new(CHANNEL, Some(ClaudeTui)));
-        let (sent, context) =
-            cutover::claim_then_send_held_at(BodySite::StandbyRelay, claim, || async {
-                crate::services::discord::http::send_channel_message(
-                    &http,
-                    ChannelId::new(CHANNEL),
-                    "body",
-                )
-                .await
-            })
-            .await
-            .unwrap();
-        assert!(matches!(sent, cutover::BodySend::Sent(Ok(_))));
-        assert_eq!(candidate.sends(), (u64::from(claimed), 0));
-        async {
-            tokio::task::yield_now().await;
-            crate::services::discord::http::edit_channel_message(
-                &http,
-                ChannelId::new(CHANNEL),
-                MessageId::new(9011),
-                "body",
-            )
-            .await
-            .unwrap();
-        }
-        .await;
-        assert_eq!(candidate.sends(), (u64::from(claimed), 0));
-        drop(context);
-        assert_eq!(candidate.sends(), (u64::from(claimed), u64::from(claimed)));
-        assert_eq!(mock.requests().len(), 2);
-    }
-    let mock = Mock::start(vec![message(9012)]).await;
-    let http = client(&mock);
-    cutover::claim_then_send_at(BodySite::StandbyRelay, None, || async {
-        cutover::claim_then_send_at(BodySite::StandbyRelay, None, || async {
-            crate::services::discord::http::send_channel_message(
-                &http,
-                ChannelId::new(CHANNEL),
-                "body",
-            )
-            .await
-            .unwrap();
-        })
-        .await
-        .unwrap();
-    })
-    .await
-    .unwrap();
-    assert_eq!(mock.requests().len(), 1);
 }

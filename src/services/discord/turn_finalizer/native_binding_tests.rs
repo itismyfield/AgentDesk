@@ -1202,7 +1202,7 @@ mod activation {
         let ticket = history.native_ticket(&namespace, &key).unwrap();
         let bindings = ChannelBindingLog::new(channel, ShadowProvider::Claude);
         let events = bindings.binding_history(channel).unwrap();
-        let (pin, _) = verified_pin(&ticket, &events).unwrap();
+        let pin = verified_pin(&ticket, &events).unwrap();
         let early = history.native_boot_record(&namespace, &ticket).unwrap();
         history.note_native_any_key(&namespace, &ticket).unwrap();
         write_transcript(&path, &session);

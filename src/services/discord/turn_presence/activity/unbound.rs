@@ -7,7 +7,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::discord::adk_session;
-use crate::services::discord::inflight::marker_witness;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
 use crate::services::session_host::{
@@ -176,11 +175,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     let Ok(mut evidence) = reads.evidence else {
         return hold("probe_failed");
     };
-    let witnesses = [
-        &evidence.session_record,
-        &evidence.inflight_locator,
-        &evidence.host_marker,
-    ];
+    let witnesses = [&evidence.session_record, &evidence.host_marker];
     if witnesses
         .iter()
         .any(|w| matches!(w, HostWitness::ReadFailed(_)))
@@ -215,15 +210,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     if evidence.session_record != observed_row(reads.exact) {
         return hold("record_witness_mismatch");
     }
-    if evidence.name_conflict.is_some() {
-        return hold("inflight_name_conflict");
-    }
-    if evidence.runtime_kind_unrecognized
-        || [
-            &evidence.session_record,
-            &evidence.inflight_locator,
-            &evidence.host_marker,
-        ]
+    if [&evidence.session_record, &evidence.host_marker]
         .iter()
         .any(|w| {
             matches!(
@@ -237,9 +224,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     if !registered_tui(reads.config, reads.registration, reads.provider) {
         return hold("host_unsupported");
     }
-    let quiet = evidence.inflight_locator == HostWitness::Absent
-        && evidence.durable_runtime_kind.is_none()
-        && evidence.inflight_runtime_kind.is_none()
+    let quiet = evidence.durable_runtime_kind.is_none()
         && evidence.runtime_kind_marker.is_none()
         && !evidence.process_registry_hit;
     let clean = quiet && evidence.host_marker == HostWitness::Absent;
@@ -430,7 +415,12 @@ fn observed_row(lookup: &HostedLookup) -> HostWitness {
     session_record_witness(lookup)
 }
 fn observed_marker(marker: HostKindMarker) -> HostWitness {
-    marker_witness(marker)
+    match marker {
+        HostKindMarker::Absent => HostWitness::Absent,
+        HostKindMarker::Known(kind) => HostWitness::Known { kind, target: None },
+        HostKindMarker::Unrecognized(raw) => HostWitness::Unrecognized(raw),
+        HostKindMarker::ReadFailed(error) => HostWitness::ReadFailed(error),
+    }
 }
 fn raw_evidence(
     key: Option<String>,
@@ -444,7 +434,6 @@ fn raw_evidence(
         session_key: key,
         session_name: name,
         session_record: observed_row(exact),
-        inflight_locator: HostWitness::Absent,
         host_marker: observed_marker(marker),
         runtime_kind_marker: runtime,
         process_registry_hit: process,

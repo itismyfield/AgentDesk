@@ -15,7 +15,6 @@ use tokio::sync::mpsc;
 // `turn_lifecycle` → durable turn lifecycle event model for session/context transitions.
 pub mod events;
 pub mod metrics;
-pub mod recovery_audit;
 pub mod session_inventory;
 pub mod turn_lifecycle;
 pub mod watcher_latency;
@@ -39,13 +38,7 @@ mod worker;
 // of these are only consumed by narrow test modules or by downstream crates
 // that ship outside the default build profile.
 #[allow(unused_imports)]
-pub use emit::{
-    InvariantSeverity, emit_agent_quality_event, emit_bridge_latency_spans,
-    emit_inflight_lifecycle_event, emit_intake_latency_spans, emit_intake_placeholder_post_failed,
-    emit_relay_delete, emit_relay_delete_result, emit_relay_delivery, emit_turn_cancelled,
-    emit_turn_finished_with_dispatch_kind, emit_turn_started, emit_watcher_replaced,
-    record_cluster_event, record_invariant_check, record_invariant_check_with_severity,
-};
+pub use emit::{InvariantSeverity, emit_agent_quality_event, emit_intake_latency_spans, emit_intake_placeholder_post_failed, emit_relay_delete, emit_relay_delete_result, emit_turn_cancelled, emit_turn_finished_with_dispatch_kind, emit_watcher_replaced, record_cluster_event, record_invariant_check, record_invariant_check_with_severity};
 // #3561 — operator relay-loss signal monitor. Driven by the hourly
 // `RelaySignalAlerterJob` maintenance job (see `server::maintenance`). #5993:
 // reports are WARN lines plus observability events, never Discord messages.
@@ -95,16 +88,7 @@ pub(super) const DEFAULT_COUNTER_SNAPSHOT_RETENTION_DAYS: i64 = 7;
 // #3561 — relay-loss operator monitor. The hourly job reports each signal at
 // most once per run; `RELAY_SIGNAL_REPEAT_WARN_SECS` bounds how often the
 // idle-cleanup preservation WARN line repeats, process-wide (#5993). The per-signal
-// `default_threshold` values are conservative:
-//   * `relay_terminal_ack_timeout` (duplicate-emit vector) tolerates a few per
-//     hour before it's worth waking an operator.
-//   * `relay_owner_unknown` (relay started with unknown owner) is rarer and
-//     more suspicious, so a lower bar.
-//   * `relay_uncommitted_inflight_cleared` (LEAKED ANSWER — a non-empty reply
-//     was dropped), `offset_invariant_violation` (persisted bad offset state),
-//     and `task_response_chunk_ambiguous` (a response may have crossed Discord's
-//     network boundary but cannot be safely replayed) are severe enough that a
-//     single occurrence warrants an alert.
+// `default_threshold` values are conservative.
 // All are overridable per-deploy via `kanban.relay_alert_threshold`
 // (mirrored to kv_meta `kanban_relay_alert_threshold` by `services::settings`).
 pub(super) const RELAY_SIGNAL_REPEAT_WARN_SECS: u64 = 60 * 60;
@@ -120,10 +104,8 @@ pub(super) struct RelaySignal {
     pub(super) key: &'static str,
     /// `observability_events.event_type` filter.
     pub(super) event_type: &'static str,
-    /// `observability_events.status` values that map to this signal. The relay
-    /// root-cause counters store the counter name in `status`
-    /// (`emit_relay_root_cause_counter`); the offset invariants store the
-    /// invariant name in `status` (`record_invariant_check`).
+    /// `observability_events.status` values that map to this signal: the
+    /// invariant name (`record_invariant_check`).
     pub(super) statuses: &'static [&'static str],
     /// Conservative built-in hourly trip threshold.
     pub(super) default_threshold: u32,
@@ -131,103 +113,16 @@ pub(super) struct RelaySignal {
     pub(super) label: &'static str,
 }
 
-/// #5996 §I20 — the invariant key the stale-mailbox retirement decision emits.
-/// It lives beside the signal table rather than at the emit site because the two
-/// must be the SAME string: `relay_signal_alert` matches `status` exactly and has
-/// no wildcard, so a drifted key silences the alert instead of failing anything.
-/// Both sides read this symbol, which makes the match structural.
-pub const LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT: &str =
-    "live_turn_proven_by_progress_not_presence";
-
 /// Canonical relay-loss signal table monitored by the #3561 operator alert
 /// job. Each entry maps 1:1 onto rows the emit path already persists to
-/// `observability_events` (see `emit::emit_relay_root_cause_counter` and
-/// `emit::record_invariant_check_with_severity`).
+/// `observability_events` (see `emit::record_invariant_check_with_severity`).
 pub(super) const RELAY_SIGNAL_DEFINITIONS: &[RelaySignal] = &[
-    RelaySignal {
-        key: "relay_terminal_ack_timeout",
-        event_type: "relay_root_cause_counter",
-        statuses: &["relay_terminal_ack_timeout"],
-        default_threshold: 5,
-        label: "터미널 ACK 타임아웃(중복 송신 벡터)",
-    },
-    RelaySignal {
-        key: "relay_uncommitted_inflight_cleared",
-        event_type: "relay_root_cause_counter",
-        statuses: &["relay_uncommitted_inflight_cleared"],
-        default_threshold: 1,
-        label: "미커밋 inflight 정리(답변 누출 벡터)",
-    },
-    RelaySignal {
-        key: "relay_owner_unknown",
-        event_type: "relay_root_cause_counter",
-        statuses: &["relay_owner_unknown"],
-        default_threshold: 3,
-        label: "릴레이 owner 불명",
-    },
-    RelaySignal {
-        key: "relay_resend_suppressed",
-        event_type: "relay_root_cause_counter",
-        statuses: &["relay_resend_suppressed"],
-        // #5948: a rewind resend is a normal, recoverable event — the sink now
-        // absorbs it — so the threshold sits above the handful a busy hour
-        // produces and trips only when the upstream rewind paths are churning.
-        default_threshold: 20,
-        label: "재전송 소스 범위 억제(되감기 이중 누적 차단)",
-    },
-    RelaySignal {
-        key: "offset_invariant_violation",
-        event_type: "invariant_violation",
-        statuses: &["last_offset_monotonic", "response_sent_offset_monotonic"],
-        default_threshold: 1,
-        label: "오프셋 단조성 불변식 위반",
-    },
-    RelaySignal {
-        key: "task_response_chunk_ambiguous",
-        event_type: "invariant_violation",
-        statuses: &["task_response_chunk_delivery_ambiguous"],
-        default_threshold: 1,
-        label: "태스크 응답 청크 전송 결과 불명(중복 위험 격리)",
-    },
     RelaySignal {
         key: "task_card_post_ambiguous",
         event_type: "invariant_violation",
         statuses: &["task_card_post_delivery_ambiguous"],
         default_threshold: 1,
         label: "태스크 카드 전송 결과 불명(중복 위험 격리)",
-    },
-    // #5941: this counter has had a producer since #5175 and no consumer here,
-    // so every body dropped at that seam scored zero on the operator monitor.
-    // Threshold 1 is safe only because the producer counts ADMITTED losses
-    // (`OrphanTerminalFrameFacts::record_required`), not every denial: a denial
-    // with an empty body, or one the sink had delivered, must not page at 1.
-    RelaySignal {
-        key: "relay_terminal_authority_denied",
-        event_type: "relay_root_cause_counter",
-        statuses: &["relay_terminal_authority_denied"],
-        default_threshold: 1,
-        label: "터미널 프레임 배달 소유자 없음(무음 유실 벡터)",
-    },
-    // #5941 I17: the denial above is survivable when the body is dead-lettered;
-    // this signal is the case where even that failed and the answer is gone.
-    RelaySignal {
-        key: "terminal_frame_without_owner_or_record",
-        event_type: "invariant_violation",
-        statuses: &["terminal_frame_has_a_delivery_owner_or_a_record"],
-        default_threshold: 1,
-        label: "터미널 프레임 유실 기록 실패(복구 불가 유실)",
-    },
-    // #5996 I20: a retirement decision that reached its gate with only the
-    // record's absence and a clock to read. The consumer refuses rather than
-    // retiring, so each row is a mailbox left wedged (an (a) loss) — visible
-    // only because this entry exists; `relay_signal_alert` has no wildcard, so a
-    // status missing from a `statuses` list counts zero forever.
-    RelaySignal {
-        key: "retirement_without_progress_witness",
-        event_type: "invariant_violation",
-        statuses: &[LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT],
-        default_threshold: 1,
-        label: "진행 증거 없는 은퇴 판정(메일박스 점유 유지)",
     },
 ];
 pub(super) const AGENT_QUALITY_EVENT_TYPES: &[&str] = &[

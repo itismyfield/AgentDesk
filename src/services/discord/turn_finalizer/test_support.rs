@@ -15,27 +15,26 @@ where
 }
 
 #[cfg(unix)]
-pub fn manual_inbox() -> (
-    super::TurnFinalizer,
-    tokio::sync::mpsc::UnboundedReceiver<super::actor_state::FinalizeMsg>,
-) {
-    let (tx, inbox) = tokio::sync::mpsc::unbounded_channel();
-    let finalizer = super::TurnFinalizer {
-        tx,
-        guarded_finish_residues: Default::default(),
-    };
-    (finalizer, inbox)
-}
-
-#[cfg(unix)]
-pub fn register_ended_process(token: &crate::services::provider::CancelToken) {
+pub fn register_running_process(
+    token: &crate::services::provider::CancelToken,
+) -> crate::services::process::reaping::ReapingChild {
     use crate::services::process::reaping::CommandReapExt;
-    let mut child = std::process::Command::new("/bin/cat")
+    let child = std::process::Command::new("/bin/cat")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn_reaping()
         .unwrap();
     token.store_child_pid(child.id());
+    child
+}
+
+#[cfg(unix)]
+pub fn end_process(mut child: crate::services::process::reaping::ReapingChild) {
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+pub fn register_ended_process(token: &crate::services::provider::CancelToken) {
+    end_process(register_running_process(token));
 }

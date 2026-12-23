@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::discord::{
-    inflight, runtime_store, status_panel_orphan_store as orphans,
+    runtime_store, status_panel_orphan_store as orphans,
     status_panel_singleton_store as singletons,
 };
 use crate::services::provider::ProviderKind;
@@ -49,47 +49,6 @@ async fn boot_retirement_queues_only_this_bot_completed_singletons_idempotently(
     assert!(other_provider.exists());
     assert!(orphans::load_pending(&provider, "other-token").is_empty());
     assert!(orphans::load_pending(&ProviderKind::Codex, token).is_empty());
-}
-
-#[test]
-fn boot_retirement_preserves_open_corrupt_and_lock_contended_turns() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Claude;
-    let root = runtime_store::discord_inflight_root().unwrap();
-    let mut state = inflight::InflightTurnState::new(
-        provider.clone(),
-        586_304,
-        None,
-        1,
-        41,
-        42,
-        "open".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    state.status_message_id = Some(104);
-    inflight::save_inflight_state(&state).unwrap();
-    let open_path = inflight::inflight_state_path(&root, &provider, state.channel_id);
-    let original = std::fs::read(&open_path).unwrap();
-    let open_binding = seed(&provider, "mine", state.channel_id, 104);
-    let corrupt_row_binding = seed(&provider, "mine", 586_305, 105);
-    std::fs::write(
-        inflight::inflight_state_path(&root, &provider, 586_305),
-        b"corrupt",
-    )
-    .unwrap();
-    let contended_binding = seed(&provider, "mine", 586_306, 106);
-    let locked = inflight::inflight_state_path(&root, &provider, 586_306);
-    let _lock = inflight::lock_inflight_state_path(&locked).unwrap();
-    assert_eq!(enqueue_completed_singletons(&provider, "mine"), 0);
-    assert!(orphans::load_pending(&provider, "mine").is_empty());
-    assert_eq!(std::fs::read(open_path).unwrap(), original);
-    assert!(open_binding.exists());
-    assert!(corrupt_row_binding.exists());
-    assert!(contended_binding.exists());
 }
 
 #[test]

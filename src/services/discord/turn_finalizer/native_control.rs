@@ -1,77 +1,16 @@
 use super::SharedData;
-use crate::domain::human_input::native_source::Execution;
-use crate::services::discord::inflight::InflightTurnState;
+use super::execution_context::ExecutionContext;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, ChannelStore, Disposition, EffectClaim, EffectConfirmation, OriginalGroup,
+    AttemptId, Command, Control, Disposition, EffectCapture, EffectClaim, EffectConfirmation,
+    EffectReason, OriginalGroup,
 };
 use poise::serenity_prelude::ChannelId;
-use serde_json::Value;
 
-impl InflightTurnState {
-    pub(in crate::services::discord) fn native_execution(&self) -> Option<Execution<'_>> {
-        Execution::projection(
-            self.hosted_execution_nonce.as_deref(),
-            self.tmux_execution_nonce.as_deref(),
-            self.tmux_session_name.as_deref(),
-            self.hosted_record_id.is_some() || self.host_locator.is_some(),
-        )
-    }
-
-    pub(in crate::services::discord) fn same_native_execution(&self, other: &Self) -> bool {
-        self.native_execution()
-            .is_some_and(|execution| other.native_execution() == Some(execution))
-    }
-}
-
-pub async fn cancel_owned<'a>(
+pub async fn cancel_owned(
     store: &crate::services::discord::native_owners::ChannelOwner,
     id: &AttemptId,
-    row: impl Into<Option<&'a InflightTurnState>>,
 ) -> Result<(), String> {
-    settle_owned(&mut *store.lock().await, id, row.into(), Settle::Cancelled).await
-}
-
-enum Settle {
-    Cancelled,
-    Closed([u64; 2]),
-}
-
-impl crate::services::discord::native_owners::ChannelOwner {
-    pub async fn release_closed<P: Send>(
-        &self,
-        shared: &std::sync::Arc<SharedData>,
-        (id, revision): (&AttemptId, u64),
-        row: &InflightTurnState,
-        range: [u64; 2],
-        pin: impl FnOnce() -> Result<P, String> + Send,
-    ) -> Result<bool, String> {
-        let owners = (shared.restart.native_channel_owners.get()).ok_or("native owners missing")?;
-        {
-            let mut state = self.lock().await;
-            if state.settlement().revision() != revision {
-                return Err("closed episode registrations changed".into());
-            }
-            let _pin = pin()?;
-            settle_owned(&mut state, id, Some(row), Settle::Closed(range)).await?;
-        }
-        (owners.effects().drive)(shared, self, id).await
-    }
-}
-
-pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Result<Value> {
-    row.full_response = String::new();
-    serde_json::to_value(row)
-}
-
-async fn settle_owned(
-    state: &mut ChannelStore,
-    id: &AttemptId,
-    row: Option<&InflightTurnState>,
-    settle: Settle,
-) -> Result<(), String> {
-    use crate::services::turn_orchestrator::native_settlement::{
-        Command, Control, EffectCapture, EffectReason,
-    };
+    let mut state = store.lock().await;
     let input = state
         .settlement()
         .attempt(id)
@@ -79,60 +18,32 @@ async fn settle_owned(
     if !input.phase.unresolved() {
         return Ok(());
     }
-    let episode = input
+    let origins = match input
         .attribution
         .as_ref()
-        .and_then(|attribution| attribution.owning_episode.as_ref());
-    let row_json = row
-        .map(|row| capture_effect_row(row.clone()))
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let confirmed_at = match (&settle, row.and_then(|row| row.terminal_receipt)) {
-        (Settle::Closed(_), Some(stamp)) => stamp.confirmed_at,
-        _ => chrono::Utc::now(),
-    };
-    let (control, reason, terminal) = match settle {
-        Settle::Closed(range) => (
-            Control::ClosedEpisode {
-                row: row_json.clone(),
-                range,
-            },
-            EffectReason::Outcome,
-            crate::db::turns::TerminalOutcome::Completed,
-        ),
-        Settle::Cancelled => (
-            Control::Cancelled {
-                row: row_json.clone(),
-            },
-            EffectReason::Outcome,
-            crate::db::turns::TerminalOutcome::Cancelled,
-        ),
+        .and_then(|attribution| attribution.owning_episode.as_ref())
+    {
+        None => Vec::new(),
+        Some(episode) => serde_json::from_value(
+            episode
+                .extra
+                .get("execution")
+                .ok_or("native control context missing")?["input_origin_ids"]
+                .clone(),
+        )
+        .map_err(|error| error.to_string())?,
     };
     let capture = EffectCapture {
         joined: Vec::new(),
-        row: row_json,
+        row: None,
         proof: None,
-        origins: match row {
-            Some(row) => crate::services::discord::receipt_settle::receipt_origins(
-                row,
-                &row.provider_kind()
-                    .ok_or("native control provider unavailable")?,
-                terminal,
-            ),
-            None if episode.is_none() => Vec::new(),
-            None => serde_json::from_value(
-                episode
-                    .and_then(|episode| episode.extra.get("execution"))
-                    .ok_or("native control row missing")?["input_origin_ids"]
-                    .clone(),
-            )
-            .map_err(|error| error.to_string())?,
-        },
-        confirmed_at,
-        reason,
+        origins,
+        confirmed_at: chrono::Utc::now(),
+        reason: EffectReason::Outcome,
     };
+    let command = Command::CommitControl(Control::Cancelled { row: None });
     state
-        .publish_effect(id.clone(), Command::CommitControl(control), capture)
+        .publish_effect(id.clone(), command, capture)
         .await
         .map_err(|error| format!("{error:?}"))
 }
@@ -140,16 +51,15 @@ async fn settle_owned(
 pub(super) async fn release_lease(
     shared: &std::sync::Arc<SharedData>,
     claim: &EffectClaim,
-    row: &InflightTurnState,
+    turn: &ExecutionContext,
     original: &OriginalGroup,
     ended: bool,
 ) -> Result<EffectConfirmation, String> {
     let episode = claim.episode().ok_or("native release without a primary")?;
     use EffectConfirmation::{LeaseReleased, LeaseSuperseded};
     let channel = ChannelId::new(claim.channel());
-    let previous = row.born_generation < shared.restart.current_generation;
-    let provider = row.provider_kind().ok_or("native lease provider missing")?;
-    let persistence = shared.queue_persistence_context(&provider, channel);
+    let previous = turn.born_generation < shared.restart.current_generation;
+    let persistence = shared.queue_persistence_context(&turn.provider, channel);
     let mailbox = shared.mailbox_peek(channel);
     let current = match mailbox.as_ref() {
         Some(mailbox) => mailbox

@@ -61,31 +61,6 @@ fn fallback_profile_available(
         .is_ok()
 }
 
-/// Called only after the bridge has checked the current turn identity.
-pub fn advance_auth_profile(
-    provider: &ProviderKind,
-    channel: u64,
-    request: u64,
-) -> Result<Option<(String, String)>, String> {
-    let Some(schema) = load_org_schema_for_auth()? else {
-        return Ok(None);
-    };
-    let policy = schema
-        .fallback_policies
-        .get(provider.as_str())
-        .cloned()
-        .unwrap_or_default();
-    let catalog = schema.profiles;
-    Ok(crate::services::provider_auth_profile::fallback::fail(
-        provider,
-        channel,
-        request,
-        &policy,
-        &catalog,
-        |id| fallback_profile_available(provider, id, &catalog),
-    ))
-}
-
 pub fn spawn_auth_overlay(
     provider: ProviderKind,
     channel_id: Option<u64>,

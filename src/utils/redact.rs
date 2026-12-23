@@ -91,13 +91,6 @@ static SHELL_COOKIE_HEADER_OPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
 static CURL_COMMAND_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(?:^|[ \t;&|()<>/'"\\])curl(?:\.exe)?(?:$|[ \t;&|()<>/'"\\])"#).unwrap()
 });
-static CURL_COOKIE_OPTION_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?m)(?:^|[ \t;&|()<>]){}",
-        CURL_COOKIE_OPTION_PATTERN
-    ))
-    .unwrap()
-});
 static CURL_COOKIE_OPTION_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     shell_argument_rules(
         CURL_COOKIE_OPTION_PATTERN,
@@ -105,18 +98,6 @@ static CURL_COOKIE_OPTION_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
         "",
         &format!(r#"(?:\\[^\r\n]|[^ \t\r\n;&|()<>'"$\\])(?:{SHELL_WORD_FRAGMENT_PATTERN})*"#),
     )
-});
-static SENSITIVE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    // Prefix-only detector for a relay tail that begins mid-line. It never
-    // materializes the matched value; callers use it only to decide whether an
-    // already-bounded partial line must be dropped. Quotes are accepted as
-    // shell delimiters, including clustered/long curl header options, so
-    // `X-Cookie` remains distinct from a sensitive header name.
-    Regex::new(&format!(
-        r#"(?m)(?:^|[^!#$%&*+.^_`|~a-z0-9\-])(?:(?i:authorization|set-cookie|cookie)[ \t]*:|{}(?:\$?'|")?(?i:set-cookie|cookie)[ \t]*:)"#,
-        HEADER_OPTION_PATTERN
-    ))
-    .unwrap()
 });
 // Capture group 1 = key (+ optional surrounding `"`/`'` quote) + `=`/`:`
 // separator; group 2 = the value, EITHER a quoted string (whole body incl.
@@ -327,11 +308,6 @@ pub fn redact_cookie_headers(input: &str, marker: &str) -> String {
     replace_generic_cookie_headers(&redacted, marker)
 }
 
-pub fn contains_sensitive_header_prefix(input: &str) -> bool {
-    SENSITIVE_HEADER_PREFIX_RE.is_match(input)
-        || (CURL_COMMAND_RE.is_match(input) && CURL_COOKIE_OPTION_PREFIX_RE.is_match(input))
-}
-
 fn is_cookie_header_name(name: &str) -> bool {
     let name = name.trim();
     name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("set-cookie")
@@ -495,9 +471,8 @@ pub fn contains_registered_secret(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        contains_sensitive_header_prefix, dsn_password, mask_dsn_password, redact_known_secrets,
-        redact_sensitive_headers, register_known_secret, register_secret_or_dsn,
-        serialize_json_with_redacted_cookie_headers,
+        dsn_password, mask_dsn_password, redact_known_secrets, redact_sensitive_headers,
+        register_known_secret, register_secret_or_dsn, serialize_json_with_redacted_cookie_headers,
     };
 
     fn redact_known_secret(input: &str) -> String {
@@ -943,25 +918,6 @@ curl --cookie 'session='adjacent-four https://four.test"#,
         );
         assert!(!serialized.contains("json-pair-"), "got: {serialized}");
         assert!(!serialized.contains("json-argv-"), "got: {serialized}");
-    }
-
-    #[test]
-    fn sensitive_header_prefix_detector_distinguishes_suffix_names() {
-        assert!(contains_sensitive_header_prefix("Cookie: partial"));
-        assert!(contains_sensitive_header_prefix("curl -H'Cookie: partial"));
-        assert!(contains_sensitive_header_prefix("curl -sHCookie: partial"));
-        assert!(contains_sensitive_header_prefix(
-            "curl --header=$'Cookie: partial"
-        ));
-        assert!(contains_sensitive_header_prefix(
-            "curl --cookie session=partial"
-        ));
-        assert!(contains_sensitive_header_prefix(
-            "Authorization: Bearer partial"
-        ));
-        assert!(!contains_sensitive_header_prefix("X-Cookie: visible"));
-        assert!(!contains_sensitive_header_prefix("CookieJar: visible"));
-        assert!(!contains_sensitive_header_prefix("other -b visible"));
     }
 
     #[test]

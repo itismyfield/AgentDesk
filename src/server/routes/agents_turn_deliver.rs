@@ -614,7 +614,9 @@ mod tests {
         use adk_discord::services::discord::adk_session::build_namespaced_session_key;
 
         use crate::db::test_postgres_db::TestPostgresDb;
-        use crate::services::discord::health::{InjectPane, queue_texts, register_inject_runtime};
+        use crate::services::discord::health::{
+            InjectPane, hold_busy_channel, queue_texts, register_inject_runtime,
+        };
         use crate::services::provider::ProviderKind;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -632,7 +634,10 @@ mod tests {
             seed(&pool, agent, Some(&channel.to_string()), None).await;
         }
         let registry = Arc::new(HealthRegistry::new());
-        let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
+        let (hosted, off_only) = ([channels[0], channels[2], channels[3]], [channels[1]]);
+        let shared = register_inject_runtime(&registry, &hosted, Some(pool.clone())).await;
+        let off_shared = register_inject_runtime(&registry, &off_only, Some(pool.clone())).await;
+        let _busy = hold_busy_channel(&off_shared, channels[1]).await;
         let [mut on, mut off, mut menu, mut unconfirmed] =
             agents.map(|(_, ch, mode)| InjectPane::new(ch, mode));
         menu.menu();
@@ -701,7 +706,8 @@ mod tests {
                 None => "-".to_string(),
                 Some(value) => value.as_str().unwrap_or("null").to_string(),
             };
-            let queued = queue_texts(&shared, *channel).await.len();
+            let runtime = if *mode == "off" { &off_shared } else { &shared };
+            let queued = queue_texts(runtime, *channel).await.len();
             // A queued reply names a fresh reservation id on this channel.
             let prefix = format!("discord:{channel}:");
             let turn = field("turn_id");
@@ -726,7 +732,7 @@ mod tests {
             observed,
             [
                 "inject-on: 200 injected turn=null reason=null veto=- detail=- keys=[\"paste-buffer\", \"send-keys\"] host=true queued=0",
-                "inject-off: 200 queued turn=discord:6245122:* reason=external_turn_active veto=- detail=- keys=[] host=false queued=1",
+                "inject-off: 200 queued turn=discord:6245122:* reason=turn_active veto=- detail=- keys=[] host=false queued=1",
                 "inject-menu: 200 queued turn=discord:6245123:* reason=handed_back veto=modal detail=- keys=[] host=false queued=1",
                 "inject-unconfirmed: 200 unconfirmed turn=null reason=inject_unconfirmed veto=- detail=paste_failed keys=[] host=true queued=0",
             ]

@@ -6,7 +6,6 @@ use super::*;
 pub(in crate::services::claude) struct FreshSubstitution {
     pub requested: String,
     pub substituted: String,
-    pub missing_transcript: std::path::PathBuf,
 }
 
 /// The launch's native session: the requested one when its transcript exists, otherwise a fresh
@@ -41,7 +40,6 @@ pub(in crate::services::claude) fn resolve(
     let substitution = FreshSubstitution {
         requested: session_id,
         substituted: fresh,
-        missing_transcript: transcript_path,
     };
     Ok((resolution, Some(substitution)))
 }

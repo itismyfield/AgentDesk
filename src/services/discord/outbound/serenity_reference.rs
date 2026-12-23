@@ -127,17 +127,14 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
     ) -> Result<String, DispatchMessagePostError> {
         let channel_id = parse_channel_id(target_channel)?;
         rate_limit_wait(&self.shared, channel_id).await;
-        super::raw_output::request(
-            channel_id,
-            channel_id.send_message(
+        channel_id.send_message(
                 &self.http,
                 crate::services::discord::http::text_message()
                     .content(content)
                     .allowed_mentions(
                         crate::services::message_outbox::mentions::relay_allowed_mentions(),
                     ),
-            ),
-        )
+            )
         .await
         .map(|message| message.id.get().to_string())
         .map_err(dispatch_post_error)
@@ -154,9 +151,7 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
         let (reference_channel_id, reference_message_id) =
             parse_reference(reference_channel, reference_message)?;
         rate_limit_wait(&self.shared, channel_id).await;
-        super::raw_output::request(
-            channel_id,
-            channel_id.send_message(
+        channel_id.send_message(
                 &self.http,
                 crate::services::discord::http::text_message()
                     .reference_message(
@@ -170,8 +165,7 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
                     .allowed_mentions(
                         crate::services::message_outbox::mentions::relay_allowed_mentions(),
                     ),
-            ),
-        )
+            )
         .await
         .map(|message| message.id.get().to_string())
         .map_err(dispatch_post_error)

@@ -6,9 +6,6 @@ use serde_json::{Value, json};
 
 use super::protocol::{ErrorClass, classify_error};
 
-/// Longer lines are dropped whole rather than buffered without bound.
-pub(super) const MAX_LINE: usize = 16 << 20;
-
 pub(super) const AUTH_REQUIRED: i64 = -32000;
 /// `agy acp` 1.5.23+ answers an unknown `sessionId` with this instead of -32602.
 pub(super) const RESOURCE_NOT_FOUND: i64 = -32002;
@@ -127,49 +124,10 @@ pub(super) fn error_response(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+#[cfg(test)]
 pub(super) fn write_line(writer: &mut impl Write, message: &Value) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(message)?;
     line.push(b'\n');
     writer.write_all(&line)?;
     writer.flush()
-}
-
-/// Calls `deliver` for each parsed line until EOF, a read error, or `deliver` returns false.
-pub(super) fn read_lines(mut reader: impl BufRead, mut deliver: impl FnMut(Inbound) -> bool) {
-    let mut line = Vec::new();
-    let mut oversized = false;
-    loop {
-        let (consumed, ended) = match reader.fill_buf() {
-            Ok([]) | Err(_) => return,
-            Ok(chunk) => match chunk.iter().position(|byte| *byte == b'\n') {
-                Some(at) => {
-                    if !oversized {
-                        line.extend_from_slice(&chunk[..at]);
-                    }
-                    (at + 1, true)
-                }
-                None => {
-                    if !oversized {
-                        line.extend_from_slice(chunk);
-                    }
-                    (chunk.len(), false)
-                }
-            },
-        };
-        reader.consume(consumed);
-        if line.len() > MAX_LINE {
-            line.clear();
-            oversized = true;
-        }
-        if ended {
-            let parsed = (!oversized).then(|| parse(&line)).flatten();
-            line.clear();
-            oversized = false;
-            if let Some(inbound) = parsed
-                && !deliver(inbound)
-            {
-                return;
-            }
-        }
-    }
 }

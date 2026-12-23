@@ -54,15 +54,12 @@ fn unresolved(boot: &BootChannels, channel: u64, boot_discovered: bool) {
     );
 }
 
-/// Whether Legacy sent a body offered for `channel` at a census body site.
-async fn legacy_sent(
+fn legacy_owns(
     channel: u64,
     kind: RuntimeHandoffKind,
 ) -> Result<bool, crate::services::tui_o::cutover::IdentityError> {
-    use crate::services::tui_o::cutover::{BodyClaim, BodySend, BodySite, claim_then_send_at};
-    let claim = Some(BodyClaim::new(channel, Some(kind)));
-    let sent = claim_then_send_at(BodySite::BridgeTerminal, claim, || async {}).await?;
-    Ok(matches!(sent, BodySend::Sent(())))
+    crate::services::tui_o::cutover::o_owns_tui_output_for_channel(channel, Some(kind))
+        .map(|owned| !owned)
 }
 
 #[tokio::test]
@@ -83,7 +80,7 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     }
     let _forced = test_override::force_boot(boot.clone());
     assert_eq!(
-        legacy_sent(46, ClaudeTui).await,
+        legacy_owns(46, ClaudeTui),
         Err(IdentityError::ChildHeld)
     );
     boot.children
@@ -94,27 +91,27 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         });
     // Unresolved and conflicting children are held; a kind other than the parent's is refused.
     assert_eq!(
-        legacy_sent(46, ClaudeTui).await,
+        legacy_owns(46, ClaudeTui),
         Err(IdentityError::ChildHeld)
     );
     assert_eq!(
-        legacy_sent(45, ClaudeTui).await,
+        legacy_owns(45, ClaudeTui),
         Err(IdentityError::ChildHeld)
     );
     assert!(matches!(
-        legacy_sent(43, CodexTui).await,
+        legacy_owns(43, CodexTui),
         Err(IdentityError::KindMismatch { .. })
     ));
     // An undecided adoption is held as it is: the claim does not release it to Legacy.
     let undecided = boot.child(47).unwrap().unwrap().candidate;
     assert_eq!(
-        legacy_sent(47, ClaudeTui).await,
+        legacy_owns(47, ClaudeTui),
         Err(IdentityError::ChildHeld)
     );
     assert_eq!(undecided.peek(), Adoption::Pending);
     let late = boot.child(48).unwrap().unwrap().candidate;
     assert!(matches!(
-        legacy_sent(48, ClaudeTui).await,
+        legacy_owns(48, ClaudeTui),
         Err(IdentityError::ChildHeld | IdentityError::ChildDeliveryHeld)
     ));
     assert_eq!((late.peek(), late.sends()), (Adoption::Deferred, (0, 0)));
@@ -122,9 +119,9 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     check_fresh_child_permit();
     // A thread whose parent O does not select stays an ordinary Legacy channel.
     assert!(boot.child(49).is_none());
-    assert_eq!(legacy_sent(49, ClaudeTui).await, Ok(true));
+    assert_eq!(legacy_owns(49, ClaudeTui), Ok(true));
     // The parent and the sibling keep their own state throughout.
-    assert_eq!(legacy_sent(43, ClaudeTui).await, Ok(false));
+    assert_eq!(legacy_owns(43, ClaudeTui), Ok(false));
     assert_eq!(boot.candidate(42).unwrap().peek(), Adoption::Committed);
     assert_eq!(boot.candidate(42).unwrap().sends(), (0, 0));
 
@@ -147,7 +144,7 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         assert!(!foreign.hosts_output(id));
         assert!(foreign.output_candidate(id).is_none());
         assert_eq!(
-            legacy_sent(id, ClaudeTui).await,
+            legacy_owns(id, ClaudeTui),
             Err(IdentityError::ChildHeld)
         );
     }
@@ -575,7 +572,7 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
     assert_eq!(host.peek(), Adoption::Released);
     let _forced = test_override::force_boot(boot.clone());
     assert_eq!(
-        legacy_sent(CHILD, RuntimeHandoffKind::ClaudeTui).await,
+        legacy_owns(CHILD, RuntimeHandoffKind::ClaudeTui),
         Err(crate::services::tui_o::cutover::IdentityError::ChildHeld)
     );
     let halted = format!("tui_o:halted:{CHILD}");

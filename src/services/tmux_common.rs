@@ -1,5 +1,4 @@
 pub(crate) mod claude_footer;
-pub mod runtime_activity;
 pub mod runtime_hint_fence;
 mod session_markers;
 #[cfg(unix)]

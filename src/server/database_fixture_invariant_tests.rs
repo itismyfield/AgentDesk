@@ -63,10 +63,6 @@ mod tests {
             include_str!("../services/discord/runtime_bootstrap/gateway_lease_recovery_tests.rs"),
         ),
         (
-            "services::observability::recovery_audit",
-            include_str!("../services/observability/recovery_audit.rs"),
-        ),
-        (
             "services::observability::turn_lifecycle",
             include_str!("../services/observability/turn_lifecycle.rs"),
         ),

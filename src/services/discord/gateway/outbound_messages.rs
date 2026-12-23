@@ -50,7 +50,6 @@ mod placeholder_tests {
             shared.clone(),
             ChannelId::new(7),
             Some((ChannelId::new(7), MessageId::new(8))),
-            false,
         )
         .await;
         let patch =
@@ -110,74 +109,11 @@ mod placeholder_tests {
             }
         }
     }
-
-    #[test]
-    fn queued_barrier_cancellation_prevents_http() {
-        runtime().block_on(async {
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let channel = ChannelId::new(7);
-            let _flush = shared.answer_flush_barrier.begin_flush(channel);
-            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let recorded = calls.clone();
-            let app = Router::new().route(
-                "/{*path}",
-                any(move || {
-                    recorded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    async { StatusCode::BAD_REQUEST }
-                }),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let http = Arc::new(
-                serenity::HttpBuilder::new("test-token")
-                    .proxy(format!("http://{}", listener.local_addr().unwrap()))
-                    .ratelimiter_disabled(true)
-                    .build(),
-            );
-            let server = tokio::spawn(async move {
-                axum::serve(listener, app).await.unwrap();
-            });
-            let mut send = Box::pin(send_intake_placeholder(http, shared, channel, None, true));
-            assert!(
-                tokio::time::timeout(Duration::from_millis(10), &mut send)
-                    .await
-                    .is_err()
-            );
-            drop(send);
-            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-            server.abort();
-        });
-    }
 }
 
 #[cfg(test)]
 #[path = "intake_placeholder_retirement_tests.rs"]
 mod intake_placeholder_retirement_tests;
-
-/// #3082 part B: only queued-turn notices wait behind an in-flight answer
-/// flush. The bounded barrier is shared by the intake placeholder helper.
-pub(super) async fn await_answer_flush_if_queued_notice(
-    barrier: &Arc<super::super::answer_flush_barrier::AnswerFlushBarrier>,
-    channel_id: ChannelId,
-    is_queued_notice: bool,
-) {
-    if !is_queued_notice {
-        return;
-    }
-    if !barrier
-        .wait_for_flush(
-            channel_id,
-            super::super::answer_flush_barrier::ANSWER_FLUSH_WAIT_TIMEOUT,
-            super::super::answer_flush_barrier::ANSWER_FLUSH_WAIT_HARD_CEILING,
-        )
-        .await
-    {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::warn!(
-            "  [{ts}] ⏱ INTAKE: answer-flush barrier timed out for channel {}; posting queued card anyway (no deadlock)",
-            channel_id
-        );
-    }
-}
 
 pub async fn edit_intake_placeholder(
     http: Arc<serenity::Http>,
@@ -194,12 +130,7 @@ pub async fn send_intake_placeholder(
     shared: Arc<SharedData>,
     channel_id: ChannelId,
     reference: Option<(ChannelId, MessageId)>,
-    // Only the queued-turn "📬" notice waits. Active placeholders pass false.
-    is_queued_notice: bool,
 ) -> Result<MessageId, String> {
-    await_answer_flush_if_queued_notice(&shared.answer_flush_barrier, channel_id, is_queued_notice)
-        .await;
-
     let client = SerenityTurnOutboundClient { http, shared };
     let placeholder = super::super::formatting::build_processing_status_block("⠋");
     let mut msg = gateway_outbound_message(channel_id, &placeholder);
@@ -211,18 +142,6 @@ pub async fn send_intake_placeholder(
     }
     outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)
         .and_then(|id| id.ok_or_else(|| "intake placeholder delivery was skipped".to_string()))
-}
-
-pub async fn send_outbound_message(
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    content: &str,
-) -> Result<MessageId, String> {
-    let client = SerenityTurnOutboundClient { http, shared };
-    let msg = gateway_outbound_message(channel_id, content);
-    outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)?
-        .ok_or_else(|| "message delivery was skipped".to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

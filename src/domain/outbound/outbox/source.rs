@@ -58,10 +58,6 @@ pub(crate) fn is_allowed_static_source(source: &str, caller_mask: u8) -> bool {
         .any(|policy| policy.label == source && policy.caller_mask & caller_mask != 0)
 }
 
-pub(crate) fn is_static_loopback_source(source: &str) -> bool {
-    is_allowed_static_source(source, LOOPBACK)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     pub(crate) fn static_source_count(caller_mask: u8) -> usize {

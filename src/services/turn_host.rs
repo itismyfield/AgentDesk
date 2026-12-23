@@ -524,7 +524,7 @@ where
     )
     .await
     {
-        TurnHost::NonTerminal | TurnHost::StreamJson => None,
+        TurnHost::NonTerminal | TurnHost::StreamJson => Some(HerdrRefusal::HostUnconfigured),
         TurnHost::Refused(refusal) => Some(refusal),
         TurnHost::Herdr(_) => Some(HerdrRefusal::ExecutorNotWired),
     }

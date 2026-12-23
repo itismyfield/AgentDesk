@@ -9,54 +9,15 @@ use crate::services::platform::probe_provider_binary_version;
 use crate::services::stream_json_cli::codec::AgyCodec;
 use crate::services::stream_json_cli::policy::ToolPolicy;
 use crate::services::stream_json_cli::request::ProviderTurnRequest;
-use crate::services::stream_json_cli::runner::{
-    PreparedCommand, run_prepared, run_prepared_recorded,
-};
+use crate::services::stream_json_cli::runner::{PreparedCommand, run_prepared};
 use crate::services::stream_json_cli::session::parse_strict_uuid;
-use crate::services::tui_o::store::agy_spool::{AgySpool, Failure};
 
 pub fn execute(request: ProviderTurnRequest, sender: Sender<StreamMessage>) -> Result<(), String> {
-    execute_print(request, sender, AgyCodec::new())
-}
-
-/// Run a scheduled print turn with the body delivered only on successful completion.
-pub fn execute_routine(
-    request: ProviderTurnRequest,
-    sender: Sender<StreamMessage>,
-) -> Result<(), String> {
-    execute_print(request, sender, AgyCodec::final_body_only())
-}
-
-fn execute_print(
-    request: ProviderTurnRequest,
-    sender: Sender<StreamMessage>,
-    codec: AgyCodec,
-) -> Result<(), String> {
-    let prepared = prepare_for_execution(&request, codec)?;
+    let prepared = prepare_for_execution(&request)?;
     run_prepared(prepared, sender, request.timeout, request.cancel)
 }
 
-pub fn execute_recorded(
-    request: ProviderTurnRequest,
-    sender: Sender<StreamMessage>,
-    spool: &mut AgySpool,
-) -> Result<(), String> {
-    let prepared = match prepare_for_execution(&request, AgyCodec::new()) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            if let Err(storage) = spool.fail(Failure::Preparation) {
-                tracing::warn!(%storage, "agy preparation failure could not be recorded");
-            }
-            return Err(error);
-        }
-    };
-    run_prepared_recorded(prepared, sender, request.timeout, request.cancel, spool)
-}
-
-fn prepare_for_execution(
-    request: &ProviderTurnRequest,
-    codec: AgyCodec,
-) -> Result<PreparedCommand, String> {
+fn prepare_for_execution(request: &ProviderTurnRequest) -> Result<PreparedCommand, String> {
     match request.tool_policy.effective_for_stream_json() {
         ToolPolicy::ProviderDefault => {}
         ToolPolicy::ReadOnly | ToolPolicy::AllowListed(_) => {
@@ -65,7 +26,7 @@ fn prepare_for_execution(
             );
         }
     }
-    prepare_with_codec(request, codec)
+    prepare_launch(request)
 }
 
 pub fn build_argv(request: &ProviderTurnRequest) -> Result<Vec<String>, String> {
@@ -107,10 +68,7 @@ pub fn build_argv(request: &ProviderTurnRequest) -> Result<Vec<String>, String> 
     Ok(args)
 }
 
-fn prepare_with_codec(
-    request: &ProviderTurnRequest,
-    codec: AgyCodec,
-) -> Result<PreparedCommand, String> {
+fn prepare_launch(request: &ProviderTurnRequest) -> Result<PreparedCommand, String> {
     let resolution = resolve_agy_binary();
     let executable = resolution
         .resolved_path
@@ -140,7 +98,7 @@ fn prepare_with_codec(
         unset_env: crate::services::provider_auth_profile::overlay_unset_keys(
             &request.auth_overlay,
         ),
-        codec: Box::new(codec),
+        codec: Box::new(AgyCodec::new()),
     })
 }
 
@@ -174,7 +132,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     pub(crate) fn prepare(request: &ProviderTurnRequest) -> Result<PreparedCommand, String> {
-        prepare_with_codec(request, AgyCodec::new())
+        prepare_launch(request)
     }
 
     fn request() -> ProviderTurnRequest {

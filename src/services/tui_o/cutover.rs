@@ -10,20 +10,15 @@ use poise::serenity_prelude::{Channel, ChannelType, GuildChannel};
 mod channel_gate;
 pub mod claude_thread;
 pub mod intake_route;
-#[cfg(unix)]
-pub use channel_gate::peek_o_owns_tui_output_for_channel_quiet;
 pub use channel_gate::{
-    BodyClaim, BodySend, BodySite, BodyTransport, IdentityError, claim_then_send,
-    claim_then_send_at, claim_then_send_held_at, legacy_sends_report, o_keeps_body,
-    o_owns_tui_output_for_channel_reserving, peek_o_owns_tui_output_for_channel,
+    BodyClaim, IdentityError, o_owns_tui_output_for_channel_reserving,
+    peek_o_owns_tui_output_for_channel,
 };
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use channel_gate::{
-    claims_judged, o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux,
-};
+pub use channel_gate::{o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux};
 
 pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
     test_override::with_channels(evaluate)
@@ -343,17 +338,6 @@ pub fn invalidate_codex_first(channel: Option<u64>, nonce: Option<&str>, tmux: O
     });
 }
 
-pub async fn wait_codex_first(channel: u64, nonce: Option<&str>) {
-    wait_codex_first_id(channel, nonce.map(channel_policy::first_nonce_id)).await;
-}
-
-async fn wait_codex_first_id(channel: u64, nonce: Option<[u8; 32]>) {
-    let candidate = test_override::with_channels(|boot| boot?.output_candidate(channel));
-    if let Some(candidate) = candidate {
-        candidate.wait_first(nonce).await;
-    }
-}
-
 /// Before a new placement: a non-home node holds a selected channel, and the home releases a
 /// pending adoption so the placed Legacy turn never shares the channel with O.
 fn claim_for_placement(
@@ -428,18 +412,6 @@ mod test_override {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_override {
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use std::path::Path;
-
-    pub fn assert_first_open_send(report: &str, expected_file: &Path, expected_stage: &str) {
-        let (_, open) = report
-            .split_once("oldest_open=seq=1,origin=")
-            .expect(report);
-        let (location, stage) = open.split_once(",stage=").expect(report);
-        let (stage, _) = stage.split_once(",open_secs=").expect(report);
-        let source = location.rsplitn(3, ':').nth(2).expect(report);
-        assert_eq!(Path::new(source), expected_file, "{report}");
-        assert_eq!(stage, expected_stage, "{report}");
-    }
 
     /// Keeps a tmux runtime binding registered until dropped, so a panicking test cannot leave it behind.
     pub struct TuiSessionGuard(String);

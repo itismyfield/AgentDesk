@@ -462,24 +462,6 @@ fn channel_stamp_path(dir: &Path, channel: u64) -> PathBuf {
     dir.join(format!("{channel}.active"))
 }
 
-pub fn claims_projection(
-    runtime: &Path,
-    token_hash: &str,
-    channel: u64,
-    episode: (u64, u64, &str),
-    execution: Option<crate::domain::human_input::native_source::Execution<'_>>,
-) -> Result<bool, StoreError> {
-    claims_input(runtime, "claude", token_hash, channel, |attr| {
-        attr.owning_episode.as_ref().is_some_and(|stored| {
-            (
-                stored.user_message_id,
-                stored.generation,
-                stored.turn_nonce.as_str(),
-            ) == episode
-        }) && execution.is_none_or(|exec| attr.key.attempt.target.execution() == Some(exec))
-    })
-}
-
 pub fn claims_input(
     runtime: &Path,
     provider: &str,

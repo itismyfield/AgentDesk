@@ -10,7 +10,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{
     future_schema, owner, record, wire,
 };
-use crate::services::discord::{SharedData, inflight};
+use crate::services::discord::SharedData;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
 
@@ -122,7 +122,7 @@ pub async fn seed(pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64, st
         Stored::Missing | Stored::MissingHerdrMarker => None,
     };
     if let Some(raw) = raw {
-        inflight::seed_session_row_keyed(pool, key, channel_id, raw).await;
+        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(pool, key, channel_id, raw).await;
     }
     if matches!(
         stored,
@@ -134,7 +134,7 @@ pub async fn seed(pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64, st
     }
 }
 
-/// A busy mailbox turn on `channel_id` whose token and inflight row name `tmux_name`.
+/// A busy mailbox turn on `channel_id` whose token names `tmux_name`.
 pub async fn busy_turn(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -153,34 +153,18 @@ pub async fn busy_turn(
         user_msg,
     );
     assert!(started.await, "the seeded turn must start");
-    let row = inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        channel_id.get(),
-        None,
-        1,
-        user_msg.get(),
-        user_msg.get() + 1,
-        "host guard caller fixture".to_string(),
-        None,
-        Some(tmux_name.to_string()),
-        None,
-        None,
-        0,
-    );
-    inflight::save_inflight_state_create_new(&row).expect("persist the inflight row");
     token
 }
 
-/// Whether the seeded turn still owns its mailbox, uncancelled, with its inflight row.
+/// Whether the seeded turn still owns its mailbox, uncancelled.
 pub async fn turn_kept(shared: &SharedData, channel_id: ChannelId, token: &CancelToken) -> bool {
     let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;
     !token.cancelled.load(std::sync::atomic::Ordering::Relaxed)
         && snapshot.active_user_message_id == Some(MessageId::new(channel_id.get() + 1))
-        && inflight::load_inflight_state(&ProviderKind::Claude, channel_id.get()).is_some()
 }
 
-/// A busy mailbox turn on `channel_id` whose token holds no tmux binding and which stores no
-/// inflight row: the shape of a process-backend turn.
+/// A busy mailbox turn on `channel_id` whose token holds no tmux binding: the shape of a
+/// process-backend turn.
 pub async fn nameless_turn(shared: &SharedData, channel_id: ChannelId) -> Arc<CancelToken> {
     let token = Arc::new(CancelToken::new());
     let user_msg = MessageId::new(channel_id.get() + 1);
@@ -193,18 +177,6 @@ pub async fn nameless_turn(shared: &SharedData, channel_id: ChannelId) -> Arc<Ca
 pub async fn mailbox_turn_active(shared: &SharedData, channel_id: ChannelId) -> bool {
     let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;
     snapshot.active_user_message_id == Some(MessageId::new(channel_id.get() + 1))
-}
-
-/// Rewrites the channel's inflight row as an older build stored it, with no finalizer id, so
-/// the normal inflight load backfills and saves it again. Returns the file path.
-pub fn inflight_needing_backfill(channel_id: ChannelId) -> std::path::PathBuf {
-    let root = inflight::inflight_runtime_root().expect("inflight root");
-    let path = inflight::inflight_state_path(&root, &ProviderKind::Claude, channel_id.get());
-    let raw = std::fs::read_to_string(&path).expect("seeded inflight row");
-    let mut raw: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    raw.as_object_mut().unwrap().remove("finalizer_turn_id");
-    std::fs::write(&path, raw.to_string()).unwrap();
-    path
 }
 
 /// Makes `shared` run `tmux_name` on `channel_id` (watcher, session, with `busy` a turn); with
@@ -255,11 +227,11 @@ pub async fn running_session(
         HostedState::Bound,
     ));
     let hash = &shared.token_hash;
-    inflight::seed_session_row_hashed(pool, &key, channel, hash, Some(bound)).await;
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(pool, &key, channel, hash, Some(bound)).await;
 }
 
 /// Everything a stop on `channel_id` changes in `shared`: the mailbox turn and its token, the
-/// active-turn counter, the watcher, the session's provider id and the inflight row's bytes.
+/// active-turn counter and the session's provider id.
 pub async fn runtime_state(shared: &SharedData, channel_id: ChannelId) -> String {
     use std::sync::atomic::Ordering::SeqCst;
     let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;
@@ -269,9 +241,6 @@ pub async fn runtime_state(shared: &SharedData, channel_id: ChannelId) -> String
     let data = shared.core.lock().await;
     let session = data.sessions.get(&channel_id);
     let session = session.map(|session| (session.session_id.clone(), session.channel_name.clone()));
-    let root = inflight::inflight_runtime_root().expect("inflight root");
-    let path = inflight::inflight_state_path(&root, &ProviderKind::Claude, channel_id.get());
-    let bytes = std::fs::read(path).ok();
     let mailbox = (snapshot.active_user_message_id, cancelled);
-    format!("{:?}", (mailbox, active, session, bytes))
+    format!("{:?}", (mailbox, active, session))
 }

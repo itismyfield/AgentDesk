@@ -643,16 +643,13 @@ mod tests {
         crate::db::intake_outbox::mark_spawned(&fx.pool, row.id, "periodic-fixture")
             .await
             .unwrap();
-        let binding = serde_json::json!({"native":"fresh-on-peer"});
-        let permit=crate::services::cluster::intake_router_hook::owner_record::input_start::prepare(&fx.pool,crate::services::cluster::intake_router_hook::owner_record::input_start::StartRequest{delivery_id:row.id,executor:"mac-b",claim_owner:"periodic-fixture",incarnation:"periodic-runtime",frame:"new source",native_binding:&binding}).await.unwrap();
-        let count = std::sync::atomic::AtomicUsize::new(0);
-        permit
-            .submit("new source", &binding, |_| async {
-                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            })
-            .await
-            .unwrap();
-        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        crate::services::cluster::intake_router_hook::owner_record::output::tests::start_delivery(
+            &fx.pool,
+            row.id,
+            ("mac-b", "periodic-fixture", "periodic-runtime"),
+            &serde_json::json!({"native":"fresh-on-peer"}),
+        )
+        .await;
     }
     #[tokio::test]
     async fn owner_cleanup_healthy_peer_advances_without_old_end_ack_pg() {

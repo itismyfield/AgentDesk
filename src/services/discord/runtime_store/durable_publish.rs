@@ -312,28 +312,6 @@ pub fn sync_removed(path: &Path) {
     }
 }
 
-/// After a rename of `from` to `to`, flushes the destination chain up to `root`, then the source,
-/// so a crash never keeps the removal without the copy; failures are only logged.
-pub fn sync_moved(root: &Path, from: &Path, to: &Path) {
-    let failed = match flush_published(root, to) {
-        FlushStatus::Flushed => flush_parent(from)
-            .err()
-            .map(|(stage, error)| (stage, error.to_string())),
-        FlushStatus::UnflushedPlatform => None,
-        FlushStatus::SyncFailed { stage, error } => Some((stage, error)),
-    };
-    if let Some((stage, error)) = failed {
-        tracing::warn!(
-            from = %from.display(),
-            to = %to.display(),
-            stage = ?stage,
-            error = %error,
-            moved = true,
-            "recovery-critical file moved; directory sync failed (move durability unconfirmed)"
-        );
-    }
-}
-
 /// Recovery-critical publication of `<trusted root>/<store>/<provider>/<file>`, the trusted root
 /// being the runtime root in production; store and provider names come from the path.
 pub fn publish_store_row(path: &Path, data: &str) -> Result<(), String> {

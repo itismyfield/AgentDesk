@@ -1,6 +1,5 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::inflight;
 use crate::services::discord::turn_presence::activity::tests::BindingRoot;
 
 /// Builds a fixture runtime over an optional pool.
@@ -124,7 +123,7 @@ impl Rig {
         });
         let key =
             adk_session::build_namespaced_session_key(&self.shared.token_hash, provider, name);
-        inflight::seed_session_row_hashed(
+        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
             self.shared.pg_pool.as_ref().unwrap(),
             &key,
             self.channel.get(),
@@ -169,7 +168,7 @@ impl Rig {
             &ProviderKind::Claude,
             &self.name(),
         );
-        inflight::seed_session_row_hashed(
+        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
             self.shared.pg_pool.as_ref().unwrap(),
             &key,
             self.channel.get(),

@@ -220,23 +220,6 @@ pub async fn get_provider_session_id(
     .await
 }
 
-pub async fn set_kv_value(key: &str, value: &str) -> Result<(), String> {
-    let pool = direct_pg_pool()?;
-    sqlx::query(
-        "INSERT INTO kv_meta (key, value, expires_at)
-         VALUES ($1, $2, NULL)
-         ON CONFLICT (key) DO UPDATE
-         SET value = EXCLUDED.value,
-             expires_at = EXCLUDED.expires_at",
-    )
-    .bind(key)
-    .bind(value)
-    .execute(&pool)
-    .await
-    .map_err(|err| format!("upsert pg kv_meta {key}: {err}"))?;
-    Ok(())
-}
-
 fn direct_pg_pool() -> Result<sqlx::PgPool, String> {
     load_context()?
         .pg_pool
@@ -262,20 +245,6 @@ pub async fn get_kv_value_async(
     .fetch_optional(&pool)
     .await
     .map_err(|err| format!("load pg kv_meta {key}: {err}"))
-}
-
-pub async fn take_kv_value(key: &str) -> Result<Option<String>, String> {
-    let pool = direct_pg_pool()?;
-    sqlx::query_scalar::<_, String>(
-        "DELETE FROM kv_meta
-         WHERE key = $1
-           AND (expires_at IS NULL OR expires_at > NOW())
-         RETURNING value",
-    )
-    .bind(key)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|err| format!("take pg kv_meta {key}: {err}"))
 }
 
 pub async fn clear_kv_prefix(prefix: &str) -> Result<(), String> {

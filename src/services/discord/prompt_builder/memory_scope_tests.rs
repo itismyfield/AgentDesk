@@ -287,7 +287,6 @@ fn registered_template_binding_rejects_missing_context() {
 
 #[test]
 fn channel_templates_preserve_context_and_echo() {
-    use crate::services::discord::response_sanitizer::sanitize_hidden_context;
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::UserId;
 
@@ -322,7 +321,6 @@ fn channel_templates_preserve_context_and_echo() {
             None,
             false,
             claude,
-            None,
             None,
             Some("channel-templates"),
         );
@@ -390,10 +388,6 @@ fn channel_templates_preserve_context_and_echo() {
         }) {
             let text = layer.full_content.as_deref().unwrap();
             assert!(prompt.contains(text));
-            assert_eq!(
-                sanitize_hidden_context(&format!("{text}\n\n실제 답변")),
-                "실제 답변"
-            );
         }
     }
     fs::write(docs.join("memory-scope.md"), "").unwrap();
@@ -442,12 +436,6 @@ fn channel_templates_preserve_context_and_echo() {
         .split_once("\n\n<adk:tool-output-efficiency>")
         .unwrap();
     assert!(block.contains("새 서문\n대화: DM") && block.contains("(ID: 18) [요청자]"));
-    assert_eq!(
-        sanitize_hidden_context(&format!("{block}\n\n- 실제 답변")),
-        "- 실제 답변"
-    );
-    let quoted = format!("```text\n{block}\n```");
-    assert_eq!(sanitize_hidden_context(&quoted), quoted);
     let manifest = edited.manifest.unwrap();
     assert_eq!(
         manifest.layers[0].content_sha256,
@@ -547,7 +535,6 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
             None,
             false,
             provider == ProviderKind::Claude,
-            None,
             None,
             Some("registered-rule-snapshot"),
         );

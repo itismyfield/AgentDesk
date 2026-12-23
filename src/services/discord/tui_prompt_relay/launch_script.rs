@@ -29,52 +29,6 @@ pub(super) fn parse_claude_tui_launch_script(path: &Path) -> Result<ClaudeTuiLau
         .ok_or_else(|| format!("parse Claude TUI launch script {}", path.display()))
 }
 
-#[cfg(unix)]
-fn claude_tui_launch_info(tmux: &str) -> Option<ClaudeTuiLaunchInfo> {
-    let launch_script_path = resolve_session_temp_path(
-        tmux,
-        crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
-    )?;
-    parse_claude_tui_launch_script(Path::new(&launch_script_path)).ok()
-}
-
-#[cfg(unix)]
-fn transcript_for_launch(
-    launch: &ClaudeTuiLaunchInfo,
-    home: Option<&Path>,
-) -> Option<crate::services::tui_prompt_dedupe::pending::LaunchTranscript> {
-    let transcript = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-        &launch.working_dir,
-        &launch.session_id,
-        home,
-    )
-    .ok()?;
-    let session_id = launch.session_id.clone();
-    Some(
-        crate::services::tui_prompt_dedupe::pending::LaunchTranscript {
-            session_id,
-            transcript,
-        },
-    )
-}
-
-/// The selector and its immutable context path come from one launch-script read.
-#[cfg(unix)]
-pub(super) fn claude_launch_observation(
-    tmux: &str,
-) -> (
-    Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
-    Option<PathBuf>,
-) {
-    let Some(launch) = claude_tui_launch_info(tmux) else {
-        return (None, None);
-    };
-    let binding = transcript_for_launch(&launch, None)
-        .filter(|launch| launch.transcript.exists())
-        .map(|launch| claude_tui_rehydrated_binding(&launch.session_id, &launch.transcript));
-    (binding, launch.binding_context_path)
-}
-
 /// The binding a rehydrate registers for `session_id`, read from the transcript's current end.
 #[cfg(unix)]
 pub(super) fn claude_tui_rehydrated_binding(

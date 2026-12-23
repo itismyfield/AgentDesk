@@ -39,21 +39,6 @@ impl RolloutRecordDecoder {
         &self.0.final_text
     }
 
-    pub fn completed_response(mut self) -> Result<String, String> {
-        if let Some(error) = &self.0.terminal_error {
-            return Err(error.message.clone());
-        }
-        super::promote_task_complete_fallback_text(&mut self.0);
-        if self.0.has_pending_tool_call()
-            || !self.0.turn_complete_seen
-            || !self.0.saw_assistant_text
-            || self.0.dropped_assistant_content
-        {
-            return Err("captured Codex range has no completed assistant response".into());
-        }
-        Ok(self.0.final_text)
-    }
-
     pub fn decode(&mut self, record: &Value) -> Option<Vec<StreamMessage>> {
         if record["type"] == "turn_context" {
             self.0.observe_turn_context(&record["payload"]);
@@ -113,13 +98,6 @@ impl RolloutRecordDecoder {
         let started = self.0.started_turn.as_ref().and_then(Option::as_deref);
         same_codex_turn(started, self.0.latest_turn.as_deref())
     }
-}
-
-/// Detached terminal recovery uses the native parser and its existing fallback
-/// text policy. Missing completion/text remains unknown, just as the live
-/// explicit-completion schema-drift guard requires.
-pub fn recover_captured_rollout_response(bytes: &[u8]) -> Result<String, String> {
-    RolloutRecordDecoder::from_reader(bytes)?.completed_response()
 }
 
 pub(super) fn task_complete_fallback_supersedes_final_text(

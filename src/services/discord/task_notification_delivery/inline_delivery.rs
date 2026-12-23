@@ -68,7 +68,6 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
     clients: &CardDeliveryClients,
     transport: &T,
     event: &TaskCardEvent,
-    _intent: EnsureIntent,
     claimed: ClaimedCard,
     metadata: Option<&super::super::completion_footer_metadata::CompletionFooterMetadata>,
 ) -> Result<CardEnsureOutcome, CardEnsureError> {

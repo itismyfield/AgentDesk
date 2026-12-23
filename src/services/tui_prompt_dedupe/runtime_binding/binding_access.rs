@@ -199,16 +199,14 @@ pub fn evict_tmux_mirror_if_current_under_source_authority(
     channel: Option<u64>,
 ) -> Option<bool> {
     let name = authority.session();
-    let removed = with_runtime_binding_state_under_source_authority(authority, |state| {
+    with_runtime_binding_state_under_source_authority(authority, |state| {
         if state.runtime_by_tmux.get(name).map(|entry| &entry.value) != binding
             || state.channel_by_tmux.get(name).map(|entry| entry.value) != channel
         {
             return None;
         }
         Some(remove_tmux_mirror(state, name))
-    })?;
-    clear_evicted_mirror_compact_state(name);
-    Some(removed)
+    })
 }
 
 pub fn codex_verified_publication_allowed(

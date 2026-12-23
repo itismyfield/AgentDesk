@@ -5,8 +5,6 @@
 //! paths can share.
 
 use serde::Serialize;
-mod frontier;
-pub use frontier::{RelayFrontierMutationGuard, RelayFrontierToken};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

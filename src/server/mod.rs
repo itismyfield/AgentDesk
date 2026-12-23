@@ -389,10 +389,9 @@ mod message_outbox_retry_tests {
             return;
         };
         let pool = pg_db.connect_and_migrate().await;
-        // `relay_uncommitted_inflight_cleared` trips at a single occurrence.
         sqlx::query(
             "INSERT INTO observability_events (event_type, status)
-             VALUES ('relay_root_cause_counter', 'relay_uncommitted_inflight_cleared')",
+             VALUES ('invariant_violation', 'task_card_post_delivery_ambiguous')",
         )
         .execute(&pool)
         .await

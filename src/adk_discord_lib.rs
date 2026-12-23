@@ -103,7 +103,6 @@ pub mod services {
     pub(crate) use adk_engine::services::queue;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
-    pub(crate) use adk_engine::services::tool_output_guard;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::turn_lifecycle;
     pub(crate) use adk_engine::services::turn_orchestrator;
@@ -115,7 +114,6 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::claude_command;
 
-    pub(crate) use adk_runtime::services::claude_compact_trigger;
     pub(crate) use adk_runtime::services::claude_tui;
     pub(crate) use adk_runtime::services::cluster;
     pub(crate) use adk_runtime::services::codex;
@@ -169,7 +167,6 @@ pub mod services {
     pub mod discord {
         pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
         pub(crate) use adk_engine::services::discord::health;
-        use adk_engine::services::discord::health::relay_state::lease::LeaseToken;
         pub(crate) use adk_engine::services::discord::inject_disposition;
         pub(crate) use adk_engine::services::discord::internal_api;
         use adk_engine::services::discord::recovery_known_ids;
@@ -177,7 +174,6 @@ pub mod services {
         use adk_engine::services::discord::tmux_error_detect;
         pub(in crate::services::discord) use adk_runtime::domain::session_identity;
         pub(crate) use adk_runtime::services::discord::org_schema;
-        pub(crate) use adk_runtime::services::discord::replay_policy;
         pub(crate) use adk_runtime::services::discord::response_sanitizer;
         pub use adk_runtime::services::discord::runtime_store;
         pub(crate) use adk_runtime::services::discord::session_notice;
@@ -191,29 +187,21 @@ pub mod services {
         pub mod a2ui;
         pub mod adk_session;
         pub mod agentdesk_config;
-        pub mod answer_flush_barrier;
         pub mod bot_runtime;
         pub mod bot_settings_state;
-        pub mod channel_effects;
         pub mod command_audit;
-        pub mod compact_turn_authority;
         pub mod completion_footer_metadata;
         pub mod delete_ownership;
-        pub mod delivery_lease_cell;
         pub mod discord_io;
-        #[cfg(unix)]
-        #[path = "execution_identity.rs"]
-        pub mod execution_identity;
-        #[path = "../turn_orchestrator/followup/mod.rs"]
-        pub mod followup;
+        #[cfg(all(test, unix))]
+        #[path = "execution_identity/herdr_observation_tests.rs"]
+        mod herdr_observation_tests;
         #[cfg(test)]
         #[path = "mod_tests/followup_retry_requeue_tests.rs"]
         pub mod followup_retry_requeue_tests;
         pub mod footer_retirement;
-        pub mod footer_view_reconciler;
         pub mod formatting;
         pub mod gateway;
-        pub mod gateway_queue_owner;
         pub mod gateway_tenure;
         #[cfg(test)]
         #[path = "mod_tests/global_active_counter_tests.rs"]
@@ -234,8 +222,6 @@ pub mod services {
         #[cfg(test)]
         #[path = "mod_tests/idle_queue_background_supersede_tests.rs"]
         pub mod idle_queue_background_supersede_tests;
-        pub mod idle_relay_drift;
-        pub mod inflight;
         #[cfg(test)]
         pub mod krx_claude_tests;
         #[cfg(test)]
@@ -245,7 +231,6 @@ pub mod services {
         #[cfg(test)]
         #[path = "mod_tests/last_message_checkpoint_tests.rs"]
         pub mod last_message_checkpoint_tests;
-        pub mod live_bridge;
         pub mod mailbox_finish;
         pub mod mailbox_ops;
         pub mod mailbox_probe;
@@ -255,13 +240,10 @@ pub mod services {
         pub mod native_owners;
         pub mod outbound;
         pub mod pg_wakeup;
-        pub mod placeholder_cleanup;
         pub mod placeholder_controller;
-        pub mod placeholder_live_events;
         pub mod placeholder_sweeper;
         pub mod previous_provider_session;
         pub mod prompt_builder;
-        mod provider_quota_source;
         pub mod queue_dispatch;
         pub mod queue_exit;
         #[cfg(test)]
@@ -279,20 +261,12 @@ pub mod services {
 
         pub mod receipt_settle;
         pub mod recovery_engine;
-        pub mod relay_coord;
         pub mod relay_health;
-        pub mod relay_owner_observability;
-        pub mod replace_outcome_policy;
         pub mod restore_context {
             pub const RESTORE_END: &str = "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
         }
-        #[cfg(all(unix, any(test, feature = "test-support")))]
-        #[path = "session_relay_sink/native_codex.rs"]
-        pub mod native_codex;
-        pub mod routine_presentation;
         pub mod safety_refusal_card;
         pub mod semantic_boundaries;
-        pub mod session_banner;
         pub mod session_canonical_identity;
         pub mod session_idle_cleanup;
         pub mod session_locator;
@@ -301,24 +275,18 @@ pub mod services {
         pub mod settings;
         pub mod shared_data;
         pub mod shared_state;
-        pub mod single_message_panel;
         pub mod skills_scan;
         pub mod status_panel_orphan_store;
         pub mod status_panel_singleton_store;
         pub mod subagent_events;
         pub mod task_notification_delivery;
         pub mod task_supervisor;
-        pub mod terminal_delivery_custody;
         #[cfg(any(test, feature = "test-support"))]
         pub mod test_fixtures;
         pub mod thread_api;
-        pub mod tui_direct_abort_marker;
         pub mod tui_direct_pending_start;
         pub mod turn_admission;
-        pub mod turn_bridge;
         pub mod turn_completion_events;
-        pub mod turn_context;
-        pub mod turn_end_summary;
         pub mod turn_end_wip_warning;
         #[allow(clippy::too_many_arguments)]
         pub mod turn_finalizer;
@@ -361,32 +329,21 @@ pub mod services {
         pub use bot_runtime::mark_reconcile_complete_for_test;
         pub(in crate::services::discord) use bot_runtime::saturating_decrement_counter;
         pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_active;
-        pub(super) use bot_runtime::single_message_panel_enabled;
-        pub(super) use bot_runtime::status_update_interval;
         use bot_settings_state::CHANNEL_ROSTER_MAX_USERS;
         pub(super) use bot_settings_state::DiscordBotSettings;
         pub(super) use bot_settings_state::ModelPickerPendingState;
         pub(super) use bot_settings_state::UserRecord;
-        pub(in crate::services) use compact_turn_authority::ManagedCompactTurnIdentity;
-        use compact_turn_authority::compact_eligible_turn_source;
-        pub(in crate::services::discord) use delivery_lease_cell::{
-            DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder,
-            LeaseOutcome, lease_now_ms,
-        };
         use discord_io::rate_limit_wait;
         pub use discord_io::{send_file_to_channel, send_message_to_channel};
-        use formatting::{
-            format_for_discord, format_tool_input, send_long_message_raw, truncate_str,
-        };
+        use formatting::{format_tool_input, truncate_str};
         #[cfg(any(unix, test, feature = "test-support"))]
         pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
-        use inflight::InflightTurnState;
-        #[cfg(any(test, feature = "test-support"))]
-        pub use inflight::save_inflight_state;
         #[cfg(any(test, feature = "test-support"))]
         pub use mailbox_finish::{mailbox_clear_channel, mailbox_finish_judged_turn};
+        pub(in crate::services::discord) use mailbox_finish::mailbox_clear_recovery_marker;
+        #[cfg(test)]
         pub(in crate::services::discord) use mailbox_finish::{
-            mailbox_clear_recovery_marker, mailbox_finish_turn, mailbox_finish_turn_if_matches,
+            mailbox_finish_turn, mailbox_finish_turn_if_matches,
         };
         use mailbox_ops::idle_queue_channel_has_kickable_backlog;
         use mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
@@ -407,8 +364,6 @@ pub mod services {
         use poise::serenity_prelude as serenity;
         pub(crate) use prompt_builder::DispatchProfile;
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
-        #[cfg(any(test, feature = "test-support"))]
-        pub use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
         use queue_dispatch::kickoff::{kickoff_idle_queue_channel, kickoff_idle_queues_with_deps};
         use queue_dispatch::persistence_context as queue_persistence_context;
         use queue_dispatch::{
@@ -419,7 +374,6 @@ pub mod services {
         use queue_exit::QueueExitPendingPlaceholderDeleter;
         use queue_exit::QueueExitVisibleCard;
         use queue_exit::apply_queue_exit_feedback;
-        pub(in crate::services::discord) use queue_exit::enqueue_internal_followup;
         use queue_exit::queue_exit_card_body;
         #[cfg(any(test, feature = "test-support"))]
         pub use queue_exit::queue_exit_feedback_emoji;
@@ -432,15 +386,12 @@ pub mod services {
         };
         pub(crate) use receipt_settle::settle_v2_drops;
         pub(in crate::services::discord) use recovery_engine as recovery;
-        #[allow(unused_imports)]
-        pub(in crate::services) use relay_coord::TmuxRelayCoord;
         use serenity::{ChannelId, MessageId, UserId};
         #[cfg(any(test, feature = "test-support"))]
         pub use session_idle_cleanup::test_support::mark_session_disconnected_for_idle_cleanup;
         #[cfg(any(test, feature = "test-support"))]
         pub use session_notice::input_notice::input_notice_content;
         use session_runtime::{DiscordSession, validate_live_channel_routing};
-        use session_status_hook::post_legacy as post_adk_session_status;
 
         use settings::{
             RoleBinding, load_last_session_path_async,
@@ -469,12 +420,6 @@ pub mod services {
         #[cfg(any(test, feature = "test-support"))]
         pub use synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;
         pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
-
-        use turn_context::TurnBridgeContext;
-        pub(in crate::services::discord) use {
-            crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,
-            relay_health::RelayFrontierMutationGuard,
-        };
     }
 }
 

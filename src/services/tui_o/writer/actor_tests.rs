@@ -137,12 +137,10 @@ const SAFETY_REFUSAL_NOTICE: &str = "⚠️ Claude 안전 검토로 응답이 �
 async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     use crate::services::agent_protocol::NativeTerminalKind;
     use crate::services::claude::herdr_turn::HerdrTurnLines;
-    use crate::services::provider::ProviderKind;
     use crate::services::tui_o::shadow::SourceBinding;
     use crate::services::tui_o::writer::input_facts::{InputFacts, TurnState};
     use crate::services::tui_turn_state::{
-        jsonl_completion_scan_idle, observe_claude_jsonl_running_turn_state,
-        observe_claude_jsonl_turn_state,
+        observe_claude_jsonl_running_turn_state, observe_claude_jsonl_turn_state,
     };
     use serde_json::json;
 
@@ -228,7 +226,6 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         );
     }
     replay(&refusal("foreign-stop", "earlier"), &mut reader);
-    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     let line = refusal("own-stop", "current").to_string();
     let (beginning, end) = line.split_at(line.len() - 1);
     append(&path, beginning.as_bytes());
@@ -239,7 +236,6 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         TurnState::Open { .. }
     ));
     assert_eq!(reader.terminal(), None);
-    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     assert!(harness.port.posts().is_empty());
 
     append(&path, format!("{end}\n").as_bytes());
@@ -263,7 +259,6 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
             vec![SAFETY_REFUSAL_NOTICE.to_owned()]
         ),
     );
-    assert!(jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     assert_eq!(
         observe_claude_jsonl_turn_state(&path),
         crate::services::tui_turn_state::TuiTurnState::Idle
@@ -287,7 +282,6 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         }
     );
     assert_eq!(next.terminal(), None);
-    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     append(&path, &row("next-answer", "next answer"));
     polls(3).await;
     assert_eq!(harness.port.posts(), [SAFETY_REFUSAL_NOTICE, "next answer"]);

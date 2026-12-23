@@ -575,31 +575,6 @@ fn make_snapshot(
         release_stop: None,
     }
 }
-/// Footer reads use the timer's cached observation and never replay a rollout on its hot path.
-pub fn cached_for_channel(channel: u64) -> Option<Snapshot> {
-    let candidates: Vec<_> = ledger()
-        .entries
-        .keys()
-        .filter(|source| source.channel == channel)
-        .cloned()
-        .collect();
-    let mut current = candidates.into_iter().filter(|source| {
-        source.stamp().is_some() && Source::current(&source.session).as_ref() == Some(source)
-    });
-    let source = current.next()?;
-    if current.next().is_some() {
-        return None;
-    }
-    let state = ledger();
-    let snapshot = make_snapshot(
-        source.clone(),
-        state.entries.get(&source)?,
-        clock(&source.session),
-        false,
-    );
-    drop(state);
-    snapshot.current().then_some(snapshot)
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn poll_for_tests() {

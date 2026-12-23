@@ -643,9 +643,6 @@ impl HostIo for ActualIo {
     async fn intake_busy(&self, _: u64) -> bool {
         false
     }
-    fn relaying(&self, _: u64) -> bool {
-        false
-    }
 }
 struct ActualWriter {
     handles: Vec<host::ManagedWriterHandle>,

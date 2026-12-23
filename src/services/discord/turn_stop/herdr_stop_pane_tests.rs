@@ -178,7 +178,7 @@ fn with_pool(check: impl FnOnce(&sqlx::PgPool, &Path, &tokio::runtime::Runtime))
 fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
     use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
     use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
-    use crate::services::discord::{self, inflight, mailbox_finish::MailboxLookup};
+    use crate::services::discord::{self, mailbox_finish::MailboxLookup};
     use crate::services::provider::CancelToken;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
     use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
@@ -190,7 +190,6 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
     enum Evidence {
         Live,
         ForeignEnd,
-        UnreadableInflight,
         OwnEnd,
         ExecutionGone,
         ReplacedSource,
@@ -204,7 +203,6 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
             let cases = [
                 (Codex, Live),
                 (Codex, ForeignEnd),
-                (Codex, UnreadableInflight),
                 (Codex, OwnEnd),
                 (Claude, OwnEnd),
                 (Codex, ExecutionGone),
@@ -245,12 +243,6 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                     .await;
                 case.token.cancelled.store(true, Ordering::Release);
                 discord::increment_global_active(shared, "cancelled Herdr fixture");
-                let inflight_root = inflight::inflight_runtime_root().unwrap();
-                let row = inflight::inflight_state_path(&inflight_root, provider, channel.get());
-                std::fs::create_dir_all(row.parent().unwrap()).unwrap();
-                if evidence == UnreadableInflight {
-                    std::fs::write(&row, "torn inflight record").unwrap();
-                }
                 if *provider == Claude {
                     let at = chrono::Utc::now();
                     let start = HerdrTurnStart::at_end_of(
@@ -275,9 +267,7 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                         json!({"type":"result","subtype":"success","result":"answer"})
                     )
                     .unwrap();
-                } else if let ForeignEnd | UnreadableInflight | OwnEnd | ReplacedSource
-                | ReplacedToken = evidence
-                {
+                } else if let ForeignEnd | OwnEnd | ReplacedSource | ReplacedToken = evidence {
                     let id = if evidence == ForeignEnd {
                         "turn-b"
                     } else {
@@ -338,7 +328,7 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                 } else {
                     reply.finish(shared, provider, channel).await;
                 }
-                let released = matches!(evidence, OwnEnd | ExecutionGone | UnreadableInflight);
+                let released = matches!(evidence, OwnEnd | ExecutionGone);
                 let after = mailbox.snapshot().await;
                 assert_eq!(after.cancel_token.is_none(), released, "{evidence:?}");
                 if let Some(current) = after.cancel_token {
@@ -458,7 +448,6 @@ fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, surface: &'static s
             &case.shared,
             &case.provider,
             case.channel,
-            true,
             surface,
         ))
     };
@@ -1268,15 +1257,6 @@ fn failed_herdr_stop_keeps_current_reader_and_never_sends_an_unwitnessed_key_pg(
                 .cancel_token
                 .is_some_and(|token| Arc::ptr_eq(&token, &case.token))
         );
-        case.append_claude_row(json!({"type":"assistant","sessionId":"parent",
-            "message":{"content":[{"type":"text","text":"NATIVE_READER_CONTINUES"}]}}));
-        case.append_claude_row(
-            json!({"type":"system","subtype":"turn_duration","sessionId":"parent"}),
-        );
-        assert!(crate::services::tui_turn_state::jsonl_completion_scan_idle(
-            &case.provider,
-            &case.path
-        ));
     });
 }
 
@@ -1289,7 +1269,6 @@ fn n2a_foreign_provider_binding_cannot_send_a_herdr_stop_key_pg() {
             &case.shared,
             &ProviderKind::Codex,
             case.channel,
-            true,
             "!stop",
         ));
         assert!(!matches!(

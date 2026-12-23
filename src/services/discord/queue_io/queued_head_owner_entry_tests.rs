@@ -5,7 +5,7 @@ use crate::services::discord::queue_io::input_owner::admission::{AdmissionState,
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::routine::synthetic_original;
 
-/// An HTTP start on the owner's channel behind a TUI-direct turn is admitted by the owner under its
+/// An HTTP start on the owner's channel behind a running turn is admitted by the owner under its
 /// turn's ticket instead of refused as busy, and the legacy start types nothing.
 #[tokio::test(flavor = "current_thread")]
 async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
@@ -15,9 +15,6 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     let generation = runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "5").unwrap();
-    // A TUI-direct turn holds the channel, which the legacy route refuses as busy.
-    let held = fixture.holder_message.get();
-    fixture.pane.reseat_row(TurnSource::ExternalInput, held);
     let channel = fixture.channel.get();
     let prompt = "start through the owner";
     let request = Request::builder()

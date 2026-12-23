@@ -28,6 +28,7 @@ pub mod cancel_backstop_test_support;
 
 pub(super) mod auto_queue_eligibility;
 pub mod decision_drain;
+mod preparation_notice;
 pub mod queued_head_inject;
 pub mod transport;
 mod turn_admission;

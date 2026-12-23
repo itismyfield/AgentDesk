@@ -19,7 +19,7 @@ pub async fn shutdown() -> io::Result<()> {
 #[derive(Default)]
 pub(super) struct Turn {
     #[cfg(unix)]
-    admission: Option<unix::Admission>,
+    _admission: Option<unix::Admission>,
 }
 
 impl Turn {
@@ -30,17 +30,10 @@ impl Turn {
         #[cfg(unix)]
         if _agy_print {
             return Ok(Self {
-                admission: unix::admit(_cancel)?,
+                _admission: unix::admit(_cancel)?,
             });
         }
         Ok(Self::default())
-    }
-
-    pub(super) fn recording_settled(&mut self, _terminal: bool) {
-        #[cfg(unix)]
-        if let Some(admission) = &mut self.admission {
-            admission.unsettled = !_terminal;
-        }
     }
 }
 

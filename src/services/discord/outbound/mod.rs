@@ -11,7 +11,6 @@ pub mod completed_turn_ledger; // #4564
 pub mod confirmation;
 pub mod decision;
 pub mod delivery;
-pub(in crate::services::discord) mod delivery_frontier_probe;
 pub mod delivery_record; // #3089 B0
 pub use adk_runtime::services::discord::outbound::image_format;
 #[cfg(test)]
@@ -34,7 +33,6 @@ pub mod raw_output;
 #[cfg(unix)]
 pub mod receipt_index;
 pub mod restart_report_types;
-pub(crate) mod result;
 pub mod send_api;
 pub mod send_gate;
 pub mod send_target;
@@ -42,10 +40,9 @@ pub mod send_to_agent;
 pub mod serenity_reference;
 pub use serenity_reference::recovery_notice;
 mod transport;
-pub mod turn_output_controller; // #3089 A1
 
 pub use crate::domain::outbound::port::DiscordOutboundClient;
-pub use crate::domain::outbound::result::{DeliveryResult, DiscordTransportReceipt};
+pub use crate::domain::outbound::result::DeliveryResult;
 pub use decision::{
     DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS,
     DISCORD_MESSAGE_SAFE_CHARS as DISCORD_SAFE_LIMIT_CHARS,

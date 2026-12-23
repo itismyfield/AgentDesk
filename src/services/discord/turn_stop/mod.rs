@@ -31,21 +31,9 @@ use stop_host::{StopOutcome, StopTarget};
 
 #[cfg(unix)]
 pub use codex_stop_delivery::herdr_marked;
-#[cfg(any(test, feature = "test-support"))]
-pub use judged_stop::begin_command_stop;
 pub use judged_stop::{ChannelJudgement, ChannelStop, CommandStop, begin_user_stop, keeps_turn};
 
 pub(super) use interrupt_policy::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON;
-
-#[cfg(unix)]
-pub fn tmux_generation_file_mtime_ns(tmux_session_name: &str) -> i64 {
-    crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(tmux_session_name)
-}
-
-#[cfg(not(unix))]
-pub fn tmux_generation_file_mtime_ns(_tmux_session_name: &str) -> i64 {
-    0
-}
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
@@ -154,41 +142,6 @@ fn cancel_active_token_on(
         Some(target) => token.request_cleanup_expecting(request, target.expected_binding()),
         None => token.request_cleanup(request),
     }
-}
-
-#[cfg(unix)]
-pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
-    use crate::services::session_host::session_temp_path;
-    (
-        session_temp_path(tmux_session_name, "jsonl"),
-        session_temp_path(tmux_session_name, "input"),
-    )
-}
-
-#[cfg(not(unix))]
-pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
-    let tmp = std::env::temp_dir();
-    (
-        tmp.join(format!("agentdesk-{}.jsonl", tmux_session_name))
-            .display()
-            .to_string(),
-        tmp.join(format!("agentdesk-{}.input", tmux_session_name))
-            .display()
-            .to_string(),
-    )
-}
-
-pub fn stale_inflight_message(saved_response: &str) -> String {
-    use super::response_sanitizer::sanitize_hidden_context_and_strip_chrome;
-    use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
-
-    let cleaned = sanitize_hidden_context_and_strip_chrome(saved_response.trim());
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() {
-        return INCOMPLETE_RESPONSE_NOTICE.to_owned();
-    }
-    let formatted = format_for_discord(cleaned);
-    format!("{formatted}\n\n{INCOMPLETE_RESPONSE_NOTICE}")
 }
 
 #[cfg(any(test, feature = "test-support"))]

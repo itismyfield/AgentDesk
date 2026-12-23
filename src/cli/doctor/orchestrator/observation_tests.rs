@@ -706,62 +706,6 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     db.drop().await;
 }
 
-#[tokio::test]
-async fn doctor_ignores_retired_rows_without_requesting_repair_pg() {
-    use adk_discord::services::discord::inflight;
-    use poise::serenity_prelude::ChannelId;
-
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let registry = std::sync::Arc::new(HealthRegistry::new());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    registry
-        .register("claude".to_string(), shared.clone())
-        .await;
-    let healthy = 6_871_300_101;
-    let stale = 6_871_300_102;
-    shared.mailboxes.handle(ChannelId::new(healthy));
-    shared.mailboxes.handle(ChannelId::new(stale));
-    let row = inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        stale,
-        None,
-        7,
-        stale + 1,
-        stale + 2,
-        "recover an unfinished turn".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    inflight::save_inflight_state_create_new(&row).unwrap();
-
-    let body = health_detail(registry, &pool).await;
-    let rows = body["mailboxes"]
-        .as_array()
-        .expect("detail includes mailbox observations");
-    for channel in [healthy, stale] {
-        let row = rows
-            .iter()
-            .find(|row| row["channel_id"] == json!(channel))
-            .unwrap();
-        assert!(row.get("tmux_present").is_none() && row.get("process_present").is_none());
-        assert!(row.get("inflight_state_present").is_none());
-    }
-
-    let findings = mailbox::classify_mailbox_findings(&body);
-    assert!(findings.is_empty(), "{findings:?}");
-
-    let (posts, actions) = manual_repairs(body);
-    assert_eq!(posts, 0);
-    assert!(actions.is_empty());
-    pool.close().await;
-    db.drop().await;
-}
-
 /// An unanswered snapshot read withholds the active count as a warning whatever its excess, and
 /// that warning repairs nothing; a complete count's excess and each row's own finding still stand.
 #[test]

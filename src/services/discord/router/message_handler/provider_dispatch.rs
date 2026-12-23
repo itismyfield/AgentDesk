@@ -2,15 +2,10 @@
 //! Keep their provider selection, cancellation and session options identical.
 
 use std::sync::{Arc, mpsc::Sender};
-#[cfg(any(test, feature = "test-support"))]
-use std::time::Duration;
 
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::discord::replay_policy::permit::EffectTarget;
-use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
-use crate::services::provider::{CancelToken, ProviderExecutionAdapter, ProviderKind};
+use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, TurnHost};
-use crate::services::{claude, codex};
 
 #[cfg(unix)]
 mod owner_input;
@@ -28,9 +23,6 @@ pub(in crate::services::discord) use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
     owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
-pub(super) mod replay_scope;
-mod stream_json_turn;
-pub(super) use stream_json_turn::AgyForeground;
 
 /// No input owner runs a turn off unix.
 #[cfg(not(unix))]
@@ -55,8 +47,6 @@ pub(super) struct StreamingTurn<'a> {
     #[cfg(unix)]
     pub native_context: Option<serde_json::Value>,
     pub pool: Option<&'a sqlx::PgPool>,
-    pub registration_origin: Option<bool>,
-    pub agy_foreground: Option<AgyForeground>,
     /// The bot whose channel lease a Herdr turn takes to resolve an unplaced launch.
     pub shared: Option<&'a Arc<crate::services::discord::SharedData>>,
     pub provider: &'a ProviderKind,
@@ -74,96 +64,8 @@ pub(super) struct StreamingTurn<'a> {
     pub native_fast_mode: Option<bool>,
     /// The channel's requested reasoning effort for the provider launch.
     pub effort: Option<&'a str>,
-    pub compact_percent: Option<u64>,
-    pub compact_lower_bound_tokens: u64,
     pub compact_token_limit: Option<u64>,
-    pub dispatch_type: Option<&'a str>,
     pub force_fresh: bool,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) struct InputEffectProbe {
-    pub channel: u64,
-    /// Receives the thread the provider ran on, so a caller can tell it left the async task.
-    pub entered: tokio::sync::oneshot::Sender<std::thread::ThreadId>,
-    pub release: std::sync::mpsc::Receiver<()>,
-    pub terminal_before_release: bool,
-}
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) static INPUT_EFFECT_PROBE: std::sync::Mutex<
-    Option<InputEffectProbe>,
-> = std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-pub(super) struct SubmittedPrompt {
-    pub prompt: String,
-    pub session_id: Option<String>,
-}
-#[cfg(any(test, feature = "test-support"))]
-pub(super) static INPUT_PROMPT_PROBE: std::sync::Mutex<
-    Option<(u64, tokio::sync::oneshot::Sender<SubmittedPrompt>)>,
-> = std::sync::Mutex::new(None);
-/// Provider dispatches a test counts on one channel; a counted dispatch with no effect probe left
-/// is refused, so a duplicate start never reaches the real provider.
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) static COUNTED_DISPATCHES: std::sync::Mutex<Option<(u64, usize)>> =
-    std::sync::Mutex::new(None);
-#[cfg(test)]
-static COUNTED_FALLBACKS: std::sync::Mutex<Option<(u64, usize)>> = std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-fn count_dispatch(
-    counter: &std::sync::Mutex<Option<(u64, usize)>>,
-    channel: u64,
-) -> Result<(), String> {
-    let mut counted = counter.lock().unwrap();
-    let Some((_, count)) = counted.as_mut().filter(|(counted, _)| *counted == channel) else {
-        return Ok(());
-    };
-    *count += 1;
-    let probed = INPUT_EFFECT_PROBE
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|probe| probe.channel == channel);
-    if probed {
-        Ok(())
-    } else {
-        Err("counted test dispatch has no provider probe".into())
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-fn input_effect_probe(
-    turn: &StreamingTurn<'_>,
-    sender: &Sender<StreamMessage>,
-) -> Option<Result<(), String>> {
-    let probe = {
-        let mut slot = INPUT_EFFECT_PROBE.lock().unwrap();
-        if slot
-            .as_ref()
-            .is_some_and(|probe| probe.channel == turn.channel_id)
-        {
-            slot.take()
-        } else {
-            None
-        }
-    }?;
-    let _ = probe.entered.send(std::thread::current().id());
-    let terminal = || {
-        sender
-            .send(StreamMessage::Done {
-                result: input_result::take_result(turn.channel_id),
-                session_id: Some("input-effect-provider".into()),
-            })
-            .map_err(|error| error.to_string())
-    };
-    if probe.terminal_before_release {
-        let result = terminal();
-        // Sender disconnect also releases the fixture during assertion unwinding.
-        let _ = probe.release.recv_timeout(Duration::from_secs(30));
-        Some(result)
-    } else {
-        let _ = probe.release.recv_timeout(Duration::from_secs(30));
-        Some(terminal())
-    }
 }
 
 /// User and headless workers report panic failures through the same bridge message.
@@ -195,52 +97,24 @@ pub(super) fn producer_error(error: String) -> StreamMessage {
 
 pub(super) fn execute(
     turn: StreamingTurn<'_>,
-    start: ReplayStart,
     sender: Sender<StreamMessage>,
     owner: Option<OwnerTurn>,
 ) -> Result<(), String> {
     #[cfg(unix)]
     {
-        start_failure::run(turn, start, sender, owner)
+        start_failure::run(turn, sender, owner)
     }
     #[cfg(not(unix))]
     {
-        execute_inner(turn, start, sender, owner).map_err(String::from)
+        execute_inner(turn, sender, owner).map_err(String::from)
     }
 }
 
 fn execute_inner(
     turn: StreamingTurn<'_>,
-    start: ReplayStart,
     sender: Sender<StreamMessage>,
     owner: Option<OwnerTurn>,
 ) -> crate::services::discord::queue_io::input_owner::refusal::Attempt {
-    if turn
-        .agy_foreground
-        .as_ref()
-        .is_some_and(AgyForeground::requires_agy)
-        && (*turn.provider != ProviderKind::Antigravity
-            || !matches!(turn.host, TurnHost::NonTerminal | TurnHost::StreamJson)
-            || owner.is_some())
-    {
-        return Err("agy iMessage turn cannot use another execution path".into());
-    }
-    let start = if start.receipt_id().is_some() {
-        let scope = replay_scope::selected(turn.provider, turn.channel_id, turn.tmux_session_name);
-        start
-            .in_scope(scope.driver.as_str(), scope.runtime)
-            .map_err(|error| format!("replay driver scope changed: {error:?}"))?
-    } else {
-        start
-    };
-    // Spent before any driver, Herdr included, so a protected start's first input needs its permit.
-    let target = EffectTarget::ProviderStart {
-        provider: turn.provider.as_str().to_string(),
-        channel: turn.channel_id.to_string(),
-    };
-    start
-        .spend(&target, turn.prompt, &turn.cancel)
-        .map_err(|refusal| format!("replay start refused: {refusal:?}"))?;
     #[cfg(unix)]
     if let Some(owner) = owner {
         if *turn.provider == ProviderKind::Claude && matches!(turn.host, TurnHost::Herdr(_)) {
@@ -284,106 +158,14 @@ pub(super) fn cold_dispatch_is_current(
 }
 
 fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), String> {
-    #[cfg(any(test, feature = "test-support"))]
-    if matches!(
-        turn.host,
-        TurnHost::Herdr(_) | TurnHost::NonTerminal | TurnHost::StreamJson
-    ) {
-        count_dispatch(&COUNTED_DISPATCHES, turn.channel_id)?;
-        {
-            let mut probe = INPUT_PROMPT_PROBE.lock().unwrap();
-            if probe
-                .as_ref()
-                .is_some_and(|(channel, _)| *channel == turn.channel_id)
-            {
-                let (_, capture) = probe.take().unwrap();
-                let _ = capture.send(SubmittedPrompt {
-                    prompt: turn.prompt.to_owned(),
-                    session_id: turn.session_id.map(str::to_owned),
-                });
-            }
+    let plan = match turn.host {
+        TurnHost::NonTerminal | TurnHost::StreamJson => {
+            return Err(HerdrRefusal::HostUnconfigured.to_string());
         }
-        if let Some(result) = input_effect_probe(&turn, &sender) {
-            return result;
-        }
-    }
-    match turn.host {
-        TurnHost::StreamJson if *turn.provider != ProviderKind::Antigravity => {
-            return Err("stream-json provider mismatch".into());
-        }
-        TurnHost::NonTerminal | TurnHost::StreamJson => {}
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
-        // A Herdr turn never falls back to another driver.
-        TurnHost::Herdr(plan) => return herdr_turn(&turn, plan, sender),
-    }
-    #[cfg(test)]
-    count_dispatch(&COUNTED_FALLBACKS, turn.channel_id)?;
-    let _execution_guard = crate::services::cluster::execution_capacity::acquire(
-        turn.pool,
-        turn.provider.as_str(),
-        turn.channel_id,
-        Arc::clone(&turn.cancel),
-    )?;
-    let turn = StreamingTurn {
-        system_prompt: turn.system_prompt.and_then(|prompt| {
-            crate::services::provider::system_prompt_for_provider_turn(
-                turn.provider,
-                turn.session_id,
-                prompt,
-            )
-        }),
-        ..turn
+        TurnHost::Herdr(plan) => plan,
     };
-    match turn.provider.execution_adapter() {
-        Some(ProviderExecutionAdapter::Claude) => claude::execute_command_streaming(
-            turn.prompt,
-            turn.session_id,
-            turn.working_dir,
-            sender,
-            turn.system_prompt,
-            Some(turn.allowed_tools),
-            Some(turn.cancel),
-            None,
-            Some(turn.channel_id),
-            Some(turn.provider.clone()),
-            turn.model,
-            turn.native_fast_mode,
-            turn.effort,
-            turn.compact_percent,
-            turn.compact_lower_bound_tokens,
-            turn.dispatch_type,
-        ),
-        Some(ProviderExecutionAdapter::Codex) => {
-            codex::execute_command_streaming_request(codex::CommandStreamingRequest {
-                prompt: turn.prompt,
-                session_id: turn.session_id,
-                working_dir: turn.working_dir,
-                sender,
-                system_prompt: turn.system_prompt,
-                allowed_tools: Some(turn.allowed_tools),
-                cancel_token: Some(turn.cancel),
-                tmux_session_name: None,
-                report_channel_id: Some(turn.channel_id),
-                report_provider: Some(turn.provider.clone()),
-                model: turn.model,
-                effort: turn.effort,
-                fast_mode_enabled: turn.native_fast_mode,
-                compact_token_limit: turn.compact_token_limit,
-            })
-        }
-        Some(ProviderExecutionAdapter::StreamJsonCli(dialect)) => {
-            stream_json_turn::execute(dialect, &turn, sender)
-        }
-        None => {
-            let _ = sender.send(StreamMessage::Error {
-                message: format!("Provider '{}' is not installed", turn.provider.as_str()),
-                stdout: String::new(),
-                stderr: String::new(),
-                exit_code: None,
-            });
-            Ok(())
-        }
-    }
+    herdr_turn(&turn, plan, sender)
 }
 
 fn herdr_turn(
@@ -802,5 +584,3 @@ pub(crate) mod herdr_tests;
 #[path = "provider_dispatch_codex_herdr_tests.rs"]
 mod codex_herdr_tests;
 
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord::router::message_handler) mod input_result;

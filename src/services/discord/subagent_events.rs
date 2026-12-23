@@ -9,7 +9,7 @@ use std::io::{BufRead, Seek, SeekFrom};
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::services::agent_protocol::{StatusEvent, SubagentSummary};
+use crate::services::agent_protocol::SubagentSummary;
 
 pub enum Event {
     Start {
@@ -92,66 +92,23 @@ pub fn read_events(
 }
 
 fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<Event>) {
-    let native = || row["sessionId"].as_str().map(str::to_owned);
-    if row["type"] == "user" && row["message"]["content"].is_array() {
-        let results = if subagent_parent_tool_use_id(row).is_none() {
-            user_status_events(row)
-        } else {
-            Vec::new()
-        };
-        for status in results {
-            match status {
-                StatusEvent::SubagentStart {
-                    tool_use_id: Some(tool),
-                    agent_id: Some(agent),
-                    background: true,
-                    desc,
-                    ..
-                } => events.push(Event::Start {
-                    tool,
-                    agent,
-                    native: native(),
-                    offset,
-                    resumed: false,
-                    at,
-                    description: desc.or_else(|| {
-                        row["toolUseResult"]["description"]
-                            .as_str()
-                            .map(str::to_owned)
-                    }),
-                }),
-                StatusEvent::SubagentEnd {
-                    tool_use_id: Some(tool),
-                    agent_id: agent,
-                    success,
-                    summary,
-                    ack_only: false,
-                    ..
-                } => events.push(Event::End {
-                    tool: Some(tool),
-                    agent,
-                    notice_uuid: None,
-                    at,
-                    success,
-                    waiting: false,
-                    summary,
-                }),
-                _ => {}
-            }
+    if row["type"] == "user"
+        && let Some(blocks) = row["message"]["content"].as_array()
+    {
+        if subagent_parent_tool_use_id(row).is_none() {
+            record_tool_results(row, blocks, offset, at, events);
         }
         if row["toolUseResult"]["success"] == true
             && let Some(agent) = row["toolUseResult"]["resumedAgentId"].as_str()
-            && let Some(tool) = row["message"]["content"].as_array().and_then(|blocks| {
-                blocks
-                    .iter()
-                    .find_map(|block| block["tool_use_id"].as_str())
-            })
+            && let Some(tool) = blocks
+                .iter()
+                .find_map(|block| block["tool_use_id"].as_str())
         {
             events.push(Event::Start {
                 tool: tool.into(),
                 agent: agent.into(),
                 description: None,
-                native: native(),
+                native: row["sessionId"].as_str().map(str::to_owned),
                 offset,
                 resumed: true,
                 at,
@@ -270,179 +227,82 @@ pub fn notification_is_error(status: &str) -> bool {
     )
 }
 
-pub(super) fn subagent_parent_tool_use_id(value: &Value) -> Option<String> {
+fn subagent_parent_tool_use_id(value: &Value) -> Option<&str> {
     ["parent_tool_use_id", "parentToolUseId"]
         .into_iter()
         .find_map(|key| value.get(key).and_then(Value::as_str))
         .map(str::trim)
         .filter(|id| !id.is_empty())
-        .map(str::to_string)
 }
 
-fn description_from_tool_use_result(value: &Value) -> Option<String> {
-    value
-        .get("toolUseResult")?
-        .as_object()?
-        .get("description")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|desc| !desc.is_empty())
-        .map(str::to_string)
-}
-
-fn subagent_completion_from_record(
-    value: &Value,
-) -> Option<(SubagentSummary, Option<String>, Option<String>)> {
-    let (summary, agent_id) = summary_from_tool_use_result(value)?;
-    let desc = description_from_tool_use_result(value);
-    Some((summary, agent_id, desc))
-}
-
-fn idful_tool_result_close_events(block: &Value, is_error: bool) -> Option<Vec<StatusEvent>> {
-    let id = block
-        .get("tool_use_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())?;
-    Some(vec![
-        StatusEvent::ToolEnd { success: !is_error },
-        StatusEvent::SubagentEnd {
-            success: !is_error,
-            agent_id: None,
-            desc: None,
-            tool_use_id: Some(id.to_string()),
-            summary: None,
-            ack_only: !is_error,
-        },
-    ])
-}
-
-fn async_launch_promote_events(
-    value: &Value,
+fn record_tool_results(
+    row: &Value,
     blocks: &[Value],
-    idx: usize,
-    is_error: bool,
-) -> Option<Vec<StatusEvent>> {
-    let block = blocks.get(idx)?;
-    if is_error {
-        return None;
-    }
-    let record_owns_launch =
-        tool_use_result_is_async_launch(value) && Some(idx) == first_idful_tool_result_idx(blocks);
-    let is_async_launch = tool_use_result_is_async_launch(block) || record_owns_launch;
-    if !is_async_launch {
-        return None;
-    }
-    let tool_use_id = block
-        .get("tool_use_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string);
-    let agent_id = agent_id_from_tool_use_result(block).or_else(|| {
-        record_owns_launch
-            .then(|| agent_id_from_tool_use_result(value))
-            .flatten()
-    });
-    let desc = tool_use_id
-        .as_ref()
-        .is_none()
-        .then(|| {
-            description_from_tool_use_result(block).or_else(|| {
-                record_owns_launch
-                    .then(|| description_from_tool_use_result(value))
-                    .flatten()
-            })
-        })
-        .flatten();
-    Some(vec![
-        StatusEvent::ToolEnd { success: true },
-        StatusEvent::SubagentStart {
-            subagent_type: None,
-            desc,
-            agent_id,
-            tool_use_id,
-            background: true,
-        },
-    ])
-}
-
-fn first_idful_tool_result_idx(blocks: &[Value]) -> Option<usize> {
-    blocks.iter().position(|block| {
-        block.get("type").and_then(Value::as_str) == Some("tool_result")
-            && block
-                .get("tool_use_id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| !id.trim().is_empty())
-    })
-}
-
-pub(super) fn user_status_events(value: &Value) -> Vec<StatusEvent> {
-    let blocks = value
-        .get("message")
-        .and_then(|message| message.get("content"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-
-    let any_block_aggregate = blocks.iter().any(|block| {
-        block.get("type").and_then(Value::as_str) == Some("tool_result")
-            && summary_from_tool_use_result(block).is_some()
-    });
-
-    let record_summary = if any_block_aggregate {
+    offset: u64,
+    at: DateTime<Utc>,
+    events: &mut Vec<Event>,
+) {
+    let tool_id = |block: &Value| {
+        block["tool_use_id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    };
+    let results = || blocks.iter().filter(|block| block["type"] == "tool_result");
+    let mut row_free = true;
+    let row_launched = tool_use_result_is_async_launch(row);
+    let mut row_summary = if results().any(|block| summary_from_tool_use_result(block).is_some()) {
         None
     } else {
-        subagent_completion_from_record(value)
+        summary_from_tool_use_result(row)
     };
-    let record_summary_owner_idx = record_summary
-        .as_ref()
-        .and_then(|_| first_idful_tool_result_idx(blocks));
-
-    blocks
-        .iter()
-        .enumerate()
-        .flat_map(|(idx, block)| {
-            if block.get("type").and_then(Value::as_str) != Some("tool_result") {
-                return Vec::new();
-            }
-            let is_error = block
-                .get("is_error")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if let Some(events) = async_launch_promote_events(value, blocks, idx, is_error) {
-                return events;
-            }
-
-            let block_completion = subagent_completion_from_record(block);
-            let completion = block_completion.or_else(|| {
-                if Some(idx) == record_summary_owner_idx {
-                    record_summary.clone()
-                } else {
-                    None
-                }
+    for block in results() {
+        let success = block["is_error"] != true;
+        let tool = tool_id(block);
+        let owns_row = tool.is_some() && std::mem::take(&mut row_free);
+        if success && (tool_use_result_is_async_launch(block) || owns_row && row_launched) {
+            let agent = agent_id_from_tool_use_result(block).or_else(|| {
+                (owns_row && row_launched)
+                    .then(|| agent_id_from_tool_use_result(row))
+                    .flatten()
             });
-
-            if let Some((summary, agent_id, desc)) = completion {
-                let tool_use_id = block
-                    .get("tool_use_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                return vec![
-                    StatusEvent::ToolEnd { success: !is_error },
-                    StatusEvent::SubagentEnd {
-                        success: !is_error,
-                        agent_id,
-                        desc,
-                        tool_use_id,
-                        summary: Some(summary),
-                        ack_only: false,
-                    },
-                ];
+            if let (Some(tool), Some(agent)) = (tool, agent) {
+                events.push(Event::Start {
+                    tool,
+                    agent,
+                    description: row["toolUseResult"]["description"]
+                        .as_str()
+                        .map(str::to_owned),
+                    native: row["sessionId"].as_str().map(str::to_owned),
+                    offset,
+                    resumed: false,
+                    at,
+                });
             }
-
-            idful_tool_result_close_events(block, is_error)
-                .unwrap_or_else(|| vec![StatusEvent::ToolEnd { success: !is_error }])
-        })
-        .collect()
+            continue;
+        }
+        let (tool, agent, summary) = match summary_from_tool_use_result(block)
+            .or_else(|| owns_row.then(|| row_summary.take()).flatten())
+        {
+            Some((summary, agent)) => (
+                block["tool_use_id"].as_str().map(str::to_owned),
+                agent,
+                Some(summary),
+            ),
+            None if success => continue,
+            None => (tool, None, None),
+        };
+        if tool.is_some() {
+            events.push(Event::End {
+                tool,
+                agent,
+                notice_uuid: None,
+                at,
+                success,
+                waiting: false,
+                summary,
+            });
+        }
+    }
 }

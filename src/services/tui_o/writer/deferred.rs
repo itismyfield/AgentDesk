@@ -151,7 +151,7 @@ pub(super) async fn attempt<I: HostIo>(
                 detail
             })
         };
-        let local = || Ok(io.local_custody(channel, provider)?.active() || io.relaying(channel));
+        let local = || Ok(io.local_custody(channel, provider)?.active());
         waiting
             .gate
             .admit(|epoch| {

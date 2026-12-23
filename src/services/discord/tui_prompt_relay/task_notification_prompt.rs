@@ -27,12 +27,6 @@ pub(super) fn observe(
 ) -> TaskPromptObservation {
     let start_anchored = matches!(injected_class, InjectedPromptClass::TaskNotificationEvent)
         && injected_prompt_policy::is_start_anchored_task_notification(&prompt.prompt);
-    if start_anchored {
-        shared
-            .ui
-            .placeholder_live_events
-            .bridge_task_notification_xml(channel_id, &prompt.prompt);
-    }
     let event = if matches!(injected_class, InjectedPromptClass::TaskNotificationEvent) {
         Some(
             super::super::task_notification_delivery::TaskCardEvent::from_task_prompt_with_source_event_id(
@@ -76,19 +70,8 @@ pub(super) async fn resolve_gate(
 
     let footer_only = observation.start_anchored
         && event.supports_footer_deferral()
-        && matches!(
-            shared
-                .ui
-                .placeholder_live_events
-                .task_notification_display_policy_for_mode(
-                    channel_id,
-                    &prompt.prompt,
-                    super::super::single_message_panel::footer_mode_enabled(
-                        super::super::single_message_panel::enabled(),
-                    ),
-                ),
-            super::super::placeholder_live_events::TaskCompletionDisplayPolicy::FooterOnly
-        );
+        && adk_runtime::services::discord::tui_task_card::parse_task_notification(&prompt.prompt)
+            .is_background_status();
     if footer_only {
         if let Err(error) = super::super::task_notification_delivery::record_footer_only(
             shared.pg_pool.as_ref(),
@@ -155,7 +138,6 @@ pub(super) async fn resolve_gate(
         &clients,
         &transport,
         event,
-        super::super::task_notification_delivery::EnsureIntent::Observation,
     )
     .await
     {
@@ -170,10 +152,6 @@ pub(super) async fn resolve_gate(
             return None;
         }
     };
-    shared
-        .ui
-        .placeholder_live_events
-        .claim_terminal_slot_for_card(channel_id, event.kind(), event.tool_use_id());
     if injected_class.is_subagent_notification_event()
         || outcome.disposition != super::super::task_notification_delivery::CardDisposition::Created
     {

@@ -219,21 +219,6 @@ pub async fn v2_attempted_front(
     assert_eq!(attempted.await, Ok(true));
 }
 
-/// Writes `state` as a row file without its finalizer id, so the writing loader rewrites it.
-pub fn seed_backfill_row(state: &super::inflight::InflightTurnState) -> std::path::PathBuf {
-    let root = crate::services::discord::runtime_store::discord_inflight_root().unwrap();
-    let provider =
-        crate::services::provider::ProviderKind::from_str_or_unsupported(&state.provider);
-    let path =
-        crate::services::discord::inflight::inflight_state_path(&root, &provider, state.channel_id);
-    let mut raw = serde_json::to_value(state).unwrap();
-    raw.as_object_mut().unwrap().remove("finalizer_turn_id");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
-    age_file(&path, 3_600);
-    path
-}
-
 #[cfg(unix)]
 pub mod archive_tests;
 pub mod discord_http;

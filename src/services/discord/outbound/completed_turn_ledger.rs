@@ -148,7 +148,6 @@ enum PublishError {
 /// The ledger write a log line reports, with the id that names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LedgerOperation {
-    Append { user_msg_id: u64 },
     MergedAlias { primary: u64 },
 }
 
@@ -180,10 +179,6 @@ fn log_publish_outcome(
         ),
     };
     match operation {
-        LedgerOperation::Append { user_msg_id } => tracing::warn!(
-            provider, channel_id, user_msg_id, operation = "append", issue = "#4564",
-            error = %error, published, "{message}"
-        ),
         LedgerOperation::MergedAlias { primary } => tracing::warn!(
             provider, channel_id, primary, operation = "merged_alias", issue = "#6035",
             error = %error, published, "{message}"
@@ -255,56 +250,6 @@ fn mutate_at_with_sync(
     }))
 }
 
-/// flock-guarded append deduped by `(user_msg_id, turn_nonce)`, keeping the latest commit time.
-/// `user_msg_id == 0` (no inbound message) records nothing: there is nothing to suppress.
-fn append_at(
-    path: &Path,
-    user_msg_id: u64,
-    turn_nonce: Option<&str>,
-    committed_at_epoch_ms: u64,
-) -> Result<Publication, PublishError> {
-    append_at_with_sync(
-        path,
-        user_msg_id,
-        turn_nonce,
-        committed_at_epoch_ms,
-        runtime_store::fsync_parent_and_ancestors,
-        runtime_store::PARENT_DIR_FSYNC_FLUSHES,
-    )
-}
-
-fn append_at_with_sync(
-    path: &Path,
-    user_msg_id: u64,
-    turn_nonce: Option<&str>,
-    committed_at_epoch_ms: u64,
-    sync: impl FnOnce(&Path) -> std::io::Result<()>,
-    flushes: bool,
-) -> Result<Publication, PublishError> {
-    if user_msg_id == 0 {
-        return Ok(Publication::Skipped);
-    }
-    let turn_nonce = turn_nonce
-        .filter(|nonce| !nonce.is_empty())
-        .map(str::to_owned);
-    mutate_at_with_sync(
-        path,
-        committed_at_epoch_ms,
-        |ledger| {
-            ledger
-                .entries
-                .retain(|entry| entry.user_msg_id != user_msg_id || entry.turn_nonce != turn_nonce);
-            ledger.entries.push(CompletedTurnEntry {
-                user_msg_id,
-                committed_at_epoch_ms,
-                turn_nonce,
-            });
-        },
-        sync,
-        flushes,
-    )
-}
-
 fn record_alias_at(
     path: &Path,
     primary: u64,
@@ -333,45 +278,6 @@ fn record_alias_at(
     })
 }
 
-/// Append `user_msg_id` as a completed turn for `(provider, channel_id)`. Called
-/// ONLY from a confirmed terminal-delivery commit (`is_delivered == true`) — the
-/// SAME gate a `DeliveredCommit` write obeys, never a checkpoint cursor. Best
-/// effort: a path/IO failure is logged and swallowed (the ledger only suppresses
-/// a false notice; its absence falls through to the legacy TooOld/DLQ path, so a
-/// missed append is never silent loss).
-pub fn append_completed_turn(provider: &ProviderKind, channel_id: u64, user_msg_id: u64) {
-    append_completed_episode(provider, channel_id, user_msg_id, None);
-}
-
-/// [`append_completed_turn`] for a delivery that proved its episode. Pass a nonce only with
-/// same-episode provenance: a wrong one could settle another episode's absorbed ids.
-pub fn append_completed_episode(
-    provider: &ProviderKind,
-    channel_id: u64,
-    user_msg_id: u64,
-    turn_nonce: Option<&str>,
-) {
-    if user_msg_id == 0 {
-        return;
-    }
-    let Some(path) = ledger_path(provider, channel_id) else {
-        tracing::warn!(
-            provider = provider.as_str(),
-            channel_id,
-            user_msg_id,
-            "#4564 completed-turn ledger path unavailable (runtime root); skipping append"
-        );
-        return;
-    };
-    let outcome = append_at(&path, user_msg_id, turn_nonce, now_epoch_ms());
-    log_publish_outcome(
-        outcome,
-        provider,
-        channel_id,
-        LedgerOperation::Append { user_msg_id },
-    );
-}
-
 /// Durably record that episode `turn_nonce` of `primary` absorbed `absorbed`, before the claim
 /// is reported. Best effort: a missing alias leaves them unsettled (a duplicate, never loss).
 pub fn record_merged_alias(
@@ -396,6 +302,38 @@ pub fn record_merged_alias(
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static BEFORE_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn append_at(
+    path: &Path,
+    user_msg_id: u64,
+    turn_nonce: Option<&str>,
+    committed_at_epoch_ms: u64,
+) -> Result<Publication, PublishError> {
+    mutate_at(path, committed_at_epoch_ms, |ledger| {
+        ledger.entries.push(CompletedTurnEntry {
+            user_msg_id,
+            committed_at_epoch_ms,
+            turn_nonce: turn_nonce.map(str::to_owned),
+        });
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn append_completed_episode(
+    provider: &ProviderKind,
+    channel_id: u64,
+    user_msg_id: u64,
+    turn_nonce: Option<&str>,
+) {
+    let path = ledger_path(provider, channel_id).expect("test ledger path");
+    append_at(&path, user_msg_id, turn_nonce, now_epoch_ms()).expect("test ledger entry");
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn append_completed_turn(provider: &ProviderKind, channel_id: u64, user_msg_id: u64) {
+    append_completed_episode(provider, channel_id, user_msg_id, None);
 }
 
 #[cfg(test)]
@@ -472,18 +410,15 @@ mod tests {
         }
     }
 
-    const APPEND: LedgerOperation = LedgerOperation::Append { user_msg_id: 7_001 };
-
     #[test]
     fn parent_sync_observes_published_append_exactly_once() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("codex/5166.json");
         let mut syncs = 0;
-        let result = append_at_with_sync(
+        let result = mutate_at_with_sync(
             &path,
-            7_001,
-            Some("episode"),
             1_000,
+            |ledger| ledger.entries.push(episode(7_001, "episode", 1_000)),
             |published| {
                 syncs += 1;
                 assert_eq!(published, path);
@@ -509,11 +444,10 @@ mod tests {
         let mut retry_fault = None;
         let mut syncs = 0;
         let logs = capture_logs(|| {
-            let error = append_at_with_sync(
+            let error = mutate_at_with_sync(
                 &path,
-                7_001,
-                None,
                 1_000,
+                |ledger| ledger.entries.push(entry(7_001, 1_000)),
                 |published| {
                     syncs += 1;
                     retry_fault = Some(runtime_store::rename_fault::Armed::new(published));
@@ -526,7 +460,8 @@ mod tests {
                 error,
                 PublishError::ParentSyncFailed("injected parent sync failure".into())
             );
-            log_publish_outcome(Err(error), &ProviderKind::Codex, 5166, APPEND);
+            let operation = LedgerOperation::MergedAlias { primary: 7_001 };
+            log_publish_outcome(Err(error), &ProviderKind::Codex, 5166, operation);
         });
         assert_eq!(syncs, 1);
         assert_eq!(
@@ -543,25 +478,10 @@ mod tests {
             "{logs}"
         );
         assert!(logs.contains("published=true"), "{logs}");
-        assert!(logs.contains("operation=\"append\""), "{logs}");
+        assert!(logs.contains("operation=\"merged_alias\""), "{logs}");
         assert!(!logs.contains("ledger write failed"), "{logs}");
         assert!(!logs.contains("delivery failed"), "{logs}");
         assert!(!logs.contains("settlement evidence unavailable"), "{logs}");
-    }
-
-    #[test]
-    fn append_dedups_by_user_msg_id_keeping_latest_commit_time() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("codex").join("4564.json");
-        append_at(&path, 7_001, None, 1_000).expect("append");
-        append_at(&path, 7_001, None, 2_000).expect("re-append");
-
-        let ledger = read_ledger_at(&path).expect("ledger present");
-        assert_eq!(
-            ledger.entries,
-            vec![entry(7_001, 2_000)],
-            "a re-delivered turn must not accumulate duplicate ledger rows"
-        );
     }
 
     #[test]
@@ -631,7 +551,7 @@ mod tests {
         .unwrap();
         assert_eq!(read_ledger_at(&path).unwrap().entries, vec![entry(P, 1)]);
         record_alias_at(&path, P, "n", &[H], 2).expect("alias");
-        append_at(&path, P, Some(""), 3).expect("empty nonce is None");
+        append_at(&path, P, None, 3).expect("nonce-less entry");
         assert!(
             !settled_at(&path).contains(&H),
             "None must not join an alias"

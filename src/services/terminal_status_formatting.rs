@@ -27,53 +27,6 @@ pub fn format_subtext_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec
         .collect()
 }
 
-/// Format a multiline status block as Discord subtext while preserving blank
-/// section separators. Already-formatted lines remain unchanged.
-pub fn format_subtext_block(block: &str) -> String {
-    block
-        .lines()
-        .filter(|line| line.trim() != "\u{2063}")
-        .map(|line| {
-            if line.trim().is_empty() {
-                String::new()
-            } else {
-                format!("{SUBTEXT_PREFIX}{}", strip_subtext_prefix(line))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn strip_subtext_prefix(mut line: &str) -> &str {
-    while let Some(rest) = line.trim_start().strip_prefix(SUBTEXT_PREFIX) {
-        line = rest;
-    }
-    line
-}
-
-pub fn format_elapsed_status(total_secs: i64) -> Option<String> {
-    (total_secs > 0).then(|| format!("⏱ {}", format_turn_duration(total_secs)))
-}
-
-pub(crate) fn format_usage_status(
-    cache_json: Option<&str>,
-    now_unix: i64,
-    context: Option<ContextWindowUsage>,
-) -> Option<String> {
-    let rendered = cache_json
-        .and_then(|cache_json| serde_json::from_str::<Value>(cache_json).ok())
-        .and_then(|value| value.get("buckets").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|bucket| render_bucket(bucket, now_unix))
-        .collect::<Vec<_>>();
-    render_usage_parts(rendered, context)
-}
-
-pub fn format_quota_status(cache_json: Option<&str>, now_unix: i64) -> Option<String> {
-    format_usage_status(cache_json, now_unix, None)
-}
-
 pub(crate) fn format_usage_status_segments<'a>(
     segments: impl IntoIterator<Item = &'a str>,
     context: Option<ContextWindowUsage>,
@@ -129,64 +82,6 @@ fn parse_rendered_bucket(segment: &str) -> Option<RenderedBucket> {
     })
 }
 
-fn render_bucket(bucket: &Value, now_unix: i64) -> Option<RenderedBucket> {
-    let raw_name = bucket.get("name")?.as_str()?;
-    let (order, name) = match raw_name {
-        "5h" => (0, "5h"),
-        "7d" => (1, "7d"),
-        "7d Fable" | "7d-F" => (2, "7d-F"),
-        _ => return None,
-    };
-    let used = bucket
-        .get("used")
-        .and_then(Value::as_i64)
-        .or_else(|| {
-            bucket
-                .get("utilization")
-                .and_then(Value::as_f64)
-                .map(|value| value.floor() as i64)
-        })
-        .or_else(|| {
-            bucket
-                .get("remaining")
-                .and_then(Value::as_i64)
-                .map(|remaining| 100 - remaining)
-        })?
-        .clamp(0, 100);
-    let reset = bucket.get("reset").and_then(Value::as_i64).unwrap_or(0);
-    let reset_suffix = (reset > 0).then(|| {
-        let remaining = reset.saturating_sub(now_unix).max(0);
-        format!(" ({})", format_reset_duration(remaining))
-    });
-    Some(RenderedBucket {
-        order,
-        text: format!("{name}: {used}%{}", reset_suffix.unwrap_or_default()),
-    })
-}
-
-fn format_turn_duration(total_secs: i64) -> String {
-    let minutes = total_secs / 60;
-    let seconds = total_secs % 60;
-    if minutes > 0 {
-        format!("{minutes}m {seconds}s")
-    } else {
-        format!("{seconds}s")
-    }
-}
-
-fn format_reset_duration(total_secs: i64) -> String {
-    let days = total_secs / 86_400;
-    let hours = (total_secs % 86_400) / 3_600;
-    let minutes = (total_secs % 3_600) / 60;
-    if days > 0 {
-        format!("{days}d{hours}h")
-    } else if hours > 0 {
-        format!("{hours}h{minutes}m")
-    } else {
-        format!("{minutes}m")
-    }
-}
-
 fn format_compact_tokens(tokens: u64) -> String {
     if tokens >= 1_000_000 {
         format!("{:.1}M", tokens as f64 / 1_000_000.0)
@@ -203,15 +98,9 @@ mod tests {
 
     #[test]
     fn renders_usage_reset_fast_tier_and_context_window_4822() {
-        let data = r#"{"buckets":[
-            {"name":"7d Fable","used":34,"reset":1800417600},
-            {"name":"5h","remaining":97,"reset":1800016740},
-            {"name":"7d","utilization":47.8,"reset":1800417600}
-        ]}"#;
         assert_eq!(
-            format_usage_status(
-                Some(data),
-                1_800_000_000,
+            format_usage_status_segments(
+                ["7d-F: 34% (4d20h)", "5h: 3% (4h39m)", "7d: 47% (4d20h)"],
                 Some(ContextWindowUsage {
                     used_tokens: 265_000,
                     window_tokens: 1_000_000,
@@ -224,42 +113,26 @@ mod tests {
 
     #[test]
     fn quota_only_formatter_omits_context_window_4846() {
-        let data = r#"{"buckets":[
-            {"name":"7d Fable","used":34,"reset":1800417600},
-            {"name":"5h","used":3,"reset":1800016740},
-            {"name":"7d","used":47,"reset":1800417600}
-        ]}"#;
-
         assert_eq!(
-            format_quota_status(Some(data), 1_800_000_000).as_deref(),
+            format_usage_status_segments(
+                ["7d-F: 34% (4d20h)", "5h: 3% (4h39m)", "7d: 47% (4d20h)"],
+                None
+            )
+            .as_deref(),
             Some("5h: 3% (4h39m) │ 7d: 47% (4d20h) │ 7d-F: 34% (4d20h)")
         );
     }
 
     #[test]
     fn legacy_sonnet_bucket_is_not_relabeled_as_fable_4846() {
-        let data = r#"{"buckets":[{"name":"7d Sonnet","used":0,"reset":0}]}"#;
-        assert_eq!(format_quota_status(Some(data), 1_800_000_000), None);
+        assert_eq!(format_usage_status_segments(["7d Sonnet: 0%"], None), None);
     }
 
     #[test]
     fn renders_context_window_when_quota_is_unavailable_4822() {
         assert_eq!(
-            format_usage_status(
-                None,
-                1_800_000_000,
-                Some(ContextWindowUsage {
-                    used_tokens: 265_000,
-                    window_tokens: 1_000_000,
-                })
-            )
-            .as_deref(),
-            Some("ctw: 26% (265K/1.0M)")
-        );
-        assert_eq!(
-            format_usage_status(
-                Some("not-json"),
-                1_800_000_000,
+            format_usage_status_segments(
+                [],
                 Some(ContextWindowUsage {
                     used_tokens: 265_000,
                     window_tokens: 1_000_000,
@@ -276,15 +149,5 @@ mod tests {
             format_subtext_lines(["⠙ 진행 중", "-# 턴 시작 : now", ""]),
             vec!["-# ⠙ 진행 중", "-# 턴 시작 : now"]
         );
-    }
-
-    #[test]
-    fn shared_subtext_block_preserves_sections_and_is_idempotent_4848() {
-        let expected = "-# 🟢 진행 중\n\n-# Tasks\n-# └ cargo test";
-        assert_eq!(
-            format_subtext_block("-# 🟢 진행 중\n\nTasks\n└ cargo test"),
-            expected
-        );
-        assert_eq!(format_subtext_block(expected), expected);
     }
 }

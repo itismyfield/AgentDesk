@@ -325,63 +325,6 @@ pub(super) async fn note_intake_turn_state(
         .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_completed_via_shared(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_state(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewIdentity::IntakeShared,
-        TurnViewState::Completed,
-        source,
-    )
-    .await
-}
-
-pub(in crate::services::discord) async fn note_intake_turn_failed_via_shared(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_state(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewIdentity::IntakeShared,
-        TurnViewState::Failed,
-        source,
-    )
-    .await
-}
-
-pub(in crate::services::discord) async fn note_intake_turn_stopped_via_shared(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_state(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewIdentity::IntakeShared,
-        TurnViewState::Stopped,
-        source,
-    )
-    .await
-}
-
 pub async fn note_intake_turn_cleared_via_shared(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

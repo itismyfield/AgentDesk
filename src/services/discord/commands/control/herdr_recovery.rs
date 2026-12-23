@@ -5,7 +5,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::{ChannelId, MessageId};
 use tokio::sync::OwnedMutexGuard;
 
-use super::super::super::{SharedData, inflight};
+use super::super::super::SharedData;
 use super::clear_audit::ClearAudit;
 use super::clear_report::ExecutionCleanup;
 use super::{ClearReport, native};
@@ -229,16 +229,6 @@ async fn original_execution(
             Err(_) => reason = Some("original mailbox unreadable".into()),
         }
     }
-    match inflight::legacy_channel_state_result(provider, channel.get()) {
-        Ok(Some(row)) => {
-            if row.user_msg_id != 0 {
-                excluded.insert(MessageId::new(row.user_msg_id));
-            }
-            reason = Some("original inflight execution exists".into());
-        }
-        Err(e) => reason = Some(format!("original inflight unreadable: {e}")),
-        Ok(None) => {}
-    }
     (reason.map_or(Ok(()), Err), excluded)
 }
 
@@ -271,21 +261,6 @@ async fn discard_waiting(
             .await;
             let mut excluded = excluded.clone();
             excluded.extend(cleared.persistence.not_waiting.iter().copied());
-            let readable = match inflight::legacy_channel_state_result(provider, channel.get()) {
-                Ok(Some(row)) if row.user_msg_id != 0 => {
-                    excluded.insert(MessageId::new(row.user_msg_id));
-                    true
-                }
-                Ok(None) => true,
-                _ => false,
-            };
-            if !readable {
-                cleared.persistence.count_unknown = true;
-                report.fail(
-                    "legacy_pending_discard",
-                    "original inflight identity unavailable",
-                );
-            }
             if logical.is_none() {
                 cleared.persistence.count_unknown = true;
                 report.fail(
@@ -293,7 +268,7 @@ async fn discard_waiting(
                     "original logical target unavailable",
                 );
             }
-            if let Some(logical) = logical.filter(|_| readable) {
+            if let Some(logical) = logical {
                 match super::super::super::tui_direct_pending_start::discard_legacy_waiting(
                     provider.as_str(),
                     channel.get(),

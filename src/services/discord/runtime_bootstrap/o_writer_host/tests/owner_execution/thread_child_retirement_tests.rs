@@ -60,7 +60,6 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     }
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    use crate::services::tui_o::cutover::{BodyClaim, BodySend, BodySite, claim_then_send_at};
     let root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -158,11 +157,10 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
         crate::services::tui_o::cutover::intake_route::route("claude", child),
         IntakeRoute::Hold(_)
     ));
-    let mut sends = 0;
-    let claim = Some(BodyClaim::new(child, Some(ClaudeTui)));
-    let sent = claim_then_send_at(BodySite::WatcherTerminal, claim, || async { sends += 1 }).await;
-    assert!(matches!(sent, Ok(BodySend::OwnedByO)), "{sent:?}");
-    assert_eq!(sends, 0);
+    assert_eq!(
+        cutover::o_owns_tui_output_for_channel(child, Some(ClaudeTui)),
+        Ok(true)
+    );
 
     let candidate = || {
         let owned = cutover::boot_ownership();

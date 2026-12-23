@@ -74,7 +74,7 @@ pub(in crate::services::discord) use self::restored_state::{
 #[cfg(test)]
 pub(in crate::services::discord) use self::shared_data::test_fixture;
 use self::shared_data::{
-    ProcessLifecycleCounters, RestoredSessionState, RuntimeServices, UiFeatureFlags,
+    ProcessLifecycleCounters, RestoredSessionState, RuntimeServices,
     run_bot_build_shared_data,
 };
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
@@ -101,9 +101,6 @@ pub(crate) struct RunBotContext {
     pub(crate) health_registry: Arc<health::HealthRegistry>,
     pub(crate) api_port: u16,
     pub(crate) pg_pool: Option<sqlx::PgPool>,
-    /// #3805 P2: two-message panel rollout gate (default OFF). Scaffolding —
-    /// threaded from config into shared UI state, not read by any path in PR-A.
-    pub(crate) two_message_panel_enabled: bool,
 }
 
 #[cfg(all(test, unix))]
@@ -141,7 +138,7 @@ fn agy_imessage_writer(
     use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
     use crate::services::tui_o::{cutover, ownership, writer::agy_delivery::idle_scan_complete};
     let enabled = crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
-    if !crate::services::agy_acp::plan::allows_input(enabled, provider, false) {
+    if !crate::services::agy_acp::plan::allows_input(enabled, provider) {
         return None;
     }
     crate::services::turn_host::recorded_endpoint(destination, logical_channel)?;
@@ -186,7 +183,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         health_registry,
         api_port,
         pg_pool,
-        two_message_panel_enabled,
     } = context;
 
     if let Some(bot_name) = should_skip_agent_runtime_launch(token) {
@@ -216,7 +212,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
 
     // Initialize debug logging from environment variable
     claude::init_debug_from_env();
-    super::single_message_panel_enabled();
 
     let mut bot_settings = load_bot_settings(token);
     bot_settings.provider = provider.clone();
@@ -293,9 +288,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             global_active,
             global_finalizing,
             shutdown_remaining: shutdown_remaining.clone(),
-        },
-        UiFeatureFlags {
-            two_message_panel_enabled,
         },
         RestoredSessionState {
             model_overrides: &restored_model_overrides,
@@ -952,9 +944,6 @@ mod restart_lifecycle_characterization_tests {
                 global_active: Arc::new(AtomicUsize::new(0)),
                 global_finalizing: Arc::new(AtomicUsize::new(0)),
                 shutdown_remaining: shutdown_remaining.clone(),
-            },
-            UiFeatureFlags {
-                two_message_panel_enabled: false,
             },
             RestoredSessionState {
                 model_overrides: &[],

@@ -250,7 +250,6 @@ fn cold_herdr_thread_first_reservation_pg() {
         child::regression_tests::{bind_logged_for_test, fresh_for_test, recovered_for_test},
     };
     use crate::services::claude_tui::{readiness, transcript_tail::claude_transcript_path};
-    use crate::services::discord::terminal_delivery_custody as custody;
     use crate::services::session_host::surface_policy::VerifiedSurface;
     use crate::services::session_host::{
         surface_policy::{Relation, force_relation_for_test},
@@ -268,7 +267,6 @@ fn cold_herdr_thread_first_reservation_pg() {
     let parent: u64 = 8_118_581;
     let root = tempfile::tempdir().unwrap();
     let root_guard = crate::config::set_agentdesk_root_for_test(root.path());
-    custody::install_runtime_reads();
     let config = serde_json::from_value(json!({
         "server": {},
         "agents":[{"id":"a","name":"A","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
@@ -301,7 +299,6 @@ fn cold_herdr_thread_first_reservation_pg() {
         "old_nonce",
         "append_error",
         "may_have_sent",
-        "held_output",
         "empty",
     ]
     .into_iter()
@@ -424,11 +421,6 @@ fn cold_herdr_thread_first_reservation_pg() {
                 chrono::Utc::now(),
             ))
             .unwrap();
-        }
-        if case == "held_output" {
-            runtime
-                .block_on(custody::persist(&logical, &json!({"channel_id":channel})))
-                .unwrap();
         }
         if case == "empty" {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

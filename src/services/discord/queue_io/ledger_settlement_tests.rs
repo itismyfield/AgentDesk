@@ -862,16 +862,16 @@ async fn i7441b_real_late_settle_open_preserves_requeued_input_and_us_boundary()
     tokio::time::resume();
     let (_http, _http_guard) = f.http().await;
     let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(f.row.channel_id);
+    let channel = ChannelId::new(f.turn.channel_id);
     let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        f.row.channel_id,
+        f.turn.channel_id,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    completed_turn_ledger::o_pending::capture(&ProviderKind::Claude, &f.row).await;
+    completed_turn_ledger::o_pending::store_for_tests(&ProviderKind::Claude, &f.turn).await;
     let posted_ms = MessageId::new(f.port.messages.lock().unwrap()[0].id)
         .created_at()
         .timestamp_millis() as u64;
-    let mut copy = queued(f.row.user_msg_id, "requeued body");
+    let mut copy = queued(f.turn.user_msg_id, "requeued body");
     copy.source_message_queued_generations[0].enqueued_at_epoch_us = Some(posted_ms * 1000 + 1);
     let original = copy.source_message_queued_generations.clone();
     enqueue(&shared, channel, copy).await;
@@ -889,13 +889,13 @@ async fn i7441b_real_late_settle_open_preserves_requeued_input_and_us_boundary()
         completed_turn_ledger::settled_commit_ms_by_user_msg_id(
             &ProviderKind::Claude,
             channel.get()
-        )[&f.row.user_msg_id],
+        )[&f.turn.user_msg_id],
         posted_ms
     );
     let result = actor_take(&shared, channel).await;
     assert!(result.queue_exit_events.is_empty());
     let item = result.intervention.unwrap();
-    assert_eq!(item.message_id.get(), f.row.user_msg_id);
+    assert_eq!(item.message_id.get(), f.turn.user_msg_id);
     assert_eq!(item.source_message_queued_generations.len(), original.len());
     assert_eq!(
         item.source_message_queued_generations[0].queued_generation,
@@ -914,7 +914,7 @@ async fn i7441b_real_late_settle_open_preserves_requeued_input_and_us_boundary()
             completed_turn_ledger::ledger_path(&ProviderKind::Claude, next_channel.get()).unwrap(),
         )
         .unwrap();
-        let mut item = queued(f.row.user_msg_id, "boundary");
+        let mut item = queued(f.turn.user_msg_id, "boundary");
         item.source_message_queued_generations[0].enqueued_at_epoch_us =
             Some((posted_ms * 1000).checked_add_signed(delta).unwrap());
         enqueue(&next, next_channel, item).await;

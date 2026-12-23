@@ -1,7 +1,7 @@
 //! Registration and start of a receipt; the request start path connects these.
 
 use super::super::receipt::ReceiptSnapshot;
-use super::{ExactAttempt, WriteError, commit, refused};
+use super::{WriteError, commit, refused};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
@@ -51,11 +51,11 @@ pub async fn register_or_reuse_on_tx(
         .execute(&mut **tx)
         .await
         .map_err(WriteError::Storage)?;
-    let stored = match stored_request(tx, StoredBy::Key(&input.request_key)).await? {
+    let stored = match stored_request(tx, &input.request_key).await? {
         Some(stored) => stored,
         None => {
             insert_registered(tx, input, instance).await?;
-            stored_request(tx, StoredBy::Key(&input.request_key))
+            stored_request(tx, &input.request_key)
                 .await?
                 .ok_or(WriteError::CasMiss)?
         }
@@ -64,20 +64,6 @@ pub async fn register_or_reuse_on_tx(
         return Err(WriteError::IdentityConflict(stored.receipt.id));
     }
     Ok(stored.receipt)
-}
-
-/// Refuses an exact retry whose input is not the request stored under the receipt; writes nothing.
-pub async fn ensure_same_request(
-    pool: &PgPool,
-    receipt_id: i64,
-    input: &CanonicalInput,
-) -> Result<(), WriteError> {
-    let mut conn = pool.acquire().await.map_err(WriteError::Storage)?;
-    match stored_request(&mut conn, StoredBy::Id(receipt_id)).await? {
-        Some(stored) if stored.names(input) => Ok(()),
-        Some(_) => Err(WriteError::IdentityConflict(receipt_id)),
-        None => Err(WriteError::CasMiss),
-    }
 }
 
 /// A stored receipt with the request identity it was registered under.
@@ -112,19 +98,10 @@ impl StoredRequest {
     }
 }
 
-enum StoredBy<'a> {
-    Key(&'a str),
-    Id(i64),
-}
-
 async fn stored_request(
     conn: &mut sqlx::PgConnection,
-    by: StoredBy<'_>,
+    key: &str,
 ) -> Result<Option<StoredRequest>, WriteError> {
-    let (key, id) = match by {
-        StoredBy::Key(key) => (Some(key), None),
-        StoredBy::Id(id) => (None, Some(id)),
-    };
     sqlx::query_as(
         "SELECT id, replay_source_message_ids AS sources, replay_disposition AS disposition,
                 replay_episode_nonce AS episode_nonce, replay_request_key AS request_key,
@@ -133,10 +110,9 @@ async fn stored_request(
                 attachment_refs, reply_context
            FROM intake_outbox
           WHERE replay_disposition IS NOT NULL
-            AND (replay_request_key = $1 OR id = $2)",
+            AND replay_request_key = $1",
     )
     .bind(key)
-    .bind(id)
     .fetch_optional(conn)
     .await
     .map_err(WriteError::Storage)
@@ -175,162 +151,4 @@ async fn insert_registered(
     .await
     .map_err(refused)?;
     Ok(())
-}
-
-/// Which attempt a begin starts: the registered nonce, or the next nonce after a no-effect one.
-pub enum BeginFrom<'a> {
-    Registered {
-        nonce: &'a str,
-    },
-    NoEffect {
-        previous: &'a str,
-        next: &'a str,
-        session_key: &'a str,
-    },
-}
-
-/// The effect binding stored with the start; the permit can only be spent on it.
-pub struct EffectProjection<'a> {
-    pub effect_target: &'a str,
-    pub input_hash: &'a str,
-    pub binding: &'a serde_json::Value,
-}
-
-impl EffectProjection<'_> {
-    pub fn requires_prior_ack(&self) -> bool {
-        serde_json::from_str::<Vec<String>>(self.effect_target)
-            .is_ok_and(|key| key.first().is_some_and(|kind| kind == "busy_pane"))
-    }
-
-    /// Saves the busy binding before begin; a different saved projection is never replaced.
-    pub async fn save(
-        &self,
-        pool: &PgPool,
-        receipt_id: i64,
-        nonce: &str,
-    ) -> Result<(), WriteError> {
-        let mut tx = pool.begin().await.map_err(WriteError::Storage)?;
-        let saved = sqlx::query(
-            "UPDATE intake_outbox
-                SET replay_preserved = COALESCE(replay_preserved, '{}'::jsonb) || jsonb_build_object(
-                    'projection', jsonb_build_object('nonce', $2::TEXT, 'effect_target', $3::TEXT,
-                                                     'input_hash', $4::TEXT, 'binding', $5::JSONB))
-              WHERE id = $1 AND replay_episode_nonce = $2
-                AND replay_disposition = 'registered_not_started'
-                AND (replay_preserved #> '{projection}' IS NULL
-                     OR replay_preserved #> '{projection}' = jsonb_build_object(
-                         'nonce', $2::TEXT, 'effect_target', $3::TEXT,
-                         'input_hash', $4::TEXT, 'binding', $5::JSONB))",
-        )
-        .bind(receipt_id)
-        .bind(nonce)
-        .bind(self.effect_target)
-        .bind(self.input_hash)
-        .bind(self.binding)
-        .execute(&mut *tx)
-        .await
-        .map_err(refused)?;
-        if saved.rows_affected() != 1 {
-            return Err(WriteError::CasMiss);
-        }
-        commit(tx).await
-    }
-}
-
-/// A committed start; the permit layer seals it into the one `StartPermit` for this attempt.
-#[derive(Debug)]
-pub struct BeginAck {
-    attempt: ExactAttempt,
-    effect_target: String,
-    input_hash: String,
-    binding: serde_json::Value,
-}
-
-impl BeginAck {
-    pub(crate) fn binding(&self) -> &serde_json::Value {
-        &self.binding
-    }
-
-    pub fn into_parts(self) -> (ExactAttempt, String, String) {
-        (self.attempt, self.effect_target, self.input_hash)
-    }
-}
-
-/// Starts one exact attempt with its projection; a retry also moves its session off the stale
-/// resume in the same commit. A start exists only when this returns `Ok`.
-pub async fn begin(
-    pool: &PgPool,
-    receipt_id: i64,
-    from: BeginFrom<'_>,
-    effect: &EffectProjection<'_>,
-    incarnation: &str,
-) -> Result<BeginAck, WriteError> {
-    let (previous, nonce, session_key) = match from {
-        BeginFrom::Registered { nonce } => (None, nonce, None),
-        BeginFrom::NoEffect {
-            previous,
-            next,
-            session_key,
-        } => (Some(previous), next, Some(session_key)),
-    };
-    let mut tx = pool.begin().await.map_err(WriteError::Storage)?;
-    let started = sqlx::query(
-        "UPDATE intake_outbox
-            SET replay_disposition = 'started_unclassified', replay_episode_nonce = $2,
-                replay_retry_of_nonce = COALESCE($3, replay_retry_of_nonce),
-                replay_owner_incarnation = $4,
-                replay_preserved = COALESCE(replay_preserved, '{}'::jsonb) || jsonb_build_object(
-                    'projection', jsonb_build_object('nonce', $2::TEXT, 'effect_target', $5::TEXT,
-                                                     'input_hash', $6::TEXT, 'binding', $7::JSONB))
-          WHERE id = $1 AND replay_episode_nonce = COALESCE($3, $2)
-            AND replay_disposition = CASE WHEN $3::TEXT IS NULL THEN 'registered_not_started'
-                                          ELSE 'startup_failed_no_effect' END
-            AND (NOT $8::BOOLEAN OR replay_preserved #> '{projection}' = jsonb_build_object(
-                'nonce', $2::TEXT, 'effect_target', $5::TEXT,
-                'input_hash', $6::TEXT, 'binding', $7::JSONB))",
-    )
-    .bind(receipt_id)
-    .bind(nonce)
-    .bind(previous)
-    .bind(incarnation)
-    .bind(effect.effect_target)
-    .bind(effect.input_hash)
-    .bind(effect.binding)
-    .bind(effect.requires_prior_ack())
-    .execute(&mut *tx)
-    .await
-    .map_err(refused)?;
-    if started.rows_affected() != 1 {
-        return Err(WriteError::CasMiss);
-    }
-    if let Some(session_key) = session_key {
-        let moved = sqlx::query(
-            "UPDATE sessions SET claude_session_id = NULL, raw_provider_session_id = NULL,
-                                 replay_episode_nonce = $3
-              WHERE session_key = $1 AND current_replay_receipt_id = $2
-                AND replay_episode_nonce = $4",
-        )
-        .bind(session_key)
-        .bind(receipt_id)
-        .bind(nonce)
-        .bind(previous)
-        .execute(&mut *tx)
-        .await
-        .map_err(refused)?;
-        if moved.rows_affected() != 1 {
-            return Err(WriteError::CasMiss);
-        }
-    }
-    commit(tx).await?;
-    Ok(BeginAck {
-        attempt: ExactAttempt {
-            receipt_id,
-            nonce: nonce.to_string(),
-            incarnation: incarnation.to_string(),
-            retry_of: previous.map(str::to_string),
-        },
-        effect_target: effect.effect_target.to_string(),
-        input_hash: effect.input_hash.to_string(),
-        binding: effect.binding.clone(),
-    })
 }

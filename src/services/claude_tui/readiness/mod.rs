@@ -1,7 +1,6 @@
 //! Current-source Idle readiness; external Busy injection keeps its own entry path.
 mod clear;
 mod closed_turn;
-pub mod compact;
 #[cfg(unix)]
 pub use source::adopt_awaiting_clear;
 mod evidence;
@@ -47,8 +46,6 @@ struct Entry {
     launch_start: Option<HookSignal>,
     pending: Option<(u64, u64)>,
     submitted: bool,
-    compact_ticket: Option<u64>,
-    compact_done: Option<compact::completion::Done>,
     recovery: Option<(u64, DateTime<Utc>)>,
     file: Option<(u64, u64)>,
     high_water: u64,
@@ -71,8 +68,6 @@ impl Entry {
     fn restart_floor(&self) -> bool {
         self.recovery.is_some_and(|(_, at)| at == *STARTED)
             && self.pending.is_none()
-            && self.compact_ticket.is_none()
-            && self.compact_done.is_none()
             && !self.start
     }
     /// The resumed start still admits its first input: only metadata followed it.
@@ -245,12 +240,11 @@ fn evidence(
         entry.resumed = Some(resumed);
         entry.revision += 1;
     }
-    // Keep ordinary Running observation side-effect-free; only our completed control or an
-    // unconsumed resume start, whose history says nothing of this run, can differ.
     if !native_idle
-        && state.entries.get(&source).is_none_or(|entry| {
-            entry.compact_done.is_none() && !(entry.start_open() && entry.resumed.is_some())
-        })
+        && state
+            .entries
+            .get(&source)
+            .is_none_or(|entry| !entry.start_open() || entry.resumed.is_none())
     {
         return None;
     }
@@ -291,7 +285,6 @@ fn evidence(
             entry.start = false;
             // A byte offset of the old file says nothing of the new one.
             entry.resumed = None;
-            entry.compact_done = None;
             entry.revision += 1;
         }
         entry.file = Some(tail.stamp.file);
@@ -337,28 +330,13 @@ fn evidence(
             return None;
         }
     }
-    // Local compact completion only replaces that control's fence, never a continuation.
-    let compact_ready = tail.is_some()
-        && entry.compact_ticket.is_none()
-        && entry.pending.is_none()
-        && blocked.is_none()
-        && entry.compact_done.as_ref().is_some_and(|done| {
-            entry
-                .recovery
-                .is_none_or(|recovery| Some(recovery) == done.recovery)
-                && compact::completion::read(&source.path, &done.floor, &source.native, true)
-                    .is_some()
-        });
     // A stop that ended its turn unanswered leaves no terminal; it settles only that turn's fence.
     let stopped = native_idle
         && blocked.is_none()
-        && entry.compact_ticket.is_none()
         && crate::services::claude::herdr_unanswered_stop::settled_end(&source.path)
             .is_some_and(|end| entry.pending.is_none_or(|(floor, _)| floor < end));
     let settled = stopped
-        || (!terminal_only && compact_ready)
         || (native_idle
-            && entry.compact_ticket.is_none()
             && match &tail {
                 Some(tail) => {
                     let ends_after = |floor| {
@@ -397,7 +375,6 @@ fn evidence(
     }
     // A resumed session idles at its composer whatever its old history ends with.
     let resumed = !settled
-        && entry.compact_ticket.is_none()
         && blocked.is_none()
         && tail.as_ref().is_some_and(|tail| entry.resumed_quiet(tail));
     // Only the restart's own floor, over a hard terminal nothing followed.
@@ -407,8 +384,6 @@ fn evidence(
         && native_idle
         && !entry.start
         && entry.pending.is_none()
-        && entry.compact_ticket.is_none()
-        && entry.compact_done.is_none()
         && blocked.is_none()
         && tail.as_ref().is_some_and(|tail| {
             entry.recovery.is_some_and(|(floor, at)| {
@@ -730,7 +705,6 @@ pub fn note_hook(
                         ..HookSignal::from_payload("session_start", payload)
                     });
             }
-            entry.compact_done = None;
             entry.recovery = None;
             entry.revision += 1;
             changed(&mut state);
@@ -787,9 +761,6 @@ pub fn note_hook(
                 && context
                     .is_none_or(|ctx| source.nonce.as_deref() == Some(ctx.execution_nonce.as_str()))
             {
-                // A real new submit supersedes local-control ownership, retaining its own fence.
-                entry.compact_ticket = None;
-                entry.compact_done = None;
                 entry.pending = Some((stamp.len, entry.revision + 1));
             }
         }
@@ -866,27 +837,6 @@ pub fn note_hook(
         }
     }
     changed(&mut state);
-}
-
-/// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its
-/// own input and UserPromptSubmit hook) is spent; one past `end` belongs to a later input and stays.
-pub(crate) fn settle_unanswered_stop(path: &Path, end: u64) {
-    let canonical = std::fs::canonicalize(path).ok();
-    let same = |other: &Path| {
-        other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
-    };
-    let mut state = ledger();
-    let mut moved = false;
-    for (source, entry) in &mut state.entries {
-        if entry.pending.is_some_and(|(floor, _)| floor <= end) && same(&source.path) {
-            entry.pending = None;
-            entry.revision += 1;
-            moved = true;
-        }
-    }
-    if moved {
-        changed(&mut state);
-    }
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

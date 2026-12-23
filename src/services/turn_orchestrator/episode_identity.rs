@@ -42,29 +42,25 @@ pub enum ReleaseCommit {
             native_settlement::OriginalGroup,
         )>,
     ),
-    HoldBound {
-        notice_id: uuid::Uuid,
-        apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
-    },
+}
+
+pub(super) fn permit_ordinary_release(state: &ChannelMailboxState) -> Result<(), String> {
+    #[cfg(unix)]
+    if state
+        .active_user_message_id
+        .zip(state.active_turn_nonce.as_deref())
+        .is_some_and(|(message, nonce)| {
+            state.queued_head.holds_native_primary(message, nonce, None)
+        })
+    {
+        return Err("native lease requires its committed release effect".into());
+    }
+    #[cfg(not(unix))]
+    let _ = state;
+    Ok(())
 }
 
 impl ChannelMailboxHandle {
-    /// One policy close on this actor incarnation only; a lost send and a lost reply stay
-    /// apart, and neither is retried on another actor.
-    pub async fn commit_policy_close(
-        &self,
-        request: policy_close::PolicyCloseRequest,
-    ) -> Result<policy_close::PolicyMailboxOutcome, policy_close::PolicyStage> {
-        let (reply, answer) = oneshot::channel();
-        let request = Box::new(request);
-        (self.sender)
-            .send(ChannelMailboxMsg::PolicyClose { request, reply })
-            .map_err(|_| policy_close::PolicyStage::MailboxSend)?;
-        answer
-            .await
-            .map_err(|_| policy_close::PolicyStage::MailboxReply)
-    }
-
     /// Recovery re-mint: the actor refuses an episode that did not start after
     /// its last exact release in the same step as the claim, so no release can
     /// land between check and mint.
@@ -120,28 +116,6 @@ impl ChannelMailboxHandle {
         })
         .await
         .unwrap_or_default()
-    }
-
-    /// Operator recovery preserves queue payloads, ordering and pending claims.
-    pub async fn release_turn_lease_if_matches(
-        &self,
-        expected_actor: Arc<CancelToken>,
-        expected_user_message_id: MessageId,
-        expected_turn_nonce: String,
-        active_started_before: Instant,
-        persistence: QueuePersistenceContext,
-        commit: Option<ReleaseCommit>,
-    ) -> FinishTurnResult {
-        self.request_finish_if_matches(FinishIfMatches {
-            expected_actor: Some(expected_actor),
-            expected_user_message_id,
-            active_started_before: Some(active_started_before),
-            turn_nonce_guard: TurnNonceGuard::exact(Some(expected_turn_nonce)),
-            preserve_queue: true,
-            commit,
-            persistence,
-        })
-        .await
     }
 
     #[cfg(unix)]
@@ -318,10 +292,7 @@ pub(super) fn finish_turn_if_matches(
                 Err("native lease release claim changed".into())
             }
         }
-        Some(ReleaseCommit::HoldBound { apply, .. }) => {
-            super::policy_close::permit_ordinary_release(state).and_then(|()| apply())
-        }
-        None => super::policy_close::permit_ordinary_release(state),
+        None => permit_ordinary_release(state),
     };
     if let Err(error) = allowed {
         let _ = reply.send(FinishTurnResult {
@@ -455,7 +426,7 @@ pub(super) fn finish_turn_if_token(
         let _ = reply.send(TokenFinish::TokenMismatch { has_pending });
         return;
     }
-    if let Err(error) = super::policy_close::permit_ordinary_release(state) {
+    if let Err(error) = permit_ordinary_release(state) {
         tracing::warn!(%channel_id, %error, "native control retained its turn");
         let _ = reply.send(TokenFinish::Unavailable);
         return;
@@ -719,7 +690,7 @@ pub(super) fn finish_turn(
         let _ = reply.send(state.finish_status());
         return;
     }
-    if let Err(error) = super::policy_close::permit_ordinary_release(state) {
+    if let Err(error) = permit_ordinary_release(state) {
         let _ = reply.send(FinishTurnResult {
             mailbox_online: true,
             persistence_error: Some(error),

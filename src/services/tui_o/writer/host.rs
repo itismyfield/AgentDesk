@@ -129,7 +129,6 @@ pub trait HostIo: Send + Sync + 'static {
     /// Legacy custody under its adoption lock before first `init`; never judges TUI output.
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String>;
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
-    fn relaying(&self, channel: u64) -> bool;
     /// Called once a first activation committed the channel, before it is ready for intake.
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         let pane = match provider {

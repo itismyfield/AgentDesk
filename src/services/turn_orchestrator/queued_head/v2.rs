@@ -82,7 +82,6 @@ pub struct Owner {
     /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
-    start_closing: Option<serde_json::Value>,
     /// Warm for a first adoption, or once a restart's adoption settles a delivered input; until
     /// then its hold notice waits out the cold grace. Never persisted.
     warm: bool,
@@ -96,7 +95,6 @@ pub struct Owner {
 #[derive(Clone, Copy, Debug)]
 pub enum DriveBlock {
     HeadInjection,
-    StartClosing,
     EffortRestart,
     #[cfg(unix)]
     OutstandingClaim,
@@ -261,7 +259,6 @@ impl Owner {
             grant_number: 0,
             incarnation: uuid::Uuid::new_v4(),
             last_success_sequence: 0,
-            start_closing: None,
             warm,
             warming: false,
             #[cfg(unix)]
@@ -530,8 +527,6 @@ impl Owner {
     fn front_block(&self, original: &PendingQueueItem) -> Option<DriveBlock> {
         if self.snapshot.head_injection.is_some() {
             Some(DriveBlock::HeadInjection)
-        } else if self.start_closing.is_some() {
-            Some(DriveBlock::StartClosing)
         } else if self.effort_blocks(Some(original)) {
             Some(DriveBlock::EffortRestart)
         } else {

@@ -57,7 +57,7 @@ pub async fn post_serenity_message_with_nonce(
         );
     }
     crate::services::discord::rate_limit_wait(shared, channel_id).await;
-    super::raw_output::request(channel_id, channel_id.send_message(http, message))
+    channel_id.send_message(http, message)
         .await
         .map(|message| message.id.get().to_string())
 }
@@ -329,16 +329,13 @@ impl DiscordOutboundClient for HttpOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        super::raw_output::request_for_channel(
-            target_channel,
-            adk_runtime::services::discord_http::raw_message::post_raw_message_once(
+        adk_runtime::services::discord_http::raw_message::post_raw_message_once(
                 &self.client,
                 &self.token,
                 &self.discord_api_base,
                 target_channel,
                 content,
-            ),
-        )
+            )
         .await
     }
 
@@ -348,17 +345,14 @@ impl DiscordOutboundClient for HttpOutboundClient {
         message_id: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        super::raw_output::request_for_channel(
-            target_channel,
-            adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
+        adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
                 &self.client,
                 &self.token,
                 &self.discord_api_base,
                 target_channel,
                 message_id,
                 content,
-            ),
-        )
+            )
         .await
     }
 }

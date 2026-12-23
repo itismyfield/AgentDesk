@@ -25,27 +25,6 @@ pub struct HerdrInterruptState {
     pub turn_start: std::sync::OnceLock<HerdrTurnStart>,
     /// Whether this turn's reader has seen its own start, and a stop that met the turn unbound.
     pub(crate) own_start: Mutex<OwnStart>,
-    #[cfg(any(test, feature = "test-support"))]
-    /// The backstop's read of this turn from its own start, resumed poll to poll.
-    pub own_turn: Mutex<OwnTurnCursor>,
-    #[cfg(not(any(test, feature = "test-support")))]
-    /// The backstop's read of this turn from its own start, resumed poll to poll.
-    pub(crate) own_turn: Mutex<OwnTurnCursor>,
-    /// The token's turn; a saved start names it so a successor turn never reuses it.
-    pub(crate) turn_nonce: Option<String>,
-    #[cfg(unix)]
-    pub recovery_notices: Mutex<std::collections::HashSet<String>>,
-    #[cfg(unix)]
-    pub exit_logged: AtomicBool,
-}
-
-/// Writes a recorded turn start to that turn's durable row; the Discord layer installs it.
-type TurnStartSink =
-    fn(&crate::db::dispatched_sessions::hosted_execution::HostedOwner, &str, &HerdrTurnStart);
-static TURN_START_SINK: std::sync::OnceLock<TurnStartSink> = std::sync::OnceLock::new();
-
-pub fn install_turn_start_sink(sink: TurnStartSink) {
-    let _ = TURN_START_SINK.set(sink);
 }
 
 /// A stop's one late delivery attempt; it holds the token only weakly.
@@ -78,16 +57,7 @@ impl HerdrInterruptState {
     /// Records the turn start once; a different second start is refused, never overwritten.
     pub fn record_turn_start(&self, start: HerdrTurnStart) -> bool {
         match self.turn_start.set(start) {
-            Ok(()) => {
-                // Saved before the first key; a failed save holds the row, never the input.
-                let sink = TURN_START_SINK.get();
-                if let (Some(sink), Some(nonce), Some(start)) =
-                    (sink, self.turn_nonce.as_deref(), self.turn_start.get())
-                {
-                    sink(&self.owner, nonce, start);
-                }
-                true
-            }
+            Ok(()) => true,
             Err(start) => self.turn_start.get() == Some(&start),
         }
     }
@@ -96,26 +66,6 @@ impl HerdrInterruptState {
     #[cfg(any(test, feature = "test-support"))]
     pub fn stop_sent_for_test(&self, at: std::time::Instant) {
         let _ = self.stop_sent.set(at);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn source_observed_for_test(&self, file: (u64, u64)) {
-        self.source_observed(file)
-    }
-
-    /// The reader opened this turn's source at its first own record; a cold start's file is
-    /// pinned to it once, so a later file at the same path is never this turn's.
-    pub(crate) fn source_observed(&self, file: (u64, u64)) {
-        let (Some(start), Some(nonce)) = (self.turn_start.get(), self.turn_nonce.as_deref()) else {
-            return;
-        };
-        if let (None, Some(sink)) = (start.file, TURN_START_SINK.get()) {
-            let pinned = HerdrTurnStart {
-                file: Some(file),
-                ..start.clone()
-            };
-            sink(&self.owner, nonce, &pinned);
-        }
     }
 
     /// Keeps `stop` until the reader first sees this turn's own start; `false`, dropping it, when
@@ -222,7 +172,7 @@ impl HerdrTurnStart {
         file.seek(std::io::SeekFrom::Start(self.offset))
             .map_err(|_| OwnTurnRead::Unreadable)?;
         let mut reader = std::io::BufReader::new(file);
-        let (mut line, mut offset, mut own) = (Vec::new(), self.offset, None);
+        let (mut line, mut offset) = (Vec::new(), self.offset);
         loop {
             line.clear();
             let read = reader
@@ -234,8 +184,7 @@ impl HerdrTurnStart {
             if !line.ends_with(b"\n") {
                 return Err(OwnTurnRead::Unreadable);
             }
-            own_turn_step(&mut own, &line, offset)?;
-            if let Some(turn) = own.take() {
+            if let Some(turn) = own_turn_started(&line, offset)? {
                 return Ok(turn);
             }
             offset += read as u64;
@@ -243,82 +192,35 @@ impl HerdrTurnStart {
     }
 }
 
-/// Steps one complete rollout record at `position` of the turn read from its input: `Ok(true)`
-/// once that turn ended or another began; any turn's record before its start is `Foreign`.
-fn own_turn_step(
-    own: &mut Option<CodexOwnTurn>,
-    line: &[u8],
-    position: u64,
-) -> Result<bool, OwnTurnRead> {
-    use crate::services::agent_protocol::{codex_payload_turn_id, same_codex_turn};
+fn own_turn_started(line: &[u8], position: u64) -> Result<Option<CodexOwnTurn>, OwnTurnRead> {
+    use crate::services::agent_protocol::codex_payload_turn_id;
     let record: serde_json::Value =
         serde_json::from_slice(line).map_err(|_| OwnTurnRead::Unreadable)?;
     let payload = &record["payload"];
     let kind = payload["type"].as_str().unwrap_or("");
-    let named = codex_payload_turn_id(payload);
-    let Some(turn) = own.as_mut() else {
-        match record["type"].as_str() {
-            Some("event_msg") if kind == "task_started" => {
-                let turn_id = named.ok_or(OwnTurnRead::Foreign)?.to_owned();
-                *own = Some(CodexOwnTurn {
-                    started_at: position,
-                    turn_id,
-                    aborted: false,
-                });
-            }
-            Some("event_msg") if matches!(kind, "task_complete" | "turn_aborted") => {
-                return Err(OwnTurnRead::Foreign);
-            }
-            Some("response_item") if codex_turn_content(payload) => {
-                return Err(OwnTurnRead::Foreign);
-            }
-            _ => {}
+    match record["type"].as_str() {
+        Some("event_msg") if kind == "task_started" => {
+            let turn_id = codex_payload_turn_id(payload)
+                .ok_or(OwnTurnRead::Foreign)?
+                .to_owned();
+            Ok(Some(CodexOwnTurn {
+                started_at: position,
+                turn_id,
+            }))
         }
-        return Ok(false);
-    };
-    let mine = same_codex_turn(Some(&turn.turn_id), named);
-    Ok(match kind {
-        "turn_aborted" if mine => {
-            turn.aborted = true;
-            true
+        Some("event_msg") if matches!(kind, "task_complete" | "turn_aborted") => {
+            Err(OwnTurnRead::Foreign)
         }
-        "task_complete" if mine => true,
-        "task_started" => !mine,
-        _ => false,
-    })
-}
-
-mod own_turn_cursor {
-    use super::*;
-
-    /// The backstop's read of a held turn from its own input start.
-    #[derive(Default)]
-    pub struct OwnTurnCursor {
-        /// The identity of the file read and the end of its records consumed; `None` before a read.
-        pub(super) at: Option<(Option<(u64, u64)>, u64)>,
-        /// An incomplete last line, kept until its newline is written.
-        pub(super) partial: Vec<u8>,
-        pub(super) own: Option<CodexOwnTurn>,
-        /// The read is over: the turn ended or another began, or what followed the input was not it.
-        pub(super) over: bool,
-        /// Bytes the last poll read.
-        #[cfg(any(test, feature = "test-support"))]
-        pub polled: u64,
+        Some("response_item") if codex_turn_content(payload) => Err(OwnTurnRead::Foreign),
+        _ => Ok(None),
     }
 }
-
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use own_turn_cursor::OwnTurnCursor;
-#[cfg(any(test, feature = "test-support"))]
-pub use own_turn_cursor::OwnTurnCursor;
 
 /// The Codex turn a Herdr input began, as its rollout shows it from that input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodexOwnTurn {
     pub started_at: u64,
     pub turn_id: String,
-    /// Read through the turn: it ended on its own abort before any other turn began.
-    pub aborted: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -338,37 +240,6 @@ fn codex_turn_content(payload: &serde_json::Value) -> bool {
         "function_call_output" | "custom_tool_call_output" | "tool_search_output" => true,
         _ => false,
     }
-}
-
-/// Live Herdr turns by logical session and turn nonce, held weakly, so a synchronous reader finds
-/// a held turn's own state; a nonce two live turns share names neither.
-static HERDR_TURNS: std::sync::LazyLock<Mutex<HerdrTurns>> =
-    std::sync::LazyLock::new(Default::default);
-
-type HerdrTurns =
-    std::collections::HashMap<(String, String), Vec<std::sync::Weak<HerdrInterruptState>>>;
-
-/// The interrupt state of Herdr turn `turn_nonce` on `logical`, while that one turn's token lives.
-pub fn herdr_turn(logical: &str, turn_nonce: &str) -> Option<Arc<HerdrInterruptState>> {
-    let turns = HERDR_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    let key = (logical.to_owned(), turn_nonce.to_owned());
-    let live: Vec<_> = turns
-        .get(&key)?
-        .iter()
-        .filter_map(|turn| turn.upgrade())
-        .collect();
-    drop(turns);
-    let [state] = <[_; 1]>::try_from(live).ok()?;
-    Some(state)
-}
-
-/// Whether a live turn holds this exact index; with `herdr_turn` empty, that means ambiguous.
-pub fn herdr_turn_indexed(logical: &str, nonce: &str) -> bool {
-    HERDR_TURNS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&(logical.to_owned(), nonce.to_owned()))
-        .is_some_and(|turns| turns.iter().any(|turn| turn.strong_count() > 0))
 }
 
 /// The (dev, ino) of the descriptor a reader opened; `(0, 0)` names none.
@@ -439,23 +310,8 @@ impl CancelToken {
             unanswered_stop: std::sync::OnceLock::new(),
             turn_start: std::sync::OnceLock::new(),
             own_start: Mutex::new(OwnStart::Unseen(None)),
-            own_turn: Mutex::new(OwnTurnCursor::default()),
-            turn_nonce: self.turn_nonce().map(str::to_owned),
-            #[cfg(unix)]
-            recovery_notices: Mutex::default(),
-            #[cfg(unix)]
-            exit_logged: AtomicBool::new(false),
         });
         self.bind_interrupt_session(provider, &owner.logical_key);
-        if let Some(nonce) = self.turn_nonce() {
-            let mut turns = HERDR_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-            turns.retain(|_, live| {
-                live.retain(|turn| turn.strong_count() > 0);
-                !live.is_empty()
-            });
-            let key = (owner.logical_key.clone(), nonce.to_owned());
-            turns.entry(key).or_default().push(Arc::downgrade(&state));
-        }
         *slot = Some(state.clone());
         Some(state)
     }
@@ -490,9 +346,7 @@ impl StopCancel {
         let Some(token) = token else {
             return Self::NotCurrent;
         };
-        let Ok(native_admission) = token.native_stop.admit() else {
-            return Self::NotCurrent;
-        };
+        let native_admission = token.native_stop.admit();
         let settled = herdr_stop_settlement_available();
         let slot = settled.then(|| {
             token

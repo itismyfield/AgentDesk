@@ -14,7 +14,6 @@ use super::inject::{self, InjectMode, test_hook};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::inflight::{InflightTurnState, TurnSource};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::ActiveTurnKind;
 pub(crate) use test_hook::start_without_gateway;
@@ -27,8 +26,8 @@ const BUSY_TURN: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"con
 
 const RETIRED_EXECUTOR: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '@D@/log'\nexit 1\n";
 
-/// A scripted pane with a busy transcript, the TUI-direct row and Claude binding naming it, and
-/// the switch forced for its channel until dropped.
+/// A scripted pane with a busy transcript, the Claude binding naming it, and the switch forced for
+/// its channel until dropped.
 pub(crate) struct HostedPaneRig {
     _registry: crate::services::session_host::herdr_registry::ForcedRegistry,
     _admission: crate::services::herdr_admission::ForcedAdmission,
@@ -232,23 +231,6 @@ impl InjectPane {
         );
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let session = pane.session();
-        let mut row = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel,
-            None,
-            0,
-            0,
-            0,
-            "typed over ssh".to_string(),
-            None,
-            Some(session.clone()),
-            None,
-            None,
-            0,
-        );
-        row.turn_source = TurnSource::ExternalInput;
-        crate::services::discord::inflight::save_inflight_state_create_new(&row)
-            .expect("external turn row");
         let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
             runtime_kind: RuntimeHandoffKind::ClaudeTui,
             output_path: pane.path(Self::TRANSCRIPT).display().to_string(),
@@ -386,15 +368,6 @@ impl InjectPane {
     /// The tmux name the channel name `inject-<channel>` resolves to.
     pub(crate) fn session(&self) -> String {
         ProviderKind::Claude.build_tmux_session_name(&format!("inject-{}", self.channel))
-    }
-
-    /// Rewrites the channel's row with another source and user message id.
-    pub(in crate::services::discord) fn reseat_row(&self, source: TurnSource, message: u64) {
-        let provider = ProviderKind::Claude;
-        let load = crate::services::discord::inflight::load_inflight_state_read_only;
-        let mut row = load(&provider, self.channel).expect("seeded row");
-        (row.turn_source, row.user_msg_id) = (source, message);
-        crate::services::discord::inflight::save_inflight_state(&row).expect("reseated row");
     }
 
     /// The hidden attempt id from the tmux buffer name; it is absent from visible input.
@@ -557,6 +530,21 @@ pub(crate) async fn claim_kinded(
     token
 }
 
+pub(crate) struct BusyChannel {
+    _gateway: crate::services::discord::health::test_support::ReadyGatewayForTests,
+    _active: Arc<CancelToken>,
+}
+
+pub(crate) async fn hold_busy_channel(shared: &SharedData, channel: u64) -> BusyChannel {
+    use crate::services::discord::health::test_support::gateway_ready_for_tests;
+    let gateway = gateway_ready_for_tests(shared, &[channel]).await;
+    start_without_gateway(channel);
+    BusyChannel {
+        _gateway: gateway,
+        _active: claim_kinded(shared, channel, ActiveTurnKind::UserOrAgent).await,
+    }
+}
+
 #[test]
 fn the_switch_opens_only_on_external_or_all() {
     assert_eq!(inject::INJECT_ENV, "ADK_BUSY_INJECT");
@@ -570,17 +558,16 @@ fn the_switch_opens_only_on_external_or_all() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_session_of_another_runtime_stops_before_the_transition_and_the_pane() {
+async fn a_session_of_another_runtime_stops_before_the_transition_and_the_pane_pg() {
+    use crate::services::tui_prompt_dedupe::{
+        register_tmux_runtime_binding, runtime_binding_for_tmux_session,
+    };
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
     let ch = 6_245_802;
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let pane = InjectPane::new(ch, "all");
-    let load = crate::services::discord::inflight::load_inflight_state_read_only;
-    let mut row = load(&ProviderKind::Claude, ch).expect("seeded row");
-    row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-    crate::services::discord::inflight::save_inflight_state(&row).expect("stamped row");
-    let transition = shared.session_transition_locks.lock(ChannelId::new(ch));
-    let _held = transition.try_lock_owned().expect("transition free");
+    let shared = register_inject_runtime(&HealthRegistry::new(), &[ch], Some(pool.clone())).await;
+    let pane = InjectPane::hosted(ch, "all", &pool, &shared.token_hash).await;
     let request = HumanInputRequest {
         channel_id: ChannelId::new(ch),
         provider: ProviderKind::Claude,
@@ -590,9 +577,15 @@ async fn a_session_of_another_runtime_stops_before_the_transition_and_the_pane()
         metadata: None,
         channel_name_hint: None,
     };
+    assert!(inject::external_ready(&shared, &request).await);
+    let mut binding = runtime_binding_for_tmux_session(&pane.session()).expect("pane binding");
+    binding.runtime_kind = RuntimeHandoffKind::CodexTui;
+    register_tmux_runtime_binding(&pane.session(), binding);
+    let transition = shared.session_transition_locks.lock(ChannelId::new(ch));
+    let _held = transition.try_lock_owned().expect("transition free");
     let outcome = inject::attempt(&shared, &request, inject::Origin::External).await;
     let refused = inject::InjectAttempt::NotSent("session_unresolved");
-    assert_eq!((outcome, pane.tmux_calls()), (refused, 0));
+    assert_eq!((outcome, pane.host_calls()), (refused, 0));
 }
 
 impl InjectPane {

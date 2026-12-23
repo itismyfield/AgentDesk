@@ -8,7 +8,6 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
 use super::SharedData;
-use super::inflight::{InflightTurnState, RelayOwnerKind, TurnSource};
 use super::outbound::delivery_record as dr; // #3089 B2c
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::subscribe_hook_events;
@@ -45,20 +44,13 @@ pub(super) fn install_observer_publication() {
 }
 
 mod idle_transcript_scan;
-use self::idle_transcript_scan::{
-    ClaudeIdleTranscriptScan, CodexIdleRolloutScan, claude_idle_compaction_reanchor,
-    claude_idle_safe_reanchor_offset, scan_claude_idle_transcript_for_last_prompt,
-    scan_claude_idle_transcript_for_prompt,
-};
+use self::idle_transcript_scan::CodexIdleRolloutScan;
 
 #[cfg(unix)]
 pub(in crate::services::discord) mod rehydration;
 #[cfg(unix)]
 use self::rehydration::codex_tui_rehydrated_binding_from_rollout_path;
 
-#[cfg(test)]
-#[path = "tui_prompt_relay/claude_idle_tail_host_tests.rs"]
-pub(in crate::services::discord) mod bridge_gateway;
 #[cfg(unix)]
 pub(in crate::services::discord) mod herdr_source;
 #[cfg(unix)]
@@ -71,13 +63,8 @@ mod codex_idle_rollout;
 #[cfg(unix)]
 use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
 mod relay_ownership;
-#[cfg(unix)]
-use self::relay_ownership::resolved_codex_idle_relay_binding;
-use self::relay_ownership::{RelayEmissionKind, clear_observed_external_turn_lease_if_current};
+use self::relay_ownership::clear_observed_external_turn_lease_if_current;
 
-pub(in crate::services::discord) mod synthetic_start;
-#[cfg(unix)]
-pub(in crate::services::discord) use synthetic_start::bridge_handoff::capture_dormant_partial;
 mod synthetic_start_wiring; // #4002 shared Path-X wiring with #4082 neutral-note gate
 
 #[cfg(unix)]
@@ -88,7 +75,6 @@ mod claude_idle_runtime;
 mod claude_source;
 #[cfg(unix)]
 mod source_tick;
-// #5188: session-rotation settle pass (pure planner always compiled + tested).
 mod session_rotation_settle;
 #[cfg(unix)]
 use self::claude_idle_runtime::claude_tui_rehydrate_start_offset;
@@ -111,7 +97,6 @@ const CODEX_IDLE_ROLLOUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 #[cfg(test)]
 pub(super) const CLAUDE_RECOVERY_PERIOD_FOR_TEST: Duration = CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
-pub(in crate::services::discord) use super::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID;
 static CODEX_IDLE_ROLLOUT_RELAY_STARTED: AtomicBool = AtomicBool::new(false);
 static CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -160,13 +145,12 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
 }
 
 pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: ObservedTuiPrompt) {
-    let _unannounced_prompt_id = synthetic_start_wiring::UnannouncedPromptIdGuard(&prompt);
     let _unowned_native_turn = synthetic_start_wiring::UnownedNativeTurnGuard(&prompt);
     // Local-only controls were classified before publication, so this relay path
     // never needs to repair pre-publish lease/SSH state. A missing or lagged
     // receiver therefore cannot strand a local `/compact` relay lease.
     let relay_prompt_decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
-    let candidate = owner_channel_for_prompt(shared, &prompt);
+    let candidate = owner_channel_for_prompt(&prompt);
     let Some(channel_id) = hosted_source::adoption_channel(shared, &prompt, candidate).await else {
         return;
     };
@@ -203,19 +187,6 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             tmux_session_name = %prompt.tmux_session_name,
             slash_command_kind = %kind,
             "deduped near-simultaneous machine slash-command control half (within 2s window); dropped BEFORE recording any external-input lease so the first active turn's lease is preserved"
-        );
-        return;
-    }
-    // A scanner row queued behind its hook's open announcement is that announcement once it landed.
-    if crate::services::tui_prompt_dedupe::withdraw_row_announced_by_its_hook(
-        &prompt,
-        channel_id.get(),
-    ) {
-        tracing::info!(
-            provider = %prompt.provider,
-            channel_id = channel_id.get(),
-            tmux_session_name = %prompt.tmux_session_name,
-            "scanner row already announced by its hook; not announced again"
         );
         return;
     }
@@ -296,72 +267,18 @@ async fn relay_local_only_control(
     }
 }
 
-fn owner_channel_for_prompt(
-    shared: &Arc<SharedData>,
-    prompt: &ObservedTuiPrompt,
-) -> Option<ChannelId> {
+fn owner_channel_for_prompt(prompt: &ObservedTuiPrompt) -> Option<ChannelId> {
     let provider = ProviderKind::from_str(&prompt.provider)?;
-    owner_channel_for_tmux_session(
-        shared,
-        &provider,
-        &prompt.tmux_session_name,
-        RelayEmissionKind::ObservedPrompt,
-    )
+    owner_channel_for_tmux_session(&provider, &prompt.tmux_session_name)
 }
 
 fn owner_channel_for_tmux_session(
-    _: &Arc<SharedData>,
     provider: &ProviderKind,
     tmux_session_name: &str,
-    emission_kind: RelayEmissionKind,
 ) -> Option<ChannelId> {
-    use crate::services::tui_prompt_dedupe as dedupe;
-    let channel = dedupe::owner_channel_for_tmux_session(tmux_session_name)?;
+    let channel =
+        crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(tmux_session_name)?;
     crate::services::session_host::thread_host::execution_for(channel, provider).endpoint()?;
-    if matches!(emission_kind, RelayEmissionKind::Poll) {
-        let row = super::inflight::load_inflight_state(provider, channel)?;
-        let nonce = row
-            .hosted_execution_nonce
-            .as_deref()
-            .filter(|value| !value.is_empty())?;
-        if row.hosted_record_id.is_none()
-            || row.turn_source != TurnSource::ExternalInput
-            || row.tmux_session_name.as_deref() != Some(tmux_session_name)
-        {
-            return None;
-        }
-        crate::services::session_host::with_tmux_source_authority(
-            tmux_session_name,
-            |authority| {
-                use crate::services::session_host;
-                let marker =
-                    session_host::session_temp_path_read_only(tmux_session_name, "spawn_nonce");
-                if dedupe::owner_channel_for_tmux_session(tmux_session_name) != Some(channel)
-                    || session_host::execution_closing(nonce)
-                    || !std::fs::symlink_metadata(&marker).ok()?.is_file()
-                    || std::fs::read_to_string(&marker).ok()?.trim() != nonce
-                {
-                    return None;
-                }
-                let binding =
-                    dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
-                let session = binding.session_id.as_deref()?;
-                if row.session_id.as_deref() != Some(session)
-                    || row.output_path.as_deref() != Some(binding.output_path.as_str())
-                {
-                    return None;
-                }
-                let pin = hosted_source::capture(
-                    provider.as_str(),
-                    tmux_session_name,
-                    channel,
-                    Path::new(&binding.output_path),
-                    Some(session),
-                )?;
-                (pin.execution_nonce == nonce && hosted_source::validate(&pin)).then_some(())
-            },
-        )?;
-    }
     Some(ChannelId::new(channel))
 }
 
