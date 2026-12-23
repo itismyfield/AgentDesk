@@ -16,15 +16,11 @@ pub(super) fn present_or_accepted(outcome: &MailboxEnqueueOutcome) -> bool {
 pub(super) struct FinalizeEnqueueContext<'a> {
     pub(super) shared: &'a Arc<SharedData>,
     pub(super) http: &'a Arc<serenity::http::Http>,
-    pub(super) provider: &'a crate::services::provider::ProviderKind,
     pub(super) channel_id: ChannelId,
     pub(super) user_msg_id: MessageId,
     pub(super) placeholder_msg_id: Option<MessageId>,
     pub(super) turn_start_attempt:
         Option<crate::services::discord::turn_view_reconciler::TurnStartAttempt>,
-    pub(super) session_retry_context:
-        Option<&'a crate::services::discord::router::turn_start::FormattedSessionRetryContext>,
-    pub(super) wip_warning: Option<&'a str>,
 }
 
 /// The V2 front already owns its original. Roll back only this unstarted turn, without
@@ -39,13 +35,10 @@ pub(super) async fn defer_owned_front(
     let FinalizeEnqueueContext {
         shared,
         http,
-        provider,
         channel_id,
         user_msg_id,
         placeholder_msg_id,
         turn_start_attempt,
-        session_retry_context,
-        wip_warning,
     } = context;
     let started = shared.turn_start_times.get(&channel_id).map(|at| *at);
     let finish = crate::services::discord::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
@@ -64,21 +57,6 @@ pub(super) async fn defer_owned_front(
                 .turn_start_times
                 .remove_if(&channel_id, |_, at| *at == started);
         }
-        put_back_session_retry_context(
-            shared,
-            channel_id,
-            session_retry_context,
-            Some("owned_busy_pre_submit"),
-        )
-        .await;
-        put_back_turn_end_wip_warning(
-            shared,
-            provider,
-            channel_id,
-            wip_warning,
-            Some("owned_busy_pre_submit"),
-        )
-        .await;
         if !defer_busy_view {
             super::intake_turn::race_loss::mailbox_reaction::note_busy_tui_pre_submit_queue_pending(
                 shared,
@@ -109,13 +87,10 @@ pub(super) async fn finalize_enqueue(
     let FinalizeEnqueueContext {
         shared,
         http,
-        provider,
         channel_id,
         user_msg_id,
         placeholder_msg_id,
         turn_start_attempt,
-        session_retry_context,
-        wip_warning,
     } = context;
     let accepted = present_or_accepted(outcome);
     if outcome.enqueued {
@@ -148,10 +123,7 @@ pub(super) async fn finalize_enqueue(
         super::tui_followup::apply_tui_busy_enqueue_refusal(
             shared,
             http,
-            provider,
             (channel_id, user_msg_id, placeholder_msg_id),
-            session_retry_context,
-            wip_warning,
             outcome.refusal_reason,
         )
         .await;

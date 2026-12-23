@@ -20,17 +20,26 @@ pub(super) async fn nameless_promote_blocked(
         }
     }
     let nameless = crate::services::discord::host_defer_gate::nameless_channel_deferred;
-    let held = nameless(shared, provider, channel_id.get()).await;
-    if held && Box::pin(returns_to_tmux(shared, provider, channel_id)).await {
+    nameless(shared, provider, channel_id.get()).await
+        && kept_host_blocks(shared, provider, channel_id, None).await
+}
+
+async fn kept_host_blocks(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: serenity::ChannelId,
+    name: Option<&str>,
+) -> bool {
+    if Box::pin(returns_to_tmux(shared, provider, channel_id)).await {
         return false;
     }
     #[cfg(unix)]
-    if held && crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
-        if Box::pin(local_legacy_start_ready(shared, provider, channel_id, None)).await {
-            return false;
-        }
+    if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
+        return !Box::pin(local_legacy_start_ready(shared, provider, channel_id, name)).await;
     }
-    held
+    #[cfg(not(unix))]
+    let _ = name;
+    true
 }
 
 #[cfg(unix)]
@@ -115,23 +124,7 @@ pub(in crate::services::discord) async fn hosted_tui_promote_readiness_blocked(
     }
     let host = crate::services::discord::host_defer_gate::channel_session_deferred;
     if host(shared, provider, channel_id.get(), &tmux_session_name).await {
-        if Box::pin(returns_to_tmux(shared, provider, channel_id)).await {
-            return false;
-        }
-        #[cfg(unix)]
-        if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
-            if Box::pin(local_legacy_start_ready(
-                shared,
-                provider,
-                channel_id,
-                Some(&tmux_session_name),
-            ))
-            .await
-            {
-                return false;
-            }
-        }
-        return true;
+        return kept_host_blocks(shared, provider, channel_id, Some(&tmux_session_name)).await;
     }
     // Platforms without tmux retain the ordinary dispatch path.
     #[cfg(unix)]

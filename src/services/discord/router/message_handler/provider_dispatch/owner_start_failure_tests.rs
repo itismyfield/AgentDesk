@@ -123,9 +123,7 @@ fn request(
     }
 }
 
-/// `live` enables the acceptance oracle when the production policy lands. Both modes use the
-/// same ingress, owner drive, intake, producer, bridge and completion listener.
-async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, confirmed: u8) {
+async fn fixture(failure: &'static str, confirmed: u8) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -161,7 +159,7 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
         .set("fixture-token".into())
         .ok()
         .unwrap();
-    let channel = ChannelId::new(if held { 7_787_020 } else { 7_787_010 });
+    let channel = ChannelId::new(7_787_010);
     crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "").await;
     let workspace = tempfile::tempdir().unwrap();
     {
@@ -201,7 +199,7 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
                     signals.send(Signal::ThirdStart).unwrap();
                     return Err("fixture third A start witness".into());
                 }
-                let recovered = (recover && ordinal > 1) || cause_cleared.load(Ordering::SeqCst);
+                let recovered = cause_cleared.load(Ordering::SeqCst);
                 if id == B || recovered {
                     *dispatch::CLAUDE_LEGACY_DONE.lock().unwrap() =
                         Some((channel.get(), format!("fixture completed {id}")));
@@ -288,18 +286,6 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
     );
     completion.listener_ready(BUDGET).await;
     for id in [A, B] {
-        if confirmed == 2 && id == A {
-            let original: PendingQueueItem = serde_json::from_value(json!({"author_id":A,"message_id":A,"channel_id":channel.get(),"queued_generation":1,"text":"입력 A — 원문 보존","has_reply_boundary":true})).unwrap();
-            let admitted = crate::services::discord::queue_io::input_owner::admission::admit_with_context(
-                &mailbox, &original, crate::services::discord::queue_io::input_owner::admission::AdmissionTicket::new(),
-                json!({"origin":"headless","request_owner":A,"request_owner_name":"fixture","source":"fixture","is_dm":false})
-            ).await;
-            assert!(matches!(
-                admitted,
-                crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
-            ));
-            continue;
-        }
         let admitted = ingress::intake(
             &shared,
             &ProviderKind::Claude,
@@ -330,26 +316,16 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
     let mut payloads = Vec::new();
     let mut closes = 0;
     let mut closed_ids = Vec::new();
-    let mut third = false;
     tokio::time::timeout(BUDGET, async {
         while let Some(signal) = received.recv().await {
             println!("START_FAILURE_SIGNAL {signal:?}");
             match signal {
                 Signal::Pass => {}
                 Signal::Wake => {
-                    if !third {
-                        crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-                    }
+                    crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
                 }
                 Signal::ThirdStart => {
-                    assert!(
-                        !live,
-                        "third A start: failure budget did not retain the original"
-                    );
-                    third = true;
-                    if closes >= 2 {
-                        break;
-                    }
+                    panic!("third A start: failure budget did not retain the original")
                 }
                 Signal::Payload(id, frame) => {
                     payloads.push((id, frame));
@@ -363,7 +339,7 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
                 Signal::Closed(id) => {
                     closes += 1;
                     closed_ids.push(id);
-                    if held || id == B || (third && closes >= 2) {
+                    if id == B {
                         break;
                     }
                 }
@@ -372,19 +348,10 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
     })
     .await
     .expect("A resolution plus B delivery, or an immediate third-start witness");
-    if third {
-        completion.processed(2, BUDGET).await;
-    }
     while let Ok(event) = completion_events.try_recv() {
         println!("START_FAILURE_COMPLETION {event:?}");
-        if held {
-            assert!(
-                !event.queue_is_eligible(),
-                "holds emit no QueueEligible edge"
-            );
-        }
     }
-    if live && !recover && confirmed == 0 {
+    if confirmed == 0 {
         cause_cleared.store(true, Ordering::SeqCst);
         crate::services::discord::queue_io::input_owner::recovery::recover(
             &mailbox,
@@ -441,7 +408,7 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
     .await
     .unwrap();
     assert_eq!(
-        drain(&pool, &mailbox, "claude", channel.get())
+        drain(&pool, &mailbox, "claude", channel.get(), None)
             .await
             .unwrap(),
         0
@@ -475,126 +442,51 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
         .filter(|w| w.contains("provider가 응답을 완료하지") || w.contains("오류 ·"))
         .count();
     let deletes = writes.iter().filter(|w| w.starts_with("DELETE ")).count();
-    let evidence = json!({"starts_a":starts.load(Ordering::SeqCst),"third":third,"closed":closes,
+    let evidence = json!({"starts_a":starts.load(Ordering::SeqCst),"third":false,"closed":closes,
         "placeholder_posts":placeholders,"placeholder_deletes":deletes,"notice_posts":notices,
         "inflight":row,"mailbox_active":occupied,"payloads":payloads,"snapshot":snapshot,"rest":writes,
         "closed_ids":closed_ids,"b_success_posts":b_summaries,"generic_error_cards":error_cards,"outbox_notices":owed.len()});
     println!("START_FAILURE_EVIDENCE {evidence}");
-    if live {
-        assert!(!third, "third A start is forbidden: {evidence}");
-        assert_eq!(
-            starts.load(Ordering::SeqCst),
-            if confirmed > 0 { 1 } else { 2 }
-        );
-        assert_eq!(
-            notices,
-            usize::from(!recover),
-            "A retention is separate from placeholders and B output"
-        );
-        assert_eq!(error_cards, 0, "start failures use the NotSent arm");
-        assert_eq!(
-            closed_ids.iter().filter(|id| **id == A).count(),
-            if confirmed > 0 { 0 } else { 2 }
-        );
-        assert_eq!(closed_ids.iter().filter(|id| **id == B).count(), 1);
-        assert_eq!(
-            deletes,
-            if confirmed > 0 {
-                0
-            } else if recover {
-                1
-            } else {
-                starts.load(Ordering::SeqCst)
-            },
-            "each failed A placeholder is deleted"
-        );
-        if recover {
-            assert_eq!(payloads.iter().filter(|(id, _)| *id == A).count(), 1);
-            assert!(snapshot["retained_inputs"].as_array().unwrap().is_empty());
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        if confirmed > 0 { 1 } else { 2 }
+    );
+    assert_eq!(
+        notices, 1,
+        "A retention is separate from placeholders and B output"
+    );
+    assert_eq!(error_cards, 0, "start failures use the NotSent arm");
+    assert_eq!(
+        closed_ids.iter().filter(|id| **id == A).count(),
+        if confirmed > 0 { 0 } else { 2 }
+    );
+    assert_eq!(closed_ids.iter().filter(|id| **id == B).count(), 1);
+    assert_eq!(
+        deletes,
+        if confirmed > 0 {
+            0
         } else {
-            assert!(payloads.iter().all(|(id, _)| *id != A));
-            let retained = &snapshot["retained_inputs"][0];
-            assert!(retained["input"]["attempt"].is_null());
-            assert_eq!(retained["input"]["original"]["message_id"], A);
-            assert!(
-                retained["reason"]["reason"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("start_rejected: ")
-            );
-            assert_eq!(snapshot["retained_inputs"].as_array().unwrap().len(), 1);
-        }
-        assert_eq!(payloads.iter().filter(|(id, _)| *id == B).count(), 1);
-        assert!(!occupied && !row);
-    } else if held {
-        assert_eq!(starts.load(Ordering::SeqCst), 1);
-        assert_eq!((placeholders, deletes, notices), (1, 1, 0), "{evidence}");
-        assert!(!third && payloads.is_empty() && !occupied && !row);
-    } else {
-        assert!(
-            third,
-            "record the current repeat, never silently accept a GREEN: {evidence}"
-        );
-        assert_eq!((starts.load(Ordering::SeqCst), closes), (3, 2));
-        assert_eq!(placeholders, 2);
-        assert!(payloads.is_empty());
-        assert_eq!(snapshot["items"].as_array().unwrap().len(), 2);
-    }
-    if failure == OWN_TIMEOUT {
-        own_timeout_waits(&mailbox, &drive, &mut received, &starts, &cause_cleared).await;
-    }
+            starts.load(Ordering::SeqCst)
+        },
+        "each failed A placeholder is deleted"
+    );
+    assert!(payloads.iter().all(|(id, _)| *id != A));
+    let retained = &snapshot["retained_inputs"][0];
+    assert!(retained["input"]["attempt"].is_null());
+    assert_eq!(retained["input"]["original"]["message_id"], A);
+    assert!(
+        retained["reason"]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("start_rejected: ")
+    );
+    assert_eq!(snapshot["retained_inputs"].as_array().unwrap().len(), 1);
+    assert_eq!(payloads.iter().filter(|(id, _)| *id == B).count(), 1);
+    assert!(!occupied && !row);
     shared.mailboxes.remove_fixture_for_test(channel);
     server.abort();
     pool.close().await;
     db.drop().await;
-}
-
-const OWN_TIMEOUT: &str =
-    "NotSent(\"pending_unattached:fixture-own:own_timeout\"): herdr turn: no SessionStart of s";
-
-/// After the typed own timeout the original waits on its kept slot and ticket, counted as no failed
-/// start: a wake before the due starts nothing, and past the due it is delivered once, then B.
-async fn own_timeout_waits(
-    mailbox: &ChannelMailboxHandle,
-    drive: &Arc<Drive>,
-    received: &mut mpsc::UnboundedReceiver<Signal>,
-    starts: &AtomicUsize,
-    cleared: &AtomicBool,
-) {
-    let snapshot = mailbox.v2_request(|slot| slot.as_ref().ok_or("owner")?.json());
-    let snapshot = snapshot.await.unwrap();
-    let wait = snapshot["retry"]["wait"].clone();
-    assert_eq!(wait["cause"]["kind"], "own_launch_timeout", "{snapshot}");
-    assert!(wait["ticket"].is_string(), "{snapshot}");
-    assert_eq!(snapshot["items"][0]["text"], "입력 A — 원문 보존");
-    assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-    let wake = || crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-    wake();
-    while !matches!(
-        crate::test_support::wait::await_within(received.recv(), BUDGET).await,
-        Some(Signal::Pass)
-    ) {}
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(starts.load(Ordering::SeqCst), 1, "a wake before the due");
-    let due = wait["due_at_ms"].as_u64().unwrap();
-    let ticked = mailbox.v2_request(move |slot| slot.as_mut().ok_or("owner")?.tick(due));
-    ticked.await.unwrap();
-    cleared.store(true, Ordering::SeqCst);
-    wake();
-    let mut delivered = Vec::new();
-    tokio::time::timeout(BUDGET, async {
-        loop {
-            match received.recv().await.unwrap() {
-                Signal::Payload(id, _) => delivered.push(id),
-                Signal::Wake => wake(),
-                Signal::Closed(B) => break,
-                _ => {}
-            }
-        }
-    })
-    .await
-    .expect("A past its due, then B");
-    assert_eq!((starts.load(Ordering::SeqCst), delivered), (2, vec![A, B]));
 }
 
 fn isolated(test: &str) -> bool {
@@ -627,9 +519,6 @@ async fn start_failure_repeated_retains_once_and_delivers_b_pg() {
     }
     fixture(
         "herdr turn: bound execution not confirmed: Herdr(Unknown(ProbeFailed))",
-        false,
-        true,
-        false,
         0,
     )
     .await;
@@ -646,5 +535,5 @@ async fn start_failure_discord_preserves_typed_confirmed_refusal_pg() {
     ) {
         return;
     }
-    fixture("unused typed refusal", false, true, false, 1).await;
+    fixture("unused typed refusal", 1).await;
 }
