@@ -403,6 +403,117 @@ fn a_single_open_source_admits_turn_257_after_256_terminal_turns() {
 
 #[cfg(unix)]
 #[test]
+fn later_existing_bind_does_not_raise_initial_route_floor_above_earlier_presource() {
+    use crate::domain::human_input::native_source::Source;
+    use crate::services::turn_orchestrator::queued_head::v2_types::AttemptSource;
+
+    let events = |key: &str, ordinal: u64, offset: u64, inherited: bool| {
+        let attempt = id(key);
+        let mut plan = targeted(
+            legacy_plan(attempt.clone(), ordinal, 1, ordinal, offset),
+            "run",
+        );
+        let SettlementEvent::Plan {
+            attribution: Some(attr),
+            ..
+        } = &mut plan
+        else {
+            unreachable!()
+        };
+        attr.channel = Some(CHANNEL);
+        let file = source(1);
+        let native = Source {
+            target: serde_json::to_value(&attr.key.attempt.target).unwrap(),
+            provider: attempt.namespace.clone(),
+            session_id: "session".into(),
+            transcript: file.path.clone().into(),
+            file: [1, file.ino],
+            offset,
+            binding_watermark: None,
+        };
+        if offset > 0 {
+            attr.key.attempt.source = AttemptSource::Existing {
+                session_id: native.session_id.clone(),
+                transcript: file.path.clone(),
+                file: native.file,
+                offset,
+            };
+        }
+        let (_, binding) =
+            SourceBinding::for_source(&attempt.namespace, CHANNEL, &native, ordinal).unwrap();
+        let from = inherited.then(|| SourceRelease {
+            serial: 1,
+            from: SourceBinding {
+                channel: CHANNEL + 1,
+                start: 0,
+                ..binding.clone()
+            },
+            to: binding.clone(),
+            to_attempt: attempt.clone(),
+            through: 128,
+            digest: "0".repeat(64),
+        });
+        (
+            plan,
+            SettlementEvent::BindExactSource {
+                attempt,
+                handle: SourceHandle {
+                    source: file,
+                    ordinal,
+                    range: [offset; 2],
+                    ..handle(1)
+                },
+                source: native,
+                authority: Some(Box::new((binding, from))),
+            },
+        )
+    };
+    let membership = |key: &str, through| SettlementEvent::RecordExactMembership {
+        attempt: id(key),
+        receipt: receipt(1, 0),
+        uuid: "cold-user".into(),
+        through,
+    };
+    for inherited in [false, true] {
+        let mut owner = fresh();
+        let late_offset = if inherited { 160 } else { 128 };
+        let (repeat, early_bind) = events("repeat", 1, 0, false);
+        let (busy, late_bind) = events("busy", 2, late_offset, inherited);
+        for event in [repeat, on("repeat", MarkKeyed), busy, late_bind] {
+            durable(&mut owner, event).unwrap();
+        }
+        assert_eq!(
+            durable(&mut owner, membership("busy", late_offset)),
+            Err(ForeignSource)
+        );
+        durable(&mut owner, on("busy", MarkNotSent)).unwrap();
+        let early = durable(&mut owner, early_bind);
+        let route = &owner.committed.floor.routes[&source(1)];
+        if inherited {
+            assert_eq!((route.serial, route.floor), (2, 128));
+            assert_eq!(early, Err(ForeignSource));
+        } else {
+            assert!(early.unwrap().is_some());
+            assert_eq!(
+                (route.serial, route.floor, route.binding.ordinal),
+                (1, 0, 2)
+            );
+            assert!(
+                durable(&mut owner, membership("repeat", 1))
+                    .unwrap()
+                    .is_some()
+            );
+            assert_eq!(durable(&mut owner, membership("repeat", 1)), Ok(None));
+            assert_eq!(
+                owner.provenance(&source(1), ReceiptKind::User, 0),
+                Provenance::Attempt(id("repeat"))
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn durable_execution_seal_waits_for_retirement_before_reclaiming_provenance() {
     let mut settlement = limited(0, 2);
     plan(&mut settlement, "closed", 1, 3).unwrap();
