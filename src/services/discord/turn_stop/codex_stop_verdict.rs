@@ -2,8 +2,41 @@ use std::io::{BufRead, Seek};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::codex_stop_delivery::HerdrNotSent;
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HerdrNotSent {
+    Idle,
+    Unobserved,
+    Pending,
+    Generation,
+    Identity,
+    Holder,
+    Gate,
+    SwitchOff,
+    Duplicate,
+    NotAdmitted,
+    SettlementUnavailable,
+}
+
+impl HerdrNotSent {
+    pub fn reason(self) -> &'static str {
+        use HerdrNotSent::*;
+        match self {
+            Idle => "idle",
+            Unobserved => "unobserved",
+            Pending => "pending",
+            Generation => "generation",
+            Identity => "identity",
+            Holder => "holder",
+            Gate => "gate",
+            SwitchOff => "switch_off",
+            Duplicate => "duplicate",
+            NotAdmitted => "not_admitted",
+            SettlementUnavailable => "settlement_unavailable",
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct CodexStopTurnIdentity {

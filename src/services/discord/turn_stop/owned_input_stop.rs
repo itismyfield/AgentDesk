@@ -1,7 +1,7 @@
 #[cfg(any(test, feature = "test-support"))]
 use super::session_stop::TestBindingRoot;
 use super::{Arc, ChannelId, CommandStop, ProviderKind, SharedData, StopTarget};
-use super::{claude_stop_identity::owned_input_rows, native_stop::SourceIncarnation};
+use super::{claude_stop_identity::owned_input_rows, source_incarnation::SourceIncarnation};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
 use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};

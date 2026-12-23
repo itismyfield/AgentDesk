@@ -36,7 +36,7 @@ pub struct ChannelStop {
     channel: ChannelId,
     token: Arc<CancelToken>,
     mailbox: ChannelMailboxHandle,
-    incarnation: Option<super::native_stop::SourceIncarnation>,
+    incarnation: Option<super::source_incarnation::SourceIncarnation>,
     target: StopTarget,
     bind_name: Option<LegacyTmuxName>,
     tombstone_name: Option<String>,
@@ -135,7 +135,7 @@ impl ChannelStop {
             mailbox,
             incarnation: if *provider == ProviderKind::Claude {
                 name.as_deref()
-                    .map(super::native_stop::SourceIncarnation::capture)
+                    .map(super::source_incarnation::SourceIncarnation::capture)
             } else {
                 None
             },

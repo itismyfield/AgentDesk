@@ -19,7 +19,7 @@ pub struct SessionStop {
     shared: Arc<SharedData>,
     channel: ChannelId,
     observed: ObservedTurn,
-    incarnation: Option<Arc<super::native_stop::SourceIncarnation>>,
+    incarnation: Option<Arc<super::source_incarnation::SourceIncarnation>>,
     #[cfg(any(test, feature = "test-support"))]
     binding_root: Option<std::path::PathBuf>,
 }
@@ -54,7 +54,7 @@ impl SessionStop {
             return CommandStop::HostRefused;
         }
         let incarnation = (*provider == ProviderKind::Codex).then(|| {
-            Arc::new(super::native_stop::SourceIncarnation::capture(
+            Arc::new(super::source_incarnation::SourceIncarnation::capture(
                 &observed.session,
             ))
         });

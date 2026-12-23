@@ -363,30 +363,30 @@ pub fn records_activity(record: &Value, turn: &str) -> bool {
     {
         return false;
     }
-    match (text(record, "type"), text(payload, "type")) {
-        (Some("response_item" | "turn_context" | "compacted"), _) => true,
-        (
-            Some("event_msg"),
-            Some(
-                "agent_message"
-                | "agent_reasoning"
-                | "agent_reasoning_raw_content"
-                | "user_message"
-                | "item_started"
-                | "item_completed"
-                | "exec_command_begin"
-                | "exec_command_end"
-                | "exec_command_output_delta"
-                | "mcp_tool_call_begin"
-                | "mcp_tool_call_end"
-                | "patch_apply_begin"
-                | "patch_apply_end"
-                | "web_search_begin"
-                | "web_search_end",
-            ),
-        ) => true,
-        _ => false,
-    }
+    matches!(
+        (text(record, "type"), text(payload, "type")),
+        (Some("response_item" | "turn_context" | "compacted"), _)
+            | (
+                Some("event_msg"),
+                Some(
+                    "agent_message"
+                        | "agent_reasoning"
+                        | "agent_reasoning_raw_content"
+                        | "user_message"
+                        | "item_started"
+                        | "item_completed"
+                        | "exec_command_begin"
+                        | "exec_command_end"
+                        | "exec_command_output_delta"
+                        | "mcp_tool_call_begin"
+                        | "mcp_tool_call_end"
+                        | "patch_apply_begin"
+                        | "patch_apply_end"
+                        | "web_search_begin"
+                        | "web_search_end",
+                ),
+            )
+    )
 }
 
 fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {

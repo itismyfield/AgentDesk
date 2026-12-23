@@ -258,7 +258,7 @@ fn own_frame_gone(
     ports: &dyn Ports,
     save: fn(&HoldRecord) -> Result<std::path::PathBuf, String>,
 ) -> Result<bool, String> {
-    use crate::services::claude_tui::busy_inject::{ModalScan, typed_body};
+    use crate::services::claude_tui::busy_inject::{ModalScan, transcript_busy, typed_body};
     if !record.screen_exact {
         return Ok(true);
     }
@@ -281,10 +281,7 @@ fn own_frame_gone(
     let read = || {
         let capture = ports.capture()?;
         if ModalScan::Clear.blocked(&capture)
-            || crate::services::tui_turn_state::observe_claude_jsonl_turn_state(
-                std::path::Path::new(&record.transcript),
-            )
-            .is_busy()
+            || transcript_busy(std::path::Path::new(&record.transcript))
         {
             return None;
         }

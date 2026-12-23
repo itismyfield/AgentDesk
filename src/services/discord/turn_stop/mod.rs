@@ -30,6 +30,7 @@ mod pid_exit;
 mod process_backend_cancel;
 pub mod process_table;
 pub mod session_stop;
+mod source_incarnation;
 pub mod stop_host;
 
 use claude_stop_delivery::interrupt_claude_turn_session_preserving;

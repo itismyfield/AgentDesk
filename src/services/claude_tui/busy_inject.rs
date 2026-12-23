@@ -305,6 +305,10 @@ fn before_paste_by(pane: &BusyTarget, screen_proven: bool) -> Result<(), Veto> {
     Ok(())
 }
 
+pub(crate) fn transcript_busy(transcript: &Path) -> bool {
+    crate::services::tui_turn_state::observe_claude_jsonl_turn_state(transcript).is_busy()
+}
+
 fn inject_locked(
     pane: &BusyTarget,
     request: &Request<'_>,
@@ -320,10 +324,7 @@ fn inject_locked(
         if let Err(veto) = before_paste_by(pane, policy.screen_proven) {
             return Report::not_sent(veto);
         }
-        if matches!(policy.gate, TurnGate::BusyOnly)
-            && !crate::services::tui_turn_state::observe_claude_jsonl_turn_state(request.transcript)
-                .is_busy()
-        {
+        if matches!(policy.gate, TurnGate::BusyOnly) && !transcript_busy(request.transcript) {
             return Report::not_sent(Veto::NotBusy);
         }
         let Ok(offset) = std::fs::metadata(request.transcript).map(|meta| meta.len()) else {

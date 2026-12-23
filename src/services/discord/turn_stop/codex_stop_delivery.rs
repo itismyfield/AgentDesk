@@ -11,6 +11,7 @@ use super::claude_stop_delivery::{
 
 use super::claude_stop_foreground::{ForegroundEvidence, send_escape};
 use super::codex_stop_verdict::CodexStopTurnIdentity;
+pub use super::codex_stop_verdict::HerdrNotSent;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::agents::turn::AgentHerdrStop;
@@ -271,21 +272,6 @@ pub(super) async fn stop_restarted(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HerdrNotSent {
-    Idle,
-    Unobserved,
-    Pending,
-    Generation,
-    Identity,
-    Holder,
-    Gate,
-    SwitchOff,
-    Duplicate,
-    NotAdmitted,
-    SettlementUnavailable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HerdrDelivery {
     Sent,
     NotSent(HerdrNotSent),
@@ -368,25 +354,6 @@ pub struct StopObservation {
     pub delivery: &'static str,
     pub reason: Option<&'static str>,
     pub settlement: Option<&'static str>,
-}
-
-impl HerdrNotSent {
-    pub fn reason(self) -> &'static str {
-        use HerdrNotSent::*;
-        match self {
-            Idle => "idle",
-            Unobserved => "unobserved",
-            Pending => "pending",
-            Generation => "generation",
-            Identity => "identity",
-            Holder => "holder",
-            Gate => "gate",
-            SwitchOff => "switch_off",
-            Duplicate => "duplicate",
-            NotAdmitted => "not_admitted",
-            SettlementUnavailable => "settlement_unavailable",
-        }
-    }
 }
 
 impl HerdrStop {
