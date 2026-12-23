@@ -1383,8 +1383,14 @@ mod tests {
             );
             assert!(crate::services::agy_acp::recorded_steering::active(channel.get()).is_none());
             if restart {
-                let (outcome, notices) =
-                    Box::pin(reenter(&shared, root.path(), &gate, (channel, original), logical)).await;
+                let (outcome, notices) = Box::pin(reenter(
+                    &shared,
+                    root.path(),
+                    &gate,
+                    (channel, original),
+                    logical,
+                ))
+                .await;
                 assert_eq!(outcome, IntakeExecution::ConsumedProtected);
                 assert!(notices.is_empty(), "{notices:?}");
                 assert_eq!(*sink.0.lock().unwrap(), expected_delivery);
