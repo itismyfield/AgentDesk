@@ -115,6 +115,19 @@ impl Node {
         }
     }
 
+    async fn force_kill_audits(&self) -> i64 {
+        crate::db::discord_audit::publish_pending(&self.pool, None)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT count(*) FROM audit_logs WHERE action = 'force_kill' AND entity_id = $1",
+        )
+        .bind(&self.key)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
     /// The production router as the node `holder` serves it.
     fn app_on(&self, holder: &str) -> axum::Router {
         let mut config = crate::config::Config::default();
@@ -278,6 +291,7 @@ fn e08_force_kill_failure_matrix_pg() {
         assert!(detail.starts_with("retired, hold released; "), "{detail}");
         let after = node.killed(&rig).await;
         assert_eq!((after.row.clone(), after.session.clone()), (retired(), kept("turn_active", Some(DISPATCH))));
+        assert_eq!(node.force_kill_audits().await, 1, "a retired run is audited even when settlement fails");
 
         // The switch turned off between the pick and the adapter: Disabled, nothing run or wired back.
         let node = Node::again_e08(node, &rig).await;
@@ -353,6 +367,10 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
         assert_eq!((status, reply["termination"].clone()), (StatusCode::CONFLICT, refused));
         assert_eq!(node.killed(&rig).await, before);
         drop(hold);
+        wait_for("one audit for the dropped run and none for the refused repeat", async || {
+            node.force_kill_audits().await == 1
+        })
+        .await;
 
         let node = Node::again_e08(node, &rig).await;
         node.start(51, "turn-a", Some(DISPATCH)).await;

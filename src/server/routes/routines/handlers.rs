@@ -453,13 +453,18 @@ async fn lifecycle_reply(
     }))
 }
 
+pub(super) enum ForwardRun<'a> {
+    Manual(crate::services::session_forwarding::AuditCaller),
+    Hook(&'a str, Bytes),
+}
+
 pub(super) async fn forward_run(
     state: &AppState,
     store: &RoutineStore,
     id: &str,
     placement: &crate::services::routines::store::RunPlacement,
     headers: &HeaderMap,
-    hook: Option<(&str, Bytes)>,
+    entry: ForwardRun<'_>,
 ) -> AppResult<Option<Response>> {
     use crate::services::session_forwarding::{
         ForwardCallerContext, ForwardResolution, encode_path_segment, enforce_receiver_fence,
@@ -490,22 +495,25 @@ pub(super) async fn forward_run(
         }
         ForwardResolution::Forward(peer) => peer,
     };
-    let suffix = hook.as_ref().map_or_else(
-        || "run-now".to_owned(),
-        |(token, _)| format!("hook/{}", encode_path_segment(token)),
-    );
+    let suffix = match &entry {
+        ForwardRun::Manual(_) => "run-now".to_owned(),
+        ForwardRun::Hook(token, _) => format!("hook/{}", encode_path_segment(token)),
+    };
     let path = format!("/api/routines/{}/{suffix}", encode_path_segment(id));
     let mut request = match trusted_request(&context, &peer, reqwest::Method::POST, &path) {
         Ok(request) => request,
         Err(error) => return Ok(Some(error.into_response())),
     };
-    if let Some((_, body)) = hook {
-        for name in ["content-type", "idempotency-key", "x-github-delivery"] {
-            if let Some(value) = headers.get(name) {
-                request = request.header(name, value.clone());
+    match entry {
+        ForwardRun::Manual(caller) => request = caller.forward(request),
+        ForwardRun::Hook(_, body) => {
+            for name in ["content-type", "idempotency-key", "x-github-delivery"] {
+                if let Some(value) = headers.get(name) {
+                    request = request.header(name, value.clone());
+                }
             }
+            request = request.body(body);
         }
-        request = request.body(body);
     }
     let failed = |_| {
         AppError::new(
@@ -536,7 +544,12 @@ pub async fn run_routine_now(
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
     headers: HeaderMap,
+    principal: Option<axum::Extension<crate::api_caller_observability::RequestPrincipal>>,
 ) -> AppResult<Response> {
+    let caller = crate::api_caller_observability::RequestPrincipal::audit_caller(
+        principal.as_ref().map(|p| &p.0),
+        &headers,
+    );
     ensure_routine_runtime_runnable(&state.config.routines)?;
 
     let store = routine_store(&state)?;
@@ -550,8 +563,15 @@ pub async fn run_routine_now(
             "wake_on_check runs only on its scheduled execution node",
         ));
     }
-    if let Some(response) =
-        forward_run(&state, &store, &routine_id, &routine, &headers, None).await?
+    if let Some(response) = forward_run(
+        &state,
+        &store,
+        &routine_id,
+        &routine,
+        &headers,
+        ForwardRun::Manual(caller),
+    )
+    .await?
     {
         return Ok(response);
     }
@@ -559,7 +579,7 @@ pub async fn run_routine_now(
     let loader = load_run_now_scripts(&dirs).await?;
 
     let claimed = store
-        .claim_placed_run_now(&routine_id, &routine)
+        .claim_placed_run_now(&routine_id, &routine, Some(caller))
         .await
         .map_err(store_error)?
         .ok_or_else(|| {

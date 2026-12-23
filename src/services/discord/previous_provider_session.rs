@@ -75,8 +75,23 @@ pub async fn record_resume_failure(
             path: None,
         })
     });
+    record_boundary(
+        shared,
+        channel,
+        RecentContextBoundaryKind::ResumeFailed,
+        previous_session,
+    )
+    .await;
+}
+
+async fn record_boundary(
+    shared: &SharedData,
+    channel: ChannelId,
+    kind: RecentContextBoundaryKind,
+    previous_session: Option<PreviousProviderSession>,
+) {
     let boundary = RecentContextBoundary {
-        kind: RecentContextBoundaryKind::ResumeFailed,
+        kind,
         previous_session,
     };
     if let Err(error) = record_recent_context_boundary(
@@ -86,7 +101,7 @@ pub async fn record_resume_failure(
     )
     .await
     {
-        tracing::warn!(%channel, %error, "could not persist resume failure boundary");
+        tracing::warn!(%channel, ?kind, %error, "could not persist recent context boundary");
     }
 }
 
@@ -558,6 +573,22 @@ pub async fn expire_before_resume(
             return Err("expired_session_host_unverified");
         }
     }
+    if !turn.cached_selector_matches().await {
+        return Err("expired_session_selector_changed");
+    }
+    if pool.is_some() {
+        record_boundary(
+            shared,
+            channel,
+            RecentContextBoundaryKind::ContextSevered,
+            Some(PreviousProviderSession {
+                provider: provider.as_str().to_owned(),
+                session_id: turn.id.clone(),
+                path: turn.expiry.transcript(),
+            }),
+        )
+        .await;
+    }
     let mut core = shared.core.lock().await;
     if let Some(session) = core.sessions.get_mut(&channel) {
         if session
@@ -1019,6 +1050,12 @@ async fn legacy_selector(
 pub struct StoredExpiry(Vec<(Probe, Option<Expired>)>);
 
 impl StoredExpiry {
+    fn transcript(&self) -> Option<PathBuf> {
+        let mut found = self.0.iter().filter_map(|(_, old)| old.as_ref());
+        let path = found.next()?.path().canonicalize().ok()?;
+        found.next().is_none().then_some(path)
+    }
+
     fn still_expired(&self) -> bool {
         let now = std::time::SystemTime::now();
         self.0

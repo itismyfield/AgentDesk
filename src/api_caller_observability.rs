@@ -21,6 +21,16 @@ pub struct RequestPrincipal {
 }
 
 impl RequestPrincipal {
+    pub fn audit_caller(
+        principal: Option<&Self>,
+        headers: &HeaderMap,
+    ) -> crate::services::session_forwarding::AuditCaller {
+        crate::services::session_forwarding::AuditCaller::from_request(
+            principal.is_some_and(|p| p.auth_strength == AuthStrength::ServerAdmin),
+            headers,
+        )
+    }
+
     pub fn from_headers(headers: &HeaderMap, auth_strength: AuthStrength) -> Self {
         Self {
             auth_strength,
@@ -43,6 +53,29 @@ fn trimmed_header_value(headers: &HeaderMap, name: &str) -> Option<String> {
 mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn forwarded_audits_require_both_origin_and_transport_proof() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-agentdesk-forwarded-by",
+            HeaderValue::from_static("leader"),
+        );
+        for (wire, transport, expected) in [
+            ("0", AuthStrength::ServerAdmin, "api:unauthenticated"),
+            ("1", AuthStrength::ServerAdmin, "api:server-admin"),
+            ("1", AuthStrength::Loopback, "api:unauthenticated"),
+            ("1", AuthStrength::None, "api:unauthenticated"),
+        ] {
+            headers.insert(
+                "x-agentdesk-origin-server-admin",
+                HeaderValue::from_static(wire),
+            );
+            let principal = RequestPrincipal::from_headers(&headers, transport);
+            let caller = RequestPrincipal::audit_caller(Some(&principal), &headers);
+            assert_eq!(caller.actor(&mut serde_json::json!({})), expected);
+        }
+    }
 
     #[test]
     fn request_principal_classifies_loopback_bearer_and_none() {
