@@ -160,8 +160,8 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
         .rev()
         .map(str::trim_start)
         .filter(|row| !row.is_empty());
-    let labels = [rows.next()?, rows.next()?]
-        .map(|row| choice_label(row.trim_start_matches('❯').trim()));
+    let labels =
+        [rows.next()?, rows.next()?].map(|row| choice_label(row.trim_start_matches('❯').trim()));
     if !labels.iter().any(|row| {
         row.eq_ignore_ascii_case("No, exit")
             || row.eq_ignore_ascii_case("Yes, I trust this folder")
@@ -170,13 +170,13 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
         return None;
     }
     let mut path = Vec::new();
-    let mut origins = 0;
+    let mut origin = None;
     for row in rows {
         if let Some(title) = [FOLDER, REPOSITORY]
             .into_iter()
             .find(|title| row.trim_end().eq_ignore_ascii_case(title))
         {
-            if origins > usize::from(title == REPOSITORY) {
+            if origin.is_some_and(|valid: bool| !valid || title != REPOSITORY) {
                 path.clear();
             }
             path.reverse();
@@ -191,9 +191,11 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
         }
         let part = row.strip_prefix("│ ").unwrap_or(row.trim_end());
         let lower = part.to_ascii_lowercase();
-        if lower == "opened from" || lower.starts_with("opened from ") {
-            origins += 1;
-        } else if !row.to_ascii_lowercase().starts_with("files here can run code") {
+        let inline = lower.strip_prefix("opened from ");
+        if lower == "opened from" || inline.is_some() {
+            let start = inline.or_else(|| path.last().copied()).unwrap_or("");
+            origin = Some(origin.is_none() && Path::new(start).is_absolute());
+        } else if row.starts_with('│') || !lower.starts_with("files here can run code") {
             path.push(part);
             continue;
         }
@@ -395,8 +397,11 @@ mod tests {
     #[test]
     fn narrow_trust_captures_use_the_displayed_repository_not_the_worktree() {
         let repository = "/private/tmp/claude-501/s/158628696381/scratchpad/mainrepo01";
-        let scratchpad = Path::new(repository).parent().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let scratchpad = root.path().join("scratchpad");
         let worktree = scratchpad.join("wt-claude-adk-20260708");
+        let local_repository = format!("{}/scratchpad/mainrepo01", root.path().display());
+        std::fs::create_dir_all(&local_repository).unwrap();
         let expected = ClaudeStartupDialog::WorkspaceTrust {
             workspace: repository.to_owned(),
         };
@@ -450,17 +455,29 @@ mod tests {
         ] {
             let dialog = detect_claude_startup_dialog(pane).expect("captured trust dialog");
             assert_eq!(dialog, expected);
+            let local = pane.replace("/private/tmp/claude-501/s/158628696381", root.path().to_str().unwrap());
+            let dialog = detect_claude_startup_dialog(&local).unwrap();
+            assert!(TrustMenu::read(&local).is_some());
             assert_eq!(
                 plan_startup_dialog_response_with_home(&dialog, Some(&worktree)),
                 StartupDialogPlan::FailUntrustedWorkspace {
-                    workspace: repository.to_owned(),
+                    workspace: local_repository.clone(),
                 }
             );
-            #[cfg(unix)]
             assert_eq!(
-                plan_startup_dialog_response_with_home(&dialog, Some(scratchpad)),
+                plan_startup_dialog_response_with_home(&dialog, Some(&scratchpad)),
                 StartupDialogPlan::ConfirmWorkspaceTrust
             );
+            let (workspace, origin) = local.split_once(" │ Opened from").unwrap();
+            let (_, footer) = origin.split_once("\n\n").unwrap();
+            for ambiguous in [
+                format!("{workspace} │ Opened from\n\n{footer}"),
+                format!("{workspace} │ Opened from\n │ Opened from{origin}"),
+            ] {
+                let dialog = detect_claude_startup_dialog(&ambiguous).unwrap();
+                assert!(matches!(plan_startup_dialog_response_with_home(&dialog, Some(&scratchpad)), StartupDialogPlan::FailUntrustedWorkspace { .. }));
+                assert!(TrustMenu::read(&ambiguous).is_none());
+            }
         }
     }
 
