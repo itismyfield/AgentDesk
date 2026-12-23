@@ -176,6 +176,10 @@ pub fn control_ready(session: &str, nonce: Option<&str>) -> bool {
     observe_restored(session, None)
         .is_some_and(|proof| nonce.is_none_or(|nonce| proof.source.nonce.as_deref() == Some(nonce)))
 }
+pub(crate) fn can_clear_held_input(path: &Path, capture: &str) -> bool {
+    !super::busy_inject::screen::ModalScan::Clear.blocked(capture)
+        && !super::transcript_tail::observe_transcript_turn_state(path).is_busy()
+}
 pub fn control_composer_clear(capture: &str) -> bool {
     !super::busy_inject::modal(capture) && super::busy_inject::screen::composer_empty(capture)
 }

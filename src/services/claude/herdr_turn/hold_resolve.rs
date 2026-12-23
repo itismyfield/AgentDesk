@@ -2,7 +2,7 @@
 //! Only an exact transcript record after the stored offset proves delivery.
 use super::hold_record::{self, Held, HoldRecord, SendOutcome};
 use crate::services::claude_tui::busy_inject::Screen;
-use crate::services::claude_tui::readiness::Reservation;
+use crate::services::claude_tui::readiness::{self, Reservation};
 use crate::services::claude_tui::source_verify::renumbered_file;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity};
 use std::collections::{HashMap, HashSet};
@@ -258,7 +258,7 @@ fn own_frame_gone(
     ports: &dyn Ports,
     save: fn(&HoldRecord) -> Result<std::path::PathBuf, String>,
 ) -> Result<bool, String> {
-    use crate::services::claude_tui::busy_inject::{ModalScan, typed_body};
+    use crate::services::claude_tui::busy_inject::typed_body;
     if !record.screen_exact {
         return Ok(true);
     }
@@ -279,12 +279,7 @@ fn own_frame_gone(
     };
     let read = || {
         let capture = ports.capture()?;
-        if ModalScan::Clear.blocked(&capture)
-            || crate::services::tui_turn_state::observe_claude_jsonl_turn_state(
-                std::path::Path::new(&record.transcript),
-            )
-            .is_busy()
-        {
+        if !readiness::can_clear_held_input(record.transcript.as_ref(), &capture) {
             return None;
         }
         typed_body(&capture)

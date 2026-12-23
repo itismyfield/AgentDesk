@@ -1,6 +1,7 @@
-use crate::services::claude_tui::busy_inject::{Screen, screen_refusal};
+use crate::services::claude_tui::busy_inject::screen::Screen;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
+use crate::services::claude_tui::owner_input::screen_refusal;
 use crate::services::claude_tui::readiness::{self, Expiry};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HerdrTarget;

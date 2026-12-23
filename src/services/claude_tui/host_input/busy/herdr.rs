@@ -57,7 +57,7 @@ impl Adapter {
         }
         let blocked = move |session: &str, transcript: &std::path::Path, pane: &str| {
             if person {
-                busy_inject::screen_refusal(session, transcript, Some(pane)).is_some()
+                owner_input::screen_refusal(session, transcript, Some(pane)).is_some()
             } else {
                 busy_inject::modal(pane)
             }

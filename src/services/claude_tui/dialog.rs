@@ -1,4 +1,4 @@
-use crate::services::codex_tui::input::strip_ansi_escape_sequences;
+use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -11,15 +11,15 @@ pub fn dialog_kind(pane: &str) -> Option<DialogKind> {
 }
 
 pub(crate) fn session_dialog_kind(
+    root: Option<&Path>,
     session: &str,
     transcript: &Path,
-    pane: &str,
+    plain: &str,
 ) -> Option<DialogKind> {
-    let plain = strip_ansi_escape_sequences(pane);
-    let kind = plain_dialog_kind(&plain);
+    let kind = plain_dialog_kind(plain);
     let native = transcript.file_stem().unwrap_or_default().to_string_lossy();
     let event = format!("{session}-{native}");
-    keep_paused_screen(&event, &plain, kind == Some(DialogKind::SessionPaused));
+    keep_paused_screen(root, &event, plain, kind == Some(DialogKind::SessionPaused));
     kind
 }
 
@@ -27,8 +27,8 @@ fn plain_dialog_kind(plain: &str) -> Option<DialogKind> {
     session_paused(plain).then_some(DialogKind::SessionPaused)
 }
 
-fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
-    let Some(root) = crate::config::runtime_root() else {
+fn keep_paused_screen(root: Option<&Path>, session: &str, plain: &str, paused: bool) {
+    let Some(root) = root else {
         if paused {
             tracing::warn!(session, "session paused screen not kept: no runtime root");
         }
@@ -137,7 +137,12 @@ mod tests {
 
     fn observe_pause(transcript: &str) {
         assert_eq!(
-            session_dialog_kind(SESSION, Path::new(transcript), PAUSED),
+            session_dialog_kind(
+                crate::config::runtime_root().as_deref(),
+                SESSION,
+                Path::new(transcript),
+                PAUSED
+            ),
             Some(DialogKind::SessionPaused)
         );
     }
@@ -171,7 +176,12 @@ mod tests {
         observe_pause("s1.jsonl");
         observe_pause("s1.jsonl");
         assert_captures(root.path(), 1);
-        let baked = session_dialog_kind(SESSION, Path::new("s1.jsonl"), "✻ Baked for 2s");
+        let baked = session_dialog_kind(
+            crate::config::runtime_root().as_deref(),
+            SESSION,
+            Path::new("s1.jsonl"),
+            "✻ Baked for 2s",
+        );
         assert_eq!(baked, None);
         observe_pause("s1.jsonl");
         assert_captures(root.path(), 2);
