@@ -218,7 +218,18 @@ fn a_notification_turn_never_completes_an_unanswered_input() {
     unanswered_input_then_notification(&f);
     let reply = json!({"type":"assistant","uuid":"answer","sessionId":"parent","apiBlockIndex":0,
         "message":{"id":"reply","stop_reason":"end_turn","content":[{"type":"text","text":"task done"}]}});
+    let refused = Fixture::new();
+    unanswered_input_then_notification(&refused);
+    refused.append(&[api_refusal()]);
+    let waiting = refused.analysis();
+    assert!(waiting.evidence.is_empty() && waiting.barriers.is_empty());
+    refused.append(&[reply.clone(), close()]);
+    let resumed = refused.analysis();
+    assert_eq!(resumed.evidence.len(), 1);
+    assert_eq!(resumed.evidence[0].disposition, Disposition::Executed);
+
     f.append(&[reply, close()]);
+    f.analysis();
     let registrations = f.history.native_evidence_registrations().unwrap();
     let found = f.reopen().evidence(&registrations).unwrap();
     let kinds: Vec<_> = found.iter().map(|e| &e.disposition).collect();

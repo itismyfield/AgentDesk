@@ -295,6 +295,24 @@ fn a_task_notification_answer_never_completes_an_unanswered_herdr_input() {
     let own = json!({"type":"user","uuid":"own","message":{"role":"user","content":"실제 입력"}});
     let note = json!({"type":"user","uuid":"note","origin":{"kind":"task-notification"},
         "message":{"role":"user","content":"<task-notification>done</task-notification>"}});
+    let path = dir.path().join("api-refused-notification.jsonl");
+    let refusal = json!({"type":"assistant","isApiErrorMessage":true,
+        "message":{"stop_reason":"refusal","content":[{"type":"text","text":"blocked"}]}});
+    let rows = [
+        own.clone(),
+        note.clone(),
+        refusal,
+        parse(ASSISTANT),
+        parse(TURN_END),
+    ];
+    let read = read_and_replay(&path, &rows, Duration::from_secs(5));
+    let completed = Some((
+        0,
+        NativeTerminalKind::Completed,
+        std::fs::metadata(&path).unwrap().len(),
+    ));
+    assert_eq!(read, (completed, completed));
+
     let path = dir.path().join("unanswered.jsonl");
     let rows = [own.clone(), note.clone(), parse(ASSISTANT), parse(TURN_END)];
     assert_eq!(
