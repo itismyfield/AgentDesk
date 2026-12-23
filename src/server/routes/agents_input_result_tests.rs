@@ -1159,8 +1159,7 @@ async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
         assert_eq!(error["code"], "not_found");
         assert_eq!(error["context"]["reason"], "transcript_not_found");
     }
-    let (status, error) =
-        local_get(&app, "/api/agents/%20page-agent%20/transcripts/turn-23").await;
+    let (status, error) = local_get(&app, "/api/agents/%20page-agent%20/transcripts/turn-23").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
     assert_eq!(error["context"]["reason"], "transcript_not_found");
     for uri in [
