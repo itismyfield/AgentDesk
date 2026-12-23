@@ -370,7 +370,6 @@ async fn routine_gc_reply(restart: bool) {
         .bind(json!({"reason":"input_enqueued","provider":"claude","agent_id":"custody-agent","input_thread_id":child.to_string()}))
         .execute(&pool).await.unwrap();
     let ready = host::process_readiness();
-    let writer = ready.hosted_by(child).unwrap();
     let children = host::ChildStores;
     let collect = || gc_stale_thread_sessions_pg(&pool, &children);
     for status in ["turn_active", "awaiting_bg", "awaiting_user"] {
@@ -381,7 +380,7 @@ async fn routine_gc_reply(restart: bool) {
             .await
             .unwrap();
         assert!(collect().await.is_empty());
-        assert_eq!(ready.hosted_by(child), Some(writer));
+        assert!(host::channel_accepts(child));
     }
     sqlx::query("UPDATE sessions SET status='idle' WHERE session_key=$1")
         .bind(&key)
@@ -391,7 +390,7 @@ async fn routine_gc_reply(restart: bool) {
     let successor = sqlx::query_scalar::<_,i64>("INSERT INTO sessions (session_key, provider, thread_channel_id) VALUES ('other-provider','codex',$1) RETURNING id")
         .bind(child.to_string()).fetch_one(&pool).await.unwrap();
     assert!(collect().await.is_empty());
-    assert_eq!(ready.hosted_by(child), Some(writer));
+    assert!(host::channel_accepts(child));
     sqlx::query("DELETE FROM sessions WHERE id=$1")
         .bind(successor)
         .execute(&pool)
@@ -408,17 +407,12 @@ async fn routine_gc_reply(restart: bool) {
             .unwrap(),
         )
     });
-    let selected = || {
-        cutover::boot_ownership()
-            .into_iter()
-            .find(|(id, _, _)| *id == child)
-            .unwrap()
-            .2
-            .is_some()
-    };
-    assert!(!selected());
+    assert!(!ready.is_hosted(child));
     refresh(&shared).await;
-    assert!(!selected());
+    assert!(matches!(
+        cutover::intake_route::route("claude", child),
+        IntakeRoute::Hold(_)
+    ));
     assert!(!ready.is_hosted(child));
     let selectors = || load_provider_session_ids_pg(&pool, &key, Some("claude"));
     assert_eq!(
@@ -437,7 +431,6 @@ async fn routine_gc_reply(restart: bool) {
         for_input_placement("claude", child).await,
         IntakeRoute::Hold(_)
     ));
-    assert!(selected());
     super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
     assert!(hosted(&shared, child).await);
     assert_eq!(
@@ -469,15 +462,9 @@ async fn routine_gc_reply(restart: bool) {
         .await
         .unwrap()
     );
-    assert_eq!(
-        selectors()
-            .await
-            .unwrap()
-            .unwrap()
-            .claude_session_id
-            .as_deref(),
-        Some(SID)
-    );
+    let resumed = selectors().await.unwrap().unwrap();
+    assert_eq!(resumed.claude_session_id.as_deref(), Some(SID));
+    assert_eq!(resumed.raw_provider_session_id.as_deref(), Some(SID));
     drop(restart);
     pool.close().await;
 }
