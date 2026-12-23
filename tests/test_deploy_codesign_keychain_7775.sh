@@ -174,7 +174,8 @@ new_case() {
     export STUB_INFO_RC=36 STUB_UNLOCK_RC=0 STUB_OP_RC=0 STUB_SIGN_RC=0
     export STUB_MATCHING=0 STUB_NOISY=0 STUB_XTRACE=0 STUB_STAGED_OPTIONS=runtime CASE_ACTION=sign
     export AGENTDESK_CODESIGN_IDENTITY='Developer ID Application: Stub Identity'
-    export AGENTDESK_CODESIGN_KEYCHAIN_OP_REF=$(printf 'op://%s/%s/password' fixture example-keychain)
+    printf -v AGENTDESK_CODESIGN_KEYCHAIN_OP_REF 'op://%s/%s/password' fixture example-keychain
+    export AGENTDESK_CODESIGN_KEYCHAIN_OP_REF
     export AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=0 BUNDLE_ID=com.stub.agentdesk
     export AGENTDESK_BUNDLE_ID="$BUNDLE_ID"
     export AGENTDESK_CODESIGN_KEYCHAIN_PW_FILE="$CASE_ROOT/retired-password-file"
