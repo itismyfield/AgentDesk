@@ -1,11 +1,14 @@
 //! The same bounded terminal summary is shared by O and Legacy delivery.
 
+use crate::domain::provider_error::{claude_result_error, has_account_quota_marker};
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
 mod provider_error_presentation;
 pub(crate) use provider_error_presentation::codex_terminal_notice;
-pub use provider_error_presentation::{PROVIDER_FAILURE_SUMMARY, codex_quota_code, quota_summary};
+pub use provider_error_presentation::{
+    PROVIDER_FAILURE_SUMMARY, explicit_account_limit, quota_summary,
+};
 pub mod quota;
 pub mod recovery;
 
@@ -14,6 +17,29 @@ pub enum Outcome {
     Completed,
     Cancelled,
     Failed,
+    AccountLimited,
+}
+
+pub fn claude_failure(row: &serde_json::Value) -> Option<Outcome> {
+    let is_quota = match row["type"].as_str()? {
+        "assistant" if row["isApiErrorMessage"] == true => {
+            row["isSidechain"] != true
+                && row["message"]["stop_reason"] != "refusal"
+                && row["message"]["content"].as_array().is_some_and(|blocks| {
+                    blocks.iter().any(|block| {
+                        block["type"] == "text"
+                            && block["text"].as_str().is_some_and(has_account_quota_marker)
+                    })
+                })
+        }
+        "result" => has_account_quota_marker(&claude_result_error(row)?),
+        _ => return None,
+    };
+    Some(if is_quota {
+        Outcome::AccountLimited
+    } else {
+        Outcome::Failed
+    })
 }
 
 #[derive(Default)]
@@ -69,7 +95,7 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         }
         Outcome::Completed => "-# ✅",
         Outcome::Cancelled => "-# ⏹ 중단",
-        Outcome::Failed => "-# ⚠️ 오류",
+        Outcome::Failed | Outcome::AccountLimited => "-# ⚠️ 오류",
     }
     .to_string();
 
@@ -107,6 +133,10 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         && let Some(quota) = footer.quota
     {
         quota.append(&mut line);
+    }
+    if outcome == Outcome::AccountLimited {
+        line.push_str("\n계정 사용량 한도에 도달했어요. ");
+        line.push_str(provider_error_presentation::ACCOUNT_LIMIT_ACTION);
     }
     line
 }
