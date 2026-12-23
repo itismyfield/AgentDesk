@@ -16,8 +16,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::herdr_termination_rig::{
-    LOGICAL, LiveTerminateSwitch, ScriptedOs, TERMINATE_TEST_CHILD, input_hold_active as held,
-    off_where_dialled, row, start, stored,
+    LOGICAL, LiveTerminateSwitch, ScriptedOs, TERMINATE_TEST_CHILD, input_hold_active as held, row,
+    start, stored,
 };
 use super::herdr_termination_rig_socket::{PANE, PROVIDER, SHELL, Server, serve};
 use crate::config::TestRuntimeRootGuard;
@@ -45,8 +45,9 @@ use crate::services::session_host::herdr_for_test::contract::{
 use crate::services::session_host::herdr_for_test::model::{
     HerdrCall, HerdrEndpoint, HerdrRequest,
 };
-use crate::services::session_host::herdr_for_test::observe::{RestoreResume, RestoreUnverified};
+use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
 use crate::services::session_host::herdr_for_test::pane_probe::ProcessOs;
+use crate::services::session_host::herdr_for_test::policy::Unverified;
 use crate::services::session_host::herdr_gate_for_test::*;
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
@@ -73,9 +74,7 @@ fn peers(pids: Vec<u32>) -> PeerReader {
 }
 
 fn endpoint(server: &Server) -> HerdrEndpoint {
-    HerdrEndpoint::new_for_test("mac-mini", "mini", &server.path, "agentdesk")
-        .and_then(|endpoint| endpoint.with_herdr_home_for_test(std::path::Path::new("/adk/herdr")))
-        .unwrap()
+    HerdrEndpoint::new_for_test("mac-mini", "mini", &server.path, "agentdesk").unwrap()
 }
 
 fn transport(server: &Server, pids: Vec<u32>) -> Arc<dyn HerdrTransport> {
@@ -99,20 +98,12 @@ fn transport_with(
     Arc::new(socket.with_peer_reader(peers))
 }
 
-type Restore = fn(&dyn HerdrTransport, &HerdrEndpoint) -> RestoreResume;
-
-/// E7 that names another server than the one the pane readings come from.
-fn off_elsewhere(_: &dyn HerdrTransport, endpoint: &HerdrEndpoint) -> RestoreResume {
-    let witness = ServerWitness {
-        socket: endpoint.socket_path_for_test().to_path_buf(),
-        pid: 99,
+fn admitted_witness(rig: &Rig) -> ServerWitness {
+    ServerWitness {
+        socket: rig.server.path.clone(),
+        pid: SERVER,
         start: start(1_000).identity,
-    };
-    RestoreResume::Off { witness }
-}
-
-fn not_canonical(_: &dyn HerdrTransport, _: &HerdrEndpoint) -> RestoreResume {
-    RestoreResume::Unverified(RestoreUnverified::ConfigNotCanonical)
+    }
 }
 
 fn resolved(pane: &str) -> ResolvedSessionTarget {
@@ -174,13 +165,10 @@ fn registry(rig: &Rig, pids: Vec<u32>) -> HerdrRegistry {
 }
 
 /// The production chain: this node's registry, the row's execution, then the input target.
-fn hosted_target(
-    rig: &Rig,
-    pids: Vec<u32>,
-    restore: Restore,
-    os: Arc<dyn ProcessOs>,
-) -> InputTarget {
-    let _registry = herdr_registry::force_for_test(registry(rig, pids).with_reads((restore, os)));
+fn hosted_target(rig: &Rig, pids: Vec<u32>, os: Arc<dyn ProcessOs>) -> InputTarget {
+    let _registry = herdr_registry::force_for_test(
+        registry(rig, pids).with_reads((Ok(admitted_witness(rig)), os)),
+    );
     let stored = stored(&rig.server, HostedState::Bound);
     InputTarget::from_hosted_target_for_test(&resolved(PANE), &stored)
 }
@@ -201,7 +189,7 @@ fn run(target: &InputTarget, actions: &[TuiInputAction]) -> InputRun {
 #[test]
 fn herdr_plan_pastes_once_bracketed_then_enter_each_on_its_own_connection() {
     let rig = rig();
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
+    let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
     let plan = [
         TuiInputAction::PasteBuffer("첫 줄\n둘째 줄".into()),
         TuiInputAction::Enter,
@@ -229,7 +217,7 @@ fn a_foreground_child_gone_since_its_listing_does_not_refuse_the_prompt() {
         let mut listed = FakeOs::launched(env_naming(&rig.context));
         listed.parents.remove(&CHILD);
         let os = ScriptedOs::new(Arc::new(listed), Ok(exists));
-        let target = hosted_target(&rig, vec![SERVER], off_where_dialled, os);
+        let target = hosted_target(&rig, vec![SERVER], os);
         let run = run(&target, &[TuiInputAction::PasteBuffer("다음 입력".into())]);
         assert_eq!(run == InputRun::Applied, applied, "{run:?}");
         assert_eq!(rig.server.sends().len(), usize::from(applied));
@@ -243,7 +231,7 @@ fn a_server_changed_after_the_gate_gets_no_byte() {
     let rig = rig();
     // E7 and the three pane readings reach server 7; the write's connection reaches 8.
     let pids = vec![SERVER, SERVER, SERVER, SERVER, 8];
-    let target = hosted_target(&rig, pids, off_where_dialled, launched_os(&rig));
+    let target = hosted_target(&rig, pids, launched_os(&rig));
     let stopped = run(
         &target,
         &[TuiInputAction::Literal("x".into()), TuiInputAction::Enter],
@@ -266,7 +254,7 @@ fn a_server_changed_after_the_gate_gets_no_byte() {
 fn a_marker_not_naming_herdr_refuses_every_write() {
     use HerdrGateRefusal as Why;
     let rig = rig();
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
+    let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
     let set = |marker: Option<&str>| {
         let path = marker_path();
         let _ = std::fs::remove_file(&path);
@@ -371,10 +359,11 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
         (db, pool, elsewhere)
     });
     let target = |pid, os: FakeOs| {
-        let reads = (
-            off_where_dialled as Restore,
-            Arc::new(os) as Arc<dyn ProcessOs>,
-        );
+        let dialled = ServerWitness {
+            pid,
+            ..granted.clone()
+        };
+        let reads = (Ok(dialled), Arc::new(os) as Arc<dyn ProcessOs>);
         let _registry = herdr_registry::force_for_test(registry(rig, vec![pid]).with_reads(reads));
         InputTarget::from_hosted_target_for_test(&resolved(PANE), &adopted)
     };
@@ -476,7 +465,7 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
 #[test]
 fn stopped_admission_refuses_input_but_lets_a_cancel_key_through() {
     let rig = rig();
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
+    let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
     let _off = herdr_admission::force_for_test(Admission::new(false, None));
     let stopped =
         HerdrGateRefusal::AdmissionStopped(crate::services::herdr_admission::StopCause::Env);
@@ -492,7 +481,7 @@ fn stopped_admission_refuses_input_but_lets_a_cancel_key_through() {
     );
 
     // The cancel key is still refused once the pane no longer runs the stored execution.
-    let root_gone = hosted_target(&rig, vec![SERVER], off_where_dialled, replaced_root(&rig));
+    let root_gone = hosted_target(&rig, vec![SERVER], replaced_root(&rig));
     assert_eq!(
         run(&root_gone, &[TuiInputAction::Escape]),
         InputRun::Refused(InputRefusal::Herdr(HerdrGateRefusal::RootReplaced))
@@ -598,7 +587,7 @@ fn operator_warrant_cannot_cross_to_a_process_host() {
     let rig = rig();
     let switch = LiveTerminateSwitch::new();
     switch.set(Some(true));
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
+    let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
     let operator = OperatorTerminateWarrant::issue(herdr(&target).clone());
     let warrant = HostTerminateWarrant::from_operator_for_test(operator);
     let result = terminate_hosted_session(host_for(HostKind::Process), warrant);
@@ -619,7 +608,7 @@ fn m0_terminate_off_has_zero_effect() {
     }
     let rig = rig();
     let switch = LiveTerminateSwitch::new();
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
+    let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
     for off in [None, Some(false)] {
         switch.set(off);
         let before = rig.server.conns().len();
@@ -672,7 +661,7 @@ fn by_pane_override_admits_only_an_absent_marker_for_terminate() {
     use HerdrGateRefusal as Why;
     let rig = rig();
     let _switch = LiveTerminateSwitch::new();
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
+    let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
     let InputTarget::Herdr(target) = target else {
         panic!("not a Herdr target");
     };
@@ -717,7 +706,6 @@ fn m0_close_witness_mismatch_zero_bytes() {
     let target = hosted_target(
         &rig,
         vec![SERVER, SERVER, SERVER, SERVER, 8],
-        off_where_dialled,
         launched_os(&rig),
     );
     assert!(
@@ -738,7 +726,7 @@ fn m0_confirmation_required_no_escalation() {
     }
     let rig = rig();
     let _switch = LiveTerminateSwitch::new();
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
+    let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
     *rig.server.close_reply.lock().unwrap() = Some(json!({"error": {
         "code": "confirmation_required", "message": "closing this pane would close a worktree group"
     }}));
@@ -753,8 +741,8 @@ fn m0_confirmation_required_no_escalation() {
 fn m1_input_pin_races_terminate_across_fresh_targets() {
     let _lock = crate::config::shared_test_env_lock();
     let rig = rig();
-    let a = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
-    let b = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
+    let a = hosted_target(&rig, vec![SERVER], launched_os(&rig));
+    let b = hosted_target(&rig, vec![SERVER], launched_os(&rig));
     herdr(&a).pin(Mutation::Input).unwrap();
     assert!(matches!(
         herdr(&b).termination_fence(),
@@ -886,7 +874,7 @@ mod service {
             let _switch = LiveTerminateSwitch::new();
             let _registry = herdr_registry::force_for_test(
                 HerdrRegistry::with_transport(endpoint(&rig.server), pane)
-                    .with_reads((off_where_dialled, os)),
+                    .with_reads((Ok(admitted_witness(rig)), os)),
             );
             let _node = crate::config::session_hosts::force_for_test(Some("mac-mini"), &[]);
             let db = TestPostgresDb::create().await;

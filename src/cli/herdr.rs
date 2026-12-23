@@ -174,7 +174,6 @@ pub(crate) async fn install_observation_hosts(
         candidate,
         &crate::config::session_hosts::approval_store::FileApprovalStore::runtime(),
         &crate::config::session_hosts::migration::PgRows(Some(pool)),
-        &crate::config::session_hosts::migration::ConsentHolds,
         true,
     )
     .await;

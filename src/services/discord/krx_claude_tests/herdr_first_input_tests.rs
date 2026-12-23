@@ -24,7 +24,7 @@ fn herdr_composer_refusal_keeps_real_owner_proof_and_wake_then_submits_once() {
     rig.run_provider(&context, false);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
         .enable_all()
         .build()
         .unwrap();

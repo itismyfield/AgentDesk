@@ -189,7 +189,7 @@ fn owner_outcome(cases: &[(Case, u64)]) {
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+            .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
             .enable_all()
             .build()
             .unwrap();
@@ -440,7 +440,7 @@ fn held_front_wakes_once_cleared(proven: bool) {
     readiness::test_support::daemon_restart(&logical);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
         .enable_all()
         .build()
         .unwrap();

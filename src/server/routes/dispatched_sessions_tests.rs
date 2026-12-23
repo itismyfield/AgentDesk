@@ -165,7 +165,7 @@ fn check_bound_herdr_output(owner_case: OutputOwnerCase) {
     let rig = HerdrRig::start();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
         .build()
         .unwrap();
     runtime.block_on(async {
@@ -178,7 +178,7 @@ fn check_bound_herdr_output(owner_case: OutputOwnerCase) {
         config.session_hosts.herdr.endpoints.insert(
             KEY.into(),
             EndpointConfig {
-                mode: EndpointMode::LegacyDedicated,
+                mode: EndpointMode::UserDefault,
                 execution_node: NODE.into(),
                 socket_path: rig.socket().to_owned(),
                 herdr_home: rig.socket().parent().unwrap().to_owned(),
@@ -461,7 +461,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
     let rig = Arc::new(HerdrRig::start());
     let events = root.join("binding-log");
     std::fs::create_dir_all(&events).unwrap();
-    let install = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let install = rig.thread_installer(NODE, KEY, SESSION);
     let prepare = move || {
         install();
         binding_events::set_test_root(Some(&events));
@@ -1266,12 +1266,7 @@ impl ExternalPane {
     fn start() -> Self {
         use crate::services::session_host::herdr_for_test::pane_probe::test_support::FakeOs;
         let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
-        let _registry = rig.registry_as_on_this_thread(
-            EXTERNAL_NODE,
-            "herdr.default",
-            std::path::Path::new("/adk/herdr.sock"),
-            "agentdesk",
-        );
+        let _registry = rig.registry_as_on_this_thread(EXTERNAL_NODE, "herdr.default", "agentdesk");
         rig.use_process_os_for_tests(Arc::new(FakeOs::launched(vec![
             "HOME=/home/operator".into(),
         ])));
@@ -1294,8 +1289,9 @@ impl ExternalPane {
             pid: 7,
             start,
         };
-        record.location.as_mut().unwrap().pane_id =
-            session_host::herdr_socket_rig_tests::PANE.into();
+        let location = record.location.as_mut().unwrap();
+        location.pane_id = session_host::herdr_socket_rig_tests::PANE.into();
+        location.socket_addr = self.rig.socket().display().to_string();
         record.expected = Some(self.rig.expected(&record.execution_nonce));
         if let HostedOwnership::ExternalOwned(adoption) = &mut record.ownership {
             adoption.server_identity = witness.identity_text();

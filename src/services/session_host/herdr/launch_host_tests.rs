@@ -1,6 +1,5 @@
 //! SocketHerdrLaunchHost against a scripted socket server that, like Herdr, answers one
 //! request per connection, and whose serving process a test can replace.
-use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -14,13 +13,9 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedLocation;
-use crate::services::session_host::herdr::observe::{
-    CANONICAL_CONFIG, ConfigRead, ServerProvenance, read_restore_resume_with,
-};
 use crate::services::session_host::herdr::provenance::{ProcessStart, StartIdentity};
 use crate::services::session_host::herdr::wire::LineJsonFraming;
-
-const HOME: &str = "/srv/herdr-home";
+use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
 
 #[test]
 fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
@@ -227,49 +222,6 @@ fn start_of(pid: u32) -> ProcessStart {
 }
 
 /// Every process is a bootstrapped server; the scripted socket carries the rest.
-pub struct Bootstrapped;
-
-impl ServerProvenance for Bootstrapped {
-    fn process_start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
-        Ok(start_of(pid))
-    }
-
-    fn process_env(&self, _pid: u32, key: &str) -> Result<Vec<String>, RestoreUnverified> {
-        let value = match key {
-            "HERDR_CONFIG_PATH" => format!("{HOME}/config.toml"),
-            _ => format!("{HOME}/xdg"),
-        };
-        Ok(vec![value])
-    }
-
-    fn read_config(&self, _path: &Path) -> Result<ConfigRead, RestoreUnverified> {
-        Ok(ConfigRead {
-            bytes: CANONICAL_CONFIG.to_vec(),
-            modified: SystemTime::UNIX_EPOCH,
-        })
-    }
-}
-
-thread_local! {
-    /// After this many real E7 readings on this thread, the next one reads as scripted.
-    static SCRIPTED_E7: RefCell<Option<(usize, RestoreResume)>> = const { RefCell::new(None) };
-}
-
-fn scripted_e7(transport: &HerdrSocketTransport, endpoint: &HerdrEndpoint) -> RestoreResume {
-    let scripted = SCRIPTED_E7.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        match slot.take() {
-            Some((0, reading)) => Some(reading),
-            Some((left, reading)) => {
-                *slot = Some((left - 1, reading));
-                None
-            }
-            None => None,
-        }
-    });
-    scripted.unwrap_or_else(|| read_restore_resume_with(transport, endpoint, &Bootstrapped))
-}
-
 /// The result for one request; it may replace the serving process as it answers.
 type Reply = Box<dyn Fn(&Value, &AtomicU32) -> Value + Send + Sync>;
 
@@ -421,17 +373,15 @@ pub fn launch_endpoint(server: &Server) -> HerdrLaunchEndpoint {
 
 /// A host whose connections name the server's current serving pid as their peer.
 pub fn launch_host(server: &Server) -> SocketHerdrLaunchHost {
-    let endpoint = HerdrEndpoint::new("mac-mini", "pilot", &server.path, "adk")
-        .unwrap()
-        .with_herdr_home(Path::new(HOME))
-        .unwrap();
+    let endpoint = HerdrEndpoint::new("mac-mini", "pilot", &server.path, "adk").unwrap();
     let config = HerdrSocketConfig {
         io_timeout: Duration::from_millis(500),
         ..HerdrSocketConfig::default()
     };
     let mut host = SocketHerdrLaunchHost::new(vec![endpoint], config);
-    host.read_restore = scripted_e7;
-    host.sources.clear();
+    policy_fixture(&mut host, &server.path, server.serving.clone(), |pid| {
+        start_of(pid).identity
+    });
     let (endpoint, transport) = host.endpoints.pop().unwrap();
     let serving = server.serving.clone();
     let transport = Arc::try_unwrap(transport)
@@ -442,6 +392,80 @@ pub fn launch_host(server: &Server) -> SocketHerdrLaunchHost {
         }));
     host.endpoints.push((endpoint, Arc::new(transport)));
     host
+}
+
+struct FixturePeer {
+    _root: tempfile::TempDir,
+    peer: super::super::policy::peer::PeerSnapshot,
+    serving: Arc<AtomicU32>,
+    start: fn(u32) -> StartIdentity,
+}
+impl PeerSource for FixturePeer {
+    fn snapshot(&self) -> Result<super::super::policy::peer::PeerSnapshot, Unverified> {
+        let mut peer = self.peer.clone();
+        peer.witness.pid = self.serving.load(Ordering::SeqCst);
+        peer.witness.start = (self.start)(peer.witness.pid);
+        Ok(peer)
+    }
+}
+struct FixtureChecker;
+#[async_trait::async_trait]
+impl super::super::policy::ConfigChecker for FixtureChecker {
+    async fn check(&self, _: &super::super::policy::peer::PeerSnapshot) -> Result<(), Unverified> {
+        Ok(())
+    }
+}
+pub(super) fn policy_fixture(
+    host: &mut SocketHerdrLaunchHost,
+    socket: &Path,
+    serving: Arc<AtomicU32>,
+    start: fn(u32) -> StartIdentity,
+) {
+    use super::super::policy::{file, peer::PeerSnapshot};
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config.toml");
+    std::fs::write(&config, CANONICAL_CONFIG).unwrap();
+    let image = file::read(&config).unwrap().token;
+    host.sources = vec![Arc::new(FixturePeer {
+        peer: PeerSnapshot {
+            witness: ServerWitness {
+                socket: socket.to_path_buf(),
+                pid: 7,
+                start: start(7),
+            },
+            started: SystemTime::now(),
+            home: root.path().into(),
+            config: config.clone(),
+            checker: config,
+            image,
+            socket_dir: file::directory_identity(socket.parent().unwrap()).unwrap(),
+        },
+        _root: root,
+        serving,
+        start,
+    })];
+    host.checker = Some(Arc::new(FixtureChecker));
+}
+
+pub fn fixture_create_permit(
+    host: &SocketHerdrLaunchHost,
+    endpoint: &HerdrLaunchEndpoint,
+) -> CreatePermit {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let proof = host.observe_policy(endpoint).await.unwrap();
+                        CreatePermit::new(endpoint.clone(), proof).unwrap()
+                    })
+            })
+            .join()
+            .unwrap()
+    })
 }
 
 pub fn workdir() -> (tempfile::TempDir, PathBuf) {
@@ -480,17 +504,17 @@ fn verified_request(
     server: &Server,
     host: &SocketHerdrLaunchHost,
     cwd: &Path,
-) -> HerdrCreateRequest {
+) -> UserDefaultCreateRequest {
     let endpoint = launch_endpoint(server);
-    let reading = host.restore_resume(&endpoint);
-    HerdrCreateRequest {
+    let permit = fixture_create_permit(host, &endpoint);
+    UserDefaultCreateRequest {
         placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint,
         label: "AgentDesk-claude-x".into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: cwd.to_path_buf(),
         command: "bash /run/launch.sh".into(),
-        restore_off_witness: reading.admitted_witness().expect("E7 off"),
+        permit,
     }
 }
 
@@ -501,15 +525,13 @@ fn unconfirmed_pane(outcome: &HerdrCreateOutcome) -> Option<&str> {
     }
 }
 
-// Once the pane exists, a replaced server, a lost or foreign E7 reading, or another cwd
-// withholds the command and keeps the pane; nothing is created on a replaced server.
 #[test]
 fn socket_launch_types_nothing_into_a_replaced_server_and_keeps_the_pane() {
     let (_dir, cwd) = workdir();
     let replace = |serving: &AtomicU32| serving.store(8, Ordering::SeqCst);
     let server = serve(created_then(cwd.display().to_string(), replace));
     let host = launch_host(&server);
-    let outcome = host.create(&verified_request(&server, &host, &cwd));
+    let outcome = host.create_user_default(&verified_request(&server, &host, &cwd));
     assert_eq!(unconfirmed_pane(&outcome), Some("w1:p1"), "{outcome:?}");
     assert_eq!(
         server.request("pane.send_input"),
@@ -517,38 +539,9 @@ fn socket_launch_types_nothing_into_a_replaced_server_and_keeps_the_pane() {
         "replaced after create"
     );
 
-    let foreign = |server: &Server| RestoreResume::Off {
-        witness: ServerWitness {
-            socket: server.path.clone(),
-            pid: 8,
-            start: start_of(8).identity,
-        },
-    };
-    let lost = |_: &Server| RestoreResume::Unverified(RestoreUnverified::ConfigChangedSinceStart);
-    for (reading, why) in [
-        (
-            foreign as fn(&Server) -> RestoreResume,
-            "E7 names another server",
-        ),
-        (lost, "config changed after create"),
-    ] {
-        let server = serve(created(cwd.display().to_string()));
-        let host = launch_host(&server);
-        let request = verified_request(&server, &host, &cwd);
-        SCRIPTED_E7.with(|slot| *slot.borrow_mut() = Some((1, reading(&server))));
-        let outcome = host.create(&request);
-        SCRIPTED_E7.with(|slot| *slot.borrow_mut() = None);
-        assert_eq!(
-            unconfirmed_pane(&outcome),
-            Some("w1:p1"),
-            "{why}: {outcome:?}"
-        );
-        assert_eq!(server.request("pane.send_input"), None, "{why}");
-    }
-
     let server = serve(created("/Users/elsewhere".into()));
     let host = launch_host(&server);
-    let outcome = host.create(&verified_request(&server, &host, &cwd));
+    let outcome = host.create_user_default(&verified_request(&server, &host, &cwd));
     assert_eq!(unconfirmed_pane(&outcome), Some("w1:p1"), "{outcome:?}");
     assert_eq!(server.request("pane.send_input"), None, "opened elsewhere");
 
@@ -557,7 +550,7 @@ fn socket_launch_types_nothing_into_a_replaced_server_and_keeps_the_pane() {
     let request = verified_request(&server, &host, &cwd);
     server.serving.store(8, Ordering::SeqCst);
     assert!(matches!(
-        host.create(&request),
+        host.create_user_default(&request),
         HerdrCreateOutcome::NotSent(_)
     ));
     assert_eq!(
@@ -567,25 +560,13 @@ fn socket_launch_types_nothing_into_a_replaced_server_and_keeps_the_pane() {
     );
 }
 
-// An unknown endpoint or a request that fails the local checks reaches no server.
-// A readable pong of another protocol is an unsupported server at E7 and in the user-default
-// probe, and the probe names what that socket answered last rather than an earlier pong.
 #[tokio::test]
 async fn a_pong_of_another_protocol_is_unsupported_at_both_gates_and_named_in_the_probe() {
     use crate::services::session_host::herdr::policy::diagnostics;
     let server = serve(Box::new(|_, _| json!({"type": "ok"})));
-    let host = launch_host(&server);
-    let (endpoint, transport) = &host.endpoints[0];
-    let e7 = || read_restore_resume_with(transport.as_ref(), endpoint, &Bootstrapped);
-    assert!(matches!(e7(), RestoreResume::Off { .. }));
     for protocol in [23, 21] {
         *server.pong.lock().unwrap() =
             json!({"type": "pong", "version": "0.9.5", "protocol": protocol});
-        assert_eq!(
-            e7(),
-            RestoreResume::Unverified(RestoreUnverified::VersionNotVerified),
-            "{protocol}"
-        );
         let probe = diagnostics::probe(&server.path, Default::default())
             .await
             .unwrap();
@@ -644,10 +625,7 @@ fn launch_evidence_waits_for_unreported_foreground_to_be_listed() {
         provider: "claude".into(),
         execution_nonce: NONCE.into(),
         launched_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
-        witness: host
-            .restore_resume(&launch_endpoint(&server))
-            .admitted_witness()
-            .unwrap(),
+        witness: host.current_witness(&launch_endpoint(&server)).unwrap(),
     };
     assert_eq!(
         host.launch_evidence(&probe)
@@ -696,7 +674,7 @@ async fn a_recorded_relay_is_evidence_for_its_pane_and_is_never_a_lone_shell() {
     let mut host = launch_host(&server);
     host.os = Box::new(HostOs);
     host.provider_window = Duration::ZERO;
-    let witness = host.restore_resume(&endpoint).admitted_witness().unwrap();
+    let witness = host.current_witness(&endpoint).unwrap();
     let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
         provider: "antigravity".into(),
         logical_key: "AgentDesk-antigravity-evidence".into(),
@@ -802,28 +780,6 @@ async fn a_recorded_relay_is_evidence_for_its_pane_and_is_never_a_lone_shell() {
 #[path = "launch_policy_tests.rs"]
 mod policy;
 
-struct InstanceBootstrapped;
-
-impl ServerProvenance for InstanceBootstrapped {
-    fn process_start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
-        Bootstrapped.process_start(pid)
-    }
-
-    fn process_env(&self, _pid: u32, key: &str) -> Result<Vec<String>, RestoreUnverified> {
-        let instance = crate::config::test_instance::current().unwrap().unwrap();
-        let path = instance.herdr.home.join(match key {
-            "HERDR_CONFIG_PATH" => "config.toml",
-            "XDG_CONFIG_HOME" => "xdg",
-            _ => return Err(RestoreUnverified::NotBootstrapped),
-        });
-        Ok(vec![path.display().to_string()])
-    }
-
-    fn read_config(&self, path: &Path) -> Result<ConfigRead, RestoreUnverified> {
-        Bootstrapped.read_config(path)
-    }
-}
-
 fn instance_launch(server: &Server) -> HerdrLaunchEndpoint {
     let instance = crate::config::test_instance::current().unwrap().unwrap();
     HerdrLaunchEndpoint {
@@ -842,8 +798,6 @@ fn instance_host(server: &Server, process_reads: Arc<AtomicU32>) -> SocketHerdrL
         &server.path,
         &instance.herdr.session,
     )
-    .unwrap()
-    .with_herdr_home(&instance.herdr.home)
     .unwrap();
     let mut host = SocketHerdrLaunchHost::new(
         vec![endpoint],
@@ -852,9 +806,9 @@ fn instance_host(server: &Server, process_reads: Arc<AtomicU32>) -> SocketHerdrL
             ..HerdrSocketConfig::default()
         },
     );
-    host.read_restore =
-        |transport, endpoint| read_restore_resume_with(transport, endpoint, &InstanceBootstrapped);
-    host.sources.clear();
+    policy_fixture(&mut host, &server.path, server.serving.clone(), |pid| {
+        start_of(pid).identity
+    });
     let (endpoint, transport) = host.endpoints.pop().unwrap();
     let serving = server.serving.clone();
     let transport = Arc::try_unwrap(transport)
@@ -990,9 +944,8 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         let host = instance_host(&server, process_reads.clone());
         let endpoint = instance_launch(&server);
         let witness = host
-            .restore_resume(&endpoint)
-            .admitted_witness()
-            .expect("owned E7 off");
+            .current_witness(&endpoint)
+            .expect("owned server witness");
         let before = server.methods();
         let call = host.call(HerdrRequest::PaneSendInput {
             pane_id: "unowned:pane".into(),
@@ -1016,26 +969,26 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
             Err(contract::HerdrTransportError::NotSent(_))
         ));
         assert_eq!(server.methods(), before, "unjournaled workspace issued RPC");
-        let request = HerdrCreateRequest {
+        let request = UserDefaultCreateRequest {
             placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
             endpoint: endpoint.clone(),
             label: label.clone(),
             nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd: cwd.clone(),
             command: "bash /run/launch.sh".into(),
-            restore_off_witness: witness.clone(),
+            permit: fixture_create_permit(&host, &endpoint),
         };
         let guard = test_instance::begin_herdr_create(&endpoint, &witness, &label, &cwd)
             .unwrap()
             .unwrap();
         assert_eq!(
-            host.create(&request),
+            host.create_user_default(&request),
             HerdrCreateOutcome::NotSent("test instance host declaration rejected".into())
         );
         assert_eq!(server.methods(), before, "contended create issued RPC");
         drop(guard);
         assert_eq!(
-            host.create(&request),
+            host.create_user_default(&request),
             HerdrCreateOutcome::Created {
                 pane_id: "w1:p1".into()
             }
@@ -1151,11 +1104,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         );
         let reads = Arc::new(AtomicU32::new(0));
         let host = instance_host(&server, reads.clone());
-        assert!(
-            host.restore_resume(&instance_launch(&server))
-                .admitted_witness()
-                .is_none()
-        );
+        assert!(host.current_witness(&instance_launch(&server)).is_err());
         let snapshot = host.call(HerdrRequest::SessionSnapshot {});
         let transport = &host.endpoint(&instance_launch(&server)).unwrap().1;
         assert!(matches!(
@@ -1188,11 +1137,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         };
         let reads = Arc::new(AtomicU32::new(0));
         let host = instance_host(&server, reads.clone());
-        assert!(
-            host.restore_resume(&instance_launch(&server))
-                .admitted_witness()
-                .is_none()
-        );
+        assert!(host.current_witness(&instance_launch(&server)).is_err());
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock,
@@ -1226,17 +1171,20 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         );
         let host = instance_host(&server, Arc::new(AtomicU32::new(0)));
         let endpoint = instance_launch(&server);
-        let witness = host.restore_resume(&endpoint).admitted_witness().unwrap();
-        let request = HerdrCreateRequest {
+        let witness = host.current_witness(&endpoint).unwrap();
+        let request = UserDefaultCreateRequest {
             placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
-            endpoint,
+            endpoint: endpoint.clone(),
             label,
             nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd,
             command: "bash /run/launch.sh".into(),
-            restore_off_witness: witness,
+            permit: fixture_create_permit(&host, &endpoint),
         };
-        assert_eq!(unconfirmed_pane(&host.create(&request)), Some("w2:p2"));
+        assert_eq!(
+            unconfirmed_pane(&host.create_user_default(&request)),
+            Some("w2:p2")
+        );
         assert_eq!(
             server.request("pane.send_input"),
             None,
