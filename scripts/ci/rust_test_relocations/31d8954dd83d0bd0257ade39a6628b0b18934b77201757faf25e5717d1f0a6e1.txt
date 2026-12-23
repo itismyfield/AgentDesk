@@ -1,0 +1,1 @@
+agentdesk src/services/discord/commands/inspect/tests.rs services::discord::commands::inspect::tests::an_earlier_builds_unsent_row_becomes_its_removal_receipt_pg agentdesk src/services/discord/commands/control/clear_persist_failure_tests.rs services::discord::commands::control::clear_persist_failure_tests::an_earlier_builds_unsent_row_becomes_its_removal_receipt_pg

@@ -1025,12 +1025,12 @@ host_parity:
     evidence: '`src/services/discord/commands/diagnostics/reports.rs:37,131,208,291,391`, `src/services/discord/commands/diagnostics/session_details.rs:3`,
       `src/services/discord/commands/skill.rs:148,158,168`. stop/clear와 경합한 화면은 현재 locator의 결과로만 표시'
   - feature_id: null
-    scope: '`/queue`·`/adk inspect` 및 공통 목록'
+    scope: '`/queue` 및 공통 목록'
     tmux: 공통 queue·inflight/leases·metadata 조회
-    herdr: 공통 queue·이벤트/metadata. 진단의 host label/capture는 위 행
+    herdr: 공통 queue·inflight/leases·metadata 조회
     verdict: 같음
     owner: '공통 보고의 데이터 계약. #8120 실기'
-    evidence: '`src/services/discord/commands/diagnostics/reports.rs:523,752`, `src/services/discord/commands/inspect/mod.rs:61,67`,
+    evidence: '`src/services/discord/commands/diagnostics/reports.rs:523,752`,
       `src/server/routes/domains/runtime.rs:106,108,145`. clear/stop/boot 후 목록은 같은 store/state 사용'
   - feature_id: null
     scope: API `/agents/{id}/turn`·diag·세션 `/output`·`agentdesk diag`
