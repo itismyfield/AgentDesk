@@ -385,11 +385,78 @@ mod tests {
             );
             assert!(TrustMenu::read(&pane).is_some());
             assert!(TrustMenu::read(&pane.replace("❯ No", "1. Another option\n❯ No")).is_none());
-            if path == &worktree {
-                let wrapped = pane.replace("worktrees/topic", "worktre\n es/topic");
-                assert_eq!(detect_claude_startup_dialog(&wrapped), Some(dialog));
-                assert!(TrustMenu::read(&wrapped).is_some());
-            }
+        }
+    }
+
+    #[test]
+    fn narrow_trust_captures_use_the_displayed_repository_not_the_worktree() {
+        let repository = "/private/tmp/claude-501/s/158628696381/scratchpad/mainrepo01";
+        let scratchpad = Path::new(repository).parent().unwrap();
+        let worktree = scratchpad.join("wt-claude-adk-20260708");
+        let expected = ClaudeStartupDialog::WorkspaceTrust {
+            workspace: repository.to_owned(),
+        };
+        for pane in [
+            "
+───────────────────────────────────────────
+ Trust this repository?
+
+ │ /private/tmp/claude-501/s/158628696381/
+ │ scratchpad/mainrepo01
+ │ Opened from
+ │ /private/tmp/claude-501/s/158628696381/
+ │ scratchpad/wt-claude-adk-20260708
+
+ Files here can run code without asking.
+ Learn more
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+            "
+────────────────────────────────────────────────────────────
+ Trust this repository?
+
+ │ /private/tmp/claude-501/s/158628696381/scratchpad/mainre
+ │ po01
+ │ Opened from /private/tmp/claude-501/s/158628696381/scrat
+ │ chpad/wt-claude-adk-20260708
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+            "
+────────────────────────────────────────────────────────────────────────────
+ Trust this repository?
+
+ │ /private/tmp/claude-501/s/158628696381/scratchpad/mainrepo01
+ │ Opened from
+ │ /private/tmp/claude-501/s/158628696381/scratchpad/wt-claude-adk-20260708
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+        ] {
+            let dialog = detect_claude_startup_dialog(pane).expect("captured trust dialog");
+            assert_eq!(dialog, expected);
+            assert_eq!(
+                plan_startup_dialog_response_with_home(&dialog, Some(&worktree)),
+                StartupDialogPlan::FailUntrustedWorkspace {
+                    workspace: repository.to_owned(),
+                }
+            );
+            #[cfg(unix)]
+            assert_eq!(
+                plan_startup_dialog_response_with_home(&dialog, Some(scratchpad)),
+                StartupDialogPlan::ConfirmWorkspaceTrust
+            );
         }
     }
 
