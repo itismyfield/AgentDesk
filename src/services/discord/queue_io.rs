@@ -66,7 +66,7 @@ async fn waiting_native_owner(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<Option<std::sync::Arc<super::native_owners::ChannelOwner>>, String> {
-    if *provider != ProviderKind::Claude {
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return Ok(None);
     }
     let owners = shared.restart.native_channel_owners.get();
@@ -80,6 +80,26 @@ async fn waiting_native_owner(
         .channel(channel.get())
         .await
         .map(Some)
+}
+
+#[cfg(unix)]
+async fn release_waiting_front(
+    mailbox: &ChannelMailboxHandle,
+    store: Option<&mut crate::services::turn_orchestrator::native_settlement::ChannelStore>,
+    selected: Option<u64>,
+) -> Result<(), String> {
+    let Some(store) = store else {
+        return mailbox
+            .v2_request(move |slot| match slot.as_mut() {
+                Some(owner) => owner.release_cancelled(selected),
+                None => Ok(()),
+            })
+            .await;
+    };
+    store
+        .revoke_waiting_reservation(mailbox, selected)
+        .await
+        .map_err(|error| format!("{error:?}"))
 }
 
 fn settle_cancelled(
@@ -148,24 +168,19 @@ pub async fn cancel_queued_with_audit(
             Some(owner) => Some(owner.lock().await),
             None => None,
         };
-        if let Some(store) = store.as_mut() {
-            let selected = match target {
-                QueuedCancelTarget::FirstMatch(id) | QueuedCancelTarget::SingleSelection(id) => {
-                    Some(id.get())
-                }
-                QueuedCancelTarget::Origin(origin) => {
-                    let reserved = mailbox.v2_request(move |slot| {
-                        Ok(slot.as_ref().and_then(|owner| owner.message_of(&origin, 0)))
-                    });
-                    reserved.await?
-                }
-            };
-            if selected.is_some() {
-                store
-                    .revoke_waiting_reservation(&mailbox, selected)
-                    .await
-                    .map_err(|error| format!("{error:?}"))?;
+        let selected = match target {
+            QueuedCancelTarget::FirstMatch(id) | QueuedCancelTarget::SingleSelection(id) => {
+                Some(id.get())
             }
+            QueuedCancelTarget::Origin(origin) => {
+                let reserved = mailbox.v2_request(move |slot| {
+                    Ok(slot.as_ref().and_then(|owner| owner.message_of(&origin, 0)))
+                });
+                reserved.await?
+            }
+        };
+        if selected.is_some() {
+            release_waiting_front(&mailbox, store.as_deref_mut(), selected).await?;
         }
         Ok::<_, String>(cancel.await)
     }
@@ -280,12 +295,7 @@ pub async fn mailbox_cancel_all_waiting(
             Some(owner) => Some(owner.lock().await),
             None => None,
         };
-        if let Some(store) = store.as_mut() {
-            store
-                .revoke_waiting_reservation(&mailbox, None)
-                .await
-                .map_err(|error| format!("{error:?}"))?;
-        }
+        release_waiting_front(&mailbox, store.as_deref_mut(), None).await?;
         clear.await
     }
     .await;
