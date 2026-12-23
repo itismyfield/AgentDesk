@@ -487,7 +487,7 @@ impl World {
         let input = Source::Dashboard {
             idempotency_key: None,
         };
-        let said = admit(pool, &request, (1, input), Some(ordinal), "").await;
+        let said = admit(pool, &request, (1, input), Some(&[ordinal]), "").await;
         said.unwrap()
     }
 

@@ -6,8 +6,11 @@ use uuid::Uuid;
 use super::requests::{Image, Lifecycle, lifecycle};
 
 #[derive(Clone, Debug, serde::Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionSelection"))]
 pub struct Selection {
-    pub ordinal: i16,
+    ordinal: Option<i16>,
+    pub ordinals: Vec<i16>,
     label: Option<String>,
     selected_at: DateTime<Utc>,
     selected_by: String,
@@ -20,11 +23,12 @@ pub struct Chosen(pub Option<Selection>);
 
 impl<'r> FromRow<'r, PgRow> for Chosen {
     fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
-        let Some(ordinal) = row.try_get("selected_ordinal")? else {
+        let Some(ordinals) = row.try_get("selected_ordinals")? else {
             return Ok(Self(None));
         };
         Ok(Self(Some(Selection {
-            ordinal,
+            ordinal: row.try_get("selected_ordinal")?,
+            ordinals,
             label: row.try_get("selected_label")?,
             selected_at: row.try_get("selected_at")?,
             selected_by: row.try_get("selected_by")?,
@@ -34,6 +38,8 @@ impl<'r> FromRow<'r, PgRow> for Chosen {
 }
 
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionDiscordPost"))]
 struct DiscordPost {
     publication: String,
     thread_id: Option<String>,
@@ -41,6 +47,8 @@ struct DiscordPost {
 }
 
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionOpinion"))]
 pub struct Opinion {
     event_id: Uuid,
     source: String,
@@ -49,7 +57,20 @@ pub struct Opinion {
     delivery: Option<String>,
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+struct DecisionOption {
+    ordinal: i16,
+    label: String,
+    key: Option<String>,
+    detail: String,
+    recommendation_percent: Option<i16>,
+    recommended: bool,
+}
+
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionEntry"))]
 pub struct Entry {
     pub request_id: Uuid,
     #[serde(rename = "ref")]
@@ -58,12 +79,15 @@ pub struct Entry {
     context: String,
     agent_id: String,
     record_only: bool,
+    multiple: bool,
     pub created_at: DateTime<Utc>,
     pub lifecycle: Lifecycle,
     selectable: bool,
     not_selectable_reason: Option<String>,
-    options: serde_json::Value,
+    #[sqlx(json)]
+    options: Vec<DecisionOption>,
     #[sqlx(flatten)]
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<Selection>"))]
     pub selection: Chosen,
     delivery: Option<String>,
     delivery_detail: Option<String>,
@@ -76,13 +100,14 @@ pub struct Entry {
     discord: DiscordPost,
     #[sqlx(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     opinions: Option<Vec<Opinion>>,
 }
 
 const ENTRIES: &str = concat!(
     "SELECT q.*, q.not_selectable_reason IS NULL AS selectable FROM (
          SELECT r.request_id, r.request_ref, r.title, r.context, r.requester_agent_id AS agent_id,
-                r.record_only, r.created_at, r.images, r.conclusion, r.closed_at, ",
+                r.record_only, r.multiple, r.created_at, r.images, r.conclusion, r.closed_at, ",
     lifecycle!(),
     ",
                 CASE WHEN s.event_id IS NOT NULL THEN 'already_selected'
@@ -91,13 +116,15 @@ const ENTRIES: &str = concat!(
                      END AS not_selectable_reason,
                 (SELECT COALESCE(jsonb_agg(jsonb_build_object(
                             'ordinal', o.ordinal, 'label', o.label, 'key', o.option_key,
-                            'detail', o.detail, 'recommendation_percent', o.recommendation_percent)
+                            'detail', o.detail, 'recommendation_percent', o.recommendation_percent,
+                            'recommended', o.recommended)
                             ORDER BY o.ordinal), '[]')
                  FROM decision_options o WHERE o.request_id = r.request_id) AS options,
-                s.option_ordinal AS selected_ordinal, s.created_at AS selected_at,
+                CASE WHEN NOT r.multiple THEN s.option_ordinals[1] END AS selected_ordinal,
+                s.option_ordinals AS selected_ordinals, s.created_at AS selected_at,
                 s.actor_user_id AS selected_by, s.source AS selected_source,
-                (SELECT o.label FROM decision_options o
-                 WHERE o.request_id = r.request_id AND o.ordinal = s.option_ordinal)
+                (SELECT string_agg(o.label, ', ' ORDER BY o.ordinal) FROM decision_options o
+                 WHERE o.request_id = r.request_id AND o.ordinal = ANY(s.option_ordinals))
                     AS selected_label,
                 a.state AS delivery, a.detail AS delivery_detail,
                 (SELECT COUNT(*) FROM decision_input_events o

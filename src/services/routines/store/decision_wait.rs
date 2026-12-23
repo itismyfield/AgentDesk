@@ -52,7 +52,7 @@ impl RoutineStore {
     ) -> Result<bool> {
         let request_ref = format!("routine:{run_id}");
         let title = ask.title.trim();
-        let options = decision_options::stored_options(&ask.options).map_err(Error::msg)?;
+        let options = decision_options::stored_options(&ask.options, false).map_err(Error::msg)?;
         if !decision_options::fits([title, &ask.context, agent_id, &request_ref], &ask.options) {
             return Err(anyhow!("decision_post_too_long"));
         }
@@ -78,6 +78,7 @@ impl RoutineStore {
             images: &[],
             uploads: &[],
             options: &options,
+            multiple: false,
             record_only: true,
             expires_at: Some(ask.expires_at),
             campaign_wait: None,

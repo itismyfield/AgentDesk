@@ -179,6 +179,14 @@ class PrNextestTest(Fixture):
         self.assertEqual(record["full_failure_ids"], [])
         self.assertEqual(record["scope_miss_ids"], [])
 
+    def test_unsuccessful_planned_scope_cannot_pass_with_complete_artifacts(self):
+        self.worker_artifacts(self.pr_plan())
+        for outcome in ("failure", "cancelled", "skipped"):
+            with self.subTest(scope=outcome):
+                rc, record = self.observe(outcome, "success")
+                self.assertEqual((rc, record["scope_state"], record["full_state"]), (1, "incomplete", "incomplete"))
+                self.assertEqual(json.loads((self.dir / "verdict.json").read_text())["verdict"], "fail")
+
     def test_full_final_failure_is_a_scope_miss_and_keeps_audit_red(self):
         plan = self.pr_plan()
         failed = self.worker_tests(plan, 2)[0]
