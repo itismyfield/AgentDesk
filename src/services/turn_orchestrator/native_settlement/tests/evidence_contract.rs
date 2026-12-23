@@ -9,8 +9,12 @@ use crate::services::tui_o::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef;
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem,
+    queued_head::v2_types::AttemptRef,
+};
 use fixtures::{NS, Root, native as open_native, owned_root, reserve_sources};
+use poise::serenity_prelude::ChannelId;
 
 pub(super) mod fixtures {
     use super::super::*;
@@ -716,6 +720,221 @@ async fn a_proven_unsent_input_is_delivered_once_after_compaction() {
         settle_and_compact(&mut store, "retry", 2);
         let again = press(&root, &mut store, "again", sources).await;
         assert_eq!(again, (0, Err(Refused(BelowFloor))), "{channel}");
+    }
+}
+
+async fn queue(root: &Root, channel: u64, items: serde_json::Value) -> ChannelMailboxHandle {
+    let mailbox = ChannelMailboxRegistry::default().handle(ChannelId::new(channel));
+    let path = root.1.join(format!("runtime/queue-{channel}.json"));
+    mailbox.v2_adopt(path, NS.into()).await.unwrap();
+    queue_more(&mailbox, items).await;
+    mailbox
+}
+
+async fn queue_more(mailbox: &ChannelMailboxHandle, items: serde_json::Value) {
+    let items: Vec<PendingQueueItem> = serde_json::from_value(items).unwrap();
+    let queued = mailbox.v2_request(move |slot| {
+        let owner = slot.as_mut().unwrap();
+        for item in &items {
+            assert!(owner.enqueue(item)?, "{} was refused", item.message_id);
+        }
+        Ok(())
+    });
+    queued.await.unwrap();
+}
+
+fn queued(channel: u64, sources: &[u64], uploads: &[&str]) -> serde_json::Value {
+    let text = |id: &u64| format!("input {id}");
+    let segments: Vec<_> = (sources.iter())
+        .map(|id| json!({"message_id":id,"text":text(id)}))
+        .collect();
+    let generations: Vec<_> = (sources.iter())
+        .map(|id| json!({"message_id":id,"queued_generation":5}))
+        .collect();
+    let text = sources.iter().map(text).collect::<Vec<_>>().join("\n");
+    json!({"author_id":7,"message_id":sources[0],"channel_id":channel,"text":text,
+        "queued_generation":5,"source_message_ids":sources,"source_text_segments":segments,
+        "source_message_queued_generations":generations,"pending_uploads":uploads})
+}
+
+async fn reserve_queued(
+    mailbox: &ChannelMailboxHandle,
+    nonce: &'static str,
+) -> (AttemptRef, PendingQueueItem) {
+    let reserved = mailbox.v2_request(move |slot| {
+        let owner = slot.as_mut().unwrap();
+        let items = owner.snapshot.items.clone();
+        let frame = (items.iter().map(|i| i.text.as_str())).collect::<Vec<_>>();
+        let frame = frame.join("\n\n");
+        let attempt = json!({"nonce":nonce,"provider":"claude","source":{"kind":"pre_source"},
+            "target":{"host":"herdr","owner":format!("answered-{:?}", items[0].channel_id),"root":"/test","execution_nonce":"run"}});
+        let attribution = json!({"native_intent":{"Primary":{
+            "user_message_id":items[0].message_id,"turn_nonce":"turn","generation":91}}});
+        let payload = json!({"frame":frame,"digest":hex::encode(Sha256::digest(frame.as_bytes())),
+            "attribution":attribution,"followers":items[1..].to_vec()});
+        let key = owner.reserve(
+            serde_json::from_value(attempt).unwrap(),
+            serde_json::from_value(payload).unwrap(),
+        )?;
+        Ok((key, items[0].clone()))
+    });
+    reserved.await.unwrap()
+}
+
+async fn on_queue(mailbox: &ChannelMailboxHandle) -> serde_json::Value {
+    let read = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
+    read.await.unwrap()
+}
+
+#[tokio::test]
+async fn an_answered_original_leaves_the_front_and_the_rest_is_delivered_once() {
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let cases: [(u64, &'static [u64], &[&str], u64, &[u64]); 3] = [
+        (905431, &[42], &[], 43, &[42]),
+        (905432, &[43], &[], 42, &[43]),
+        (905433, &[42], &["upload"], 44, &[42, 43]),
+    ];
+    for (channel, answered, uploads, front, ended) in cases {
+        let mut store = open_native(&root, channel);
+        let sent = press(&root, &mut store, "old", answered).await;
+        assert_eq!(sent, (1, Ok(())));
+        let items = json!([
+            queued(channel, &[42, 43], uploads),
+            queued(channel, &[44], &[])
+        ]);
+        let mailbox = queue(&root, channel, items).await;
+        let (key, item) = reserve_queued(&mailbox, "merged").await;
+        let refused = store.prepare_first_key(&mailbox, &key, &item, 10).await;
+        assert_eq!(refused.err(), Some(Refused(KeyAlreadyIssued)), "{channel}");
+
+        let left = on_queue(&mailbox).await;
+        assert!(left["head_injection"].is_null(), "{channel}: {left}");
+        assert_eq!(left["items"][0]["message_id"], front, "{channel}");
+        let [notice] = left["retained_inputs"].as_array().unwrap().as_slice() else {
+            panic!("{channel}: one notice for the answered original: {left}")
+        };
+        assert_eq!(
+            notice["input"]["original"]["source_message_ids"],
+            json!(ended)
+        );
+        assert_eq!(notice["notice"]["enqueued"], false);
+
+        let (key, item) = reserve_queued(&mailbox, "rest").await;
+        let (id, permit) = (store.prepare_first_key(&mailbox, &key, &item, 11).await).unwrap();
+        drop(permit);
+        let attempt = store.settlement().attempt(&id).unwrap();
+        let sent: Vec<_> = (attempt.attribution.as_ref().unwrap().members())
+            .map(|member| member.primary)
+            .collect();
+        let rest = if front == 44 {
+            vec![44]
+        } else {
+            vec![front, 44]
+        };
+        assert_eq!(sent, rest, "{channel}");
+    }
+}
+
+const DAY: u64 = 86_400_000;
+
+async fn deliver(
+    store: &mut ChannelStore,
+    mailbox: &ChannelMailboxHandle,
+    (nonce, ordinal, now): (&'static str, u64, u64),
+    id: u64,
+) {
+    let tick = mailbox.v2_request(move |slot| slot.as_mut().unwrap().tick(now));
+    tick.await.unwrap();
+    let items = json!([queued(store.settlement().channel(), &[id], &[])]);
+    queue_more(mailbox, items).await;
+    let (key, item) = reserve_queued(mailbox, nonce).await;
+    let prepared = store.prepare_first_key(mailbox, &key, &item, now).await;
+    let (attempt, permit) = prepared.unwrap_or_else(|error| panic!("{nonce}: {error:?}"));
+    drop(permit);
+    store.authorize_first_key(&attempt).await.unwrap();
+    let settled = mailbox.v2_request(move |slot| slot.as_mut().unwrap().settle(&key, true, now));
+    settled.await.unwrap();
+    settle_and_compact(store, nonce, ordinal);
+}
+
+#[tokio::test]
+async fn an_automatic_input_is_admitted_again_only_after_its_day_closed() {
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let mut store = compacting(&root, 905434);
+    let mailbox = queue(&root, 905434, json!([])).await;
+    deliver(&mut store, &mailbox, ("first", 1, 0), AUTOMATIC).await;
+    deliver(&mut store, &mailbox, ("person", 2, DAY - 1), PERSON).await;
+    queue_more(&mailbox, json!([queued(905434, &[AUTOMATIC], &[])])).await;
+    let (key, item) = reserve_queued(&mailbox, "replay").await;
+    let replayed = store
+        .prepare_first_key(&mailbox, &key, &item, DAY - 1)
+        .await;
+    assert_eq!(replayed.err(), Some(Refused(BelowFloor)));
+    let told = key.identity.clone();
+    let told =
+        mailbox.v2_request(move |slot| slot.as_mut().unwrap().attemptless_notice_enqueued(told));
+    told.await.unwrap();
+    deliver(&mut store, &mailbox, ("later", 3, DAY), PERSON + 1).await;
+    deliver(&mut store, &mailbox, ("again", 4, DAY), AUTOMATIC).await;
+}
+
+static OLD: [u64; 400] = {
+    let mut ids = [AUTOMATIC; 400];
+    let mut at = 0;
+    while at < ids.len() {
+        ids[at] += at as u64;
+        at += 1;
+    }
+    ids
+};
+
+#[tokio::test]
+async fn a_boot_over_budget_forgets_old_automatic_inputs_and_admits_a_person() {
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    for (channel, held) in [(905435, false), (905436, true)] {
+        let mut store = compacting(&root, channel);
+        let sent = press(&root, &mut store, "old", &OLD).await;
+        assert_eq!(sent, (1, Ok(())));
+        settle_and_compact(&mut store, "old", 1);
+        drop(store);
+        let file = fixtures::path(&root, channel);
+        let stored = || -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap()
+        };
+        let old = || {
+            let state = stored();
+            let ids = state.pointer("/state/controls/exact_queued_cancel");
+            ids.and_then(|ids| ids.as_array()).map_or(0, Vec::len)
+        };
+        assert_eq!(old(), OLD.len());
+
+        let budget = Budget {
+            debt_bytes: 6 << 10,
+            ..Budget::default()
+        };
+        let mut store = ChannelStore::open(&root.0, &root.1, NS, channel, budget).unwrap();
+        assert!(!fixtures::drain(&file).is_null());
+        let kept = if held { &OLD[..] } else { &OLD[..0] };
+        let items = match held {
+            true => json!([queued(channel, kept, &[])]),
+            false => json!([]),
+        };
+        let mailbox = queue(&root, channel, items).await;
+        store.recover_no_first_keys(&mailbox).await.unwrap();
+        assert_eq!(old(), kept.len(), "{channel}");
+        assert_eq!(fixtures::drain(&file).is_null(), !held, "{channel}");
+        if held {
+            let refused = press(&root, &mut store, "person", &[PERSON]).await;
+            assert_eq!(refused, (0, Err(Refused(AdmissionHeld))));
+        } else {
+            queue_more(&mailbox, json!([queued(channel, &[PERSON], &[])])).await;
+            let (key, item) = reserve_queued(&mailbox, "person").await;
+            let admitted = store.prepare_first_key(&mailbox, &key, &item, 1).await;
+            assert_eq!(admitted.err(), None);
+        }
     }
 }
 
