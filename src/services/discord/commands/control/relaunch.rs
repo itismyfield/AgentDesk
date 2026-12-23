@@ -223,7 +223,7 @@ pub(super) async fn say(http: &serenity::Http, channel_id: serenity::ChannelId, 
     }
 }
 
-fn short(session: &str) -> &str {
+pub(super) fn short(session: &str) -> &str {
     session.get(..8).unwrap_or(session)
 }
 

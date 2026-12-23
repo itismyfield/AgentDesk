@@ -67,10 +67,6 @@ fn intake_routing_unavailable_message(effective: &EffectiveIntakeRoutingConfig) 
     )
 }
 
-fn intake_routing_enforced(effective: &EffectiveIntakeRoutingConfig) -> bool {
-    effective.mode_is_enforce()
-}
-
 pub(in crate::services::discord) async fn channel_node_override(
     pool: &sqlx::PgPool,
     provider: &ProviderKind,
@@ -117,17 +113,6 @@ fn home_write_note(outcome: &WriteOutcome) -> &'static str {
 
 pub(in crate::services::discord) fn is_node_picker_custom_id(custom_id: &str) -> bool {
     custom_id == NODE_PICKER_CUSTOM_ID
-}
-
-fn truncate_discord_field(value: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for ch in value.chars().take(max_chars) {
-        out.push(ch);
-    }
-    if value.chars().count() > max_chars {
-        out.push('…');
-    }
-    out
 }
 
 fn node_labels(node: &serde_json::Value) -> Vec<String> {
@@ -217,10 +202,10 @@ fn node_option(
         format!("labels: {}", node.labels.join(", "))
     };
     let option = serenity::CreateSelectMenuOption::new(
-        truncate_discord_field(&label, 100),
+        super::super::formatting::truncate_chars(&label, 100),
         node.instance_id.clone(),
     )
-    .description(truncate_discord_field(
+    .description(super::super::formatting::truncate_chars(
         &format!("{} · {labels}", node.status),
         100,
     ));
@@ -275,7 +260,7 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     log_command_received!(ctx.channel_id().get(), user_name, "/node");
 
     let intake_routing = effective_intake_routing_config();
-    if !intake_routing_enforced(&intake_routing) {
+    if !intake_routing.mode_is_enforce() {
         text_reply::say(ctx, intake_routing_unavailable_message(&intake_routing)).await?;
         return Ok(());
     }
@@ -373,7 +358,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     }
 
     let intake_routing = effective_intake_routing_config();
-    if !intake_routing_enforced(&intake_routing) {
+    if !intake_routing.mode_is_enforce() {
         NODE_PICKER_PENDING.remove(&message_id);
         component
             .create_response(
@@ -539,6 +524,21 @@ mod tests {
     }
 
     #[test]
+    fn node_choice_caps_each_display_field_at_one_hundred_characters() {
+        let node = NodeChoice {
+            instance_id: "node".into(),
+            hostname: Some("가".repeat(110)),
+            status: "up".into(),
+            labels: vec!["나".repeat(110)],
+        };
+        let option = serde_json::to_value(node_option(&node, None)).unwrap();
+        for field in ["label", "description"] {
+            assert_eq!(option[field].as_str().unwrap().chars().count(), 100);
+        }
+        assert_eq!(option["value"], "node");
+    }
+
+    #[test]
     fn node_unavailable_message_reports_effective_mode_and_source() {
         let effective = EffectiveIntakeRoutingConfig {
             mode: IntakeRoutingMode::Observe,
@@ -560,7 +560,7 @@ mod tests {
         assert!(message.contains("source: `env_override`"));
         assert!(message.contains("cluster.intake_routing.enabled=true"));
         assert!(message.contains("ADK_INTAKE_ROUTING_MODE=enforce"));
-        assert!(!intake_routing_enforced(&effective));
+        assert!(!effective.mode_is_enforce());
     }
 }
 

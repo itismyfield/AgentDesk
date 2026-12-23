@@ -1,6 +1,7 @@
 //! A fast change on a local Claude TUI, applied by restarting it on its own session, through the
 //! turn-start consumer and the launch that follows.
 
+use crate::services::discord::health::test_support::HostingConfig;
 use crate::services::session_host;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -83,29 +84,6 @@ struct Fixture {
     _db: crate::db::test_postgres_db::TestPostgresDb,
 }
 
-/// Claude channels on the hosted TUI driver for the fixture's life.
-struct HostingConfig;
-
-impl HostingConfig {
-    fn tui() -> Self {
-        let mut config = crate::config::Config::default();
-        let claude = crate::config::ProviderConfig {
-            tui_hosting: Some(true),
-            ..Default::default()
-        };
-        config.providers.insert("claude".into(), claude);
-        crate::services::provider_hosting::install_provider_hosting_config(&config);
-        Self
-    }
-}
-
-impl Drop for HostingConfig {
-    fn drop(&mut self) {
-        let default = crate::config::Config::default();
-        crate::services::provider_hosting::install_provider_hosting_config(&default);
-    }
-}
-
 impl Fixture {
     async fn new(n: u64, kind: RuntimeHandoffKind) -> Self {
         let account = crate::services::claude::herdr_return::tests::claude_account("work");
@@ -165,7 +143,7 @@ impl Fixture {
             discord,
             api,
             agent: None,
-            _hosting: HostingConfig::tui(),
+            _hosting: HostingConfig::tui(&["claude"]),
             _account: account,
             _db: db,
         }

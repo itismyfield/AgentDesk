@@ -2,8 +2,9 @@
 
 use super::super::CanaryFixture;
 use super::*;
+use crate::services::discord::health::test_support::queued_for_process;
 use crate::services::session_host;
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+use crate::services::turn_orchestrator::Intervention;
 use std::sync::Mutex;
 use tokio::sync::oneshot;
 
@@ -19,19 +20,8 @@ const MAILBOX_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 pub(in crate::services::discord) fn instruction(message: u64, text: &str) -> Intervention {
     Intervention {
         author_id: serenity::UserId::new(1),
-        author_is_bot: false,
-        message_id: serenity::MessageId::new(message),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![serenity::MessageId::new(message)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: text.into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(message)
     }
 }
 
@@ -199,27 +189,8 @@ pub(in crate::services::discord) fn publish_named_source(
     context: &BindingContext,
     native: &str,
 ) -> PathBuf {
-    let path = context
-        .provider_root
-        .as_ref()
-        .unwrap()
-        .join(format!("rollout-{native}.jsonl"));
-    let envelope = HookBindingEnvelope {
-        context: CapturedContext::Captured(context.clone().into()),
-        observed: ObservedHookProcess::default(),
-    };
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(BINDING_HEADER, envelope.encode().unwrap().parse().unwrap());
-    let outcome = observe_binding_hook(
-        "codex",
-        "session-start",
-        Some(native),
-        Some(native),
-        &json!({"session_id":native,"transcript_path":path,"source":"startup"}),
-        &headers,
-    );
+    let path = publish_source(context, native);
     if context.source_policy.as_deref() == Some("verified") {
-        assert_eq!(outcome, IngressOutcome::Durable(DurableKind::Adopted));
         assert!(dedupe::codex_verified_source_allowed(
             CANARY_TMUX,
             &path.display().to_string(),
@@ -465,11 +436,13 @@ async fn full_fifo_with_owners(foreign_no_core: Option<bool>) {
     if foreign_no_core.is_some() && !started {
         assert_eq!(queue_identities(&fixture).await, identities);
         assert_eq!(old_io.stats(), Default::default());
-        assert!(fixture.fake.take_calls().iter().all(|call| {
-            ["new-session", "kill-session", "send-keys", "paste-buffer"]
+        assert!(
+            fixture
+                .fake
+                .take_calls()
                 .iter()
-                .all(|effect| !call.starts_with(effect))
-        }));
+                .all(|call| { !tmux_effect(call) })
+        );
         eprintln!(
             "BUNDLE_OWNER_DRAIN started=0 fifo_advanced=0 provider_effects=0 fifo_preserved=1"
         );

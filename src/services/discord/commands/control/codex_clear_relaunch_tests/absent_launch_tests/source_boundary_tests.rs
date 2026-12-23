@@ -76,11 +76,13 @@ fn context_path(fixture: &CanaryFixture) -> PathBuf {
 }
 
 fn assert_no_tmux_effects(fixture: &CanaryFixture) {
-    assert!(!fixture.fake.take_calls().iter().any(|call| {
-        ["new-session", "kill-session", "send-keys", "paste-buffer"]
+    assert!(
+        !fixture
+            .fake
+            .take_calls()
             .iter()
-            .any(|effect| call.starts_with(effect))
-    }));
+            .any(|call| { tmux_effect(call) })
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

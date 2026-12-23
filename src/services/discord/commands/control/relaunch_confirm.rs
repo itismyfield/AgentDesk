@@ -124,9 +124,7 @@ fn read_record(records: &Path, session: &str, after: f64) -> Option<Record> {
     })
 }
 
-fn short(session: &str) -> &str {
-    session.get(..8).unwrap_or(session)
-}
+use super::relaunch::short;
 
 fn shown(fast: Option<bool>) -> &'static str {
     match fast {

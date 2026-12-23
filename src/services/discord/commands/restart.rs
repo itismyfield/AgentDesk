@@ -251,7 +251,6 @@ where
         channel_id,
         command_name,
         !provider.supports_resume(),
-        false,
         true,
         Some((&transition, cancelled.as_ref())),
     )
@@ -352,9 +351,6 @@ async fn run_restart(ctx: Context<'_>, command_name: &'static str) -> Result<(),
     let user_id = ctx.author().id;
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-    if !super::enforce_slash_command_policy(&ctx, command_name).await? {
         return Ok(());
     }
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };

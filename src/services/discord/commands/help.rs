@@ -88,7 +88,7 @@ pub(in crate::services::discord) async fn cmd_help(ctx: Context<'_>) -> Result<(
         text_reply::say(ctx, message).await?;
     }
     // Sent separately so each message stays under Discord's 2000-char limit.
-    let risk_block = super::risk_tier_summary_for_help(super::high_risk_enabled_via_env());
+    let risk_block = super::risk_tier_summary_for_help();
     text_reply::say(ctx, risk_block).await?;
     Ok(())
 }
