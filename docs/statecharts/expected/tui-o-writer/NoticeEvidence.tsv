@@ -12,6 +12,11 @@ tui-o-writer/NoticeEvidenceLegacyRetryAfter.cfg	NoticeEvidence	-	-
 tui-o-writer/NoticeEvidenceLegacyRetryBefore.cfg	NoticeEvidence	LegacyRetryNoPost,NoPostExempt	LegacyRetryExcluded
 tui-o-writer/NoticeEvidenceNoSettle.cfg	NoticeEvidence	-	EveryPendingTerminates
 tui-o-writer/NoticeEvidenceReasonLog.cfg	NoticeEvidence	PendingLoggedOnce	-
+tui-o-writer/NoticeEvidenceRetention.cfg	NoticeEvidence	-	-
+tui-o-writer/NoticeEvidenceRetentionKeyed.cfg	NoticeEvidence	-	EveryPendingTerminates
+tui-o-writer/NoticeEvidenceRetentionLate.cfg	NoticeEvidence	-	-
+tui-o-writer/NoticeEvidenceRetentionLatest.cfg	NoticeEvidence	-	EveryPendingTerminates
+tui-o-writer/NoticeEvidenceRetentionRow.cfg	NoticeEvidence	LapseNeedsEndedSource	-
 tui-o-writer/NoticeEvidenceSameSource.cfg	NoticeEvidence	-	-
 tui-o-writer/NoticeEvidenceUnavailable.cfg	NoticeEvidence	-	EveryPendingTerminates
 tui-o-writer/NoticeEvidenceWaitBoundary.cfg	NoticeEvidence	-	EveryPendingTerminates

@@ -6,5 +6,13 @@ tui-o-writer/WriterSpoolGcDropParent.cfg	WriterSpoolGc	ParentKept	-
 tui-o-writer/WriterSpoolGcDropProof.cfg	WriterSpoolGc	EmptySourceOpens	EndedSpoolFreed,LateRowPosts,SentenceContinues
 tui-o-writer/WriterSpoolGcDropUnsealed.cfg	WriterSpoolGc	UnpublishedKept	-
 tui-o-writer/WriterSpoolGcEarlyHalt.cfg	WriterSpoolGc	-	EndedSpoolFreed,SentenceContinues
+tui-o-writer/WriterSpoolGcExpire.cfg	WriterSpoolGc	-	-
+tui-o-writer/WriterSpoolGcExpireBefore.cfg	WriterSpoolGc	LatestNeverExpires,QuietEndedNeverPosts	QuietEndedFreed
+tui-o-writer/WriterSpoolGcExpireForget.cfg	WriterSpoolGc	QuietEndedNeverPosts	-
+tui-o-writer/WriterSpoolGcExpireKeyed.cfg	WriterSpoolGc	-	QuietEndedFreed
+tui-o-writer/WriterSpoolGcExpireReopen.cfg	WriterSpoolGc	ExpiredStaysClosed	-
+tui-o-writer/WriterSpoolGcExpireRow.cfg	WriterSpoolGc	LatestNeverExpires	-
+tui-o-writer/WriterSpoolGcExpireStale.cfg	WriterSpoolGc	LatestNeverExpires	-
+tui-o-writer/WriterSpoolGcExpireUnheld.cfg	WriterSpoolGc	QuietEndedNeverPosts	-
 tui-o-writer/WriterSpoolGcKeepOnly.cfg	WriterSpoolGc	-	EndedSpoolFreed,SentenceContinues
 tui-o-writer/WriterSpoolGcNoExtend.cfg	WriterSpoolGc	-	EndedSpoolFreed,SentenceContinues
