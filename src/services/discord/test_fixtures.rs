@@ -281,4 +281,6 @@ pub fn seed_backfill_row(state: &super::inflight::InflightTurnState) -> std::pat
     path
 }
 
+#[cfg(unix)]
+pub mod archive_tests;
 pub mod discord_http;
