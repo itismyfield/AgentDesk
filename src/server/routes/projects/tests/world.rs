@@ -86,6 +86,7 @@ struct Bots {
     http: Arc<Http>,
     started: UnboundedSender<Turn>,
     busy: Arc<AtomicBool>,
+    held: watch::Sender<bool>,
     stalled: watch::Sender<bool>,
 }
 
@@ -119,6 +120,8 @@ impl RoutineBotHttpPort for Bots {
         request: RoutineTurnStartRequest,
     ) -> BoxFuture<'a, anyhow::Result<RoutineTurnStartOutcome>> {
         Box::pin(async move {
+            let mut held = self.held.subscribe();
+            held.wait_for(|held| !held).await?;
             request.admission.check().await?;
             anyhow::ensure!(
                 !self.busy.swap(false, Ordering::SeqCst),
@@ -200,11 +203,13 @@ pub(super) struct World {
     pub site: Site,
     pub tools: tempfile::TempDir,
     pub node: &'static str,
+    pub held: watch::Sender<bool>,
     pub stalled: watch::Sender<bool>,
     pub busy: Arc<AtomicBool>,
     pub deleted: Arc<AtomicU64>,
     pub parent: Option<u64>,
     pub closer: Value,
+    pub body: &'static str,
     discord: MockDiscord,
     started: UnboundedSender<Turn>,
     turns: UnboundedReceiver<Turn>,
@@ -312,11 +317,13 @@ impl World {
             site,
             tools,
             node: "here",
+            held: watch::Sender::new(false),
             stalled: watch::Sender::new(false),
             busy: Arc::default(),
             deleted,
             parent: Some(4),
             closer: Value::Null,
+            body: "## DoD\n- [ ] 눌린다",
             discord: discord.await,
             started,
             turns,
@@ -336,6 +343,7 @@ impl World {
             http: self.discord.http.clone(),
             started: self.started.clone(),
             busy: self.busy.clone(),
+            held: self.held.clone(),
             stalled: self.stalled.clone(),
         })
     }
@@ -633,7 +641,7 @@ impl World {
     pub async fn sync(&self, state: &str, event: &str, said: &str) -> Vec<String> {
         let now = Utc::now();
         let child = json!({
-            "number": 7, "title": "초안", "body": "## DoD\n- [ ] 눌린다", "state": state,
+            "number": 7, "title": "초안", "body": self.body, "state": state,
             "repository": {"nameWithOwner": REPO},
             "labels": {"nodes": [{"name": "priority:P1"}]},
             "comments": {"nodes": [{"createdAt": now, "body": said}]},

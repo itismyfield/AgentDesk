@@ -134,6 +134,36 @@ async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg
 }
 
 #[tokio::test]
+async fn a_stage_handed_over_before_its_turn_begins_is_left_to_the_new_owner_pg() {
+    let mut world = World::open().await;
+    world.held.send_replace(true);
+    let server = world.serve(SOON);
+    world.project("code", thread()).await;
+    world.add("code", "fix", "초안").await;
+    let ready = |runs: &Value| {
+        let run = &runs[0];
+        run["state"] == "consumed" && !run["evidence"]["thread_id"].is_null()
+    };
+    let run = world.until("/project-runs", "runs", ready).await[0].take();
+    let owner = "/projects/code/stages/make/owner";
+    let own = |to: &str| json!({"owner": to, "reason": "이관"});
+    world.site.done("PUT", owner, own("coord")).await;
+    world.held.send_replace(false);
+    let path = format!("/project-runs/{}", run["id"].as_str().unwrap());
+    let ended = |run: &Value| run["outcome"] == "cancelled";
+    world.until(&path, "run", ended).await;
+    assert!(world.quiet());
+
+    world.site.done("PUT", owner, own("server")).await;
+    let turn = world.turn().await;
+    assert_ne!(turn.run(), path);
+    world.write(&turn).await;
+    let steps = world.steps("code", "fix").await;
+    assert_eq!(steps, [&["make cancelled"][..], &PASSED].concat());
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_restart_never_starts_the_same_run_twice_pg() {
     let mut world = World::open().await;
     world.flag("land-fix.hold");
@@ -298,10 +328,16 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     world.status("code", "half", "cancelled").await;
     assert!(world.quiet());
 
+    world.body = "## DoD\n- [ ] 눌린다\n- [ ] 저장된다";
     world.sync("OPEN", "ReopenedEvent", WHY).await;
     let turn = world.turn().await;
     let given = world.write(&turn).await;
-    assert!(reasons(&given)[0].ends_with(WHY), "{given}");
+    assert_eq!(given["item"]["body"], world.body);
+    let wanted = given["criteria"].as_array().unwrap().iter();
+    let wanted: Vec<_> = wanted.map(|by| &by["text"]).collect();
+    assert_eq!(wanted, ["눌린다", "저장된다"]);
+    let given = reasons(&given);
+    assert!(given.len() == 1 && given[0].ends_with(WHY), "{given:?}");
     let again = world.steps("code", "issue-7").await;
     assert_eq!(again[1..], [&PASSED[1..], &PASSED[..]].concat());
     let landed = world.called("land-issue-7", 2).await;

@@ -12,6 +12,7 @@ use crate::services::discord::pg_wakeup::FALLBACK;
 use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db;
 use crate::test_support::wait::{WAIT_CAP, poll_within};
 
+const DUE: &str = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
 const OVERDUE: &str = "UPDATE stage_runs SET deadline_at = NOW() WHERE id = $1";
 
 fn strict(body: &mut Value) {
@@ -129,6 +130,51 @@ async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
     world.decide(&question, Some("accept")).await;
     let steps = ["make rejected", "check failed", "make granted"];
     assert_eq!(world.steps("code", "art").await, steps);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_judge_of_drafts_reads_and_answers_by_draft_even_when_one_is_left_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(FALLBACK);
+    world.flag("check-fix.hold");
+    let drafts = |body: &mut Value| {
+        let stages = body["pipeline"]["stages"].as_array_mut().unwrap();
+        stages.truncate(2);
+        stages[0]["candidates"] = json!(3);
+        stages.push(json!({
+            "id": "pick", "name": "고르기", "judges": "make", "needs": ["check"],
+            "run": {"decision": {
+                "ask": "어느 것을 쓸까요?",
+                "options": [{"key": "again", "label": "다시", "result": "fail"}]}}}));
+    };
+    world.shaped("code", thread(), drafts).await;
+    world.add("code", "fix", "초안").await;
+    let turn = world.turn().await;
+    let doc = json!({"text": "초안"});
+    let made = json!({"status": "ok", "candidates": [{"outputs": {"doc": doc}}]});
+    world.report(&turn, made).await;
+
+    let given = world.called("check-fix", 1).await[0]["runs"][0].take();
+    let (name, draft) = given["inputs"]["make"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap();
+    assert_eq!(draft["doc"]["value"], doc);
+    let path = format!("/project-runs/{}", given["run_id"].as_str().unwrap());
+    let form = world.site.get(&path).await["work"]["submit"].take();
+    let asked: Vec<_> = form["candidates"].as_object().unwrap().keys().collect();
+    assert_eq!(asked, [name]);
+    assert_eq!(form["pick"], "");
+    let marks = json!({(name): {"measures": {"score": 1}}});
+    world.answers("check-fix", &json!({"status": "ok", "candidates": marks}));
+    world.lift("check-fix.hold");
+    let question = world.question("code", "fix").await;
+    world.decide(&question, Some("pick")).await;
+    let steps = world.steps("code", "fix").await;
+    assert_eq!(steps, ["make passed", "check passed", "pick passed"]);
     world.close(server).await;
 }
 
@@ -356,9 +402,22 @@ async fn turns_beyond_the_limit_wait_their_turn_pg() {
     world.add("code", "second", "초안").await;
     world.waits("code", "second", "agent_runs_full").await;
     assert!(world.quiet());
-    world.write(&turn).await;
-    let turn = world.turn().await;
-    world.write(&turn).await;
+    let started = |run: &Value| run["state"] == "started";
+    let first = world.until(&turn.run(), "run", started).await;
+    let later = json!({"status": "pending", "check_after_s": 3600, "reason": "아직 이릅니다"});
+    world.report(&turn, later).await;
+    world.leave(&turn).await;
+    let next = world.turn().await;
+    assert!(next.prompt.contains("second"), "{}", next.prompt);
+    world.sql(DUE, &first).await;
+    world.project("hidden", headless()).await;
+    world.add("hidden", "probe", "초안").await;
+    assert_eq!(world.steps("hidden", "probe").await, PASSED);
+    assert!(world.quiet());
+    world.write(&next).await;
+    let again = world.turn().await;
+    assert_eq!(again.run(), turn.run());
+    world.write(&again).await;
     for id in ["first", "second"] {
         assert_eq!(world.steps("code", id).await, PASSED);
     }
@@ -553,8 +612,7 @@ async fn a_lane_out_of_reach_is_waited_for_and_a_poor_report_is_refused_once_pg(
     let doubted = |runs: &Value| runs[0]["state"] == "unknown";
     let runs = world.until("/project-runs", "runs", doubted).await;
     world.lift("lane-lost.answer");
-    let due = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
-    world.sql(due, &runs[0]).await;
+    world.sql(DUE, &runs[0]).await;
     assert_eq!(world.steps("code", "lost").await, PASSED);
     let calls = world.called("lane-lost", 2).await;
     assert_eq!(calls[1]["runs"][0]["resume"], true);
@@ -676,9 +734,11 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     let rule = |source: &mut Value| source["projects"]["judge_eval"] = json!({"min_samples": 6});
     let mut world = World::with(rule).await;
     let server = world.serve(FALLBACK);
+    let mut top = headless();
+    top["level"] = json!("top");
     let judged = |body: &mut Value| {
         let pipeline = &mut body["pipeline"];
-        pipeline["roles"]["reviewer"] = json!([headless()]);
+        pipeline["roles"]["reviewer"] = json!([headless(), top]);
         pipeline["stages"][1] = json!({
             "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
             "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"},
@@ -698,6 +758,7 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     };
     let (evals, owner) = ("/projects/code/evals", "/projects/code/stages/check/owner");
     let own = json!({"owner": "server", "reason": "맡긴다"});
+    let shadow = json!({"owner": "coord", "reason": "그림자"});
     let asked = |samples: Vec<Value>| json!({"stage": "check", "candidate": headless(), "samples": samples});
     let mut unproven = sample("초안", "pass");
     unproven["proof"] = json!({"closed_at": Utc::now()});
@@ -708,6 +769,9 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
         world.waits("code", "fix", "judge_not_evaluated").await;
         let refused = world.site.send("PUT", owner, own.clone()).await;
         refused.refused(409, "judge_not_evaluated");
+        if done == 2 {
+            world.site.done("PUT", owner, shadow.clone()).await;
+        }
         let samples = [
             vec![sample("제목", "fail"); caught],
             vec![sample("초안", "fail"); fooled],
@@ -724,11 +788,22 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
             (&json!(caught + fooled), &json!(fooled))
         );
     }
+    world.site.done("PUT", owner, own).await;
     let steps = world.steps("code", "fix").await;
     let whole = [&["make passed", "check not_skipped"][..], &PASSED[1..]].concat();
     assert_eq!(steps, whole);
     world.called("skip-fix", 1).await;
-    world.site.done("PUT", owner, own).await;
+    let mut graded = asked(vec![sample("제목", "fail")]);
+    graded["candidate"] = top.clone();
+    world.site.done("POST", evals, graded).await;
+    let listed = |evals: &Value| evals.as_array().unwrap().len() == 4;
+    let result = world.until(evals, "evals", listed).await[3]["payload"].take();
+    assert_eq!(result["candidate"]["level"], "top");
+    let fix = world.status("code", "fix", "done").await;
+    let would = world.site.get("/projects/code/shadow").await["events"].take();
+    let would = would.as_array().unwrap().iter();
+    assert!(would.clone().count() > 0);
+    assert!(would.clone().all(|by| by["item_uid"] == fix["uid"]));
     let runs = world.site.get("/project-runs?stage=land").await;
     assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
     world.close(server).await;
