@@ -57,32 +57,6 @@ impl From<Refused> for String {
     }
 }
 
-/// Whether `later` supersedes `pending` as the writer drops it, never to resolve it: a hook on the
-/// pane adopting another session, a later Pending, or a prompt of its own session it outlived.
-pub(crate) fn supersedes(pending: &BindingEvent, later: &BindingEvent) -> bool {
-    let same_pane = later.tmux_session == pending.tmux_session;
-    let claude = later.provider == ShadowProvider::Claude;
-    let BindingRecord::Bound {
-        old, new, evidence, ..
-    } = &later.record
-    else {
-        return false;
-    };
-    if later.seq <= pending.seq || !same_pane || !claude {
-        return false;
-    }
-    let source = match new {
-        BindingTarget::Pending { .. } => return true,
-        BindingTarget::Source(source) => source,
-    };
-    let moved = old
-        .as_ref()
-        .is_none_or(|old| old.session_id != source.session_id);
-    // The writer's own fold judged the prompt reclaim; O follows that one judgment.
-    let reclaims = evidence.reclaims;
-    !evidence.hook_event.is_empty() && (moved || reclaims)
-}
-
 /// The sources a binding log names: every bound one in seq order, and those only named as an old
 /// or parent source. A bind still pending refuses the log; a superseded one does not.
 pub fn logged(events: &[BindingEvent]) -> Result<(Vec<&SourceId>, Vec<&SourceId>), Refused> {
@@ -96,15 +70,10 @@ pub fn logged(events: &[BindingEvent]) -> Result<(Vec<&SourceId>, Vec<&SourceId>
                 ..
             } => {
                 named.extend(old.iter().chain(parent_hint));
+                pending.retain(|waiting| !event.supersedes_pending(waiting));
                 match new {
-                    BindingTarget::Source(source) => {
-                        pending.retain(|waiting| !supersedes(waiting, event));
-                        bound.push(source);
-                    }
-                    BindingTarget::Pending { .. } => {
-                        pending.retain(|waiting| !supersedes(waiting, event));
-                        pending.push(event);
-                    }
+                    BindingTarget::Source(source) => bound.push(source),
+                    BindingTarget::Pending { .. } => pending.push(event),
                 }
             }
             BindingRecord::Resolved {
