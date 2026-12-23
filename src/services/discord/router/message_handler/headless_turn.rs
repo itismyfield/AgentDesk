@@ -1,4 +1,6 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
+#[cfg(unix)]
+use super::intake_turn::replay_start::SetupError;
 use super::provider_dispatch::producer_panic;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
@@ -149,6 +151,17 @@ async fn start_reserved_headless_turn_admitted(
             "headless provider mismatch: mailbox={} execution={}",
             shared.provider.as_str(),
             provider.as_str()
+        )));
+    }
+    if provider == ProviderKind::Antigravity
+        && let Some(remote) = crate::services::tui_o::cutover::intake_route::unread_writer(
+            provider.as_str(),
+            channel_id.get(),
+        )
+    {
+        return Err(HeadlessTurnStartError::Internal(format!(
+            "agy ACP home {} is remote",
+            remote.owner
         )));
     }
     let replay_request = replay_start::Request {
@@ -842,7 +855,12 @@ async fn start_reserved_headless_turn_admitted(
         Ok(recorded) => recorded,
         Err(error) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-            return Err(error);
+            if let SetupError::AlreadySettled(_) = error {
+                return Ok(HeadlessTurnStartOutcome::consumed(
+                    reservation.turn_id(channel_id),
+                ));
+            }
+            return Err(HeadlessTurnStartError::Conflict(error.to_string()));
         }
     };
     #[cfg(unix)]

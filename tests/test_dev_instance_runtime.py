@@ -199,8 +199,9 @@ class InstanceEnvironmentCliTests(unittest.TestCase):
 
         self.addCleanup(close_receiver)
         for arguments in (
-            ("monitoring", "start", "--channel", "900004", "--key", "private-test", "--description", "private monitor"),
-            ("monitoring", "stop", "--channel", "900004", "--key", "private-test"),
+            ("api", "POST", "/api/channels/900004/monitoring",
+             json.dumps({"key": "private-test", "description": "private monitor"})),
+            ("api", "DELETE", "/api/channels/900004/monitoring/private-test"),
         ):
             result = self.run_cli(*arguments)
             self.assertEqual(result.returncode, 0, result.stderr)
