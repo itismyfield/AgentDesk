@@ -2327,7 +2327,9 @@ impl ExternalPane {
             std::path::Path::new("/adk/herdr.sock"),
             "agentdesk",
         );
-        rig.use_process_os_for_tests(Arc::new(FakeOs::launched(vec!["HOME=/home/op".into()])));
+        rig.use_process_os_for_tests(Arc::new(FakeOs::launched(vec![
+            "HOME=/home/operator".into(),
+        ])));
         Self { rig, _registry }
     }
 
