@@ -9,6 +9,7 @@ use super::refusal::{Attempt, Cause, Failure, NoKey};
 use crate::services::claude_tui::busy_inject;
 use crate::services::claude_tui::host_input::busy::BusyWait as Wait;
 use crate::services::claude_tui::owner_input;
+use crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, SeedStopAuthority};
 
 /// One attempt's input as the actor prepared it; the frame may carry several sources.
@@ -71,7 +72,37 @@ pub async fn run(
     clock: Clock,
     leaf: Leaf,
 ) -> Result<Completion, Failure> {
-    run_with_owner(mailbox, clock, leaf, None).await
+    run_with_owner(mailbox, clock, leaf, None, None).await
+}
+
+async fn release(
+    mailbox: &ChannelMailboxHandle,
+    owner: Option<NativeOwner>,
+    key: AttemptRef,
+    failure: &ColdFailure,
+    now: u64,
+) -> Result<(), String> {
+    let died = matches!(failure, ColdFailure::Worker(_));
+    let Some(owner) = owner else {
+        return mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                if !died && owner.release_reserved(&key)? {
+                    return Ok(());
+                }
+                match owner.active_attempt() {
+                    Ok(active) if active == key => owner.settle(&key, false, now),
+                    _ => Ok(()),
+                }
+            })
+            .await;
+    };
+    let mut store = owner.lock().await;
+    let mut ended = store.release_unissued(mailbox, &key).await;
+    if died && ended.is_ok() {
+        ended = store.recover_no_first_keys(mailbox).await;
+    }
+    ended.map_err(|error| format!("{error:?}"))
 }
 
 pub(super) async fn run_with_owner(
@@ -79,13 +110,24 @@ pub(super) async fn run_with_owner(
     clock: Clock,
     leaf: Leaf,
     owner: Option<NativeOwner>,
+    reserved: Option<AttemptRef>,
 ) -> Result<Completion, Failure> {
-    let (identity, outcome) = observe(mailbox, clock(), clock.clone(), leaf, owner)
-        .await
-        .map_err(|failure| match failure {
-            ColdFailure::BeforeLeaf(refusal) => Failure::before_effect(refusal),
-            ColdFailure::Worker(detail) => Failure::from(detail),
-        })?;
+    let at = (clock(), clock.clone());
+    let observed = observe(mailbox, at, leaf, owner.clone(), reserved.as_ref()).await;
+    let (identity, outcome) = match observed {
+        Ok(observed) => observed,
+        Err(failure) => {
+            if let Some(key) = reserved
+                && let Err(error) = release(mailbox, owner, key, &failure, clock()).await
+            {
+                tracing::warn!(%error, "an unsent attempt stays at the queue front");
+            }
+            return Err(match failure {
+                ColdFailure::BeforeLeaf(refusal) => Failure::before_effect(refusal),
+                ColdFailure::Worker(detail) => Failure::from(detail),
+            });
+        }
+    };
     let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
     if let Some(mut proof) = outcome.not_sent {
         let native_ticket = if let Some(native) = &outcome.native {

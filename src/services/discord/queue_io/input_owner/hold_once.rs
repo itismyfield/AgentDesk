@@ -69,6 +69,32 @@ fn recent() -> std::sync::MutexGuard<'static, HashMap<u64, Episode>> {
     RECENT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct FrontWait {
+    pub message_id: u64,
+    pub queued_generation: u64,
+    pub state: Option<String>,
+}
+
+pub async fn front_wait(mailbox: &ChannelMailboxHandle, channel: u64) -> Option<FrontWait> {
+    let read = mailbox.v2_request(|slot| Ok(slot.as_ref().and_then(|o| o.drive_state(false))));
+    let state = read.await.ok().flatten()?;
+    let source = state.source?;
+    let held = || {
+        let recent = recent();
+        let hold = recent.get(&channel)?;
+        ((hold.message, hold.queued_generation) == source).then(|| match hold.reason.0 {
+            Refusal::BeforeKey(cause) => format!("{cause:?}"),
+            Refusal::Unknown => "Unknown".to_owned(),
+        })
+    };
+    Some(FrontWait {
+        message_id: source.0,
+        queued_generation: source.1,
+        state: (state.blocked.map(|block| format!("{block:?}"))).or_else(held),
+    })
+}
+
 tokio::task_local! {
     static JUDGED: RefCell<Option<Episode>>;
 }

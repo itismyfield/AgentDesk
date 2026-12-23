@@ -524,6 +524,19 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
                 }
             }
         }
+        if !is_held
+            && let Err(error) = &result
+            && error.proof().no_key()
+        {
+            let front = judged.clone();
+            let kept = drive.mailbox.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                Ok(!owner.front_outstanding()
+                    && owner.hold_front(&front).is_ok()
+                    && owner.take_held(message))
+            });
+            is_held = kept.await.unwrap_or(false);
+        }
         tracing::info!(
             channel_id = drive.channel,
             message_id = message,
