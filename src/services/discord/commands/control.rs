@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use poise::serenity_prelude as serenity;
 use serenity::MessageId;
 use std::sync::Arc;
@@ -765,7 +766,7 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
     .await
     {
         Ok(Some(answer)) => {
-            ctx.say(super::stop::remote_cancel_reply(&answer)).await?;
+            text_reply::say(ctx, super::stop::remote_cancel_reply(&answer)).await?;
             log_info_event!(
                 "discord_cancel_acknowledged",
                 channel_id = channel_id.get(),
@@ -776,13 +777,16 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
         }
         Ok(None) => {}
         Err(error) if error.status() == axum::http::StatusCode::NOT_FOUND => {
-            ctx.say(super::NO_ACTIVE_TURN_RESPONSE).await?;
+            text_reply::say(ctx, super::NO_ACTIVE_TURN_RESPONSE).await?;
             return Ok(());
         }
         Err(error) => {
             tracing::error!(channel_id = channel_id.get(), error = %error, "/stop remote cancel failed closed");
-            ctx.say("중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.")
-                .await?;
+            text_reply::say(
+                ctx,
+                "중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.",
+            )
+            .await?;
             return Ok(());
         }
     }
@@ -795,14 +799,17 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
     .await
     {
         tracing::error!(channel_id = channel_id.get(), error = %error, "/stop owner moved before local mutation");
-        ctx.say("중지 요청 중 owner가 변경됐어요. 잠시 후 다시 시도해 주세요.")
-            .await?;
+        text_reply::say(
+            ctx,
+            "중지 요청 중 owner가 변경됐어요. 잠시 후 다시 시도해 주세요.",
+        )
+        .await?;
         return Ok(());
     }
 
     let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
     let reply = super::stop::run_slash_stop(shared, provider, channel_id).await;
-    ctx.say(reply.text()).await?;
+    text_reply::say(ctx, reply.text()).await?;
     reply.finish(shared, provider, channel_id).await;
     Ok(())
 }
@@ -865,7 +872,7 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
         .await;
     };
     let Some(message_id) = parse_queued_message_id(&raw) else {
-        ctx.say("유효한 큐 메시지 ID를 입력해 주세요.").await?;
+        text_reply::say(ctx, "유효한 큐 메시지 ID를 입력해 주세요.").await?;
         return Ok(());
     };
     let result = mailbox_cancel_queued_primary_message(
@@ -876,20 +883,29 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     )
     .await;
     if let Some(error) = result.persistence_error {
-        ctx.say(format!(
-            "큐 메시지 `{}`의 취소 저장 완료를 확인하지 못했어요. {}",
-            message_id.get(),
-            error
-        ))
+        text_reply::say(
+            ctx,
+            format!(
+                "큐 메시지 `{}`의 취소 저장 완료를 확인하지 못했어요. {}",
+                message_id.get(),
+                error
+            ),
+        )
         .await?;
     } else if result.removed.is_some() {
-        ctx.say(format!("큐 메시지 `{}`를 취소했어요.", message_id.get()))
-            .await?;
+        text_reply::say(
+            ctx,
+            format!("큐 메시지 `{}`를 취소했어요.", message_id.get()),
+        )
+        .await?;
     } else {
-        ctx.say(format!(
-            "큐 메시지 `{}`는 이미 처리됐거나 현재 채널의 대기열에 없어요.",
-            message_id.get()
-        ))
+        text_reply::say(
+            ctx,
+            format!(
+                "큐 메시지 `{}`는 이미 처리됐거나 현재 채널의 대기열에 없어요.",
+                message_id.get()
+            ),
+        )
         .await?;
     }
     Ok(())
@@ -902,7 +918,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
     let user_id = ctx.author().id;
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        ctx.say("권한이 없어 세션을 초기화하지 않았어요.").await?;
+        text_reply::say(ctx, "권한이 없어 세션을 초기화하지 않았어요.").await?;
         return Ok(());
     }
     // Mutating tier like /stop and /resume: any authorized user passes this gate.
@@ -927,12 +943,12 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
             Ok(report) => report,
             Err(error) => {
                 tracing::error!(channel_id = ctx.channel_id().get(), %error, "clear failed");
-                ctx.say(clear_audit::SESSION_CLEAR_FAILED_RESPONSE).await?;
+                text_reply::say(ctx, clear_audit::SESSION_CLEAR_FAILED_RESPONSE).await?;
                 return Ok(());
             }
         };
 
-        ctx.say(report.reply()).await?;
+        text_reply::say(ctx, report.reply()).await?;
         log_info_event!(
             "discord_session_cleared",
             channel_id = ctx.channel_id().get(),
