@@ -181,6 +181,23 @@ fn a_quoted_idle_header_after_another_header_keeps_the_notice() {
 }
 
 #[test]
+fn replayed_attachment_with_a_recorded_suffix_emits_no_direct_input_notice() {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let transcript = tempfile::NamedTempFile::new().unwrap();
+    let plain = human_frame::idle("ann", "7", "same body");
+    let owner = ("claude", "notice-test-pane", "abcdef12", "7");
+    history::register(owner, transcript.path(), 0, &plain).unwrap();
+    let replay = record(
+        "old-photo",
+        &format!("[File uploaded] photo.png → /tmp/photo.png (24 bytes)\n{plain}"),
+    );
+    let mut projection = Projection::for_tests();
+    assert!(project(&mut projection, &replay).unwrap().is_none());
+    let direct = record("typed", "same body");
+    assert!(project(&mut projection, &direct).unwrap().is_some());
+}
+
+#[test]
 fn migration_floor_preserves_timestamp_precedence_and_binding_fallback() {
     use super::super::evidence::before_migration_floor;
     use crate::services::tui_o::store::ledger::input_notices::{
