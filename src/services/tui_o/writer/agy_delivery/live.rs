@@ -14,6 +14,7 @@ use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     hash_echo, history_floor,
 };
+use crate::domain::message_split::split_with_source_ranges;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
@@ -26,6 +27,7 @@ use crate::services::tui_o::store::agy_delivery::{
 use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
 use crate::services::turn_summary_line::quota::Quota;
+use crate::utils::format::is_no_reply_only;
 
 fn discord_body(body: &str) -> String {
     use pulldown_cmark::{Event, LinkType, Parser, Tag};
@@ -467,7 +469,7 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Stop(stop) => stop,
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
-        let mut body = discord_body(&prompt.output.body);
+        let mut body = discord_body(prompt.output.final_body());
         if !body.trim().is_empty()
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
         {
@@ -946,6 +948,20 @@ pub(super) struct VisibleCard {
     pub show: bool,
 }
 
+impl TurnOutput {
+    pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+        self.render_in_order(finished, |text| {
+            let text = discord_body(text);
+            if text.trim().is_empty() || is_no_reply_only(&text) {
+                return Vec::new();
+            }
+            split_with_source_ranges(&text).into_iter()
+                .filter_map(|(payload, _)| (!payload.trim().is_empty()).then_some(payload))
+                .collect()
+        })
+    }
+}
+
 pub(super) fn visible_cards(
     root: &Path,
     channel: u64,
@@ -972,9 +988,10 @@ pub(super) fn visible_cards(
     cards
         .into_iter()
         .map(|activity| {
-            let thought = matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
+            let narration = activity.is_narration();
+            let thought = !narration && matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
             VisibleCard {
-                show: if thought { thoughts } else { tools },
+                show: narration || if thought { thoughts } else { tools },
                 thought,
                 activity,
             }

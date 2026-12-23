@@ -212,7 +212,7 @@ printf '%s\n' '{}' '{}'
 read -r go < "$1"
 printf '%s\n' '{}'"#,
             chunk("agent_thought_chunk", ENGLISH),
-            chunk("agent_message_chunk", "Part one. "),
+            chunk("agent_message_chunk", " "),
             chunk("agent_thought_chunk", SECOND),
             chunk("agent_message_chunk", "Part two."),
             json!({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}}),
@@ -258,7 +258,7 @@ printf '%s\n' '{}'"#,
             raw: format!("{frame}\n").into_bytes(),
         };
         controller.accept(prompt).await.unwrap();
-        let prompt = resumed.recorded("Part one. ").await;
+        let prompt = resumed.recorded(" ").await;
         let mut live = resumed.live();
         live.capture(&root, &prompt.output, None).unwrap();
         live.drain_all(&resumed.port, &Delivery).await.unwrap();
@@ -290,7 +290,7 @@ printf '%s\n' '{}'"#,
 
     async fn write_second(&self) {
         self.proceed();
-        self.recorded("Part one. Part two.").await;
+        self.recorded(" Part two.").await;
     }
 
     async fn translate_first(&self) {
@@ -346,7 +346,9 @@ printf '%s\n' '{}'"#,
 
     async fn assert_delivered(self, thoughts: [&str; 2], edits: usize) {
         assert_eq!(self.thoughts(), thoughts);
-        assert_eq!(messages(&self.port)[2].1, "Part one. Part two.");
+        let delivered = messages(&self.port);
+        assert_eq!(delivered.len(), 4);
+        assert_eq!(delivered[2].1, "Part two.");
         assert_eq!(self.edits(), edits);
         assert_eq!(self.effects.releases.get(), 1);
         self.running.await.unwrap().unwrap();
@@ -385,7 +387,9 @@ async fn resumed_turn_translates_already_posted_thought_after_display_is_disable
         turn.proceed();
     });
     assert_eq!(turn.thoughts(), [KOREAN]);
-    assert_eq!(messages(&turn.port)[0].0, original);
+    let delivered = messages(&turn.port);
+    assert_eq!((delivered.len(), delivered[0].0), (3, original));
+    assert_eq!(delivered[1].1, "Part two.");
     turn.running.await.unwrap().unwrap();
 }
 
@@ -407,7 +411,8 @@ async fn optional_translation_read_failure_is_consumed_before_terminal_delivery(
         await_within(turn.settle(), READ_TIMEOUT).await;
         let delivered = messages(&turn.port);
         assert_eq!(delivered[0].1, thought(ENGLISH));
-        assert_eq!(delivered[2].1, "Part one. Part two.");
+        assert_eq!(delivered.len(), 4);
+        assert_eq!(delivered[2].1, "Part two.");
         assert_eq!(turn.effects.releases.get(), 1);
         turn.running.await.unwrap().unwrap();
     }
@@ -485,7 +490,8 @@ async fn completed_turn_releases_next_input_before_last_thought_translation_edit
     assert_eq!(turn.thoughts(), [KOREAN, SECOND]);
     let mut expected = messages(&turn.port);
     assert_eq!(expected[1], (original, thought(SECOND)));
-    assert_eq!(expected[2].1, "Part one. Part two.");
+    assert_eq!(expected.len(), 4);
+    assert_eq!(expected[2].1, "Part two.");
     let state = survey(turn.turn.root.path(), 7).unwrap().remove(0);
     assert_eq!(state.ended, Some(Stage::Complete));
     assert_eq!(
@@ -691,12 +697,12 @@ impl RecordedObserver for FirstObserved {
 #[tokio::test]
 async fn resumed_turn_observes_output_between_snapshot_and_attach() {
     let turn = Resumed::new().await;
-    let open = turn.recorded("Part one. ").await;
+    let open = turn.recorded(" ").await;
     turn.write_second().await;
     let relay = (turn.relay_dir.as_path(), &turn.header, turn.turn.lease.key);
     let authority = (&turn.turn.gate, turn.turn.epoch());
     let mut first = FirstObserved(None);
     let recovered = recover_prompt(relay, &open, None, authority, &mut first);
     assert!(await_within(recovered, WAIT_CAP).await.is_err());
-    assert_eq!(first.0.as_deref(), Some("Part one. Part two."));
+    assert_eq!(first.0.as_deref(), Some(" Part two."));
 }

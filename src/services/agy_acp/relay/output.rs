@@ -175,6 +175,14 @@ pub struct RenderedActivity {
     pub payload: String,
 }
 
+impl RenderedActivity {
+    const NARRATION_ORDINAL_BASE: usize = 1 << 31;
+
+    pub(crate) fn is_narration(&self) -> bool {
+        self.ordinal >= Self::NARRATION_ORDINAL_BASE
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
     #[default]
@@ -226,7 +234,22 @@ impl TurnOutput {
         !self.open_tools.is_empty()
     }
 
-    pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+    fn boundaries(&self) -> impl DoubleEndedIterator<Item = (usize, &(usize, Activity))> {
+        self.activity.iter().enumerate().filter(|(_, (_, item))| {
+            !matches!(item, Activity::Tool(id) if !self.tools.contains_key(id))
+        })
+    }
+
+    pub(crate) fn final_body(&self) -> &str {
+        self.boundaries().next_back()
+            .and_then(|(_, (offset, _))| self.body.get(*offset..))
+            .filter(|tail| !tail.trim().is_empty())
+            .unwrap_or(&self.body)
+    }
+
+    pub(crate) fn render_in_order(
+        &self, finished: bool, narration: impl Fn(&str) -> Vec<String>,
+    ) -> Vec<RenderedActivity> {
         let end = if finished {
             self.activity.len()
         } else {
@@ -238,8 +261,21 @@ impl TurnOutput {
                 .map_or(0, |index| index + 1)
         };
         let mut rendered = Vec::new();
-        let mut activity = self.activity[..end].iter().enumerate().peekable();
+        let mut activity = self.boundaries().peekable();
+        let mut from = 0;
         while let Some((ordinal, (body_offset, item))) = activity.next() {
+            if *body_offset > from {
+                rendered.extend(narration(&self.body[from..*body_offset]).into_iter().enumerate().map(
+                    |(piece, payload)| RenderedActivity {
+                        ordinal: RenderedActivity::NARRATION_ORDINAL_BASE + ordinal,
+                        piece, body_offset: *body_offset, payload,
+                    },
+                ));
+                from = *body_offset;
+            }
+            if ordinal >= end {
+                break;
+            }
             let payloads = match item {
                 Activity::Thought(text) => {
                     let mut block = text.clone();
@@ -253,9 +289,7 @@ impl TurnOutput {
                     render_activity_thought(&block)
                 }
                 Activity::Tool(id) => {
-                    let Some(tool) = self.tools.get(id) else {
-                        continue;
-                    };
+                    let tool = &self.tools[id];
                     match tool.card_name() {
                         _ if tool.name.is_none() && tool.steps_only => continue,
                         Some(name) if tool_key(name) == "update_steps" => continue,
