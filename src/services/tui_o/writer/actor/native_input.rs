@@ -110,6 +110,14 @@ pub trait EvidencePort: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Terminal> + Send + '_>> {
         Box::pin(async { Err("native terminal proof unavailable".into()) })
     }
+    fn save_ticketless(
+        &self,
+        _origin: &super::super::input_notices::NoticeOrigin,
+        _runs: Vec<(u64, u64)>,
+        _saved: &Arc<tokio::sync::Mutex<u64>>,
+    ) -> bool {
+        true
+    }
     fn retry(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>;
 }
 

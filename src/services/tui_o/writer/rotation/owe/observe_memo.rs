@@ -55,6 +55,7 @@ pub(super) struct Seed {
     memo: Mutex<Memo>,
     pub(super) origins: Mutex<Option<super::OriginMemo>>,
     pub(super) quiet: Option<super::QuietOffer>,
+    pub(super) saved: Arc<tokio::sync::Mutex<u64>>,
 }
 
 impl Seed {
@@ -64,6 +65,7 @@ impl Seed {
             memo: Mutex::default(),
             origins: Mutex::default(),
             quiet: None,
+            saved: Arc::default(),
         }
     }
 
