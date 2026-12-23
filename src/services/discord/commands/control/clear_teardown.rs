@@ -36,7 +36,11 @@ pub(super) async fn finish(
     mut report: ClearReport,
 ) -> anyhow::Result<ClearReport> {
     #[cfg(unix)]
-    if *provider == ProviderKind::Claude && report.conversation_replaced() {
+    let undone = report.native_completion.is_some() || report.execution.is_some();
+    #[cfg(unix)]
+    if *provider == ProviderKind::Claude
+        && (report.conversation_reset || !(undone || report.end_unconfirmed))
+    {
         let archive = super::super::super::subagent_card::archive_threads(http.clone(), channel);
         drop(tokio::spawn(archive));
     }

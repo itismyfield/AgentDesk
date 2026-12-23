@@ -55,12 +55,8 @@ fn relay_output(content: &Value, pending: &mut VecDeque<String>) {
             Some("text") => push(block["text"].as_str().unwrap_or_default()),
             Some("tool_use") => {
                 let name = block["name"].as_str().unwrap_or("Tool");
-                push(&render_activity_tool(
-                    name,
-                    &block["input"].to_string(),
-                    None,
-                    '·',
-                ));
+                let input = block["input"].to_string();
+                push(&render_activity_tool(name, &input, None, '·'));
             }
             _ => {}
         }
@@ -80,10 +76,8 @@ impl Relay {
                 if terminal && let Some(thread) = self.channel.take() {
                     let card = MessageId::new(thread.get());
                     let parent = CARDS.get(&card).map(|entry| entry.0);
-                    if let Some(parent) = parent
-                        && let Err(error) = set_connected(http, parent, card, false).await
-                    {
-                        tracing::warn!(%error, "subagent card reconnect button failed");
+                    if let Some(parent) = parent {
+                        let _ = set_button(http, parent, card, false).await;
                     }
                 }
                 !terminal
@@ -172,25 +166,20 @@ pub(super) async fn has_output_starter(
 }
 
 pub(super) async fn archive_threads(http: Arc<serenity::Http>, parent: ChannelId) {
-    let archived = async {
-        let Some(channel) = parent.to_channel(&http).await?.guild() else {
-            return Ok(());
-        };
-        let bot = http.get_current_user().await?.id;
-        for thread in super::catch_up::active_threads(&http, channel.guild_id).await {
-            if thread.parent_id == Some(parent)
-                && has_output_starter(&http, bot, parent, thread.id).await
-            {
-                let end = serenity::EditThread::new().archived(true);
-                if let Err(error) = thread.id.edit_thread(&http, end).await {
-                    tracing::warn!(thread = %thread.id, %error, "subagent thread archive failed");
-                }
+    let lookup = tokio::try_join!(parent.to_channel(&http), http.get_current_user());
+    let Ok((serenity::Channel::Guild(channel), bot)) = lookup else {
+        tracing::warn!(%parent, "subagent thread archive skipped");
+        return;
+    };
+    for thread in super::catch_up::active_threads(&http, channel.guild_id).await {
+        if thread.parent_id == Some(parent)
+            && has_output_starter(&http, bot.id, parent, thread.id).await
+        {
+            let end = serenity::EditThread::new().archived(true);
+            if let Err(error) = thread.id.edit_thread(&http, end).await {
+                tracing::warn!(thread = %thread.id, %error, "subagent thread archive failed");
             }
         }
-        serenity::Result::Ok(())
-    };
-    if let Err(error) = archived.await {
-        tracing::warn!(%parent, %error, "subagent thread archive lookup failed");
     }
 }
 
@@ -613,12 +602,8 @@ impl Agent {
         )
         .await?;
         if can_connect {
-            let name = self
-                .description
-                .replace('\\', "")
-                .chars()
-                .take(100)
-                .collect();
+            let name = self.description.replace('\\', "");
+            let name = name.chars().take(100).collect();
             CARDS.insert(msg.id, (channel, self.thread.clone(), name));
         }
         Ok((channel, msg.id))
@@ -626,41 +611,33 @@ impl Agent {
 }
 
 fn connect_button(connected: bool) -> Vec<serenity::CreateActionRow> {
-    let label = if connected {
-        "연결됨"
-    } else {
-        "스레드 연결"
-    };
-    let button = serenity::CreateButton::new(CONNECT).label(label);
-    vec![serenity::CreateActionRow::Buttons(vec![
-        button.disabled(connected),
-    ])]
+    let button = serenity::CreateButton::new(CONNECT)
+        .label(["스레드 연결", "연결됨"][usize::from(connected)])
+        .disabled(connected);
+    vec![serenity::CreateActionRow::Buttons(vec![button])]
 }
 
-async fn set_connected(
+async fn set_button(
     http: &serenity::Http,
     channel: ChannelId,
     card: MessageId,
     connected: bool,
-) -> serenity::Result<()> {
+) -> serenity::Result<serenity::Message> {
     let button = connect_button(connected);
-    super::http::edit_channel_message_with_components(http, channel, card, None, button)
-        .await
-        .map(drop)
+    super::http::edit_channel_message_with_components(http, channel, card, None, button).await
 }
 
 async fn join(
     http: &serenity::Http,
-    channel: ChannelId,
-    card: MessageId,
+    (channel, card): (ChannelId, MessageId),
     thread: ChannelId,
     user: serenity::UserId,
 ) {
-    let joined = async {
-        thread.add_thread_member(http, user).await?;
-        set_connected(http, channel, card, true).await
-    };
-    if let Err(error) = joined.await {
+    let mut joined = thread.add_thread_member(http, user).await;
+    if joined.is_ok() {
+        joined = set_button(http, channel, card, true).await.map(drop);
+    }
+    if let Err(error) = joined {
         tracing::warn!(%thread, %error, "subagent thread join failed");
     }
 }
@@ -728,16 +705,15 @@ pub(super) async fn connect_card(
         let thread = existing_thread(http, channel, message)
             .await
             .ok_or(serenity::Error::Other("subagent thread unavailable"))?;
-        join(http, channel, message, thread, user).await;
+        join(http, (channel, message), thread, user).await;
         return Ok(thread);
     };
     let mut bound = binding.lock_owned().await;
     if let Some(thread) = bound.channel {
-        join(http, channel, message, thread, user).await;
+        join(http, (channel, message), thread, user).await;
         return Ok(thread);
     }
-    let name = Some(name).filter(|name| !name.trim().is_empty());
-    let name = name.unwrap_or_else(|| "백그라운드 서브에이전트".into());
+    let name = [name.as_str(), "백그라운드 서브에이전트"][usize::from(name.is_empty())];
     let builder = serenity::CreateThread::new(name);
     let thread = match channel
         .create_thread_from_message(http, message, builder)
@@ -746,7 +722,7 @@ pub(super) async fn connect_card(
         Ok(thread) => thread.id,
         Err(error) => existing_thread(http, channel, message).await.ok_or(error)?,
     };
-    join(http, channel, message, thread, user).await;
+    join(http, (channel, message), thread, user).await;
     bound.channel = Some(thread);
     let http = http.clone();
     tokio::spawn(async move { bound.relay(&http, usize::MAX).await });

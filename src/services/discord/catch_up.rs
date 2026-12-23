@@ -37,7 +37,7 @@ mod frontier_evidence;
 pub(in crate::services::discord) mod handled_command;
 mod held_range;
 mod o_threads;
-pub(in crate::services::discord) use o_threads::active_threads;
+pub(super) use o_threads::active_threads;
 mod phase1_sweep;
 mod phase2;
 mod phase2_sweep;

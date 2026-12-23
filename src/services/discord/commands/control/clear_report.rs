@@ -73,14 +73,6 @@ impl ClearReport {
         }
     }
 
-    #[cfg(unix)]
-    pub(super) fn conversation_replaced(&self) -> bool {
-        self.conversation_reset
-            || (self.native_completion.is_none()
-                && self.execution.is_none()
-                && !self.end_unconfirmed)
-    }
-
     pub(in crate::services::discord) fn stopped_turn(&self) -> bool {
         self.turn_removed && !self.stop_unconfirmed
     }
