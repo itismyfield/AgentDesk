@@ -632,9 +632,11 @@ fn session_started(
     runtime: &Handle,
     hooks: &mut broadcast::Receiver<HookEvent>,
     (session_id, nonce, resume): (&str, &str, bool),
-    exited: &mut dyn FnMut() -> bool,
+    ports: &dyn HerdrTurnPorts,
 ) -> Result<(), String> {
     let deadline = Instant::now() + SESSION_START_WAIT;
+    let mut execution = None;
+    let mut trust = crate::services::claude_tui::host_input::HerdrTrust::default();
     let timed_out = |detail: &str| {
         let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
             nonce: nonce.to_owned(),
@@ -661,12 +663,22 @@ fn session_started(
                 return Ok(());
             }
             Ok(Err(RecvError::Closed)) => return Err("herdr turn: hook events closed".into()),
-            _ if exited() => {
-                let detail =
-                    format!("herdr turn: provider exited before SessionStart of {session_id}");
-                return Err(timed_out(&detail));
-            }
             _ => {}
+        }
+        if execution.is_none() {
+            execution =
+                load_execution_for_nonce(runtime, turn.pool, &turn.owner, nonce, |_| true).ok();
+        }
+        let Some(record) = &execution else { continue };
+        if ports.provider_exited(record) {
+            return Err(timed_out(&format!(
+                "herdr turn: provider exited before SessionStart of {session_id}"
+            )));
+        }
+        if !trust.finished()
+            && let Ok(target) = gate(record)
+        {
+            trust.poll(&target, turn.cancel.as_deref())?;
         }
     }
 }
