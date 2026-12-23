@@ -573,8 +573,11 @@ async fn p4_originals_share_first_key_and_delivery_ownership() {
             assert_eq!((members[0].primary, members[0].queued_generation), (43, 8));
             rejected_replays(&root, channel, &mut store, KeyAlreadyIssued).await;
             fixtures::commit(&mut store, plan("later", 44)).unwrap();
-            fixtures::commit(&mut store, on("later", MarkNotSent)).unwrap();
-            assert_eq!(store.settlement().committed.input_fence, 44);
+            for cmd in [MarkKeyed, release(), AckCleanup, Retire] {
+                fixtures::commit(&mut store, on("later", cmd)).unwrap();
+            }
+            let again = fixtures::commit(&mut store, plan("again", 44));
+            assert_eq!(again, Err(Refused(BelowFloor)));
         }
         let source = bind(channel, 1);
         for cmd in [source, claim(1, 20), executed(21), AckCleanup, Retire] {
@@ -588,6 +591,130 @@ async fn p4_originals_share_first_key_and_delivery_ownership() {
             assert_eq!(reopened.settlement().committed.input_fence, 43);
             rejected_replays(&root, channel, &mut reopened, BelowFloor).await;
         }
+    }
+}
+
+const PERSON: u64 = 1_000_000_000_000_000_042;
+const AUTOMATIC: u64 = crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 900;
+
+fn compacting(root: &Root, channel: u64) -> ChannelStore {
+    let budget = Budget {
+        passive: 0,
+        ..Budget::default()
+    };
+    ChannelStore::open(&root.0, &root.1, NS, channel, budget).unwrap()
+}
+
+async fn press(
+    root: &Root,
+    store: &mut ChannelStore,
+    nonce: &'static str,
+    sources: &'static [u64],
+) -> (usize, Result<(), StoreError>) {
+    let (channel, epoch) = (store.settlement().channel(), store.settlement().epoch());
+    let (mailbox, key, item) = reserve_sources(root, channel, nonce, sources).await;
+    let mut keys = 0;
+    let result = store
+        .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| keys += 1)
+        .await;
+    (keys, result)
+}
+
+fn settle_and_compact(store: &mut ChannelStore, nonce: &str, ordinal: u64) {
+    let bind = BindSource(SourceHandle {
+        owner: store.settlement().channel(),
+        ..handle(ordinal)
+    });
+    for cmd in [bind, claim(ordinal, 20), executed(21), AckCleanup, Retire] {
+        fixtures::commit(store, on(nonce, cmd)).unwrap();
+    }
+    fixtures::commit(store, close(ordinal)).unwrap();
+    assert!(store.settlement().attempt(&native_id(nonce)).is_none());
+}
+
+#[tokio::test]
+async fn a_compacted_automatic_input_never_blocks_a_smaller_id() {
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let mut store = compacting(&root, 905421);
+    for (ordinal, nonce, sources) in [
+        (1, "automatic", &[AUTOMATIC][..]),
+        (2, "person", &[PERSON][..]),
+        (3, "smaller-automatic", &[AUTOMATIC - 1][..]),
+    ] {
+        let sent = press(&root, &mut store, nonce, sources).await;
+        assert_eq!(sent, (1, Ok(())), "{nonce}");
+        settle_and_compact(&mut store, nonce, ordinal);
+    }
+}
+
+#[tokio::test]
+async fn a_compacted_input_is_never_delivered_twice() {
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let mut store = compacting(&root, 905422);
+    let inputs = [
+        (1, "automatic", &[AUTOMATIC][..]),
+        (2, "person", &[PERSON][..]),
+    ];
+    for (ordinal, nonce, sources) in inputs {
+        let sent = press(&root, &mut store, nonce, sources).await;
+        assert_eq!(sent, (1, Ok(())), "{nonce}");
+        settle_and_compact(&mut store, nonce, ordinal);
+    }
+    for replays in [
+        ["automatic-again", "person-again"],
+        ["automatic-restarted", "person-restarted"],
+    ] {
+        for (nonce, (_, _, sources)) in replays.into_iter().zip(inputs) {
+            let again = press(&root, &mut store, nonce, sources).await;
+            assert_eq!(again, (0, Err(Refused(BelowFloor))), "{nonce}");
+        }
+        drop(store);
+        store = compacting(&root, 905422);
+    }
+}
+
+#[tokio::test]
+async fn a_proven_unsent_input_is_delivered_once_after_compaction() {
+    use crate::services::claude_tui::owner_input;
+    use std::sync::Arc;
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    for (channel, sources) in [(905423, &[PERSON][..]), (905424, &[AUTOMATIC][..])] {
+        let mut store = compacting(&root, channel);
+        let (mailbox, key, item) = reserve_sources(&root, channel, "modal", sources).await;
+        let (id, _permit) = store
+            .prepare_first_key(&mailbox, &key, &item, 0)
+            .await
+            .unwrap();
+        let mut target = serde_json::to_value(&key.attempt.target).unwrap();
+        target["_attempt"] = serde_json::to_value(&key).unwrap();
+        let (_, proof) = owner_input::capture_scope(
+            "claude".into(),
+            target,
+            channel,
+            Arc::new(|_| Ok(())),
+            Arc::new(|_, _| Ok(())),
+            Arc::new(|_| Ok(())),
+            || owner_input::vetoed("Modal"),
+        );
+        let proof = proof.unwrap();
+        store.confirm_no_first_key(&id, &proof).await.unwrap();
+        store.ack_no_first_key(&id).await.unwrap();
+        assert!(store.settlement().attempt(&id).is_none());
+
+        let later = press(&root, &mut store, "later", &[PERSON + 1]).await;
+        assert_eq!(later, (1, Ok(())), "{channel}");
+        settle_and_compact(&mut store, "later", 1);
+        drop(store);
+
+        let mut store = compacting(&root, channel);
+        let retried = press(&root, &mut store, "retry", sources).await;
+        assert_eq!(retried, (1, Ok(())), "{channel}");
+        settle_and_compact(&mut store, "retry", 2);
+        let again = press(&root, &mut store, "again", sources).await;
+        assert_eq!(again, (0, Err(Refused(BelowFloor))), "{channel}");
     }
 }
 

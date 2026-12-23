@@ -1074,10 +1074,8 @@ mod store {
         commit(&mut store, SettlementEvent::CompactDrain).unwrap();
         assert!(drain(&file).is_null());
         assert_eq!(phase(&store, "a"), None);
-        assert_eq!(
-            commit(&mut store, planned("b", 1)),
-            Err(Refused(BelowFloor))
-        );
+        commit(&mut store, planned("b", 1)).unwrap();
+        assert_eq!(phase(&store, "b"), Some("Planned"));
     }
 
     #[test]
@@ -1203,9 +1201,63 @@ mod store {
         assert_eq!(phase(&store, &passive), Some("NotSent"));
     }
 
+    fn activated_over(
+        root: &Root,
+        state: &State,
+    ) -> (super::super::boot::ActivationRoot, std::path::PathBuf) {
+        let active = super::super::boot::ActivationRoot::activate(
+            &root.0,
+            &root.1,
+            "codex/passive-fixture",
+            || Ok(()),
+        )
+        .unwrap();
+        drop(active.open(CHANNEL).unwrap());
+        let file = root.1.join(format!(
+            "runtime/native-settlement/codex~passive-fixture/{CHANNEL}.json"
+        ));
+        let mut envelope: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let lineage = serde_json::from_value(envelope["lineage"].clone()).unwrap();
+        let digest = super::super::store::scoped_digest(state, Some(lineage)).unwrap();
+        envelope["digest"] = digest.into();
+        envelope["state"] = serde_json::to_value(state).unwrap();
+        std::fs::write(&file, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        (active, file)
+    }
+
+    #[test]
+    fn opening_frees_a_channel_whose_stored_fence_is_an_automatic_id() {
+        const PERSON: u64 = 1_000_000_000_000_000_042;
+        const AUTOMATIC: u64 = crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 900;
+        for kept in [None, Some(PERSON)] {
+            let mut old = fresh();
+            durable(&mut old, planned("running-automatic", AUTOMATIC + 1)).unwrap();
+            if let Some(kept) = kept {
+                durable(&mut old, planned("kept", kept)).unwrap();
+            }
+            let mut stored = old.committed.clone();
+            stored.input_fence = AUTOMATIC;
+            let (_dir, root, _) = owned_root();
+            let (active, _) = activated_over(&root, &stored);
+
+            for (opened, person) in [("first", PERSON + 1), ("second", PERSON + 2)] {
+                let mut store = active.open(CHANNEL).unwrap();
+                let older = commit(&mut store, planned("older", PERSON - 1));
+                match kept {
+                    Some(_) => assert_eq!(older, Err(Refused(BelowFloor)), "{opened}"),
+                    None => assert!(older.is_ok(), "{opened}: {older:?}"),
+                }
+                commit(&mut store, planned(opened, person)).unwrap();
+                assert_eq!(phase(&store, opened), Some("Planned"));
+            }
+            let mut store = active.open(CHANNEL).unwrap();
+            commit(&mut store, planned("blocked-front", AUTOMATIC)).unwrap();
+        }
+    }
+
     #[test]
     fn activation_compacts_old_passive_count_and_bytes_without_losing_debt() {
-        const NAMESPACE: &str = "codex/passive-fixture";
         for (names, kept) in [
             (
                 (0..65)
@@ -1216,20 +1268,6 @@ mod store {
             (vec!["wide".repeat(36 << 10)], 0),
         ] {
             let (_dir, root, _) = owned_root();
-            let active = super::super::boot::ActivationRoot::activate(
-                &root.0,
-                &root.1,
-                NAMESPACE,
-                || Ok(()),
-            )
-            .unwrap();
-            drop(active.open(CHANNEL).unwrap());
-            let file = root.1.join(format!(
-                "runtime/native-settlement/codex~passive-fixture/{CHANNEL}.json"
-            ));
-            let mut envelope: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-
             let budget = Budget {
                 passive: 1024,
                 passive_bytes: 4 << 20,
@@ -1248,11 +1286,7 @@ mod store {
                     run(&mut old, name, MarkNotSent).unwrap();
                 }
             }
-            let lineage = serde_json::from_value(envelope["lineage"].clone()).unwrap();
-            let digest = super::super::store::scoped_digest(&old.committed, Some(lineage)).unwrap();
-            envelope["digest"] = digest.into();
-            envelope["state"] = serde_json::to_value(&old.committed).unwrap();
-            std::fs::write(&file, serde_json::to_vec(&envelope).unwrap()).unwrap();
+            let (active, file) = activated_over(&root, &old.committed);
 
             let mut store = active.open(CHANNEL).unwrap();
             assert_eq!(
