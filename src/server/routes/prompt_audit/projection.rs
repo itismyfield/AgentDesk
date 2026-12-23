@@ -10,6 +10,7 @@ use crate::db::{
 };
 use crate::domain::memory::{ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_POLICY, ANCHOR_CONTEXT_START};
 use crate::services::discord::prompt_builder::{audit::CanonPrompt, system_prompt_audit::redact};
+use crate::services::discord::response_sanitizer::{PromptSection, RUNTIME_GUIDE_HEADER};
 use crate::services::provider::ProviderKind;
 
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PromptAuditOrigin"))]
@@ -136,8 +137,8 @@ fn locate(input: &str, content: &str) -> Option<Range<usize>> {
 
 fn locate_runtime_guide(input: &str, layer: &PromptManifestLayer) -> Option<Range<usize>> {
     let header = format!(
-        "{}\n",
-        crate::services::discord::response_sanitizer::RUNTIME_GUIDE_HEADER
+        "{}\n{RUNTIME_GUIDE_HEADER}\n",
+        PromptSection::RuntimeGuide.boundary().0
     );
     let header = header.as_str();
     let chars = usize::try_from(layer.chars).ok()?;

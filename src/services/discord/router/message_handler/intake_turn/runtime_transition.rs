@@ -8,30 +8,17 @@ pub(super) async fn acquire_after_redirect_or_requeue(
         &str,
         &ProviderKind,
     ),
-    channels: (ChannelId, ChannelId),
+    channel_id: ChannelId,
     request: (TurnKind, UserId, MessageId, &str),
     reply: (&Option<String>, bool, bool),
     pending_uploads: &mut crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    requeue: (
-        bool,
-        &Option<String>,
-        Option<crate::services::discord::turn_view_reconciler::TurnStartAttempt>,
-        bool,
-        (bool, super::adk_thread::Route),
-    ),
+    requeue: (bool, bool, (bool, super::adk_thread::Route)),
     fallback_state: (Option<String>, bool, String),
 ) -> Result<Option<IntakeRuntimeTransition>, Error> {
     let (http, shared, token, provider) = runtime;
-    let (channel_id, original_channel_id) = channels;
     let (turn_kind, request_owner, user_msg_id, user_text) = request;
     let (reply_context, has_reply_boundary, merge_consecutive) = reply;
-    let (
-        reply_to_user_message,
-        dispatch_id_for_thread,
-        turn_start_attempt,
-        preserve_on_cancel,
-        (queued_drain, route),
-    ) = requeue;
+    let (reply_to_user_message, preserve_on_cancel, (queued_drain, route)) = requeue;
     let admitted = try_intake_runtime_transition_after_redirect(shared, channel_id, fallback_state)
         .await
         .ok();
@@ -48,18 +35,15 @@ pub(super) async fn acquire_after_redirect_or_requeue(
                 crate::services::discord::task_supervisor::spawn_observed(
                     "transition_busy_owner_wake",
                     async move {
-                        let Some(mailbox) = waker.mailbox_peek(original_channel_id) else {
+                        let Some(mailbox) = waker.mailbox_peek(channel_id) else {
                             return;
                         };
                         if mailbox.v2_request(|slot| Ok(slot.is_some())).await != Ok(true) {
                             return;
                         }
                         drop(lock.lock_owned().await);
-                        crate::services::discord::router::wake_installed_owner(
-                            &waker,
-                            original_channel_id,
-                        )
-                        .await;
+                        crate::services::discord::router::wake_installed_owner(&waker, channel_id)
+                            .await;
                     },
                 );
                 return Err(Box::new(
@@ -79,7 +63,7 @@ pub(super) async fn acquire_after_redirect_or_requeue(
                 token,
                 provider,
                 channel_id,
-                original_channel_id,
+                channel_id,
                 turn_kind,
                 request_owner,
                 user_msg_id,
@@ -89,8 +73,6 @@ pub(super) async fn acquire_after_redirect_or_requeue(
                 merge_consecutive,
                 pending_uploads,
                 reply_to_user_message,
-                dispatch_id_for_thread,
-                turn_start_attempt,
                 preserve_on_cancel,
                 race_loss::QueuedIntakeCause::SessionTransitionBusy,
                 route,
