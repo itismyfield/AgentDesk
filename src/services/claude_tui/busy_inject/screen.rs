@@ -3,6 +3,8 @@
 
 mod paste_footer;
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture;
 use crate::services::claude_tui::startup_dialog::detect_claude_startup_dialog;
 use crate::services::tmux_common::claude_footer::{self, BYPASS_FOOTER as FOOTER};
@@ -133,10 +135,12 @@ impl Layout {
     }
 }
 
-fn box_bounds(rows: &[Row]) -> Option<(usize, usize)> {
+fn box_bounds(rows: &[impl AsRef<str>]) -> Option<(usize, usize)> {
     let (prompt, bottom) = Layout::Measured.bounds(rows)?;
-    let top = rows[prompt.checked_sub(1)?].plain.trim_end();
-    (top == rows[bottom].plain.trim_end()).then_some((prompt, bottom))
+    let top = rows[prompt.checked_sub(1)?].as_ref().trim_end();
+    let base = rows[bottom].as_ref().trim_end();
+    (top == base || top.starts_with('─') && top.ends_with(" ─") && top.width() == base.width())
+        .then_some((prompt, bottom))
 }
 
 pub(super) fn read(capture: &str) -> PaneSnapshot {
@@ -185,10 +189,10 @@ pub(super) fn typed_body(capture: &str) -> Option<String> {
         return None;
     }
     let rows: Vec<Row> = capture.lines().map(row).collect();
-    let (prompt, _) = box_bounds(&rows)?;
-    let width = rows[prompt - 1].plain.trim_end().chars().count();
+    let (_, bottom) = box_bounds(&rows)?;
+    let width = rows[bottom].plain.trim_end().width();
     // A row as wide as the box may wrap; trailing blanks never show, so the body drops them.
-    let short = |line: &String| unicode_width::UnicodeWidthStr::width(line.as_str()) + 4 < width;
+    let short = |line: &String| line.as_str().width() + 4 < width;
     let body = lines.iter().map(|line| line.trim_end()).collect::<Vec<_>>();
     lines
         .iter()
@@ -231,14 +235,28 @@ pub(crate) struct Controls {
     pub(crate) matched_line: Option<&'static str>,
 }
 
-static NAVIGATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"(?i)^(?:\S+ to [^·]+·\s*)*esc to (?:close|go back)$").unwrap()
-});
+fn overlay(capture: &str) -> Option<&'static str> {
+    capture.find('▔')?;
+    let plain = strip_ansi_escape_sequences(capture);
+    let rows: Vec<_> = plain.lines().collect();
+    let bar = rows
+        .iter()
+        .map(|line| line.trim_end())
+        .any(|line| line.len() >= MIN_BORDER * '▔'.len_utf8() && line.chars().all(|c| c == '▔'));
+    (bar && box_bounds(&rows).is_none()).then_some("▔")
+}
 
 pub(crate) fn controls(capture: &str) -> Controls {
+    read_controls(bottom_rows(capture).map(str::trim), overlay(capture))
+}
+
+fn read_controls<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    overlay: Option<&'static str>,
+) -> Controls {
     let (mut effort, mut adjust, mut confirm, mut allow, mut deny) =
         (false, false, None, false, false);
-    for line in bottom_rows(capture).map(str::trim) {
+    for line in lines {
         let lower = line.to_lowercase();
         effort |= lower.contains("effort");
         adjust |= lower.contains(['←', '→']) && lower.contains("adjust");
@@ -246,22 +264,21 @@ pub(crate) fn controls(capture: &str) -> Controls {
             confirm = Some("Enter to confirm");
         } else if lower.contains("esc to cancel") {
             confirm = Some("Esc to cancel");
-        } else if NAVIGATION.is_match(line) {
-            confirm = match lower.ends_with("close") {
-                true => Some("Esc to close"),
-                false => Some("Esc to go back"),
-            };
         } else if lower.contains("enter") && lower.contains("select") {
             confirm = Some("Enter to select");
         }
         allow |= lower.contains("allow");
         deny |= lower.contains("deny") || lower.contains("reject");
     }
-    let selector = effort && adjust;
+    let effort_selector = effort && adjust;
     let permission = (allow && deny).then_some("Allow");
-    let matched_line = selector.then_some("Effort").or(confirm).or(permission);
+    let matched_line = effort_selector
+        .then_some("Effort")
+        .or(confirm)
+        .or(permission)
+        .or(overlay);
     Controls {
-        selector,
+        selector: effort_selector || overlay.is_some(),
         modal: matched_line.is_some(),
         matched_line,
     }
@@ -292,7 +309,7 @@ pub(crate) fn submission(plain: &str) -> Submission<'_> {
     };
     let modal = detect_claude_startup_dialog(plain).is_some()
         || ModalScan::Submit
-            .panel_controls(above.iter().chain(below).copied())
+            .panel_controls(plain, above.iter().chain(below).copied())
             .modal;
     Submission {
         lines,
@@ -359,6 +376,7 @@ impl ModalScan {
                 (prompt, below)
             });
         self.panel_controls(
+            capture,
             rows[..prompt]
                 .iter()
                 .chain(&rows[below..])
@@ -366,7 +384,11 @@ impl ModalScan {
         )
     }
 
-    fn panel_controls<'a>(&self, lines: impl DoubleEndedIterator<Item = &'a str>) -> Controls {
+    fn panel_controls<'a>(
+        &self,
+        capture: &str,
+        lines: impl DoubleEndedIterator<Item = &'a str>,
+    ) -> Controls {
         static TURN_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*(?: · done [0-9]{1,2}:[0-9]{2}(?: [AP]M)?(?: · .+)?)?$").unwrap()
         });
@@ -404,11 +426,11 @@ impl ModalScan {
             {
                 continue;
             }
-            if PANEL.is_match(line) || NAVIGATION.is_match(line) {
+            if PANEL.is_match(line) {
                 panel.push(line);
             }
         }
-        controls(&panel.join("\n"))
+        read_controls(panel.into_iter().rev(), overlay(capture))
     }
 }
 
@@ -480,4 +502,129 @@ fn has_text(rows: &[Row]) -> bool {
     let solid = rows.iter().map(|row| row.solid.as_str());
     let text = solid.collect::<String>().replacen('❯', "", 1);
     text.chars().any(|c| !c.is_whitespace())
+}
+
+#[cfg(test)]
+mod drift_023 {
+    use super::*;
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+
+    #[test]
+    fn real_narrow_slash_overlay_captures_block_input_without_footer_hints() {
+        for capture in [
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mHelp \x1b[38;5;16m\x1b[48;5;153m General \x1b[0m  Commands\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mHooks\x1b[0m\n",
+            "\x1b[39m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mMCP servers\x1b[0m\n",
+            "\x1b[39m\x1b[49m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mMemory\x1b[0m\n",
+            "\x1b[39m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mPermissions  \x1b[0mRecently blocked  \x1b[1m\x1b[38;5;16m\x1b[48;5;153m Allow \x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mPlugins \x1b[7m Discover \x1b[0m  Installed\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mResume session\x1b[0m\n\n  \x1b[38;5;248m⌕ type to search\x1b[39m\n\x1b[38;5;248m    nogit\x1b[39m\n\n  \x1b[38;5;248mNo sessions in this project yet\x1b[39m\n\n  \x1b[38;5;248mctrl+a to show all projects · ctrl+b to\x1b[39m\n\x1b[38;5;248m  only show current branch · esc to\x1b[39m\n\x1b[38;5;248m  close\x1b[39m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mRewind\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mSkills\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mSettings \x1b[38;5;16m\x1b[48;5;153m Status \x1b[0m  Config   Usage\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mBackground\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mSettings  \x1b[0mStatus   Config  \x1b[1m\x1b[38;5;16m\x1b[48;5;153m Usage \x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mHelp \x1b[38;5;16m\x1b[48;5;153m General \x1b[0m  Commands   Custom commands\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mHooks\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mMCP servers\x1b[0m\n",
+            "\x1b[39m\x1b[49m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mMemory\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mPermissions  \x1b[0mRecently blocked  \x1b[1m\x1b[38;5;16m\x1b[48;5;153m Allow \x1b[0m  Ask   Deny\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mPlugins \x1b[7m Discover \x1b[0m  Installed   Built-in   Marketplaces\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mResume session\x1b[0m\n\n\x1b[1m  \x1b[0m\x1b[38;5;248m⌕ type to search\x1b[39m\n    \x1b[38;5;248mnogit\x1b[39m\n\n  \x1b[38;5;248mNo sessions in this project yet\x1b[39m\n\n  \x1b[38;5;248mctrl+a to show all projects · ctrl+b to only show\x1b[39m\n\x1b[38;5;248m  current branch · esc to close\x1b[39m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mRewind\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mSkills\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mSettings \x1b[38;5;16m\x1b[48;5;153m Status \x1b[0m  Config   Usage   Stats\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mBackground\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mSettings  \x1b[0mStatus   Config  \x1b[1m\x1b[38;5;16m\x1b[48;5;153m Usage \x1b[0m  Stats\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mHelp \x1b[38;5;16m\x1b[48;5;153m General \x1b[0m  Commands   Custom commands\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mHooks\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mMCP servers\x1b[0m\n",
+            "\x1b[39m\x1b[49m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mMemory\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mPermissions  \x1b[0mRecently blocked  \x1b[1m\x1b[38;5;16m\x1b[48;5;153m Allow \x1b[0m  Ask   Deny   Auto mode\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mPlugins \x1b[7m Discover \x1b[0m  Installed   Built-in   Marketplaces   Errors\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mResume session\x1b[0m\n\n\x1b[1m  \x1b[0m\x1b[38;5;248m⌕ type to search\x1b[39m\n    \x1b[38;5;248mnogit\x1b[39m\n\n  \x1b[38;5;248mNo sessions in this project yet\x1b[39m\n\n  \x1b[38;5;248mctrl+a to show all projects · ctrl+b to only show current branch · esc\x1b[39m\n\x1b[38;5;248m  to close\x1b[39m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mRewind\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mSkills\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mSettings \x1b[38;5;16m\x1b[48;5;153m Status \x1b[0m  Config   Usage   Stats\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mBackground\x1b[0m\n",
+            "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  \x1b[1mSettings  \x1b[0mStatus   Config  \x1b[1m\x1b[38;5;16m\x1b[48;5;153m Usage \x1b[0m  Stats\n",
+        ] {
+            assert!(modal(capture) && focus_modal(capture) && ModalScan::Clear.blocked(capture));
+            assert!(controls(capture).modal);
+            assert!(ModalScan::Submit.measured_controls(capture).selector);
+            assert_eq!(
+                judge_pane(ShadowProvider::Claude, capture),
+                PaneVerdict::Modal
+            );
+        }
+    }
+
+    #[test]
+    fn real_live_and_stopped_composer_captures_keep_their_text() {
+        const WIDE: &str = "\x1b[38;5;244m  \x1b[38;5;211m⏵⏵ bypass permissions on \x1b[38;5;248m(shift+tab to cycle)\x1b[39m\n";
+        const NARROW: &str = "\x1b[38;5;244m  \x1b[38;5;211m⏵⏵ bypass permissions on\x1b[39m\n";
+        for (capture, text, footer) in [
+            (
+                "\x1b[38;5;244m─────────────────────────────────────────────────────────── 판독 시험 이름 ─\n\x1b[39m❯\u{a0}\n\x1b[38;5;244m────────────────────────────────────────────────────────────────────────────\n",
+                "",
+                WIDE,
+            ),
+            (
+                "\x1b[38;5;244m─────────────────────────────────────────────────────────── 판독 시험 이름 ─\n\x1b[39m❯\u{a0}붙여 둔 글입니다\n\x1b[38;5;244m────────────────────────────────────────────────────────────────────────────\n",
+                "붙여 둔 글입니다",
+                WIDE,
+            ),
+            (
+                "\x1b[38;5;244m────────────────────────── 판독 시험 이름 ─\n\x1b[39m❯\u{a0}\n\x1b[38;5;244m───────────────────────────────────────────\n",
+                "",
+                NARROW,
+            ),
+            (
+                "\x1b[38;5;244m────────────────────────── 판독 시험 이름 ─\n\x1b[39m❯\u{a0}붙여 둔 글입니다\n\x1b[38;5;244m───────────────────────────────────────────\n",
+                "붙여 둔 글입니다",
+                NARROW,
+            ),
+            (
+                "\x1b[38;5;244m─────────────────────────────────────────────────────────── 판독 시험 이름 ─\n\x1b[39m❯\u{a0}하나부터 스물까지 한 줄에 하나씩 세어 줘\n\x1b[38;5;244m────────────────────────────────────────────────────────────────────────────\n",
+                "하나부터 스물까지 한 줄에 하나씩 세어 줘",
+                WIDE,
+            ),
+            (
+                "\x1b[38;5;244m───────────────────────────────────────────\n\x1b[39m❯\u{a0}\n\x1b[38;5;244m───────────────────────────────────────────\n",
+                "",
+                NARROW,
+            ),
+            (
+                "\x1b[38;5;244m────────────────────────────────────────────────────────────\n\x1b[39m❯\u{a0}\n\x1b[38;5;244m────────────────────────────────────────────────────────────\n",
+                "",
+                WIDE,
+            ),
+            (
+                "\x1b[38;5;244m────────────────────────────────────────────────────────────────────────────\n\x1b[39m❯\u{a0}\n\x1b[38;5;244m────────────────────────────────────────────────────────────────────────────\n",
+                "",
+                WIDE,
+            ),
+        ] {
+            let rows: Vec<_> = capture.lines().map(row).collect();
+            let (prompt, bottom) = box_bounds(&rows).expect("captured composer");
+            let expected = if text.is_empty() {
+                Composer::Empty
+            } else {
+                Composer::Text(vec![text.into()])
+            };
+            assert_eq!(composer(&rows[prompt..bottom]), expected);
+            let pane = [capture, footer].concat();
+            assert_eq!(
+                typed_body(&pane).as_deref(),
+                (!text.is_empty()).then_some(text)
+            );
+            assert!(!modal(capture) && !focus_modal(capture) && !ModalScan::Clear.blocked(capture));
+            assert!(!controls(capture).modal);
+            assert_ne!(
+                judge_pane(ShadowProvider::Claude, capture),
+                PaneVerdict::Modal
+            );
+        }
+    }
 }
