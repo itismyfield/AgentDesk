@@ -81,7 +81,13 @@ impl SnapshotV2 {
                 Some(reason.to_owned()),
             );
             self.remember_routine_withdrawal(bind.receipt.clone(), rejection);
-            self.owe(original.message_id, origins, TerminalOutcome::Failed, now);
+            self.owe(
+                original.message_id,
+                origins,
+                TerminalOutcome::Failed,
+                now,
+                None,
+            );
             return true;
         }
         automatic_headless_receipt(context)
@@ -327,14 +333,6 @@ impl Owner {
             .is_some_and(|hold| self.awaits_boot_read(hold))
     }
 
-    /// A different execution leaves the same original waiting on its existing cap.
-    #[cfg(unix)]
-    pub fn hold_cold_execution_mismatch(&mut self, front: &Front) -> Result<(), String> {
-        self.hold_front(front)?;
-        Self::finish_boot_read(&mut self.unread_boot_holds, &front.1);
-        Ok(())
-    }
-
     pub(super) fn finish_boot_read(
         unread: &mut Option<Vec<(RefusedMember, u64)>>,
         original: &PendingQueueItem,
@@ -454,14 +452,15 @@ impl Owner {
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
-        next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
+        let reason = format!("readiness_cap: {}", expected.cause);
+        next.owe_queued_with_reason(0..unit.len(), TerminalOutcome::Failed, now, Some(&reason));
         for (index, original) in unit.iter().enumerate() {
             let member = refused::refused_member(original);
             let receipt_owed = queued_executions(&next, index, &member)
                 .any(|(_, context)| context.is_some_and(automatic_headless_receipt));
             next.retained_inputs.push(RetainedInput::unattempted(
                 original,
-                format!("readiness_cap: {}", expected.cause),
+                reason.clone(),
                 None,
                 receipt_owed,
             ));

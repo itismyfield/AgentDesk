@@ -7,7 +7,6 @@ async fn rest_worker_terminal_edits_once_without_a_headless_duplicate() {
     driver.gateway = Arc::new(DriverGateway {
         chain_locally: false,
         direct: true,
-        marker: driver.marker.clone(),
         observations: driver.observations.clone(),
         completed_publications: driver.completed_publications.clone(),
         published_bodies: driver.published_bodies.clone(),

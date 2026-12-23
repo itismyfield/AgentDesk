@@ -31,7 +31,6 @@ pub(super) const A: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
 pub const PROMPT: &str = "read verified source";
 
 pub struct Fixture {
-    pub(super) fake: crate::services::provider_teardown::test_support::FakeTmux,
     pub context: BindingContext,
     pub root: tempfile::TempDir,
     _env: [TestEnvVarGuard; 2],
@@ -90,11 +89,7 @@ impl Fixture {
         )
         .unwrap();
         dedupe::register_tmux_channel(&context.tmux_session, context.channel_id.unwrap());
-        let fake = crate::services::provider_teardown::test_support::FakeTmux::install(
-            &context.tmux_session,
-        );
         Self {
-            fake,
             context,
             root,
             _env: env,

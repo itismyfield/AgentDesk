@@ -30,8 +30,6 @@ input-single-path/HerdrBusyInputRestartMayBefore.cfg	HerdrBusyInput	-	ScenarioRe
 input-single-path/HerdrBusyInputRestartSent.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputRestartSentBefore.cfg	HerdrBusyInput	-	ScenarioReached
 input-single-path/HerdrBusyInputSilentHold.cfg	HerdrBusyInput	-	BusyResolvedWithoutTurnEnd
-input-single-path/HerdrBusyInputTmux.cfg	HerdrBusyInput	-	-
-input-single-path/HerdrBusyInputTmuxBefore.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputWrappedChromeBefore.cfg	HerdrBusyInput	-	HealthyBusyEventuallyInjected
 input-single-path/HerdrBusyInputWrappedChromeFixed.cfg	HerdrBusyInput	-	-
 input-single-path/HerdrBusyInputWriterHeld.cfg	HerdrBusyInput	-	-

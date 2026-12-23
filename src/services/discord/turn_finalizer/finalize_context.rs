@@ -73,22 +73,6 @@ impl FinalizeContext {
         }
     }
 
-    /// #4106: the watcher's late normal-completion finalize when the pre-panel
-    /// early release (`release_restored_watcher_active_turn_before_panel_edit`)
-    /// already released THIS turn's mailbox slot ahead of the awaited status-
-    /// panel edit. Identical side-effect knobs to `watcher()`, but the identity-
-    /// guard miss is now EXPECTED: the early release is the real releaser and
-    /// this late submit is a deterministic idempotent no-op, so the guarded-miss
-    /// log downgrades from WARN to debug. This keeps the WARN scoped to a GENUINE
-    /// wrong-turn finalize (the anomaly operators diagnose the concurrency-cap
-    /// wedge with) instead of firing on every steady-state normal completion.
-    pub(in crate::services::discord) fn watcher_after_pre_panel_release() -> Self {
-        Self {
-            expected_idempotent_guard_miss: true,
-            ..Self::watcher()
-        }
-    }
-
     /// Monitor-auto-turn / recovery terminal (#3016 phase 4): the caller owns
     /// the inflight clear (or there is none — synthetic monitor turn / recovery
     /// already cleared it), does NOT mark completion-cleanup, and keeps the

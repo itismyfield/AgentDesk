@@ -185,32 +185,6 @@ impl LockedInflightEpisode {
     }
 }
 
-/// Atomically adopt one exact episode and retain the same canonical advisory lock.
-/// No reader or replacement writer can observe the adoption without ordering
-/// after the full watcher handoff protected by the returned guard.
-pub fn adopt_and_lock_inflight_episode(
-    state: &InflightTurnState,
-    expected_identity: &InflightTurnIdentity,
-    expected_episode: &InflightEpisodePin,
-    expected_turn_start_offset: Option<u64>,
-    expected_last_offset_for_rebase: Option<u64>,
-) -> Result<LockedInflightEpisode, GuardedSaveOutcome> {
-    let Some(root) = inflight_runtime_root() else {
-        return Err(GuardedSaveOutcome::IoError);
-    };
-    let (lock, state) = super::save_store::identity_gate::lock_and_save_existing_inflight_rebind_adoption_impl_in_root(
-        &root,
-        state,
-        expected_identity,
-        Some(expected_episode),
-        expected_turn_start_offset,
-        expected_last_offset_for_rebase,
-    )?;
-    let provider = state.provider_kind().ok_or(GuardedSaveOutcome::IoError)?;
-    let path = inflight_state_path(&root, &provider, state.channel_id);
-    Ok(LockedInflightEpisode::new(lock, root, path, state))
-}
-
 pub fn lock_inflight_episode(
     provider: &ProviderKind,
     channel_id: u64,

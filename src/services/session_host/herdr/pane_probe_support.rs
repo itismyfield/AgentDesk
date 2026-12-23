@@ -120,9 +120,13 @@ impl ProcessOs for FakeOs {
 
 /// Launch context `nonce`'s file under the test runtime root, as a launch publishes it.
 pub fn context(nonce: &str) -> PathBuf {
+    context_for("claude", nonce)
+}
+
+pub fn context_for(provider: &str, nonce: &str) -> PathBuf {
     let context = BindingContext {
         schema: 1,
-        provider: "claude".into(),
+        provider: provider.into(),
         created_at: chrono::Utc::now(),
         execution_nonce: nonce.into(),
         tmux_session: "AgentDesk-claude-probe".into(),

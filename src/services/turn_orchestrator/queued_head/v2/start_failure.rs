@@ -100,15 +100,17 @@ impl Owner {
             retain |= *count >= 2;
         }
         if retain {
-            next.owe_queued(
+            let reason = format!("start_rejected: {detail}");
+            next.owe_queued_with_reason(
                 0..members.len(),
                 crate::db::turns::TerminalOutcome::Failed,
                 origin::now_ms(),
+                Some(&reason),
             );
             for (index, original) in members.iter().enumerate() {
                 next.retained_inputs.push(RetainedInput::unattempted(
                     original,
-                    format!("start_rejected: {detail}"),
+                    reason.clone(),
                     Some(StartFailureDetail {
                         kind,
                         failures: next.items[index].entry.start_failures,

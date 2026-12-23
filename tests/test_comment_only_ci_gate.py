@@ -656,7 +656,7 @@ class GateProcessTests(unittest.TestCase):
         self.assertIn("judge exploded", result.stdout)
 
 
-TOKEN = re.compile(r"\s*(?:(\|\||&&|==|!=|!|\(|\))|'((?:[^']|'')*)'|([A-Za-z_][\w.-]*))")
+TOKEN = re.compile(r"\s*(?:(\|\||&&|==|!=|>=|<=|>|<|!|\(|\))|'((?:[^']|'')*)'|([0-9]+)|([A-Za-z_][\w.-]*))")
 
 
 def evaluate(expr: str, lookup) -> object:
@@ -671,8 +671,8 @@ def evaluate(expr: str, lookup) -> object:
         match = TOKEN.match(expr, pos)
         if not match:
             raise AssertionError(f"unsupported expression syntax at {expr[pos:]!r}")
-        op, text, ident = match.groups()
-        tokens.append(("op", op) if op else ("str", text.replace("''", "'")) if text is not None else ("id", ident))
+        op, text, num, ident = match.groups()
+        tokens.append(("op", op) if op else ("str", text.replace("''", "'")) if text is not None else ("num", int(num)) if num is not None else ("id", ident))
         pos = match.end()
     tokens.append(("end", ""))
     index = 0
@@ -690,11 +690,16 @@ def evaluate(expr: str, lookup) -> object:
             inner = disjunction()
             assert take() == ("op", ")"), expr
             return inner
-        if kind == "str":
+        if kind in ("str", "num"):
             return value
         if kind == "id" and value in ("true", "false"):
             return value == "true"
         if kind == "id" and tokens[index] == ("op", "("):
+            if value == "fromJSON":
+                assert take() == ("op", "("), expr
+                inner = disjunction()
+                assert take() == ("op", ")"), expr
+                return json.loads(str(inner))
             assert value in ("always", "cancelled") and take() == ("op", "(") and take() == ("op", ")"), expr
             return value == "always" or truthy(lookup("cancelled()"))
         assert kind == "id", expr
@@ -702,11 +707,15 @@ def evaluate(expr: str, lookup) -> object:
 
     def comparison() -> object:
         left = primary()
-        while tokens[index] in (("op", "=="), ("op", "!=")):
-            equal = take()[1] == "=="
+        while tokens[index] in (("op", "=="), ("op", "!="), ("op", ">"), ("op", "<"), ("op", ">="), ("op", "<=")):
+            op = take()[1]
             right = primary()
-            same = str(left).lower() == str(right).lower()
-            left = same if equal else not same
+            if op in ("==", "!="):
+                same = str(left).lower() == str(right).lower()
+                left = same if op == "==" else not same
+            else:
+                a, b = float(left), float(right)
+                left = (a > b) if op == ">" else (a < b) if op == "<" else (a >= b) if op == ">=" else (a <= b)
         return left
 
     def conjunction() -> object:
@@ -1042,6 +1051,8 @@ class WorkflowWiringTests(unittest.TestCase):
             with self.subTest(comment_only=comment_only):
                 run = WorkflowSimulation(HEAVY_RAW, comment_only, rust_tests_skip="true", rust_lint_skip="true")
                 self.assertEqual(run.changes["script_check_files"], HEAVY_RAW["script_check_files_files"])
+        mega = {**HEAVY_RAW, "script_check_files_count": "2132"}
+        self.assertEqual(WorkflowSimulation(mega, "false").changes["script_check_files"], "[]")
 
     def test_include_reader_runs_the_rust_tests(self) -> None:
         for skip in ("false", None, ""):

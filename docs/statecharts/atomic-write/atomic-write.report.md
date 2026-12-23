@@ -20,7 +20,7 @@
 | `src/services/discord/e2e_control.rs:228` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/formatting/rollback_journal.rs:202` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/formatting/rollback_journal.rs:219` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/health/reachability/ledger.rs:296` | 기존 관측 함수 호출(`transact_ledger_at` 한 곳으로 통합); 이번 consumer 전환 없음 |
+| `src/services/discord/health/reachability/ledger.rs` (T3 이전 296행) | 기존 관측 함수 호출(`transact_ledger_at` 한 곳으로 통합); 이번 consumer 전환 없음 |
 | `src/services/discord/health/recovery/leak_recovery_ledger.rs:267` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/health/stall_liveness/redrive_grace.rs:228` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/inject_disposition.rs:395` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
@@ -54,7 +54,7 @@
 | `src/services/tui_input/human_frame/history.rs:185` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/tui_prompt_dedupe/handoff.rs:589` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs:280` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs:242` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
+| [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L242) | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 
 ## 규칙과 결과
 

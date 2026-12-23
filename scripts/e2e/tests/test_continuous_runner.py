@@ -56,7 +56,7 @@ class Runner(unittest.TestCase):
         self.now = 1_700_000_000.0
         self.enterContext(mock.patch.object(time, "time", side_effect=lambda: self.now))
         self.config = {"enabled": True, "state_dir": str(self.state), "rotation_interval_s": 3600,
-                       "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex", "E-51/herdr"],
+                       "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex", "codex/herdr"],
                        "resource": {"guild": "1", "parents": ["2", "3"], "bot_set": ["4", "5"]},
                        "driver": [sys.executable, str(self.root / "driver.py")],
                        "budget": {p: {"daily_turns": 10, "daily_tokens": 10**6, "daily_time_s": 600} for p in ("claude", "codex")},
@@ -118,8 +118,8 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.tick(4600.0)["status"], "UNEVALUABLE")
         self.assertEqual(self.tick(99999.0, rotation_interval_s=None)["status"], "NOT_DUE")
         cells = [row["--cell"] for row in self.driven()]
-        self.assertEqual(sorted(set(cells[:5])), ["claude-tui"])
-        self.assertEqual(sorted(set(cells[5:])), ["codex-tui"])
+        self.assertEqual(sorted(set(cells[:5])), ["claude-herdr"])
+        self.assertEqual(sorted(set(cells[5:])), ["codex-herdr"])
 
     def test_crashed_runner_keeps_lease_while_driver_lives_then_is_reclaimed(self):
         gate = self.root / "gate"
@@ -303,7 +303,7 @@ class Recovery(Runner):
     def test_functional_fail_survives_missing_budget_witness(self):
         lease = mock.Mock()
         lease.spawn.return_value = subprocess.CompletedProcess([], 1, json.dumps({"schema_version": 2, "status": "FAIL", "native_turns": 1}))
-        row = {"scenario": "E-1", "cell": "claude-tui"}
+        row = {"scenario": "E-1", "cell": "claude-herdr"}
         runner._execute(lease, self.config, {"profile": "default", "run_id": "test", "request": {}}, row,
                         {"turns": 1, "tokens": 10, "time_s": 10})
         self.assertEqual(row["status"], "FAIL")
@@ -312,7 +312,7 @@ class Recovery(Runner):
         lease = mock.Mock()
         lease.spawn.return_value = subprocess.CompletedProcess([], 0, json.dumps({"schema_version": 2, "status": "PASS", "native_turns": 1,
                                                                                "tokens": 1, "budget_checked": 1}))
-        row = {"scenario": "E-1", "cell": "claude-tui"}
+        row = {"scenario": "E-1", "cell": "claude-herdr"}
         runner._execute(lease, self.config, {"profile": "default", "run_id": "test", "request": {}}, row,
                         {"turns": 1, "tokens": 10, "time_s": 10})
         self.assertIsNone(row["tokens"])
@@ -407,13 +407,13 @@ IDENTITY = {"instance_id": "instance", "boot_id": "boot", "head": SHA,
             "binary_sha256": "b" * 64, "profile_hash": "c" * 64}
 
 
-KEY = "E-1/claude/tmux/channel/sequential/announce_bot/none/none/default/delivery/1"
+KEY = "E-1/claude/herdr/channel/sequential/announce_bot/none/none/default/delivery/1"
 
 
 def report():
     return {"schema_version": 1, **IDENTITY, "run_id": "run", "suite": "R1", "profile": "default",
             "started_at": 100, "completed_at": 110, "expected": [KEY],
-            "occurrences": [{"key": KEY, "actual_occurrence_key": KEY, "status": "PASS", "scenario": "E-1", "provider": "claude", "host": "tmux",
+            "occurrences": [{"key": KEY, "actual_occurrence_key": KEY, "status": "PASS", "scenario": "E-1", "provider": "claude", "host": "herdr",
                              "surface": "channel", "state": "sequential", "origin": "announce_bot",
                              "busy_basis": None, "placement": None, "output_profile": "default",
                              "operation": "delivery", "occurrence": 1,
@@ -546,13 +546,13 @@ class Summary(unittest.TestCase):
         unknown["expected"] = [unknown["occurrences"][0]["key"]]
         self.assertEqual(summary.evaluate(unknown)["reason"], "MISSING_OCCURRENCE_CONTRACT")
         base = report()["occurrences"][0]
-        base.pop("provider"); base.pop("host"); base.pop("output_profile"); base["cell"] = "claude-tui"
+        base.pop("provider"); base.pop("host"); base.pop("output_profile"); base["cell"] = "claude-herdr"
         self.assertEqual(summary.occurrence_key(base), KEY)
 
     def test_actual_occurrence_witness_must_match_the_planned_qualifiers(self):
         value = report()
         self.assertEqual(summary.evaluate(value)["result"], "PASS")
-        for actual in (None, "E-1/claude/tmux/channel/sequential/controlled_ingress/none/none/default/delivery/1"):
+        for actual in (None, "E-1/claude/herdr/channel/sequential/controlled_ingress/none/none/default/delivery/1"):
             value["occurrences"][0]["actual_occurrence_key"] = actual
             evaluated = summary.evaluate(value)
             self.assertEqual(evaluated["result"], "UNEVALUABLE")

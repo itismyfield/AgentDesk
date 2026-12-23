@@ -63,4 +63,4 @@ paths must keep the existing terminal/finalize or manual-recovery behavior.
 
 This applies to Claude TUI follow-ups regardless of writer channel selection.
 The flag is parsed in `src/services/claude.rs`; the pre-submit retry gate is
-`claude_tui_followup_wait_error_requeue_for_retry` in `src/services/claude_tui/hosting/warm_followup.rs`.
+`claude_tui_followup_wait_error_requeue_for_retry` in [T3 이전 warm followup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/warm_followup.rs).

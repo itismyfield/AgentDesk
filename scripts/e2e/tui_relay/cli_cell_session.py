@@ -202,11 +202,14 @@ def _owned_kill(driver, context, marker, cli, timeout):
             raise SessionEvidenceError("test thread execution changed before force-kill")
 
     result = cli(["force-kill", "--session-key", first["session_key"]], guard=confirm)
-    termination = result.get("termination") or {}
+    termination = result.get("termination")
     if (
         result.get("ok") is not True
         or result.get("queue_preserved") is not True
-        or not (result.get("tmux_killed") is True or termination.get("result") == "retired")
+        or result.get("lifecycle_path") != "herdr-terminate"
+        or result.get("tmux_killed") is not False
+        or not isinstance(termination, dict)
+        or termination.get("result") != "retired"
     ):
         raise SessionEvidenceError("force-kill reply does not confirm termination of the owned session")
     return _wait_for_termination(driver, context, first, late, timeout)

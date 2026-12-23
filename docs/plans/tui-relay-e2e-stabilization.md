@@ -33,7 +33,7 @@
 | Dedupe | `src/services/tui_prompt_dedupe.rs:9-12` | TTL 10s/24h/30m, channel anchor |
 | Explicit turn-finished (#2625) | `TurnFinishedSignal`, `mark_turn_finished_signal_done`, `ChannelMailboxRegistry::turn_finished` @ `turn_orchestrator.rs:1419,1481,1556`; 이벤트명 `turn_finished` @ `observability/emit.rs:91` | inflight cleanup |
 | Stale resume / draft (#2635) | `src/services/discord/turn_bridge/stale_resume.rs:21-62` | unknown transcript recovery |
-| tmux watcher | `src/services/discord/tmux_watcher.rs:11-42` | dead marker, ready sentinel |
+| tmux watcher | [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs#L11-L42) | dead marker, ready sentinel |
 | Discord I/O | API release 8791 | `POST /api/discord/send`, `GET .../messages` |
 
 ## 2. 두 개 트랙

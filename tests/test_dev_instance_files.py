@@ -316,10 +316,13 @@ class InstanceLiveFilesTests(unittest.TestCase):
     def test_codex_arg0_links_allow_runtime_publication(self):
         cli = self.base / "codex"
         cli.touch(mode=0o700)
-        directory = self.root / "home/.adk/profiles/codex/test-codex/tmp/arg0-macos/codex-arg0A_9-x"
-        directory.mkdir(parents=True)
-        for name in ("applypatch", "apply_patch"):
-            (directory / name).symlink_to(cli)
+        tmp = self.root / "home/.adk/profiles/codex/test-codex/tmp"
+        for platform, names in (("macos", ("applypatch", "apply_patch")),
+                                ("linux", ("applypatch", "apply_patch", "codex-linux-sandbox"))):
+            directory = tmp / f"arg0-{platform}/codex-arg0A_9-x"
+            directory.mkdir(parents=True)
+            for name in names:
+                (directory / name).symlink_to(cli)
         with self.assertRaises(files.InstanceError):
             files.validate_tree(self.root)
         self.declaration["codex_login"] = {"cli": str(cli)}
@@ -344,6 +347,9 @@ class InstanceLiveFilesTests(unittest.TestCase):
             (directory.with_name("codex-arg0") / link.name, cli),
             (directory.with_name("codex-arg0.bad") / link.name, cli),
             (directory / "other", cli),
+            (directory / "codex-linux-sandbox", cli),
+            (directory.parents[1] / "arg0-linux" / directory.name / "other", cli),
+            (directory.parents[1] / "arg0-linux" / directory.name / "codex-linux-sandbox", other),
             (link, other),
         ):
             with self.subTest(path=path, target=target):

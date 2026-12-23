@@ -119,20 +119,6 @@ mod scenario {
                 let _ = fs::write(self.evidence.join("herdr-pane-screen.txt"), screen);
             }
             self.server.take();
-            let tmp = self.root.path().join("tmp");
-            if let Some(socket) = tmp
-                .metadata()
-                .ok()
-                .map(|meta| tmp.join(format!("tmux-{}/default", meta.uid())))
-                .filter(|socket| socket.exists())
-            {
-                let _ = Command::new("tmux")
-                    .env_clear()
-                    .arg("-S")
-                    .arg(socket)
-                    .arg("kill-server")
-                    .status();
-            }
             self.herdr.take();
             self.transport.abort();
             self.database.drop_database();
@@ -344,7 +330,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .as_object_mut()
                     .unwrap()
                     .remove("default_endpoint");
-                config["session_hosts"]["tmux_channels"] = json!([(CHANNEL_ID + 10).to_string()]);
                 config["agents"][0]["channels"][kind]
                     .as_object_mut()
                     .unwrap()
@@ -1402,6 +1387,46 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.assert_inputs(&["cold9747", "next9747"]);
         }
 
+        pub(crate) async fn agy_thread_http_clear_twice() {
+            let mut t = Self::start_for(
+                "antigravity",
+                "agy-clear",
+                json!({
+                    "first9747": {"answer":"first-ok9747"}, "second9747": {"answer":"second-ok9747"}
+                }),
+            )
+            .await;
+            t.channel = THREAD_ID;
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            let mut previous: Option<(String, String)> = None;
+            for (prompt, answer) in [
+                ("first9747", "first-ok9747"),
+                ("second9747", "second-ok9747"),
+            ] {
+                let turn = t.http_prompt(prompt, prompt, answer, true).await;
+                let event = json!({"d":{"id":turn.rsplit(':').next().unwrap()}});
+                t.until("agy terminal delivered", || {
+                    t.agy_journal(&event)
+                        .is_some_and(|j| j["ended"] == "Complete")
+                })
+                .await;
+                let (pane, session): (String, String) = sqlx::query_as("SELECT hosted_execution->'location'->>'pane_id', raw_provider_session_id FROM sessions WHERE channel_id=$1 AND provider=$2 AND identity_kind='discord_channel'")
+                    .bind(THREAD_ID.to_string()).bind(t.provider).fetch_one(&pool).await.unwrap();
+                let snapshot = t.snapshot();
+                let panes = snapshot["panes"].as_array().unwrap();
+                assert!(panes.iter().any(|p| p["pane_id"] == pane));
+                assert!(!session.is_empty());
+                if let Some((previous_pane, previous_session)) =
+                    previous.replace((pane, session.clone()))
+                {
+                    assert!(panes.iter().all(|p| p["pane_id"] != previous_pane));
+                    assert_ne!(session, previous_session);
+                }
+            }
+            t.assert_inputs(&["first9747", "second9747"]);
+            pool.close().await;
+        }
+
         pub(crate) async fn cold_thread_http_start() {
             let t = Self::start("new-thread", json!({"cold9747":{"answer":"thread-ok9747"}})).await;
             let thread = THREAD_ID.to_string();
@@ -1499,40 +1524,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 start = tokio::time::Instant::now();
             }
             (t, events)
-        }
-
-        pub(crate) fn assert_observed_binding(&self, bundle: &str) -> Vec<Value> {
-            let bundle: Value = serde_json::from_str(bundle).unwrap();
-            let observed = bundle["observed_binding"].as_array().unwrap();
-            let name = format!("{}.log", self.channel);
-            let log = ["binding_events", "runtime/binding_events"]
-                .iter()
-                .find_map(|dir| fs::read_to_string(self.root.path().join(dir).join(&name)).ok())
-                .unwrap_or_default();
-            let replayed: Vec<Value> = log
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .map(|row| {
-                    let kind = row["new"]
-                        .as_object()
-                        .unwrap()
-                        .keys()
-                        .next()
-                        .unwrap()
-                        .clone();
-                    json!([kind, row["cause"], row["evidence"]["hook_event"]])
-                })
-                .collect();
-            assert!(
-                replayed.len() >= observed.len()
-                    && replayed.iter().zip(observed).all(|(seen, recorded)| {
-                        seen[0] == recorded[0]
-                            && seen[1] == recorded[1]
-                            && (recorded[2].is_null() || seen[2] == recorded[2])
-                    }),
-                "replayed binding chain {replayed:?} differs from the recorded {observed:?}"
-            );
-            replayed
         }
 
         pub(crate) fn reaction_changes(&self, event: &Value) -> Vec<(bool, String)> {
@@ -1767,9 +1758,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let (port, cert) = line.trim().split_once(' ').expect("attachment proxy ready");
                 test.attachment_proxy =
                     Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
-            }
-            if control["observed_binding"].is_array() {
-                control["binding_channel"] = json!(test.channel);
             }
             control["pane_env"] = json!("HERDR_PANE_ID");
             control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());
