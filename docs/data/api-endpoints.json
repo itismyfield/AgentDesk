@@ -212,7 +212,7 @@
           "deployed_repo_dirty": "false",
           "deployed_repo_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0002",
           "generated_at": "2026-08-12T00:00:00Z",
-          "node_hostname": "mac-mini",
+          "node_hostname": "node-b",
           "observation_failures": [
             "latest_postgres_migration_missing"
           ],
@@ -299,10 +299,10 @@
               ]
             },
             "effective_role": "leader",
-            "hostname": "mac-mini",
-            "instance_id": "mac-mini",
+            "hostname": "node-b",
+            "instance_id": "node-b",
             "labels": [
-              "mac-mini"
+              "node-b"
             ],
             "role": "auto",
             "status": "online"
@@ -322,15 +322,7 @@
     "example": {
       "request": {},
       "response": {
-        "status": "ready",
-        "hub_instance_id": "hub",
-        "hub_tailnet_origin": "https://hub.example-tailnet.ts.net",
-        "postgres": {
-          "host": "db.example-tailnet.ts.net",
-          "port": 5432,
-          "database": "agentdesk"
-        },
-        "trusted_forward_origin": "https://hub.example-tailnet.ts.net"
+        "status": "cluster_disabled"
       },
       "scenario": "happy",
       "status": 200
@@ -1562,7 +1554,7 @@
   },
   {
     "category": "agents",
-    "curl_example": "curl -X POST http://localhost:8791/api/agents/family-counsel/turn/start -H 'Content-Type: application/json' -d '{\"channel_id\":\"123456789012345678\",\"new_session\":true,\"prompt\":\"Summarize today\\u0027s pending tasks.\",\"origin_id\":\"daily-2026-12-20\",\"source\":\"wake-watch\"}'",
+    "curl_example": "curl -X POST http://localhost:8791/api/agents/sample-advisor/turn/start -H 'Content-Type: application/json' -d '{\"channel_id\":\"123456789012345678\",\"new_session\":true,\"prompt\":\"Summarize today\\u0027s pending tasks.\",\"origin_id\":\"daily-2026-12-20\",\"source\":\"wake-watch\"}'",
     "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting.",
     "error_example": {
       "request": {
@@ -1574,7 +1566,7 @@
           "source": "wake-watch"
         },
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1597,7 +1589,7 @@
           "source": "wake-watch"
         },
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1673,7 +1665,7 @@
           "text": "rm -rf"
         },
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1692,7 +1684,7 @@
           "text": "좋아, 그렇게 진행해"
         },
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1755,12 +1747,12 @@
   },
   {
     "category": "agents",
-    "curl_example": "curl -X POST http://localhost:8791/api/agents/family-counsel/turn/stop",
+    "curl_example": "curl -X POST http://localhost:8791/api/agents/sample-advisor/turn/stop",
     "description": "Stop the active turn for agent",
     "error_example": {
       "request": {
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1772,7 +1764,7 @@
     "example": {
       "request": {
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         }
       },
       "response": {
@@ -1796,9 +1788,61 @@
   },
   {
     "category": "agents",
-    "description": "List recent completed turn transcripts for an agent. Optional model, cost_usd, parent_turn_id, child_turn_ids and event exec_ms, tokens, queued_ms, waiting_ms are omitted without matching evidence.",
+    "description": "List completed turn transcripts for an agent in descending created_at/id order. next_before is an opaque cursor (null at the end). Optional model, cost_usd, parent_turn_id, child_turn_ids and event exec_ms, tokens, queued_ms, waiting_ms are omitted without matching evidence. events=summary returns events=[] with event_summary counts for tools, errors and thinking; the first summary page also lists up to 50 agent-wide channels from the last 90 days, with nullable name and parent_channel_id. ETag and Cache-Control: no-cache support If-None-Match (304). Invalid before or events returns 400 with context.reason=invalid_cursor or invalid_events; missing agent returns 404 agent_not_found.",
     "method": "GET",
+    "params": {
+      "before": {
+        "description": "Opaque next_before cursor from the previous page",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "channel_id": {
+        "description": "Restrict transcripts to this channel",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "events": {
+        "description": "full (default) or summary",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "limit": {
+        "description": "Page size (default 8, clamped to API limits)",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      }
+    },
     "path": "/api/agents/{id}/transcripts"
+  },
+  {
+    "category": "agents",
+    "description": "Get one completed turn transcript owned by this agent, in the full list item shape. Missing agents return 404 agent_not_found; missing or other-agent turns return 404 transcript_not_found (context.reason). ETag and Cache-Control: no-cache support If-None-Match (304).",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "turn_id": {
+        "description": "Completed turn id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/transcripts/{turn_id}"
   },
   {
     "category": "agents",
@@ -1806,7 +1850,7 @@
     "error_example": {
       "request": {
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         },
         "query": {
           "origin_id": "p:0/UNKNOWN"
@@ -1823,14 +1867,14 @@
     "example": {
       "request": {
         "path": {
-          "id": "family-counsel"
+          "id": "sample-advisor"
         },
         "query": {
           "origin_id": "p:0/ABCD-1234"
         }
       },
       "response": {
-        "agent_id": "family-counsel",
+        "agent_id": "sample-advisor",
         "channel_id": "example-id-19d-03",
         "consumption": "consumed",
         "contract": "input-result-v1",
@@ -2274,7 +2318,7 @@
             "capabilities": [
               "obsidian_skill_root"
             ],
-            "detail": "state=missing_config source=~/ObsidianVault/RemoteVault/99_Skills reason=missing_config",
+            "detail": "state=missing_config source=~/example-vault/99_Skills reason=missing_config",
             "env_var": "AGENTDESK_OBSIDIAN_SKILL_ROOT",
             "id": "obsidian_skill_root",
             "name": "Obsidian skill root",
@@ -2283,7 +2327,7 @@
             "setup_actions": [
               "Set AGENTDESK_OBSIDIAN_SKILL_ROOT to an existing skill directory containing at least one <skill>/SKILL.md, or run scripts/operator-init-portable.py --with-obsidian-stubs before syncing real skills."
             ],
-            "source": "~/ObsidianVault/RemoteVault/99_Skills",
+            "source": "~/example-vault/99_Skills",
             "state": "missing_config"
           }
         ],
@@ -4615,17 +4659,24 @@
   },
   {
     "category": "ops",
-    "description": "List current channel snapshots and migration states for all providers (codex, claude).",
+    "description": "List the public provider catalog.",
     "example": {
       "request": null,
       "response": {
-        "generated_at": "2026-01-01T00:00:00Z",
-        "migrations": [],
-        "providers": [
+        "catalog": [
           {
-            "candidate": null,
-            "current": null,
-            "provider": "codex"
+            "binary_name": "claude",
+            "channel_suffix": "-cc",
+            "context_window_tokens": 1000000,
+            "display_name": "Claude",
+            "execution_surface": "claude",
+            "id": "claude",
+            "supports_restricted_tool_policy": true,
+            "supports_resume": true,
+            "supports_structured_output": true,
+            "supports_tool_stream": true,
+            "supports_tui_hosting": true,
+            "system_prompt_transport": "native"
           }
         ]
       },
@@ -4665,7 +4716,7 @@
         "activeAccountNumber": 2,
         "cacheTtlSeconds": 60,
         "fetchedAt": "2026-01-01T00:00:00Z",
-        "hostname": "mac-mini",
+        "hostname": "node-b",
         "schemaVersion": 1,
         "servedAt": "2026-01-01T00:00:00Z",
         "status": "ok",
@@ -4881,7 +4932,7 @@
       },
       "response": {
         "from": null,
-        "hostname": "mac-mini",
+        "hostname": "node-b",
         "instanceId": null,
         "rateLimitRefresh": {
           "dispatchGateRefreshed": false,
@@ -5992,11 +6043,11 @@
   },
   {
     "category": "agents",
-    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. When omitted, the server calculates percentages through decision_gate; if temporarily unavailable, the server can publish first and fill them in on the same post later. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "body": {
-          "agent_id": "family-counsel",
+          "agent_id": "sample-advisor",
           "ref": "deploy-window"
         }
       },
@@ -6010,7 +6061,7 @@
     "example": {
       "request": {
         "body": {
-          "agent_id": "family-counsel",
+          "agent_id": "sample-advisor",
           "context": "검증은 끝났고 트래픽이 낮습니다.",
           "options": [
             {
@@ -6155,7 +6206,7 @@
         }
       },
       "response": {
-        "agent_id": "family-counsel",
+        "agent_id": "sample-advisor",
         "closed_at": null,
         "conclusion": null,
         "context": "검증은 끝났고 트래픽이 낮습니다.",

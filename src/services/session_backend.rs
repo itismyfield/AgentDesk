@@ -128,11 +128,6 @@ pub fn mark_process_sessions_stopped_by_pid(_pid: u32) -> Vec<String> {
     Vec::new()
 }
 
-pub fn process_session_probe(session_name: &str) -> SessionProbe {
-    let session_name = session_name.to_string();
-    SessionProbe::process(move || process_session_is_alive(&session_name))
-}
-
 /// #3405: stream-line state machine cluster — `StreamLineState`/`TaskStartInfo`,
 /// `process_stream_line`, and the synchronous envelope parsers — split verbatim
 /// into the `stream_line` child. Re-exported below so every existing
@@ -152,10 +147,7 @@ pub use stream_line::{
 /// through these root re-exports via their `use super::*`.
 #[path = "session_backend/terminal_usage.rs"]
 mod terminal_usage;
-pub use terminal_usage::{
-    adopt_terminal_result_usage, extract_turn_analytics_from_output,
-    extract_turn_analytics_from_output_range,
-};
+pub use terminal_usage::{adopt_terminal_result_usage, extract_turn_analytics_from_output_range};
 
 /// #3281 observability-only summary of what one transcript read forwarded to
 /// the bridge (status telemetry and `Done` terminators are NOT counted):

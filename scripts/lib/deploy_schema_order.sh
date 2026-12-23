@@ -115,6 +115,16 @@ _run_schema_peers_first() {
     [ -n "$peers" ] || return 0
     before="$(_doctor_migration_snapshot "$STAGED_BINARY")" || before=""
     if ! _migration_floor_may_advance && [[ "$before" == *" pending=[] "* ]]; then
+        if [ "$DEPLOY_ALL_NODES" = 1 ] && [[ "$peers" != *$'\n'* && "$before" == *" missing=[] unsuccessful=[]" ]]; then
+            exec 7</dev/null
+            PARALLEL_PEER="$peers"
+            echo "═══ Cluster Deploy → Peers ═══"
+            exec 7< <(
+                if _deploy_to_one_peer "$peers" "$@" 3>&1 >&2; then
+                    printf 'verified\n%s' "${CAMPAIGN_LEDGER_PEER_ROWS:-}"
+                fi
+            )
+        fi
         return 0
     fi
     _schema_order_refusal "$peers" || return 1
@@ -153,13 +163,24 @@ _run_schema_peers_first() {
 }
 
 _finish_cluster_stage() {
-    if [ "$DEPLOY_ALL_NODES" = "1" ] && [ -z "$SCHEMA_PEERS_FIRST_STATE" ]; then
+    if [ -n "${PARALLEL_PEER:-}" ]; then
+        local verdict=""
+        IFS= read -r verdict <&7 || true
+        CAMPAIGN_LEDGER_PEER_ROWS="$(cat <&7)"
+        [ -z "$CAMPAIGN_LEDGER_PEER_ROWS" ] || CAMPAIGN_LEDGER_PEER_ROWS+=$'\n'
+        PARALLEL_PEER=""
+        exec 7<&-
+        if [ "$verdict" != verified ]; then echo "✗ Cluster deploy: 1 peer(s) failed"; return 1; fi
+    elif [ "$SCHEMA_PEERS_FIRST_STATE" != completed ]; then
+        if [ "$SCHEMA_PEERS_FIRST_FAILED" = "1" ]; then
+            echo "✗ [schema-order] this node finished on the new binary, but the peer leg failed after the shared schema advanced"
+            return 1
+        fi
+        [ "$DEPLOY_ALL_NODES" = "1" ] && [ -z "$SCHEMA_PEERS_FIRST_STATE" ] || return 0
         _deploy_to_all_peers "$@" || return 1
+        return 0
     fi
-    if [ "$SCHEMA_PEERS_FIRST_FAILED" = "1" ]; then
-        echo "✗ [schema-order] this node finished on the new binary, but the peer leg failed after the shared schema advanced"
-        return 1
-    fi
+    echo "═══ Cluster Deploy Complete (all peer verdicts verified) ═══"
 }
 
 _prepare_release_migrations() {

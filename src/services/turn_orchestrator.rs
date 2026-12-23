@@ -104,7 +104,7 @@ use overflow::drain_head_overflow;
 use pending_queue_persistence::load_channel_pending_queue;
 #[cfg(unix)]
 pub use pending_queue_persistence::queued_recovery::channel_has_recovery_work;
-pub use pending_queue_persistence::queued_recovery::{queue_holds_source, v2_held_sources};
+pub use pending_queue_persistence::queued_recovery::v2_held_sources;
 #[cfg(any(test, feature = "test-support"))]
 pub use pending_queue_persistence::save_channel_queue;
 #[cfg(unix)]
@@ -123,8 +123,6 @@ use pending_queue_persistence::{
     cleanup_stale_pending_queue_tmp_files_in_dir, cleanup_stale_pending_queue_tmp_files_under_root,
 };
 use pending_queue_persistence::{log_queue_persistence_rollback, persist_queue};
-#[cfg(test)]
-use queue_cancellation::cancel_soft_intervention_by_message_id;
 pub use queue_cancellation::has_soft_intervention_at;
 use queue_cancellation::{
     cancel_soft_intervention_by_primary_message_id, dequeue_next_soft_intervention,
@@ -143,8 +141,6 @@ pub use queued_head::PreKeyPin;
 pub use queued_head::RetryWaitCause;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use queued_head::assert_original_and_ticket_kept;
-#[cfg(unix)]
-pub use queued_head::proves_not_sent;
 pub use queued_head::{
     DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, RoutineInputSettlement, SeedStatus,
     SeedStopAuthority, TurnBind, Waiting, v2_queue, waiting_origin,
@@ -4679,7 +4675,7 @@ mod no_ttl_evict_tests {
 
         // Cancel produces Cancelled, never Overflow.
         let mut queue = vec![intervention_at(9, now)];
-        let result = cancel_soft_intervention_by_message_id(&mut queue, MessageId::new(9));
+        let result = cancel_soft_intervention_by_primary_message_id(&mut queue, MessageId::new(9));
         assert!(result.removed.is_some());
         assert!(
             result

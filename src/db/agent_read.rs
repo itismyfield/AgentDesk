@@ -25,11 +25,11 @@ macro_rules! agent_rows_query {
                  ORDER BY s.last_heartbeat DESC NULLS LAST, s.id DESC
                  LIMIT 1) AS current_thread_channel_id,
                cur.status AS current_session_status,
-               cur.last_tool_at AS current_last_tool_at,
+               cur.runtime_channel_id,
                cur.active_children AS current_active_children
           FROM agents a
           LEFT JOIN LATERAL (
-                SELECT s.status, s.last_tool_at, COALESCE(s.active_children, 0) AS active_children
+                SELECT s.status, COALESCE(s.thread_channel_id::text, s.channel_id) AS runtime_channel_id, COALESCE(s.active_children, 0) AS active_children
                   FROM sessions s
                  WHERE s.agent_id = a.id
                  ORDER BY CASE WHEN s.status IN ('turn_active', 'awaiting_bg', 'working') THEN 0 ELSE 1 END,
@@ -215,7 +215,7 @@ pub async fn list_open_session_rows(
     pool: &PgPool,
 ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
     sqlx::query(
-        "SELECT id, session_key, instance_id, agent_id, provider, status, active_dispatch_id, channel_id,
+        "SELECT id, session_key, instance_id, agent_id, provider, status, active_dispatch_id, channel_id, COALESCE(thread_channel_id::text, channel_id) AS runtime_channel_id,
                 model, tokens, cwd, to_char(last_heartbeat, 'YYYY-MM-DD HH24:MI:SS') AS last_heartbeat
          FROM sessions
          WHERE status IN ('connected', 'turn_active', 'awaiting_bg', 'awaiting_user', 'idle', 'working')

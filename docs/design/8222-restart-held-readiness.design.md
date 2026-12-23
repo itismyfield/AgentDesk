@@ -140,7 +140,7 @@ owner가 (namespace, QueueIdentity, original members, queued_generation)에 붙�
 
 ## 6. 조각 계획과 수용 시험
 
-공식 측정기 `/home/adk/skills/agentdesk-issue-pipeline/scripts/pr_cap_prod.py`의 현재 상수는 `FILES=30`, `NET=1500`이며 PLAN_READY 정지선은 brief의 +1200이다. 다음은 **구현 추정**이고 이번 문서 커밋의 실측과 구별한다. 각 조각도 +1200 아래로 둔다. 테스트 파일/생성 manifest는 공식 측정기의 제외 규칙을 따른다.
+공식 측정기 `/home/example/skills/agentdesk-issue-pipeline/scripts/pr_cap_prod.py`의 현재 상수는 `FILES=30`, `NET=1500`이며 PLAN_READY 정지선은 brief의 +1200이다. 다음은 **구현 추정**이고 이번 문서 커밋의 실측과 구별한다. 각 조각도 +1200 아래로 둔다. 테스트 파일/생성 manifest는 공식 측정기의 제외 규칙을 따른다.
 
 | 조각 | 범위·예상 prod 파일 | prod 추정 / 수용 시험 |
 |---|---|---|

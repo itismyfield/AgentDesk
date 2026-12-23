@@ -8,6 +8,7 @@ use super::{
     Campaign, CampaignError, CampaignStatus, Node, NodeInput, NodePhase, NodeStatus, deploy_checks,
     stale::StaleNode,
 };
+use crate::utils::dag;
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -174,43 +175,33 @@ pub fn project<'a>(
         })
         .map(|node| node.input.id.as_str())
         .collect();
-    let mut waiting_on = HashMap::new();
-    let mut ready = Vec::new();
-    for node in campaign
-        .nodes
-        .iter()
-        .filter(|node| node.input.status == NodeStatus::Pending && !held(node))
-    {
-        let mut unmet = node
-            .input
-            .dependencies
-            .iter()
-            .map(String::as_str)
-            .filter(|dependency| !completed.contains(dependency));
-        match (unmet.next(), unmet.next()) {
-            (None, None) => ready.push(node),
-            (Some(dependency), None) => *waiting_on.entry(dependency).or_insert(0) += 1,
-            _ => {}
-        }
-    }
-    let rank = |node: &Node| Rank {
-        priority: node.input.priority.value(),
-        roi: node.input.roi.value(),
-        newly_unblocked: waiting_on.get(node.input.id.as_str()).copied().unwrap_or(0),
-    };
-    let mut launches: Vec<_> = ready
-        .into_iter()
-        .map(|node| LaunchEntry {
-            node_id: &node.input.id,
-            rank: rank(node),
-        })
-        .collect();
-    launches.sort_unstable_by_key(|item| item.rank.order(item.node_id));
     let by_id: HashMap<_, _> = campaign
         .nodes
         .iter()
         .map(|node| (node.input.id.as_str(), node))
         .collect();
+    let readiness = dag::ready(
+        campaign
+            .nodes
+            .iter()
+            .filter(|node| node.input.status == NodeStatus::Pending && !held(node))
+            .map(|node| (node.input.id.as_str(), node.input.dependencies.as_slice())),
+        |id| completed.contains(id),
+        |_| false,
+    );
+    let waiting_on = readiness.sole_blockers();
+    let rank = |node: &Node| Rank {
+        priority: node.input.priority.value(),
+        roi: node.input.roi.value(),
+        newly_unblocked: waiting_on.get(node.input.id.as_str()).copied().unwrap_or(0),
+    };
+    let mut launches: Vec<_> = (readiness.ready.iter())
+        .map(|id| LaunchEntry {
+            node_id: id,
+            rank: rank(by_id[id]),
+        })
+        .collect();
+    launches.sort_unstable_by_key(|item| item.rank.order(item.node_id));
     let mut stalls: Vec<_> = stale
         .iter()
         .filter_map(|entry| {

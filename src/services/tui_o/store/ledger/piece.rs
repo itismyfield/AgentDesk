@@ -25,13 +25,6 @@ pub struct PieceRecord {
 }
 
 impl PieceRecord {
-    pub fn matches_posted_payload(&self, payload: &str, thinking_label: bool) -> bool {
-        matches!(self.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
-            && (self.payload == payload
-                || (thinking_label
-                    && payload.strip_prefix(THINKING_LABEL) == Some(self.payload.as_str())))
-    }
-
     pub(crate) fn has_nonblank_payload(&self) -> bool {
         self.posted_payload_nonblank || !self.payload.trim().is_empty()
     }

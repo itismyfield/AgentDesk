@@ -33,7 +33,7 @@ java -jar <tla2tools.jar> -config InputOwnershipResetRawWriter.cfg InputOwnershi
 java -jar <tla2tools.jar> -config InputOwnershipResetCatchUpRejected.cfg InputOwnershipReset.tla
 ```
 
-Checked on WSL with Java 21 and `/home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar`
+Checked on WSL with Java 21 and `/home/example/.local/share/tla2tools/tla2tools-1.7.4.jar`
 (TLC 2.19). All five outcomes match their contracts and are registered in `../expected.tsv`;
 the negative runs reach their intended
 invariant/liveness counterexamples. The raw logs are in `lane-runs/i7835/logs/tlc-*.log`.

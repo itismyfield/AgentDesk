@@ -61,9 +61,9 @@ describe("home agents", () => {
     expect(monitorView({ ...live, started_at: "2026-11-18T09:00:00Z" }, ada, tr, now)?.started).toBeNull();
     expect(monitorView(live, ada, tr, now + 13 * 3_600_000)?.started).toBeNull();
     // Linked agents resolve role from cli_provider before falling back to turn.provider so Antigravity never shows "claude".
-    const [yunho] = classifyAgents([agent("yunho", { status: "working", session_info: "원창 채널", cli_provider: "antigravity" })], [], false);
+    const [sampleAgent] = classifyAgents([agent("sampleAgent", { status: "working", session_info: "예시 채널", cli_provider: "antigravity" })], [], false);
     const mismatchedTurn = { ...live, provider: "claude" };
-    expect(monitorView(mismatchedTurn, yunho, tr, now)?.role).toBe("antigravity");
+    expect(monitorView(mismatchedTurn, sampleAgent, tr, now)?.role).toBe("antigravity");
     const [geminiAgent] = classifyAgents([agent("gem", { status: "working", session_info: "분석 중", cli_provider: "gemini" })], [], false);
     expect(monitorView(mismatchedTurn, geminiAgent, tr, now)?.role).toBe("gemini");
     const [fallbackAgent] = classifyAgents([agent("plain", { status: "working", session_info: "분석 중" })], [], false);

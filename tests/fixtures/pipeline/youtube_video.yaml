@@ -1,0 +1,152 @@
+pipeline: youtube-video
+budget_usd: 20
+roles:
+  writer:   [{agent: personal-obiseo, provider: claude}]
+  editor:   [{agent: personal-obiseo, provider: claude}]
+  reviewer: [{agent: wtfw, provider: codex}]
+  triage:   [{agent: personal-obiseo, provider: claude}]
+stages:
+  - id: script
+    name: 대본
+    run: {agent: writer, brief: "일감의 주제와 길이에 맞는 대본을 쓴다."}
+    outputs: {script: file}
+    limit: 3
+    timeout_min: 60
+  - id: script_review
+    name: 대본 검토
+    judges: script
+    run: {agent: reviewer, brief: "대본을 소리 내어 읽는다고 생각하고 판정한다."}
+    criteria:
+      - {id: topic, text: "일감이 요구한 내용을 모두 다룬다"}
+      - {id: facts, text: "사실 주장에 확인할 수 있는 출처가 있다"}
+      - {id: spoken, text: "말로 읽었을 때 자연스럽고 정한 길이에 들어온다"}
+    timeout_min: 30
+  - id: storyboard
+    name: 콘티
+    needs: [script]
+    run: {agent: writer, brief: "대본을 장면으로 나누고 장면마다 key, seconds(3~15 정수), picture, line을 적는다."}
+    outputs: {scenes: data}
+    limit: 3
+    timeout_min: 60
+  - id: storyboard_check
+    name: 콘티 검사
+    judges: storyboard
+    needs: [script]
+    run: {tool: storyboard_check}
+    pass:
+      - {measure: scene_count, op: ">=", value: 3}
+      - {measure: scene_count, op: "<=", value: 40}
+      - {measure: total_seconds, op: "<=", value: 600}
+      - {measure: scene_seconds_min, op: ">=", value: 3}
+      - {measure: scene_seconds_max, op: "<=", value: 15}
+      - {measure: missing_line_ratio, op: "==", value: 0}
+    timeout_min: 10
+  - id: frame
+    name: 장면 정지 그림
+    each: storyboard.scenes
+    run: {tool: image_generate, with: {aspect: "16:9"}}
+    outputs: {frame: file}
+    limit: 3
+    on_limit: [retry, accept, stop]
+    timeout_min: 20
+  - id: frame_check
+    name: 정지 그림 규격 검사
+    judges: frame
+    run: {tool: image_inspect, with: {aspect: "16:9"}}
+    pass:
+      - {measure: aspect_error, op: "<=", value: 0.02}
+      - {measure: clipped_ratio, op: "<=", value: 0.02}
+    timeout_min: 10
+  - id: frame_review
+    name: 정지 그림 평가
+    judges: frame
+    needs: [frame_check]
+    run: {agent: reviewer, brief: "장면 설명과 정지 그림을 비교해 기준마다 판정한다. 여기서 놓치면 값이 수십 배인 영상을 다시 만들게 된다."}
+    criteria:
+      - {id: picture, text: "콘티의 화면 설명과 같은 장면이다"}
+      - {id: clean, text: "형태 오류나 읽을 수 없는 글자가 없다"}
+    timeout_min: 30
+  - id: clip
+    name: 영상 생성
+    each: storyboard.scenes
+    needs: [frame]
+    run: {tool: video_generate}
+    outputs: {clip: file}
+    limit: 2
+    on_limit: [retry, accept, stop]
+    timeout_min: 60
+  - id: clip_check
+    name: 영상 규격 검사
+    judges: clip
+    run: {tool: video_probe}
+    pass:
+      - {measure: duration_error_s, op: "<=", value: 0.5}
+      - {measure: height_px, op: ">=", value: 1080}
+      - {measure: black_ratio, op: "<=", value: 0.05}
+    timeout_min: 10
+  - id: clip_review
+    name: 영상 평가
+    judges: clip
+    needs: [clip_check]
+    run: {agent: reviewer, brief: "장면 설명과 영상을 비교해 기준마다 판정한다. 바탕 그림이 잘못됐으면 frame으로 답한다."}
+    criteria:
+      - {id: picture, text: "콘티의 화면 설명과 같은 장면이다"}
+      - {id: stable, text: "형태가 무너지거나 갑자기 바뀌는 구간이 없다"}
+    on_fail: {default: clip, frame: frame}
+    timeout_min: 30
+  - id: voice
+    name: 음성 생성
+    each: storyboard.scenes
+    run: {tool: voice_generate, with: {voice: Kore}}
+    outputs: {voice: file}
+    limit: 3
+    timeout_min: 20
+  - id: voice_check
+    name: 음성 검사
+    judges: voice
+    run: {tool: voice_check}
+    pass:
+      - {measure: word_error_rate, op: "<=", value: 0.05}
+      - {measure: overrun_s, op: "<=", value: 0}
+    timeout_min: 10
+  - id: compose
+    name: 합성
+    needs: [storyboard, clip, voice]
+    run: {tool: video_compose}
+    outputs: {rough: file}
+    on_limit: [retry, accept, stop]
+    timeout_min: 30
+  - id: compose_check
+    name: 합성 검사
+    judges: compose
+    run: {tool: av_check}
+    pass:
+      - {measure: missing_scenes, op: "==", value: 0}
+      - {measure: av_offset_ms, op: "<=", value: 80}
+    on_fail: {default: compose, clip: clip, voice: voice}
+    timeout_min: 10
+  - id: edit
+    name: 편집
+    needs: [script, compose]
+    run: {agent: editor, brief: "합성본을 다듬고 자막을 넣어 완성본을 올린다."}
+    outputs: {final: file}
+    limit: 3
+    on_limit: [retry, accept, stop]
+    timeout_min: 120
+  - id: edit_review
+    name: 완성본 평가
+    judges: edit
+    run: {agent: reviewer, brief: "완성본을 처음부터 끝까지 보고 판정한다. 특정 장면이 문제면 그 장면의 key를 적는다."}
+    criteria:
+      - {id: flow, text: "장면이 자연스럽게 이어지고 빠진 내용이 없다"}
+      - {id: subtitles, text: "자막이 음성과 같고 화면을 가리지 않는다"}
+    on_fail: {default: edit, clip: clip, voice: voice}
+    timeout_min: 60
+  - id: approve
+    name: 완성 승인
+    judges: edit
+    needs: [edit_review]
+    run:
+      decision:
+        ask: "이 완성본으로 확정할까요?"
+        options: [{key: approve, label: 확정, result: pass}, {key: rework, label: 다시 편집, result: fail}]

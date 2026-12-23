@@ -86,7 +86,7 @@ fresh same-native-UUID/no foreign Pending, same execution nonce, complete histor
 
 ## 원문·재현
 
-원문 root: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/impl4-model/`.
+원문 root: `/Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/impl4-model/`.
 `source-manifest.json`은62개 TLA/cfg의 실행 전 hash, `results.json`은60cfg 결과와309개 실제 Java exit, `raw/<cfg>/`는 모든 TLC/fairness 원문이다. 현재62파일은 실행 snapshot과 byte 동일하다. `selection-evidence.json`은 explicit changed-path API 결과다. sibling `impl4-model-selector-{red,green,mutant,full}.log`, `impl4-model-no-targets.log`, `impl4-model-selector-evidence.json`에 선택기 근거와 raw SHA가 있다.
 
 ```sh
