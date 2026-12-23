@@ -199,7 +199,7 @@ async fn tui_tick_updates_status_without_streaming_a_body() {
 /// A footer-mode shared state whose live panel saw `Bash` start in `channel`.
 fn panel_with_last_tool(channel: ChannelId) -> Arc<SharedData> {
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let events = crate::services::discord::placeholder_live_events::status_events_from_tool_use(
+    let events = crate::services::discord::placeholder_live_events::status_events::status_events_from_tool_use(
         "Bash",
         r#"{"command":"cargo test"}"#,
     );

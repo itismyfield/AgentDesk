@@ -112,3 +112,16 @@ fn an_unrelated_write_warning_keeps_the_verified_queue_count() {
     assert!(!report.confirmed());
     assert!(report.reply().contains("대기 메시지 1건을 비웠어요."));
 }
+
+#[test]
+fn failed_clear_reports_the_running_turn_and_retry() {
+    let report = ClearReport {
+        native_completion: Some(false),
+        turn_continues: true,
+        ..Default::default()
+    };
+    let reply = report.reply();
+    assert!(reply.contains("현재 턴이 계속 실행 중"));
+    assert!(reply.contains("/clear"));
+    assert!(!reply.contains(SESSION_CLEARED_RESPONSE));
+}

@@ -21,7 +21,7 @@ pub use self::channel_routing::{
     resolve_is_dm_channel, resolve_queued_channel_binding_status,
     resolve_runtime_channel_binding_status, resolve_thread_parent,
     resolve_thread_parent_and_record, scope_intake_reads, synthetic_thread_channel_name,
-    validate_live_channel_routing, validate_live_channel_routing_with_dm_hint,
+    timed_channel_read, validate_live_channel_routing, validate_live_channel_routing_with_dm_hint,
     validate_queued_channel_routing, validate_rest_channel_routing,
     validate_rest_channel_routing_with_parent,
 };
