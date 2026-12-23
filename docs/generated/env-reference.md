@@ -12,7 +12,7 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 66
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 65
 - Platform and third-party variables: 31
 
 ## AgentDesk variables

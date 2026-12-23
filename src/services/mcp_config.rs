@@ -62,12 +62,6 @@ pub(crate) fn claude_mcp_config_arg() -> Option<String> {
     claude_mcp_config_arg_from_servers(&servers)
 }
 
-#[cfg(test)]
-pub(crate) fn claude_mcp_config_arg_from_config(config: &Config) -> Option<String> {
-    let servers = resolved_mcp_servers(config);
-    claude_mcp_config_arg_from_servers(&servers)
-}
-
 pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
     let runtime_root = crate::config::runtime_root()
         .ok_or_else(|| "AGENTDESK_ROOT_DIR is unavailable".to_string())?;
@@ -272,7 +266,8 @@ mod review_slim_tests {
                 },
             );
         }
-        let rendered = claude_mcp_config_arg_from_config(&config).expect("config");
+        let rendered =
+            claude_mcp_config_arg_from_servers(&resolved_mcp_servers(&config)).expect("config");
         let value: Value = serde_json::from_str(&rendered).expect("mcp config json");
         assert!(value["mcpServers"]["memento"].is_object());
         assert!(value["mcpServers"]["github"].is_object());
