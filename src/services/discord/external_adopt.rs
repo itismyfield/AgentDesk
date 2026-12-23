@@ -10,6 +10,7 @@ use sqlx::PgPool;
 
 use super::SharedData;
 use super::recovery_engine::herdr_reader::first_input_waits;
+use super::session_runtime::checked_thread_parent;
 use super::shared_state::health_ports::RuntimeHealth;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal, AdoptRow};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -50,16 +51,17 @@ pub async fn external_owned(shared: &SharedData, channel: ChannelId) -> Result<b
         return Ok(false);
     };
     match external::thread_is_external_pg(pool, &channel.to_string()).await {
-        Err(error) if never_adoptable(channel) => {
-            tracing::warn!(%channel, %error, "a configured channel is never adopted");
-            Ok(false)
-        }
+        Err(_) if Box::pin(discord_reads_no_thread(shared, channel)).await => Ok(false),
         read => read,
     }
 }
 
-fn never_adoptable(channel: ChannelId) -> bool {
-    super::settings::resolve_role_binding(channel, None).is_some()
+async fn discord_reads_no_thread(shared: &SharedData, channel: ChannelId) -> bool {
+    let Some(http) = shared.serenity_http_or_token_fallback() else {
+        return false;
+    };
+    let read = checked_thread_parent(&http, channel);
+    matches!(tokio::time::timeout(LOCK_WAIT, read).await, Ok(Ok(None)))
 }
 
 pub async fn external_refusal(shared: &SharedData, channel: ChannelId) -> Option<&'static str> {
@@ -274,7 +276,7 @@ impl Place {
     fn unused_here(&self) -> bool {
         let thread = self.thread.id;
         let id = thread.get();
-        !never_adoptable(thread)
+        super::settings::resolve_role_binding(thread, None).is_none()
             && crate::config::runtime_root().is_some_and(|root| store::no_channel_store(&root, id))
             && binding_events::binding_events_since(id, 0).is_ok_and(|events| events.is_empty())
             && !process_readiness().is_hosted(id)
