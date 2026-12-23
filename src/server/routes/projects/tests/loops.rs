@@ -1,38 +1,72 @@
-use std::time::Duration;
-
-use super::world::{PASSED, World, headless, reasons, thread};
+use super::world::{PASSED, SOON, World, headless, reasons, thread};
 use super::*;
 use crate::services::discord::pg_wakeup::FALLBACK;
 
-const SOON: Duration = Duration::from_secs(1);
+const MISSED: [&str; 4] = [
+    "make rejected",
+    "check passed",
+    "land passed",
+    "verify failed",
+];
 
 #[tokio::test]
 async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
     let mut world = World::open().await;
     let server = world.serve(FALLBACK);
-    for (project, writer) in [("thread", thread()), ("headless", headless())] {
-        world.project(project, writer).await;
-        world.add(project, project, "초안").await;
-    }
+    world.project("code", thread()).await;
+    world.add("code", "talks", "초안").await;
     let turn = world.turn().await;
     assert_eq!(turn.channel, 5000);
+    let forged = json!({"token": "0", "report": {"status": "ok"}});
+    let path = format!("{}/result", turn.run());
+    let forged = world.site.send("POST", &path, forged).await;
+    forged.refused(409, "token_mismatch");
     world.write(&turn).await;
-    for project in ["thread", "headless"] {
-        assert_eq!(world.steps(project, project).await, PASSED);
-    }
+    assert_eq!(world.steps("code", "talks").await, PASSED);
+
+    let path = "/projects/code/pipeline";
+    let mut changed = world.site.get(path).await["pipeline"]["definition"].take();
+    changed["roles"]["writer"] = json!([headless()]);
+    let save = json!({"definition": changed, "expected_revision": 1, "reason": "화면 없는 세션"});
+    world.site.done("PUT", path, save).await;
+    world.add("code", "hidden", "초안").await;
+    assert_eq!(world.steps("code", "hidden").await, PASSED);
     assert!(world.quiet());
-    let lane = world.called("lane-headless", 1).await;
+    let lane = world.called("lane-hidden", 1).await;
+    let given = &lane[0]["assignment"];
     assert_eq!(
-        (&lane[0]["mode"], &lane[0]["assignment"]["effort"]),
-        (&json!("run"), &json!("max"))
+        (&lane[0]["mode"], &given["model"], &given["effort"]),
+        (&json!("run"), &json!("claude-opus-5-6"), &json!("max"))
     );
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn each_provider_works_in_threads_under_its_own_channel_pg() {
+    let mut world = World::open().await;
+    let channels = json!({"codex": "4343", "antigravity": "4444"});
+    sqlx::query("UPDATE agents SET provider_channels = $1 WHERE id = 'lab-agent'")
+        .bind(channels)
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    let server = world.serve(FALLBACK);
+    for (provider, parent) in [("claude", 4242), ("codex", 4343), ("antigravity", 4444)] {
+        let writer = json!({"agent": "lab-agent", "provider": provider});
+        world.project(provider, writer).await;
+        world.add(provider, provider, "초안").await;
+        let turn = world.turn().await;
+        assert_eq!((&*turn.provider, turn.parent), (provider, parent));
+        world.write(&turn).await;
+        assert_eq!(world.steps(provider, provider).await, PASSED);
+    }
     world.close(server).await;
 }
 
 #[tokio::test]
 async fn a_restart_never_starts_the_same_run_twice_pg() {
     let mut world = World::open().await;
-    let hold = world.hold("land-fix");
+    world.flag("land-fix.hold");
     world.project("code", thread()).await;
     world.add("code", "fix", "초안").await;
 
@@ -60,7 +94,7 @@ async fn a_restart_never_starts_the_same_run_twice_pg() {
     let server = world.serve(SOON);
     world.pass("code", "second-probe").await;
     world.called("land-fix", 1).await;
-    std::fs::remove_file(hold).unwrap();
+    world.lift("land-fix.hold");
     assert_eq!(world.steps("code", "fix").await, PASSED);
     let calls = world.called("land-fix", 2).await;
     let resumed: Vec<_> = calls.iter().map(|by| &by["runs"][0]["resume"]).collect();
@@ -88,15 +122,9 @@ async fn the_reason_a_check_failed_reaches_the_next_attempt_pg() {
         work["previous"]["outputs"][0]["outputs"]["doc"]["value"]["text"],
         "초안"
     );
-    let missed = [
-        "make rejected",
-        "check passed",
-        "land passed",
-        "verify failed",
-    ];
     for project in ["thread", "headless"] {
         let steps = world.steps(project, project).await;
-        assert_eq!(steps, [missed, PASSED].concat());
+        assert_eq!(steps, [MISSED, PASSED].concat());
     }
     let lane = world.called("lane-headless", 2).await;
     let given: Vec<_> = lane.iter().map(|by| reasons(&by["runs"][0])).collect();
@@ -128,5 +156,87 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     assert!(reasons(&given)[0].ends_with(WHY), "{given}");
     let again = world.steps("code", "issue-7").await;
     assert_eq!(again[1..], [&PASSED[1..], &PASSED[..]].concat());
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_lane_session_is_followed_until_it_reports_pg() {
+    let world = World::open().await;
+    let server = world.serve(SOON);
+    world.flag("lane-first.pending");
+    world.project("code", headless()).await;
+    world.add("code", "first", "초안").await;
+    let calls = world.reached("lane-first", 2).await;
+    let handles: Vec<_> = calls[..2]
+        .iter()
+        .map(|by| &by["runs"][0]["handle"])
+        .collect();
+    assert_eq!(handles, [&Value::Null, &json!({"session": "first"})]);
+    world.add("code", "second", "초안").await;
+    world.waits("code", "second", "lane_full").await;
+    world.lift("lane-first.pending");
+    for id in ["first", "second"] {
+        assert_eq!(world.steps("code", id).await, PASSED);
+    }
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_run_on_a_lost_node_waits_for_it_while_others_go_on_pg() {
+    let mut world = World::open().await;
+    world.flag("land-fix.hold");
+    let seen = "INSERT INTO worker_nodes (instance_id, last_heartbeat_at) VALUES ('there', NOW())
+                ON CONFLICT (instance_id) DO UPDATE SET last_heartbeat_at = NOW()";
+    let gone = "UPDATE worker_nodes SET last_heartbeat_at = NOW() - INTERVAL '1 hour'";
+    let pool = world.site.pool.clone();
+    sqlx::query(seen).execute(&pool).await.unwrap();
+    world.project("code", headless()).await;
+    world.add("code", "fix", "초안").await;
+    world.node = "there";
+    let lost = world.serve(FALLBACK);
+    world.called("land-fix", 1).await;
+    drop(lost);
+    sqlx::query(gone).execute(&pool).await.unwrap();
+
+    world.node = "here";
+    let other = world.serve(SOON);
+    let doubted = |runs: &Value| {
+        let mut runs = runs.as_array().unwrap().iter();
+        runs.any(|run| run["state"] == "unknown")
+    };
+    world.until("/project-runs", "runs", doubted).await;
+    world.add("code", "other", "초안").await;
+    assert_eq!(world.steps("code", "other").await, PASSED);
+    world.called("land-fix", 1).await;
+    drop(other);
+
+    world.lift("land-fix.hold");
+    sqlx::query(seen).execute(&pool).await.unwrap();
+    world.node = "there";
+    let back = world.serve(SOON);
+    assert_eq!(world.steps("code", "fix").await, PASSED);
+    world.called("land-fix", 2).await;
+    world.close(back).await;
+}
+
+#[tokio::test]
+async fn items_landed_together_send_back_only_the_one_that_fails_pg() {
+    let world = World::open().await;
+    let server = world.serve(FALLBACK);
+    let together = |body: &mut Value| body["pipeline"]["stages"][2]["run"]["tool"] = json!("ship");
+    world.shaped("code", headless(), together).await;
+    world.add("code", "good", "초안").await;
+    world.add("code", "bad", "제목").await;
+    assert_eq!(world.steps("code", "good").await, PASSED);
+    world.add("code", "late", "초안").await;
+    assert_eq!(world.steps("code", "late").await, PASSED);
+    let bad = world.steps("code", "bad").await;
+    assert_eq!(bad, [MISSED, PASSED].concat());
+    let mut sizes = Vec::new();
+    for (id, times) in [("good", 1), ("bad", 2), ("late", 1)] {
+        let calls = world.called(&format!("ship-{id}"), times).await;
+        sizes.extend(calls.iter().map(|by| by["together"].clone()));
+    }
+    assert_eq!(sizes, [2, 2, 2, 2]);
     world.close(server).await;
 }

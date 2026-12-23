@@ -9,6 +9,7 @@ workspaces:
       lane: {argv: [worker.py], lane: [claude], resource: lane}
       check: {argv: [worker.py], measures: [score]}
       land: {argv: [worker.py]}
+      ship: {argv: [worker.py], batch_max: 2, batch_wait_s: 3600}
 pipeline:
   pipeline: loop
   roles:

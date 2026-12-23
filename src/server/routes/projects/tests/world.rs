@@ -1,22 +1,36 @@
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::routing::post;
 use chrono::Utc;
+use clap::Parser;
 use futures::future::BoxFuture;
 use poise::serenity_prelude::Http;
+use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use uuid::Uuid;
 
 use super::*;
+use crate::cli::args::Commands;
+use crate::cli::project::send;
+use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::acquire_shared_test_env_lock;
 use crate::config_live_reload::{TestLiveGuard, install, test_live_guard};
+use crate::db::decisions::discussion::{Admission, Source, admit};
+use crate::db::decisions::requests::{
+    PublicationOutcome, begin_publication, load, settle_publication,
+};
 use crate::db::postgres::connect_test_pool_with_max_connections;
+use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
 use crate::github::GitHubAdapter;
 use crate::github::sync::sync_github_issues_for_repo_pg_with_adapter;
+use crate::server::routes::queue_api;
 use crate::services::discord::decisions::ask_for_run;
+use crate::services::discord::internal_api::with_scoped_for_tests;
 use crate::services::discord::pg_wakeup::{Topic, subscribe};
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::project_engine::{Engine, Runner, planner_loop, runner_loop};
@@ -29,27 +43,38 @@ use crate::test_support::wait::{WAIT_CAP, poll_within};
 const LOOP: &str = include_str!("../../../../../tests/fixtures/pipeline/loop.yaml");
 const WORKER: &str = include_str!("../../../../../tests/fixtures/pipeline/worker.py");
 const REPO: &str = "Owner/Repo";
+const ASKED: &str = "SELECT request_id FROM decision_requests WHERE stage_run_id = $1";
+pub(super) const SOON: Duration = Duration::from_secs(1);
 pub(super) const PASSED: [&str; 4] = [
     "make passed",
     "check passed",
     "land passed",
     "verify passed",
 ];
+
+#[derive(Parser)]
+struct Typed {
+    #[command(subcommand)]
+    command: Commands,
+}
+
 pub(super) struct Turn {
     pub origin: String,
+    pub provider: String,
+    pub parent: u64,
     pub channel: u64,
     pub prompt: String,
 }
 
 impl Turn {
-    fn after(&self, name: &str) -> &str {
-        let mut words = self.prompt.split_whitespace();
-        words.find(|word| *word == name).unwrap();
-        words.next().unwrap()
+    fn told(&self, command: &str) -> &str {
+        let mut quoted = self.prompt.split('`').skip(1).step_by(2);
+        quoted.find(|line| line.contains(command)).unwrap()
     }
 
     pub fn run(&self) -> String {
-        format!("/project-runs/{}", self.after("submit"))
+        let id = self.told("run show").split_whitespace().last().unwrap();
+        format!("/project-runs/{id}")
     }
 }
 
@@ -93,6 +118,8 @@ impl RoutineBotHttpPort for Bots {
             let (turn_id, status) = (request.origin_id.clone(), RoutineTurnStartStatus::Accepted);
             self.started.send(Turn {
                 origin: request.origin_id,
+                provider: request.provider,
+                parent: request.parent_channel_id,
                 channel: request.channel_id,
                 prompt: request.prompt,
             })?;
@@ -137,12 +164,14 @@ impl Drop for Server {
 
 pub(super) struct World {
     pub site: Site,
+    pub tools: tempfile::TempDir,
+    pub node: &'static str,
+    pub stalled: bool,
     discord: MockDiscord,
     started: UnboundedSender<Turn>,
     turns: UnboundedReceiver<Turn>,
-    pub node: &'static str,
-    pub stalled: bool,
-    tools: tempfile::TempDir,
+    port: u16,
+    _root: TestEnvVarGuard,
     _live: TestLiveGuard,
 }
 
@@ -160,37 +189,66 @@ pub(super) fn reasons(work: &Value) -> Vec<&str> {
     reasons.map(|by| by.as_str().unwrap()).collect()
 }
 
+fn id_of(run: &Value) -> Uuid {
+    run["id"].as_str().unwrap().parse().unwrap()
+}
+
+async fn close_session(State(state): State<AppState>, Path(key): Path<String>) -> Json<Value> {
+    let closed = "UPDATE sessions SET status = 'disconnected' WHERE session_key = $1";
+    let pool = state.database_pool().unwrap();
+    sqlx::query(closed).bind(key).execute(pool).await.unwrap();
+    Json(json!({"ok": true}))
+}
+
 impl World {
     pub async fn open() -> Self {
+        Self::with(|_| ()).await
+    }
+
+    pub async fn with(edit: impl FnOnce(&mut Value)) -> Self {
         let live = test_live_guard(acquire_shared_test_env_lock());
         let tools = tempfile::tempdir().unwrap();
+        let root = "AGENTDESK_ROOT_DIR";
+        let root = TestEnvVarGuard::set_path_after_shared_test_env_lock(root, tools.path());
         let worker = tools.path().join("worker.py");
         std::fs::write(&worker, WORKER).unwrap();
         std::fs::set_permissions(&worker, Permissions::from_mode(0o755)).unwrap();
         let mut source: Value = serde_yaml::from_str(LOOP).unwrap();
         source["workspaces"]["lab"]["tools_dir"] = json!(tools.path());
+        edit(&mut source);
         let site = Site::of(&source).await;
         install((*site.config).clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sessions = Router::new()
+            .route("/turns/{channel_id}/cancel", post(queue_api::cancel_turn))
+            .route("/sessions/{key}/force-kill", post(close_session))
+            .with_state(site.state.clone());
+        let api = Router::new().nest("/api", site.app.clone().merge(sessions));
+        tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
         let threads = AtomicU64::new(5000);
         let discord = MockDiscord::start_with(Arc::new(move |method, path| {
-            let id = match path.strip_prefix("/api/v10/channels/")? {
-                "4242/threads" => threads.fetch_add(1, Ordering::SeqCst).to_string(),
-                known if *method == Method::PATCH => known.to_owned(),
-                _ => return None,
+            let path = path.strip_prefix("/api/v10/channels/")?;
+            let (id, parent) = match path.strip_suffix("/threads") {
+                Some(parent) => (threads.fetch_add(1, Ordering::SeqCst).to_string(), parent),
+                None if *method == Method::PATCH => (path.to_owned(), "4242"),
+                None => return None,
             };
             let thread = json!({
-                "id": id, "type": 11, "name": "일감", "guild_id": "1234", "parent_id": "4242"});
+                "id": id, "type": 11, "name": "일감", "guild_id": "1234", "parent_id": parent});
             Some((200, thread))
         }));
         let (started, turns) = unbounded_channel();
         Self {
             site,
+            tools,
+            node: "here",
+            stalled: false,
             discord: discord.await,
             started,
             turns,
-            node: "here",
-            stalled: false,
-            tools,
+            port,
+            _root: root,
             _live: live,
         }
     }
@@ -203,17 +261,14 @@ impl World {
     pub fn serve(&self, most: Duration) -> Server {
         let mut runtime = Builder::new_multi_thread();
         let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
-        let (url, dir) = (
-            self.site.db.database_url.clone(),
-            self.tools.path().join("runs"),
-        );
-        let node = self.node.to_owned();
+        let (url, port) = (self.site.db.database_url.clone(), self.port);
+        let (node, dir) = (self.node.to_owned(), self.tools.path().join("runs"));
         let bots = Bots {
             http: self.discord.http.clone(),
             started: self.started.clone(),
             stalled: self.stalled,
         };
-        runtime.spawn(async move {
+        let loops = async move {
             let pool = connect_test_pool_with_max_connections(&url, "project loops", 4).await;
             let (pool, asking) = (pool.clone().unwrap(), pool.unwrap());
             let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
@@ -229,12 +284,13 @@ impl World {
                 pool: pool.clone(),
                 node,
                 dir,
-                api: "http://127.0.0.1:8791".to_owned(),
+                api: format!("http://127.0.0.1:{port}"),
                 cancelled: Default::default(),
             };
             let runner = runner_loop(Arc::new(runner), woken(), most);
             tokio::join!(planner_loop(engine, woken(), most), runner);
-        });
+        };
+        runtime.spawn(with_scoped_for_tests(port, None, loops));
         Server(Some(runtime))
     }
 
@@ -274,8 +330,17 @@ impl World {
 
     pub async fn status(&self, project: &str, id: &str, status: &str) -> Value {
         let path = format!("/projects/{project}/items/{id}");
-        self.until(&path, "item", |item| item["status"] == status)
-            .await
+        let reached = |item: &Value| item["status"] == status;
+        self.until(&path, "item", reached).await
+    }
+
+    pub async fn waits(&self, project: &str, id: &str, reason: &str) -> Value {
+        let path = format!("/projects/{project}/items/{id}");
+        let waits = |item: &Value| {
+            let listed = item["status_reason"]["waiting"].as_array();
+            listed.is_some_and(|listed| listed.iter().any(|by| by["reason"] == reason))
+        };
+        self.until(&path, "item", waits).await
     }
 
     pub async fn runs(&self, item: &Value) -> Vec<Value> {
@@ -286,12 +351,70 @@ impl World {
         std::mem::take(runs)
     }
 
-    pub async fn steps(&self, project: &str, id: &str) -> Vec<String> {
-        let item = self.status(project, id, "done").await;
+    pub async fn trace(&self, project: &str, id: &str, status: &str) -> Vec<String> {
+        let item = self.status(project, id, status).await;
         let runs = self.runs(&item).await.into_iter();
         let word = |by: &Value| by.as_str().unwrap_or("open").to_owned();
         runs.map(|run| format!("{} {}", word(&run["stage_id"]), word(&run["outcome"])))
             .collect()
+    }
+
+    pub async fn steps(&self, project: &str, id: &str) -> Vec<String> {
+        self.trace(project, id, "done").await
+    }
+
+    pub async fn question(&self, project: &str, id: &str) -> Value {
+        let item = self.status(project, id, "needs_decision").await;
+        let asks = |run: &Value| run["outcome"].is_null() && run["executor"]["type"] == "decision";
+        let runs = self.runs(&item).await;
+        let run = runs.into_iter().rfind(asks).unwrap();
+        let stored = async || {
+            let stored = sqlx::query_scalar::<_, Uuid>(ASKED).bind(id_of(&run));
+            let stored = stored.fetch_optional(&self.site.pool).await.unwrap();
+            stored.ok_or_else(|| "not stored".to_owned())
+        };
+        poll_within(stored, WAIT_CAP, "a stored question")
+            .await
+            .unwrap();
+        run
+    }
+
+    pub async fn decide(&self, run: &Value, choice: Option<&str>) {
+        let pool = &self.site.pool;
+        let asked: Vec<Uuid> = sqlx::query_scalar(ASKED)
+            .bind(id_of(run))
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        let [id] = asked[..] else { panic!("{asked:?}") };
+        assert!(begin_publication(pool, id, 1, 1, 1, &[]).await.unwrap());
+        let posted = match choice {
+            Some(_) => PublicationOutcome::Disabled {
+                thread_id: id.as_u64_pair().1,
+                message_id: 1,
+            },
+            None => PublicationOutcome::Rejected("the forum is gone"),
+        };
+        assert!(settle_publication(pool, id, posted).await.unwrap());
+        let Some(choice) = choice else {
+            return;
+        };
+        let mut options = run["input"]["ask"]["options"].as_array().unwrap().iter();
+        let named = |by: &Value| by["key"].as_str().unwrap().starts_with(choice);
+        let ordinal = options.position(named).unwrap() as i16 + 1;
+        let request = load(pool, id).await.unwrap().unwrap();
+        let input = Source::Dashboard {
+            idempotency_key: None,
+        };
+        let said = admit(pool, &request, (1, input), Some(ordinal), "").await;
+        let said = said.unwrap();
+        assert!(matches!(said, Admission::Recorded(_)), "{said:?}");
+    }
+
+    pub async fn sql(&self, change: &'static str, run: &Value) {
+        let change = sqlx::query(change).bind(id_of(run));
+        let changed = change.execute(&self.site.pool).await.unwrap();
+        assert_eq!(changed.rows_affected(), 1);
     }
 
     pub async fn turn(&mut self) -> Turn {
@@ -302,14 +425,53 @@ impl World {
         poll_within(next, WAIT_CAP, "an agent turn").await.unwrap()
     }
 
+    pub fn quiet(&mut self) -> bool {
+        self.turns.try_recv().is_err()
+    }
+
+    pub async fn cli(&self, line: &str) -> (u16, Value) {
+        let typed = Typed::try_parse_from(line.split_whitespace()).unwrap();
+        let Commands::Project(args) = typed.command else {
+            panic!("{line}")
+        };
+        let base = format!("http://127.0.0.1:{}", self.port);
+        let sent = tokio::task::spawn_blocking(move || send(&base, args));
+        sent.await.unwrap().unwrap()
+    }
+
+    pub fn file(&self, name: &str, text: &str) -> String {
+        let path = self.tools.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
     pub async fn write(&self, turn: &Turn) -> Value {
-        let work = self.site.get(&turn.run()).await["work"].take();
+        let (_, mut shown) = self.cli(turn.told("run show")).await;
+        let work = shown["work"].take();
         let text = [vec!["초안"], reasons(&work)].concat().join(" ");
         let report = json!({"status": "ok", "outputs": {"doc": {"text": text}}});
-        let body = json!({"token": turn.after("--token"), "report": report});
-        let path = format!("{}/result", turn.run());
-        assert_eq!(self.site.done("POST", &path, body).await["accepted"], true);
+        let report = self.file("report.json", &report.to_string());
+        let line = turn.told("run submit").replace("<JSON 파일>", &report);
+        let (status, reply) = self.cli(&line).await;
+        assert_eq!((status, &reply["accepted"]), (200, &json!(true)), "{reply}");
         work
+    }
+
+    pub async fn leave(&self, turn: &Turn) {
+        let (channel, origins) = (turn.channel.to_string(), [turn.origin.clone()]);
+        let receipt = TurnReceipt {
+            turn_id: &discord_turn_id(turn.channel, Utc::now().timestamp_micros() as u64),
+            channel_id: &channel,
+            agent_id: Some("lab-agent"),
+            provider: "claude",
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &origins,
+            outcome: TerminalOutcome::Completed,
+            confirmed_at: Utc::now(),
+        };
+        let left = record_turn_receipt(&self.site.pool, &receipt);
+        left.await.unwrap();
     }
 
     pub async fn pass(&mut self, project: &str, id: &str) {
@@ -321,24 +483,12 @@ impl World {
         assert!(self.quiet());
     }
 
-    pub fn quiet(&mut self) -> bool {
-        self.turns.try_recv().is_err()
+    pub fn flag(&self, name: &str) {
+        self.file(name, "");
     }
 
-    pub fn hold(&self, name: &str) -> PathBuf {
-        let hold = self.tools.path().join(format!("{name}.hold"));
-        std::fs::write(&hold, "").unwrap();
-        hold
-    }
-
-    pub async fn called(&self, name: &str, times: usize) -> Vec<Value> {
-        let read = async || match self.calls(name) {
-            calls if calls.len() < times => Err(format!("{name}: {calls:?}")),
-            calls => Ok(calls),
-        };
-        let calls = poll_within(read, WAIT_CAP, name).await.unwrap();
-        assert_eq!(calls.len(), times);
-        calls
+    pub fn lift(&self, name: &str) {
+        std::fs::remove_file(self.tools.path().join(name)).unwrap();
     }
 
     pub fn calls(&self, name: &str) -> Vec<Value> {
@@ -346,6 +496,20 @@ impl World {
         let calls = std::fs::read_to_string(path).unwrap_or_default();
         let calls = calls.lines().map(serde_json::from_str);
         calls.map(Result::unwrap).collect()
+    }
+
+    pub async fn reached(&self, name: &str, times: usize) -> Vec<Value> {
+        let read = async || match self.calls(name) {
+            calls if calls.len() < times => Err(format!("{name}: {calls:?}")),
+            calls => Ok(calls),
+        };
+        poll_within(read, WAIT_CAP, name).await.unwrap()
+    }
+
+    pub async fn called(&self, name: &str, times: usize) -> Vec<Value> {
+        let calls = self.reached(name, times).await;
+        assert_eq!(calls.len(), times, "{name}");
+        calls
     }
 
     pub async fn sync(&self, state: &str, event: &str, said: &str) {

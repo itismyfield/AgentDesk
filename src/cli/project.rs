@@ -2,7 +2,7 @@ use std::fs::File;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::client::{LOCAL_POST_READ, api_base, get_local_with, post_local_with, put_local_file};
@@ -68,11 +68,20 @@ enum ArtifactCommand {
 }
 
 pub(crate) fn run(args: ProjectArgs) -> Result<(), String> {
-    let (base, read) = (api_base(), LOCAL_POST_READ);
+    let (status, reply) = send(&api_base(), args)?;
+    print(&reply);
+    match status {
+        200..300 => Ok(()),
+        status => Err(reply_error(&reply, "project", status)),
+    }
+}
+
+pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String> {
+    let read = LOCAL_POST_READ;
     let answer = match args.command {
         ProjectCommand::Run(RunCommand::Show { id }) => {
             let path = format!("/api/project-runs/{id}");
-            get_local_with(&base, &path, read, ("Accept", "application/json"))
+            get_local_with(base, &path, read, ("Accept", "application/json"))
         }
         ProjectCommand::Run(RunCommand::Submit {
             id,
@@ -82,7 +91,7 @@ pub(crate) fn run(args: ProjectArgs) -> Result<(), String> {
         }) => {
             let path = format!("/api/project-runs/{id}/result");
             let body = json!({"token": token, "report": read_body(&file)?});
-            post_local_with(&base, &path, &body, read, Some((AGENT, &agent)))
+            post_local_with(base, &path, &body, read, Some((AGENT, &agent)))
         }
         ProjectCommand::Artifact(ArtifactCommand::Put { agent, media, file }) => {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -92,7 +101,7 @@ pub(crate) fn run(args: ProjectArgs) -> Result<(), String> {
             );
             let opened =
                 File::open(&file).map_err(|error| format!("{}: {error}", file.display()))?;
-            put_local_file(&base, &path, (opened, &media), read, (AGENT, &agent))
+            put_local_file(base, &path, (opened, &media), read, (AGENT, &agent))
         }
         ProjectCommand::Ask {
             project,
@@ -107,13 +116,8 @@ pub(crate) fn run(args: ProjectArgs) -> Result<(), String> {
             let mut body = read_body(&file)?;
             body["stage"] = stage.into();
             body["key"] = key.into();
-            post_local_with(&base, &path, &body, read, Some((AGENT, &agent)))
+            post_local_with(base, &path, &body, read, Some((AGENT, &agent)))
         }
     };
-    let (status, reply) = answer.map_err(|error| format!("no answer from {base}: {error:?}"))?;
-    print(&reply);
-    match status {
-        200..300 => Ok(()),
-        status => Err(reply_error(&reply, "project", status)),
-    }
+    answer.map_err(|error| format!("no answer from {base}: {error:?}"))
 }

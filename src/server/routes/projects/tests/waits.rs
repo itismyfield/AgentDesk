@@ -1,0 +1,351 @@
+use chrono::{DateTime, TimeDelta, Utc};
+
+use super::world::{PASSED, SOON, World, headless, reasons, thread};
+use super::*;
+use crate::services::discord::pg_wakeup::FALLBACK;
+
+fn strict(body: &mut Value) {
+    body["project"]["max_active_items"] = json!(1);
+    let stages = &mut body["pipeline"]["stages"];
+    stages[0]["limit"] = json!(1);
+    stages[0]["on_limit"] = json!(["retry", "accept", "stop"]);
+    stages[1]["run"]["with"] = json!({});
+    stages[3]["run"]["with"] = json!({"word": "초안"});
+}
+
+fn at(value: &Value) -> DateTime<Utc> {
+    value.as_str().unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
+    let world = World::open().await;
+    let server = world.serve(FALLBACK);
+    world.shaped("code", headless(), strict).await;
+    let mut asked = Vec::new();
+    for id in ["accept", "retry", "stop"] {
+        world.add("code", id, "제목").await;
+        asked.push(world.question("code", id).await);
+    }
+    world.add("code", "free", "초안").await;
+    assert_eq!(world.steps("code", "free").await, PASSED);
+    let again = [&["make granted"][..], &PASSED].concat();
+    let ends = [
+        (
+            "accept",
+            "done",
+            vec!["make granted", "land passed", "verify passed"],
+            1,
+        ),
+        ("retry", "done", again, 2),
+        ("stop", "failed", vec!["make stopped"], 1),
+    ];
+    for ((id, status, then, made), question) in ends.into_iter().zip(&asked) {
+        world.decide(question, Some(id)).await;
+        let whole = [&["make rejected", "check failed"][..], &then].concat();
+        assert_eq!(world.trace("code", id, status).await, whole, "{id}");
+        world.called(&format!("lane-{id}"), made).await;
+    }
+    let back = json!({"action": "reopen", "reason": "다시 본다"});
+    world
+        .site
+        .done("POST", "/projects/code/items/stop/actions", back)
+        .await;
+    let again = world.question("code", "stop").await;
+    assert_ne!(again["id"], asked[2]["id"]);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_question_that_cannot_be_posted_is_tried_again_less_and_less_often_pg() {
+    let world = World::open().await;
+    let server = world.serve(SOON);
+    world.shaped("code", headless(), strict).await;
+    world.add("code", "fix", "제목").await;
+    for minutes in [1, 5, 15, 60] {
+        let question = world.question("code", "fix").await;
+        world.decide(&question, None).await;
+        let item = world.waits("code", "fix", "retry_after").await;
+        let until = at(&item["status_reason"]["waiting"][0]["until"]);
+        let ended = world.runs(&item).await.pop().unwrap();
+        assert_eq!(ended["id"], question["id"]);
+        let paused = until - at(&ended["settled_at"]);
+        assert_eq!(paused, TimeDelta::minutes(minutes));
+        let later =
+            "UPDATE stage_runs SET settled_at = settled_at - INTERVAL '1 hour' WHERE id = $1";
+        world.sql(later, &question).await;
+    }
+    let alerts = "SELECT COUNT(*) FROM message_outbox WHERE reason_code = 'project_engine'";
+    let alerts: i64 = sqlx::query_scalar(alerts)
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    assert_eq!(alerts, 1);
+    let question = world.question("code", "fix").await;
+    let closed = "UPDATE decision_requests SET closed_at = NOW() WHERE stage_run_id = $1";
+    world.sql(closed, &question).await;
+    world.status("code", "fix", "failed").await;
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_stopped_project_starts_nothing_until_it_resumes_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(SOON);
+    world.project("other", thread()).await;
+    for (mode, ended) in [("immediate", "land cancelled"), ("finish", "land passed")] {
+        let [works, asks, late] = ["works", "asks", "late"].map(|id| format!("{mode}-{id}"));
+        let hold = format!("land-{works}.hold");
+        world.flag(&hold);
+        world.shaped(mode, headless(), strict).await;
+        world.add(mode, &asks, "제목").await;
+        let question = world.question(mode, &asks).await;
+        world.add(mode, &works, "초안").await;
+        world.called(&format!("land-{works}"), 1).await;
+        world.add(mode, &late, "초안").await;
+        let path = format!("/projects/{mode}");
+        let stop = json!({"mode": mode, "reason": "점검"});
+        let stopping = world.site.done("POST", &format!("{path}/stop"), stop).await;
+        assert_eq!(stopping["project"]["control"], "stopping");
+        if mode == "finish" {
+            world.lift(&hold);
+        }
+        let stopped = |project: &Value| project["control"] == "stopped";
+        world.until(&path, "project", stopped).await;
+        world.pass("other", &format!("{mode}-probe")).await;
+        let steps = world.trace(mode, &works, "running").await;
+        assert_eq!(steps, ["make passed", "check passed", ended]);
+        assert!(world.calls(&format!("lane-{late}")).is_empty());
+
+        if mode == "immediate" {
+            world.lift(&hold);
+        }
+        let path = format!("{path}/resume");
+        let resumed = world
+            .site
+            .done("POST", &path, json!({"reason": "끝"}))
+            .await;
+        assert_eq!(resumed["project"]["control"], "running");
+        world.status(mode, &works, "done").await;
+        assert_eq!(world.steps(mode, &late).await, PASSED);
+        let again = world.question(mode, &asks).await;
+        assert_ne!(again["id"], question["id"]);
+    }
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_immediate_stop_ends_turns_and_lanes_and_closes_their_sessions_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(SOON);
+    world.flag("lane-lane.pending");
+    for (id, writer) in [("thread", thread()), ("lane", headless())] {
+        world.project(id, writer).await;
+        world.add(id, id, "초안").await;
+    }
+    let turn = world.turn().await;
+    let started = |run: &Value| run["state"] == "started";
+    world.until(&turn.run(), "run", started).await;
+    world.reached("lane-lane", 1).await;
+    let session = "INSERT INTO sessions (session_key, agent_id, status, thread_channel_id)
+                   VALUES ('lab:thread', 'lab-agent', 'idle', $1)";
+    let session = sqlx::query(session).bind(turn.channel.to_string());
+    session.execute(&world.site.pool).await.unwrap();
+    for id in ["thread", "lane"] {
+        let path = format!("/projects/{id}");
+        let stop = json!({"mode": "immediate", "reason": "점검"});
+        world.site.done("POST", &format!("{path}/stop"), stop).await;
+        let stopped = |project: &Value| project["control"] == "stopped";
+        world.until(&path, "project", stopped).await;
+        assert_eq!(world.trace(id, id, "running").await, ["make cancelled"]);
+    }
+    let modes: Vec<_> = world
+        .calls("lane-lane")
+        .iter()
+        .map(|by| by["mode"].clone())
+        .collect();
+    assert_eq!(modes.last(), Some(&json!("cancel")));
+    let open = "SELECT COUNT(*) FROM sessions WHERE status <> 'disconnected'";
+    let open: i64 = sqlx::query_scalar(open)
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    assert_eq!(open, 0);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_without_a_report_is_asked_once_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(FALLBACK);
+    world.project("code", thread()).await;
+    for id in ["answers", "silent"] {
+        world.add("code", id, "초안").await;
+        let turn = world.turn().await;
+        world.leave(&turn).await;
+        let asked = world.turn().await;
+        assert_eq!(asked.channel, turn.channel);
+        assert_eq!(asked.origin, format!("{}:1", turn.origin));
+        assert!(asked.prompt.starts_with("결과를 받지 못했습니다"));
+        if id == "answers" {
+            world.write(&asked).await;
+            assert_eq!(world.steps("code", id).await, PASSED);
+        } else {
+            world.leave(&asked).await;
+            world.waits("code", id, "retry_after").await;
+            assert_eq!(world.trace("code", id, "running").await, ["make errored"]);
+        }
+    }
+    assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn turns_beyond_the_limit_wait_their_turn_pg() {
+    let one = |source: &mut Value| source["projects"]["max_agent_runs"] = json!(1);
+    let mut world = World::with(one).await;
+    let server = world.serve(FALLBACK);
+    world.project("code", thread()).await;
+    world.add("code", "first", "초안").await;
+    let turn = world.turn().await;
+    world.add("code", "second", "초안").await;
+    world.waits("code", "second", "agent_runs_full").await;
+    assert!(world.quiet());
+    world.write(&turn).await;
+    let turn = world.turn().await;
+    world.write(&turn).await;
+    for id in ["first", "second"] {
+        assert_eq!(world.steps("code", id).await, PASSED);
+    }
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_run_past_its_time_is_questioned_once_and_may_still_finish_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(SOON);
+    let timed = |body: &mut Value| body["pipeline"]["stages"][0]["timeout_min"] = json!(30);
+    world.shaped("code", thread(), timed).await;
+    world.add("code", "fix", "초안").await;
+    let turn = world.turn().await;
+    let started = |run: &Value| run["state"] == "started";
+    let run = world.until(&turn.run(), "run", started).await;
+    world
+        .sql(
+            "UPDATE stage_runs SET deadline_at = NOW() WHERE id = $1",
+            &run,
+        )
+        .await;
+    let question = world.question("code", "fix").await;
+    assert_eq!(
+        (&question["kind"], &question["target_run_id"]),
+        (&json!("triage"), &run["id"])
+    );
+    world.pass("code", "probe").await;
+    world.write(&turn).await;
+    let steps = world.steps("code", "fix").await;
+    let whole = [&["make passed", "make superseded"][..], &PASSED[1..]].concat();
+    assert_eq!(steps, whole);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_judge_works_only_after_its_evaluation_pg() {
+    let rule = |source: &mut Value| source["projects"]["judge_eval"] = json!({"min_samples": 6});
+    let mut world = World::with(rule).await;
+    let server = world.serve(FALLBACK);
+    let judged = |body: &mut Value| {
+        let pipeline = &mut body["pipeline"];
+        pipeline["roles"]["reviewer"] = json!([headless()]);
+        pipeline["stages"][1] = json!({
+            "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
+            "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"}});
+    };
+    world.shaped("code", thread(), judged).await;
+    world.add("code", "fix", "초안").await;
+    let turn = world.turn().await;
+    world.write(&turn).await;
+
+    let sample = |title: &str, expected: &str| {
+        json!({
+            "item": {"title": title, "acceptance": [{"id": "done", "text": "된다"}]},
+            "reports": {"make": {"status": "ok", "outputs": {"doc": {"text": "초안"}}}},
+            "expected": expected, "proof": {"judged_by": "user"}})
+    };
+    let (evals, owner) = ("/projects/code/evals", "/projects/code/stages/check/owner");
+    let own = json!({"owner": "server", "reason": "맡긴다"});
+    let asked = |samples: Vec<Value>| json!({"stage": "check", "candidate": headless(), "samples": samples});
+    let mut unproven = sample("초안", "pass");
+    unproven["proof"] = json!({"closed_at": Utc::now()});
+    let refused = world.site.send("POST", evals, asked(vec![unproven])).await;
+    refused.refused(422, "sample_invalid");
+    for (done, (caught, fooled, good)) in [(4, 0, 2), (3, 2, 6), (5, 0, 1)].into_iter().enumerate()
+    {
+        world.waits("code", "fix", "judge_not_evaluated").await;
+        let refused = world.site.send("PUT", owner, own.clone()).await;
+        refused.refused(409, "judge_not_evaluated");
+        let samples = [
+            vec![sample("제목", "fail"); caught],
+            vec![sample("초안", "fail"); fooled],
+            vec![sample("초안", "pass"); good],
+        ];
+        world
+            .site
+            .done("POST", evals, asked(samples.concat()))
+            .await;
+        let listed = |evals: &Value| evals.as_array().unwrap().len() > done;
+        let result = world.until(evals, "evals", listed).await[done]["payload"].take();
+        assert_eq!(
+            (&result["bad"], &result["false_pass"]),
+            (&json!(caught + fooled), &json!(fooled))
+        );
+    }
+    assert_eq!(world.steps("code", "fix").await, PASSED);
+    world.site.done("PUT", owner, own).await;
+    let runs = world.site.get("/project-runs?stage=land").await;
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_agent_stores_a_file_and_asks_first_from_the_command_line_pg() {
+    let world = World::open().await;
+    world.project("code", headless()).await;
+    world.add("code", "fix", "초안").await;
+    let page = world.file("page.html", "<p>시안</p>");
+    let line = format!("agentdesk project artifact put --agent lab-agent --media text/html {page}");
+    let (status, stored) = world.cli(&line).await;
+    assert_eq!(status, 200, "{stored}");
+    let path = stored["artifact"]["hash"].as_str().unwrap();
+    let path = format!("/project-artifacts/{path}");
+    let found = world
+        .site
+        .raw(Method::GET, &path, false, Body::empty())
+        .await;
+    assert_eq!(found.bytes, "<p>시안</p>".as_bytes());
+    assert_eq!(found.headers[header::CONTENT_TYPE], "text/html");
+
+    let question = json!({"question": "어느 쪽으로 갈까요?", "options": [
+        {"key": "a", "label": "첫째"}, {"key": "b", "label": "둘째"}]});
+    let question = world.file("ask.json", &question.to_string());
+    let ask = |stage: &str| {
+        format!("agentdesk project ask code fix --stage {stage} --agent lab-agent {question}")
+    };
+    let (status, refused) = world.cli(&ask("nowhere")).await;
+    assert_eq!(
+        (status, &refused["context"]["reason"]),
+        (422, &json!("stage_not_waiting"))
+    );
+    let (status, asked) = world.cli(&ask("make")).await;
+    assert_eq!(status, 200, "{asked}");
+    let server = world.serve(FALLBACK);
+    let question = world.question("code", "fix").await;
+    assert_eq!(question["id"], asked["run"]["id"]);
+    assert!(world.calls("lane-fix").is_empty());
+    world.decide(&question, Some("b")).await;
+    let steps = world.steps("code", "fix").await;
+    assert_eq!(steps, [&["make granted"][..], &PASSED].concat());
+    let lane = world.called("lane-fix", 1).await;
+    assert_eq!(reasons(&lane[0]["runs"][0]), ["둘째"]);
+    world.close(server).await;
+}
