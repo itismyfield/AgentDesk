@@ -100,17 +100,15 @@ impl Pending {
             return Outcome::Completed;
         }
         // A resume start's proof stands on no terminal of this run, so the compact waits.
-        let proof = super::observe(session, Some(&self.source.path)).filter(|proof| {
+        let proof = super::observe_restored(session, Some(&self.source.path)).filter(|proof| {
             !proof.resumed
                 && evidence::read(&self.source.path).is_some_and(|tail| {
                     Some(tail.stamp) == proof.stamp && tail.terminal > 0 && !tail.empty
                 })
         });
-        let controls_clear = || {
-            host_input::capture_legacy(session)
-                .is_some_and(|capture| !super::idle::focus_modal(&capture))
-        };
-        if !controls_clear() {
+        if !host_input::capture_legacy(session)
+            .is_some_and(|capture| super::control_composer_clear(&capture))
+        {
             return Outcome::Pending;
         }
         let reservation = proof.and_then(super::reserve);
@@ -142,7 +140,8 @@ impl Pending {
         }
         self.finished = true;
         std::thread::sleep(Duration::from_millis(120));
-        if !controls_clear()
+        if !host_input::capture_legacy(session)
+            .is_some_and(|capture| super::control_command_staged(&capture, "/compact"))
             || reservation
                 .as_ref()
                 .is_none_or(|reservation| !reservation.current())

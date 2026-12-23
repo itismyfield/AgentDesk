@@ -19,6 +19,7 @@ pub struct SessionStop {
     shared: Arc<SharedData>,
     channel: ChannelId,
     observed: ObservedTurn,
+    incarnation: Option<Arc<super::source_incarnation::SourceIncarnation>>,
     #[cfg(any(test, feature = "test-support"))]
     binding_root: Option<std::path::PathBuf>,
 }
@@ -52,8 +53,14 @@ impl SessionStop {
         if matches!(target, StopTarget::Refused { .. }) {
             return CommandStop::HostRefused;
         }
+        let incarnation = (*provider == ProviderKind::Codex).then(|| {
+            Arc::new(super::source_incarnation::SourceIncarnation::capture(
+                &observed.session,
+            ))
+        });
         CommandStop::Session(Self {
             target,
+            incarnation,
             provider: provider.clone(),
             shared: shared.clone(),
             channel,
@@ -72,12 +79,27 @@ impl SessionStop {
         );
         #[cfg(any(test, feature = "test-support"))]
         let binding_root = self.binding_root.clone();
+        let incarnation = self.incarnation.clone();
         let open = Arc::new(move || {
             #[cfg(any(test, feature = "test-support"))]
             let _root = TestBindingRoot::enter(binding_root.as_deref());
-            observe(&shared, &provider, channel).ok().flatten().as_ref() == Some(&expected)
+            incarnation
+                .as_ref()
+                .is_none_or(|incarnation| incarnation.matches(&expected.session))
+                && observe(&shared, &provider, channel).ok().flatten().as_ref() == Some(&expected)
         });
-        super::interrupt_session_on(&self.target, &self.provider, reason, open).await
+        if self.provider == ProviderKind::Codex {
+            super::interrupt_observed_session_on(
+                &self.target,
+                &self.provider,
+                reason,
+                open,
+                Some(self.observed.binding.clone()),
+            )
+            .await
+        } else {
+            super::interrupt_session_on(&self.target, &self.provider, reason, open).await
+        }
     }
 }
 
@@ -158,6 +180,13 @@ fn observe(
     let TurnState::Open { native_turn_id } = fact.state else {
         return Ok(None);
     };
+    #[cfg(unix)]
+    if shadow == ShadowProvider::Codex {
+        let current = super::codex_stop_verdict::legacy_open_turn(&session, &binding.source.path)?;
+        if current.is_none() || current != native_turn_id {
+            return Ok(None);
+        }
+    }
     Ok(Some(ObservedTurn {
         session,
         binding,

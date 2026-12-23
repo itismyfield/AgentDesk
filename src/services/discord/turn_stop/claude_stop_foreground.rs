@@ -44,19 +44,10 @@ impl ForegroundEvidence {
         }
     }
 
-    pub(super) fn foreground(&self) -> Foreground {
-        self.snapshot.foreground
-    }
-
-    pub(super) fn phase(&self, screen: Option<&str>) -> ClaudeTuiInterruptPhase {
+    pub(super) fn phase(&self) -> ClaudeTuiInterruptPhase {
         use ClaudeTuiInterruptPhase::*;
         match self.snapshot.foreground {
-            Foreground::Generating | Foreground::Tool
-                if self.matches_source
-                    && screen.is_some_and(|screen| !super::claude_stop_pane::veto(screen)) =>
-            {
-                ActiveGeneration
-            }
+            Foreground::Generating | Foreground::Tool if self.matches_source => ActiveGeneration,
             Foreground::Submitted => UserSubmitted,
             Foreground::Idle => PromptReady,
             _ => Ambiguous,
@@ -89,12 +80,9 @@ pub(super) struct TmuxForegroundProbe {
 
 impl TmuxForegroundProbe {
     pub(super) fn observe(session: &str, path: String, owned: Option<&SourceBinding>) -> Self {
-        let screen = TmuxHost
-            .capture_screen(HostSessionRef::tmux(session), -160)
-            .ok();
         let initial = ForegroundEvidence::observe(session, &path, None, owned);
         Self {
-            phase: initial.phase(screen.as_deref()),
+            phase: initial.phase(),
             path,
             initial,
             rechecked: Default::default(),
@@ -106,12 +94,9 @@ impl TmuxForegroundProbe {
         session: &str,
         owned: Option<&SourceBinding>,
     ) -> Result<(), String> {
-        let screen = TmuxHost
-            .capture_screen(HostSessionRef::tmux(session), -160)
-            .ok();
         let now = ForegroundEvidence::observe(session, &self.path, None, owned);
         if !self.initial.snapshot.same_turn(&now.snapshot)
-            || now.phase(screen.as_deref()) != ClaudeTuiInterruptPhase::ActiveGeneration
+            || now.phase() != ClaudeTuiInterruptPhase::ActiveGeneration
         {
             return Err("Claude stop no longer has foreground permission".into());
         }

@@ -1,7 +1,7 @@
 #[cfg(any(test, feature = "test-support"))]
 use super::session_stop::TestBindingRoot;
 use super::{Arc, ChannelId, CommandStop, ProviderKind, SharedData, StopTarget};
-use super::{claude_stop_identity::owned_input_rows, native_stop::SourceIncarnation};
+use super::{claude_stop_identity::owned_input_rows, source_incarnation::SourceIncarnation};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
 use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
@@ -108,12 +108,14 @@ fn observe(
             .ok_or("missing provider")?,
     )?;
     if let ShadowProvider::Codex = shadow {
-        use crate::services::codex_tui::busy_inject::{NativeEnd, read_latest_turn};
         let path = &binding.source.path;
-        let Some(turn) = read_latest_turn(path)
-            .filter(|r| r.end == NativeEnd::Open)
-            .and_then(|r| r.turn)
-        else {
+        #[cfg(unix)]
+        let turn = super::codex_stop_verdict::legacy_open_turn(&session, path)?;
+        #[cfg(not(unix))]
+        let turn = crate::services::codex_tui::busy_inject::read_latest_turn(path)
+            .filter(|read| read.end == crate::services::codex_tui::busy_inject::NativeEnd::Open)
+            .and_then(|read| read.turn);
+        let Some(turn) = turn else {
             return Ok(None);
         };
         let owns = crate::services::tui_input::human_frame::history::codex_received_in(

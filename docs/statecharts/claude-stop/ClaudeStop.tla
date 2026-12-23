@@ -163,4 +163,36 @@ ForegroundStops ==
 EscapeNeedsForeground == stop.phase = "sent" => LiveForeground
 EscapeRespectsInput == stop.phase = "sent" => ~ProtectedInput
 EscapeStaysInExecution == stop.phase = "sent" => stop.sameExecution
+
+StructuredInit ==
+    /\ HistoryInit
+    /\ \E sample \in Samples \cup {<<"generating", "empty">>, <<"tool", "empty">>}:
+       \E identityState \in {"owned", "foreign", "unread"}:
+          stop = [phase |-> "requested", activity |-> sample[1], pane |-> sample[2],
+                  ownership |-> identityState]
+
+StructuredLive == stop.activity \in {"generating", "tool", "foreground_agent", "open_long_tool"}
+StructuredPermit == StructuredLive /\ stop.ownership = "owned"
+StructuredGate == StructuredPermit /\
+    (Policy # "structured_before" \/ stop.pane \notin {"unavailable", "draft", "modal"})
+StructuredPin == /\ stop.phase = "requested"
+                 /\ stop' = [stop EXCEPT !.phase = IF StructuredGate THEN "pinned" ELSE "refused"]
+                 /\ UNCHANGED vars
+StructuredLose == /\ stop.phase = "pinned"
+                  /\ \E activity \in {"background", "idle", "unknown", "submitted", "completed_with_recent_progress"}:
+                        stop' = [stop EXCEPT !.activity = activity]
+                  /\ UNCHANGED vars
+StructuredReplace == /\ stop.phase = "pinned" /\ stop.ownership = "owned"
+                     /\ stop' = [stop EXCEPT !.ownership = "replaced"]
+                     /\ UNCHANGED vars
+StructuredWrite == /\ stop.phase = "pinned"
+                   /\ stop' = [stop EXCEPT !.phase = IF Policy = "structured_no_recheck" \/ StructuredGate
+                                                     THEN "sent" ELSE "refused"]
+                   /\ UNCHANGED vars
+StructuredDone == /\ stop.phase \in {"sent", "refused"}
+                  /\ UNCHANGED <<vars, stop>>
+StructuredNext == StructuredPin \/ StructuredLose \/ StructuredReplace \/ StructuredWrite \/ StructuredDone
+StopReachesLiveTurn == (stop.phase \in {"sent", "refused"} /\ StructuredPermit) => stop.phase = "sent"
+StructuredEscapeNeedsForeground == stop.phase = "sent" => StructuredLive
+StructuredEscapeStaysInExecution == stop.phase = "sent" => stop.ownership = "owned"
 =============================================================================

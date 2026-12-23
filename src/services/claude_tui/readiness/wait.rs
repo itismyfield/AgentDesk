@@ -41,7 +41,14 @@ pub(crate) fn prepare(
         }
         let revision = ledger().revision;
         let dialog_pending = dialogs.poll(session, cancel)?;
-        if !dialog_pending && let Some(proof) = observe(session, path) {
+        let proof = || {
+            if readiness == PromptReadinessKind::LocalControl {
+                super::observe_restored(session, path)
+            } else {
+                observe(session, path)
+            }
+        };
+        if !dialog_pending && let Some(proof) = proof() {
             return Ok(proof);
         }
         if Instant::now() >= deadline {

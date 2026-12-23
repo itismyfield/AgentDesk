@@ -109,11 +109,6 @@ impl ClaudeStopDeliveryDecision {
     }
 }
 
-pub fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool) {
-    let (ready, active) = super::claude_stop_pane::legacy_evidence(pane);
-    (ready, !super::claude_stop_pane::veto(pane) && active)
-}
-
 pub(super) fn decide_claimed_claude_stop_delivery(
     tui_phase: ClaudeTuiInterruptPhase,
 ) -> ClaudeStopDeliveryDecision {
@@ -421,15 +416,13 @@ pub(super) mod herdr {
             )
             .ok_or_else(|| "no runtime binding for the Herdr turn".to_string())?;
             let identity = ClaudeStopTurnIdentity::capture(&binding.output_path);
-            let pane_ref = HostSessionRef::herdr_pane(&target.pane);
-            let pane = target.host.capture_screen(pane_ref, -160).ok();
             let evidence = super::super::claude_stop_foreground::ForegroundEvidence::observe(
                 &target.session,
                 &binding.output_path,
                 None,
                 None,
             );
-            let phase = evidence.phase(pane.as_deref());
+            let phase = evidence.phase();
             let decision = decide_claimed_claude_stop_delivery(phase);
             if decision != ClaudeStopDeliveryDecision::Deliver {
                 return Err(format!(

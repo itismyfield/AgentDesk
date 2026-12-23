@@ -65,7 +65,7 @@ FirstRepair 최단 반례(첫 수리 리뷰의 P1 두 건):
 
 [Before 차트](claude-stop-before.chart.mmd), [FirstRepair 차트](claude-stop-first-repair.chart.mmd), [Fixed 차트](claude-stop-fixed.chart.mmd).
 
-## 현재 실행의 전경 증거
+## 이전 실행의 전경 증거 (화면 veto 정책, 역사적 기록)
 
 위 설정은 이전 화면 정책의 기록이다. `ClaudeStopForegroundBefore.cfg`는 이 레인 기준점 `586163ceedea`의 화면 허가를 모델링한다. `ClaudeStopForegroundFixed.cfg`는 같은 입력에 두 호스트의 공통 활동 판정을 적용한다. 현재 source visit에서 시작한 턴의 `Generating`과 `Tool`을 허가한다. `Submitted`, `Idle`, `Unknown`, 배경 하위 작업만 있는 표본은 거절한다. 화면에서는 초안과 모달을 확인한다. 캡처가 실패하면 초안·모달을 확인할 수 없으므로 Esc를 보내지 않는다(fail-closed). `ClaudeStopForegroundBlindRead.cfg`는 캡처 실패를 veto 없음으로 읽던 이전 판정을 모델링하며 `EscapeRespectsInput`을 깬다. 전경 Bash는 자기 호출의 `bash_progress`가 5초 안에 이어지는 동안 30초 임대가 지나도 `Tool`이다. PostToolUse 또는 결과가 Bash 호출을 닫으면 그 진행 기록의 효력이 끝난다. Code Mode `REPL`의 반환 뒤 새로 도착한 중첩 Bash 진행 기록은 별도로 유효하다. 명시적 stop은 현재 턴에 귀속된 PreToolUse와 아직 닫히지 않은 전경 비-Bash 호출도 인정한다. 동기식 Agent는 전경 호출이며 `run_in_background=true`인 Agent는 이 판정에서 제외한다.
 
@@ -126,7 +126,7 @@ stateDiagram-v2
 
 재실행은 `TLA2TOOLS=/path/to/tla2tools-1.7.4.jar python3 scripts/ci/statecharts_tlc.py --base 2736c9f49e --head HEAD --jobs 2`로 한다. 도표는 여러 화면과 전경 변화를 같은 전이로 묶는다. 모델은 Esc 전송 결정까지 다룬다.
 
-## #8705 wrapper/FIFO 은퇴 뒤 코드 대응
+## #8705 wrapper/FIFO 은퇴 뒤 코드 대응 (화면 veto 제거 전)
 
 TLA와 13개 cfg 기대값은 변경하지 않는다. 역사적 화면 휴리스틱의
 재현과 현재 foreground 판정은 별개다. 현재 Claude의 세션 보존 stop은
@@ -142,7 +142,7 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 | `ToolReturns` (:25), `Metadata` (:28) | 도구 종료와 tail 유형 변화. `activity/tools.rs:31,77`의 훅·프레임 합성과 `activity/transcript.rs:45`의 프레임 판독. |
 | `Outgrow` (:31) | 역사적 꼬리 읽기 한도 추상화. 현재 판독 실패·불확실성은 `activity/transcript.rs:45`, `activity/mod.rs:514`의 관측으로 들어온다. 미판독 자체는 Esc 허가가 아니다. |
 | `Finish`, `FinishLate` (:34–37) | `activity/mod.rs:52`의 종료 처리와 `activity/transcript.rs:45`의 완료 기록. 화면 갱신과 이 기록은 별도 관측이다. |
-| `Stop`, `Next` (:67–72) | 이전 화면 정책의 최종 판정을 보존한 모형. 역사적 화면 분류기는 `turn_stop/claude_stop_pane.rs:23`에 남지만 현재 전달의 권한은 아래 foreground 경계에 있다. |
+| `Stop`, `Next` (:67–72) | 이전 화면 정책의 최종 판정을 보존한 모형. 당시 화면 분류기는 `turn_stop/claude_stop_pane.rs:23`에 있었고 #8081에서 삭제했다. 현재 전달의 권한은 아래 foreground 경계에 있다. |
 | `ForegroundInit` (:98), `BeginStop` (:116) | 현재 소스를 읽는 `activity/source.rs:30`, `activity/mod.rs:514`; tmux 초기 `turn_stop/claude_stop_foreground.rs:91`, Herdr `turn_stop/codex_stop_delivery.rs:701`. |
 | `LoseForeground` (:123) | `activity/hooks.rs:77`, `activity/transcript.rs:45`, `activity/tools.rs:112,153`의 종료·임대·열린 호출 판정. |
 | `ShowProtectedInput`, `HideProtectedInput` (:129–134) | `turn_stop/claude_stop_foreground.rs:51`, `turn_stop/claude_stop_pane.rs:3`의 capture 실패, 초안 및 모달 veto. |
@@ -161,7 +161,7 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 | 후속 작업 | `commands/stop.rs:203–240` 및 `commands/text_commands.rs:25`. 확인된 publish 뒤 정리, 보존된 대기 입력 재개; stop 키 재전송 경로가 아니다. |
 
 tmux에서 처음 확인한 foreground가 사라지거나 composer 잠금 뒤
-소스/턴이 바뀌면 `turn_stop/claude_stop_foreground.rs:104–128`에서
+소스/턴이 바뀌면 `turn_stop/claude_stop_foreground.rs`에서
 전송을 거절한다. 토큰 없는 stop은 열린 턴 재관측 실패도 거절한다
 (`turn_stop/claude_stop_delivery.rs:321–335`). 전송 오류나 불확실한
 호스트 응답은 성공이 아니며 SIGINT로 승격하지 않는다(:342–394).
@@ -173,3 +173,29 @@ pin을 버리고 전송하지 않는다 (`turn_stop/codex_stop_delivery.rs:808�
 시험에서는 같은 실행에 Esc가 한 번만 전달되고, 실행 교체·초안·모달·
 캡처 실패에서는 전달되지 않으며, 큐 취소가 활성 입력이나 보존된
 follow-up을 건드리지 않는지 별도로 확인해야 한다.
+
+
+## #8081 조각 1: 화면을 중단의 권한으로 쓰지 않음
+
+기준 `058dae38be02a80d51adb14df84c1209cb31fae3`, 조각 1 제품 코드 `87fca1741edcd60783393c00385415970c4160b2`. 위 화면 판정과 `EscapeRespectsInput`은 이전 계약을 재현하는 역사적 모델이다. 새 계약은 Claude의 명시적 `/stop`에만 적용한다. 같은 소유 실행의 구조화 활동 `Generating` 또는 `Tool`이 확인되면 화면에 글, 모달이 있거나 캡처가 없더라도 Esc를 보낸다. 이는 일반 입력・설정 명령의 모달 보호까지 없애는 변경이 아니다. 배경 하위 작업만 남았거나 제출 직후, 유휴, 종료, 출처 미확인, 소유 불일치이면 거절한다.
+
+| 모델 전이 | 제품 대응 |
+|---|---|
+| `StructuredInit`, `StructuredPin` | `claude_stop_foreground.rs` `ForegroundEvidence::observe`, `phase`; `codex_stop_delivery.rs` `deliver`, `stop_restarted`의 소스 및 Cancel pin 확인 |
+| `StructuredLose` | `claude_tui/activity`의 완료・도구・전경 상태 재관측 |
+| `StructuredReplace` | `source_matches`, `ForegroundEvidence::still_active`의 실행/턴 확인 |
+| `StructuredWrite` | 같은 전경 재확인 뒤 `send_escape` (실패하면 `discard_pin`) |
+
+`StopReachesLiveTurn`은 소유가 확인된 전경을 화면으로 거절하지 않는다는 판정, `StructuredEscapeNeedsForeground`와 `StructuredEscapeStaysInExecution`은 Esc가 전경과 같은 소유 실행을 필요로 한다는 판정이다. `StructuredPin`과 `StructuredWrite`를 구분해 pin 사이에 전경을 잃거나 실행이 교체되는 반례를 직접 만든다. 모델의 `owned`는 검증된 현재 소스/턴을 추상화하며 실제 파일 판독, 훅 수신, pin의 물리적 원자성 및 전송 오류의 구현 시험을 대신하지 않는다.
+
+| cfg | 기대 결과 | 반례 또는 규칙 |
+|---|---|---|
+| `ClaudeStopStructuredBefore` | RED | `StopReachesLiveTurn`: 전경 도구 + 캡처 실패 또는 모달 → 거절 |
+| `ClaudeStopStructuredFixed` | GREEN | 위 세 규칙 모두 만족 |
+| `ClaudeStopStructuredNoRecheck` | RED | pin 뒤 전경 종료 또는 실행 교체인데도 Esc 전송 |
+
+[구조화 판정 차트](claude-stop-structured.chart.mmd). 역사적 13개 cfg를 유지하고 별도 초기・다음 상태로 새 정책을 검증한다.
+
+TLC 1.7.4 실제 결과: `ClaudeStopStructuredBefore` 1.2초, `ClaudeStopStructuredFixed` 0.6초, `ClaudeStopStructuredNoRecheck` 1.9초로 모두 기대값 일치. 변경 대상 stop cfg만 별도 root에 복사해 `scripts/ci/statecharts_tlc.py --root <stop-only-root> --jobs 2` 실행: Claude 16개(이전 13개 + 신규 3개), Codex stop 9개(이전 5개 + 신규 4개), 총 25/25 PASS, 20.5초, `STEP_RC=0`. Codex 비-stop readiness cfg와 Rust 시험은 실행하지 않았다.
+
+<!-- doc-path-refs: removed claude_stop_pane.rs turn_stop/claude_stop_pane.rs -->

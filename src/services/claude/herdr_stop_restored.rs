@@ -123,11 +123,10 @@ pub fn run(
     let mut last = None;
     for _ in 0..ATTEMPTS {
         std::thread::sleep(pause);
-        let sent = sent_input(transcript, submitted_at)?;
         let look = crate::services::claude_tui::composer_lock::with_composer_mutation_lock(
             logical,
-            || clear_if_sent(&sent, composer),
-        );
+            || sent_input(transcript, submitted_at).map(|sent| clear_if_sent(&sent, composer)),
+        )?;
         last = Some(look);
         if !matches!(look, Restored::Empty | Restored::Unread) {
             break;

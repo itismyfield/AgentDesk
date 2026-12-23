@@ -4,7 +4,7 @@
 
 
 기준 코드: `082c77aa4e06b81c76b614f55b8fed73ce01923f` (#8081 B1 리뷰 CLEAN head, main 미착지).
-이 문서의 호출자 표와 이관 계획은 d3 당시 기준이다. #9791에서 사람 초안 판정과 보류를 제거했다. 현재 Herdr의 `/stop`은 `codex_tui/input/herdr_cancel.rs`의 `herdr_turn_in_progress`에서 활성 표시와 모달을 확인한다.
+이 문서의 호출자 표와 이관 계획은 d3 당시 기준이다. #9791에서 사람 초안 판정과 보류를 제거했다. #8081 조각 1 이후 Herdr의 `/stop`은 현재 소유 실행의 열린 rollout과 같은 턴의 Stop 훅·후속 활동 증거로 판정한다. `codex_tui/input/herdr_cancel.rs`의 `herdr_stop_modal`은 관측된 모달만 보호한다. 활성 화면 표시나 화면 판독 성공은 필요하지 않다. 최신 코드 대응과 모델 결과는 [Codex stop 보고서](statecharts/input-single-path/codex-readiness.report.md#8081-piece-1-owned-codex-stop-not-screen-activity)를 따른다.
 
 d3까지는 설계·모델만 다뤘다. 구현은 5절의 조각 순서로 들어가고, 조각 A가 확인한 사실은 **A1** 표시로 적었다.
 `src/services/` 접두어는 생략한다. 표기: [C] 이 base의 코드에서 확인, [F] 저장소 fixture에서 확인, [U] 확인하지 못한 운영 전제.
@@ -265,10 +265,10 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 
 ### /stop (herdr)
 
-- 진행 중 = 프로세스 생존 + source 현재 + `CodexStopTurnIdentity`가 자기 턴을 Open으로 읽음(`codex_stop_delivery.rs:717`~`:724`, 이미 있음) + 그 턴의 Stop 훅 없음. `input/herdr_cancel.rs`의 `herdr_turn_in_progress`에서 `recent_codex_active_turn_marker` 요구를 뺀다.
-- d3에서는 [모달·사람 초안 veto](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/herdr_cancel.rs#L15-L17)를 남기기로 했다. 이 설계에서는 판독이 안 되면 veto하지 않고 Esc도 gate에서 허용한다(`herdr_gate.rs:86`~`:92`). #9791 이후 실제 `herdr_turn_in_progress`는 활성 표시가 보이고 모달이 없을 때만 참이다.
-- rollout을 읽지 못하면 "유휴"가 아니라 기존 `unobserved()`(`:217`)로 답한다. `late_stop`(`:487`)이 다시 시도한다.
-- 잔여: 종료 기록이 아직 안 쓰였고 Stop 훅도 없는 창에서는 유휴 composer에 Esc 한 번이 갈 수 있다(`CodexStopAfterLateNoHook`). pin 뒤 `identity.current()` 재확인(`:788`)이 이 창을 줄이지만 없애지 못한다. 화면 판독도 스피너가 사라지기 전 같은 창을 가진다.
+- #8081 조각 1의 현재 진행 중 조건: 현재 소유 실행의 source, 살아 있는 provider와 Cancel pin, `CodexStopTurnIdentity`가 읽는 이름 있는 자기 턴 Open. `readiness::stop_hook_matches`가 같은 턴의 Stop 훅 뒤 후속 활동이 없는 경우 키를 막는다. 다른 턴의 훅은 막지 않는다. 재시작 뒤에도 같은 규칙을 쓰되 턴 시작 시각이 현재 실행의 `created_at`보다 이르거나 없으면 거절한다.
+- d3에서는 [모달·사람 초안 veto](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/herdr_cancel.rs#L15-L17)를 남기기로 했다. #9791에서 사람 초안 veto를 제거했고, #8081 조각 1에서 활성 표시 요구도 삭제했다. 현재 `herdr_stop_modal`은 실제로 판독된 모달만 거절 근거로 쓰고 화면 판독 실패나 좁은 화면을 거절 근거로 쓰지 않는다.
+- 일반 stop에서 rollout을 읽지 못하거나 Stop 훅/모달 때문에 중단할 수 없으면 `Unobserved`로 답하고 `late_stop`을 예약해 같은 토큰의 후속 기록에서 재판정한다. 완료가 증명되면 키 없이 `Idle`이다. 재시작 복구의 Stop 훅 판정은 키 없이 `Idle`로 끝내며 이 live 재시도 경로와 구별한다.
+- 잔여: 종료 기록이 아직 안 쓰였고 Stop 훅도 없는 창에서는 유휴 composer에 Esc 한 번이 갈 수 있다(`CodexStopAfterLateNoHook`). 일반 `deliver`와 `stop_restarted`의 pin 뒤 source·열린 자기 턴·Stop 훅·모달 재확인이 이 창을 줄이지만 없애지 못한다. 화면 판독도 스피너가 사라지기 전 같은 창을 가진다.
 
 ### 신호가 없거나 늦을 때
 
