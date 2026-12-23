@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
 use super::world::{PASSED, SOON, World, headless, pending, reasons, thread};
@@ -260,6 +261,26 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
 }
 
 #[tokio::test]
+async fn an_issue_closed_by_a_merge_or_by_its_own_tool_cancels_nothing_pg() {
+    let mut world = World::open().await;
+    world.flag("land-issue-7.hold");
+    world.project("code", thread()).await;
+    world.sync("OPEN", "", "").await;
+    let server = world.serve(FALLBACK);
+    let turn = world.turn().await;
+    world.closer = json!({"__typename": "PullRequest"});
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    world.status("code", "issue-7", "running").await;
+    world.write(&turn).await;
+    world.called("land-issue-7", 1).await;
+    world.closer = Value::Null;
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    world.lift("land-issue-7.hold");
+    assert_eq!(world.steps("code", "issue-7").await, PASSED);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_moved_item_takes_its_issue_to_the_new_parent_pg() {
     let mut world = World::open().await;
     for id in ["code", "tools"] {
@@ -329,6 +350,47 @@ async fn a_lane_session_is_followed_until_it_reports_pg() {
 }
 
 #[tokio::test]
+async fn a_lane_starts_from_the_commit_it_repairs_or_builds_on_pg() {
+    let world = World::open().await;
+    let server = world.serve(FALLBACK);
+    let commits = |body: &mut Value| {
+        let stages = &mut body["pipeline"]["stages"];
+        stages[0]["outputs"]["commit"] = json!("commit");
+        stages[2]["outputs"] = stages[0]["outputs"].clone();
+        stages[2]["run"] = json!({"agent": "writer", "brief": "이어서 만든다"});
+    };
+    let makes = |text: &str, commit: &str| {
+        let outputs = json!({"doc": {"text": text}, "commit": commit.repeat(40)});
+        world.answers("lane-fix", &json!({"status": "ok", "outputs": outputs}));
+    };
+    makes("빈 글", "a");
+    world.flag("check-fix.hold");
+    world.shaped("code", headless(), commits).await;
+    world.add("code", "fix", "초안").await;
+    world.reached("check-fix", 1).await;
+    makes("초안", "b");
+    world.lift("check-fix.hold");
+    let whole = [&["make rejected", "check failed"][..], &PASSED].concat();
+    assert_eq!(world.steps("code", "fix").await, whole);
+    let calls = world.called("lane-fix", 3).await;
+    let bases = calls.iter().map(|by| by["assignment"]["base"].as_str());
+    let (first, second) = ("a".repeat(40), "b".repeat(40));
+    assert_eq!(
+        bases.collect::<Vec<_>>(),
+        [None, Some(&*first), Some(&*second)]
+    );
+    let branches = calls.iter().map(|by| &by["assignment"]["branch"]);
+    let branches: BTreeSet<_> = branches.map(Value::to_string).collect();
+    assert_eq!(branches.len(), 1, "{branches:?}");
+    let judged = &calls[2]["runs"][0]["verdicts"][0];
+    assert_eq!(
+        (&judged["stage"], &judged["outcome"]),
+        (&json!("check"), &json!("passed"))
+    );
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_run_on_a_lost_node_waits_for_it_while_others_go_on_pg() {
     let mut world = World::open().await;
     world.flag("land-fix.hold");
@@ -368,23 +430,44 @@ async fn a_run_on_a_lost_node_waits_for_it_while_others_go_on_pg() {
 
 #[tokio::test]
 async fn only_a_listed_node_runs_the_tools_of_a_workspace_pg() {
+    const LATE: &str =
+        "UPDATE stage_runs SET reserved_at = NOW() - INTERVAL '11 minutes' WHERE id = $1";
     let split = |source: &mut Value| {
-        source["projects"]["resources"]["far"] = json!(1);
+        source["projects"]["resources"] = json!({"lane": 1, "far": 1, "land": 1});
         let mut far = source["workspaces"]["lab"].clone();
         far["nodes"] = json!(["there"]);
         far["tools"]["lane"]["resource"] = json!("far");
         source["workspaces"]["far"] = far;
+        source["workspaces"]["lab"]["tools"]["land"]["resource"] = json!("land");
     };
     let mut world = World::with(split).await;
     let here = world.serve(SOON);
+    world.flag("land-holds.hold");
+    world.project("code", headless()).await;
+    world.add("code", "holds", "초안").await;
+    world.called("land-holds", 1).await;
+    world.add("code", "queued", "초안").await;
+    let both = |runs: &Value| runs.as_array().unwrap().len() == 2;
+    let path = "/project-runs?stage=land";
+    let queued = world.until(path, "runs", both).await[0].take();
+    world.sql(LATE, &queued).await;
+
     let far = |body: &mut Value| body["project"]["workspace_id"] = json!("far");
     world.shaped("far", headless(), far).await;
     world.add("far", "waits", "초안").await;
-    world.status("far", "waits", "running").await;
-    world.project("near", headless()).await;
-    world.add("near", "probe", "초안").await;
-    assert_eq!(world.steps("near", "probe").await, PASSED);
+    let item = world.status("far", "waits", "running").await;
+    let run = world.runs(&item).await.pop().unwrap();
+    world.sql(LATE, &run).await;
+    world.waits("far", "waits", "no_node").await;
+    let item = world.status("code", "queued", "running").await;
+    let why = item["status_reason"].to_string();
+    assert!(!why.contains("no_node"), "{why}");
+    world.lift("land-holds.hold");
+    for id in ["holds", "queued"] {
+        assert_eq!(world.steps("code", id).await, PASSED);
+    }
     assert!(world.calls("lane-waits").is_empty());
+
     world.node = "there";
     let there = world.serve(SOON);
     assert_eq!(world.steps("far", "waits").await, PASSED);

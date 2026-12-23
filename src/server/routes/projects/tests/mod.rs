@@ -433,7 +433,9 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
     let logs = root.path().join("project-runs");
     std::fs::create_dir_all(&logs).unwrap();
     let logs = ["old.log", "new.log"].map(|name| logs.join(name));
-    logs.each_ref().map(|log| std::fs::write(log, "").unwrap());
+    for log in &logs {
+        std::fs::write(log, "").unwrap();
+    }
     let old = SystemTime::now() - Duration::from_secs(15 * 86_400);
     let files = kept.iter().map(|(_, file)| file);
     for file in files.clone().take(4).chain(&logs[..1]) {

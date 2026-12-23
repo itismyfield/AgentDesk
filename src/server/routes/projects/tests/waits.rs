@@ -1,3 +1,5 @@
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::world::{PASSED, SOON, World, draft, headless, pending, reasons, thread};
@@ -59,6 +61,44 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
         .await;
     let again = world.question("code", "stop").await;
     assert_ne!(again["id"], asked[2]["id"]);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_person_sees_the_picture_of_the_result_to_accept_pg() {
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let world = World::open().await;
+    let server = world.serve(FALLBACK);
+    let pixel = STANDARD.decode(PIXEL).unwrap();
+    let path = world.tools.path().join("pixel.png");
+    std::fs::write(&path, &pixel).unwrap();
+    let put = "agentdesk project artifact put --agent lab-agent --media image/png";
+    let (_, stored) = world.cli(&format!("{put} {}", path.display())).await;
+    let drafts = |body: &mut Value| {
+        strict(body);
+        body["pipeline"]["stages"][0]["candidates"] = json!(2);
+    };
+    world.shaped("code", headless(), drafts).await;
+    let lost = json!(format!("sha256:{}", "0".repeat(64)));
+    let kept = &stored["artifact"]["hash"];
+    for (id, preview, shown) in [("drawn", kept, vec![pixel]), ("lost", &lost, vec![])] {
+        let draft = json!({"outputs": {"doc": {"text": "초안"}}, "preview": preview});
+        let report = json!({"status": "ok", "candidates": [draft]});
+        world.answers(&format!("lane-{id}"), &report);
+        world.add("code", id, "제목").await;
+        let question = world.question("code", id).await;
+        let request = world.request(&question).await;
+        assert_eq!(request.uploads, shown, "{id}");
+        let accept = question["input"]["ask"]["options"][1]["key"].as_str();
+        let place = accept.map(|key| format!("option:{key}"));
+        assert!(request.images.iter().all(|by| by.place == place), "{id}");
+        world.decide(&question, Some("accept")).await;
+        let begun = ["make rejected", "check failed", "make granted"];
+        assert_eq!(
+            world.steps("code", id).await,
+            [&begun[..], &PASSED[2..]].concat()
+        );
+    }
     world.close(server).await;
 }
 
@@ -255,12 +295,18 @@ async fn a_turn_may_ask_a_person_and_look_again_later_pg() {
 
 #[tokio::test]
 async fn turns_beyond_the_limit_wait_their_turn_pg() {
-    let one = |source: &mut Value| source["projects"]["max_agent_runs"] = json!(1);
+    let one = |source: &mut Value| {
+        source["projects"]["max_agent_runs"] = json!(1);
+        source["projects"]["paused_providers"] = json!(["codex"]);
+    };
     let mut world = World::with(one).await;
     let server = world.serve(SOON);
-    world.project("code", thread()).await;
+    let paused = json!({"agent": "lab-agent", "provider": "codex"});
+    let either = |body: &mut Value| body["pipeline"]["roles"]["writer"] = json!([paused, thread()]);
+    world.shaped("code", thread(), either).await;
     world.add("code", "first", "초안").await;
     let turn = world.turn().await;
+    assert_eq!(turn.provider, "claude");
     world.add("code", "second", "초안").await;
     world.waits("code", "second", "agent_runs_full").await;
     assert!(world.quiet());
@@ -286,6 +332,52 @@ async fn turns_beyond_the_limit_wait_their_turn_pg() {
     let turn = world.turn().await;
     world.write(&turn).await;
     assert_eq!(world.steps("code", "third").await, PASSED);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_free_seat_goes_to_urgent_work_then_to_the_quieter_project_and_to_begun_items_pg() {
+    let one = |source: &mut Value| source["projects"]["max_agent_runs"] = json!(1);
+    let mut world = World::with(one).await;
+    let server = world.serve(FALLBACK);
+    for project in ["code", "tools"] {
+        world.project(project, thread()).await;
+    }
+    world.rank("tools", "asker", "초안", "2").await;
+    let turn = world.turn().await;
+    let ask = json!({"status": "needs_decision", "question": "어느 쪽으로 갈까요?", "options": [
+        {"key": "a", "label": "첫째"}, {"key": "b", "label": "둘째"}]});
+    world.report(&turn, ask).await;
+    let question = world.question("tools", "asker").await;
+    world.rank("tools", "holder", "초안", "1").await;
+    let mut before = None;
+    for (project, id) in [
+        ("tools", "holder"),
+        ("code", "soon"),
+        ("tools", "asker"),
+        ("code", "later"),
+        ("code", "urgent"),
+        ("tools", "newer"),
+    ] {
+        let turn = world.turn().await;
+        assert!(turn.prompt.contains(id), "{id}: {}", turn.prompt);
+        if let Some((project, id)) = before.replace((project, id)) {
+            world.status(project, id, "done").await;
+        }
+        if id == "holder" {
+            world.rank("code", "later", "초안", "1").await;
+            world.rank("code", "soon", "초안", "0'").await;
+            world.rank("tools", "newer", "초안", "1").await;
+            world.decide(&question, Some("a")).await;
+            world.waits("tools", "asker", "agent_runs_full").await;
+        }
+        if id == "later" {
+            world.rank("code", "urgent", "초안", "0").await;
+        }
+        assert!(world.quiet());
+        world.write(&turn).await;
+    }
+    world.status("tools", "newer", "done").await;
     world.close(server).await;
 }
 
