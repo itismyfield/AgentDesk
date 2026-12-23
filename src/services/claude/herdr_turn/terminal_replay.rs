@@ -3,7 +3,7 @@
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::mpsc;
 
-use super::{HerdrTurnLines, SourceFileIdentity, is_turn_output, is_turn_prompt, start_offset};
+use super::{HerdrTurnLines, SourceFileIdentity, is_turn_opener, is_turn_output, start_offset};
 use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
 
 /// A turn's provider terminal as `HerdrTurnLines` accepts it, and the record range it read.
@@ -92,8 +92,8 @@ fn closed_read(
         if let Some(replay) = &mut replay {
             replay.observe(start, end, line, true);
         }
-        if is_turn_prompt(line) {
-            last = Some(HerdrTurnLines::default());
+        if is_turn_opener(line) {
+            last = Some(HerdrTurnLines::from_any_opener());
             closed = None;
         }
         if let Some(turn) = &mut last {
