@@ -71,7 +71,7 @@ impl Fixture {
     }
 
     pub(super) async fn requested_model(&self) -> Option<String> {
-        let resolve = crate::services::discord::commands::resolve_model_for_turn;
+        let resolve = crate::services::discord::commands::config::resolve_model_for_turn;
         resolve(&self.shared, self.channel, &ProviderKind::Claude).await
     }
 }
