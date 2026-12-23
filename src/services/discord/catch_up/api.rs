@@ -113,8 +113,11 @@ pub(super) trait CatchUpDiscordApi: Sync {
         Box::pin(async move {
             if let Some(http) = self.discord_http()
                 && let Err(error) = super::super::http::send_channel_message_reply(
-                    http, original, super::restart_notice::expired(),
-                ).await
+                    http,
+                    original,
+                    super::restart_notice::expired(),
+                )
+                .await
             {
                 tracing::warn!(%error, channel = %original.channel_id, message = %original.id, "catch-up expiry reply failed");
             }

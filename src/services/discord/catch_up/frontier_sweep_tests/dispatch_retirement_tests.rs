@@ -206,7 +206,12 @@ async fn phase2_receipt_retry_keeps_phase1_retirement_and_discard_pg() {
         .await
         .unwrap();
     set_receipt_scan_pool(&mut fx, &scan_pool).await;
-    fx.shared.settings.write().await.allowed_bot_ids.push(INFO_BOT_ID);
+    fx.shared
+        .settings
+        .write()
+        .await
+        .allowed_bot_ids
+        .push(INFO_BOT_ID);
     let channel = ChannelId::new(8_518_045);
     let (before, discarded, too_old, late) = (id(1, 700), id(2, 340), id(3, 320), id(4, 60));
     fx.seed_checkpoint(channel, before);

@@ -93,16 +93,21 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     }
 
     let recovery_after = if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-        || (provider == &ProviderKind::Antigravity && o_threads::agy_parent(channel_id.get()).is_some())
+        || (provider == &ProviderKind::Antigravity
+            && o_threads::agy_parent(channel_id.get()).is_some())
     {
         use scan_progress::Origin::{ExplicitDiscard, ObservedFrontier};
         match stored {
             Some((after, ObservedFrontier | ExplicitDiscard)) => Some(after),
             _ => {
-                let created = candidate.thread_created_at.or_else(|| crate::services::tui_o::cutover::with_boot_channels(|boot| {
-                    boot.and_then(|boot| boot.agy_thread_created_at(channel_id.get()))
-                }))
-                .unwrap_or_else(|| channel_id.created_at());
+                let created = candidate
+                    .thread_created_at
+                    .or_else(|| {
+                        crate::services::tui_o::cutover::with_boot_channels(|boot| {
+                            boot.and_then(|boot| boot.agy_thread_created_at(channel_id.get()))
+                        })
+                    })
+                    .unwrap_or_else(|| channel_id.created_at());
                 (context.scan_wall_time.signed_duration_since(*created)
                     <= chrono::Duration::seconds(RECOVERY_WINDOW.as_secs() as i64))
                 .then_some(progress.unwrap_or(0))
@@ -603,12 +608,15 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             *msg_ts,
         );
         let age_secs = age_reference.signed_duration_since(*msg_ts).num_seconds();
-        let human = !msg.author.bot && msg.webhook_id.is_none()
+        let human = !msg.author.bot
+            && msg.webhook_id.is_none()
             && !evidence.allowed_bot_ids.contains(&msg.author.id.get())
             && evidence.command_bot_id != Some(msg.author.id.get())
             && evidence.notify_bot_id != Some(msg.author.id.get());
         let held = (human || context.deps.provider == &ProviderKind::Antigravity)
-            && evidence.recovery_after.is_some_and(|after| msg.id.get() > after);
+            && evidence
+                .recovery_after
+                .is_some_and(|after| msg.id.get() > after);
         let max_age = if held {
             RECOVERY_WINDOW
         } else if phase2_range.is_some_and(|(first, last)| (first..=last).contains(&msg.id.get())) {
@@ -716,16 +724,30 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         }
         if outcome != CatchUpClassification::Recover {
             if outcome == CatchUpClassification::TooOld {
-                let notify = match shared.pg_pool.as_ref().filter(|_| held && human && command != TextCommandEvidence::ReplierUnknown) {
-                    Some(pool) => match crate::db::turns::discord_input_recorded(pool, channel_id.get(), mid).await {
-                        Ok(recorded) => !recorded,
-                        Err(error) => {
-                            tracing::warn!(%channel_id, mid, %error, "catch-up: expiry notice evidence unread; preserving checkpoint");
-                            frontier.seal(mid);
-                            arm_catch_up_retry_preserving_prior(shared, channel_id, frontier.retry_after(scan_checkpoint, mid), retry_state, clock);
-                            break;
+                let notify = match shared
+                    .pg_pool
+                    .as_ref()
+                    .filter(|_| held && human && command != TextCommandEvidence::ReplierUnknown)
+                {
+                    Some(pool) => {
+                        match crate::db::turns::discord_input_recorded(pool, channel_id.get(), mid)
+                            .await
+                        {
+                            Ok(recorded) => !recorded,
+                            Err(error) => {
+                                tracing::warn!(%channel_id, mid, %error, "catch-up: expiry notice evidence unread; preserving checkpoint");
+                                frontier.seal(mid);
+                                arm_catch_up_retry_preserving_prior(
+                                    shared,
+                                    channel_id,
+                                    frontier.retry_after(scan_checkpoint, mid),
+                                    retry_state,
+                                    clock,
+                                );
+                                break;
+                            }
                         }
-                    },
+                    }
                     None => false,
                 };
                 let newly_recorded;

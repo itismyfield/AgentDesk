@@ -100,7 +100,10 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
                     None,
                 );
                 if let Some(candidate) = candidates.get_mut(&thread.id.get()) {
-                    candidate.thread_created_at = thread.thread_metadata.as_ref().and_then(|meta| meta.create_timestamp);
+                    candidate.thread_created_at = thread
+                        .thread_metadata
+                        .as_ref()
+                        .and_then(|meta| meta.create_timestamp);
                 }
             }
         }
