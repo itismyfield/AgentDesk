@@ -15,8 +15,6 @@ import subprocess
 import threading
 import json
 import re
-import select
-import signal
 import tempfile
 import time
 import itertools
@@ -35,7 +33,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 import post_deploy_turn_smoke as turn_smoke  # noqa: E402
 import run_tui_relay as driver  # noqa: E402
 from tui_relay import assertions, clear_fresh_session  # noqa: E402
-from tui_relay.tests import clear_fresh_session_cases as sessions
+from tui_relay.tests import clear_fresh_session_cases as sessions, parallel_turn_workers_cases
 
 SCENARIOS = ROOT / "tests/e2e/tui_relay/scenarios"
 FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
@@ -48,7 +46,8 @@ CLEARED = "세션을 초기화했어요."
 
 
 def load_tests(loader, tests, pattern):
-    tests.addTests(loader.loadTestsFromModule(sessions, pattern=pattern))
+    for cases in (sessions, parallel_turn_workers_cases):
+        tests.addTests(loader.loadTestsFromModule(cases, pattern=pattern))
     return tests
 
 
@@ -1372,54 +1371,6 @@ exit "$rc"
     def test_normal_preflight_never_mutates(self):
         self.assertEqual(self.preflight(), 1)
         self.assertEqual(self.mutations(), [])
-
-
-class ParallelTurnWorkersTest(unittest.TestCase):
-    def test_parent_signal_keeps_both_workers_evidence(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for scenario in ("E-50", "E-51"):
-                os.mkfifo(root / f"{scenario}.release")
-            script = r"""
-set -euo pipefail
-. "$1"
-POST_DEPLOY_SMOKE_TMP_DIR=$2 POST_DEPLOY_SMOKE_EVIDENCE=$2/evidence
-POST_DEPLOY_SMOKE_RELAY_CELL=claude-tui
-POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=222
-POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-tui
-: > "$2/evidence"; echo resolved > "$2/turn.E-51.resolve"
-trap 'exit 143' TERM
-exec 3>&1
-_post_deploy_smoke_capture_turn() {
-    printf '%s\n' "$2" >&3
-    IFS= read -r release < "$POST_DEPLOY_SMOKE_TMP_DIR/$2.release"
-    echo "$2" > "$1.evidence"
-}
-_post_deploy_smoke_parallel_turns 333
-"""
-            process = subprocess.Popen(
-                ["/bin/bash", "-c", script, "fixture", str(ROOT / "scripts/e2e/post_deploy_smoke.sh"), str(root)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, start_new_session=True,
-            )
-            try:
-                ready = []
-                for _ in range(2):
-                    self.assertTrue(select.select([process.stdout], [], [], 5)[0])
-                    ready.append(process.stdout.readline().strip())
-                self.assertCountEqual(ready, [b"E-50", b"E-51"])
-                process.terminate()
-                for scenario in ("E-50", "E-51"):
-                    with self.assertRaises(subprocess.TimeoutExpired):
-                        process.wait(timeout=0.5)
-                    (root / f"{scenario}.release").write_text("finish\n")
-                _, stderr = process.communicate(timeout=5)
-                self.assertEqual((process.returncode, (root / "evidence").read_text()), (143, "E-50\nresolved\nE-51\n"), stderr)
-            finally:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.communicate()
 
 
 class SkipStreakTests(unittest.TestCase):

@@ -643,10 +643,9 @@ _post_deploy_smoke_turn_attempt() {
         return $?
     fi
     "${result[@]}" evaluated || return 1
-    if [ -n "$suffix" ] && ! {
-        config_path=$(_release_config_path) && [ -n "$config_path" ] &&
-            (cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py cell-path --config "$config_path" --cell "$cell" --channel-id "$channel_id")
-    } >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1; then
+    if [ -n "$suffix" ] && ! (
+        cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py cell-path --config "$config_path" --cell "$cell" --channel-id "$channel_id"
+    ) >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1; then
         _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL retry cell binding unproven"
         return 1
     fi
