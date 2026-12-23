@@ -316,7 +316,7 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
         let health = build_health_report(&shared, &provider, channel).await;
         for report in [&status, &health] {
             assert!(
-                report.contains("- tmux: `unsupported-host`"),
+                report.contains("- pane: `unsupported-host`"),
                 "{case:?}: {report}"
             );
         }

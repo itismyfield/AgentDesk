@@ -66,11 +66,6 @@ pub const REBIND_ORIGIN_DEADLINE_SECS_DEFAULT: u64 = 120;
 /// pathologically small override racing the adoption backstop.
 const REBIND_ORIGIN_DEADLINE_SECS_MIN: u64 = 30;
 
-/// #3635: minimum quiescence (seconds) of runtime liveness signals before a
-/// Watcher-owned rebind-origin row is "proven dead" and reapable — far larger
-/// than the stall-watchdog's 120s window so a live Watcher merely idle
-/// between turns is never false-classified as dead (#3154/#3540).
-
 /// #3581: resolve the rebind-origin reap deadline from
 /// `AGENTDESK_REBIND_ORIGIN_DEADLINE_SECS` (clamped to [`REBIND_ORIGIN_DEADLINE_SECS_MIN`]),
 /// falling back to [`REBIND_ORIGIN_DEADLINE_SECS_DEFAULT`] on absence/parse failure.

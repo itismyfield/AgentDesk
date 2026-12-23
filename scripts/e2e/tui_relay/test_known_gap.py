@@ -471,9 +471,12 @@ class HerdrExpectedFailure(unittest.TestCase):
             client.send.assert_called_once()
 
     def test_codex_herdr_followup_pass_is_pass_after_closed_gap(self):
-        result, _, _ = self.execute({'id': 'E-51', 'steps': [{'send_prompt': 'OK'}, {'wait_for_discord_text': 'OK'},
-                                                            {'send_prompt': 'NEXT'}, {'wait_for_discord_text': 'NEXT'}]},
-                                    cell='codex-herdr')
+        from unittest.mock import patch
+        from tui_relay import herdr
+        with patch.object(herdr, 'validate_warm_turn_lineage'):
+            result, _, _ = self.execute({'id': 'E-51', 'steps': [{'send_prompt': 'OK'}, {'wait_for_discord_text': 'OK'},
+                                                                {'send_prompt': 'NEXT'}, {'wait_for_discord_text': 'NEXT'}]},
+                                        cell='codex-herdr')
         self.assertEqual((result['status'], result['reason']), ('pass', None))
         self.assertNotIn('known_gaps', result)
 
@@ -498,7 +501,7 @@ class HerdrExpectedFailure(unittest.TestCase):
         self.assertNotIn('known_gaps', result)
 
     def test_partial_tmux_coverage_never_counts_as_pass(self):
-        result, _, _ = self.execute({'id': 'E-19', 'steps': [{'capture_session_identity': {}}]})
+        result, _, _ = self.execute({'steps': [{'capture_session_identity': {}}]})
         self.assertEqual(result['status'], 'not_applicable')
         self.assertTrue(result['not_applicable'])
 

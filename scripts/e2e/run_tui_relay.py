@@ -2284,6 +2284,18 @@ def durable_probe_safety_gate(
     return {"status": "idle", "dirty_active_residue": False}
 
 
+def _persisted_queue_violations(provider: str, channel_id: str, persisted_queues: Any) -> list[str]:
+    held = persisted_queues.get(provider) if isinstance(persisted_queues, dict) else None
+    verdict = held.get(str(channel_id), False) if isinstance(held, dict) else None
+    if verdict is True:
+        return [f"persisted_queues {provider}:{channel_id} holds_input=true"]
+    if verdict is not False:
+        raise HarnessEvidenceError(
+            f"{provider}:{channel_id} /api/health/detail persisted_queues verdict unavailable"
+        )
+    return []
+
+
 def _runtime_queue_violations(
     *, runtime_root: Path, provider: str, channel_id: str, mailboxes: list[dict[str, Any]],
     persisted_queues: Any,
@@ -2303,14 +2315,7 @@ def _runtime_queue_violations(
                 f"{_mailbox_label(mailbox)} /api/health/detail queue_holds_input unavailable"
             )
     if not mailboxes:
-        held = persisted_queues.get(provider) if isinstance(persisted_queues, dict) else None
-        verdict = held.get(str(channel_id), False) if isinstance(held, dict) else None
-        if verdict is True:
-            violations.append(f"persisted_queues {provider}:{channel_id} holds_input=true")
-        elif verdict is not False:
-            raise HarnessEvidenceError(
-                f"{provider}:{channel_id} /api/health/detail persisted_queues verdict unavailable"
-            )
+        violations.extend(_persisted_queue_violations(provider, channel_id, persisted_queues))
 
     provider_dir = runtime_root / "discord_queued_placeholders" / provider
     try:

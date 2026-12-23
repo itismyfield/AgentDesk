@@ -1012,8 +1012,17 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.assertIn("queue_holds_input=true", self.output.getvalue())
         self.assertIn("queue_holds_input unavailable", self.output.getvalue())
         self.absent_mailboxes.add("222")
-        self.assertEqual(self.preflight("claude-herdr", "222"), 2)
-        self.assertIn("target mailbox missing, incomplete, or ambiguous", self.output.getvalue())
+        pending = self.root / "discord_pending_queue" / "claude" / "fixture" / "222.json"
+        pending.parent.mkdir(parents=True)
+        pending.write_text('{"version": 2, "items": [{"message_id": 1}]}', encoding="utf-8")
+        for persisted, expected_rc in (({}, 0), ({"222": False}, 0), ({"222": True}, 1), ({"222": None}, 2)):
+            with self.subTest(persisted=persisted):
+                self.persisted_queues["claude"] = persisted
+                self.assertEqual(self.preflight("claude-herdr", "222"), expected_rc, self.output.getvalue())
+        del self.persisted_queues["claude"]
+        self.assertEqual(self.preflight("claude-herdr", "222"), 2, self.output.getvalue())
+        self.assertIn("persisted_queues claude:222 holds_input=true", self.output.getvalue())
+        self.assertIn("persisted_queues verdict unavailable", self.output.getvalue())
 
     def test_outside_allowlist_refused_without_any_http(self):
         with self.assertRaisesRegex(ValueError, "allowlist"):

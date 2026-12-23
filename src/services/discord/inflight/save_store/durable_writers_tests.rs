@@ -175,23 +175,6 @@ fn sites() -> Vec<Site> {
             },
         },
         Site {
-            name: "rebind adoption",
-            seeded: true,
-            removes: false,
-            write: |env, row| {
-                let mut adopted = row.clone();
-                adopted.tmux_session_name = Some("AgentDesk-codex-durable-adopted".into());
-                super::super::identity_gate::save_existing_inflight_rebind_adoption_impl_in_root(
-                    &env.root,
-                    &adopted,
-                    &identity(row),
-                    None,
-                    row.turn_start_offset,
-                    None,
-                ) == GuardedSaveOutcome::Saved
-            },
-        },
-        Site {
             name: "stream persist",
             seeded: true,
             removes: false,

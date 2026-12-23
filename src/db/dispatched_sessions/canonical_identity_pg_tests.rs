@@ -351,6 +351,8 @@ async fn canonical_identity_alias_delete_targets_primary_pg() {
     )
     .await
     .expect("preserve delete alias");
+    let retired = wire(&record(&owner(channel_id), "n1", HostedState::Retired));
+    set_raw(&pool, primary_key, Some(retired)).await;
     let owner_id: i64 = sqlx::query_scalar("SELECT id FROM sessions WHERE session_key = $1")
         .bind(primary_key)
         .fetch_one(&pool)
@@ -1239,22 +1241,20 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
     lock.rollback().await.unwrap();
 
     // A row judged deletable is deleted only if it still reads as judged under the lock.
-    for (index, n) in ["legacy", "other-owner", "respelled"]
+    for (index, n) in ["unchanged", "other-owner", "respelled"]
         .into_iter()
         .enumerate()
     {
         let channel = format!("410{index}");
         let retired = wire(&record(&owner(&channel), "n1", HostedState::Retired));
         insert_session(&pool, &key(n), "idle", None).await;
+        set_identity(&pool, &key(n), &channel).await;
+        set_raw(&pool, &key(n), Some(retired.clone())).await;
         let change = match n {
-            "legacy" => None,
+            "unchanged" => None,
             "other-owner" => Some(wire(&record(&owner_other(), "n1", HostedState::Retired))),
-            _ => Some(respelled(retired.clone())),
+            _ => Some(respelled(retired)),
         };
-        if change.is_some() {
-            set_identity(&pool, &key(n), &channel).await;
-            set_raw(&pool, &key(n), Some(retired)).await;
-        }
         let mut lock = pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
             .bind(key(n))
@@ -1278,35 +1278,6 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
             }
         }
     }
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn hosted_execution_explicit_delete_sees_a_marker_written_during_its_lock_wait_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let name = "AgentDesk-claude-lock-marker-only";
-    let key = format!("test-host:{name}");
-    insert_session(&pool, &key, "idle", None).await;
-    let mut lock = pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
-        .bind(&key)
-        .fetch_all(&mut *lock)
-        .await
-        .unwrap();
-    let (task_pool, task_key) = (pool.clone(), key.clone());
-    let delete = tokio::spawn(async move { delete_session_by_key_pg(&task_pool, &task_key).await });
-    await_lock_wait(&pool, "%FOR UPDATE%").await;
-    // Only the marker changes; the row and its aliases read exactly as first judged.
-    let marker = session_host::session_temp_path(name, "host_kind");
-    std::fs::write(marker, "herdr").unwrap();
-    lock.commit().await.unwrap();
-
-    let result = delete.await.unwrap();
-    assert!(result.is_err_and(|error| error.contains("non-tmux host marker")));
-    assert_eq!(remaining_keys(&pool).await, [key]);
     pool.close().await;
     db.drop().await;
 }

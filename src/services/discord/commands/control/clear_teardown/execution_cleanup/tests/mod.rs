@@ -384,6 +384,13 @@ async fn owner_cleanup_completed_inflight_restart_archives_exact_source_before_f
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    crate::services::session_backend::insert_process_session(
+        owner,
+        crate::services::session_backend::SessionHandle::TestProcess {
+            pid: 7_336_908,
+            alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        },
+    );
     assert_eq!(native_completed(&shared, &observed), Ok(true));
     let completed = inflight_ready(&shared, &row).await;
     assert!(
@@ -395,6 +402,7 @@ async fn owner_cleanup_completed_inflight_restart_archives_exact_source_before_f
         matches!(inflight_ready(&shared, &row).await, Err(Response::Busy)),
         "no strict completion still retains the old turn"
     );
+    crate::services::session_backend::remove_process_session(owner);
     sqlx::query("UPDATE intake_session_owners SET status='active' WHERE id=$1")
         .bind(row.id)
         .execute(&fx.pool)

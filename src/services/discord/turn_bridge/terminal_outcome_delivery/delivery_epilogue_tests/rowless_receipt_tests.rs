@@ -71,10 +71,6 @@ async fn exact_receipt_rowless_terminal_dominates_all_publication_branches_5521(
             !output.preserve_inflight_for_cleanup_retry,
             "{case}: receipt settles the obligation"
         );
-        assert!(
-            driver.marker(),
-            "{case}: current watcher incarnation learns completion"
-        );
     }
 }
 

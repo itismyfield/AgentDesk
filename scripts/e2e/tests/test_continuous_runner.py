@@ -56,7 +56,7 @@ class Runner(unittest.TestCase):
         self.now = 1_700_000_000.0
         self.enterContext(mock.patch.object(time, "time", side_effect=lambda: self.now))
         self.config = {"enabled": True, "state_dir": str(self.state), "rotation_interval_s": 3600,
-                       "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex", "E-51/herdr"],
+                       "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex", "codex/herdr"],
                        "resource": {"guild": "1", "parents": ["2", "3"], "bot_set": ["4", "5"]},
                        "driver": [sys.executable, str(self.root / "driver.py")],
                        "budget": {p: {"daily_turns": 10, "daily_tokens": 10**6, "daily_time_s": 600} for p in ("claude", "codex")},
@@ -118,8 +118,8 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.tick(4600.0)["status"], "UNEVALUABLE")
         self.assertEqual(self.tick(99999.0, rotation_interval_s=None)["status"], "NOT_DUE")
         cells = [row["--cell"] for row in self.driven()]
-        self.assertEqual(sorted(set(cells[:5])), ["claude-tui"])
-        self.assertEqual(sorted(set(cells[5:])), ["codex-tui"])
+        self.assertEqual(sorted(set(cells[:5])), ["claude-herdr"])
+        self.assertEqual(sorted(set(cells[5:])), ["codex-herdr"])
 
     def test_crashed_runner_keeps_lease_while_driver_lives_then_is_reclaimed(self):
         gate = self.root / "gate"

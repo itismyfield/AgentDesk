@@ -203,6 +203,9 @@ MANAGED_TMUX_KILL_ALLOWED = {
 REGISTRY_REMOVE_COMMENT = (
     "T3 removed managed watcher registry storage and demotion; pin production registry removal at zero."
 )
+FENCE_BIND_COMMENT = (
+    "T3 retires the watcher registry binder; the two-sided pairing rule remains enforced."
+)
 HOST_TERMINATE_COMMENT = (
     "Herdr close RPC spellings (pane.close, server.stop, workspace.close, tab.close, "
     "group.close, worktree_group.close, their method names and aliases). Only "
@@ -899,27 +902,11 @@ def _snapshot(
                 "files": dict(sorted(counts["registry_remove"].items())),
             },
             "identity_fence_bind": {
-                "comment": (
-                    "#5071 relay-tail S4: production `under_identity_fence` binders, "
-                    "excluding the owner file that defines it. These are the ONLY "
-                    "destructive removals that carry the WatcherIdentityFence and "
-                    "TerminalDeliveryFence conjuncts; every other entry in "
-                    "registry_remove reaches an unfenced helper. Pinning this set does "
-                    "not fence those — it makes adding, moving or dropping a fenced "
-                    "site a reviewed baseline diff."
-                ),
+                "comment": FENCE_BIND_COMMENT,
                 "files": dict(sorted(counts["identity_fence_bind"].items())),
             },
             "delivery_fence_bind": {
-                "comment": (
-                    "#5071 relay-tail S4 r2: production "
-                    "`with_terminal_delivery_fence` binders, same exclusions as "
-                    "identity_fence_bind. This must be the SAME per-file set: the "
-                    "checker's pairing pass rejects any file where the two counts "
-                    "differ, which is what catches a delivery fence being dropped "
-                    "from a site that keeps its identity fence — a DECREASE the "
-                    "no-growth ratchet would otherwise wave through."
-                ),
+                "comment": FENCE_BIND_COMMENT,
                 "files": dict(sorted(counts["delivery_fence_bind"].items())),
             },
             "inflight_row_clear_call": {
@@ -952,7 +939,7 @@ def _snapshot(
                 "files": dict(sorted(counts["structural_candidate_apply"].items())),
             },
             "destructive_warrant_bind": {
-                "comment": '#5464 T5 S6b-B: per-file warrant/structural counts are a two-sided pairing check, not no-growth; calls do not prove result consumption, argument identity, or control-flow dominance. The stale-sweep behavioral witness enforces veto consumption. See the module docstring.',
+                "comment": '#5464 T5 S6b-B: per-file warrant/structural counts are a two-sided pairing check, not no-growth; calls do not prove result consumption, argument identity, or control-flow dominance. The former stale-turn sweep and its warrant consumer were retired together. See the module docstring.',
                 "files": dict(sorted(counts["destructive_warrant_bind"].items())),
             },
             "discord_message_delete": {

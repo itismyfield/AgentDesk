@@ -167,27 +167,6 @@ fn input_effect_probe(
     }
 }
 
-/// Stands in for the Claude driver inside the submission scope, on the real provider thread.
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) type ClaudeLegacyProbe =
-    Box<dyn FnOnce() -> Result<(), String> + Send>;
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) static CLAUDE_LEGACY_PROBE: std::sync::Mutex<
-    Option<(u64, ClaudeLegacyProbe)>,
-> = std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) static CLAUDE_LEGACY_DONE: std::sync::Mutex<
-    Option<(u64, String)>,
-> = std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-fn claude_legacy_probe(channel: u64) -> Option<Result<(), String>> {
-    let mut slot = CLAUDE_LEGACY_PROBE.lock().unwrap();
-    if !slot.as_ref().is_some_and(|(probed, _)| *probed == channel) {
-        return None;
-    }
-    slot.take().map(|(_, probe)| probe())
-}
-
 /// User and headless workers report panic failures through the same bridge message.
 pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -> StreamMessage {
     let message = if let Some(value) = info.downcast_ref::<String>() {
@@ -363,43 +342,24 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         ..turn
     };
     match turn.provider.execution_adapter() {
-        Some(ProviderExecutionAdapter::Claude) => {
-            #[cfg(any(test, feature = "test-support"))]
-            if let Some(result) = claude_legacy_probe(turn.channel_id) {
-                if result.is_ok() {
-                    let mut done = CLAUDE_LEGACY_DONE.lock().unwrap();
-                    if done
-                        .as_ref()
-                        .is_some_and(|(channel, _)| *channel == turn.channel_id)
-                    {
-                        let (_, result) = done.take().unwrap();
-                        let _ = sender.send(StreamMessage::Done {
-                            result,
-                            session_id: Some("start-failure-fixture".into()),
-                        });
-                    }
-                }
-                return result;
-            }
-            claude::execute_command_streaming(
-                turn.prompt,
-                turn.session_id,
-                turn.working_dir,
-                sender,
-                turn.system_prompt,
-                Some(turn.allowed_tools),
-                Some(turn.cancel),
-                None,
-                Some(turn.channel_id),
-                Some(turn.provider.clone()),
-                turn.model,
-                turn.native_fast_mode,
-                turn.effort,
-                turn.compact_percent,
-                turn.compact_lower_bound_tokens,
-                turn.dispatch_type,
-            )
-        }
+        Some(ProviderExecutionAdapter::Claude) => claude::execute_command_streaming(
+            turn.prompt,
+            turn.session_id,
+            turn.working_dir,
+            sender,
+            turn.system_prompt,
+            Some(turn.allowed_tools),
+            Some(turn.cancel),
+            None,
+            Some(turn.channel_id),
+            Some(turn.provider.clone()),
+            turn.model,
+            turn.native_fast_mode,
+            turn.effort,
+            turn.compact_percent,
+            turn.compact_lower_bound_tokens,
+            turn.dispatch_type,
+        ),
         Some(ProviderExecutionAdapter::Codex) => {
             codex::execute_command_streaming_request(codex::CommandStreamingRequest {
                 prompt: turn.prompt,

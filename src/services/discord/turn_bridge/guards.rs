@@ -269,7 +269,7 @@ mod tests {
             BridgeGuardAuthority {
                 channel_id: ChannelId::new(42_590_701),
                 finalizer_turn_id: 77_071,
-                relay_owner: RelayOwnerKind::Watcher,
+                relay_owner: RelayOwnerKind::Unknown,
             }
         );
     }

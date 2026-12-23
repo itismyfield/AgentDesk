@@ -25,19 +25,3 @@ fn child_w13_foreign_custody_follows_destination_membership() {
         "rowless_receipt_tests::o_delegated_foreign_custody_follows_destination_membership",
     );
 }
-
-#[test]
-fn child_w34_restart_handoff_keeps_only_the_marker() {
-    run(
-        "services::discord::tmux_restart_handoff::",
-        "o_cut_tests::o_delegated_restart_handoff_keeps_only_the_marker",
-    );
-}
-
-#[test]
-fn child_backstop_done_turn_needs_no_legacy_confirmation() {
-    run(
-        "services::discord::turn_finalizer::",
-        "watcher_backstop::tests::o_delegated_done_turn_needs_no_legacy_delivery_confirmation",
-    );
-}

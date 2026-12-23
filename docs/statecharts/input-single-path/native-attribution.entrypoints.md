@@ -5,6 +5,7 @@
 <!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/health/recovery/inflight_repair.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_pass.rs src/services/discord/health/watcher_respawn.rs src/services/discord/inflight/clear_store/abandon.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/clear_store/herdr_row_end.rs src/services/discord/inflight/removal/boot_reaper.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/rebind_adoption.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/removal/scoped_restore.rs src/services/discord/inflight_heartbeat_sweeper.rs src/services/discord/placeholder_sweeper/abandon_guard.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/herdr_admitted_restart.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/idle_captured_response.rs src/services/discord/recovery_engine/manual_rebind/coordinate_adoption.rs -->

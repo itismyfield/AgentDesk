@@ -40,8 +40,6 @@ pub(super) enum Claim {
     Handed { verified_row: bool },
     /// Already handed: a later sighting is a duplicate.
     HandedBefore,
-    /// Opened a turn for an attempt whose caller reads that turn itself.
-    Declared,
 }
 
 fn marker(nonce: &str) -> String {
@@ -240,8 +238,6 @@ pub(super) fn claim_injected_steer(
     Some(claim)
 }
 
-/// A Claude frame's answerer, settled once from its row: turn mode's O writer, a caller that
-/// declared it, or for a user row past its offset the direct-input path; nothing else owns it.
 fn claude_claim(session: &str, prompts: &[String], row: Option<&str>) -> Option<Claim> {
     use crate::services::tui_input::human_frame::history;
     let channel = super::owner_channel_for_tmux_session(session);
@@ -259,8 +255,6 @@ fn claude_claim(session: &str, prompts: &[String], row: Option<&str>) -> Option<
             return Some(Claim::Joined { first: false });
         }
     };
-    // The reader is the attempt's own, so a twin's text or an aged pending entry never decides it.
-    let declared = history::has_reader("claude", session, &id);
     let key = PromptKey::new("claude", session);
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     state.purge_expired();
@@ -276,19 +270,12 @@ fn claude_claim(session: &str, prompts: &[String], row: Option<&str>) -> Option<
             nonce: id,
             target_turn: String::new(),
             message_id: None,
-            settled: Some(if declared {
-                Settled::Joined
-            } else {
-                Settled::Handed
-            }),
+            settled: Some(Settled::Handed),
             retained: false,
         },
         recorded_at: Instant::now(),
     });
-    Some(match declared {
-        true => Claim::Declared,
-        false => Claim::Handed { verified_row: true },
-    })
+    Some(Claim::Handed { verified_row: true })
 }
 
 impl TuiPromptDedupeState {

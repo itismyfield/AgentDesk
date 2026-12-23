@@ -351,12 +351,14 @@ def observe(driver, args, *, reconnected=False, cold=False, waivable=True):
                 not isinstance(box, dict) or health_readiness.channel_id(box.get("channel_id")) is None
                 for box in mailboxes
             )
-            if malformed or len(boxes) != 1:
-                raise assertions.AssertionError("target mailbox missing, incomplete, or ambiguous")
-            box = boxes[0]
-            if type(box.get("queue_holds_input")) is not bool:
+            if malformed or len(boxes) > 1:
+                raise assertions.AssertionError("target mailbox incomplete or ambiguous")
+            if boxes and type(boxes[0].get("queue_holds_input")) is not bool:
                 raise assertions.AssertionError("target mailbox queue_holds_input unavailable")
-            evidence["target_mailbox_busy_reasons"] = driver._mailbox_busy_reasons(box)
+            evidence["target_mailbox_busy_reasons"] = (
+                driver._mailbox_busy_reasons(boxes[0]) if boxes
+                else driver._persisted_queue_violations(provider, args.channel_id, payload.get("persisted_queues"))
+            )
         stage = "herdr_readiness"
         block = ready(payload, endpoint=getattr(args, "herdr_endpoint", None), channel=args.channel_id)
         evidence["herdr"] = {k: block[k] for k in
@@ -439,7 +441,7 @@ def omissions(scenario):
                       "reason": "Claude JSONL, intake log and tmux watcher join is not a Herdr observation"})
         items.append({"check": "queued_followup_commit_order", "status": "not_applicable",
                       "reason": "Discord publication cannot prove queued intake commit/native execution order"})
-    if scenario["id"] not in {"E-8", "E-9", "E-19", "E-20"} and any("assert_health" in s for s in scenario.get("steps", [])):
+    if scenario.get("id") not in {"E-8", "E-9", "E-19", "E-20"} and any("assert_health" in s for s in scenario.get("steps", [])):
         items.append({"check": "legacy_global_mailbox_idle", "status": "not_applicable",
                       "reason": "legacy global/detail mailbox counters are not Herdr row health"})
     return items

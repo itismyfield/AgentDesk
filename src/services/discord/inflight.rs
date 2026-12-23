@@ -73,10 +73,7 @@ pub static ROW_PUBLICATIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 use circuit_removal::handoff_before_discard_locked;
-pub use episode_guard::{
-    InflightEpisodePin, LockedInflightEpisode, adopt_and_lock_inflight_episode,
-    lock_inflight_episode,
-};
+pub use episode_guard::{InflightEpisodePin, LockedInflightEpisode, lock_inflight_episode};
 #[cfg(any(test, feature = "test-support"))]
 pub use managed_submission::SubmissionPhase;
 pub(in crate::services::discord) use store::InflightDeliveryRewindReason;
@@ -164,10 +161,6 @@ pub use self::save_store::{
     persist_leak_recovery_response_offset_if_matches_identity_locked,
     persist_recovery_output_path_if_matches_identity_locked,
     recovery_anchor_message_if_matches_identity, recovery_anchor_msg_id_if_matches_identity,
-    save_existing_inflight_rebind_adoption_if_matches_episode,
-    save_existing_inflight_rebind_adoption_if_matches_identity,
-    save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_episode,
-    save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity,
     save_inflight_state_if_identity_matches_allow_output_restamp,
     save_inflight_state_if_identity_unchanged, save_inflight_state_if_matches_identity,
     save_stream_tick_state_if_bridge_authority,
@@ -573,11 +566,7 @@ mod test_rows {
 mod stall_recovery_tests {
     use super::clear_store::clear_inflight_state_if_matches_identity_in_root;
     use super::clear_store::clear_rebind_origin_inflight_state_if_matches_identity_in_root;
-    use super::save_store::identity_gate::save_existing_inflight_rebind_adoption_if_matches_identity_in_root;
-    use super::save_store::{
-        save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root,
-        save_inflight_state_if_matches_identity_in_root,
-    };
+    use super::save_store::save_inflight_state_if_matches_identity_in_root;
     use super::synthetic_carry_forward_fixture_tests::{
         build_synth_3358, monotonic_3358_test_mutex,
     };
@@ -1576,113 +1565,6 @@ mod stall_recovery_tests {
     }
 
     #[test]
-    fn existing_rebind_adoption_merges_into_fresh_on_disk_row() {
-        let temp = crate::config::TestRuntimeRootGuard::new();
-        let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Claude, 323, 777);
-        on_disk.current_msg_id = 778;
-        save_inflight_state_in_root(temp.path(), &on_disk).unwrap();
-
-        let expected = InflightTurnIdentity::from_state(&on_disk);
-        let mut adopted = on_disk.clone();
-        adopted.tmux_session_name = Some("AgentDesk-claude-adk-restored".to_string());
-        adopted.output_path = Some("/tmp/restored-output.jsonl".to_string());
-        adopted.input_fifo_path = Some("/tmp/restored-input.fifo".to_string());
-        adopted.set_relay_owner_kind(RelayOwnerKind::Watcher);
-
-        let mut progressed = on_disk.clone();
-        progressed.last_offset = 4096;
-        progressed.last_watcher_relayed_offset = Some(2048);
-        progressed.full_response = "newer streamed text".to_string();
-        save_inflight_state_in_root(temp.path(), &progressed).unwrap();
-
-        let outcome = save_existing_inflight_rebind_adoption_if_matches_identity_in_root(
-            temp.path(),
-            &adopted,
-            &expected,
-            on_disk.turn_start_offset,
-        );
-
-        assert_eq!(outcome, GuardedSaveOutcome::Saved);
-        let rows = saved_rows(temp.path(), &ProviderKind::Claude);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].tmux_session_name.as_deref(),
-            Some("AgentDesk-claude-adk-restored")
-        );
-        assert_eq!(
-            rows[0].output_path.as_deref(),
-            Some("/tmp/restored-output.jsonl")
-        );
-        assert_eq!(
-            rows[0].input_fifo_path.as_deref(),
-            Some("/tmp/restored-input.fifo")
-        );
-        assert_eq!(
-            rows[0].effective_relay_owner_kind(),
-            RelayOwnerKind::Watcher
-        );
-        assert_eq!(rows[0].last_offset, 4096);
-        assert_eq!(rows[0].last_watcher_relayed_offset, Some(2048));
-        assert_eq!(rows[0].full_response, "newer streamed text");
-    }
-
-    #[test]
-    fn existing_rebind_adoption_with_offset_rebase_persists_normalized_cursor_base() {
-        let temp = crate::config::TestRuntimeRootGuard::new();
-        let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Codex, 324, 777);
-        on_disk.current_msg_id = 778;
-        on_disk.set_restart_mode(InflightRestartMode::DrainRestart);
-        on_disk.output_path = Some("/tmp/raw-rollout.jsonl".to_string());
-        on_disk.last_offset = 4096;
-        on_disk.turn_start_offset = Some(1024);
-        on_disk.last_watcher_relayed_offset = Some(2048);
-        on_disk.last_watcher_relayed_generation_mtime_ns = Some(9);
-        on_disk.full_response = "already relayed text".to_string();
-        save_inflight_state_in_root(temp.path(), &on_disk).unwrap();
-
-        let expected = InflightTurnIdentity::from_state(&on_disk);
-        let mut adopted = on_disk.clone();
-        adopted.tmux_session_name = Some("AgentDesk-codex-adk-restored".to_string());
-        adopted.output_path = Some("/tmp/normalized-rebind.jsonl".to_string());
-        adopted.input_fifo_path = None;
-        adopted.last_offset = 0;
-        adopted.turn_start_offset = Some(0);
-        adopted.last_watcher_relayed_offset = None;
-        adopted.last_watcher_relayed_generation_mtime_ns = None;
-        adopted.set_relay_owner_kind(RelayOwnerKind::Watcher);
-
-        let outcome =
-            save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root(
-                temp.path(),
-                &adopted,
-                &expected,
-                on_disk.turn_start_offset,
-                on_disk.last_offset,
-            );
-
-        assert_eq!(outcome, GuardedSaveOutcome::Saved);
-        let rows = saved_rows(temp.path(), &ProviderKind::Codex);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].tmux_session_name.as_deref(),
-            Some("AgentDesk-codex-adk-restored")
-        );
-        assert_eq!(
-            rows[0].output_path.as_deref(),
-            Some("/tmp/normalized-rebind.jsonl")
-        );
-        assert_eq!(rows[0].last_offset, 0);
-        assert_eq!(rows[0].turn_start_offset, Some(0));
-        assert_eq!(rows[0].last_watcher_relayed_offset, None);
-        assert_eq!(rows[0].last_watcher_relayed_generation_mtime_ns, None);
-        assert_eq!(rows[0].full_response, "already relayed text");
-        assert_eq!(
-            rows[0].effective_relay_owner_kind(),
-            RelayOwnerKind::Watcher
-        );
-    }
-
-    #[test]
     fn clear_rebind_origin_identity_clears_matching_synthetic_row() {
         let temp = crate::config::TestRuntimeRootGuard::new();
         let state = build_rebind_guard_row(ProviderKind::Codex, 326, true);
@@ -1702,53 +1584,6 @@ mod stall_recovery_tests {
 
         assert_eq!(outcome, GuardedClearOutcome::Cleared);
         assert!(saved_rows(temp.path(), &ProviderKind::Codex).is_empty());
-    }
-
-    #[test]
-    fn existing_rebind_adoption_persists_paths_for_planned_restart() {
-        let temp = crate::config::TestRuntimeRootGuard::new();
-        let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 777);
-        on_disk.current_msg_id = 778;
-        on_disk.set_restart_mode(InflightRestartMode::DrainRestart);
-        save_inflight_state_in_root(temp.path(), &on_disk).unwrap();
-
-        let expected = InflightTurnIdentity::from_state(&on_disk);
-        let mut adopted = on_disk.clone();
-        adopted.tmux_session_name = Some("AgentDesk-claude-adk-restored".to_string());
-        adopted.output_path = Some("/tmp/restored-output.jsonl".to_string());
-        adopted.input_fifo_path = Some("/tmp/restored-input.fifo".to_string());
-        adopted.set_relay_owner_kind(RelayOwnerKind::Watcher);
-
-        let outcome = save_existing_inflight_rebind_adoption_if_matches_identity_in_root(
-            temp.path(),
-            &adopted,
-            &expected,
-            on_disk.turn_start_offset,
-        );
-
-        assert_eq!(outcome, GuardedSaveOutcome::Saved);
-        let rows = saved_rows(temp.path(), &ProviderKind::Claude);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].tmux_session_name.as_deref(),
-            Some("AgentDesk-claude-adk-restored")
-        );
-        assert_eq!(
-            rows[0].output_path.as_deref(),
-            Some("/tmp/restored-output.jsonl")
-        );
-        assert_eq!(
-            rows[0].input_fifo_path.as_deref(),
-            Some("/tmp/restored-input.fifo")
-        );
-        assert_eq!(
-            rows[0].effective_relay_owner_kind(),
-            RelayOwnerKind::Watcher
-        );
-        assert_eq!(
-            rows[0].restart_mode,
-            Some(InflightRestartMode::DrainRestart)
-        );
     }
 
     #[test]

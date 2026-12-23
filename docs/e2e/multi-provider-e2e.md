@@ -78,8 +78,7 @@ A `wait_for_discord_text` step (or an `E-36` request) with `relay_author: provid
 matches only bodies posted by the cell's provider bot, and `provider_text_present`
 applies the same author check to the final presence assertion. Notify and
 command bot posts that quote a marker therefore never count as delivery.
-`E-4` scopes its direct-input body; `E-1`, `E-2`, `E-36`, `E-50` and `E-51` scope
-every turn marker, on legacy and Herdr cells.
+`E-1`, `E-2`, `E-36`, `E-50` and `E-51` scope every turn marker.
 
 E-8/E-9/E-19 use the Herdr status row and detail health before and after a
 guarded dcserver restart. A green run needs the same pane ID and execution
@@ -543,9 +542,7 @@ per-step sleep), `capture_session_identity`, and `assert_session_preserved`
 `send_keys_sequence` sends explicit tmux key args such as `C-u` and `C-m`.
 By default it uses one tmux `send-keys` call; scenarios can set
 `key_interval_s` to send the same ordered key list one key at a time when a TUI
-composer must process a control key before Enter. `E-21` uses that mode to
-cover direct TUI input where a stale draft is cleared by a real control key
-before the submitted prompt is relayed. When `/api/health/detail` lists the
+composer must process a control key before Enter. When `/api/health/detail` lists the
 channel under `herdr.configured_channels`, the same keys go to the one Herdr
 pane running the cell's provider in `workspaces/<cell agent>`
 (`herdr pane send-keys` for mapped key names, `herdr pane send-text` for text);

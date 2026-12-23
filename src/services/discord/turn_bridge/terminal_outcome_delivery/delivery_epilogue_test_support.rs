@@ -10,7 +10,7 @@ use std::{
     pin::Pin,
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll},
 };
@@ -86,12 +86,10 @@ pub enum DriverCall {
     Send,
 }
 
-/// Samples the watcher marker when a gateway call starts.
 /// Successful publications are counted when the future completes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DriverObservation {
     pub call: DriverCall,
-    pub marker_at_entry: bool,
     #[cfg(unix)]
     pub content: String,
 }
@@ -108,8 +106,6 @@ pub enum ReplaceBehaviour {
     LoseFirstNoticeAck,
     /// Discord permanently refuses every notice POST (e.g. missing permissions).
     ForbiddenNotice,
-    /// Unwinds inside the production publish call to exercise rollback on drop.
-    PanicMidPublish,
 }
 
 /// Suspends its caller `remaining` times before completing. This is what gives
@@ -133,7 +129,6 @@ impl Future for Yields {
 pub struct DriverGateway {
     pub chain_locally: bool,
     pub direct: bool,
-    pub marker: Arc<AtomicBool>,
     pub observations: Arc<Mutex<Vec<DriverObservation>>>,
     /// Bumped only after a publishing call has RESOLVED to a success outcome —
     /// i.e. after the suspension, at the point the production code would learn
@@ -164,7 +159,6 @@ impl DriverGateway {
             .unwrap_or_else(|poison| poison.into_inner())
             .push(DriverObservation {
                 call,
-                marker_at_entry: self.marker.load(Ordering::Acquire),
                 #[cfg(unix)]
                 content: _content.to_owned(),
             });
@@ -299,7 +293,6 @@ impl TurnGateway for DriverGateway {
                 ReplaceBehaviour::Failed | ReplaceBehaviour::FailedPost => {
                     Err("driver terminal replace failed".to_string())
                 }
-                ReplaceBehaviour::PanicMidPublish => panic!("{DRIVER_PUBLISH_PANIC}"),
             }
         })
     }
@@ -359,7 +352,6 @@ pub(super) const DRIVER_STALE_PREFIX_MSG_ID: u64 = 5_191_004;
 pub const DRIVER_FALLBACK_ANCHOR_MSG_ID: u64 = 5_191_005;
 pub const DRIVER_TMUX_SESSION: &str = "adk-5191-driver";
 pub const DRIVER_BODY: &str = "terminal answer body for the #5191 delivery driver";
-pub(super) const DRIVER_PUBLISH_PANIC: &str = "driver panic inside the terminal publish";
 /// Wall-clock bound for delivery runs.
 pub const DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -367,7 +359,6 @@ pub const DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 pub struct TerminalDeliveryDriver {
     pub shared: Arc<SharedData>,
     pub gateway: Arc<dyn TurnGateway>,
-    pub marker: Arc<AtomicBool>,
     pub observations: Arc<Mutex<Vec<DriverObservation>>>,
     pub completed_publications: Arc<AtomicUsize>,
     pub published_bodies: Arc<Mutex<Vec<String>>>,
@@ -383,24 +374,6 @@ pub struct TerminalDeliveryDriver {
 }
 
 impl TerminalDeliveryDriver {
-    #[cfg(unix)]
-    pub fn isolate_tmux_env(
-        &self,
-        sockets: &std::path::Path,
-    ) -> (
-        crate::config::TestEnvVarGuard,
-        crate::config::TestEnvVarGuard,
-    ) {
-        use crate::config::TestEnvVarGuard;
-
-        let _guard = &self._env_lock;
-        let tmpdir = TestEnvVarGuard::set_path_after_shared_test_env_lock("TMUX_TMPDIR", sockets);
-        let tmux = TestEnvVarGuard::capture_after_shared_test_env_lock("TMUX");
-        // SAFETY: The driver holds the shared test environment lock.
-        unsafe { std::env::remove_var("TMUX") };
-        (tmpdir, tmux)
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(replace: ReplaceBehaviour, yields_per_call: usize) -> Self {
         Self::new_on(
@@ -444,7 +417,6 @@ impl TerminalDeliveryDriver {
             .expect("seed the driver's own inflight row");
 
         let shared = make_shared();
-        let marker = Arc::new(AtomicBool::new(false));
         let observations = Arc::new(Mutex::new(Vec::new()));
         let completed_publications = Arc::new(AtomicUsize::new(0));
         let published_bodies = Arc::new(Mutex::new(Vec::new()));
@@ -454,7 +426,6 @@ impl TerminalDeliveryDriver {
         let gateway: Arc<dyn TurnGateway> = Arc::new(DriverGateway {
             chain_locally: true,
             direct: true,
-            marker: Arc::clone(&marker),
             observations: Arc::clone(&observations),
             completed_publications: Arc::clone(&completed_publications),
             published_bodies: published_bodies.clone(),
@@ -468,7 +439,6 @@ impl TerminalDeliveryDriver {
         Self {
             shared,
             gateway,
-            marker,
             observations,
             completed_publications,
             published_bodies,
@@ -491,11 +461,6 @@ impl TerminalDeliveryDriver {
     pub fn with_body(mut self, body: String) -> Self {
         self.body = body;
         self
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn marker(&self) -> bool {
-        self.marker.load(Ordering::Acquire)
     }
 
     /// How many publishing calls have RESOLVED successfully. This — not the

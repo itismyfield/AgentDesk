@@ -12,6 +12,7 @@ use tower::ServiceExt;
 use super::super::super::Node;
 use super::*;
 use crate::config::ClusterNodeConfig;
+use crate::services::process::reaping::CommandReapExt;
 use crate::services::session_forwarding::loopback_seam;
 
 const ORIGIN: &str = "origin-node";
@@ -515,9 +516,13 @@ fn e08_non_owner_real_forward_once_pg() {
             "lost",
         ] {
             let node = Node::bind_e08(&rig, None).await;
-            let name = node.key.rsplit_once(':').unwrap().1;
             let token = test_turn::start(&node.shared, channel(), 51, "turn-a").await;
-            token.bind_claude_tmux_session(name);
+            let child = std::process::Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn_reaping()
+                .unwrap();
+            token.store_child_pid(child.id());
             let wire = match case {
                 "issuer-restarted" => Wire {
                     restart: Some(ORIGIN),
