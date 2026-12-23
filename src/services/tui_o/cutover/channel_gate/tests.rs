@@ -254,15 +254,15 @@ fn policy_log() -> (tempfile::NamedTempFile, tracing::subscriber::DefaultGuard) 
 }
 
 fn pending_thread(channel: u64, parent: u64) -> channel_policy::Candidate {
-    use crate::services::session_host::surface_policy::VerifiedSurface;
     let thread = serde_json::from_value(serde_json::json!({
         "id":channel.to_string(), "parent_id":parent.to_string(), "type":11, "name":"fixture"
     }))
     .unwrap();
-    let checked = VerifiedSurface::from_discord(&thread, RuntimeHandoffKind::ClaudeTui).unwrap();
+    assert!(crate::services::tui_o::cutover::record_thread_child(
+        &thread, true
+    ));
     test_override::with_channels(|boot| {
         let boot = boot.unwrap();
-        assert!(boot.resolve_child_for_test(channel, checked, true));
         boot.child(channel).unwrap().unwrap().candidate
     })
 }
@@ -285,13 +285,13 @@ fn identity_errors(log: &tempfile::NamedTempFile, channel: u64) -> usize {
 
 #[tokio::test(start_paused = true)]
 async fn five_first_thread_claims_resolve_without_a_halt_or_identity_error() {
-    use RuntimeHandoffKind::ClaudeTui;
+    use RuntimeHandoffKind::CodexTui;
     let parent = 9_879_001;
-    let _boot = test_override::force_channels(&[(parent, ClaudeTui)]);
+    let _boot = test_override::force_channels(&[(parent, CodexTui)]);
     let (log, _tracing) = policy_log();
     for channel in parent + 1..=parent + 5 {
         let candidate = pending_thread(channel, parent);
-        let claim = || o_owns_tui_output_for_channel(channel, Some(ClaudeTui));
+        let claim = || o_owns_tui_output_for_channel(channel, Some(CodexTui));
         assert_eq!(claim(), Err(IdentityError::ChildHeld));
         assert!(!policy_halted(channel));
         assert_eq!(identity_errors(&log, channel), 0);
@@ -309,19 +309,30 @@ async fn five_first_thread_claims_resolve_without_a_halt_or_identity_error() {
 
 #[tokio::test(start_paused = true)]
 async fn only_a_continuous_child_hold_escalates_at_the_grace_deadline() {
-    use RuntimeHandoffKind::ClaudeTui;
+    use RuntimeHandoffKind::CodexTui;
     use std::time::Duration;
     let (parent, channel) = (9_879_011, 9_879_012);
-    let _boot = test_override::force_channels(&[(parent, ClaudeTui)]);
+    let _boot = test_override::force_channels(&[(parent, CodexTui)]);
     let (log, _tracing) = policy_log();
     let candidate = pending_thread(channel, parent);
-    let claim = || o_owns_tui_output_for_channel(channel, Some(ClaudeTui));
+    let claim = || o_owns_tui_output_for_channel(channel, Some(CodexTui));
     assert_eq!(claim(), Err(IdentityError::ChildHeld));
     tokio::time::advance(Duration::from_secs(4)).await;
     assert!(candidate.confirm_store_for_test());
     assert_eq!(claim(), Ok(true));
     *candidate.lock() = channel_policy::Adoption::Pending;
-    assert_eq!(claim(), Err(IdentityError::ChildHeld));
+    let shared = test_override::shared_channels();
+    let off_runtime = std::thread::spawn(move || {
+        let _boot = shared();
+        o_owns_tui_output_for_channel(channel, Some(CodexTui))
+    });
+    assert_eq!(off_runtime.join().unwrap(), Err(IdentityError::ChildHeld));
+    assert_eq!(
+        peek_o_owns_tui_output_for_channel(parent, None),
+        Err(IdentityError::UnknownKind)
+    );
+    assert!(policy_halted(parent));
+    assert_eq!(identity_errors(&log, parent), 1);
     tokio::time::advance(Duration::from_millis(4999)).await;
     tokio::task::yield_now().await;
     assert!(!policy_halted(channel));

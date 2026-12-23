@@ -406,34 +406,47 @@ fn session_kind(channel: u64, session: Option<&str>) -> Option<RuntimeHandoffKin
 const CHILD_POLICY_GRACE: Duration = Duration::from_secs(5);
 
 fn child_alarm_due(boot: &BootChannels, channel: u64, held: bool, timer: Option<Deadline>) -> bool {
-    boot.with_child_alarm(channel, |wait| {
-        if timer.is_some_and(|at| wait.map(|(due, _)| due) != Some(at)) {
-            return false;
-        }
-        if !held {
-            *wait = None;
-            return false;
-        }
-        let now = Deadline::now();
-        let (due, reported) = wait.get_or_insert_with(|| {
-            let at = now + CHILD_POLICY_GRACE;
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                let boot = boot.clone();
-                runtime.spawn(async move {
-                    tokio::time::sleep_until(at).await;
-                    let claim = BodyClaim::new(channel, boot.kind(channel));
-                    let held = decide_with_snapshot(Some(&boot), claim, Use::Peek, None).err()
-                        == Some(IdentityError::ChildHeld);
-                    if child_alarm_due(&boot, channel, held, Some(at)) {
-                        IdentityError::ChildHeld.hold(channel);
-                    }
-                });
+    let clock = held
+        .then(|| {
+            boot.child_alarm_clock
+                .clone()
+                .or_else(|| tokio::runtime::Handle::try_current().ok())
+        })
+        .flatten();
+    let entered = clock.as_ref().map(|clock| clock.enter());
+    let mut arm = None;
+    let report = boot
+        .with_child_alarm(channel, |wait| {
+            if timer.is_some_and(|at| wait.map(|(due, _)| due) != Some(at)) {
+                return false;
             }
-            (at, false)
+            if !held {
+                *wait = None;
+                return false;
+            }
+            let now = Deadline::now();
+            let (due, reported) = wait.get_or_insert_with(|| {
+                let at = now + CHILD_POLICY_GRACE;
+                arm = Some(at);
+                (at, false)
+            });
+            now >= *due && !std::mem::replace(reported, true)
+        })
+        .unwrap_or(false);
+    drop(entered);
+    if let (Some(at), Some(clock)) = (arm, clock) {
+        let boot = boot.clone();
+        clock.spawn(async move {
+            tokio::time::sleep_until(at).await;
+            let claim = BodyClaim::new(channel, boot.kind(channel));
+            let held = decide_with_snapshot(Some(&boot), claim, Use::Peek, None).err()
+                == Some(IdentityError::ChildHeld);
+            if child_alarm_due(&boot, channel, held, Some(at)) {
+                IdentityError::ChildHeld.hold(channel);
+            }
         });
-        now >= *due && !std::mem::replace(reported, true)
-    })
-    .unwrap_or(false)
+    }
+    report
 }
 
 impl IdentityError {
