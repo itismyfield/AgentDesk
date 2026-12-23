@@ -432,6 +432,7 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
         .await
         .unwrap();
     let origin = "expiry-wake-watch";
+    let reason = "readiness_cap: start_unproven";
     let context = json!({"origin":"headless","source":"wake-watch",
         "metadata":{"human_input":{"origin_id":origin}}});
     let mut wake_watch = item(1, &[1], None);
@@ -444,7 +445,7 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
     let owed = waiting_origin("claude", CHANNEL, origin).unwrap();
     assert!(matches!(owed, Some(Waiting::Owed(ref receipt))
         if receipt.message_id == wake_watch.message_id
-        && receipt.outcome == crate::db::turns::TerminalOutcome::Failed));
+        && receipt.retained_reason.as_deref() == Some(reason)));
     drain(&pool, &handle, "claude", CHANNEL, None)
         .await
         .unwrap();
@@ -460,9 +461,9 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
     let receipt = lookup(&pool, "expired-origin", origin, &channels)
         .await
         .unwrap();
-    assert!(matches!(receipt, Some(InputResult::Terminal(receipt))
+    assert!(matches!(receipt, Some(InputResult::Retained(receipt))
         if receipt.turn_id == format!("discord:{CHANNEL}:{}", wake_watch.message_id)
-        && receipt.terminal_outcome == "failed"));
+        && receipt.retained_reason.as_deref() == Some(reason)));
     assert_eq!(
         handle
             .v2_admission_context(wake_watch, "expiry-auto".into())
