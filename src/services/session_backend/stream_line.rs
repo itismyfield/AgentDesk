@@ -432,27 +432,7 @@ pub fn parse_stream_message_with_state(
             None
         }
         "result" => {
-            let is_error = json
-                .get("is_error")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
-            if is_error {
-                let error_message = json
-                    .get("errors")
-                    .and_then(|value| value.as_array())
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|value| value.as_str())
-                            .collect::<Vec<_>>()
-                            .join("; ")
-                    })
-                    .or_else(|| {
-                        json.get("result")
-                            .and_then(|value| value.as_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| "Unknown error".to_string());
+            if let Some(error_message) = crate::domain::provider_error::claude_result_error(json) {
                 return Some(StreamMessage::Error {
                     message: error_message,
                     stdout: String::new(),
