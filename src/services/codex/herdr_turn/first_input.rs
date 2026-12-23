@@ -27,7 +27,7 @@ pub(super) fn submit(
     write(
         at,
         cancel,
-        turn.prompt,
+        (turn.prompt, turn.working_dir),
         || gate(&current_record(turn, runtime, nonce)?),
         || restore_pending(turn.pool, &turn.owner, runtime, nonce),
     )
@@ -56,6 +56,7 @@ pub(super) fn submit_owned(
         "expected_transcript":null,"binding_watermark":null});
     let (channel, cancel, nonce) = (turn.channel_id, turn.cancel.clone(), nonce.to_owned());
     let (pool, owner, runtime) = (turn.pool.clone(), turn.owner.clone(), Handle::current());
+    let working_dir = turn.working_dir.to_owned();
     crate::services::claude_tui::owner_input::run_herdr_hook(
         hook,
         lineage,
@@ -67,7 +68,7 @@ pub(super) fn submit_owned(
             let written = write(
                 at,
                 cancel.as_deref(),
-                &frame,
+                (&frame, &working_dir),
                 || Ok(target),
                 || restore_pending(&pool, &owner, &runtime, &nonce),
             )?;
@@ -124,7 +125,7 @@ fn read_pending(pool: &PgPool, owner: &HostedOwner, runtime: &Handle) -> HostedL
 fn write(
     (logical, channel, nonce): (&str, u64, &str),
     cancel: Option<&CancelToken>,
-    prompt: &str,
+    (prompt, working_dir): (&str, &str),
     target: impl FnOnce() -> Result<HerdrTarget, String>,
     restore: impl FnOnce() -> Result<(), String>,
 ) -> Result<Option<Submitted>, SubmissionError> {
@@ -151,7 +152,7 @@ fn write(
             })?,
     );
     let target = target()?;
-    let screen = composer_ready(&target, cancel, COMPOSER_READY_WAIT)
+    let screen = composer_ready(&target, cancel, COMPOSER_READY_WAIT, working_dir)
         .inspect_err(|reason| crate::services::claude_tui::owner_input::vetoed(reason))?;
     if owned {
         owned_admission(&screen)?;

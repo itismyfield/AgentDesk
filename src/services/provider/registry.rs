@@ -27,7 +27,6 @@ pub struct ProviderRegistryEntry {
     pub supports_restricted_tool_policy: bool,
     pub supports_tui_hosting: bool,
     pub system_prompt_transport: &'static str,
-    pub managed_tmux_backend: bool,
     pub auth: ProviderAuthSpec,
 }
 
@@ -50,7 +49,6 @@ impl ProviderRegistryEntry {
             supports_restricted_tool_policy: value.supports_restricted_tool_policy,
             supports_tui_hosting: value.supports_tui_hosting,
             system_prompt_transport: value.system_prompt_transport,
-            managed_tmux_backend: value.managed_tmux_backend,
             auth,
         }
     }

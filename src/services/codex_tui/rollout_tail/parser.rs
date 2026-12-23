@@ -113,6 +113,10 @@ impl RolloutRecordDecoder {
         let started = self.0.started_turn.as_ref().and_then(Option::as_deref);
         same_codex_turn(started, self.0.latest_turn.as_deref())
     }
+
+    pub fn names_started_turn(&self, payload: &Value) -> bool {
+        started_turn_named_by(&self.0, payload)
+    }
 }
 
 /// Detached terminal recovery uses the native parser and its existing fallback
@@ -517,9 +521,6 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
                 state.explicit_composer_ready_seen = true;
             }
             state.lifecycle_activity = true;
-            if let Some(tmux_session_name) = state.tmux_session_name.as_deref() {
-                crate::services::codex_tui::input::record_rollout_composer_ready(tmux_session_name);
-            }
             None
         }
         "task_started" => {

@@ -18,7 +18,6 @@ pub mod herdr {
     pub mod transport;
     pub mod wire;
 }
-mod consumer_guard;
 mod create;
 pub use create::HostCreate;
 #[cfg(any(test, feature = "test-support"))]
@@ -33,11 +32,9 @@ pub mod idle_workspaces;
 pub mod surface_policy;
 pub mod thread_host;
 pub mod thread_launch;
-#[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr_registry::HerdrRegistry;
 #[cfg(any(test, feature = "test-support"))]
 pub mod herdr_socket_rig_tests;
-pub mod legacy_collapse;
 pub mod model;
 pub mod operation_policy;
 mod pane_state;
@@ -62,7 +59,6 @@ pub(crate) use submit::HERDR_UNSENT;
 mod termination;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-mod tmux_host;
 pub mod traits;
 // Test seams: the Herdr internals the session-host tests reach from their upper-crate hosts.
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -92,7 +88,7 @@ pub use herdr::contract::ServerWitness;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr::model::HerdrEndpoint;
 pub use herdr::policy;
-pub use herdr_gate::legacy_return;
+pub use herdr_gate::retired_execution;
 #[cfg(any(test, feature = "test-support"))]
 pub use herdr_gate::shut_execution_for_test;
 pub use herdr_gate::{execution_closing, restore_execution_fence, try_notice_fence};
@@ -118,10 +114,7 @@ pub use model::{
     HostCapabilities, HostError, HostKey, HostKind, HostKindResolution, HostKindSource,
     HostLiveness, HostMutation, HostPresence, HostRefusal, HostSessionRef, HostedRuntimeLocator,
 };
-pub use pane_state::{
-    HostKindMarker, SessionPresence, marker_is_tmux, marker_refusal, read_host_kind_marker,
-    record_tmux_host_marker,
-};
+pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
 pub(crate) use process_host::ProcessHost;
 pub use resolve::{HostEvidence, HostWitness, SessionTargetEvidence, host_for, resolve_host_kind};
 pub(crate) use source_fence::session_temp_prefix;
@@ -134,19 +127,11 @@ pub use source_fence::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests};
-pub use submit::{
-    AuthorizedHostTarget, InputSource, KeyOutcome, PinnedInput, SubmitOutcome, SubmitPayload,
-};
-pub use tmux_host::{TmuxHost, input::BusyTarget, tmux_key_name};
+pub use submit::{AuthorizedHostTarget, InputSource, SubmitOutcome, SubmitPayload};
 pub use traits::InteractiveSessionHost;
 // Only the keyed teardown gate consumes the resolver and guard so far.
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use {
-    consumer_guard::{
-        AutomaticEffect, ChannelTeardown, ClearedHostSession, DeferReason, GuardRefusal,
-        GuardVerdict, PolicyProbe, StateChange, clear_legacy_session, guard_first_state_change,
-        probe_for_policy,
-    },
     resolve::{
         ResolvedSessionTarget, SessionTargetEvidenceSource, SessionTargetInput, TargetHost,
         TargetSource, UnknownHost, resolve_session_target,

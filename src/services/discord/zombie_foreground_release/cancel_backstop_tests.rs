@@ -8,7 +8,7 @@ use super::cancel_backstop_test_support as release_support;
 use super::{ZombieForegroundVerdict, release_zombie_foreground_turn};
 use crate::services::discord;
 use crate::services::discord::mailbox_finish::MailboxLookup;
-use crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture;
+use crate::services::discord::turn_finalizer::test_support::register_ended_process;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, SourceMessageQueuedGeneration, SourceMessageTextSegment,
@@ -46,7 +46,6 @@ fn preserved_queue_item(message: u64) -> Intervention {
 async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     let temp = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let _tmux = missing_tmux_fixture(&temp);
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(if cancelled_successor {
         6_016_142
@@ -57,14 +56,14 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     let actor = shared.mailbox(channel);
     let old_token = Arc::new(CancelToken::new());
     old_token.cancelled.store(true, Ordering::Relaxed);
-    old_token.bind_unmanaged_session_name("AgentDesk-claude-cancel-backstop-old");
+    register_ended_process(&old_token);
     assert!(
         actor
             .try_start_turn(old_token.clone(), UserId::new(7), MessageId::new(70))
             .await,
         "A must hold the actual mailbox actor"
     );
-    discord::increment_global_active(&shared, "cancel backstop fixture A");
+    discord::bot_runtime::increment_global_active(&shared, "cancel backstop fixture A");
     actor
         .replace_queue(
             vec![preserved_queue_item(channel.get() + 10)],
@@ -106,14 +105,14 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     next_token
         .cancelled
         .store(cancelled_successor, Ordering::Relaxed);
-    next_token.bind_unmanaged_session_name("AgentDesk-claude-cancel-backstop-next");
+    register_ended_process(&next_token);
     assert!(
         actor
             .try_start_turn(next_token.clone(), UserId::new(8), MessageId::new(80))
             .await,
         "the actor must actually admit successor B"
     );
-    discord::increment_global_active(&shared, "cancel backstop fixture B");
+    discord::bot_runtime::increment_global_active(&shared, "cancel backstop fixture B");
 
     let before = actor.snapshot().await;
     assert!(
@@ -181,7 +180,6 @@ async fn stale_cancel_probe_preserves_cancelled_successor() {
 async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
     let temp = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let _tmux = missing_tmux_fixture(&temp);
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests();
     let seed = discord::test_fixtures::v2_attempted_front;
@@ -195,7 +193,7 @@ async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
         let channel = ChannelId::new(channel);
         let token = Arc::new(CancelToken::new());
         token.cancelled.store(cancelled, Ordering::Relaxed);
-        token.bind_unmanaged_session_name(&format!("AgentDesk-claude-v2-depth-{channel}"));
+        register_ended_process(&token);
         let actor = shared.mailbox(channel);
         assert!(
             actor

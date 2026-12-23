@@ -5,7 +5,7 @@ use super::deferred_claim::LiveInflightProbe;
 use super::{
     ABORT_MARKER_TTL, AbortedAnchorMarker, MarkerDisposition, MarkerOrigin, ReactionApplierFn,
     ReactionDelivery, ReactionOp, decide_marker_disposition, delete, gc_expired_commit_tombstones,
-    load_all, post_abort_commit_tombstone, record, reload, try_claim_marker,
+    load_all, load_for_channel, post_abort_commit_tombstone, record, try_claim_marker,
 };
 pub async fn sweep_expired_with_applier<P: Into<LiveInflightProbe>>(
     provider: &str,
@@ -29,7 +29,10 @@ pub async fn sweep_expired_with_applier<P: Into<LiveInflightProbe>>(
         let Some(_claim) = try_claim_marker(&marker) else {
             continue; // the drain owns this marker right now
         };
-        let Some(mut marker) = reload(&marker) else {
+        let Some(mut marker) = load_for_channel(&marker.provider, marker.channel_id)
+            .into_iter()
+            .find(|fresh| fresh.anchor_message_id == marker.anchor_message_id)
+        else {
             continue; // drained while unclaimed
         };
         // codex r2 ordering: live-inflight read FIRST, tombstone 대조 SECOND.

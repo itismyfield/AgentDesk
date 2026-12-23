@@ -16,18 +16,6 @@ pub struct RelayObservedPromptInjectionDecision {
     pub local_only_control: Option<LocalOnlySlashControl>,
 }
 
-impl RelayObservedPromptInjectionDecision {
-    pub fn starts_external_turn_lifecycle(&self) -> bool {
-        !self.local_only_slash
-            && !self.injected_class.suppresses_user_turn_lifecycle()
-            && !self.injected_class.is_subagent_notification_event()
-    }
-}
-
-pub fn observed_prompt_starts_external_turn_lifecycle(prompt: &str) -> bool {
-    relay_observed_prompt_injected_prompt_decision(prompt).starts_external_turn_lifecycle()
-}
-
 /// Pure classification used before relay lease/ownership side effects.
 pub fn relay_observed_prompt_injected_prompt_decision(
     prompt: &str,

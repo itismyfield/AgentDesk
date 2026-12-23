@@ -1445,7 +1445,8 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
     let mut file = File::create(&source.transcript).unwrap();
     for row in [
         json!({"type":"session_meta","payload":{"id":source.session_id}}),
-        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}),
+        json!({"type":"event_msg","timestamp":"2026-12-05T03:00:00.250Z",
+            "payload":{"type":"task_started","turn_id":"one"}}),
     ] {
         writeln!(file, "{row}").unwrap();
     }
@@ -1456,6 +1457,9 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
     writeln!(file, "{prompt}").unwrap();
     let end = file.metadata().unwrap().len();
     for row in [
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one",
+            "item":{"type":"CommandExecution","id":"command"},
+            "started_at_ms":1_796_439_600_350_i64,"completed_at_ms":1_796_439_600_600_i64}}),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant",
             "phase":"final_answer","content":[{"type":"output_text","text":"codex answer"}]}}),
         json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}),
@@ -1600,8 +1604,8 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
         .await
         .unwrap();
     let saved = receipts(&pool, turn).await;
-    let answers = sqlx::query_scalar::<_, String>(
-        "SELECT assistant_message FROM session_transcripts WHERE turn_id = $1",
+    let answers = sqlx::query_as::<_, (String, Value)>(
+        "SELECT assistant_message, events_json->0 FROM session_transcripts WHERE turn_id = $1",
     )
     .bind(turn_id)
     .fetch_all(&pool)
@@ -1618,10 +1622,12 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     db.drop().await;
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].1.as_deref(), Some("completed"));
+    let span = json!({"kind":"task","tool_name":"CommandExecution","is_error":false,
+        "span_id":"command","offset_ms":100,"exec_ms":250});
     assert_eq!(
         (answers, selector),
         (
-            vec!["codex answer".to_owned()],
+            vec![("codex answer".to_owned(), span)],
             Some(source.session_id.clone())
         )
     );

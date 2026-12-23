@@ -111,7 +111,7 @@ pub(super) async fn refresh_session_panel_line_from_lifecycle(
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .and_then(super::super::tmux::session_panel_instance_key);
+        .and_then(session_panel_instance_key);
     #[cfg(not(unix))]
     let session_instance_key = Option::<String>::None;
     let channel_id_text = channel_id.get().to_string();
@@ -172,4 +172,39 @@ pub(super) async fn ensure_active_placeholder_card<G: TurnGateway + ?Sized>(
         .placeholder_controller
         .ensure_active(gateway, key, input)
         .await
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) fn session_panel_instance_key(
+    tmux_session_name: &str,
+) -> Option<String> {
+    let name = tmux_session_name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let nonce = crate::services::discord::execution_identity::read_spawn_nonce(name)?;
+    Some(format!("{name}#{nonce}"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::session_panel_instance_key;
+    use crate::services::tmux_common::spawn_markers::write_spawn_nonce;
+
+    #[test]
+    fn panel_instance_changes_when_the_same_logical_key_respawns() {
+        let root = tempfile::tempdir().unwrap();
+        let env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+        let name = format!("adk-panel-{}", uuid::Uuid::new_v4().simple());
+        assert_eq!(session_panel_instance_key(&name), None);
+        let first_nonce = write_spawn_nonce(&name).unwrap();
+        let first = session_panel_instance_key(&name);
+        assert_eq!(first, Some(format!("{name}#{first_nonce}")));
+        assert_eq!(first, session_panel_instance_key(&name));
+        let next_nonce = write_spawn_nonce(&name).unwrap();
+        let next = session_panel_instance_key(&name);
+        assert_eq!(next, Some(format!("{name}#{next_nonce}")));
+        assert_ne!(first, next);
+        drop(env);
+    }
 }

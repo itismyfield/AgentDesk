@@ -5,8 +5,8 @@
 #[path = "herdr_gate/root_replaced.rs"]
 pub(crate) mod root_replaced;
 
-#[path = "herdr_gate/legacy_return.rs"]
-pub mod legacy_return;
+#[path = "herdr_gate/retired_execution.rs"]
+pub mod retired_execution;
 
 #[cfg(unix)]
 #[path = "herdr_gate/hold_bound_capture.rs"]

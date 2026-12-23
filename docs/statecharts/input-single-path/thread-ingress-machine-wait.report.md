@@ -2,7 +2,7 @@
 
 기준 main `56fad66678`, lane before `df269ec14`. 코디네이터의 r2 결정에 따라 start 대기의 관측 출처만 Herdr exact reader로 교체한다. `owner_input.rs:723-748,795-820,887-901`이 non-person API/routine start의 관측·Watch·hold 소비자다. `held_watch.rs:121-158`은 같은 front/generation의 Ready만 wake하며 Unknown은 Keep한다. 다른 tmux/late 경로는 그대로다. 변경 전 전수표는 lane `report-impl-t1-r2.md`와 `logs/r2-wait-entrypoints-before.txt`에 고정했다.
 
-모델 값은 위 start/held_watch와 `claude_handoff.rs:442-484`의 exact Bound host, `busy/herdr.rs:210-258`의 Idle/Busy/Held 관측에서 가져온다. Unknown은 Held에 대응한다. 사람 입력은 기존 Busy 합류를 한 번 하며 machine의 native effect와 분리한다. 앞 own-turn의 terminal 뒤 source evidence가 따라잡는 건강한 reader와 fair owner/watch 실행을 가정한다. Unknown을 영구히 읽을 때 자동 시작한다는 보장이 아니며 unknown custody는 보존된다. 재시작 시에는 production watcher가 host/target을 새로 읽고 effect driver의 fresh reservation이 최종 검증한다.
+모델 값은 위 start/held_watch와 `claude_handoff.rs`의 exact Bound host, `busy/herdr.rs:210-258`의 Idle/Busy/Held 관측에서 가져온다. Unknown은 Held에 대응한다. 사람 입력은 기존 Busy 합류를 한 번 하며 machine의 native effect와 분리한다. 앞 own-turn의 terminal 뒤 source evidence가 따라잡는 건강한 reader와 fair owner/watch 실행을 가정한다. Unknown을 영구히 읽을 때 자동 시작한다는 보장이 아니며 unknown custody는 보존된다. 재시작 시에는 production watcher가 host/target을 새로 읽고 effect driver의 fresh reservation이 최종 검증한다.
 
 ## 수정 전/후
 

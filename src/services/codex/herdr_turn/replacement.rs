@@ -38,7 +38,7 @@ impl<'a> TurnSettings<'a> {
     }
 
     fn compare(&self, nonce: &str) -> Result<(), LaunchOptionsMismatch> {
-        evidence::judge_snapshot(self.logical, &self.snapshot, Some(nonce))
+        evidence::judge_snapshot(self.logical, &self.snapshot, nonce)
             .inspect_err(|why| why.log(self.logical, "Codex Herdr cannot reuse this execution"))
     }
 

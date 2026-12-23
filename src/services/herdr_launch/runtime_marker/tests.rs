@@ -1,6 +1,5 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
-use crate::services::platform::binary_resolver::runtime_command;
 use crate::services::session_host;
 
 const NONCE: &str = "11111111111111111111111111111111";
@@ -162,32 +161,6 @@ async fn i8069_foreign_legacy_fallback_keeps_canonical_runtime_too() {
     );
 }
 
-fn tmux(args: &[&str]) {
-    let output = runtime_command("tmux")
-        .unwrap()
-        .args(args)
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{args:?}: {output:?}");
-}
-
-#[tokio::test]
-async fn i8069_live_tui_marker_is_preserved_on_private_tmux() {
-    let rig = Rig::new();
-    let name = &rig.owner.logical_key;
-    let run = tmux;
-    run(&["-f", "/dev/null", "new-session", "-d", "-s", name, "cat"]);
-    assert_eq!(tmux::session_presence(name), SessionPresence::Present);
-    let result = clear_retired(&rig.retired()).await;
-    assert_eq!(tmux::session_presence(name), SessionPresence::Present);
-    // Only the fixture's TMUX_TMPDIR namespace is touched.
-    run(&["kill-session", "-t", &format!("={name}")]);
-    assert!(result.is_err());
-    assert_eq!(rig.runtime(), "codex_tui");
-}
-
 #[tokio::test]
 async fn i8069_fresh_claim_clears_before_provider_and_keeps_new_nonce() {
     let rig = Rig::new();
@@ -217,20 +190,4 @@ async fn late_old_nonce_cleanup_keeps_new_marker_and_admission() {
     assert!(clear_retired(&rig.retired()).await.is_err());
     assert_eq!(rig.runtime(), "claude_tui");
     assert!(dedupe::herdr_claim_admission(&logical, true).is_ok());
-}
-
-// A fresh Claude move leaves its tmux Claude running: neither the fresh claim nor a retired
-// cleanup removes the hint that tmux run still owns.
-#[tokio::test]
-async fn claude_fresh_move_keeping_tmux_is_unchanged() {
-    let rig = Rig::of("claude");
-    let name = rig.owner.logical_key.clone();
-    let fence = RuntimeHintFence::acquire(&name).unwrap();
-    clear_fresh(&rig.owner, NONCE, &fence).unwrap();
-    drop(fence);
-    assert_eq!(rig.runtime(), "claude_tui");
-    tmux(&["-f", "/dev/null", "new-session", "-d", "-s", &name, "cat"]);
-    let _refused = clear_retired(&rig.retired()).await;
-    tmux(&["kill-session", "-t", &format!("={name}")]);
-    assert_eq!(rig.runtime(), "claude_tui");
 }

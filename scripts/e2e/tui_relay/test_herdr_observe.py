@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from scripts.e2e.tests.herdr_support import HerdrCase, arguments, driver, health, herdr, row, status
-from tui_relay import herdr_restart, http_auth
+from tui_relay import health_readiness, herdr_restart, http_auth
 
 real_run_scenario = driver.run_scenario
 real_boot_clock = herdr_restart.boot_clock
@@ -366,7 +366,6 @@ class HerdrDegradedWaiver(unittest.TestCase):
         cases = (("agent mode", dict(plain, agent_mode="controlled"), {"required_agent_mode": "real_live"}, "fail"),
                  ("coverage", dict(plain, coverage_class="fixture"), {"required_coverage_class": "live"}, "fail"),
                  ("restart binding", dict(plain, steps=[{"restart_dcserver": {"target": "release"}}]), {}, "fail"),
-                 ("hard reset", plain, {"hard_reset_session_each": True}, "fail"),
                  ("destructive skip", dict(plain, destructive=True), {}, "skipped"),
                  ("destructive skip under required live", dict(plain, destructive=True), {"required_coverage_class": "live"}, "fail"),
                  ("destructive skip under required agent mode", dict(plain, destructive=True), {"required_agent_mode": "real_live"}, "fail"),
@@ -415,7 +414,7 @@ class HerdrDegradedWaiver(unittest.TestCase):
         for pattern in ("*", "", " * "):
             with self.subTest(pattern=pattern), self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
                 arguments("--herdr-allowed-degraded-reason", pattern)
-        argv = ["driver", "--cell", "claude-tui", "--channel-id", "41", "--herdr-allowed-degraded-reason", "tui_o:released*"]
+        argv = ["driver", "--cell", "claude-pipe", "--channel-id", "41", "--herdr-allowed-degraded-reason", "tui_o:released*"]
         with patch.object(sys, "argv", argv), self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()) as err:
             driver.parse_args()
         self.assertIn("only to Herdr cells", err.getvalue())
@@ -427,6 +426,54 @@ REFUSED = "세션을 초기화하지 못했어요: rotation_unsettled(59)"
 
 def bot(message_id, content, **extra):
     return {"id": str(message_id), "content": content, "author": {"id": "7", "bot": True}, **extra}
+
+
+class HerdrSharedSteps(HerdrCase):
+    def run_scenario(self, steps, assertions, detail):
+        scenario = dict(id="E-X", agent_mode="real_live", coverage_class="live", steps=steps, assertions=assertions)
+        with patch.object(driver, "_read_api_json", return_value=(200, detail)), \
+                patch.object(driver, "_read_health_detail", return_value=detail), \
+                patch.object(herdr.time, "sleep"), redirect_stdout(io.StringIO()):
+            return driver.run_scenario(scenario, args=self.args, client=self.client, run_id="test")
+
+    def test_a_restart_accepts_only_the_queue_its_scenario_declared(self):
+        reason = "provider:claude:pending_queue_depth:2"
+        declared = health_readiness.target_queue_allowance({"allowed_target_queue_depth": 2}, "claude")
+        for channel, allowed, accepted in (("41", declared, True), ("41", (), False), ("42", declared, False)):
+            detail = degraded([reason], mailboxes=[{"provider": "claude", "channel_id": channel, "queue_depth": 2}])
+            with self.subTest(channel=channel, allowed=allowed), \
+                    patch.object(driver, "_read_api_json", return_value=(200, detail)):
+                if accepted:
+                    observed = herdr.observe(driver, self.args, waivable=False, target_queue=allowed)
+                    self.assertEqual(observed["readiness"]["ignored_degraded_reasons"], [reason])
+                else:
+                    with self.assertRaisesRegex(driver.assertions.AssertionError, "readiness failed|not waived"):
+                        herdr.observe(driver, self.args, waivable=False, target_queue=allowed)
+
+    def test_a_held_turn_must_still_answer_this_runs_send(self):
+        self.client.send.return_value = {"id": "101"}
+        steps = [{"send_discord_prompt": "hold"},
+                 {"assert_turn_active": {"prompt_sends": [1], "marker_absent": "[DONE]"}}]
+        for active, status_, reason in ((101, "active", None), (999, "active", "is not one of"),
+                                        (None, "idle", "the held turn already ended")):
+            box = {"provider": "claude", "channel_id": "41", "agent_turn_status": status_,
+                   "has_cancel_token": status_ == "active", "active_user_message_id": active}
+            with self.subTest(active=active):
+                result = self.run_scenario(steps, [], {**health(), "mailboxes": [box]})
+                self.assertEqual(result["status"], "fail" if reason else "pass", result)
+                self.assertIn(reason or "", result["reason"] or "")
+
+    def test_autonomous_turn_evidence_reads_the_herdr_channel(self):
+        spec = {"autonomous_background_turn": {"armed_marker": "[ARMED]", "auto_marker": "[AUTO]"}}
+        for provider, passed in (("claude", True), ("codex", False)):
+            binding = {"provider": provider, "transcript_path": "/fixture.jsonl"}
+            with self.subTest(provider=provider), \
+                    patch.object(driver.source_compare, "resolve_binding", return_value=binding) as resolve, \
+                    patch.object(driver.source_compare, "autonomous_background_turn", return_value={"task_id": "task-1"}):
+                result = self.run_scenario([], [spec], health())
+                resolve.assert_called_once_with(self.args.base_url, channel_id="41", transcript_root=None)
+                self.assertEqual(result["status"], "pass" if passed else "fail", result)
+                self.assertEqual("autonomous_background_turn" in result, passed)
 
 
 class HerdrProviderHold(unittest.TestCase):
@@ -567,7 +614,7 @@ class HerdrTextClear(unittest.TestCase):
                  {"send_discord_prompt": "!clear"}, {"wait_for_raw_discord_text": CLEARED, "timeout_s": 20},
                  {"send_discord_prompt": "Reply with [E2E:AFTER]"}, {"wait_for_discord_text": "[E2E:AFTER]"}]
         self.client.fetch_messages.side_effect = [*before, *fetches] + [list(fetches[-1])] * 20 if fetches else [*before] + [[]] * 20
-        scenario = dict(id="E-50", agent_mode="real_live", coverage_class="live", steps=steps, assertions=[])
+        scenario = dict(id="clear-ack-fixture", agent_mode="real_live", coverage_class="live", steps=steps, assertions=[])
         with redirect_stdout(io.StringIO()):
             return driver.run_scenario(scenario, args=self.args, client=self.client, run_id="test")
 
@@ -710,65 +757,13 @@ class HerdrTextClear(unittest.TestCase):
                 self.assertNotIn(f'"{prefix}', source)
 
 
-def pane(pane_id, cwd, agent="claude"):
-    return {"pane_id": pane_id, "cwd": cwd, **({"agent": agent} if agent else {})}
-
-
-class HerdrLocalKeys(unittest.TestCase):
-    """Scenario keys typed into a Herdr-hosted cell reach exactly one agent pane, or none at all."""
-
-    WORKSPACE = "/Users/u/.adk/release/workspaces/adk-claude-tui-2-e2e"
-
-    def send(self, panes, keys):
-        calls = []
-
-        def run(argv, **_):
-            calls.append(argv)
-            return Namespace(stdout=json.dumps({"result": {"panes": panes}}) if argv[2] == "list" else "")
-        try:
-            return herdr.send_key_sequence(keys, agent_workspace="adk-claude-tui-2-e2e", agent="claude",
-                                           herdr_bin="herdr", run=run), calls
-        except driver.assertions.AssertionError as error:
-            return error, calls
-
-    def test_text_and_keys_go_to_the_agent_pane(self):
-        panes = [pane("w6:p1", self.WORKSPACE, agent=None), pane("w7:p1", self.WORKSPACE + "-other"),
-                 pane("w1A:p1", self.WORKSPACE + "/")]
-        result, calls = self.send(panes, ["/model default", "C-m"])
-        self.assertEqual(calls, [["herdr", "pane", "list"],
-                                 ["herdr", "pane", "send-text", "w1A:p1", "/model default"],
-                                 ["herdr", "pane", "send-keys", "w1A:p1", "enter"]])
-        self.assertEqual((result["pane"], result["count"]), ("w1A:p1", 2))
-
-    def test_missing_ambiguous_pane_or_unmapped_key_writes_nothing(self):
-        two = [pane("w1A:p1", self.WORKSPACE), pane("w1B:p1", self.WORKSPACE)]
-        for label, panes, keys, reason in (
-                ("no agent pane", [pane("w6:p1", self.WORKSPACE, agent=None)], ["x", "C-m"], "missing or ambiguous"),
-                ("codex pane only", [pane("w6:p1", self.WORKSPACE, agent="codex")], ["x", "C-m"], "missing or ambiguous"),
-                ("two agent panes", two, ["x", "C-m"], "missing or ambiguous"),
-                ("unmapped tmux key", two[:1], ["x", "C-z"], "has no Herdr mapping")):
-            with self.subTest(label=label):
-                error, calls = self.send(panes, keys)
-                self.assertIsInstance(error, driver.assertions.AssertionError)
-                self.assertIn(reason, str(error))
-                self.assertEqual(calls, [["herdr", "pane", "list"]])
-
-    def test_text_with_control_characters_writes_nothing(self):
-        for text in ("\x03", "x\r/model default", "\x1b", "\x00", "\x7f"):
-            with self.subTest(text=repr(text)):
-                error, calls = self.send([pane("w1A:p1", self.WORKSPACE)], ["ok", text, "C-m"])
-                self.assertIsInstance(error, driver.assertions.AssertionError)
-                self.assertIn("control character", str(error))
-                self.assertEqual(calls, [["herdr", "pane", "list"]])
-
-
 class RestartObserveOnly(unittest.TestCase):
     def setUp(self):
         self.temp = self.enterContext(tempfile.TemporaryDirectory())
         self.mark = Path(self.temp) / "mark.json"
         self.lease_dir = Path(self.temp) / "leases"
         self.lease_dir.mkdir()
-        self.lease_file = self.lease_dir / "agentdesk-e2e-relay.claude-tui.lease"
+        self.lease_file = self.lease_dir / "agentdesk-e2e-relay.claude-herdr.lease"
         self.enterContext(patch.object(driver.lease, "DEFAULT_LEASE_DIR", self.lease_dir))
         self.args = arguments("--herdr-restart-observe-only", "mark", "--herdr-restart-mark", str(self.mark), "--output", self.temp)
         self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("offline only")))
@@ -1004,11 +999,11 @@ class RestartObserveOnly(unittest.TestCase):
     @patch.object(time, "time", return_value=1001)
     def test_held_cell_lease_refuses_before_observation_or_client(self, _clock):
         self.marked()
-        self.lease_file.write_text("claude-tui-other|1000\n")
+        self.lease_file.write_text("claude-herdr-other|1000\n")
         self.http.reset_mock()
         self.assert_refused("existing lease")
         self.http.assert_not_called()
-        self.assertTrue(self.lease_file.read_text().startswith("claude-tui-other|"))
+        self.assertTrue(self.lease_file.read_text().startswith("claude-herdr-other|"))
 
     def test_missing_broken_mark_and_discontinuity_block_followup(self):
         for content in (None, "{broken", "{}"):

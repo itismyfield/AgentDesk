@@ -3,6 +3,7 @@
 import importlib
 import sys
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -68,24 +69,28 @@ class ToolCardRelayTests(unittest.TestCase):
         assertions.no_resume_prompt_chrome(window)
 
     def test_runner_wait_ignores_card_markers_until_the_actual_body(self):
-        for author in (None, "999"):
+        provider = assertions.provider_bot_id("claude")
+        for relay_author, author in ({}, "999"), ({"relay_author": "provider"}, provider):
             with self.subTest(author=author):
-                card = message(f"-# ▸ Bash  echo {self.MARKER}  ✓")
-                body = message(self.MARKER, "2")
+                card = message(f"-# ▸ Bash  echo {self.MARKER}  ✓", "101", author)
+                pages = [[card]] * 6 + [[card, message(self.MARKER, "102", author)]]
                 client = Mock(base_url="http://unused.invalid")
-                client.fetch_messages.side_effect = [[card], [card, body]]
+                client.send_control.return_value = {"id": "100"}
+                client.fetch_messages.side_effect = lambda *_a, **_k: pages.pop(0) if len(pages) > 1 else pages[0]
+                client.wait_for_message = driver.discord.DiscordClient.wait_for_message.__get__(client)
                 clock = [0.0]
                 def sleep(seconds):
                     clock[0] += seconds
+                scenario = {"id": "tool-card", "agent_mode": "none", "coverage_class": "fixture",
+                            "steps": [{"wait_for_discord_text": self.MARKER, "timeout_s": 60, **relay_author}],
+                            "assertions": [{"text_present": self.MARKER}, {"no_duplicate_marker": self.MARKER}]}
                 with patch.object(driver.time, "monotonic", side_effect=lambda: clock[0]), \
                      patch.object(driver.time, "sleep", side_effect=sleep), \
-                     patch.object(driver, "_raise_if_tui_prompt_stuck_while_idle"):
-                    found, observed = driver.wait_for_discord_text_with_tui_idle_draft_guard(
-                        client=client, channel_id="99", cell="claude-tui", after_id="0",
-                        needle=self.MARKER, prompt=None, thread_channel_id=None,
-                        timeout_s=15.0, debug_label="tool card", author_id=author)
-                self.assertEqual(found, body)
-                self.assertEqual(observed, [card, body])
+                     patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}):
+                    record = driver.run_one_cell(
+                        scenario=scenario, cell="claude-pipe", channel_id="99", client=client, run_id="run",
+                        dry_run=False, args=Namespace(queue_runtime_root="/offline-denied", final_refetches=1))
+                self.assertTrue(all(item["passed"] for item in record["assertions"]))
 
 
 if __name__ == "__main__":

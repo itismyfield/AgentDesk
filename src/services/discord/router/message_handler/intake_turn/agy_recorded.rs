@@ -1286,7 +1286,7 @@ mod tests {
             .await;
             if let Some(source) = &source {
                 let receipt: crate::db::turns::OriginReceipt = sqlx::query_as(
-                    "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at FROM turns WHERE turn_id=$1",
+                    "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM turns WHERE turn_id=$1",
                 )
                 .bind(&turn_id)
                 .fetch_one(&pool)

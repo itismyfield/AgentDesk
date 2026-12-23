@@ -6,7 +6,7 @@
 
 | 경계 | 구현 |
 | --- | --- |
-| tmux 새 실행 및 정리 | `claude/tui_session_launch/first_writer_end.rs`가 nonce 표지를 읽을 수 있을 때 종료 증거를 보관한다. 기존 `TmuxHost`가 세션 부재, pane liveness 및 PID를 관측한다. kill 경로는 옛 PID와 프로세스 그룹의 종료도 확인한다. |
+| tmux 새 실행 및 정리 | [T3 이전 first writer end](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/tui_session_launch/first_writer_end.rs)가 nonce 표지를 읽을 수 있을 때 종료 증거를 보관한다. 기존 `TmuxHost`가 세션 부재, pane liveness 및 PID를 관측한다. kill 경로는 옛 PID와 프로세스 그룹의 종료도 확인한다. |
 | `!clear` | `tui_o/store/clear_end.rs`가 기존 `confirmed_clear` 증거와 별도 파일의 launch 종료 증거를 첫 채택에 제공한다. |
 | 부팅과 실행 교체 | `tui_o/writer/late_adopt/claude/first_successor.rs`가 선행 종료와 후계의 고유 바인딩을 대조한다. 기존 채택 경로에서 건너뛴 후계에 적용한다. |
 | 스레드 | `tui_o/writer/late_adopt/claude.rs`의 보호된 자식 스레드가 별도 진입 경로를 사용한다. |
@@ -15,4 +15,4 @@
 
 `WriterClaudeFirstBefore.cfg`는 `LateClaudeEligibleCommits` 위반을 기대한다. `WriterClaudeFirstAfter.cfg`는 첫 출력 전 자격이 유지될 때의 진행, 단일 커밋, 기존 저장소와 미결 출력의 보호를 검사한다. 기대 결과는 `../expected/tui-o-writer/WriterAdoption.tsv`에 등록한다. 이전의 Legacy 대기를 모델 상태에 남기지 않고 Before 변형에서만 같은 진행 실패를 재현한다.
 
-`late_claude_first_output_after_failed_first_session`은 운영 teardown과 바인딩 기록 API로 writer 시작 전후의 실행 교체를 재현한다. 후계 전사가 offset 0에서 열리고 첫 본문이 한 번 게시되는지, 선행 출력이 미결이면 채택을 보류하는지 검사한다.
+`late_claude_first_output_after_failed_first_session`은 `confirmed_clear` 종료 기록과 바인딩 기록 API로 writer 시작 전후의 실행 교체를 재현한다. 후계 전사가 offset 0에서 열리고 첫 본문이 한 번 게시되는지, 선행 출력이 미결이면 채택을 보류하는지 검사한다.

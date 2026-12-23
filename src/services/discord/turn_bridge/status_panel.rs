@@ -43,7 +43,7 @@ pub(super) async fn complete_status_panel_v2<G: TurnGateway + ?Sized>(
     }
     complete_status_panel_v2_on_surface(
         shared,
-        StatusPanelSurface::Gateway(shared, gateway),
+        StatusPanelSurface(shared, gateway),
         channel_id,
         status_panel_msg_id,
         provider,
@@ -135,65 +135,20 @@ fn status_panel_wip_inflight_for_completion<'a>(
     .map(StatusPanelWipInflight::Loaded)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn complete_status_panel_v2_with_http(
-    shared: &std::sync::Arc<SharedData>,
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    status_panel_msg_id: Option<MessageId>,
-    provider: &ProviderKind,
-    started_at_unix: i64,
-    last_status_panel_text: &mut String,
-    background: bool,
-    background_agent_pending: bool,
-    source: &'static str,
-    expected_inflight: (Option<u64>, Option<&super::super::InflightTurnState>),
-) -> bool {
-    complete_status_panel_v2_on_surface(
-        shared,
-        StatusPanelSurface::<dyn TurnGateway>::Http(shared, http),
-        channel_id,
-        status_panel_msg_id,
-        provider,
-        started_at_unix,
-        last_status_panel_text,
-        background,
-        background_agent_pending,
-        source,
-        expected_inflight,
-    )
-    .await
-}
-
-// Only transport selection differs; completion and ledger bookkeeping share one body.
-enum StatusPanelSurface<'a, G: TurnGateway + ?Sized> {
-    Gateway(&'a SharedData, &'a G),
-    Http(&'a std::sync::Arc<SharedData>, &'a serenity::Http),
-}
+struct StatusPanelSurface<'a, G: TurnGateway + ?Sized>(&'a SharedData, &'a G);
 
 impl<G: TurnGateway + ?Sized> StatusPanelSurface<'_, G> {
-    async fn wait(&self, channel_id: ChannelId) {
-        if let Self::Http(shared, _) = self {
-            rate_limit_wait(shared, channel_id).await;
-        }
-    }
-
     async fn edit(&self, channel_id: ChannelId, id: MessageId, text: &str) -> Result<(), String> {
-        match self {
-            Self::Gateway(_, gateway) if gateway.can_deliver_directly() => {
-                TurnGateway::edit_message(*gateway, channel_id, id, text).await
-            }
-            Self::Gateway(shared, _) => match shared.serenity_http_or_token_fallback() {
-                Some(http) => super::http::edit_channel_message(&http, channel_id, id, text)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string()),
-                None => Err("no Discord HTTP available for status-panel-v2 completion edit".into()),
-            },
-            Self::Http(_, http) => super::http::edit_channel_message(http, channel_id, id, text)
+        let Self(shared, gateway) = self;
+        if gateway.can_deliver_directly() {
+            return TurnGateway::edit_message(*gateway, channel_id, id, text).await;
+        }
+        match shared.serenity_http_or_token_fallback() {
+            Some(http) => super::http::edit_channel_message(&http, channel_id, id, text)
                 .await
                 .map(|_| ())
                 .map_err(|error| error.to_string()),
+            None => Err("no Discord HTTP available for status-panel-v2 completion edit".into()),
         }
     }
 }
@@ -241,12 +196,8 @@ async fn complete_status_panel_v2_on_surface<G: TurnGateway + ?Sized>(
         status_panel_completion_action(status_panel_msg_id, last_status_panel_text, &panel_text);
     let send_fallback = match action {
         StatusPanelCompletionAction::AlreadyCommitted => false,
-        StatusPanelCompletionAction::SendFallback => {
-            surface.wait(channel_id).await;
-            true
-        }
+        StatusPanelCompletionAction::SendFallback => true,
         StatusPanelCompletionAction::Edit(id) => {
-            surface.wait(channel_id).await;
             match surface.edit(channel_id, id, &panel_text).await {
                 Ok(()) => false,
                 Err(error)

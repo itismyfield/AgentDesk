@@ -29,4 +29,4 @@ agentdesk discord read "${RELAY_CHANNEL_ID:?}" --limit 20
 
 보고: 발생 시각과 범위, 최초 실패 단계 또는 미확인 사유, 가린 근거 1~3줄, 재현 여부와 다음 조치.
 
-저장소 대조: `src/server/routes/domains/runtime.rs`, `src/server/routes/queue_api.rs`, `src/services/discord/health/snapshot.rs`, `src/services/discord/relay_health.rs`, `src/services/discord/tmux_watcher.rs`, `src/services/discord/response_sanitizer.rs`, `src/services/discord/outbound/delivery_record.rs`, `src/cli/args.rs`.
+저장소 대조: `src/server/routes/domains/runtime.rs`, `src/server/routes/queue_api.rs`, `src/services/discord/health/snapshot.rs`, `src/services/discord/relay_health.rs`, [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs), `src/services/discord/response_sanitizer.rs`, `src/services/discord/outbound/delivery_record.rs`, `src/cli/args.rs`.

@@ -7,9 +7,9 @@ turn owner.
 
 | Transition | Production entry point |
 | --- | --- |
-| Read | [Post-terminal poll](../../../src/services/discord/tmux_watcher/loop_poll_prologue.rs) captures the source revision and execution witness before opening the transcript. The [stream collector](../../../src/services/discord/tmux_watcher/turn_stream_collector.rs) carries that evidence forward for matching reads while the turn remains open and the pause epoch stays current. |
+| Read | [Post-terminal poll](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/loop_poll_prologue.rs) captures the source revision and execution witness before opening the transcript. The [stream collector](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_stream_collector.rs) carries that evidence forward for matching reads while the turn remains open and the pause epoch stays current. |
 | Observe | [Claude activity](../../../src/services/claude_tui/activity/mod.rs) identifies the active turn, verified source and overlapping read. A source replacement, new turn, terminal record or expired lease can invalidate the observation. |
-| Recovery lease | [Watcher recovery](../../../src/services/discord/tmux_watcher/liveness/claude_reacquire.rs) acquires the channel transition lease, admits the relay reset incarnation and enters the live-bridge recovery fence. |
+| Recovery lease | [Watcher recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/liveness/claude_reacquire.rs) acquires the channel transition lease, admits the relay reset incarnation and enters the live-bridge recovery fence. |
 | Publish | [Inflight save](../../../src/services/discord/inflight/save_store.rs) checks absence and revalidates the observation under the sidecar lock before publishing the row. A native transcript append can occur independently of AgentDesk locks. |
 
 [WatcherReacquire.cfg](WatcherReacquire.cfg) checks that a watcher write has

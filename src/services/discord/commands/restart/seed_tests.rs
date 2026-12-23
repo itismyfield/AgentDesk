@@ -53,7 +53,6 @@ async fn busy_seed_retries_once_then_reports_busy() {
             let response = build_restart_response(
                 &ProviderKind::Claude,
                 &RestartAction::NoActiveSession,
-                None,
                 &status,
             );
             assert!(

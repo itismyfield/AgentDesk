@@ -46,8 +46,14 @@ async fn session_hosts_hot_reload_keeps_probes_on_boot_hosting_until_restart_pg(
         ReloadOutcome::Applied { .. }
     ));
     let idle = observed(Activity::Idle, "no_session");
-    let local = (idle, Some(Scope::LocalInventory));
-    let nameless = (idle, Some(Scope::LocalNameless));
+    let local = (
+        observed(Activity::Unknown, "session_identity_unresolved"),
+        Some(Scope::Hold("host_unconfigured")),
+    );
+    let nameless = (
+        observed(Activity::Unknown, "session_identity_unresolved"),
+        Some(Scope::Hold("current_unresolved")),
+    );
     assert_eq!(probe(&rig, ProviderKind::Claude, id).await, local);
     assert_eq!(probe(&rig, ProviderKind::Codex, other).await, nameless);
     // First the sibling moves, then this channel; neither reaches a probe before restart.

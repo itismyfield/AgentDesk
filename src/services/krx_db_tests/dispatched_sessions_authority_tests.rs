@@ -1,5 +1,5 @@
 use crate::db::dispatched_sessions::selector_cleanup_tests::{
-    TestPostgresDb, assert_cleanup_preserved_selectors, seed_session_with_selectors,
+    TestPostgresDb, seed_session_with_selectors, session_state,
 };
 use crate::db::dispatched_sessions::termination::disconnect_session_pg;
 
@@ -12,7 +12,11 @@ async fn disconnect_session_and_prepare_retry_pg_preserves_provider_selectors() 
     seed_session_with_selectors(&pool, session_key, "idle", Some("dispatch-1841")).await;
 
     disconnect_session_pg(&pool, session_key).await.unwrap(); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-    assert_cleanup_preserved_selectors(&pool, session_key).await;
+    let (status, active, claude, raw) = session_state(&pool, session_key).await;
+    assert_eq!(status, "disconnected");
+    assert_eq!(active, None);
+    assert_eq!(claude.as_deref(), Some("claude-selector-1841"));
+    assert_eq!(raw.as_deref(), Some("raw-selector-1841"));
 
     pool.close().await;
     pg_db.drop().await;

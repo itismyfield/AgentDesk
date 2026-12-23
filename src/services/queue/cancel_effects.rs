@@ -502,7 +502,7 @@ async fn record_drop(
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        match commit_drop(pool, &receipt).await {
+        match commit_drop(pool, &receipt, owed.retained_reason.as_deref()).await {
             Ok(()) => return true,
             Err(error) => tracing::warn!(%error, turn_id, "dropped input receipt not committed"),
         }
@@ -515,14 +515,15 @@ async fn record_drop(
 async fn commit_drop(
     pool: &sqlx::PgPool,
     receipt: &crate::db::turns::TurnReceipt<'_>,
+    retained_reason: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     if receipt.provider == "antigravity" {
         adk_runtime::services::agy_acp::steering::input_fence(&mut tx, receipt.channel_id).await?;
     }
     let sql = "INSERT INTO turns (turn_id, channel_id, provider, started_at, finished_at,
-                   consumed_origin_ids, terminal_outcome, terminal_confirmed_at)
-               SELECT $1, $2, $3, $4, $4, kept.origins, $6, $4
+                   consumed_origin_ids, terminal_outcome, terminal_confirmed_at, retained_reason)
+               SELECT $1, $2, $3, $4, $4, kept.origins, $6, $4, $7
                FROM (SELECT ARRAY(
                    SELECT DISTINCT source FROM unnest($5::TEXT[]) AS source
                     WHERE $3 <> 'antigravity' OR (NOT EXISTS (
@@ -561,6 +562,8 @@ async fn commit_drop(
                        THEN NULL ELSE turns.session_id END,
                    duration_ms = CASE WHEN turns.terminal_outcome IS NULL
                        THEN NULL ELSE turns.duration_ms END,
+                   retained_reason = CASE WHEN turns.terminal_outcome IS NULL
+                       THEN EXCLUDED.retained_reason ELSE turns.retained_reason END,
                    terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
                    terminal_confirmed_at =
                        COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)";
@@ -571,6 +574,7 @@ async fn commit_drop(
         .bind(receipt.confirmed_at)
         .bind(receipt.consumed_origin_ids)
         .bind(receipt.outcome.as_str())
+        .bind(retained_reason)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -582,5 +586,5 @@ pub async fn commit_drop_for_test(
     pool: &sqlx::PgPool,
     receipt: &crate::db::turns::TurnReceipt<'_>,
 ) -> Result<(), sqlx::Error> {
-    commit_drop(pool, receipt).await
+    commit_drop(pool, receipt, None).await
 }
