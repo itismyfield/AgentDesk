@@ -550,7 +550,7 @@ Claude binary: `/Users/example/.local/share/claude-stable/claude`, SHA256 `a9d23
 | effort save | discord/commands/config/provider_settings.rs:285-311 | Claude local tmux만, candidate try_save 후 relaunch pending |
 | fast save | discord/commands/config/provider_settings.rs:314-375 | provider별 pending key, candidate try_save 후 overrides |
 | settings 구조 | discord/bot_settings_state.rs:28-30,59-60 | channel_relaunch_pending set + channel_effort_levels map |
-| effort restore | discord/settings/read.rs:127-138,308-309 | 저장 string을 복원(읽기 시 whitelist와 구분됨) |
+| effort restore | discord/settings/read.rs의 `legacy_bot_settings_entry`·`bot_settings_from_entries` | 저장 string을 복원(읽기 시 whitelist와 구분됨) |
 | effort persist | discord/settings/write.rs:461-471 | pending + effort를 같은 저장면에서 직렬화 |
 | boot | discord/runtime_bootstrap.rs:215-216,273 | load_bot_settings→shared bot_settings |
 | audit 보존 | discord_config_audit/bot_settings.rs:59-60,93-104; legacy_bot.rs:113-130 | legacy pending/effort를 이관·보존 |

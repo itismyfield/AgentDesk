@@ -113,7 +113,7 @@ Notify로 DISPATCH 입력과 자기 public thread 생성을 수행한다. 새 Dr
 프로필의 세 author ID는 Claude·Codex·Driver(Notify)이며 Announce는 별도의 네 번째 credential identity다.
 
 근거: `src/config.rs:241`의 bot provider는 단일 값이고,
-`src/services/discord/settings/read.rs:339`는 token으로 launch configs를 중복 제거한다.
+`src/services/discord/settings/read.rs`의 `bot_launch_configs`는 token으로 launch configs를 중복 제거한다.
 `src/services/discord/runtime_bootstrap.rs:215`가 settings provider를 고정하며,
 `src/services/discord/router/message_handler/intake_turn.rs:208`의 일반 턴은 이 provider를 사용한다.
 역할의 cross-provider dispatch만으로 모든 정규 경로를 대체할 수 없고,
