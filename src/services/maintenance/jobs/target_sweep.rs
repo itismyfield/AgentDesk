@@ -1,5 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::process::{Output, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::services::process::{configure_child_process_group, kill_pid_tree};
+use tokio::io::AsyncReadExt;
 
 use anyhow::Result;
 
@@ -57,6 +61,8 @@ pub async fn run(config: Config) -> Result<()> {
     Ok(())
 }
 pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
+    let timeout = Duration::from_secs(if cfg!(test) { 1 } else { 300 });
+    let deadline = tokio::time::Instant::now() + timeout;
     let target_dir = config.workspace_root.join("target");
     let disk_threshold_bytes = config.disk_threshold_bytes;
     let dry_run = config.dry_run;
@@ -102,13 +108,51 @@ pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
         "cargo sweep child started"
     );
     let started = Instant::now();
-    let output = tokio::process::Command::new("cargo")
+    let mut command = tokio::process::Command::new("cargo");
+    configure_child_process_group(command.as_std_mut());
+    command
         .arg("sweep")
         .arg("--time")
         .arg(config.sweep_time_days.to_string())
         .current_dir(&config.workspace_root)
-        .output()
-        .await;
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output: std::io::Result<Output> = async {
+        let mut child = command.spawn()?;
+        let mut out = child.stdout.take().expect("piped cargo stdout");
+        let mut err = child.stderr.take().expect("piped cargo stderr");
+        let collect = async {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            tokio::try_join!(out.read_to_end(&mut stdout), err.read_to_end(&mut stderr))?;
+            let status = child.wait().await?;
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        };
+        match tokio::time::timeout_at(deadline, collect).await {
+            Ok(result) => result,
+            Err(_) => {
+                let mut child = tokio::task::spawn_blocking(move || {
+                    if let Some(pid) = child.id() {
+                        kill_pid_tree(pid);
+                    }
+                    child
+                })
+                .await?;
+                child.kill().await?;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("cargo sweep timed out after {timeout:?}"),
+                ))
+            }
+        }
+    }
+    .await;
     let elapsed_ms = started.elapsed().as_millis();
     match &output {
         Ok(output) => tracing::info!(
@@ -317,6 +361,23 @@ mod tests {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{name}: {stdout}\n{stderr}");
         assert!(stdout.contains("1 passed; 0 failed"), "{stdout}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_timeout_reaps_cargo_before_returning() {
+        use crate::services::process::{ProcessGroupProbe, process_group_probe, process_is_alive};
+
+        let start = Instant::now();
+        with_fake_cargo_sweep("echo $$ > cargo.pid\nexec /bin/sleep 5", |result| {
+            let pid = std::fs::read_to_string("cargo.pid").unwrap();
+            let pid = pid.trim().parse().unwrap();
+            assert_eq!(process_group_probe(pid), ProcessGroupProbe::Gone);
+            assert!(!process_is_alive(pid));
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            assert!(result.unwrap_err().to_string().contains("timed out"));
+        })
+        .await;
     }
 
     #[cfg(unix)]
