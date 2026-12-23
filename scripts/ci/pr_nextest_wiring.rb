@@ -146,9 +146,35 @@ module PrNextestWiring
     errors << "CI PR must run fake E2E on Rust changes" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "test" => "208592d616cff5593cf725f33e332ce0eb582e03eb4661b32e807dd6a79bbf16",
+      "test" => "ade1a18a802f82d00d2b6880b83af5e1f3ca4dfa0c161b84db08dc5d2713b359",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
+  end
+
+  SHARED_SCCACHE = {
+    "name" => "Enable remote sccache on exact archive hit",
+    "if" => "steps.cargo_cache.outputs.cache-hit == 'true' && env.RUSTC_WRAPPER == 'sccache'",
+    "run" => 'echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"',
+  }.freeze
+
+  def self.check_shared_sccache(main, pr, fake, errors)
+    [main, fake].each do |workflow|
+      mode = "${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'READ_WRITE' || 'READ_ONLY' }}"
+      errors << "only main may write remote sccache" unless workflow.dig("env", "SCCACHE_GHA_RW_MODE") == mode
+    end
+    [[main, %w[scripts test_non_lib]], [pr, %w[scripts test_non_lib]], [fake, %w[test]]].each do |workflow, ids|
+      ids.each do |id|
+        job = workflow.fetch("jobs", {}).fetch(id, {})
+        steps = Array(job["steps"])
+        index = steps.index { |step| step["id"] == "cargo_cache" && pinned_action?(step["uses"], "Swatinem/rust-cache") &&
+          step.dig("with", "shared-key") == "cargo-target-debug0-v1" && step.dig("with", "cmd-format") == "env -u RUSTC_WRAPPER {0}" }
+        writes = steps.grep(Hash).select { |step| step.to_s.match?(/SCCACHE_GHA_(?:ENABLED|RW_MODE)/) }
+        overrides = job.fetch("env", {}).keys & %w[SCCACHE_GHA_ENABLED SCCACHE_GHA_RW_MODE]
+        unless index && steps[index + 1] == SHARED_SCCACHE && writes == [SHARED_SCCACHE] && overrides.empty? && !workflow.dig("env", "SCCACHE_GHA_ENABLED")
+          errors << "job #{id} must enable remote sccache only on the exact shared archive hit with a working wrapper"
+        end
+      end
+    end
   end
 
   def self.proof_upload(upload_action)
