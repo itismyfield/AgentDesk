@@ -1507,7 +1507,7 @@ pub(super) fn bind_route(
         }
         SourceRoute {
             serial: 1,
-            floor: binding.start,
+            floor: 0,
             binding,
             from: None,
             release: None,
