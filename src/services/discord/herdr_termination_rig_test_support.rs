@@ -80,6 +80,7 @@ pub(super) fn stored(server: &Server, state: HostedState) -> HostedExecution {
         runtime_root: "test".into(),
     };
     HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state,
         execution_nonce: NONCE.into(),

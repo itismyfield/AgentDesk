@@ -1,0 +1,14 @@
+stateDiagram-v2
+    [*] --> Unbound
+    Unbound --> Connected: Adopt, all checks and one commit
+    Unbound --> Unbound: Refused with a reason
+    Connected --> Hold: Server unreachable or node restart
+    Hold --> Connected: Same server and process proven again
+    Connected --> Closing: Unbind, moved conversation or proven exit
+    Hold --> Closing: Proven exit
+    Closing --> Connected: Output not settled, input reopened
+    Closing --> Retired: Output drained, one transaction and a notice
+    Hold --> Retired: Forced offline unbind
+    Connected --> Retired: Forced offline unbind
+    Retired --> Retired: New input refused, nothing launched
+    Retired --> [*]

@@ -281,7 +281,7 @@ async fn t7638_a_pane_reads_as_ended_across_a_reboot_only_on_a_replacing_server(
     };
     let end = || async {
         let target = herdr_endpoints().target(&record).unwrap();
-        execution_end(target, record.clone()).await
+        execution_end(target, (*record).clone()).await
     };
     let replaced = poll_within(
         async || match end().await {
