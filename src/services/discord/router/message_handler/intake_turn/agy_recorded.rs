@@ -839,7 +839,10 @@ mod tests {
             assert!(!pass.await.unwrap());
             break;
         }
-        assert!(custody_open(channel));
+        assert!(
+            custody_open(channel),
+            "recovery timeout released the active prompt on {channel}"
+        );
         let seat = active(channel).expect("the recovery timeout must not release an active prompt");
         let key = unfinished(root, channel).unwrap()[0].lease.key;
         assert_eq!(
@@ -1384,7 +1387,10 @@ mod tests {
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
 
         if answered {
-            assert!(!custody_open(channel.get()));
+            assert!(
+                !custody_open(channel.get()),
+                "completed delivery still holds channel {channel}"
+            );
             assert!(crate::services::agy_acp::recorded_steering::active(channel.get()).is_none());
             if restart {
                 let (outcome, notices) =

@@ -114,17 +114,8 @@ pub async fn recover_ended_with_transition(
             .map_err(|_| Refused("transition busy".into()))?,
     };
     let actor = shared.mailbox_peek(channel);
-    let same_turn = match (&turn, &actor) {
-        (None, None) => true,
-        (None, Some(now)) => matches!(now.cancel_token().await, Ok(None)),
-        (Some(turn), Some(now)) => {
-            now.same_actor(&turn.mailbox)
-                && matches!(now.cancel_token().await, Ok(Some(active)) if Arc::ptr_eq(&active, &turn.token))
-        }
-        (Some(_), None) => false,
-    };
     // With no turn left to compare, the row's dispatch is rechecked under the fence below.
-    if !same_turn
+    if !same_turn(turn.as_ref(), actor.as_ref()).await
         || expected.captured_dispatch
             && turn
                 .as_ref()

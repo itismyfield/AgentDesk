@@ -34,6 +34,7 @@ type HeldEdit = Arc<Mutex<Option<(u64, String)>>>;
 
 #[derive(Debug)]
 pub(super) struct SlashExchange {
+    pub(super) bot: u64,
     pub(super) interaction: u64,
     pub(super) channel: u64,
     pub(super) deferred: bool,
@@ -84,7 +85,7 @@ pub(crate) struct DiscordMockState {
     pub(crate) queued: Arc<Mutex<std::collections::HashSet<u64>>>,
     pub(crate) resumed: Arc<AtomicBool>,
     sessions: Arc<Mutex<std::collections::HashMap<String, u64>>>,
-    pub(super) agy_slash: Arc<Mutex<std::collections::HashMap<&'static str, SlashExchange>>>,
+    pub(super) slash: Arc<Mutex<std::collections::HashMap<&'static str, SlashExchange>>>,
     pub(crate) gateway_reply: Arc<Mutex<Option<Value>>>,
     gateway: Option<String>,
     pub(crate) events: Arc<Mutex<Option<std::fs::File>>>,
@@ -144,7 +145,7 @@ impl DiscordMockState {
             resumed: Arc::default(),
             queued: Arc::default(),
             sessions: Arc::default(),
-            agy_slash: Arc::default(),
+            slash: Arc::default(),
             gateway_reply: Arc::default(),
             gateway: None,
             events: Arc::default(),
@@ -171,8 +172,8 @@ impl DiscordMockState {
         }
     }
 
-    fn agy_slash_route(&self, path: &str) -> Option<(&'static str, bool)> {
-        self.agy_slash
+    fn slash_route(&self, path: &str) -> Option<(&'static str, bool, u64)> {
+        self.slash
             .lock()
             .unwrap()
             .iter()
@@ -183,16 +184,16 @@ impl DiscordMockState {
                         exchange.interaction
                     )
                 {
-                    Some((token, true))
-                } else if path == format!("/api/v10/webhooks/{BOT_ID}/{token}") {
-                    Some((token, false))
+                    Some((token, true, exchange.bot))
+                } else if path == format!("/api/v10/webhooks/{}/{token}", exchange.bot) {
+                    Some((token, false, exchange.bot))
                 } else {
                     None
                 }
             })
     }
 
-    async fn answer_agy_slash(
+    async fn answer_slash(
         &self,
         token: &'static str,
         deferred: bool,
@@ -202,10 +203,8 @@ impl DiscordMockState {
         let payload: Option<Value> = body
             .ok()
             .and_then(|body| serde_json::from_slice(&body).ok());
-        let mut exchanges = self.agy_slash.lock().unwrap();
-        let exchange = exchanges
-            .get_mut(token)
-            .expect("registered agy slash exchange");
+        let mut exchanges = self.slash.lock().unwrap();
+        let exchange = exchanges.get_mut(token).expect("registered slash exchange");
         if deferred
             && !exchange.deferred
             && payload.as_ref().is_some_and(|value| value["type"] == 5)
@@ -225,7 +224,7 @@ impl DiscordMockState {
                 payload.as_ref().unwrap(),
                 content,
                 exchange.channel,
-                BOT_ID,
+                exchange.bot,
             );
         }
         self.reject(format!("invalid fixture slash exchange: {token}"));
@@ -329,7 +328,13 @@ pub(crate) fn host_port_probe(request: &Request<Body>) -> bool {
             .is_some_and(|value| value == "Go-http-client/1.1")
 }
 
-pub(crate) fn empty_active_threads(path: &str) -> Option<Value> {
+pub(crate) fn guild_discovery_response(path: &str) -> Option<Value> {
+    if path == "/api/v10/users/@me/guilds" {
+        return Some(
+            json!([{"id": GUILD_ID.to_string(), "name": "scenario", "icon": null,
+            "owner": false, "permissions": "0", "features": []}]),
+        );
+    }
     (path == format!("/api/v10/guilds/{GUILD_ID}/threads/active"))
         .then(|| json!({"threads": [], "members": [], "has_more": false}))
 }
@@ -497,19 +502,20 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
     let method = request.method().clone();
     let path = request.uri().path();
     if method == Method::POST
-        && let Some((token, deferred)) = state.agy_slash_route(path)
+        && let Some((token, deferred, bot)) = state.slash_route(path)
     {
-        if request
-            .headers()
-            .get("authorization")
-            .is_some_and(|auth| auth != "Bot fake-claude")
-        {
+        if request.headers().get("authorization").is_some_and(|auth| {
+            let sent = auth
+                .to_str()
+                .ok()
+                .and_then(|value| value.strip_prefix("Bot "));
+            state.resolve_bot(sent) != Some(bot)
+        }) {
             state.reject(format!("{method} {path}"));
             return StatusCode::UNAUTHORIZED.into_response();
         }
-        state
-            .record(json!({"method":method.as_str(),"uri":request.uri().to_string(),"bot":BOT_ID}));
-        return state.answer_agy_slash(token, deferred, request).await;
+        state.record(json!({"method":method.as_str(),"uri":request.uri().to_string(),"bot":bot}));
+        return state.answer_slash(token, deferred, request).await;
     }
     let public = (method == Method::GET && matches!(path, "/" | "/api/v10/gateway"))
         || (method == Method::POST && path == "/api/v10/interactions/9379/fixture/callback");
@@ -589,13 +595,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             return (StatusCode::NOT_FOUND, Json(unknown)).into_response();
         }
     }
-    if method == Method::GET && path == "/api/v10/users/@me/guilds" {
-        return Json(
-            json!([{"id": GUILD_ID.to_string(), "name": "scenario", "icon": null,
-            "owner": false, "permissions": "0", "features": []}]),
-        )
-        .into_response();
-    }
     if method == Method::GET && path == format!("/api/v10/guilds/{GUILD_ID}/channels") {
         let channels = state
             .named
@@ -607,9 +606,9 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         return Json(Value::Array(channels)).into_response();
     }
     if method == Method::GET
-        && let Some(threads) = empty_active_threads(&path)
+        && let Some(response) = guild_discovery_response(&path)
     {
-        return Json(threads).into_response();
+        return Json(response).into_response();
     }
     let message_channel = path
         .strip_prefix("/api/v10/channels/")

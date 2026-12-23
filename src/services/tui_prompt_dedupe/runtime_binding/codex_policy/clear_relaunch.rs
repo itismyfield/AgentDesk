@@ -127,8 +127,10 @@ fn vacant_under(authority: &TmuxSourceAuthority<'_>) -> bool {
     if binding_context::observe_spawn_nonce_marker(tmux) != SpawnNonceMarker::Absent {
         return false;
     }
-    let marker =
-        session_host::session_temp_path(tmux, session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
+    let marker = session_host::session_temp_path_read_only(
+        tmux,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+    );
     let unowned = match fs::read(marker) {
         Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
             .is_ok_and(|value| value.get("codex_ownership").is_none()),

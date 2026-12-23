@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use async_trait::async_trait;
+use futures::future::BoxFuture;
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -13,45 +13,50 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::Error;
 use crate::services::discord::decisions::runtime::DecisionRuntime;
 
-#[async_trait]
 impl DecisionRuntime for HealthRegistry {
-    async fn bound(
-        &self,
+    fn bound<'a>(
+        &'a self,
         logical: discord::ChannelId,
-        provider: &ProviderKind,
-    ) -> Result<Arc<SharedData>, Error> {
-        let shared = self.shared_for_provider_on_channel(provider, logical).await;
-        shared.ok_or_else(|| "decision bot unavailable".into())
+        provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Result<Arc<SharedData>, Error>> {
+        Box::pin(async move {
+            let shared = self.shared_for_provider_on_channel(provider, logical).await;
+            shared.ok_or_else(|| "decision bot unavailable".into())
+        })
     }
 
-    async fn command(&self) -> Result<Arc<discord::Http>, Error> {
-        super::super::resolve_utility_bot_http(self, UtilityBotRole::Command)
-            .await
-            .map_err(|(_, error)| error.into())
+    fn command(&self) -> BoxFuture<'_, Result<Arc<discord::Http>, Error>> {
+        Box::pin(async move {
+            super::super::resolve_utility_bot_http(self, UtilityBotRole::Command)
+                .await
+                .map_err(|(_, error)| error.into())
+        })
     }
 
-    async fn deliver(
-        &self,
-        pool: &PgPool,
+    fn deliver<'a>(
+        &'a self,
+        pool: &'a PgPool,
         (logical, target): (discord::ChannelId, discord::ChannelId),
-        provider: &ProviderKind,
+        provider: &'a ProviderKind,
         pending: Vec<(Uuid, String)>,
-    ) -> Result<(), Error> {
-        let thread = match logical == target || pending.is_empty() {
-            true => None,
-            false => {
-                let read = ThreadTurnRuntime::read(self, logical, provider, target);
-                let (parent, thread) = read.await?;
-                if parent != Some(logical.get()) || !thread.parent_consistent() {
-                    return Err("decision target parent changed".into());
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let thread = match logical == target || pending.is_empty() {
+                true => None,
+                false => {
+                    let read = ThreadTurnRuntime::read(self, logical, provider, target);
+                    let (parent, thread) = read.await?;
+                    if parent != Some(logical.get()) || !thread.parent_consistent() {
+                        return Err("decision target parent changed".into());
+                    }
+                    Some(thread)
                 }
-                Some(thread)
+            };
+            for (id, text) in &pending {
+                deliver_once(self, pool, (*id, text), provider, thread.as_ref()).await?;
             }
-        };
-        for (id, text) in &pending {
-            deliver_once(self, pool, (*id, text), provider, thread.as_ref()).await?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 

@@ -135,3 +135,31 @@ fn agent_list_under_a_cut_footer_keeps_the_live_box_read() {
         assert_eq!(screen::read(&capture).composer, Composer::Unknown, "{tail}");
     }
 }
+
+#[test]
+fn claude_slash_windows_are_modal_and_live_composers_are_not() {
+    use crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal;
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+    let windows = include_str!("../../../../tests/fixtures/tui_input/claude-2.1.354-windows.txt");
+    let quoted = windows.replace("❯ hello", "❯ esc to close");
+    for windows in [windows, quoted.as_str()] {
+        let mut wrong = Vec::new();
+        let mut seen = 0;
+        for window in windows.split("=== ").skip(1) {
+            let (name, pane) = window.split_once('\n').unwrap();
+            let observed = [
+                screen::modal(pane),
+                screen::focus_modal(pane),
+                screen::ModalScan::Clear.blocked(pane),
+                tmux_capture_indicates_claude_tui_interactive_modal(pane),
+                judge_pane(ShadowProvider::Claude, pane) == PaneVerdict::Modal,
+            ];
+            if observed != [!matches!(name, "idle" | "busy"); 5] {
+                wrong.push((name, observed));
+            }
+            seen += 1;
+        }
+        assert_eq!((seen, wrong), (12, vec![]));
+    }
+}

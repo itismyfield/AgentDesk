@@ -269,7 +269,7 @@ mod tests {
             owner: "fixture".into(),
             host: None,
             nonce: "fixture".into(),
-            native: "010fc561-79d3-414b-86db-2c86b8acb843".into(),
+            native: "00000000-0000-4000-8000-000091090004".into(),
             path: file.path().into(),
             file: (meta.dev(), meta.ino()),
             visit: Utc::now(),

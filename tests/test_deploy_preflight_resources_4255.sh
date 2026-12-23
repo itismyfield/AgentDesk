@@ -392,7 +392,7 @@ ps() {
   case "$pid" in
     94068|77777) printf '%s dcserver\n' "$TARGET_BIN" ;;
     66666)       printf '%s codex-tmux-wrapper\n' "$TARGET_BIN" ;;  # same path, NOT the dcserver
-    31337)       printf '/Users/someone/.adk/dev/bin/agentdesk dcserver\n' ;;
+    31337)       printf '/Users/example/.adk/dev/bin/agentdesk dcserver\n' ;;
     *)           return 1 ;;
   esac
 }
@@ -469,7 +469,7 @@ assert_rc "_preflight_is_deploy_target: path + dcserver argv match" 0 \
 assert_rc "_preflight_is_deploy_target: same path, other subcommand → no match" 1 \
   _preflight_is_deploy_target "66666" "$TARGET_BIN" "" "$TARGET_BIN"
 assert_rc "_preflight_is_deploy_target: basename-only is NOT a match" 1 \
-  _preflight_is_deploy_target "31337" "/Users/someone/.adk/dev/bin/agentdesk" "" "$TARGET_BIN"
+  _preflight_is_deploy_target "31337" "/Users/example/.adk/dev/bin/agentdesk" "" "$TARGET_BIN"
 assert_rc "_preflight_is_deploy_target: empty pid → no match" 1 \
   _preflight_is_deploy_target "" "$TARGET_BIN" "" "$TARGET_BIN"
 assert_rc "_preflight_is_deploy_target: unreadable argv → fails CLOSED" 1 \

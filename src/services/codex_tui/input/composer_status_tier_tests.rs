@@ -132,24 +132,6 @@ fn codex_indented_menus_block_delivery_but_numbered_drafts_do_not() {
 }
 
 #[test]
-fn boxed_composer_keeps_active_and_modal_vetoes() {
-    let empty = "╭────────╮\n│ ▌      │\n╰────────╯\nCtrl+J newline";
-    let ready = boxed_composer_evidence(empty);
-    assert!(ready.boxed && ready.ready);
-    assert!(!ready.active && !ready.modal);
-
-    let draft = boxed_composer_evidence(&empty.replace("▌      ", "text▌  "));
-    assert!(draft.boxed && draft.ready);
-    let active = boxed_composer_evidence(&format!("• Working (esc to interrupt)\n{empty}"));
-    assert!(active.boxed && active.active && !active.ready);
-    let interrupt_only =
-        boxed_composer_evidence(&empty.replace("Ctrl+J newline", "Esc to interrupt"));
-    assert!(interrupt_only.boxed && !interrupt_only.ready);
-    let modal = boxed_composer_evidence(&format!("{empty} · enter select · esc back"));
-    assert!(modal.boxed && modal.modal && !modal.ready);
-}
-
-#[test]
 fn agent_shortcut_footer_keeps_owned_modal_and_blocking_action_visible() {
     use crate::services::codex_tui::busy_inject::{Veto, screen};
 
@@ -254,6 +236,40 @@ fn launch_and_submission_use_their_own_evidence_on_the_same_capture() {
             crate::services::codex_tui::busy_inject::screen::read(&capture).modal,
             display,
             "{capture}"
+        );
+    }
+}
+
+#[test]
+fn codex_windows_without_a_composer_are_modal_and_live_composers_are_not() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+
+    let windows = include_str!("../../../../tests/fixtures/tui_input/codex-0.179.0-windows.txt");
+    let quoted = windows.replace("please runcmd", "explain esc to cancel");
+    for windows in [windows, quoted.as_str()] {
+        let observed: Vec<_> = windows
+            .split("=== ")
+            .skip(1)
+            .map(|window| {
+                let (name, pane) = window.split_once('\n').unwrap();
+                (
+                    name,
+                    judge_pane(ShadowProvider::Codex, pane) == PaneVerdict::Modal,
+                    screen::delivery_veto(pane),
+                    modal::startup_modal(pane).map(|(reason, _)| reason),
+                )
+            })
+            .collect();
+        assert_eq!(
+            observed,
+            [
+                ("approval", true, Some(Veto::Modal), None),
+                ("trust", true, Some(Veto::Modal), Some("folder trust")),
+                ("idle", false, None, None),
+                ("busy", false, None, None),
+            ]
         );
     }
 }
