@@ -18,8 +18,12 @@ pub async fn list_dispatched_sessions(
     State(state): State<AppState>,
     Query(params): Query<ListDispatchedSessionsQuery>,
 ) -> AppResult<(StatusCode, Json<impl serde::Serialize>)> {
-    crate::services::dispatched_sessions::list_dispatched_sessions(State(state), Query(params))
-        .await
+    crate::services::dispatched_sessions::list_dispatched_sessions(
+        State(state),
+        Query(params),
+        crate::services::discord::health::turn_busy,
+    )
+    .await
 }
 
 /// POST /api/dispatched-sessions/webhook — upsert session from dcserver

@@ -27,6 +27,7 @@ use crate::services::agents::turn::{
 };
 use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
 use crate::services::discord::command_audit::CommandActor;
+use crate::services::discord::health::turn_busy;
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
 };
@@ -176,9 +177,8 @@ pub async fn agent_diag(
         child_inventory.effective_active_children(session.active_children);
     let visual = derive_visual_status(
         session.status.as_deref(),
-        session.last_tool_at,
+        turn_busy(session.runtime_channel_id.as_deref()),
         effective_active_children,
-        now,
     );
     let oldest_child_spawned_at = child_inventory
         .alive
@@ -377,7 +377,7 @@ pub async fn agent_turn(
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     let refusal = crate::services::discord::admin_host_guard::row_snapshot_refusal;
-    match load_agent_turn_status_pg(pool, &id, refusal).await {
+    match load_agent_turn_status_pg(pool, &id, refusal, turn_busy).await {
         Ok((status, bindings)) => Ok((
             StatusCode::OK,
             Json(json!(AgentTurnResponse {

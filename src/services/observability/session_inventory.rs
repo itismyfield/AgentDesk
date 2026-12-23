@@ -3,11 +3,9 @@ use serde::Serialize;
 use sqlx::{PgPool, Row};
 
 use crate::db::session_status::{
-    AWAITING_BG, AWAITING_USER, DISCONNECTED, IDLE, LEGACY_WORKING, TURN_ACTIVE,
+    AWAITING_BG, IDLE, TURN_ACTIVE, is_active_status, is_terminal_status, normalize_session_status,
 };
 
-pub const ACTIVE_TOOL_WINDOW_SECS: i64 = 5;
-pub const STUCK_TOOL_WINDOW_SECS: i64 = 5 * 60;
 pub const STALE_CHILD_WINDOW_SECS: i64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,7 +38,6 @@ impl ChildInventorySummary {
 pub enum VisualStatus {
     Active,
     IdleBgWait,
-    StuckSuspect,
     IdleNoPending,
 }
 
@@ -49,7 +46,6 @@ impl VisualStatus {
         match self {
             Self::Active => "active",
             Self::IdleBgWait => "idle-bg-wait",
-            Self::StuckSuspect => "stuck-suspect",
             Self::IdleNoPending => "idle-no-pending",
         }
     }
@@ -58,7 +54,6 @@ impl VisualStatus {
         match self {
             Self::Active => "🟢",
             Self::IdleBgWait => "💤",
-            Self::StuckSuspect => "⚠️",
             Self::IdleNoPending => "⚪",
         }
     }
@@ -68,55 +63,27 @@ impl VisualStatus {
     }
 }
 
+pub fn presence_status(raw: Option<&str>, busy: Option<bool>) -> Option<&'static str> {
+    match (busy, raw.unwrap_or(IDLE)) {
+        (Some(true), status) if !is_terminal_status(status) => Some(TURN_ACTIVE),
+        (Some(false), status) if is_active_status(status) => Some(IDLE),
+        _ => None,
+    }
+}
+
 pub fn derive_visual_status(
-    raw_status: Option<&str>,
-    last_tool_at: Option<DateTime<Utc>>,
+    raw: Option<&str>,
+    busy: Option<bool>,
     active_children: i32,
-    now: DateTime<Utc>,
 ) -> VisualStatus {
-    let normalized = raw_status
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(IDLE)
-        .to_ascii_lowercase();
-
-    if normalized == TURN_ACTIVE
-        && last_tool_at
-            .map(|last| now.signed_duration_since(last).num_seconds() > STUCK_TOOL_WINDOW_SECS)
-            .unwrap_or(false)
-        && active_children == 0
+    match presence_status(raw, busy)
+        .unwrap_or_else(|| normalize_session_status(raw, active_children))
     {
-        return VisualStatus::StuckSuspect;
+        TURN_ACTIVE => VisualStatus::Active,
+        AWAITING_BG => VisualStatus::IdleBgWait,
+        _ if active_children > 0 => VisualStatus::IdleBgWait,
+        _ => VisualStatus::IdleNoPending,
     }
-
-    if normalized == TURN_ACTIVE
-        || last_tool_at
-            .map(|last| now.signed_duration_since(last).num_seconds() < ACTIVE_TOOL_WINDOW_SECS)
-            .unwrap_or(false)
-    {
-        return VisualStatus::Active;
-    }
-
-    if normalized == AWAITING_BG || active_children > 0 {
-        return VisualStatus::IdleBgWait;
-    }
-
-    if normalized == LEGACY_WORKING
-        && last_tool_at
-            .map(|last| now.signed_duration_since(last).num_seconds() > STUCK_TOOL_WINDOW_SECS)
-            .unwrap_or(false)
-    {
-        return VisualStatus::StuckSuspect;
-    }
-
-    if matches!(
-        normalized.as_str(),
-        AWAITING_USER | IDLE | DISCONNECTED | "error" | "aborted"
-    ) {
-        return VisualStatus::IdleNoPending;
-    }
-
-    VisualStatus::IdleNoPending
 }
 
 pub async fn load_child_inventory_by_parent_key_pg(

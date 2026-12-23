@@ -8,6 +8,7 @@ use crate::db::session_status::{
     is_terminal_status, is_user_wait_status, normalize_session_status,
 };
 use crate::domain::session_identity::SessionIdentity;
+use crate::services::observability::session_inventory::presence_status;
 
 #[cfg(unix)]
 use crate::services::session_host::legacy_collapse::tmux_live_pane_bool;
@@ -19,6 +20,21 @@ pub struct EffectiveSessionState {
     pub status: &'static str,
     pub active_dispatch_id: Option<String>,
     pub is_working: bool,
+}
+
+impl EffectiveSessionState {
+    pub fn apply_presence(&mut self, raw: Option<&str>, busy: Option<bool>) {
+        if self.status == IDLE && raw.is_some_and(is_active_status) {
+            return;
+        }
+        if let Some(status) = presence_status(Some(self.status), busy) {
+            self.status = status;
+            self.is_working = status != IDLE;
+            if !self.is_working {
+                self.active_dispatch_id = None;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
