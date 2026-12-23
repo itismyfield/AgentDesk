@@ -1147,7 +1147,7 @@ mod coldstop_input_tests {
             (
                 InputRun::Indeterminate {
                     confirmed: 0,
-                    cause: crate::services::codex_tui::host_input::StopCause::Send(
+                    cause: crate::services::claude_tui::host_input::StopCause::Send(
                         "unclear paste".into(),
                     ),
                 },

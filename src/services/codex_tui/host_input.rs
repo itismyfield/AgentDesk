@@ -1,9 +1,7 @@
 #[cfg(unix)]
 use super::input::TuiInputAction;
 pub(crate) use crate::services::claude_tui::host_input::LegacyInput::Codex as LEGACY_INPUT;
-pub(crate) use crate::services::claude_tui::host_input::{
-    InputRefusal, InputRun, PlanRun, StopCause,
-};
+pub(crate) use crate::services::claude_tui::host_input::{InputRefusal, InputRun, PlanRun};
 #[cfg(unix)]
 use crate::services::claude_tui::host_input::{Protocol, writer};
 #[cfg(unix)]
