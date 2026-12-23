@@ -1,0 +1,12 @@
+stateDiagram-v2
+    [*] --> Reading
+    Reading --> Retired: 교체 후 기존 종료 조건
+    Retired --> Retained: 미정산·미봉인·부모·후보·재시작 종료 이력
+    Retained --> Retired: 보호 조건 해제
+    Retired --> Collected: 정산 확인 후 스풀 조각 회수
+    Collected --> Verified: 원본 성장 또는 늦은 조각 재생
+    Verified --> Posted: 원본 해시와 소유권, 턴 일치
+    Verified --> Halted: 해시 불일치·교체·읽기 오류
+    Collected --> Skipped: 재시작 때 원본 소실, 복원 불가 오류만 경고
+    Posted --> Reading: 원장으로 중복 게시 방지
+    Skipped --> Reading: 독립 출력 계속 처리

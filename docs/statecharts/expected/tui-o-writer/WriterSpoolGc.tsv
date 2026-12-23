@@ -8,3 +8,4 @@ tui-o-writer/WriterSpoolGcDropUnsealed.cfg	WriterSpoolGc	UnpublishedKept	-
 tui-o-writer/WriterSpoolGcEarlyHalt.cfg	WriterSpoolGc	-	EndedSpoolFreed,SentenceContinues
 tui-o-writer/WriterSpoolGcKeepOnly.cfg	WriterSpoolGc	-	EndedSpoolFreed,SentenceContinues
 tui-o-writer/WriterSpoolGcNoExtend.cfg	WriterSpoolGc	-	EndedSpoolFreed,SentenceContinues
+tui-o-writer/WriterSpoolGcNoReread.cfg	WriterSpoolGc	UnpublishedKept	LateRowPosts

@@ -2,8 +2,8 @@
 EXTENDS Naturals
 CONSTANTS KeepEnded, GlobalUnsealed, ExtendProof, HaltBeforeCollect, Fault
 VARIABLES bytes, base, through, owed, held, open, proof, prefix, retired, seal,
-          rotated, grown, posts, up, boots
-vars == <<bytes,base,through,owed,held,open,proof,prefix,retired,seal,rotated,grown,posts,up,boots>>
+          rotated, grown, original, posts, up, boots
+vars == <<bytes,base,through,owed,held,open,proof,prefix,retired,seal,rotated,grown,original,posts,up,boots>>
 
 \* "done" is settled but its last rows owe nothing, "only" announced a body that never
 \* got its sealing record, "fork" is the parent of the live source and of "child".
@@ -25,7 +25,7 @@ Init == /\ bytes = [s \in Sources |-> CASE s = "done" -> 2 [] s = "live" -> 0 []
         /\ proof \in {p \in [Ended -> {"open", "end"}] : p["only"] = "end" /\ p["fork"] = "end"}
         /\ prefix \in BOOLEAN
         /\ retired \in {r \in [Ended -> BOOLEAN] : r["child"]}
-        /\ seal = "unread" /\ rotated = FALSE /\ grown = FALSE
+        /\ seal = "unread" /\ rotated = FALSE /\ grown = FALSE /\ original = TRUE
         /\ posts = [u \in Units |-> IF u = "done" /\ owed = {} THEN 1 ELSE 0]
         /\ up = "run" /\ boots = 2
 
@@ -42,40 +42,40 @@ Collect(s) == /\ up = "run" /\ CanCollect(s)
               /\ bytes' = [bytes EXCEPT ![s] = 0]
               /\ base' = [base EXCEPT ![s] = through[s]]
               /\ proof' = [proof EXCEPT ![s] = IF Certified(s) THEN "end" ELSE @]
-              /\ UNCHANGED <<through,owed,held,open,prefix,retired,seal,rotated,grown,posts,up,boots>>
+              /\ UNCHANGED <<through,owed,held,open,prefix,retired,seal,rotated,grown,original,posts,up,boots>>
 Retire(s) == /\ up = "run" /\ ~retired[s] /\ retired' = [retired EXCEPT ![s] = TRUE]
-             /\ UNCHANGED <<bytes,base,through,owed,held,open,proof,prefix,seal,rotated,grown,posts,up,boots>>
+             /\ UNCHANGED <<bytes,base,through,owed,held,open,proof,prefix,seal,rotated,grown,original,posts,up,boots>>
 Deliver == /\ up = "run"
            /\ \E u \in Queue : /\ owed' = owed \ {u}
                                /\ posts' = [posts EXCEPT ![u] = @ + 1]
-           /\ UNCHANGED <<bytes,base,through,held,open,proof,prefix,retired,seal,rotated,grown,up,boots>>
+           /\ UNCHANGED <<bytes,base,through,held,open,proof,prefix,retired,seal,rotated,grown,original,up,boots>>
 Release == /\ up = "run" /\ held /\ held' = FALSE
-           /\ UNCHANGED <<bytes,base,through,owed,open,proof,prefix,retired,seal,rotated,grown,posts,up,boots>>
+           /\ UNCHANGED <<bytes,base,through,owed,open,proof,prefix,retired,seal,rotated,grown,original,posts,up,boots>>
 \* The sealing record of the open sentence is spooled only when the cap leaves room.
 SpoolSeal == /\ up = "run" /\ seal = "unread" /\ Room
              /\ seal' = "spooled" /\ open' = open \ {"live"}
              /\ bytes' = [bytes EXCEPT !["live"] = 1]
-             /\ UNCHANGED <<base,through,owed,held,proof,prefix,retired,rotated,grown,posts,up,boots>>
+             /\ UNCHANGED <<base,through,owed,held,proof,prefix,retired,rotated,grown,original,posts,up,boots>>
 PostSeal == /\ up = "run" /\ seal = "spooled" /\ seal' = "posted"
             /\ posts' = [posts EXCEPT !["seal"] = @ + 1]
-            /\ UNCHANGED <<bytes,base,through,owed,held,open,proof,prefix,retired,rotated,grown,up,boots>>
+            /\ UNCHANGED <<bytes,base,through,owed,held,open,proof,prefix,retired,rotated,grown,original,up,boots>>
 \* A clear puts the live source behind its successor while its record still waits.
 Clear == /\ up = "run" /\ seal = "unread" /\ ~rotated /\ ~held
          /\ \A s \in Ended : retired[s]
          /\ rotated' = TRUE
-         /\ UNCHANGED <<bytes,base,through,owed,held,open,proof,prefix,retired,seal,grown,posts,up,boots>>
+         /\ UNCHANGED <<bytes,base,through,owed,held,open,proof,prefix,retired,seal,grown,original,posts,up,boots>>
 Halt == /\ up = "run" /\ rotated /\ seal = "unread" /\ ~Room /\ open # {}
         /\ HaltBeforeCollect \/ (QueueEmpty /\ \A s \in Ended : ~CanCollect(s))
         /\ up' = "halt"
-        /\ UNCHANGED <<bytes,base,through,owed,held,open,proof,prefix,retired,seal,rotated,grown,posts,boots>>
+        /\ UNCHANGED <<bytes,base,through,owed,held,open,proof,prefix,retired,seal,rotated,grown,original,posts,boots>>
 \* An ended source with no segment reopens at its cursor and spools the late row there.
-Grow == /\ up = "run" /\ ~grown /\ retired["done"] /\ bytes["done"] = 0 /\ Room
+Grow == /\ up = "run" /\ ~grown /\ original /\ retired["done"] /\ bytes["done"] = 0 /\ Room
         /\ base["done"] = through["done"]
         /\ grown' = TRUE /\ retired' = [retired EXCEPT !["done"] = FALSE]
         /\ through' = [through EXCEPT !["done"] = 3]
-        /\ bytes' = [bytes EXCEPT !["done"] = 1] /\ owed' = owed \cup {"late"}
+        /\ bytes' = [bytes EXCEPT !["done"] = 1] /\ owed' = IF Fault = "noReread" THEN owed ELSE owed \cup {"late"}
         /\ proof' = [proof EXCEPT !["done"] = "open"]
-        /\ UNCHANGED <<base,held,open,prefix,seal,rotated,posts,up,boots>>
+        /\ UNCHANGED <<base,held,open,prefix,seal,rotated,original,posts,up,boots>>
 
 \* Boot derives work only from retained rows and drops what the ledger already posted.
 \* An empty fork without a whole proof would need its parent file at every boot.
@@ -85,7 +85,8 @@ Opens(s) == IF bytes[s] > 0 THEN base[s] < through[s]
             ELSE base[s] = through[s] /\ (s = "child" => proof[s] = "end")
 Restart == /\ boots > 0 /\ boots' = boots - 1
            /\ up' = IF \A s \in Ended : Opens(s) THEN "run" ELSE "halt"
-           /\ owed' = {u \in Replayed : posts[u] = 0} \cup (IF held THEN {"done"} ELSE {})
+           /\ original' \in (IF grown THEN {original, FALSE} ELSE {original})
+           /\ owed' = {u \in Replayed : posts[u] = 0 /\ (u = "late" => (original' /\ Fault # "noReread"))} \cup (IF held THEN {"done"} ELSE {})
            /\ open' = (IF bytes["only"] > 0 THEN {"only"} ELSE {})
                       \cup (IF seal = "unread" THEN {"live"} ELSE {})
            /\ prefix' \in BOOLEAN
@@ -103,7 +104,7 @@ Spec == /\ Init /\ [][Next]_vars
 
 UnpublishedKept ==
     /\ posts["done"] = 0 => (bytes["done"] > 0 /\ base["done"] = 0)
-    /\ (grown /\ posts["late"] = 0) => bytes["done"] > 0
+    /\ (grown /\ original /\ posts["late"] = 0) => bytes["done"] > 0
     /\ bytes["only"] > 0
 ParentKept == bytes["fork"] > 0
 EmptySourceOpens == \A s \in Ended : Opens(s)
@@ -111,5 +112,5 @@ NoDuplicatePost == \A u \in Units : posts[u] <= 1
 EndedSpoolFreed == /\ (retired["done"] /\ posts["done"] = 1) ~> (bytes["done"] = 0)
                    /\ (up = "run" /\ prefix) ~> (bytes["child"] = 0 \/ ~prefix)
 SentenceContinues == (seal = "unread") ~> (seal = "posted")
-LateRowPosts == grown ~> (posts["late"] = 1)
+LateRowPosts == (grown /\ original) ~> (posts["late"] = 1 \/ ~original)
 =============================================================================
