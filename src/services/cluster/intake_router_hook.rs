@@ -284,13 +284,7 @@ async fn resolve_target(
     }
 
     let blocked = |reason| apply_observe_mode(ctx.mode, IntakeRouterDecision::Blocked { reason });
-    let agy_home = ctx.provider == crate::services::provider::ProviderKind::Antigravity.as_str()
-        && ctx
-            .channel_id
-            .parse()
-            .ok()
-            .and_then(intake_route::agy_parent)
-            .is_some();
+    let agy_home = intake_route::is_agy_home(ctx.provider, ctx.channel_id);
     let owner = if check_owner && !agy_home {
         session_owner::resolve(
             pool,
@@ -547,8 +541,7 @@ async fn route_to_instance(
     requirements: &ExecutionRequirements,
 ) -> IntakeRouterDecision {
     if target != ctx.leader_instance_id
-        && intake_route::route_text_for_placement(ctx.provider, ctx.channel_id)
-            != IntakeRoute::Unselected
+        && !intake_route::is_unselected_for_placement(ctx.provider, ctx.channel_id)
     {
         return apply_observe_mode(
             ctx.mode,

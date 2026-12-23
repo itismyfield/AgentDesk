@@ -117,6 +117,11 @@ pub fn worker_required(provider: &str) -> bool {
     })
 }
 
+pub(crate) fn is_agy_home(provider: &str, channel: &str) -> bool {
+    provider == crate::services::provider::ProviderKind::Antigravity.as_str()
+        && channel.parse().ok().and_then(agy_parent).is_some()
+}
+
 pub fn agy_parent(channel: u64) -> Option<u64> {
     super::with_boot_channels(|boot| {
         Some(
@@ -172,6 +177,10 @@ pub(crate) async fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
 /// For a textual destination; an unparseable one is held once any channel is O-owned.
 pub(crate) fn route_text(provider: &str, channel: &str) -> IntakeRoute {
     route_parsed(provider, || channel.parse().ok())
+}
+
+pub(crate) fn is_unselected_for_placement(provider: &str, channel: &str) -> bool {
+    route_text_for_placement(provider, channel) == IntakeRoute::Unselected
 }
 
 pub(crate) fn route_text_for_placement(provider: &str, channel: &str) -> IntakeRoute {

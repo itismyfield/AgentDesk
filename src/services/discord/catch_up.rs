@@ -340,9 +340,6 @@ async fn catch_up_scan_pace_gap() {
     }
 }
 
-// Historical restart-gap notices must never be recollected as user input.
-const CATCH_UP_TOO_OLD_NOTICE_PREFIX: &str = "⚠️ 재시작 공백으로";
-
 fn catch_up_intervention_created_at(
     scan_wall_time: chrono::DateTime<chrono::Utc>,
     scan_instant: Instant,
