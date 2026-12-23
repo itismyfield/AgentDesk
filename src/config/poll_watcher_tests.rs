@@ -79,7 +79,6 @@ fn poll_watcher_handles_in_place_rename_rejection_and_same_content() {
     let config = Config {
         data: crate::config::DataConfig {
             dir: root.join("data"),
-            ..Default::default()
         },
         cluster: crate::config::ClusterConfig {
             gateway_lease_idle_expiry_secs: 41,

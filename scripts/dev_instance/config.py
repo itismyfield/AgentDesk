@@ -447,7 +447,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             provider: {**runtime_entry(provider), "transcript_homes": []}
             for provider in providers
         },
-        "data": {"dir": str(root / "data"), "db_name": "agentdesk.db"},
+        "data": {"dir": str(root / "data")},
         "database": {
             "enabled": True, "host": "127.0.0.1", "port": pg_port,
             "dbname": database_name, "user": database_name,

@@ -15,7 +15,6 @@ fn doctor_core_report_includes_service_manager_check() {
         fix: false,
         json: true,
         allow_restart: false,
-        repair_sqlite_cache: false,
         allow_remote: false,
         profile: None,
         run_context: RunContext::ManualCli,
@@ -23,13 +22,13 @@ fn doctor_core_report_includes_service_manager_check() {
     };
     let report = report_assembly::build_report(&options, &build_core_checks(&cfg, &snapshot), &[]);
 
-    assert!(
-        report.sections["core"]
-            .check_ids
-            .contains(&"service_manager"),
-        "Doctor Core report is missing the service manager diagnostic"
-    );
-    assert!(!report.sections["core"].check_ids.contains(&"tmux"));
+    let ids = &report.sections["core"].check_ids;
+    assert!(ids.contains(&"service_manager"));
+    assert!(ids.contains(&"postgres_connection"));
+    assert!(!ids.contains(&"tmux"));
+    for retired in ["db_integrity", "stale_db_files", "github_repo_registry"] {
+        assert!(!ids.contains(&retired), "{retired}");
+    }
 }
 
 #[test]
