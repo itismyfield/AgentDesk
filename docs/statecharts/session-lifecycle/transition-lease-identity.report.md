@@ -65,7 +65,7 @@ The chart hides the steps that stay in one label: a lookup that finds no live lo
 | `AcquireRaw` | `shared.session_transition_locks.lock(channel).try_lock_owned()` and `.acquire(channel)` |
 | `AcquireLease`, `Borrow`, `Matches` | `SessionTransitionLease::{try_acquire, borrow, matches}` |
 | `AcquireUnplaced`, `Covers` | `UnplacedLease::{acquire, try_acquire, covers}` |
-| `Pin`, `LockPin` | a caller that keeps the `Arc` and locks later: `src/services/discord/commands/control.rs` clear, `src/services/discord/health/o_transition.rs` |
+| `Pin`, `LockPin` | a caller that keeps the `Arc` and locks later: `src/services/discord/commands/control.rs` clear |
 | `Wiring = "own"` | `src/services/discord/health/state/legacy_state.rs` holds the registry, one per `EngineRuntime` |
 
 ## What the model leaves out

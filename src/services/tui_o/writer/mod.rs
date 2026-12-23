@@ -380,13 +380,6 @@ mod past_bind;
 mod renumbered;
 #[cfg(unix)]
 pub(crate) use renumbered::claude_resume_offset;
-// Test builds open it to the transition tests mounted in the upper test hosts.
-#[cfg(not(any(test, feature = "test-support")))]
-mod transition_cleanup;
-#[cfg(any(test, feature = "test-support"))]
-pub mod transition_cleanup;
-/// Only the periodic retention sweep sends production cleanup requests.
-pub mod transition_port;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
