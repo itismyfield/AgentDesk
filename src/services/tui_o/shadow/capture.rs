@@ -742,6 +742,29 @@ mod tests {
     }
 
     #[test]
+    fn capture_guard_retains_only_the_exact_cursor_tail() {
+        let limit = TAIL_GUARD_BYTES as usize;
+        let sizes = [17, limit - 18, 2, limit, 64 * limit + 3, 19, 0];
+        let bytes: Vec<_> = (0..sizes.iter().sum::<usize>())
+            .map(|i| b'!' + (i % 89) as u8)
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guard.jsonl");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut capture = SourceCapture::open(source_id_for("s", &path).unwrap(), 0).unwrap();
+        let mut cursor = 0;
+        for size in sizes {
+            if size == 0 {
+                capture.guard.reserve_exact(limit);
+            }
+            assert!(poll(&mut capture, size as u64).unwrap().is_empty());
+            cursor += size;
+            assert_eq!(capture.guard, bytes[cursor.saturating_sub(limit)..cursor]);
+            assert!(capture.guard.capacity() <= limit);
+        }
+    }
+
+    #[test]
     fn writer_capture_releases_completed_large_partial_capacity() {
         use std::io::Write;
 
