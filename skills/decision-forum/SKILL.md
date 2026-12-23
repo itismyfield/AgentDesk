@@ -24,7 +24,7 @@ description: 제품 방향·완료 기준·범위 변경처럼 사용자 결정�
 ## 요청
 
 ```bash
-python3 <skill_dir>/scripts/decision_ask.py --json-file decision.json   # 추천 %를 채워 게시
+python3 <skill_dir>/scripts/decision_ask.py --json-file decision.json
 agentdesk decision get <ref|id>
 agentdesk decision reply <ref|id> "추가 정보"
 agentdesk decision close <ref|id> "결론"
@@ -64,7 +64,7 @@ agentdesk decision close <ref|id> "결론"
 - 빠진 칸이 있으면 `DECISION_SPEC_MISSING` 뒤에 이름을 모두 표시한다. API가 받는 선택지는 2~5개다(`DECISION_OPTION_COUNT`). 조각 키나 설명 없는 이슈 번호는 `DECISION_INTERNAL_NAME`으로 거절한다. 조각 키는 일상어로 풀고, 이슈는 `#1234(무엇이 바뀌는지)`처럼 쓴다.
 - 스크립트가 맥락은 `context`로, 선택지별 설명은 `detail`로 조립한다. API는 제목·조립된 맥락·선택지 이름과 설명·에이전트·ref의 합을 UTF-16 1,400단위로 제한한다. 짧은 시간에 읽고 고를 수 있는 길이이고, 서버가 멘션·추천 %·상태를 붙이고 고른 선택지 이름을 상태 줄에 다시 적어도 Discord Components V2 글 한도 4,000자 안에 들어간다. 이를 넘으면 `DECISION_TOO_LONG`으로 거절한다. 거절된 요청은 추천을 조회하거나 게시하지 않는다.
 
-`decision_ask.py`는 `gemini-decision` 스킬의 `decide.py`로 선택지별 추천 %(합계 100)를 채운다. 판정을 받지 못하면 %를 모두 빼고 게시하며 글에는 "추천 확인 불가"로 나온다. %를 손으로 지어내지 않는다.
+서버는 요청을 받은 뒤 내부 `decision_gate`로 선택지별 추천 %(합계 100)를 계산한다. 일시 오류는 재시도한다. 게시 시점에 판정을 받지 못하면 "추천 확인 불가"로 먼저 게시하고, 후속 판정이 도착하면 같은 글을 갱신한다. 요청자는 %를 계산하거나 지어내지 않는다.
 
 - HTTP 201은 포럼 글이 올라갔다는 뜻이다. 202는 저장됐고 게시가 아직 확인되지 않았다는 뜻이며, 서버가 이어서 처리하므로 다시 올리지 않는다.
 - 선택과 의견은 요청한 세션에 `[사용자 결정 ref=… · 이름 (ID: …)]`, `[사용자 의견 ref=… · 이름 (ID: …)]` 입력으로 들어온다. 이름과 ID는 실제로 고르거나 쓴 사람이다. 폴링하거나 포럼 글을 따로 읽지 않는다.

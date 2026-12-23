@@ -81,8 +81,8 @@ CI checker가 **35/35 cfg의 예상 broken-rule 집합과 일치**, unexpected 0
 | `NativeTerminalNoStoredBarrierRecheck.cfg` | RED | NoForeignBarrierBypass, NoTerminalEvidenceFreeDelete |
 - 모델 SHA256: `ac8bc9780b6520bd1432f4fdf2d0577f0a2b504585b5f904e7dccb72d7076bda`.
 - 구현 조각의 35 cfg는 `python3 scripts/ci/statecharts_tlc.py --base 200ef5a37f --jobs 4`로 PASS 35/35(25.0초)다. 아래는 설계 레그의 실행 기록이다.
-- 설계 레그: 동일 소스/31 cfg를 격리한 root로 `python3 scripts/ci/statecharts_tlc.py --root <model-check> --jar /home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar --jobs 2 --report-json <model-check.json>` 실행, rc0, 56.12초. 각 cfg limit 300초 안이다.
-- 원시 로그 root: `/home/adk/adk/lane-runs/i8148/logs/termdelta-1/`. CI 전체 출력 `model-check.log`, 결과/시간/coverage `model-check.json`, direct TLC 로그·반례 `tlc/`, SHA/개별 rc/state 수 `tlc-results.json`.
+- 설계 레그: 동일 소스/31 cfg를 격리한 root로 `python3 scripts/ci/statecharts_tlc.py --root <model-check> --jar /home/example/.local/share/tla2tools/tla2tools-1.7.4.jar --jobs 2 --report-json <model-check.json>` 실행, rc0, 56.12초. 각 cfg limit 300초 안이다.
+- 원시 로그 root: `/home/example/adk/lane-runs/i8148/logs/termdelta-1/`. CI 전체 출력 `model-check.log`, 결과/시간/coverage `model-check.json`, direct TLC 로그·반례 `tlc/`, SHA/개별 rc/state 수 `tlc-results.json`.
 - `statechart` wrapper는 WSL에 없어 실행하지 않았다. 이 chart는 수동 계약 그림이며 TLC로 생성한 상태 그래프로 표시하지 않는다. 모델 검증은 Java/TLC 1.7.4와 저장소의 CI checker로 수행했다.
 
 ## Source 결합과 AnyKey

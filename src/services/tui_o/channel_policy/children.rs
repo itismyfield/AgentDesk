@@ -34,6 +34,7 @@ struct ChildEntry {
     record_unreadable: bool,
     record_stamp: Option<RecordStamp>,
     boot_discovered: bool,
+    policy_alarm: Option<(tokio::time::Instant, bool)>,
     /// The checked relationship a placement resolved; only a child holding it can first init.
     surface: Option<VerifiedSurface>,
     life: lifecycle::Lifecycle,
@@ -161,13 +162,9 @@ impl ChildEntries {
                     candidate: Some(Candidate::new(if held { Adoption::Held } else { adoption })),
                     held,
                     conflict: held,
-                    lookup_failed: false,
-                    checked_non_thread: false,
-                    record_unreadable: false,
                     record_stamp: stamp,
                     boot_discovered: true,
-                    surface: None,
-                    life: lifecycle::Lifecycle::default(),
+                    ..ChildEntry::default()
                 });
             }
         }
@@ -386,6 +383,19 @@ pub(super) fn seeded_from_store(
 }
 
 impl BootChannels {
+    pub(in crate::services::tui_o) fn with_child_alarm<R>(
+        &self,
+        channel: u64,
+        update: impl FnOnce(&mut Option<(tokio::time::Instant, bool)>) -> R,
+    ) -> Option<R> {
+        let mut entries = self
+            .children
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Some(update(&mut entries.get_mut(&channel)?.policy_alarm))
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn init_scope_view_for_test(
         &self,

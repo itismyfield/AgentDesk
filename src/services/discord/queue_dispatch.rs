@@ -122,6 +122,17 @@ pub fn automatic_progression(
     }
 }
 
+pub fn only_parked_inputs(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    snapshot: &ChannelMailboxSnapshot,
+) -> bool {
+    snapshot.v2_queue.is_none()
+        && automatic_progression(shared, provider, channel_id, snapshot)
+            == AutomaticQueueProgression::BlockedByCappedRetries
+}
+
 /// Whether a just-taken input stopped being runnable between selection and take.
 pub(super) fn intervention_became_capped(
     provider: &ProviderKind,

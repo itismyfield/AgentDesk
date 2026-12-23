@@ -1,4 +1,4 @@
-use super::super::queued_head::compat::{self, SnapshotRead};
+use super::super::queued_head::compat::{self, SnapshotRead, V2HeldSources};
 use super::{
     ChannelId, Instant, MessageId, PendingQueueRecovery, ProviderKind, RECOVERY_LOG_TARGET,
     STALE_PENDING_QUEUE_TMP_AGE, SystemTime, cleanup_stale_pending_queue_tmp_files_in_dir, fs,
@@ -129,59 +129,15 @@ pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> 
     v2.map(|(channel, _)| channel).collect()
 }
 
-/// Source ids a read-only V2 queue file keeps, so a binary that cannot write V2 never takes them
-/// again; a legacy, missing or unreadable file keeps none.
-#[derive(Default)]
-pub struct V2HeldSources {
-    /// Queued, attempted or retained inputs the owner still owes a delivery.
-    pub owed: Vec<u64>,
-    /// Inputs settled, refused for good, or retained after the owner's delivery obligation ended.
-    pub delivered: Vec<u64>,
-}
-
 pub fn v2_held_sources(
     provider: &ProviderKind,
     token_hash: &str,
     channel: ChannelId,
 ) -> V2HeldSources {
-    let read = read_channel_queue(provider, token_hash, channel)
-        .ok()
-        .flatten();
-    let Some(SnapshotRead::ReadOnlyV2(snapshot)) = read else {
-        return V2HeldSources::default();
-    };
-    let ids = |item: &super::PendingQueueItem| match item.source_message_ids.as_slice() {
-        [] => vec![item.message_id],
-        ids => ids.to_vec(),
-    };
-    let attempted = snapshot
-        .head_injection
-        .iter()
-        .flat_map(|input| input.members());
-    let mut owed: Vec<u64> = snapshot
-        .items
-        .iter()
-        .chain(attempted)
-        .flat_map(ids)
-        .collect();
-    let mut delivered = Vec::new();
-    for entry in &snapshot.retained_inputs {
-        let held = if entry.owed_to_owner() {
-            &mut owed
-        } else {
-            &mut delivered
-        };
-        held.extend(entry.input.members().flat_map(ids));
+    match read_channel_queue(provider, token_hash, channel) {
+        Ok(Some(SnapshotRead::ReadOnlyV2(snapshot))) => snapshot.held_sources(),
+        _ => V2HeldSources::default(),
     }
-    let settled = snapshot.closed.terminals();
-    let refused = snapshot.closed.refusals().flat_map(|r| &r.members);
-    let settled = (settled.map(|terminal| &terminal.identity))
-        .chain(refused.map(|member| &member.identity))
-        .flat_map(|identity| identity.sources.iter().map(|s| s.message_id));
-    // An id still owed stays owed even when an earlier delivery of it settled.
-    delivered.extend(settled);
-    delivered.retain(|id| !owed.contains(id));
-    V2HeldSources { owed, delivered }
 }
 
 fn read_channel_queue(

@@ -53,7 +53,7 @@ O cursor==EOF 검사는 **old End 직후 capture 시점**이다. boot/첫 입력
 `After`는64 states/136 steps, `Concurrent`는128 states/336 steps다. 원시 N=2 DOT에서 `RAdmit` 56개 edge의 source가 closing/retiring/preparing/creating/binding/ready 전부임을 확인했다. A의 crash/boot/tail 각16개 edge에서 durable offset1·startup 후 EOF2·crash 후 volatile0·boot 복원1·tail1을 실제 assert했다: `A_DURABLE_OFFSET_BOOT_COVERAGE_OK`.
 
 모델 SHA256: `11be1251b5e3854547c95dcecce55ffd26ee599fce748c39bc609871f5106f5d`. scratch manifest SHA256: `6c5124c779f25dd7ce8c6b8f75ac38a83df87bb2987359965b3d48f6ac3937ac`.
-원시 로그: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-a/model/checker-a-final.log`, `render-a-final/<suffix>/tlc.out`·`tlc-<rule>.out`, `concurrent-final.dot`, `concurrent-coverage-final.json`. 최종 입력 사본: `logs/impl-a/model/inputs-final/`. 저장소 모델/cfg/view와 바이트 동일하다.
+원시 로그: `/Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-a/model/checker-a-final.log`, `render-a-final/<suffix>/tlc.out`·`tlc-<rule>.out`, `concurrent-final.dot`, `concurrent-coverage-final.json`. 최종 입력 사본: `logs/impl-a/model/inputs-final/`. 저장소 모델/cfg/view와 바이트 동일하다.
 환경은 OpenJDK27.0.1.0.3 / Node26.13.0 / TLC2 2.19(tla2tools1.7.4), SHELL=/bin/zsh, TMPDIR 미설정. Rust/PG/herdr 실실행과 production PASS는 이 모델 작업에서 각각0이다.
 
 첫 DOT 관측은 wrapper action label(RestartNext/ANext) 때문에 Admit 계수를0으로 읽어 assertion 실패했다(`concurrent-dump.log` 옆 초기 진단). 최종 모델은 행동별 이름을 보존했고 위 final DOT만 coverage 근거로 쓴다. 초기 시도의 exit0/0개를 PASS로 채택하지 않았다.
@@ -189,10 +189,10 @@ session-lifecycle/HerdrRestartUnknownRow.cfg	HerdrRestart	-	-
 
 ```sh
 unset TMUX TMUX_PANE
-export TLA2TOOLS=/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar
+export TLA2TOOLS=/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
 python3 scripts/ci/statecharts_tlc.py --root /tmp/i8128-restart-model-a --jobs 2
-/Users/itismyfield/.codex/skills/statechart/scripts/statechart \
+/Users/example/.codex/skills/statechart/scripts/statechart \
   /tmp/i8128-restart-model-a/HerdrRestart.tla \
   --config /tmp/i8128-restart-model-a/HerdrRestartAfter.cfg \
   --view /tmp/i8128-restart-model-a/herdr-restart.view.mjs \
