@@ -720,7 +720,7 @@ pub(super) async fn handle_text_message(
             )
             .await.map(|_| IntakeExecution::Executed);
         }
-
+        Box::pin(async move {
         let _turn_start_attempt = if add_turn_pending {
             tv_start_current_with_attempt(shared, http, original_channel_id, user_msg_id, "intake_start")
                 .await
@@ -1501,8 +1501,8 @@ pub(super) async fn handle_text_message(
             rx.await
                 .map_err(|_| "queued turn completion wait failed".to_string())?;
         }
-
         Ok(IntakeExecution::Executed)
+        }).await
     })
     .await
 }

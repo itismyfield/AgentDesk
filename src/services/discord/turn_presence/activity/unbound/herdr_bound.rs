@@ -1,9 +1,49 @@
 //! A Herdr channel's own admitted Bound execution, found before any watcher claims it.
 use super::*;
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind,
+};
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::discord::SharedData;
+use crate::services::session_host::thread_host::{
+    ReattachRoute, reattach_route, reattach_route_is_current,
+};
 use poise::serenity_prelude::ChannelId;
 
-pub(in crate::services::discord::turn_presence::activity) fn admitted_at(
+pub(in crate::services::discord::turn_presence::activity) async fn read_admitted(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<(String, HostedObservation, ReattachRoute)> {
+    let id = channel.get();
+    let route = reattach_route(id)?;
+    let pool = shared.pg_pool.as_ref()?;
+    let channel_text = channel.to_string();
+    let key = canonical_key(shared, provider, &channel_text);
+    let HostedLookup::Found(found) = load_hosted_execution_pg(pool, key).await else {
+        return None;
+    };
+    reattach_route_is_current(id, provider, &route).then_some(())?;
+    let name = admitted_at(shared, provider, channel, &found, &route.endpoint)?;
+    Some((name, found, route))
+}
+
+pub(super) fn canonical_key<'a>(
+    shared: &'a SharedData,
+    provider: &'a ProviderKind,
+    channel_id: &'a str,
+) -> HostedLookupKey<'a> {
+    HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &shared.token_hash,
+            channel_id,
+        },
+    }
+}
+
+pub(super) fn admitted_at(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,

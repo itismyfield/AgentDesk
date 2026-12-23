@@ -112,10 +112,10 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
     let mut rows = body
         .lines()
         .rev()
-        .map(str::trim)
+        .map(str::trim_start)
         .filter(|row| !row.is_empty());
-    let labels = [rows.next()?, rows.next()?]
-        .map(|row| choice_label(row.trim_start_matches('❯').trim_start()));
+    let labels =
+        [rows.next()?, rows.next()?].map(|row| choice_label(row.trim_start_matches('❯').trim()));
     if !labels.iter().any(|row| {
         row.eq_ignore_ascii_case("No, exit")
             || row.eq_ignore_ascii_case("Yes, I trust this folder")
@@ -124,11 +124,18 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
         return None;
     }
     let mut path = Vec::new();
+    let mut origin = None;
+    let mut boxed = false;
     for row in rows {
         if let Some(title) = [FOLDER, REPOSITORY]
             .into_iter()
-            .find(|title| row.eq_ignore_ascii_case(title))
+            .find(|title| row.trim_end().eq_ignore_ascii_case(title))
         {
+            if origin.map_or(boxed && title == REPOSITORY, |valid: bool| {
+                !valid || title != REPOSITORY
+            }) {
+                path.clear();
+            }
             path.reverse();
             return Some((title, path.concat()));
         }
@@ -139,15 +146,18 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
         {
             break;
         }
-        if row.to_ascii_lowercase().starts_with("opened from ")
-            || row
-                .to_ascii_lowercase()
-                .starts_with("files here can run code")
-        {
-            path.clear();
-        } else {
-            path.push(row);
+        boxed |= row.starts_with("│ ");
+        let part = row.strip_prefix("│ ").unwrap_or(row.trim_end());
+        let lower = part.to_ascii_lowercase();
+        let inline = lower.strip_prefix("opened from ");
+        if lower == "opened from" || inline.is_some() {
+            let start = inline.or_else(|| path.last().copied()).unwrap_or("");
+            origin = Some(origin.is_none() && Path::new(start).is_absolute());
+        } else if row.starts_with('│') || !lower.starts_with("files here can run code") {
+            path.push(part);
+            continue;
         }
+        path.clear();
     }
     None
 }
@@ -337,12 +347,136 @@ mod tests {
             );
             assert!(TrustMenu::read(&pane).is_some());
             assert!(TrustMenu::read(&pane.replace("❯ No", "1. Another option\n❯ No")).is_none());
-            if path == &worktree {
-                let wrapped = pane.replace("worktrees/topic", "worktre\n es/topic");
-                assert_eq!(detect_claude_startup_dialog(&wrapped), Some(dialog));
-                assert!(TrustMenu::read(&wrapped).is_some());
+        }
+    }
+
+    #[test]
+    fn narrow_trust_captures_use_the_displayed_repository_not_the_worktree() {
+        let repository = "/private/tmp/claude-501/s/158628696381/scratchpad/mainrepo01";
+        let root = tempfile::tempdir().unwrap();
+        let scratchpad = root.path().join("scratchpad");
+        let other_home = scratchpad.join("other-home");
+        let local_repository = format!("{}/scratchpad/mainrepo01", root.path().display());
+        std::fs::create_dir_all(&local_repository).unwrap();
+        std::fs::create_dir_all(other_home.join("wt-claude-adk-20260708")).unwrap();
+        let expected = ClaudeStartupDialog::WorkspaceTrust {
+            workspace: if Path::new(repository).is_absolute() {
+                repository
+            } else {
+                ""
+            }
+            .to_owned(),
+        };
+        for pane in [
+            "
+───────────────────────────────────────────
+ Trust this repository?
+
+ │ /private/tmp/claude-501/s/158628696381/
+ │ scratchpad/mainrepo01
+ │ Opened from
+ │ /private/tmp/claude-501/s/158628696381/
+ │ scratchpad/wt-claude-adk-20260708
+
+ Files here can run code without asking.
+ Learn more
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+            "
+────────────────────────────────────────────────────────────
+ Trust this repository?
+
+ │ /private/tmp/claude-501/s/158628696381/scratchpad/mainre
+ │ po01
+ │ Opened from /private/tmp/claude-501/s/158628696381/scrat
+ │ chpad/wt-claude-adk-20260708
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+            "
+────────────────────────────────────────────────────────────────────────────
+ Trust this repository?
+
+ │ /private/tmp/claude-501/s/158628696381/scratchpad/mainrepo01
+ │ Opened from
+ │ /private/tmp/claude-501/s/158628696381/scratchpad/wt-claude-adk-20260708
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+        ] {
+            let dialog = detect_claude_startup_dialog(pane).expect("captured trust dialog");
+            assert_eq!(dialog, expected);
+            let local = pane
+                .replace(
+                    "/private/tmp/claude-501/s/158628696381",
+                    root.path().to_str().unwrap(),
+                )
+                .replace(
+                    "wt-claude-adk-20260708",
+                    "other-home/wt-claude-adk-20260708",
+                );
+            let dialog = detect_claude_startup_dialog(&local).unwrap();
+            assert!(TrustMenu::read(&local).is_some());
+            assert_eq!(
+                plan_startup_dialog_response_with_home(&dialog, Some(&other_home)),
+                StartupDialogPlan::FailUntrustedWorkspace {
+                    workspace: local_repository.clone(),
+                }
+            );
+            assert_eq!(
+                plan_startup_dialog_response_with_home(&dialog, Some(&scratchpad)),
+                StartupDialogPlan::ConfirmWorkspaceTrust
+            );
+            let (workspace, origin) = local.split_once(" │ Opened from").unwrap();
+            let (_, footer) = origin.split_once("\n\n").unwrap();
+            for ambiguous in [
+                format!("{workspace}\n{footer}"),
+                format!("{workspace} │ Opened from\n\n{footer}"),
+                format!("{workspace} │ Opened from\n │ Opened from{origin}"),
+            ] {
+                let dialog = detect_claude_startup_dialog(&ambiguous).unwrap();
+                assert!(matches!(
+                    plan_startup_dialog_response_with_home(&dialog, Some(&scratchpad)),
+                    StartupDialogPlan::FailUntrustedWorkspace { .. }
+                ));
+                assert!(TrustMenu::read(&ambiguous).is_none());
             }
         }
+    }
+
+    #[test]
+    fn narrow_trust_folder_capture_has_no_origin() {
+        let pane = "
+───────────────────────────────────────────
+ Trust this folder?
+
+ │ /private/tmp/claude-501/s/158628696381/
+ │ scratchpad/ws/plain
+
+ Files here can run code without asking.
+ Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n";
+        assert_eq!(
+            detect_claude_startup_dialog(pane),
+            Some(ClaudeStartupDialog::WorkspaceTrust {
+                workspace: "/private/tmp/claude-501/s/158628696381/scratchpad/ws/plain".to_owned(),
+            })
+        );
     }
 
     #[test]

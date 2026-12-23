@@ -150,7 +150,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-// An unstamped fresh result still supersedes earlier Busy effect approvals.
+#[cfg(any(test, feature = "test-support"))]
 fn supersede_unstamped(watch: &Mutex<Watch>) {
     lock(watch).revision += 1;
 }
@@ -439,36 +439,45 @@ pub async fn reading_now(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Reading {
+    reading_now_supervised(shared, provider, channel, None).await
+}
+#[cfg(unix)]
+pub type Supervised<'a> = Option<(&'a unbound::live::Quiet, tokio::time::Instant)>;
+#[cfg(not(unix))]
+pub type Supervised<'a> = Option<&'a ()>;
+pub(super) async fn reading_now_supervised(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    quiet: Supervised<'_>,
+) -> Reading {
     let label = crate::logging::pg_census::PRESENCE_READER
         .try_with(|&name| name)
         .unwrap_or("turn_presence.read");
     // Bound callers' future sizes as the observation's database paths grow.
-    Box::pin(read_now(shared, provider, channel, false))
+    Box::pin(read_now(shared, provider, channel, quiet))
         .instrument(crate::logging::pg_census::path(label))
         .await
 }
-
 async fn read_now(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    host_checked: bool,
+    _quiet: Supervised<'_>,
 ) -> Reading {
     initialize_tail();
-    let unstamped = |observed| {
-        if host_checked {
-            let watch = lock(&WATCHES).get(&channel.get()).cloned();
-            if let Some(watch) = watch {
-                supersede_unstamped(&watch);
-            }
-        }
-        Reading::bound(observed, None, None, None)
-    };
+    let unstamped = |observed| Reading::bound(observed, None, None, None);
     let shadow = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
         ProviderKind::Codex => ShadowProvider::Codex,
         _ => return unstamped(observed(Activity::Unknown, "provider_unsupported")),
     };
+    #[cfg(unix)]
+    let bound = match _quiet {
+        Some((quiet, now)) => quiet.admitted_herdr(shared, provider, channel, now).await,
+        None => admitted_session(shared, provider, channel).await,
+    };
+    #[cfg(not(unix))]
     let bound = admitted_session(shared, provider, channel).await;
     #[cfg(unix)]
     if bound.is_some() {
@@ -516,11 +525,7 @@ async fn read_now(
     let judged = tokio::task::spawn_blocking(move || {
         #[cfg(all(unix, any(test, feature = "test-support")))]
         crate::services::tui_o::shadow::capture::io_trace::take();
-        let answer = if host_checked {
-            judge_presence(&held, &ports, shadow, channel.get(), target)
-        } else {
-            judge(&held, &ports, shadow, channel.get(), target)
-        };
+        let answer = judge(&held, &ports, shadow, channel.get(), target);
         #[cfg(all(unix, any(test, feature = "test-support")))]
         observation_hook_test_support::record_io(
             channel.get(),
@@ -704,6 +709,7 @@ fn judge_with_policy(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn judge_presence(
     watch: &Arc<Mutex<Watch>>,
     ports: &Arc<dyn Ports>,
@@ -1084,29 +1090,7 @@ pub async fn admitted_session(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
-    use crate::db::dispatched_session_canonical_identity::{
-        CanonicalSessionIdentity, SessionIdentityKind,
-    };
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLookup, HostedLookupKey, load_hosted_execution_pg,
-    };
-    use crate::services::session_host::thread_host::{reattach_route, reattach_route_is_current};
-    let route = reattach_route(channel.get())?;
-    let token_hash = &shared.token_hash;
-    let channel_text = channel.to_string();
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: token_hash,
-        channel_id: &channel_text,
-    };
-    let key = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity,
-    };
-    let HostedLookup::Found(found) = load_hosted_execution_pg(shared.pg_pool.as_ref()?, key).await
-    else {
-        return None;
-    };
-    reattach_route_is_current(channel.get(), provider, &route).then_some(())?;
-    unbound::herdr_bound::admitted_at(shared, provider, channel, &found, &route.endpoint)
+    unbound::herdr_bound::read_admitted(shared, provider, channel)
+        .await
+        .map(|(name, _, _)| name)
 }
