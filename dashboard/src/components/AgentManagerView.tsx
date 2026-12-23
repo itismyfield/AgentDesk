@@ -39,7 +39,7 @@ export default function AgentManagerView({
   autoOpenCreate = false,
   onAutoOpenConsumed,
 }: AgentManagerViewProps) {
-  const { sessions: workspaceSessions, sessionsFailed } = useWorkspace();
+  const { sessions: workspaceSessions, sessionsFailed, refreshSessions } = useWorkspace();
   const {
     entries,
     form,
@@ -164,6 +164,7 @@ export default function AgentManagerView({
             onDuplicateAgent={openDuplicateAgent}
             onDeleteAgent={handleDeleteAgent}
             onAgentUpdated={onAgentsChange}
+            onSessionsChange={refreshSessions}
             saving={saving}
           />
         </div>

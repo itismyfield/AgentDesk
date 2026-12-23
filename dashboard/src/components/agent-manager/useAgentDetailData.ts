@@ -108,13 +108,11 @@ function resolveGlobalSessionsReader(): typeof api.getDispatchedSessions | null 
   }
 }
 
-/** The agent's own reads when its detail opens: sessions (raw merge -> thread inference -> owner filter, WS + poll/focus synced) and skills. */
-export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBinding[]>) {
+/** The agent's sessions (raw merge -> thread inference -> owner filter), synced by WS, poll and focus. */
+export function useAgentSessions(agentId: string, bindings?: Read<DiscordBinding[]>) {
   const [restSnapshot, setRestSnapshot] = useState<Read<RestSessionSnapshot>>();
   const [overlayTick, setOverlayTick] = useState(0);
-  const [skills, setSkills] = useState<Read<{ skills: AgentSkill[]; sharedSkills: AgentSkill[] }>>();
   const [sessNonce, setSessNonce] = useState(0);
-  const [skillNonce, setSkillNonce] = useState(0);
 
   const wsOverlayRef = useRef<Map<number, WsOverlayEntry>>(new Map());
   const mutationSeqRef = useRef(0);
@@ -233,13 +231,6 @@ export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBindi
     return () => window.removeEventListener("pcd-ws-event", onWs);
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    setSkills(undefined);
-    void settle(api.getAgentSkills(agentId), (v) => { if (active) setSkills(v); });
-    return () => { active = false; };
-  }, [agentId, skillNonce]);
-
   const sessions = useMemo(() => {
     void overlayTick;
     if (restSnapshot === undefined) return undefined;
@@ -273,6 +264,7 @@ export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBindi
     );
     const wsUpserts: RawSessionInput[] = upsertEntries.map((entry) => ({
       ...entry.session,
+      status_raw: entry.session.status_raw ?? entry.session.status,
       id: trimOrNull(entry.session.id) ?? trimOrNull(entry.session.session_key) ?? "",
       inferred_linked_agent: false,
       __authoritySeq: entry.seq,
@@ -302,8 +294,20 @@ export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBindi
   }, [restSnapshot, overlayTick, agentId, bindings]);
 
   const retrySessions = useCallback(() => setSessNonce((n) => n + 1), []);
+  return { sessions, retrySessions };
+}
+
+export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBinding[]>) {
+  const [skills, setSkills] = useState<Read<{ skills: AgentSkill[]; sharedSkills: AgentSkill[] }>>();
+  const [skillNonce, setSkillNonce] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setSkills(undefined);
+    void settle(api.getAgentSkills(agentId), (v) => { if (active) setSkills(v); });
+    return () => { active = false; };
+  }, [agentId, skillNonce]);
   const retrySkills = useCallback(() => setSkillNonce((n) => n + 1), []);
-  return { sessions, skills, retrySessions, retrySkills };
+  return { ...useAgentSessions(agentId, bindings), skills, retrySkills };
 }
 
 /** Reads once the section first opens, with an explicit `retry` so a transient failure can be retried while open. */

@@ -24,6 +24,7 @@ vi.mock("../../contexts/WorkspaceContext", () => ({
     setSessions: setSessionsMock,
     sessionsFailed: false,
     refreshAgents: vi.fn(),
+    refreshSessions: () => void getDispatchedSessions("live", { shareInflight: false }).then(setSessionsMock),
   }),
 }));
 vi.mock("../decisions/decisionModel", async (importOriginal) => ({
