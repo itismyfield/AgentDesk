@@ -5,6 +5,7 @@ use crate::config::{Config, session_hosts::ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState,
 };
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::discord::adk_session;
 use crate::services::discord::inflight::marker_witness;
@@ -118,7 +119,6 @@ pub fn observe_candidates(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
     HistoricalInventory,
-    /// A Herdr channel's disconnected Legacy history: only its own candidates can be its tmux.
     HerdrHistorical,
     HerdrFirstCreate,
     HerdrRetired,
@@ -143,6 +143,7 @@ struct HostReads<'a> {
     exact: &'a HostedLookup,
     canonical: &'a HostedLookup,
     legacy_absence: bool,
+    ended_legacy: bool,
     evidence: Result<SessionTargetEvidence, String>,
     marker: HostKindMarker,
 }
@@ -274,6 +275,14 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
             // A disconnected pre-hosting row never held an execution; the first turn installs one.
             HostedLookup::Found(found) if clean && found.legacy_disconnected() => {
                 Scope::HerdrFirstCreate
+            }
+            HostedLookup::Found(_)
+                if reads.ended_legacy
+                    && evidence.host_marker == HostWitness::Absent
+                    && !evidence.process_registry_hit
+                    && evidence.runtime_kind_marker != Some(RuntimeHandoffKind::ProcessBackend) =>
+            {
+                Scope::HerdrHistorical
             }
             HostedLookup::Found(found)
                 if quiet
@@ -413,9 +422,10 @@ pub fn decide_unbound(
     }
     match scope.result {
         Scope::Hold(reason) => Verdict::Hold(reason),
-        Scope::HerdrFirstCreate => Verdict::Absent(Absence::HerdrFirstCreate),
+        Scope::HerdrFirstCreate | Scope::HerdrHistorical | Scope::HistoricalInventory => {
+            Verdict::Absent(Absence::HerdrFirstCreate)
+        }
         Scope::HerdrRetired => Verdict::Absent(Absence::HerdrRetired),
-        Scope::HerdrHistorical | Scope::HistoricalInventory => Verdict::Hold("host_unresolved"),
     }
 }
 
@@ -431,7 +441,7 @@ fn raw_evidence(
     name: Option<String>,
     exact: &HostedLookup,
     marker: HostKindMarker,
-    runtime: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
+    runtime: Option<RuntimeHandoffKind>,
     process: bool,
 ) -> SessionTargetEvidence {
     SessionTargetEvidence {

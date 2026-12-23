@@ -30,7 +30,7 @@ async fn stop_alias_matches_the_stop_owner_failure_reply() {
         if alias {
             command.slash_action = Some(|ctx| {
                 Box::pin(async move {
-                    run_skill_slash_command(ctx.into(), "/skill", "stop".into(), None)
+                    run_skill_slash_command(ctx.into(), "stop".into(), None)
                         .await
                         .expect("the alias action succeeds");
                     Ok(())

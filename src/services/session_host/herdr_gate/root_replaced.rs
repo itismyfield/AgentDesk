@@ -50,6 +50,7 @@ impl HerdrTarget {
             pane: self.0.pane.clone(),
             nonce: self.0.nonce.clone(),
             provider: record.owner.provider.clone(),
+            external: record.external().is_some(),
             os: self.0.os.clone(),
             next_id: AtomicU64::new(1),
         };
@@ -98,11 +99,14 @@ impl HerdrTarget {
     }
 
     fn missing_marker_witness(&self) -> Result<ServerWitness, String> {
+        self.0
+            .refuse_external_close()
+            .map_err(|why| format!("policy: {why:?}"))?;
         if read_host_kind_marker(&self.0.logical_key) != HostKindMarker::Absent {
             return Err("marker is not confirmed absent".into());
         }
         self.0
-            .policy_witness(Mutation::Terminate)
+            .policy_witness()
             .map_err(|why| format!("policy: {why:?}"))
     }
 

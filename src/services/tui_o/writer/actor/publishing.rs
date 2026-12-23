@@ -219,6 +219,9 @@ where
                 }
             }
         }
+        if sources_resumed {
+            actor.expire_sources(retention_now).await;
+        }
         actor.prepare_notices(&fresh, native.as_ref()).await;
         actor.observe_waiting(false);
         let drain = actor.writer.boot.first_drain();

@@ -140,25 +140,22 @@ impl Snapshot {
                 result: Scope::Hold("routine_running"),
             };
         }
+        let ended_legacy = match (&self.exact, &self.canonical_target, name) {
+            (HostedLookup::Found(row), Some(Ok(target)), Some(name)) => {
+                self.exact == self.canonical
+                    && row.record == HostedRecord::Legacy
+                    && target.ended_legacy(row.session_id(), name)
+            }
+            _ => false,
+        };
         let historical = match (&self.exact, &self.canonical) {
             (HostedLookup::Missing, HostedLookup::Missing) => self
                 .files
                 .historical_binding_name()
                 .map(|name| (name, Scope::HistoricalInventory)),
-            (HostedLookup::Found(row), HostedLookup::Found(_))
-                if self.exact == self.canonical
-                    && row.record == HostedRecord::Legacy
-                    && crate::config::session_hosts::has_herdr_endpoint(self.channel.get()) =>
-            {
-                name.filter(|name| {
-                    self.canonical_target.as_ref().is_some_and(|target| {
-                        target
-                            .as_ref()
-                            .is_ok_and(|target| target.ended_legacy(row.session_id(), name))
-                    })
-                })
-                .map(|name| (name, Scope::HerdrHistorical))
-            }
+            _ if crate::config::session_hosts::has_herdr_endpoint(self.channel.get()) => name
+                .filter(|_| ended_legacy)
+                .map(|name| (name, Scope::HerdrHistorical)),
             _ => None,
         };
         if let (Some((name, absent)), Some(candidates)) = (historical, candidates) {
@@ -245,6 +242,7 @@ impl Snapshot {
             exact: &self.exact,
             canonical: &self.canonical,
             legacy_absence: matches!(self.legacy_absence, Some(Ok(_))),
+            ended_legacy,
             evidence: Ok(raw_evidence(
                 Some(key.clone()),
                 Some(name.into()),

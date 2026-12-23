@@ -80,7 +80,7 @@ fn check(missing: bool, shell: bool, provider: ProviderKind) {
     if missing {
         assert_eq!(actual.state, HostedState::Retired);
     } else {
-        assert_eq!(actual, record, "unreadable is not Missing");
+        assert_eq!(*actual, record, "unreadable is not Missing");
     }
     assert!(rig.sends().is_empty(), "reconnect never writes a pane");
     runtime.block_on(async {

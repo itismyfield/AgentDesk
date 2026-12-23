@@ -2,13 +2,11 @@
 //! exact value last read. Ordinary cleanup deletes a row only through [`CleanupRow::record_deletable`].
 #![cfg_attr(not(test), allow(dead_code))]
 
-use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
-use crate::config::session_hosts::boot::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
     resolve_session_row_pg,
@@ -17,10 +15,15 @@ use crate::domain::host_observation::HostKind;
 
 #[path = "hosted_execution/derive.rs"]
 pub mod derive;
+#[path = "hosted_execution/external.rs"]
+pub mod external;
 #[path = "hosted_execution/http_force.rs"]
 pub mod http_force;
+#[path = "hosted_execution/record.rs"]
+pub mod record;
 #[path = "hosted_execution/resume_plan.rs"]
 pub mod resume_plan;
+pub use record::*;
 
 pub(super) const ROUTINE_THREAD_PROVENANCE: &str = "(
     s.hosted_execution->'owner'->>'channel_id' = s.channel_id
@@ -45,211 +48,6 @@ pub fn idle_cleanup_channel_scope() -> String {
         OR (s.hosted_execution->>'state' = 'bound' AND {ROUTINE_THREAD_PROVENANCE})
     )"
     )
-}
-
-pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostedState {
-    Pending,
-    Bound,
-    Retired,
-}
-
-/// Canonical owner; provider, token hash and channel must equal the row's identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostedOwner {
-    pub provider: String,
-    pub discord_token_hash: String,
-    pub channel_id: String,
-    pub logical_key: String,
-    pub owner_node: String,
-    pub runtime_root: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostedLocation {
-    pub host: String,
-    pub execution_node: String,
-    pub endpoint_config_key: String,
-    pub socket_addr: String,
-    pub named_session: String,
-    pub pane_id: String,
-}
-
-impl HostedLocation {
-    pub fn is_at(&self, endpoint: &ChannelEndpoint) -> bool {
-        self.host == endpoint.host.as_str()
-            && self.execution_node == endpoint.execution_node
-            && self.endpoint_config_key == endpoint.key
-            && self.socket_addr == endpoint.socket_path.to_string_lossy()
-            && self.named_session == endpoint.herdr_session
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProcessStamp {
-    pub pid: u32,
-    pub start: String,
-}
-
-/// Execution evidence recorded by the launch that created the pane; later
-/// observations are compared against it and never replace it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExpectedExecution {
-    pub binding_provider: String,
-    pub binding_nonce: String,
-    pub root: ProcessStamp,
-    pub provider_process: ProcessStamp,
-    pub provenance: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SourceRef {
-    pub runtime_root: String,
-    pub channel: String,
-    pub provider: String,
-    pub logical_key: String,
-    pub execution_nonce: String,
-    #[serde(deserialize_with = "present")]
-    pub initial_source: Option<String>,
-    #[serde(deserialize_with = "present")]
-    pub baseline_event_seq: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostedExecution {
-    pub schema: u32,
-    pub state: HostedState,
-    pub execution_nonce: String,
-    pub owner: HostedOwner,
-    #[serde(deserialize_with = "present")]
-    pub location: Option<HostedLocation>,
-    #[serde(deserialize_with = "present")]
-    pub expected: Option<ExpectedExecution>,
-    pub source_ref: SourceRef,
-}
-
-/// Optional fields must still be written as `null`; a missing key is field loss.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Option<T>, D::Error> {
-    Option::<T>::deserialize(de)
-}
-
-fn filled(values: &[&str]) -> bool {
-    values.iter().all(|value| !value.trim().is_empty())
-}
-
-impl HostedExecution {
-    pub fn bound_as(&self, current: &Self) -> bool {
-        if self.state != HostedState::Pending || current.state != HostedState::Bound {
-            return false;
-        }
-        let mut bound = self.clone();
-        bound.state = HostedState::Bound;
-        bound == *current
-    }
-
-    /// An execution that ended on a host other than `host`: its place says nothing about where the
-    /// next one belongs.
-    pub fn ended_on_another_host(&self, host: HostKind) -> bool {
-        self.state == HostedState::Retired
-            && self
-                .location
-                .as_ref()
-                .is_some_and(|at| at.host != host.as_str())
-    }
-
-    /// A new incarnation's first record: no pane or process evidence yet.
-    pub fn pending(owner: HostedOwner, execution_nonce: String, source_ref: SourceRef) -> Self {
-        Self {
-            schema: HOSTED_EXECUTION_SCHEMA,
-            state: HostedState::Pending,
-            execution_nonce,
-            owner,
-            location: None,
-            expected: None,
-            source_ref,
-        }
-    }
-
-    pub fn is_consistent(&self) -> bool {
-        let owner = &self.owner;
-        let source = &self.source_ref;
-        let location_ok = self.location.as_ref().is_none_or(|l| {
-            HostKind::from_persisted(&l.host).is_some_and(HostKind::is_hosted)
-                && filled(&[&l.execution_node, &l.endpoint_config_key, &l.socket_addr])
-                && filled(&[&l.named_session, &l.pane_id])
-        });
-        let expected_ok = self.expected.as_ref().is_none_or(|e| {
-            e.binding_provider == owner.provider
-                && e.binding_nonce == self.execution_nonce
-                && e.root.pid > 0
-                && e.provider_process.pid > 0
-                && filled(&[&e.root.start, &e.provider_process.start, &e.provenance])
-        });
-        let bound_ok = self.state != HostedState::Bound
-            || (self.location.is_some() && self.expected.is_some());
-        self.schema == HOSTED_EXECUTION_SCHEMA
-            && filled(&[
-                &self.execution_nonce,
-                &owner.provider,
-                &owner.discord_token_hash,
-            ])
-            && filled(&[&owner.channel_id, &owner.logical_key, &owner.owner_node])
-            && filled(&[&owner.runtime_root])
-            && source.execution_nonce == self.execution_nonce
-            && source.provider == owner.provider
-            && source.channel == owner.channel_id
-            && source.logical_key == owner.logical_key
-            && source.runtime_root == owner.runtime_root
-            && source
-                .initial_source
-                .as_deref()
-                .is_none_or(|s| filled(&[s]))
-            && location_ok
-            && expected_ok
-            && bound_ok
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum HostedRecord {
-    /// SQL NULL: the row predates hosted execution and keeps its legacy meaning.
-    Legacy,
-    Known(HostedExecution),
-    /// Future schema, lost or extra field, or inconsistent content, kept verbatim.
-    Unknown(Value),
-}
-
-impl HostedRecord {
-    pub fn decode(raw: Option<&Value>) -> Self {
-        let Some(raw) = raw else {
-            return Self::Legacy;
-        };
-        // serde reads a positional array into a struct; only an object can be a record.
-        let known = raw
-            .is_object()
-            .then(|| serde_json::from_value::<HostedExecution>(raw.clone()).ok())
-            .flatten()
-            .filter(HostedExecution::is_consistent);
-        known.map_or_else(|| Self::Unknown(raw.clone()), Self::Known)
-    }
-
-    /// Payload-only gate; the row must also pass [`CleanupRow::record_deletable`].
-    pub(crate) fn deletable(&self) -> bool {
-        match self {
-            Self::Legacy => true,
-            Self::Known(record) => record.state == HostedState::Retired,
-            Self::Unknown(_) => false,
-        }
-    }
 }
 
 /// One row's record as read; the raw value is the CAS expectation for the next write.
@@ -572,6 +370,7 @@ pub enum HostedTransitionError {
     OwnerMismatch,
     /// Stored location or expected execution differs from the value offered.
     ExpectedOverwrite,
+    ExternalOwned,
     Incomplete,
     Database(String),
 }
@@ -691,6 +490,9 @@ fn plan_install(
 ) -> Result<HostedExecution, HostedTransitionError> {
     match current {
         HostedRecord::Unknown(_) => return Err(HostedTransitionError::UnknownRecord),
+        HostedRecord::Known(old) if old.external().is_some() => {
+            return Err(HostedTransitionError::ExternalOwned);
+        }
         HostedRecord::Known(old) if old.state != HostedState::Retired => {
             return Err(HostedTransitionError::NotAllowed(Some(old.state)));
         }
@@ -763,6 +565,9 @@ fn plan_state_change(
     target: HostedState,
 ) -> Result<HostedExecution, HostedTransitionError> {
     let current = same_execution(current, owner, execution_nonce)?;
+    if current.external().is_some() {
+        return Err(HostedTransitionError::ExternalOwned);
+    }
     let allowed = match target {
         HostedState::Bound => current.state == HostedState::Pending,
         HostedState::Retired => current.state != HostedState::Retired,

@@ -279,7 +279,7 @@ async fn t7638_a_pane_reads_as_ended_across_a_reboot_only_on_a_replacing_server(
     let HostedRecord::Known(record) = real.fx.row().await.unwrap().record else {
         panic!("unknown row");
     };
-    let end = || async { execution_end(record.clone()).await };
+    let end = || async { execution_end((*record).clone()).await };
     let replaced = poll_within(
         async || match end().await {
             ExecutionEnd::Unconfirmed => Err("replacing pane not ready".into()),

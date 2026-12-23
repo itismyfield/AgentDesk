@@ -19,10 +19,14 @@ pub(in crate::services::discord) async fn cmd_health(ctx: Context<'_>) -> Result
 
     log_command_received!(ctx.channel_id().get(), user_name, "/health");
 
+    run_health(ctx).await
+}
+
+pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer().await?;
     let text =
         build_health_report(&ctx.data().shared, &ctx.data().provider, ctx.channel_id()).await;
-    send_long_message_ctx(ctx, &text).await?;
-    Ok(())
+    send_long_message_ctx(ctx, &text).await
 }
 
 /// /status — Show concise per-channel runtime state

@@ -84,7 +84,7 @@ pub(in crate::services::discord) async fn confirmed(
                 .ok()?
         }
         HostedState::Bound | HostedState::Retired => {
-            (execution_end(record).await == ExecutionEnd::Ended).then_some(())
+            (execution_end(*record).await == ExecutionEnd::Ended).then_some(())
         }
         HostedState::Pending => None,
     }

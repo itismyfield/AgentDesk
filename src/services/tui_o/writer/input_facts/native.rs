@@ -13,6 +13,8 @@ use serde_json::Value;
 #[cfg(unix)]
 mod codex;
 #[cfg(unix)]
+mod enqueued;
+#[cfg(unix)]
 mod receipt;
 #[cfg(unix)]
 pub(crate) mod receipt_note;
@@ -68,6 +70,73 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
             }
         }
         "user" => body(&value["message"]["content"]).map(QueueRecord::Prompt),
+        _ => None,
+    }
+}
+
+pub(super) fn exact_body(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) if !blocks.is_empty() => blocks
+            .iter()
+            .map(|b| (b["type"] == "text").then(|| b["text"].as_str()).flatten())
+            .collect::<Option<Vec<_>>>()
+            .map(|texts| texts.join("\n")),
+        _ => None,
+    }
+}
+
+pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {
+    let record = crate::services::agent_protocol::claude_record::ClaudeRecord::new(value);
+    if record.meta || record.sidechain || record.native_notification() {
+        return None;
+    }
+    let (kind, body) = match value["type"].as_str()? {
+        "user" => ("user", exact_body(&value["message"]["content"])?),
+        "queue-operation" if value["operation"] == "enqueue" => {
+            ("enqueue", exact_body(&value["content"])?)
+        }
+        "queue-operation" if value["operation"] == "remove" && value.get("reason").is_none() => {
+            ("remove", exact_body(&value["content"])?)
+        }
+        "attachment"
+            if value["attachment"]["type"] == "queued_command"
+                && value["attachment"]["commandMode"] == "prompt"
+                && (value["attachment"]["origin"]["kind"] == "human"
+                    || value["attachment"].get("origin").is_none()) =>
+        {
+            ("command", exact_body(&value["attachment"]["prompt"])?)
+        }
+        _ => return None,
+    };
+    let row = if matches!(kind, "enqueue" | "remove") {
+        ""
+    } else {
+        value["uuid"].as_str().filter(|r| !r.is_empty())?
+    };
+    Some((kind, row, body))
+}
+
+fn dequeue_key(body: &str) -> &str {
+    crate::services::claude_tui::busy_inject::pasted_inner(body).unwrap_or(body)
+}
+
+pub(super) fn dequeue_target<I>(
+    inputs: &[I],
+    body: &str,
+    queued: impl Fn(&I) -> bool,
+    exact: impl Fn(&I) -> Option<&str>,
+) -> Option<usize> {
+    let body = dequeue_key(body);
+    if dequeue_key(exact(inputs.first()?)?) == body {
+        return Some(0);
+    }
+    let mut possible = inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| queued(i) && exact(i).is_none_or(|key| dequeue_key(key) == body));
+    match (possible.next(), possible.next()) {
+        (Some((at, i)), None) if exact(i).is_some() => Some(at),
         _ => None,
     }
 }
@@ -183,6 +252,46 @@ mod test_support;
 pub(crate) mod tests;
 
 #[cfg(unix)]
+#[derive(Clone)]
+struct PendingMembership {
+    range: (u64, u64),
+    row: Option<String>,
+}
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct Member {
+    absorbed_range: Option<(u64, u64)>,
+    run: Run,
+    range: (u64, u64),
+    row: Option<String>,
+}
+
+#[cfg(unix)]
+impl Member {
+    fn close(
+        &self,
+        registration: &Registration,
+        range: (u64, u64),
+        disposition: Disposition,
+    ) -> Evidence {
+        Evidence {
+            namespace: registration.namespace.clone(),
+            ticket: registration.ticket.clone(),
+            run: Some(self.run.clone()),
+            range: (self.range.1, range.1),
+            absorbed_range: self.absorbed_range,
+            membership_range: Some(self.range),
+            membership_row: self.row.clone(),
+            closer_range: Some(range),
+            disposition,
+            supersedes: None,
+            raw: None,
+        }
+    }
+}
+
+#[cfg(unix)]
 pub type Projection = projection::Projection;
 
 #[cfg(unix)]
@@ -190,7 +299,7 @@ mod projection {
     mod fold;
     mod membership;
     use super::*;
-    use crate::services::agent_protocol::claude_record::OpenPrompts;
+    use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
@@ -231,6 +340,7 @@ mod projection {
         range: (u64, u64),
         row: Option<String>,
         meta: bool,
+        notification: bool,
         event: Option<Event>,
         boundaries: Vec<Edge>,
         receipt: Option<receipt::Fact>,
@@ -362,6 +472,7 @@ mod projection {
                 range: raw.range(),
                 row: None,
                 meta: false,
+                notification: false,
                 event: None,
                 boundaries: vec![Edge::Closed {
                     range: raw.range(),
@@ -605,7 +716,8 @@ mod projection {
                     followed_by_reply: false,
                 },
             });
-            if ((value["type"] == "assistant" && value["isMeta"] != true)
+            let claude = ClaudeRecord::new(value);
+            if (claude.assistant_reply()
                 || (strict && value["type"] == "system" && value["subtype"] == "turn_duration"))
                 && let Some(start) = self.awaiting_first_reply.take()
             {
@@ -642,10 +754,11 @@ mod projection {
                     interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
                     boundaries,
-                    meta: value["isMeta"] == true
+                    meta: claude.meta
                         || crate::services::tui_o::shadow::identity::record_is_compact_summary(
                             value,
                         ),
+                    notification: claude.native_notification(),
                 });
             }
             Ok(())

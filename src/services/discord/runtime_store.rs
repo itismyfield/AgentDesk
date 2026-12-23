@@ -16,6 +16,7 @@ pub mod completed_turn_ledger_model;
 mod durable_ancestors;
 pub mod durable_publish;
 pub mod record_lock;
+pub mod usage_footer;
 pub use durable_publish::{
     best_effort_publish_logged, critical_publish, fsync_parent_and_ancestors, sync_removed,
 };

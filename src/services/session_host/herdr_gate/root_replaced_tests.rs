@@ -135,7 +135,7 @@ fn target(
     rig: &Rig,
     os: Arc<ProofOs>,
     peers: Vec<u32>,
-    restore: Restore,
+    admitted: Result<u32, Unverified>,
     missing: bool,
 ) -> HerdrTarget {
     let transport = transport(&rig.server, peers);
@@ -144,13 +144,26 @@ fn target(
     } else {
         transport
     };
-    HerdrTarget::new_for_test(
-        endpoint(&rig.server),
+    let configured = endpoint(&rig.server);
+    let evidence = admitted.map_or_else(
+        |_| Default::default(),
+        |pid| {
+            let mut witness = admitted_witness(rig);
+            witness.pid = pid;
+            crate::services::session_host::herdr_for_test::policy::permit::ExistingMutationEvidence {
+                startup: Some(crate::services::session_host::herdr_for_test::policy::permit::startup_for_test(witness)),
+                grant: None,
+            }
+        },
+    );
+    HerdrTarget::new_with_evidence_for_test(
+        configured,
         transport,
         &stored(&rig.server, HostedState::Bound),
+        evidence,
     )
     .unwrap()
-    .with_reads(restore, os)
+    .with_reads(os)
 }
 
 fn absent(rig: &Rig) -> Arc<ProofOs> {
@@ -160,7 +173,7 @@ fn absent(rig: &Rig) -> Arc<ProofOs> {
 fn normal_control(rig: &Rig, missing: bool) {
     pane(rig, RESTORED_SHELL);
     let os = absent(rig);
-    let target = target(rig, os.clone(), vec![SERVER], off_where_dialled, missing);
+    let target = target(rig, os.clone(), vec![SERVER], Ok(SERVER), missing);
     let row = stored(&rig.server, HostedState::Bound);
     let first = target.replaced_root_end(&row, None).unwrap();
     assert_eq!(os.reads(), [SHELL, PROVIDER]);
@@ -189,7 +202,7 @@ fn replaced_root_end_refuses_every_nonabsent_original_root() {
         for missing in [false, true] {
             normal_control(&rig, missing);
             let os = ProofOs::new(&rig, [state, OriginalProcess::Absent]);
-            let target = target(&rig, os.clone(), vec![SERVER], off_where_dialled, missing);
+            let target = target(&rig, os.clone(), vec![SERVER], Ok(SERVER), missing);
             let error = target
                 .replaced_root_end(&stored(&rig.server, HostedState::Bound), None)
                 .unwrap_err();
@@ -215,7 +228,7 @@ fn replaced_root_end_refuses_every_nonabsent_original_provider() {
         for missing in [false, true] {
             normal_control(&rig, missing);
             let os = ProofOs::new(&rig, [OriginalProcess::Absent, state]);
-            let target = target(&rig, os.clone(), vec![SERVER], off_where_dialled, missing);
+            let target = target(&rig, os.clone(), vec![SERVER], Ok(SERVER), missing);
             let error = target
                 .replaced_root_end(&stored(&rig.server, HostedState::Bound), None)
                 .unwrap_err();
@@ -268,7 +281,7 @@ fn replaced_root_end_refuses_new_provider_and_unverified_pane() {
             ),
             "fixture must reach the intended provider observation: {reading:?}"
         );
-        let target = target(&rig, os.clone(), vec![SERVER], off_where_dialled, false);
+        let target = target(&rig, os.clone(), vec![SERVER], Ok(SERVER), false);
         assert!(
             target
                 .replaced_root_end(&row, None)
@@ -280,26 +293,18 @@ fn replaced_root_end_refuses_new_provider_and_unverified_pane() {
     assert!(rig.server.mutations().is_empty());
 }
 
-fn restore_on(_: &dyn HerdrTransport, _: &HerdrEndpoint) -> RestoreResume {
-    RestoreResume::On
-}
-
-fn restore_unknown_version(_: &dyn HerdrTransport, _: &HerdrEndpoint) -> RestoreResume {
-    RestoreResume::Unverified(RestoreUnverified::VersionNotVerified)
-}
-
 #[test]
 fn replaced_root_end_requires_verified_restore_off_before_pane_reads() {
     let rig = rig();
-    for restore in [
-        restore_on as Restore,
-        not_canonical,
-        restore_unknown_version,
-        off_elsewhere,
+    for admitted in [
+        Err(Unverified::ResumeEnabled),
+        Err(Unverified::Ambiguous),
+        Err(Unverified::Unsupported),
+        Ok(99),
     ] {
         normal_control(&rig, false);
         let os = absent(&rig);
-        let target = target(&rig, os.clone(), vec![SERVER], restore, false);
+        let target = target(&rig, os.clone(), vec![SERVER], admitted, false);
         assert!(
             target
                 .replaced_root_end(&stored(&rig.server, HostedState::Bound), None)
@@ -316,7 +321,7 @@ fn replaced_root_end_refuses_mutated_stored_launch_evidence() {
     for changed in 0..5 {
         normal_control(&rig, false);
         let os = absent(&rig);
-        let target = target(&rig, os.clone(), vec![SERVER], off_where_dialled, false);
+        let target = target(&rig, os.clone(), vec![SERVER], Ok(SERVER), false);
         let mut row = stored(&rig.server, HostedState::Bound);
         match changed {
             0 => row.state = HostedState::Retired,
@@ -367,7 +372,7 @@ fn replaced_root_end_rejects_changed_snapshot_process_and_final_witness() {
     ] {
         normal_control(&rig, false);
         let os = absent(&rig);
-        let target = target(&rig, os.clone(), peers, off_where_dialled, false);
+        let target = target(&rig, os.clone(), peers, Ok(SERVER), false);
         let error = target
             .replaced_root_end(&stored(&rig.server, HostedState::Bound), None)
             .unwrap_err();
@@ -388,7 +393,7 @@ fn replaced_root_end_second_proof_requires_the_first_execution_and_server() {
         } else {
             vec![SERVER]
         };
-        let target = target(&rig, os.clone(), peers, off_where_dialled, false);
+        let target = target(&rig, os.clone(), peers, Ok(SERVER), false);
         let mut row = stored(&rig.server, HostedState::Bound);
         let first = target.replaced_root_end(&row, None).unwrap();
         assert_eq!(os.reads(), [SHELL, PROVIDER]);
@@ -397,7 +402,11 @@ fn replaced_root_end_second_proof_requires_the_first_execution_and_server() {
         }
         let error = target.replaced_root_end(&row, Some(&first)).unwrap_err();
         assert!(
-            error.contains("execution or server changed between proofs"),
+            error.contains(if changed_server {
+                "PolicyUnverified(Identity)"
+            } else {
+                "execution or server changed between proofs"
+            }),
             "{error}"
         );
         assert_eq!(os.reads(), [SHELL, PROVIDER]);
@@ -417,8 +426,7 @@ fn granted_target(rig: &Rig, os: Arc<ProofOs>, granted: u32, missing: bool) -> H
     } else {
         transport
     };
-    let configured = endpoint(&rig.server)
-        .with_mode_for_test(crate::config::session_hosts::EndpointMode::UserDefault);
+    let configured = endpoint(&rig.server);
     let launch = crate::services::herdr_launch::HerdrLaunchEndpoint {
         execution_node: configured.execution_node_for_test().into(),
         config_key: configured.config_key_for_test().into(),
@@ -437,7 +445,7 @@ fn granted_target(rig: &Rig, os: Arc<ProofOs>, granted: u32, missing: bool) -> H
     let stored = stored(&rig.server, HostedState::Bound);
     HerdrTarget::new_with_evidence_for_test(configured, transport, &stored, evidence)
         .unwrap()
-        .with_reads(off_where_dialled, os)
+        .with_reads(os)
 }
 
 /// The lone shell a restored pane shows in place of the recorded root.

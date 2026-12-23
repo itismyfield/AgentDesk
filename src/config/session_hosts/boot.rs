@@ -6,11 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::host_observation::HostKind;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndpointMode {
-    #[default]
-    LegacyDedicated,
     UserDefault,
 }
 
@@ -85,7 +83,6 @@ impl SessionHostsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointConfig {
-    #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub mode: EndpointMode,
     pub execution_node: String,
     #[serde(default)]

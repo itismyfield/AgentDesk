@@ -37,7 +37,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     load_hosted_execution_pg,
 };
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
-use crate::services::agent_protocol::claude_record::ClaudeRecord;
+use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord};
 use crate::services::agent_protocol::{
     NativeTerminalKind, RuntimeHandoff, RuntimeHandoffKind, StreamMessage,
 };
@@ -49,8 +49,8 @@ use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchHost,
+    HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
@@ -66,7 +66,7 @@ use crate::services::session_backend::{
     read_claude_tui_output_file_until_result_with_harvest as read_output_file_until_result_with_harvest,
 };
 use crate::services::session_host::{
-    EvidenceGap, HerdrTarget, RestoreResume, SocketHerdrLaunchHost, herdr_endpoints,
+    EvidenceGap, HerdrTarget, SocketHerdrLaunchHost, herdr_endpoints,
 };
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, execution_context};
@@ -79,9 +79,6 @@ const SESSION_START_WAIT: Duration = Duration::from_secs(30);
 
 struct Boot<'a>(&'a SocketHerdrLaunchHost);
 impl HerdrLaunchHost for Boot<'_> {
-    fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        self.0.mode(endpoint)
-    }
     fn create_permit<'a>(
         &'a self,
         endpoint: &'a HerdrLaunchEndpoint,
@@ -108,12 +105,6 @@ impl HerdrLaunchHost for Boot<'_> {
         request: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
     ) -> HerdrCreateOutcome {
         self.0.create_user_default(request)
-    }
-    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.0.restore_resume(endpoint)
-    }
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.0.create(request)
     }
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         self.0.launch_evidence(probe)
@@ -709,7 +700,7 @@ pub(crate) fn load_execution_for_nonce(
     match runtime.block_on(load(pool, owner)) {
         HostedLookup::Found(found) => match found.record {
             HostedRecord::Known(record) if record.execution_nonce == nonce && accept(&record) => {
-                Ok(record)
+                Ok(*record)
             }
             other => Err(format!("herdr turn: row moved on: {other:?}")),
         },
@@ -870,9 +861,10 @@ impl ClaudeTurnTerminal {
 #[derive(Default)]
 pub struct HerdrTurnLines {
     stream: StreamLineState,
-    prompt_seen: bool,
     /// Output before the prompt or a second prompt before the terminal: another turn's records.
     mixed: bool,
+    untracked_notification: bool,
+    answered: bool,
 }
 
 impl HerdrTurnLines {
@@ -887,16 +879,33 @@ impl HerdrTurnLines {
         if row.is_some_and(|row| row.sidechain) {
             return false;
         }
-        if row.is_some_and(ClaudeRecord::root_prompt) {
-            if self.prompt_seen {
+        if let Some(prompt) = row.filter(|row| row.human_prompt()) {
+            if self.stream.submitted_prompt.is_some() {
                 self.mixed |= self.terminal().is_none();
             } else {
-                self.prompt_seen = true;
+                self.stream.submitted_prompt =
+                    Some(prompt.prompt_id().unwrap_or_default().to_owned());
                 self.stream.turn_ended = false;
                 self.stream.interrupted = false;
                 self.stream.final_result = None;
+                self.untracked_notification = false;
             }
-        } else if !self.prompt_seen {
+        } else if let Some(id) = self.stream.submitted_prompt.as_deref() {
+            if let Some(row) = row.filter(|_| !self.answered) {
+                self.untracked_notification |= row.root_prompt() && row.prompt_id().is_none();
+                if row.assistant_reply() || row.kind == ClaudeKind::Result || row.kind.reply_close()
+                {
+                    let other =
+                        self.untracked_notification || self.stream.claude_prompts.has_other(id);
+                    self.mixed |= other && self.terminal().is_none();
+                    self.answered = true;
+                }
+            }
+        } else {
+            self.untracked_notification |= row.is_some_and(ClaudeRecord::native_notification);
+            if self.untracked_notification {
+                return true;
+            }
             self.mixed |= row.is_some_and(ClaudeRecord::root_output);
         }
         process_claude_transcript_line(line, sender, &mut self.stream)
@@ -905,8 +914,8 @@ impl HerdrTurnLines {
     /// The turn's terminal: its interrupt marker is an abort, a result or turn end a completion.
     pub(crate) fn terminal(&self) -> Option<NativeTerminalKind> {
         let stream = &self.stream;
-        if !self.prompt_seen || self.mixed || (stream.final_result.is_none() && !stream.turn_ended)
-        {
+        stream.submitted_prompt.as_ref()?;
+        if self.mixed || (stream.final_result.is_none() && !stream.turn_ended) {
             return None;
         }
         Some(match stream.interrupted && stream.final_result.is_none() {
@@ -936,15 +945,10 @@ pub fn herdr_terminal_frame(
     Some(read.frame(transcript, logical, token))
 }
 
-/// An assistant or result record: a turn's own output, never metadata.
-fn is_turn_output(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).root_output())
-}
-
 /// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
 /// interrupt marker.
 fn is_turn_prompt(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).root_prompt())
+    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).human_prompt())
 }
 
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this

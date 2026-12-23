@@ -87,8 +87,6 @@ mod enum_label_macros;
 mod bootstrap;
 mod cli;
 mod cluster_join;
-// Legacy path shims remain available while runtime-layout migrations settle.
-pub(crate) use adk_engine::compat;
 // Config helpers are shared by CLI/server/tests, with some provider-onboarding
 // helpers only called from rollout flows.
 use adk_runtime::config;

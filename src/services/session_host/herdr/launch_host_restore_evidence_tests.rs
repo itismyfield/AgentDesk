@@ -27,7 +27,7 @@ pub(super) fn create(
     server: &T19Server,
     host: &SocketHerdrLaunchHost,
     endpoint: HerdrLaunchEndpoint,
-    witness: ServerWitness,
+    admission: crate::services::session_host::policy::permit::CreatePermit,
     provider: &str,
     script: &Path,
 ) -> String {
@@ -41,14 +41,14 @@ pub(super) fn create(
     };
     let launching = clear_epoch::Launching::for_launch(&owner).unwrap();
     let permit = launching.scope_for_test().effect_permit_for_test().unwrap();
-    let request = HerdrCreateRequest {
+    let request = crate::services::herdr_launch::policy::UserDefaultCreateRequest {
         placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint,
         label: owner.logical_key.clone(),
         nonce: nonce(provider),
         cwd: server.dir.join("work"),
         command: format!("/bin/sh {}", script.display()),
-        restore_off_witness: witness,
+        permit: admission,
     };
     let pane = match create_herdr(HostCreate::herdr_for_test(host, &request, &permit))
         .into_herdr_for_test()

@@ -154,12 +154,6 @@ pub(super) async fn end_session(
         &mut transition,
         clear_epoch,
     );
-    if endpoint.is_none()
-        && *provider == ProviderKind::Antigravity
-        && let Err(error) = crate::services::agy_acp::invalidate_selector(channel_id.get()).await
-    {
-        report.fail("agy_resident", &error);
-    }
     let row_end_confirmed = endpoint.is_some()
         || crate::services::turn_host::ExecutionMode::for_channel(provider, channel_id.get())
             == crate::services::turn_host::ExecutionMode::NonTerminal;
@@ -403,7 +397,7 @@ pub(super) async fn end_herdr(
     .after_retire(move |exclusion| async move {
         if let Some(record) = exclusion.execution() {
             if let Some((key, mut expected)) = child {
-                if record != &expected {
+                if *record != *expected {
                     return TerminationResult::Refused("child execution changed".into());
                 }
                 expected.state = HostedState::Retired;

@@ -103,7 +103,7 @@ impl Fixture {
 }
 
 #[derive(Default)]
-pub(super) struct Wire {
+pub(crate) struct Wire {
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
     pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
     calls: AtomicUsize,
@@ -150,6 +150,14 @@ impl Wire {
     fn posts(&self) -> usize {
         self.calls.load(Ordering::Relaxed)
     }
+}
+
+pub(crate) fn contents(wire: &Wire) -> Vec<String> {
+    let messages = wire.messages.lock().unwrap();
+    messages
+        .iter()
+        .map(|message| message.content.clone())
+        .collect()
 }
 
 impl Transport for Wire {
@@ -289,12 +297,24 @@ impl LiveTransport for Wire {
     }
 }
 
-pub(super) struct Delivery;
+pub(crate) struct Delivery;
 
 impl DeliveryLease for Delivery {
     type Held = ();
     fn try_acquire(&self, _channel: u64, _serial: u64) -> Option<()> {
         Some(())
+    }
+}
+
+pub(crate) struct Settled;
+
+impl Projection for Settled {
+    async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+        Ok(QueueEvidence::CheckedEmpty)
     }
 }
 
@@ -873,18 +893,17 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     );
 
     let pane = Fixture::new();
-    assert!(
-        LiveReplay::reserve_recorded(
-            pane.root.path(),
-            &gate,
-            epoch,
-            lease,
-            (execution, &[], None),
-            None
-        )
-        .is_err()
-    );
-    assert!(!pane.dir().exists());
+    LiveReplay::reserve_recorded(
+        pane.root.path(),
+        &gate,
+        epoch,
+        lease,
+        (execution, &[], None),
+        None,
+    )
+    .unwrap();
+    assert!(holds_recorded(pane.root.path(), key, execution).unwrap());
+    drop(pane.open_store());
 
     record_custody_scan(root, [7]);
     assert!(!idle_clear(root, 7, execution));
@@ -1636,7 +1655,7 @@ async fn recorded_recovery_waits_for_the_live_controller_and_replies_to_its_pend
 
 #[tokio::test]
 async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quota_pg() {
-    use crate::services::discord::runtime_store::channel_prefs;
+    use crate::services::discord::runtime_store::usage_footer;
     use crate::services::turn_summary_line::assert_completed_footer;
     use chrono::{Duration, Local, Utc};
 
@@ -1672,7 +1691,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
         .execute(pool)
         .await
         .unwrap();
-        channel_prefs::update_usage_footer(Some(pool), 7, Some(enabled))
+        usage_footer::update(Some(pool), 7, Some(enabled))
             .await
             .unwrap();
         let started = now - Duration::minutes(8);
@@ -1722,7 +1741,7 @@ async fn recovering_historical_terminal_uses_recorded_eight_seconds_not_restart_
 
 #[tokio::test]
 async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
-    use crate::services::discord::runtime_store::channel_prefs;
+    use crate::services::discord::runtime_store::usage_footer;
     use chrono::{Duration, Utc};
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -1731,7 +1750,7 @@ async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
         ..Default::default()
     };
     let pool = effects.usage_pool.as_ref().unwrap();
-    channel_prefs::update_usage_footer(Some(pool), 7, Some(true))
+    usage_footer::update(Some(pool), 7, Some(true))
         .await
         .unwrap();
     let now = Utc::now();
@@ -3073,12 +3092,13 @@ mod pending {
     };
     use crate::services::herdr_launch::unplaced::{ChannelPane, QUIET};
     use crate::services::herdr_launch::{
-        EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint,
-        HerdrLaunchHost, OwnerPort, workspace_marker,
+        EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
+        workspace_marker,
     };
+    use crate::services::session_host::policy::permit::create_for_test;
     use crate::services::session_host::{
-        EvidenceGap, HerdrEndpoint, HerdrRegistry, HostRecovery, RestoreResume, RestoreUnverified,
-        ServerWitness, SocketHerdrReader,
+        EvidenceGap, HerdrEndpoint, HerdrRegistry, HostRecovery, RestoreUnverified, ServerWitness,
+        SocketHerdrReader,
         herdr_for_test::{
             contract::{HerdrOutcome, HerdrTransport, ServerHello, Witnessed, WriteAdmission},
             model::{HERDR_PROTOCOL, HerdrCall, HerdrRequest, HerdrResult},
@@ -3100,6 +3120,8 @@ mod pending {
     use uuid::Uuid;
 
     struct Host {
+        fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
+        witness: ServerWitness,
         first: HerdrCreateOutcome,
         revoke_during_bind: Option<Arc<OwnershipGate>>,
         creates: AtomicUsize,
@@ -3107,17 +3129,23 @@ mod pending {
     }
 
     impl HerdrLaunchHost for Host {
-        fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-            crate::config::session_hosts::EndpointMode::LegacyDedicated
+        fn create_permit<'a>(
+            &'a self,
+            endpoint: &'a HerdrLaunchEndpoint,
+        ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+            Box::pin(async move { Ok(create_for_test(endpoint.clone(), self.witness.clone())) })
+        }
+        fn current_witness(&self, _: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+            Ok(self.witness.clone())
+        }
+        fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+            &self.fixture_grants
         }
 
-        fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-            RestoreResume::Off {
-                witness: ServerWitness::for_test(1),
-            }
-        }
-
-        fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+        fn create_user_default(
+            &self,
+            _: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+        ) -> HerdrCreateOutcome {
             if self.creates.fetch_add(1, SeqCst) == 0 {
                 return self.first.clone();
             }
@@ -3132,6 +3160,8 @@ mod pending {
             }
             let mut evidence = test_support::expected(&probe.execution_nonce, 123);
             evidence.binding_provider = probe.provider.clone();
+            evidence.root.start = start_text(ServerWitness::for_test(1).start);
+            evidence.provider_process.start = evidence.root.start.clone();
             Ok(evidence)
         }
 
@@ -3140,7 +3170,7 @@ mod pending {
             _: &HerdrLaunchEndpoint,
             _: &str,
         ) -> Result<ServerWitness, String> {
-            Ok(ServerWitness::for_test(1))
+            Ok(self.witness.clone())
         }
 
         fn channel_panes(
@@ -3326,7 +3356,7 @@ mod pending {
             .await
         {
             HostedLookup::Found(row) => match row.record {
-                HostedRecord::Known(record) => record,
+                HostedRecord::Known(record) => *record,
                 other => panic!("missing execution: {other:?}"),
             },
             other => panic!("missing channel row: {other:?}"),
@@ -3905,12 +3935,7 @@ IFS= read -r stop
             .enable_all()
             .on_thread_start(move || {
                 let registry = HerdrRegistry::with_transport(configured.clone(), fake.clone())
-                    .with_reads((
-                        |transport, _| RestoreResume::Off {
-                            witness: transport.server_witness().unwrap(),
-                        },
-                        fake.clone(),
-                    ));
+                    .with_reads((Ok(fake.witness.clone()), fake.clone()));
                 std::mem::forget(force_for_test(registry));
             })
             .build()
@@ -3952,7 +3977,8 @@ IFS= read -r stop
                     .execute(&pool).await.unwrap();
                 let gate = Arc::new(OwnershipGate::default());
                 let epoch = gate.acquired();
-                let host = Arc::new(Host { first: create, revoke_during_bind: stale.then(|| gate.clone()),
+                let host = Arc::new(Host { fixture_grants: Default::default(), witness: ServerWitness::for_test(1),
+                    first: create, revoke_during_bind: stale.then(|| gate.clone()),
                     creates: AtomicUsize::new(0), reads: AtomicUsize::new(0) });
                 if index>=5 {
                     Box::pin(successor_input(&pool,&root,&owner,&endpoint,host,&placed,index)).await;
@@ -4118,6 +4144,8 @@ IFS= read -r stop
         drop(runtime);
         drop(live);
     }
+
+    mod prepared_tests;
 }
 
 mod thinking_translation;

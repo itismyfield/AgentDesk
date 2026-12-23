@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use super::{Config, EndpointMode};
+use super::Config;
 
 pub(super) fn resolve(
     config: &mut Config,
@@ -15,8 +15,7 @@ pub(super) fn resolve(
         .endpoints
         .iter()
         .find_map(|(key, endpoint)| {
-            (endpoint.mode == EndpointMode::UserDefault
-                && Some(endpoint.execution_node.trim()) == local
+            (Some(endpoint.execution_node.trim()) == local
                 && endpoint.socket_path.as_os_str().is_empty())
             .then(|| key.clone())
         });
@@ -29,9 +28,6 @@ pub(super) fn resolve(
         None
     };
     for endpoint in config.session_hosts.herdr.endpoints.values_mut() {
-        if endpoint.mode != EndpointMode::UserDefault {
-            continue;
-        }
         if endpoint.herdr_session.is_empty() {
             endpoint.herdr_session = "default".into();
         }

@@ -1,17 +1,10 @@
 use crate::config::session_hosts::approval_store::{ApprovalStore, FileApprovalStore, Loaded};
-use crate::config::session_hosts::migration::{self, HoldSource, PgRows, RowSource};
+use crate::config::session_hosts::migration::{self, PgRows, RowSource};
 use crate::config::session_hosts::{self, BootSessionHosts};
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::db::postgres;
 use crate::db::test_postgres_db::TestPostgresDb;
-
-struct NoHolds;
-impl HoldSource for NoHolds {
-    async fn unresolved(&self, _: &std::collections::BTreeSet<u64>) -> Result<Vec<u64>, String> {
-        Ok(Vec::new())
-    }
-}
 
 fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
@@ -426,7 +419,6 @@ fn boot_entries_select_approved_hosts_pg() {
                     BootSessionHosts::from_config(&candidate).unwrap(),
                     &store,
                     &PgRows(Some(&pool)),
-                    &NoHolds,
                     true,
                 )
                 .await

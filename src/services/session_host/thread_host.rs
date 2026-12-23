@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use super::surface_policy::{Relation, relation};
 use crate::config::session_hosts::boot::{
-    ChannelEndpoint, core_endpoint, herdr_endpoint, local_cores,
+    ChannelEndpoint, core_endpoint, herdr_endpoint, local_cores, local_node,
 };
 use crate::domain::host_observation::HostKind;
 use crate::domain::provider::naming::build_hosted_session_name;
@@ -64,45 +64,51 @@ pub fn end_switch(channel: u64, committed: bool) {
     }
 }
 
-/// The endpoint of `channel`'s own entry: its `/terminal` choice, else its boot configuration.
-fn own_endpoint(channel: u64) -> Option<Result<ChannelEndpoint, &'static str>> {
-    let chosen = {
-        let choices = choices();
-        let switching = choices.switching.get(&channel);
-        switching.or_else(|| choices.saved.get(&channel)).copied()
-    };
-    let Some(host) = chosen else {
-        return core_endpoint(channel)
-            .or_else(|| herdr_endpoint(channel))
-            .map(Ok);
-    };
-    let mut cores = local_cores().into_iter();
-    let core = cores.find(|core| core.host == host);
-    Some(core.ok_or("chosen session host is not configured on this node"))
+fn chosen_host(channel: u64) -> Option<HostKind> {
+    let choices = choices();
+    let switching = choices.switching.get(&channel);
+    switching.or_else(|| choices.saved.get(&channel)).copied()
 }
 
-/// The own entry of `channel` itself, else of the parent a resolved child follows.
+/// The host of `channel`'s next execution: its `/terminal` choice, else its boot entry. A resolved
+/// child without its own follows the parent's. Only the node running the channel reads the choice.
 pub fn parent_policy(channel: u64) -> PolicyHost {
-    let (own, via_parent) = match own_endpoint(channel) {
-        Some(own) => (Some(own), None),
+    if let Some((endpoint, parent)) = super::adopted::by_channel(channel).and_then(|record| {
+        let parent = record.external()?.parent_channel_id.parse().ok()?;
+        Some((super::adopted::endpoint(&record)?, parent))
+    }) {
+        return PolicyHost::Hosted {
+            endpoint,
+            via_parent: Some(parent),
+        };
+    }
+    // The one raw boot read of this judgement.
+    let boot = |channel: u64| core_endpoint(channel).or_else(|| herdr_endpoint(channel));
+    let (configured, via_parent) = match boot(channel) {
+        Some(endpoint) => (Some(endpoint), None),
         None => match relation(channel) {
             Relation::NotChild => (None, None),
             Relation::Unresolved => return PolicyHost::Unknown("thread parent unresolved"),
-            Relation::Child { parent } => (own_endpoint(parent), Some(parent)),
+            Relation::Child { parent } => (boot(parent), Some(parent)),
         },
     };
-    match own {
-        None => PolicyHost::Unconfigured,
-        Some(Err(reason)) => PolicyHost::Unknown(reason),
-        Some(Ok(mut endpoint)) => {
-            if endpoint.host != HostKind::Herdr {
-                endpoint.herdr_session = build_hosted_session_name(channel);
-            }
-            PolicyHost::Hosted {
-                endpoint,
-                via_parent,
-            }
-        }
+    let node = configured.as_ref().map(|endpoint| &endpoint.execution_node);
+    let runs_here = node.is_none_or(|node| local_node().as_ref() == Some(node));
+    let chosen = chosen_host(channel).or_else(|| chosen_host(via_parent?));
+    let mut endpoint = match (chosen.filter(|_| runs_here), configured) {
+        (Some(host), _) => match local_cores().into_iter().find(|core| core.host == host) {
+            Some(core) => core,
+            None => return PolicyHost::Unknown("chosen session host is not on this node"),
+        },
+        (None, Some(endpoint)) => endpoint,
+        (None, None) => return PolicyHost::Unconfigured,
+    };
+    if endpoint.host != HostKind::Herdr {
+        endpoint.herdr_session = build_hosted_session_name(channel);
+    }
+    PolicyHost::Hosted {
+        endpoint,
+        via_parent,
     }
 }
 
@@ -115,7 +121,7 @@ pub(crate) fn local_child_executor(channel: u64) -> Option<String> {
     else {
         return None;
     };
-    crate::config::session_hosts::boot::local_node().filter(|node| *node == endpoint.execution_node)
+    local_node().filter(|node| *node == endpoint.execution_node)
 }
 
 pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {

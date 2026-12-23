@@ -9,12 +9,14 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
 
+use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::db::dispatched_sessions::{
     SessionRebindContext, load_session_rebind_context_pg, termination::load_force_kill_session_pg,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::discord::health::health_port::{ResumePorts, ResumeRuntimePort, TurnStopPort};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::EXTERNAL_OWNED;
 use poise::serenity_prelude::ChannelId;
 
 mod background;
@@ -339,6 +341,14 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
     else {
         return Err(ResumeRebindError::SessionNotFound);
     };
+
+    if let Some(channel) = channel_id
+        && external::thread_is_external_pg(pool, &channel.to_string())
+            .await
+            .map_err(|error| ResumeRebindError::Database(error.to_string()))?
+    {
+        return Err(ResumeRebindError::HostUnsupported(EXTERNAL_OWNED.into()));
+    }
 
     // Guard 1: an attached dispatch owns this session's lifecycle.
     if active_dispatch_id.is_some() {

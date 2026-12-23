@@ -425,6 +425,13 @@ pub async fn expire_before_resume(
     let Some(logical) = target.logical else {
         return Ok(false);
     };
+    #[cfg(unix)]
+    if !matches!(
+        super::external_adopt::external_owned(shared, channel).await,
+        Ok(false)
+    ) {
+        return Ok(false);
+    }
     let pool = shared.pg_pool.as_ref();
     let stored = match (pool, target.key) {
         (Some(pool), Some(key)) => {
@@ -760,6 +767,9 @@ impl ExpiryTurn {
             return self.require_expired().await;
         };
         let record = match &row.record {
+            HostedRecord::Known(record) if record.external().is_some() => {
+                return Err(crate::services::session_host::EXTERNAL_OWNED);
+            }
             HostedRecord::Known(record) => record,
             HostedRecord::Legacy => return self.require_expired().await,
             HostedRecord::Unknown(_) => return Err("expired_herdr_row_unverified"),
@@ -825,7 +835,7 @@ impl ExpiryTurn {
             .await
             .map_err(|_| "expired_herdr_end_unverified")?;
         if proof.ended {
-            if herdr_terminate::execution_end(record.clone()).await != ExecutionEnd::Ended {
+            if herdr_terminate::execution_end((**record).clone()).await != ExecutionEnd::Ended {
                 return Err("expired_herdr_end_unverified");
             }
             if !self.cached_selector_matches().await

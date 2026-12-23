@@ -84,7 +84,7 @@ pub(super) async fn clear(
     let (original, excluded) = original_execution(shared, provider, channel).await;
     let reason = original.err();
     let logical = record.owner.logical_key.as_str();
-    discard_waiting(shared, provider, channel, Some(logical), &excluded, report).await;
+    discard_waiting(shared, provider, channel, logical, &excluded, report).await;
     if via_parent.is_some() && record.state == HostedState::Retired {
         use super::clear_teardown::{HerdrEnd, end_herdr};
         if reason.is_some() || guard.is_none() {
@@ -246,7 +246,7 @@ async fn discard_waiting(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    logical: Option<&str>,
+    logical: &str,
     excluded: &BTreeSet<MessageId>,
     report: &mut ClearReport,
 ) {
@@ -286,14 +286,7 @@ async fn discard_waiting(
                     "original inflight identity unavailable",
                 );
             }
-            if logical.is_none() {
-                cleared.persistence.count_unknown = true;
-                report.fail(
-                    "legacy_pending_identity",
-                    "original logical target unavailable",
-                );
-            }
-            if let Some(logical) = logical.filter(|_| readable) {
+            if readable {
                 match super::super::super::tui_direct_pending_start::discard_legacy_waiting(
                     provider.as_str(),
                     channel.get(),
@@ -314,9 +307,6 @@ async fn discard_waiting(
                 cleared.discarded_message_ids.iter().map(|id| id.get()),
             );
             report.absorb(&cleared);
-            report
-                .settle_consents(shared, provider, channel, &cleared)
-                .await;
             tracing::info!(channel_id = channel.get(), discarded_ids = ?cleared.discarded_message_ids, failed = ?report.failed, "herdr_clear_waiting_discard");
         }
         Err(_) => {

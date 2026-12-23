@@ -495,7 +495,7 @@ pub(super) fn child_scope(parent: u64, rig: &HerdrRig) -> impl Sized + 'static {
         "agents": [{"id":"strategy", "name":"Strategy", "channels": {
             "codex": {"id": parent.to_string(), "runtime":"tui"}}}],
         "session_hosts": {"herdr": {
-            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": rig.socket(),
+            "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": rig.socket(),
                 "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
             "channels": {(parent.to_string()): KEY}}}
     }))
@@ -519,7 +519,7 @@ fn retire_exited(fx: &Fixture) {
         let HostedRecord::Known(record) = &row.record else {
             panic!("missing execution")
         };
-        assert_eq!(execution_end(record.clone()).await, ExecutionEnd::Ended);
+        assert_eq!(execution_end((**record).clone()).await, ExecutionEnd::Ended);
         retire_confirmed(&fx.pool, &row, record).await.unwrap();
     });
 }

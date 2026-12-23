@@ -101,7 +101,7 @@ async fn ended(
     {
         return Err("native terminal execution superseded".into());
     }
-    match execution_end(record).await {
+    match execution_end(*record).await {
         ExecutionEnd::Ended => Ok(()),
         _ => Err(unconfirmed()),
     }

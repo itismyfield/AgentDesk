@@ -38,7 +38,7 @@ use crate::services::claude::herdr_turn::{
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
-use crate::services::codex_tui::host_input::{InputRun, LEGACY_INPUT, PlanRun, run_guarded_herdr};
+use crate::services::codex_tui::host_input::{InputRun, LEGACY_INPUT, PlanRun, run_herdr};
 use crate::services::codex_tui::input::{
     PROMPT_READY_CANCELLED_ERROR, pane_looks_ready_for_codex_prompt,
     pane_shows_codex_interactive_modal, plan_prompt_submit, with_composer_mutation_lock,
@@ -180,7 +180,7 @@ pub fn execute_planned(
                 && matches!(record.state, HostedState::Bound | HostedState::Pending)
                 && let Some(record) = input_hold::admit_next(&turn, &runtime, ports, record)?
             {
-                bound = HostedRecord::Known(record);
+                bound = HostedRecord::Known(Box::new(record));
                 turn.row = Some(&bound);
             }
             let settings = TurnSettings::new(&turn);
@@ -997,7 +997,7 @@ fn write_guarded(
                     };
                 }
             };
-            let result = run_guarded_herdr(target, plan, cancel);
+            let result = run_herdr(target, plan, cancel);
             drop(permit);
             result
         },
@@ -1148,7 +1148,7 @@ mod coldstop_input_tests {
             (
                 InputRun::Indeterminate {
                     confirmed: 0,
-                    cause: crate::services::codex_tui::host_input::StopCause::Send(
+                    cause: crate::services::claude_tui::host_input::StopCause::Send(
                         "unclear paste".into(),
                     ),
                 },

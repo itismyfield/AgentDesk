@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::config::session_hosts::BootSessionHosts;
-use crate::services::session_host::herdr::{observe, pane_probe::start_text, provenance};
+use crate::services::session_host::herdr::{pane_probe::start_text, provenance};
 use crate::services::session_host::herdr_registry::{self, HerdrRegistry};
 
 const FAKE_TEMPLATE: &str = include_str!("../../../tests/fixtures/herdr_t14_fake_provider.py");
@@ -279,7 +279,7 @@ impl RealServer {
         let dir = root.join(format!("run-{provider}-{}", std::process::id()));
         assert!(!dir.exists(), "T14 never reuses a server directory");
         for child in [
-            "home/xdg",
+            "home/.config/herdr",
             "codex-home",
             "claude-config",
             "state",
@@ -311,10 +311,14 @@ impl RealServer {
             std::fs::write(home.join(file), &rc).unwrap();
         }
         std::fs::write(dir.join("network.sb"), "(version 1)\n(allow default)\n(deny network-outbound)\n(allow network-outbound (remote ip \"localhost:*\") (remote unix-socket))\n").unwrap();
-        std::fs::write(home.join("config.toml"), observe::CANONICAL_CONFIG).unwrap();
+        std::fs::write(
+            home.join(".config/herdr/config.toml"),
+            crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG,
+        )
+        .unwrap();
         std::fs::File::options()
             .write(true)
-            .open(home.join("config.toml"))
+            .open(home.join(".config/herdr/config.toml"))
             .unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(60))
             .unwrap();
@@ -400,13 +404,16 @@ impl RealServer {
             .env("HOME", &self.home)
             .env("CODEX_HOME", self.dir.join("codex-home"))
             .env("CLAUDE_CONFIG_DIR", self.dir.join("claude-config"))
-            .env("XDG_CONFIG_HOME", self.home.join("xdg"))
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_DATA_HOME", self.dir.join("data"))
             .env("XDG_CACHE_HOME", self.dir.join("cache"))
             .env("XDG_RUNTIME_DIR", self.dir.join("run"))
             .env("TMPDIR", self.dir.join("tmp"))
-            .env("HERDR_CONFIG_PATH", self.home.join("config.toml"))
+            .env(
+                "HERDR_CONFIG_PATH",
+                self.home.join(".config/herdr/config.toml"),
+            )
             .env("HERDR_SOCKET_PATH", self.socket())
             .env("HERDR_LOG", "herdr=debug")
             .env("TERM", "xterm-256color")
@@ -549,9 +556,10 @@ impl RealServer {
 
     pub fn installer(&self, boot: BootSessionHosts) -> impl Fn() + Send + Sync + 'static {
         let root = self.root.clone();
+        let registry: &'static HerdrRegistry = Box::leak(Box::new(HerdrRegistry::build(&boot)));
         move || {
             std::mem::forget(crate::services::codex::isolated_herdr_path_for_test(&root));
-            std::mem::forget(herdr_registry::force_for_test(HerdrRegistry::build(&boot)));
+            std::mem::forget(herdr_registry::force_shared_for_test(registry));
         }
     }
 
@@ -613,7 +621,7 @@ impl RealServer {
 
     /// Counts real API mutations; native terminal bytes never use these API methods.
     pub fn input_requests(&self) -> Vec<String> {
-        let server_log = self.home.join("xdg/herdr/herdr-server.log");
+        let server_log = self.home.join(".config/herdr/herdr-server.log");
         let log = std::fs::read_to_string(&server_log).unwrap();
         let fields = regex::Regex::new(
             r#"event="api\.request\.(start|complete)".* outcome="([^"]+)" request_id="([^"]+)" method="([^"]+)""#,
@@ -737,7 +745,7 @@ impl RealServer {
                 .any(|p| p["pid"] == provider_pid),
             "T14 same provider remains foreground"
         );
-        let server_log = self.home.join("xdg/herdr/herdr-server.log");
+        let server_log = self.home.join(".config/herdr/herdr-server.log");
         let log = std::fs::read_to_string(&server_log).unwrap();
         let creates: Vec<_> = log
             .lines()

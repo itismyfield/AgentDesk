@@ -27,7 +27,7 @@
 
 | 쟁점 | 결정(현재 판) | 근거 | 결정이 기대는 코드(origin/main `de266a1f39`) | 조각 |
 |---|---|---|---|---|
-| 방식·프로세스 수명 | **중계 + ACP.** `agy acp`는 AgentDesk의 자식이 아니라 herdr pane에서 도는 **중계 프로세스**의 자식이다. AgentDesk 재시작·크래시·배포와 수명이 갈린다. 중계는 판단하지 않는 펌프다. 양방향의 모든 줄을 append-only 기록 파일에 순서대로 남기고, 파일 오프셋이 순번이다. 중계 프로토콜은 버전을 적고 작게 유지한다. 중계 교체는 턴이 없을 때만 한다. Windows(비대상)는 기존 자식 방식을 유지한다. 중계는 첫 조각이고, 자식 방식으로 뒤 조각을 만든 뒤 갈아엎지 않는다. | 중계 결정 1·2·7·8. 전제 변경 댓글의 '결정: ACP 유지' | 중계 기록·전송: `src/services/agy_acp/relay/mod.rs:25-26`(`Header`·`Record`·`Controller` 재노출), `src/services/agy_acp/relay/journal.rs:15-18`(`relay.log`·`control.sock`·`VERSION = 1`). 입출력 경계(줄 단위 `Event::Line`·`Eof`·`Exited`): `src/services/agy_acp/child.rs:53,92-102`. launch·herdr pane 권위는 **S1b에서 생김** | S1a(착지), S1b |
+| 방식·프로세스 수명 | **중계 + ACP.** `agy acp`는 AgentDesk의 자식이 아니라 herdr pane에서 도는 **중계 프로세스**의 자식이다. AgentDesk 재시작·크래시·배포와 수명이 갈린다. 중계는 판단하지 않는 펌프다. 양방향의 모든 줄을 append-only 기록 파일에 순서대로 남기고, 파일 오프셋이 순번이다. 중계 프로토콜은 버전을 적고 작게 유지한다. 중계 교체는 턴이 없을 때만 한다. Windows(비대상)는 기존 자식 방식을 유지한다. 중계는 첫 조각이고, 자식 방식으로 뒤 조각을 만든 뒤 갈아엎지 않는다. | 중계 결정 1·2·7·8. 전제 변경 댓글의 '결정: ACP 유지' | 중계 기록·전송: `src/services/agy_acp/relay/mod.rs:25-26`(`Header`·`Record`·`Controller` 재노출), `src/services/agy_acp/relay/journal.rs:15-18`(`relay.log`·`control.sock`·`VERSION = 1`). 입출력 경계(줄 단위 `Event::Line`·`Eof`·`Exited`): `src/services/agy_acp/child.rs,92-102`. launch·herdr pane 권위는 **S1b에서 생김** | S1a(착지), S1b |
 | 재시작 생존·부팅 소유권 | **내구 소유권(K)이 일반 retirement보다 먼저다.** K는 provider, 실제 destination, O turn ID·nonce·lease revision, relay execution nonce·log ID, clear epoch를 묶은 episode 참조다. 최초 reaper의 준비 단계에서 age loader를 거치지 않고 canonical row, relay header/Intent, O journal을 읽어 K를 발견한다. 분류는 일반 복구·recorded 인계·증거 보존 세 가지다. 일반 301초, HotSwap 901초, Drain 1801초, 서버 E→E+2 이상에 같은 규칙을 쓴다. loader·stamp·unlink·세대 무효화는 잠금 안에서 같은 분류를 다시 쓴다. `settle_boot`의 첫 루프 전에 recorded 행을 분할한다. 생존이 확인된 relay에는 다시 붙어 이어 읽는다. 사망이 확정되면 검증된 prefix의 terminal부터 정산한다. 생사가 불명이면 보존한다. 정상 shutdown·배포는 detach다. 전역 OFF에서도 기존 K는 복구한다. | 중계 결정 3, r2c-2 §1 r2b P1-1, §2 '부팅 소유권' | 부팅 준비 호출 `src/services/discord/runtime_bootstrap.rs:312` → `src/services/discord/runtime_bootstrap/native_input.rs:23,49`(최초 reaper). reaper `src/services/discord/inflight/removal/boot_reaper.rs:93,113,154`. 분류·무효화 `src/services/discord/inflight/removal.rs`. stamp `src/services/discord/inflight/terminal_receipt_stamp.rs:21,57`. restore보다 먼저 도는 세대 무효화 `src/services/discord/runtime_bootstrap/queued_recovery.rs:203`. 부팅 영수증 `src/services/discord/receipt_settle.rs:302,343`. 행이 없으면 끝나는 restore `src/services/discord/recovery_engine/restore_inflight.rs:102-104`. 발견 함수 `recorded_recovery.rs::discover_before_reap`는 **S3a에서 생김** | S3a |
 | '유실 0·중복 0'의 뜻 | 내구 접수한 입력·기록·게시 의무는 조용히 사라지지 않는다. AgentDesk 재시작에서는 계속 실행하고 이어 게시한다. 중계·OS 사망에서 실행 여부가 불명확한 입력은 자동 재실행하지 않고 사용자에게 알린다. 게시가 불명확하면 의무를 보존한다(B-noreturn과 같다). | 12-01 14:12 메인 결정 | 위 행과 아래 'terminal 권위' 행의 좌표 | S3a~S4d |
 | 무활동 종료 | 15분 고정 강제 종료를 없앤다. 열린 도구 호출이 있거나 자식·손자 프로세스가 일하고 있으면 멈춤으로 보지 않는다. 멈춤이 확실하지 않으면 사용자에게 알리기만 하고 죽이지 않는다. 무출력 시간만으로 멈춤을 판정하지 않는다(antigravity-cli#1961). | 중계 결정 6, 전제 변경 댓글 | `src/services/agy_acp/actor.rs:62`(`inactivity: Duration::from_secs(15 * 60)`). 제거와 활동 판정은 **S3b에서 생김** | S3b |
@@ -274,7 +274,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 15 | `src/services/discord/health/turn_deliver/prepared.rs:75`, `src/services/discord/health/turn_deliver.rs:322-355` | HTTP 입력. agy 선택 채널은 주입하지 않는다 | 유지(iMessage는 큐에 남긴다, 6.5절) |
 | 16 | `src/services/discord/commands/control.rs:76-97,544,670,831`, `src/services/turn_lifecycle.rs:98`, `src/server/routes/queue_api.rs:209`, `src/server/routes/kanban.rs:147` | clear·stop·API 취소 | **보강**(clear/reset 때 자식을 닫고 세션을 지운다). 취소는 CancelToken을 통한다 |
 | 17 | `src/services/discord/turn_bridge/retry_state.rs:184`, `src/services/discord/inflight/host_recovery_guard.rs` | 세션 리셋 | **보강**(ACP 세션 삭제) |
-| 18 | `src/services/discord/commands/model_picker.rs:192`, `src/services/discord/model_catalog.rs` (`model_hint`) | 모델 | **보강**(세션 `configOptions`) |
+| 18 | `src/services/discord/commands/model_picker.rs` (`cmd_model`), `src/services/discord/model_catalog.rs` (`model_hint`) | 모델 | **보강**(세션 `configOptions`) |
 | 19 | `src/services/discord/turn_bridge/stream_loop/content_arms.rs:339-357`, `…/turn_bridge/response_delivery.rs:116-127`, `src/services/discord/inflight/store.rs:497`, `…/turn_bridge/stream_tick/runtime.rs:222` | #8160 | 유지(9절) |
 | 20 | `src/db/turns.rs:246-285`(`consumed_origin_ids`) | 한 턴이 여러 원본을 소비한 영수증 | 유지. steering 입력의 원본을 여기 더한다 |
 | 21 | `src/services/routines/agent_executor/launch.rs:6-72`, `src/services/provider_exec.rs:102-121`, `src/config/test_instance/agy_cell.rs:42-124`, `scripts/e2e/agy_cell/E-65.yaml` | 루틴, 단순 실행, E2E 셀 | 유지(12절) |
@@ -518,7 +518,7 @@ T3 기준 의미는 다음과 같다(`adapter.ts:566-571`). agy는 실행 중 �
 | Terminate(hard stop) | CancelToken | 기한 없이 곧바로 **그 destination 자식만** 강제 종료하고 취소 안내를 낸다(5.2-13: Unix 그룹 신호, Windows `taskkill /T /F`). AgentDesk와 다른 destination은 계속 돈다 |
 | `/clear`·`!clear` | `control.rs:544,831`(큐 폐기, 턴 중단, provider 세션 삭제, agy는 Noop `:90`) | 기존 순서에 다음을 더한다. steering된 입력은 T의 구성원이라 T의 취소·실패 게시가 덮는다. clear 뒤 늦게 온 steer 오류도 같다(6.4). 열린 prompt가 있으면 자식을 강제 종료하고, 없으면 `session/close`(지원 시) 뒤 정상 종료한다(5.2-13). `session.json`을 지운다. 다음 입력은 `session/new`다 |
 | 자동 재시도 세션 리셋, 호스트 복구 정리 | `retry_state.rs:184`, `host_recovery_guard.rs` | `session.json`을 지우고 자식을 정상 종료한다 |
-| 모델 변경 | `model_picker.rs:192` | 다음 턴 첫 prompt 전, 유휴 세션에 `session/set_config_option{configId:"model"}`을 보낸다. 거절되면 그 입력은 실패로 한 번 게시한다 |
+| 모델 변경 | `model_picker.rs` (`cmd_model`) | 다음 턴 첫 prompt 전, 유휴 세션에 `session/set_config_option{configId:"model"}`을 보낸다. 거절되면 그 입력은 실패로 한 번 게시한다 |
 | 효과 수준 | — | `thought_level` 옵션이 있을 때만 쓴다(조각 3) |
 | 재시작·부팅 | `restore_inflight.rs:139`, agy shadow | 5.2-10(steering된 입력도 inflight 원본으로 덮음), 5.2-12(Unix 옛 자식 그룹 정리, Windows는 기록 삭제) |
 | 자식 자체 종료 | — | EOF가 열린 턴을 실패로 닫는다. 다음 입력이 respawn과 resume을 한다 |
@@ -700,3 +700,5 @@ T3 Code(MIT, `c89ca0a2f2c1d996d9b461568860991febaca04f`)는 읽기만 했다. �
 - **[U14]** `agy acp`가 stdin EOF에서 스스로 끝나는가. 끝나지 않아도 5.2-12의 그룹 정리가 처리하지만, 정상 종료 시간(2초 기다림)을 정하는 데 쓴다. 조각 1 운영 전 로컬 확인(prompt 없이 initialize 뒤 stdin 닫기)으로 본다.
 
 <!-- doc-path-refs: removed agent_executor/launch.rs src/services/routines/agent_executor/launch.rs -->
+
+<!-- doc-path-refs: removed agy_acp/turn.rs health/recovery/runtime_stop/agy_acp_stop_tests.rs src/services/agy_acp/actor.rs src/services/agy_acp/turn.rs -->

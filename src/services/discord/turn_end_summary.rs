@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 
 use super::gateway::TurnGateway;
 use super::inflight::InflightTurnState;
-use super::runtime_store::channel_prefs;
+use super::runtime_store::usage_footer;
 use super::turn_finalizer::{LedgerKey, TurnKey};
 use super::{ChannelId, SharedData};
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -160,7 +160,7 @@ impl LiveSummary {
         if self.outcome == Outcome::Completed
             && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
         {
-            self.show_quota = channel_prefs::usage_footer(pool, self.key.channel_id.get()).await;
+            self.show_quota = usage_footer::enabled(pool, self.key.channel_id.get()).await;
         }
     }
 }

@@ -13,6 +13,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
+use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::health::health_port::{
     HostedResumeError, HostedResumeRequest, HostedResumeResult,
 };
@@ -218,6 +219,9 @@ pub(in crate::services::discord::commands) async fn select(
         _ => return Selected::Refused(REFUSED.into()),
     };
     let record = match &row.record {
+        HostedRecord::Known(record) if record.external().is_some() => {
+            return Selected::Refused(EXTERNAL_OWNED_NOTICE.into());
+        }
         HostedRecord::Known(record) => record,
         // A row no Herdr execution ever held: the greeting's own turn launches or migrates it.
         HostedRecord::Legacy => return Selected::Vacant,
@@ -258,7 +262,7 @@ pub(in crate::services::discord::commands) async fn select(
     Selected::Target(Box::new(Target {
         pool,
         row,
-        record,
+        record: *record,
         key,
         dispatch,
     }))
@@ -465,11 +469,7 @@ where
 
 struct Rebound(Result<HostedResumeResult, HostedResumeError>);
 
-impl Released for Rebound {
-    fn released(self) -> BoxFuture<'static, Self> {
-        async move { self }.boxed()
-    }
-}
+impl Released for Rebound {}
 
 pub(in crate::services::discord) async fn resume(
     shared: Arc<SharedData>,
@@ -1134,11 +1134,7 @@ impl Applied {
         }
     }
 }
-impl Released for Applied {
-    fn released(self) -> BoxFuture<'static, Self> {
-        Box::pin(async move { self })
-    }
-}
+impl Released for Applied {}
 #[cfg(test)]
 type DisconnectProbe = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
 #[cfg(test)]

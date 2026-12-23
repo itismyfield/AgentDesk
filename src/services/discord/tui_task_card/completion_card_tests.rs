@@ -19,8 +19,8 @@ fn completion_entry_combines_header_and_keeps_quoted_report_with_real_usage() {
 
     assert_eq!(
         card,
-        "✅ **Agent \"verify <T>\" completed**\n\n> First finding.\n> Second finding.\n\n\
-         -# 37 tools · ⏱ 8m 24s · 🪙 177.6k tok"
+        "✅ **에이전트 완료 · verify <T>**\n\n> First finding.\n> Second finding.\n\n\
+         -# 도구 37회 · ⏱ 8m 24s · 🪙 177.6k 토큰"
     );
     assert!(!card.contains("Task completed"), "{card}");
     assert!(!card.contains("completion-private-id"), "{card}");
@@ -41,14 +41,14 @@ fn failed_workflow_entry_uses_one_header_and_preserves_latest_report() {
 
     assert_eq!(
         card.lines().next(),
-        Some("❌ **Dynamic workflow \"verify\" failed** · updated 3x")
+        Some("❌ **워크플로 실패 · verify** · 갱신 3회")
     );
     assert!(
-        card.contains("> Latest: Compile failed.\n> Retry after fixing the type."),
+        card.contains("> 최신: Compile failed.\n> Retry after fixing the type."),
         "{card}"
     );
     assert!(
-        card.ends_with("-# 3 agents · 8 tools · ⏱ 2m · 🪙 1.3m tok"),
+        card.ends_with("-# 에이전트 3명 · 도구 8회 · ⏱ 2m · 🪙 1.3m 토큰"),
         "{card}"
     );
     assert!(!card.contains("task workflow"), "{card}");
@@ -57,10 +57,10 @@ fn failed_workflow_entry_uses_one_header_and_preserves_latest_report() {
 #[test]
 fn completion_entry_omits_unavailable_or_malformed_tokens_and_cost() {
     for usage in ["", "<subagent_tokens>unknown</subagent_tokens>"] {
-        let raw = completed("Useful report.", usage);
+        let raw = completed("Useful report.", usage).replace("&quot; completed", "&quot; finished");
         let card = format_task_notification_card(&parse_task_notification(&raw), 1);
         assert!(
-            card.starts_with("✅ **Agent \"verify <T>\" completed**\n\n> "),
+            card.starts_with("✅ **에이전트 완료 · verify <T>**\n\n> "),
             "{card}"
         );
         assert!(!card.contains("🪙"), "{card}");
@@ -76,8 +76,8 @@ fn completion_entry_token_total_is_scoped_to_structured_usage() {
         "<subagent_tokens>177612</subagent_tokens><tool_uses>2</tool_uses>",
     );
     let card = format_task_notification_card(&parse_task_notification(&raw), 1);
-    assert!(card.ends_with("-# 2 tools · 🪙 177.6k tok"), "{card}");
-    assert!(!card.contains("999.9k tok"), "{card}");
+    assert!(card.ends_with("-# 도구 2회 · 🪙 177.6k 토큰"), "{card}");
+    assert!(!card.contains("999.9k"), "{card}");
 }
 
 #[test]

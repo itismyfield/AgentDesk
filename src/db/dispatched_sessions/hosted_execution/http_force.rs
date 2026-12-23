@@ -10,7 +10,7 @@ pub fn placed_execution(
     let HostedRecord::Known(record) = HostedRecord::decode(raw) else {
         return None;
     };
-    (record.location.is_some() && owner_matches_row(&record.owner, identity)).then_some(record)
+    (record.location.is_some() && owner_matches_row(&record.owner, identity)).then_some(*record)
 }
 
 /// The row's active dispatch; a missing row is an error, never an idle one.

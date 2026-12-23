@@ -10,15 +10,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::services::herdr_launch::{HERDR_PANE_ENV, unset_herdr_env_before_exec};
-use crate::services::herdr_launch::{
-    HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-};
+use crate::services::herdr_launch::{HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost};
 use crate::services::session_host::herdr_for_test::contract::{HerdrTransport, ServerWitness};
 use crate::services::session_host::herdr_for_test::launch_host::*;
 use crate::services::session_host::herdr_for_test::model::{
     HerdrCall, HerdrEndpoint, HerdrRequest,
 };
-use crate::services::session_host::herdr_for_test::observe;
 use crate::services::session_host::herdr_for_test::transport::{
     HerdrSocketConfig, HerdrSocketTransport,
 };
@@ -114,7 +111,7 @@ impl T19Server {
             "T19 never reuses a previous server directory"
         );
         for child in [
-            "home/xdg",
+            "home/.config",
             "codex-home",
             "claude-config",
             "state",
@@ -150,10 +147,15 @@ impl T19Server {
             "(version 1)\n(allow default)\n(deny network-outbound)\n(allow network-outbound (remote ip \"localhost:*\") (remote unix-socket))\n",
         )
         .unwrap();
-        std::fs::write(dir.join("home/config.toml"), observe::CANONICAL_CONFIG).unwrap();
+        std::os::unix::fs::symlink(dir.join("run"), dir.join("home/.config/herdr")).unwrap();
+        std::fs::write(
+            dir.join("home/.config/herdr/config.toml"),
+            crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG,
+        )
+        .unwrap();
         std::fs::File::options()
             .write(true)
-            .open(dir.join("home/config.toml"))
+            .open(dir.join("home/.config/herdr/config.toml"))
             .unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(60))
             .unwrap();
@@ -191,13 +193,13 @@ impl T19Server {
             .env("HOME", at("home"))
             .env("CODEX_HOME", at("codex-home"))
             .env("CLAUDE_CONFIG_DIR", at("claude-config"))
-            .env("XDG_CONFIG_HOME", at("home/xdg"))
+            .env("XDG_CONFIG_HOME", at("home/.config"))
             .env("XDG_STATE_HOME", at("state"))
             .env("XDG_DATA_HOME", at("data"))
             .env("XDG_CACHE_HOME", at("cache"))
             .env("XDG_RUNTIME_DIR", at("run"))
             .env("TMPDIR", at("tmp"))
-            .env("HERDR_CONFIG_PATH", at("home/config.toml"))
+            .env("HERDR_CONFIG_PATH", at("home/.config/herdr/config.toml"))
             .env("HERDR_SOCKET_PATH", self.socket())
             .env("HERDR_LOG", "herdr=debug")
             .env("TERM", "xterm-256color")
@@ -316,10 +318,7 @@ impl T19Server {
     }
 
     fn endpoint(&self) -> HerdrEndpoint {
-        HerdrEndpoint::new_for_test("t19-node", "t19", &self.socket(), "t19")
-            .unwrap()
-            .with_herdr_home_for_test(&self.dir.join("home"))
-            .unwrap()
+        HerdrEndpoint::new_for_test("t19-node", "t19", &self.socket(), "t19").unwrap()
     }
 
     fn transport(&self) -> HerdrSocketTransport {
@@ -362,6 +361,7 @@ impl T19Server {
         self.preflight();
         let out = std::fs::File::create(self.dir.join(format!("server-{}.out", self.generation)))
             .unwrap();
+        std::thread::sleep(Duration::from_millis(1_200));
         let child = self
             .sandboxed()
             .arg(&self.bin)
@@ -389,7 +389,6 @@ impl T19Server {
             "pgid":pid, "start":start_text(witness.start), "socket":self.socket(),
             "exe":self.bin, "sha256":sha(&self.bin), "dir":self.dir}),
         );
-        std::thread::sleep(Duration::from_millis(1_200));
     }
 
     fn rpc(&self, id: &str, request: HerdrRequest) -> HerdrResult {
@@ -429,7 +428,7 @@ impl T19Server {
     }
 
     fn confirm_write(&self, id: &str, method: &str) {
-        let path = self.dir.join("home/xdg/herdr/herdr-server.log");
+        let path = self.dir.join("home/.config/herdr/herdr-server.log");
         wait_for(
             || {
                 std::fs::read_to_string(&path).is_ok_and(|log| {
@@ -718,12 +717,9 @@ fn herdr_t19_resume_true_restores_claude_and_codex_as_shells_only() {
             socket_addr: server.socket().display().to_string(),
             herdr_session: "t19".into(),
         };
-        let witness = host
-            .restore_resume(&endpoint)
-            .admitted_witness_for_test()
-            .expect("T19 first launch canonical off");
-        assert_eq!(witness, server.witness());
-        let pane = restore_evidence::create(&server, &host, endpoint, witness, provider, &path);
+        let permit = crate::services::session_host::herdr_for_test::launch_host::tests::fixture_create_permit(&host, &endpoint);
+        assert_eq!(permit.witness_for_test(), &server.witness());
+        let pane = restore_evidence::create(&server, &host, endpoint, permit, provider, &path);
         let provider_pid = server.dir.join(format!("{provider}.pid"));
         wait_for(|| provider_pid.exists(), "fake provider started");
         let pid = std::fs::read_to_string(provider_pid)
@@ -848,13 +844,12 @@ fn herdr_t19_resume_true_restores_claude_and_codex_as_shells_only() {
     assert_provider_isolation(&server, "codex-control", "codex", 1);
     wait_for(
         || {
-            std::fs::read_to_string(server.dir.join("home/xdg/herdr/herdr-server.log")).is_ok_and(
-                |log| {
+            std::fs::read_to_string(server.dir.join("home/.config/herdr/herdr-server.log"))
+                .is_ok_and(|log| {
                     log.lines().any(|line| {
                         line.contains(&format!("process=codex pgid=Some({control_provider})"))
                     })
-                },
-            )
+                })
         },
         "the actual upstream observes the fake Codex process",
     );
@@ -874,14 +869,14 @@ fn herdr_t19_resume_true_restores_claude_and_codex_as_shells_only() {
         json!({"event":"positive_control_report", "method":"pane.report_agent",
         "provider":server.fake("codex"), "resume_helper":"/usr/bin/env", "session":"t19-sentinel"}),
     );
-    let session = server.dir.join("home/xdg/herdr/session.json");
+    let session = server.dir.join("home/.config/herdr/session.json");
     wait_for(|| session.exists(), "saved server session");
     wait_for(
         || std::fs::read_to_string(&session).is_ok_and(|text| text.contains("t19-sentinel")),
         "live server persisted the positive-control session ref",
     );
     std::fs::write(
-        server.dir.join("home/config.toml"),
+        server.dir.join("home/.config/herdr/config.toml"),
         "[session]\nresume_agents_on_restore = true\n",
     )
     .unwrap();

@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
-use crate::config::{TestEnvVarGuard, session_hosts::EndpointMode};
+use crate::config::TestEnvVarGuard;
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
 };
@@ -23,11 +23,14 @@ use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::discord::herdr_terminate::route_tests::{current_thread, in_child, switch};
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::session_transition::UnplacedLease;
+use crate::services::herdr_launch::policy::{
+    LaunchGrantStore, PermitFuture, UserDefaultCreateRequest,
+};
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue};
 use crate::services::herdr_launch::unplaced::{Resolution, Unplaced, resolve_unplaced};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-    HerdrPlacement, OwnerPort,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, HerdrPlacement,
+    OwnerPort,
 };
 use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, launch_herdr_session, workspace_marker,
@@ -37,9 +40,7 @@ use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_for_test::contract::{HerdrTransport, ServerWitness};
 use crate::services::session_host::herdr_for_test::launch_host::tests::*;
 use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
-use crate::services::session_host::herdr_for_test::observe::{
-    RestoreResume, RestoreUnverified, read_restore_resume_with,
-};
+use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
 use crate::services::session_host::herdr_for_test::pane_probe::{EvidenceGap, ProcessOs};
 use crate::services::session_host::herdr_for_test::provenance::{ProcessStart, StartIdentity};
 use crate::services::session_host::herdr_registry_for_test::{
@@ -539,6 +540,9 @@ impl Rig {
         let shared = make_shared_data_for_tests();
         let lease = UnplacedLease::try_acquire(shared.as_ref(), ChannelId::new(CHANNEL)).unwrap();
         let endpoint = launch_endpoint(&self.server);
+        if let Some(grant) = host.grants().load(&endpoint, nonce).await.unwrap() {
+            host.remember_grant(grant);
+        }
         let target = Unplaced {
             pool: &self.pool,
             owner: &self.owner,
@@ -559,7 +563,7 @@ impl Rig {
                 .await
                 .unwrap();
         match HostedRecord::decode(raw.as_ref()) {
-            HostedRecord::Known(record) => record,
+            HostedRecord::Known(record) => *record,
             other => panic!("{other:?}"),
         }
     }
@@ -852,7 +856,7 @@ fn unplaced_workspace_setup_reply_loss_recovers_on_the_next_turn_pg() {
             assert_eq!(herdr.foreground(&pane), [shell]);
             (pane, shell)
         };
-        let row = HostedRecord::Known(pending.clone());
+        let row = HostedRecord::Known(Box::new(pending.clone()));
         let outcome = turn(Some(&row));
         if !outcome.contains("hook events closed") {
             failures.push((method, outcome));
@@ -946,11 +950,10 @@ fn registry(rig: &Rig) -> HerdrRegistry {
     let mut host = launch_host(&rig.server);
     let (endpoint, transport) = host.pop_endpoint_for_test().unwrap();
     let os: Arc<dyn ProcessOs> = Arc::new(RigOs(rig.herdr.clone()));
-    HerdrRegistry::with_transport(endpoint, transport).with_reads((bootstrapped_e7, os))
-}
-
-fn bootstrapped_e7(transport: &dyn HerdrTransport, endpoint: &HerdrEndpoint) -> RestoreResume {
-    read_restore_resume_with(transport, endpoint, &Bootstrapped)
+    let witness = transport
+        .server_witness()
+        .map_err(|_| crate::services::session_host::policy::Unverified::Peer);
+    HerdrRegistry::with_transport(endpoint, transport).with_reads((witness, os))
 }
 
 /// Requests that named `pane`.
@@ -1099,17 +1102,23 @@ struct Paused {
 }
 
 impl HerdrLaunchHost for Paused {
-    fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> EndpointMode {
-        self.inner.mode(endpoint)
+    fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
+        self.inner.create_permit(endpoint)
     }
-    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.inner.restore_resume(endpoint)
+    fn grants(&self) -> &dyn LaunchGrantStore {
+        self.inner.grants()
     }
-    fn create(
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        self.inner.current_witness(endpoint)
+    }
+    fn remember_grant(
         &self,
-        request: &crate::services::herdr_launch::HerdrCreateRequest,
-    ) -> HerdrCreateOutcome {
-        self.inner.create(request)
+        grant: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
+    ) {
+        self.inner.remember_grant(grant);
+    }
+    fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
+        self.inner.create_user_default(request)
     }
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         self.inner.launch_evidence(probe)
@@ -1245,10 +1254,7 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
         let host = rig.host();
         let parent = rig.state().workspace("parent");
         let endpoint = launch_endpoint(&rig.server);
-        let witness = host
-            .restore_resume(&endpoint)
-            .admitted_witness_for_test()
-            .unwrap();
+        let witness = host.current_witness(&endpoint).unwrap();
         let identity = parent_identity(&rig, &parent);
         let workspace_id = host
             .parent_workspace(&endpoint, &identity, &witness)
@@ -1263,7 +1269,7 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
             state.tabs.missing = missing;
             state.tabs.duplicate = duplicate;
         }
-        let outcome = host.create(&HerdrCreateRequest {
+        let outcome = host.create_user_default(&UserDefaultCreateRequest {
             endpoint: endpoint.clone(),
             label: KEY.into(),
             nonce,
@@ -1273,7 +1279,7 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
                 parent: identity,
             },
             command: format!("provider {}", context.display()),
-            restore_off_witness: witness.clone(),
+            permit: host.create_permit(&endpoint).await.unwrap(),
         });
         let panes = host.child_panes(&endpoint, &marker, &witness);
         if missing || duplicate {
@@ -1343,6 +1349,7 @@ async fn unplaced_child(created: bool) {
         "agents": [{"id":"a","name":"A","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
         "session_hosts": {"herdr": {
             "endpoints": {(endpoint.config_key.clone()): {
+                "mode": "user_default",
                 "execution_node": endpoint.execution_node,
                 "socket_path": endpoint.socket_addr,
                 "herdr_home": rig.owner.runtime_root,
@@ -1363,13 +1370,19 @@ async fn unplaced_child(created: bool) {
         install_pending_pg(&rig.pool, &row, pending).await.unwrap(),
         HostedCasOutcome::Written
     );
+    let host = rig.host();
+    let permit = host.create_permit(&endpoint).await.unwrap();
+    host.grants()
+        .save(permit.grant_for_test(&nonce))
+        .await
+        .unwrap();
     if created {
         let pane = rig.state().workspace(&workspace_marker(KEY, &nonce));
         rig.state().run(&pane, &context);
-        assert_eq!(rig.resolve(&rig.host(), &nonce).await, Resolution::Adopted);
+        assert_eq!(rig.resolve(&host, &nonce).await, Resolution::Adopted);
         assert_eq!(rig.record().await.location.unwrap().pane_id, pane);
     } else {
-        assert_eq!(rig.resolve(&rig.host(), &nonce).await, Resolution::Retired);
+        assert_eq!(rig.resolve(&host, &nonce).await, Resolution::Retired);
         let record = rig.record().await;
         assert_eq!(record.execution_nonce, nonce);
         assert_eq!(record.state, HostedState::Retired);
@@ -1414,6 +1427,7 @@ fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
         "agents": [{"id":"a","name":"A","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
         "session_hosts": {"herdr": {
             "endpoints": {(endpoint.config_key.clone()): {
+                "mode": "user_default",
                 "execution_node": endpoint.execution_node,
                 "socket_path": endpoint.socket_addr,
                 "herdr_home": rig.owner.runtime_root,
@@ -1578,10 +1592,7 @@ async fn reused_parent_pane_cannot_receive_a_child_tab_pg() {
     let parent = rig.state().workspace("parent");
 
     let endpoint = launch_endpoint(&rig.server);
-    let witness = host
-        .restore_resume(&endpoint)
-        .admitted_witness_for_test()
-        .unwrap();
+    let witness = host.current_witness(&endpoint).unwrap();
     let identity = parent_identity(&rig, &parent);
     let workspace_id = host
         .parent_workspace(&endpoint, &identity, &witness)
@@ -1599,8 +1610,8 @@ async fn reused_parent_pane_cannot_receive_a_child_tab_pg() {
         .is_err();
     let (nonce, context) = other_execution(&rig);
     let (_dir, cwd) = workdir();
-    let outcome = host.create(&HerdrCreateRequest {
-        endpoint,
+    let outcome = host.create_user_default(&UserDefaultCreateRequest {
+        endpoint: endpoint.clone(),
         label: KEY.into(),
         nonce,
         cwd,
@@ -1609,7 +1620,7 @@ async fn reused_parent_pane_cannot_receive_a_child_tab_pg() {
             parent: identity,
         },
         command: format!("provider {}", context.display()),
-        restore_off_witness: witness,
+        permit: host.create_permit(&endpoint).await.unwrap(),
     });
     assert_eq!(rig.state().workspaces[0].panes.len(), 1);
     assert_eq!(rig.state().inputs, 0);

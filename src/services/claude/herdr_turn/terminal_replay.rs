@@ -3,7 +3,8 @@
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::mpsc;
 
-use super::{HerdrTurnLines, SourceFileIdentity, is_turn_output, is_turn_prompt, start_offset};
+use super::{ClaudeRecord, HerdrTurnLines, SourceFileIdentity, start_offset};
+use crate::services::agent_protocol::claude_record::OpenPrompts;
 use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
 
 /// A turn's provider terminal as `HerdrTurnLines` accepts it, and the record range it read.
@@ -86,24 +87,28 @@ fn closed_read(
     len: u64,
 ) -> Option<(Option<TurnRead>, u64)> {
     let mut replay = submitted_at.map(Replay::new);
-    let (mut last, mut closed) = (None::<HerdrTurnLines>, None);
-    let (tx, rx) = mpsc::channel();
+    let (mut last, mut closed) = (None::<OpenPrompts>, None);
     let clean_tail = read_records(file, len, false, |start, end, line| {
         if let Some(replay) = &mut replay {
             replay.observe(start, end, line, true);
         }
-        if is_turn_prompt(line) {
-            last = Some(HerdrTurnLines::default());
+        let Ok(json) = serde_json::from_str(line) else {
+            return;
+        };
+        let row = ClaudeRecord::new(&json);
+        if row.sidechain {
+            return;
+        }
+        if row.root_prompt() {
+            last = Some(OpenPrompts::default());
             closed = None;
         }
         if let Some(turn) = &mut last {
-            turn.process(line, &tx);
-            rx.try_iter().for_each(drop);
-            if turn.terminal().is_some() {
+            if row.turn_end() || turn.refusal_ends(row, None) {
                 closed = Some(end);
                 last = None;
             }
-        } else if closed.is_some() && is_turn_output(line) {
+        } else if closed.is_some() && row.root_output() {
             closed = None;
         }
     })
@@ -193,7 +198,8 @@ impl Replay {
             self.start = Some(offset);
         }
         let Some(start) = self.start else { return };
-        let (seen, mixed) = (self.lines.prompt_seen, self.lines.mixed);
+        let seen = self.lines.stream.submitted_prompt.is_some();
+        let mixed = self.lines.mixed;
         self.lines.process(line, &self.tx);
         self.after_prompt |= !mixed && self.lines.mixed && seen;
         for message in self.rx.try_iter() {

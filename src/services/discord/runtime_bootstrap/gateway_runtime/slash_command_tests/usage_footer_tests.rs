@@ -91,7 +91,7 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
         let untouched = worker_turn(&mut other, "other-channel").await;
         assert!(untouched.contains("\n-# 5h 24% ("), "{untouched}");
 
-        let toggle = crate::services::discord::runtime_store::channel_prefs::update_usage_footer;
+        let toggle = crate::services::discord::runtime_store::usage_footer::update;
         let (a, b) = tokio::join!(
             toggle(Some(&gateway_pool), channel + 1, None),
             toggle(Some(&writer_pool), channel + 1, None),

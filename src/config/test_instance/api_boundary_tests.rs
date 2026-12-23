@@ -281,7 +281,6 @@ fn instance_service_management_refuses_before_fake_programs() {
             fix: true,
             json: true,
             allow_restart: true,
-            repair_sqlite_cache: true,
             allow_remote: true,
             profile: None,
             run_context: doctor::contract::RunContext::ManualCli,
