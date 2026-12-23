@@ -232,21 +232,13 @@ fn read_run(
         return Err("native completion range is not in the source".into());
     }
     let mut file = BufReader::new(file);
+    let opener = run.and_then(|run| read_opener(&mut file, run, end));
     let mut tools = match (source.provider.as_str(), run) {
-        ("codex", _) => {
-            let mut tools = WatcherToolState::new();
-            tools.set_provider(&ProviderKind::Codex);
-            tools
-        }
-        ("claude", Some(run)) => {
-            // The membership can follow the opener. Use its timestamp without widening replay.
-            WatcherToolState::for_native_claude_run(
-                read_opener(&mut file, run, end)
-                    .as_ref()
-                    .and_then(claude_transcript_line_timestamp),
-                &source.session_id,
-            )
-        }
+        ("codex", _) => WatcherToolState::for_native_codex_run(opener.as_ref()),
+        ("claude", Some(_)) => WatcherToolState::for_native_claude_run(
+            opener.as_ref().and_then(claude_transcript_line_timestamp),
+            &source.session_id,
+        ),
         ("claude", None) => WatcherToolState::new(),
         _ => return Err("unsupported native transcript provider".into()),
     };

@@ -2,6 +2,38 @@ use super::*;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::provider_stream::codex_error_result;
 
+const MAX_ITEM_SPANS: usize = 512;
+
+fn completed_item_span(
+    record: &serde_json::Value,
+    tools: &WatcherToolState,
+) -> Option<SessionTranscriptEvent> {
+    let payload = &record["payload"];
+    let kind = payload["item"]["type"].as_str()?;
+    if payload["type"] != "item_completed"
+        || !matches!(kind, "CommandExecution" | "McpToolCall")
+        || !tools.codex_rollout.names_started_turn(payload)
+    {
+        return None;
+    }
+    let started = payload["started_at_ms"].as_i64()?;
+    let ran = payload["completed_at_ms"].as_i64()?.checked_sub(started)?;
+    let turn_started = tools.native_run.as_ref()?.started_at;
+    let offset_ms = turn_started.map(|at| started.saturating_sub(at.timestamp_millis()));
+    let spans = tools.transcript_events.iter();
+    let spans = spans.filter(|event| event.kind == SessionTranscriptEventKind::Task);
+    if offset_ms.is_some_and(|ms| ms < 0) || spans.count() >= MAX_ITEM_SPANS {
+        return None;
+    }
+    Some(SessionTranscriptEvent {
+        tool_name: Some(kind.to_owned()),
+        span_id: Some(tool_id(&payload["item"]["id"])?.to_owned()),
+        offset_ms,
+        exec_ms: Some(u64::try_from(ran).ok()?),
+        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Task)
+    })
+}
+
 pub(super) fn process_native_codex_messages(
     record: &serde_json::Value,
     messages: Vec<StreamMessage>,
@@ -11,6 +43,9 @@ pub(super) fn process_native_codex_messages(
 ) -> WatcherLineOutcome {
     let mut result = WatcherLineOutcome::default();
     tools.observe_native_codex_run(record);
+    if let Some(span) = completed_item_span(record, tools) {
+        SessionTranscriptEvent::append(&mut tools.transcript_events, span);
+    }
     for message in messages {
         tools.summary_outcome.native(&message);
         let mut canonical_terminal_response = None;

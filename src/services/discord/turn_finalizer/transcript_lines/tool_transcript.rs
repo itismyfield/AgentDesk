@@ -1,6 +1,7 @@
 use super::{
     SessionTranscriptEvent, SessionTranscriptEventKind, WatcherToolState, format_tool_input,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -19,7 +20,7 @@ const MAX_CHILD_TOOLS: usize = 512;
 
 #[derive(Clone)]
 pub(super) struct NativeRun {
-    started_at: Option<DateTime<Utc>>,
+    pub(super) started_at: Option<DateTime<Utc>>,
     claude: Option<Box<ClaudeTools>>,
 }
 
@@ -83,7 +84,7 @@ fn child_id(record: &Value) -> Option<&str> {
         .or_else(|| record["agent_id"].as_str())
 }
 
-fn tool_id(value: &Value) -> Option<&str> {
+pub(super) fn tool_id(value: &Value) -> Option<&str> {
     value
         .as_str()
         .filter(|id| !id.trim().is_empty() && id.trim() == *id)
@@ -466,6 +467,16 @@ impl WatcherToolState {
             }),
             ..Self::new()
         }
+    }
+
+    pub(in crate::services::discord) fn for_native_codex_run(opener: Option<&Value>) -> Self {
+        let mut tools = Self::new();
+        tools.set_provider(&ProviderKind::Codex);
+        if let Some(opener) = opener {
+            tools.codex_rollout.decode(opener);
+            tools.observe_native_codex_run(opener);
+        }
+        tools
     }
 
     pub(super) fn observe_native_claude_record(&mut self, record: &Value) -> bool {
