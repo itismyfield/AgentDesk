@@ -35,6 +35,8 @@ pub(super) async fn finish(
     channel: serenity::ChannelId,
     mut report: ClearReport,
 ) -> anyhow::Result<ClearReport> {
+    #[cfg(not(unix))]
+    let _ = (http, provider);
     #[cfg(unix)]
     let undone = report.native_completion.is_some() || report.execution.is_some();
     #[cfg(unix)]
