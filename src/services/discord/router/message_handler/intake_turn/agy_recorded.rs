@@ -344,6 +344,7 @@ impl Candidate {
         {
             return Err("agy recorded resume state changed during prompt preparation".into());
         }
+        let default_usage_profile = request.auth_overlay.is_default();
         Ok((
             Handoff {
                 candidate: self,
@@ -366,6 +367,7 @@ impl Candidate {
                     dispatch_id: state.dispatch_id.clone(),
                     user_text: state.user_text.clone(),
                     started_at: state.started_at.clone(),
+                    default_usage_profile,
                     channel_context: !state.routine_presentation.out_of_conversation(),
                 },
             },
@@ -1076,6 +1078,7 @@ mod tests {
             dispatch_id: None,
             user_text: "original".into(),
             started_at: chrono::Utc::now().to_rfc3339(),
+            default_usage_profile: false,
             channel_context: true,
         });
         let reserve = |key, execution, transcript| {
@@ -1346,11 +1349,19 @@ mod tests {
                 .unwrap();
             assert_eq!(receipt.turn_id, turn_id);
         }
-        let expected_delivery = ["recovered answer", "-# ✅ 완료"];
+        let delivered = sink.0.lock().unwrap().clone();
         if answered {
-            assert_eq!(*sink.0.lock().unwrap(), expected_delivery);
+            let [answer, footer] = delivered.as_slice() else {
+                panic!("expected one answer and one footer: {delivered:?}");
+            };
+            assert_eq!(answer, "recovered answer");
+            if source.is_some() {
+                crate::services::turn_summary_line::assert_completed_footer(footer);
+            } else {
+                assert_eq!(footer, "-# ✅ 완료");
+            }
         } else {
-            assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
+            assert_eq!(delivered, ["-# Antigravity 실행 실패"]);
         }
         assert!(idle_clear(root.path(), channel.get(), execution));
         crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
@@ -1406,7 +1417,7 @@ mod tests {
                 .await;
                 assert_eq!(outcome, IntakeExecution::ConsumedProtected);
                 assert!(notices.is_empty(), "{notices:?}");
-                assert_eq!(*sink.0.lock().unwrap(), expected_delivery);
+                assert_eq!(*sink.0.lock().unwrap(), delivered);
             }
             let next = MessageId::new(original.get() + 1);
             if restart_live.is_some() {
@@ -2500,6 +2511,7 @@ mod tests {
                 dispatch_id: None,
                 user_text: state.user_text.clone(),
                 started_at: state.started_at.clone(),
+                default_usage_profile: request.auth_overlay.is_default(),
                 channel_context: true,
             },
             state: Box::new(state),

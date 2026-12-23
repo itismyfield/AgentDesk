@@ -107,6 +107,10 @@ fn resident_spec(record: &HostedExecution) -> Option<agy_acp::relay::launch::Spe
     .flatten()
 }
 
+pub fn recorded_conversation(record: &HostedExecution) -> Option<(String, String)> {
+    resident_spec(record)?.conversation()
+}
+
 pub fn can_reattach(
     root: &Path,
     channel: u64,
@@ -930,13 +934,13 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
             let members = crate::services::agy_acp::steering::members(self.pool, key, execution)
                 .await
                 .map_err(problem)?;
-            let ended = Utc::now();
+            let ended = prompt.terminal_at.unwrap_or_else(Utc::now);
             let quota = footer_quota(
                 self.pool,
                 self.channel,
                 self.overlay,
                 prompt.output.model.as_ref().map(|model| model.id.as_str()),
-                ended,
+                Utc::now(),
             )
             .await;
             let plan = self

@@ -429,7 +429,7 @@ impl<'a> SessionOutput<'a> {
     fn observe_entry(&mut self, entry: &Entry, config_only: bool) {
         let (sent, raw) = match &entry.record {
             Record::Accepted { action, .. } => (true, &action.raw),
-            Record::Inbound { raw } => (false, raw),
+            Record::Inbound { raw, .. } => (false, raw),
             _ => return,
         };
         use Inbound::{Notification, Request, Response};

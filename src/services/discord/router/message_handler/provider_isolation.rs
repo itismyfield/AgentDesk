@@ -696,30 +696,37 @@ pub(super) async fn ensure_provider_worktree_isolation(
         .as_deref()
         .or(channel_name)
         .unwrap_or("unknown");
-    if conflict.is_none()
-        && let Some(worktree) = resolve_reusable_worktree(
-            shared.pg_pool.as_ref(),
-            &shared.token_hash,
-            provider,
-            worktree_channel_name,
-            channel_id.get(),
-            &canonical,
-            crate::utils::bridge_deadline::current(),
-        )
-        .await
-    {
-        let mut data = shared.core.lock().await;
-        if detect_worktree_conflict(&data.sessions, &canonical, channel_id).is_none() {
-            if let Some(session) = data.sessions.get_mut(&channel_id)
-                && session.worktree.is_none()
-                && session.current_path.as_deref() == Some(current_path.as_str())
-            {
-                current_path.clone_from(&worktree.worktree_path);
-                session.current_path = Some(current_path.clone());
-                session.worktree = Some(worktree);
-            }
-            return ProviderWorktreeIsolationOutcome::default();
+    let reusable = resolve_reusable_worktree(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        provider,
+        worktree_channel_name,
+        channel_id.get(),
+        &canonical,
+        crate::utils::bridge_deadline::current(),
+    )
+    .await;
+    let reusable = match reusable {
+        Some((worktree, true)) => Some(worktree),
+        Some((worktree, false)) if conflict.is_none() => {
+            let sessions = &shared.core.lock().await.sessions;
+            detect_worktree_conflict(sessions, &worktree.worktree_path, channel_id)
+                .is_none()
+                .then_some(worktree)
         }
+        _ => None,
+    };
+    if let Some(worktree) = reusable {
+        let mut data = shared.core.lock().await;
+        if let Some(session) = data.sessions.get_mut(&channel_id)
+            && session.worktree.is_none()
+            && session.current_path.as_deref() == Some(current_path.as_str())
+        {
+            current_path.clone_from(&worktree.worktree_path);
+            session.current_path = Some(current_path.clone());
+            session.worktree = Some(worktree);
+        }
+        return ProviderWorktreeIsolationOutcome::default();
     }
     let Ok((worktree_path, branch_name)) =
         create_git_worktree(&canonical, worktree_channel_name, provider.as_str())
