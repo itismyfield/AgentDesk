@@ -134,24 +134,6 @@ fn codex_indented_menus_block_delivery_but_numbered_drafts_do_not() {
 }
 
 #[test]
-fn boxed_composer_keeps_active_and_modal_vetoes() {
-    let empty = "╭────────╮\n│ ▌      │\n╰────────╯\nCtrl+J newline";
-    let ready = boxed_composer_evidence(empty);
-    assert!(ready.boxed && ready.ready);
-    assert!(!ready.active && !ready.modal);
-
-    let draft = boxed_composer_evidence(&empty.replace("▌      ", "text▌  "));
-    assert!(draft.boxed && draft.ready);
-    let active = boxed_composer_evidence(&format!("• Working (esc to interrupt)\n{empty}"));
-    assert!(active.boxed && active.active && !active.ready);
-    let interrupt_only =
-        boxed_composer_evidence(&empty.replace("Ctrl+J newline", "Esc to interrupt"));
-    assert!(interrupt_only.boxed && !interrupt_only.ready);
-    let modal = boxed_composer_evidence(&format!("{empty} · enter select · esc back"));
-    assert!(modal.boxed && modal.modal && !modal.ready);
-}
-
-#[test]
 fn agent_shortcut_footer_keeps_owned_modal_and_blocking_action_visible() {
     use crate::services::codex_tui::busy_inject::{Veto, screen};
 

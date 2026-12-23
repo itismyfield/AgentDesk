@@ -567,7 +567,7 @@ commands:
 The orchestrator creates a result thread on the orchestrator channel (named
 `<KST-ISO-short>-<cell>` for single-cell or `<KST-ISO-short>-all-e2e` for
 matrix), runs `scripts/e2e/run_multi_provider_matrix.py` or the single-cell
-driver from `/Users/itismyfield/.adk/release/workspaces/agentdesk`, and writes
+driver from `/Users/example/.adk/release/workspaces/agentdesk`, and writes
 a one-line status per cell into the thread.
 
 The orchestrator drives worker channels from outside the workers. Workers must
@@ -623,9 +623,9 @@ release.
    invocations by parent/name. Forum and media parents require `--message`;
    pass repeatable `--tag-id <ID>` values when the parent requires or accepts
    forum tags. News parents create announcement (`NewsThread`) threads.
-2. Confirm the operator's Obsidian vault has a prompt file for each worker
-   (`adk-claude-pipe-e2e.prompt.md` ...) and `adk-e2e-orchestrator.prompt.md`
-   under `~/ObsidianVault/RemoteVault/adk-config/agents/`. Re-run
+2. Confirm the operator's configured prompt source has a prompt file for each
+   worker (`adk-claude-pipe-e2e.prompt.md` ...) and
+   `adk-e2e-orchestrator.prompt.md` under `$AGENTDESK_OBSIDIAN_AGENTS_SRC/`. Re-run
    `scripts/deploy-release.sh` if the release `config/agents/` mirror is
    missing them.
 3. Provision the Discord side:

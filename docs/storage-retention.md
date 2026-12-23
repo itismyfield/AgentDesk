@@ -229,7 +229,7 @@ and link it from the tracking issue.
 ```
 # Storage Retention Observation Report — <YYYY-MM-DD>
 
-- Host: <mac-mini | mac-book | ...>
+- Host: <node-a | node-b | ...>
 - Deploy commit: <sha>
 - Initial cleanup commit: <sha>
 - Report window start: <YYYY-MM-DD HH:MM KST>

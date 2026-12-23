@@ -32,21 +32,17 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
         if is_utility_bot {
             mark_reconcile_complete(&shared_for_tmux2);
         } else {
-            // #429: Recover restart-gap messages first so new user input gets queued
-            // within seconds of bot ready instead of waiting behind slower
-            // Discord API-heavy inflight/thread-map recovery passes.
-            boot_catch_up(
+            let restore = super::queued_recovery::restore_queued_work(
+                &http_for_tmux,
+                &shared_for_tmux2,
+                &provider_for_restore,
+            );
+            let stale_cards_to_delete = boot_catch_up(
                 &http_for_tmux,
                 &shared_for_tmux2,
                 &provider_for_restore,
                 register_candidates,
-            )
-            .await;
-
-            let stale_cards_to_delete = super::queued_recovery::restore_queued_work(
-                &http_for_tmux,
-                &shared_for_tmux2,
-                &provider_for_restore,
+                restore,
             )
             .await;
 

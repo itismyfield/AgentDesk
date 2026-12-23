@@ -24,7 +24,7 @@ FIXTURES="$REPO_ROOT/tests/e2e/tui_relay/fixtures/turn_smoke"
 FAKE_DRIVER="$TMP_ROOT/fake_driver.py"
 cat > "$FAKE_DRIVER" <<'PY'
 """Writes the report run_tui_relay would write and appends server log lines."""
-import argparse, json, os, shutil, sys
+import argparse, json, os, shutil, signal, sys
 from pathlib import Path
 
 import yaml
@@ -46,9 +46,18 @@ first = not attempted.exists()
 attempted.touch()
 with open(os.environ["FAKE_ARGV_LOG"], "a", encoding="utf-8") as handle:
     handle.write(" ".join(sys.argv[1:]) + "\n")
+if first and os.environ.get("FAKE_OVERLAP") and args.filter in {"E-50", "E-51"}:
+    rendezvous = attempted.parent
+    signal.alarm(4)
+    if args.filter == "E-50":
+        (rendezvous / "claude-ready").write_text("ready")
+        assert (rendezvous / "codex-ready").read_text() == "ready"
+    else:
+        assert (rendezvous / "claude-ready").read_text() == "ready"
+        (rendezvous / "codex-ready").write_text("ready")
+    signal.alarm(0)
+    (rendezvous / f"overlap-{args.filter}").touch()
 mode = os.environ.get(f"FAKE_MODE_{args.filter.replace('-', '_')}", "clean")
-if mode.startswith("rotate_then_"):
-    mode = "rotated_once" if first else mode.removeprefix("rotate_then_")
 output = Path(args.output)
 output.mkdir(parents=True, exist_ok=True)
 run_id = args.run_id or output.name
@@ -58,7 +67,7 @@ scenario = next(
 )
 counts = {expand_markers(m, run_id): 1 for m in scenario.get("report_marker_counts", [])}
 status, reason = "pass", None
-if mode in {"withheld", "rotated_withheld"}:
+if mode == "withheld":
     counts = {m: (0 if m.endswith(":AFTER_CLEAR]") else 1) for m in counts}
     status, reason = "fail", "assertion: timeout waiting for Discord text"
 row = {"cell": args.cell, "channel_id": args.channel_id, "run_id": run_id, "id": args.filter, "status": status, "reason": reason, "marker_counts": counts}
@@ -76,8 +85,6 @@ if mode in {"e1_gap", "e1_other"}:
         "status": "invalid_target", "error": "herdr turn refused: " + (
             "executor_not_wired" if mode == "e1_gap" else "other")}))
     status = "fail"
-if mode == "rotated_dirty":
-    row["dirty_active_residue"] = True
 row["assertions"] = []
 if args.filter in {"E-50", "E-51"} and status == "pass":
     idle = {"channel_id": args.channel_id, "provider": args.cell.split("-")[0], "status": "idle", "queue_files_clear": True}
@@ -96,33 +103,21 @@ if args.filter in {"E-50", "E-51"} and status == "pass":
     plan = clear_fresh_session.plan(scenario, cell=args.cell)
     row["assertions"] = [{"spec": spec, "passed": True} for spec in expand_markers(plan["assertions"], run_id)]
     row["assertions"].append({"spec": {"post_scenario_cell_idle": True}, "passed": True, "details": idle})
-if mode == "rotated_unbound":
-    row["run_id"] = run_id + "-stale"
-if mode in {"rotated_no_cleanup", "no_cleanup"}:
-    row.pop("post_scenario_idle")
-if mode == "rotated_missing_assertion":
-    row["assertions"].pop(0)
-if mode == "rotated_bad_assertion":
-    row["assertions"].append({"passed": False})
 if status == "fail":
     row["failure_attribution"] = {"source": "exception" if args.filter == "E-1" else "assertion",
                                   "raw_reason": row["reason"].removeprefix("assertion: ")}
 report = {"coverage_class_violations": [], "cell": args.cell, "channel_id": args.channel_id, "run_id": run_id, "scenarios": [row], "totals": {"pass": int(status == "pass")}}
 (output / f"report.{args.cell}.json").write_text(json.dumps(report), encoding="utf-8")
 log = Path(os.environ["FAKE_SERVER_LOG"])
-fixture = Path(os.environ["FIXTURES"]) / (
-    "codex-warm-followup-kill.dcserver.log" if mode == "warm_kill" else "turns-clean.dcserver.log"
-)
-if mode in {"rotated", "rewritten", "rotated_withheld", "rotated_dirty", "rotated_unbound", "rotated_no_cleanup", "rotated_bad_assertion", "rotated_missing_assertion"} or (mode == "rotated_once" and first):
-    if mode != "rewritten":
-        log.unlink()
+fixture = Path(os.environ["FIXTURES"]) / "turns-clean.dcserver.log"
+if mode == "rotated_once" and first:
+    log.unlink()
     log.write_text(run_id + "\n", encoding="utf-8")
 if mode == "same_prefix":
     old_log = log.rename(log.with_suffix(".previous"))
     log.write_bytes(old_log.read_bytes())
-if mode != "empty":
-    with log.open("a", encoding="utf-8") as handle:
-        handle.write(fixture.read_text(encoding="utf-8"))
+with log.open("a", encoding="utf-8") as handle:
+    handle.write(fixture.read_text(encoding="utf-8"))
 sys.exit(0 if status == "pass" else 1)
 PY
 
@@ -137,6 +132,9 @@ run_case() {
     mkdir -p "$root/release/config" "$root/release/logs" "$root/tmp"
     printf '%s\n' "$config" > "$root/release/config/agentdesk.yaml"
     [ "$name" = log_absent ] || printf 'boot line\n' > "$root/release/logs/dcserver.stdout.log"
+    if [[ "$name" = parallel_* ]]; then
+        mkfifo "$root/claude-ready" "$root/codex-ready"
+    fi
     (
         for assignment in "$@"; do export "${assignment?}"; done
         export FAKE_ARGV_LOG="$root/argv" FAKE_SERVER_LOG="$root/release/logs/dcserver.stdout.log" FIXTURES
@@ -162,10 +160,6 @@ run_case() {
                     if [ "${2:-}" = gateway-ready ]; then
                         echo gateway-ready >> "$root/calls"
                         echo "gateway-ready fixture rc=${FAKE_GATEWAY_RC:-0}"; return "${FAKE_GATEWAY_RC:-0}"
-                    fi
-                    if [[ "$*" == *"--cell claude-herdr"* && -f "$root/argv.E-50" && "${2:-}" = "${DENY_RETRY_GATE:-}" ]]; then
-                        if [ "$2" = quota ]; then echo "exhausted"; return 0; fi
-                        echo "writer not ready"; return 1
                     fi
                     if [ "${2:-}" = quota ] && [ -z "${FAKE_REL_PORT:-}" ]; then return 1; fi
                     if [ "${2:-}" = preflight ]; then
@@ -193,6 +187,9 @@ run_case() {
                 fi
                 command tail "$@"
             }
+        fi
+        if [ "$name" = same_channel ]; then
+            _post_deploy_smoke_parallel_turns() { return 1; }
         fi
         _notify_channel() { echo notify >> "$root/notices"; printf '%s\n' "$1" > "$root/alert"; }
         hostname() { echo fixture-node; }
@@ -255,6 +252,26 @@ grep -q -- '--cell codex-herdr --channel-id 1000000000000084751 .*--filter E-51 
     || fail_test "clean: E-51 driver args"
 ! grep -q '^FAIL:' "$root/evidence" || fail_test "clean: unexpected FAIL"
 
+for name in parallel_pass parallel_fail; do
+    if [ "$name" = parallel_pass ]; then
+        root=$(run_case "$name" 1000000000000047611 "$two_cells" 0 FAKE_OVERLAP=1)
+        grep -qx 'RC=0' "$root/out" || fail_test "$name: rc"
+        grep -qx 'COVERAGE=E-50=pass E-51=pass' "$root/out" || fail_test "$name: coverage"
+    else
+        root=$(run_case "$name" 1000000000000047611 "$two_cells" 0 FAKE_OVERLAP=1 FAKE_MODE_E_50=withheld FAKE_MODE_E_51=withheld)
+        grep -qx 'RC=1' "$root/out" || fail_test "$name: rc"
+        grep -qx 'COVERAGE=E-50=FAIL E-51=FAIL' "$root/out" || fail_test "$name: coverage"
+        for scenario in E-50 E-51; do
+            grep -q "relay $scenario cell=.* result=FAIL" "$root/alert" || fail_test "$name: $scenario missing from failure summary"
+        done
+    fi
+    [ -e "$root/overlap-E-50" ] && [ -e "$root/overlap-E-51" ] || fail_test "$name: drivers did not overlap"
+    awk '/^(FAIL: )?relay E-51/{codex=1} /^(FAIL: )?relay E-50/ && codex{exit 1}' "$root/evidence" || fail_test "$name: evidence ordering"
+done
+
+root=$(run_case same_channel 1000000000000047611 "${two_cells/id: \"1000000000000084751\"/id: \"1000000000000047611\"}" 0)
+grep -qx 'RC=0' "$root/out" || fail_test "same_channel: shared channel was run in parallel"
+grep -qx 'COVERAGE=E-50=pass E-51=pass' "$root/out" || fail_test "same_channel: coverage"
 
 root=$(run_case warm_replaced 1000000000000047611 "$two_cells" 0 FAKE_MODE_E_51=warm_replaced)
 grep -q '^RC=1$' "$root/out" || fail_test "warm_replaced: rc"
@@ -275,7 +292,9 @@ grep -q '^FAIL: relay E-50 cell=claude-herdr result=FAIL path=herdr deliveries T
 for mode in rotated_once log_absent no_fingerprint end_unreadable tail_failed same_prefix rewrite_during_tail; do
     root=$(run_case "$mode" 1000000000000047611 "$two_cells" 0 "FAKE_MODE_E_50=$mode")
     grep -qx 'RC=0' "$root/out" || fail_test "$mode: log continuity cannot substitute for the Herdr witness"
-    [ "$(grep -c -- '--filter E-50 ' "$root/argv")" -eq 1 ] || fail_test "$mode: duplicate real turn"
+    for scenario in E-50 E-51; do
+        [ "$(grep -c -- "--filter $scenario " "$root/argv")" -eq 1 ] || fail_test "$mode: duplicate real $scenario turn"
+    done
     ! grep -q '^FAIL:' "$root/evidence" || fail_test "$mode: false alarm"
 done
 

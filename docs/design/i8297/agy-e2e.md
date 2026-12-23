@@ -159,11 +159,11 @@ export PATH="$WT/target/debug:$PATH"          # credential 쓰기는 PATH 첫 �
 cd "$WT"
 UUID=$(scripts/dev-instance.sh prepare "$WT" --profile ~/.adk/dev/agy-cell/profile.json --agy-login \
         | python3 -c 'import json,sys; print(json.load(sys.stdin)["instance_id"])')
-agent-op read 'op://AgentDesk/Test-Antigravity/credential' \
+agent-op read 'op://<vault>/<item>/credential' \
   | scripts/dev-instance.sh credential --instance "$UUID" --name antigravity_bot_token
-agent-op read 'op://AgentDesk/Test-Announce/credential' \
+agent-op read 'op://<vault>/<item>/credential' \
   | scripts/dev-instance.sh credential --instance "$UUID" --name announce_bot_token
-agent-op read 'op://AgentDesk/Test-Notify/credential' \
+agent-op read 'op://<vault>/<item>/credential' \
   | scripts/dev-instance.sh credential --instance "$UUID" --name notify_bot_token
 agent-op read 'op://AgentDesk/Gemini API/credential' \
   | scripts/dev-instance.sh credential --instance "$UUID" --name gemini_api_key

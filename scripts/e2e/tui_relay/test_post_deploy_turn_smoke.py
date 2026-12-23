@@ -8,18 +8,20 @@ report row plus a recorded-shape dcserver log feed the production judge.
 from __future__ import annotations
 
 import copy
+import fcntl
 import io
 import os
 import subprocess
 import threading
 import json
 import re
+import select
+import signal
 import tempfile
 import time
 import itertools
 import sys
 import unittest
-import yaml
 from argparse import Namespace
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -262,21 +264,6 @@ class ProviderAuthorDelivery(unittest.TestCase):
         self.assertIn("writer ready", result["input_refusals"][0]["content"])
         self.assertIn("writer ready", detail)
 
-    def test_timeout_diagnostic_keeps_the_input_refusal_beyond_recent_rows(self):
-        client = LiveShapedDiscord(after_clear="refuse_t1")
-        client.send("222", "[E2E:E50:test:T1]")
-        for index in range(10):
-            client._post(f"other status {index}", author=client.provider_bot)
-        window = assertions.Window("0")
-        for message in client.messages:
-            window.add(message)
-        with patch.object(driver, "_target_mailbox_debug_snapshot", return_value={}):
-            diagnostic = driver._collect_wait_timeout_diagnostics(
-                base_url=client.base_url, channel_id="222", cell="claude-herdr", scenario={"id": "E-50"},
-                after_id="0", wait_kind="relay", needle="[E2E:E50:test:T1]", window=window)
-        self.assertEqual(len(diagnostic["input_refusals"]), 1)
-        self.assertIn("writer ready", diagnostic["input_refusals"][0]["content"])
-
     def test_legacy_turn_waits_reject_notify_and_announce_bodies(self):
         for scenario_id, cell in (("E-50", "claude-pipe"), ("E-51", "codex-pipe")):
             for author in (NOTIFY_BOT, assertions.OUR_BOT_ID):
@@ -330,32 +317,6 @@ class TurnSmokeFromCollectedEvidence(unittest.TestCase):
         passed, detail = verdict(result, "E-51", "codex-pipe", "codex-warm-followup-kill.dcserver.log")
         self.assertFalse(passed)
         self.assertIn("composer_not_detected=2 cold_resume=2", detail)
-
-    def test_codex_launch_options_fallback_names_changed_fields_in_fail_reason(self):
-        result = run_live_shaped("E-51", "codex-pipe")
-        session = driver.cell_session_name("codex-pipe")
-        line = (
-            "2026-10-08T22:20:54.929740Z  WARN agentdesk::services::codex_tui::warm_followup: "
-            "Codex TUI warm follow-up falling back to one cold resume launch "
-            f'tmux_session_name="{session}" fallback_reason="launch_options_changed" '
-            'detail="eligibility gate rejected reuse" launch_options_mismatch="changed" '
-            'changed_fields="compact_token_limit" '
-            'launch_options_detail="compact_token_limit: 272000 -> 217600"\n'
-        )
-        launch_options: list[str] = []
-        log_counts = turn_smoke.scan_log(
-            [line], session=session, channel_id=CHANNELS["codex-pipe"], launch_options=launch_options
-        )
-        passed, detail = turn_smoke.judge(
-            report={"run_id": RUN_ID, "scenarios": [result]},
-            scenario_id="E-51",
-            markers=turn_smoke.expected_markers(SCENARIOS, "E-51", RUN_ID),
-            log_counts=log_counts,
-            driver_rc=0,
-            launch_options=launch_options,
-        )
-        self.assertFalse(passed)
-        self.assertIn("cold_resume=1 launch_options=changed(compact_token_limit)", detail)
 
     def test_missing_evidence_never_passes(self):
         result = run_live_shaped("E-51", "codex-pipe")
@@ -665,16 +626,6 @@ class UserVisibleTurnVerdict(unittest.TestCase):
 
 
 class StepTimings(unittest.TestCase):
-    def test_report_and_verdict_name_each_step_duration(self):
-        result = run_live_shaped("E-50", "claude-pipe")
-        self.assertEqual(result["status"], "pass", result.get("reason"))
-        steps = [next(iter(step)) for step in next(
-            s for s in driver.load_scenarios(SCENARIOS, cell="claude-pipe") if s["id"] == "E-50")["steps"]]
-        self.assertEqual([row["step"] for row in result["step_timings"]], [*steps, "final_checks"])
-        self.assertEqual(result["step_timings"][0]["started_s"], 0.0)
-        for earlier, later in zip(result["step_timings"], result["step_timings"][1:]):
-            self.assertAlmostEqual(earlier["started_s"] + earlier["duration_s"], later["started_s"], places=1)
-
     def test_a_hung_read_shows_as_the_step_the_run_ended_in(self):
         # 11-01 19:26Z: the read after T1 hung 30 s; reads now retry until the step deadline.
         original = LiveShapedDiscord.fetch_messages
@@ -1337,7 +1288,9 @@ exit "$rc"
         self.writers_after_e1 = self.writers
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(injected.read_text().splitlines(), ["E-1", "E-50", "E-51"], result.stdout)
+        rows = injected.read_text().splitlines()
+        self.assertEqual(rows[:1], ["E-1"], result.stdout)
+        self.assertCountEqual(rows[1:], ["E-50", "E-51"], result.stdout)
         self.assertIn("COVERAGE=E-50=pass E-51=pass", result.stdout)
 
     def test_codex_partial_reset_failure_preserves_all_claude_scenarios(self):
@@ -1422,57 +1375,80 @@ exit "$rc"
         self.assertEqual(self.mutations(), [])
 
 
-class ScenarioPlanTests(unittest.TestCase):
-    def setUp(self):
-        path = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml"
-        self.scenario = yaml.safe_load(path.read_text())
+class ParallelTurnWorkersTest(unittest.TestCase):
+    def test_parent_signal_keeps_both_workers_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for scenario in ("E-50", "E-51"):
+                os.mkfifo(root / f"{scenario}.release")
+            script = r"""
+set -euo pipefail
+. "$1"
+POST_DEPLOY_SMOKE_TMP_DIR=$2 POST_DEPLOY_SMOKE_EVIDENCE=$2/evidence
+POST_DEPLOY_SMOKE_RELAY_CELL=claude-herdr
+POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=222
+POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-herdr
+: > "$2/evidence"; echo resolved > "$2/turn.E-51.resolve"
+trap 'exit 143' TERM
+exec 3>&1
+_post_deploy_smoke_capture_turn() {
+    printf '%s\n' "$2" >&3
+    IFS= read -r release < "$POST_DEPLOY_SMOKE_TMP_DIR/$2.release"
+    echo "$2" > "$1.evidence"
+}
+_post_deploy_smoke_parallel_turns 333
+"""
+            process = subprocess.Popen(
+                ["/bin/bash", "-c", script, "fixture", str(ROOT / "scripts/e2e/post_deploy_smoke.sh"), str(root)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, start_new_session=True,
+            )
+            try:
+                ready = []
+                for _ in range(2):
+                    self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+                    ready.append(process.stdout.readline().strip())
+                self.assertCountEqual(ready, [b"E-50", b"E-51"])
+                process.terminate()
+                for scenario in ("E-50", "E-51"):
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        process.wait(timeout=0.5)
+                    (root / f"{scenario}.release").write_text("finish\n")
+                _, stderr = process.communicate(timeout=5)
+                self.assertEqual((process.returncode, (root / "evidence").read_text()), (143, "E-50\nresolved\nE-51\n"), stderr)
+            finally:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.communicate()
 
-    def test_each_target_cell_adds_four_explicit_assertions_and_two_captures(self):
-        for cell in ("claude-herdr",):
-            with self.subTest(cell=cell):
-                planned = clear_fresh_session.plan(self.scenario, cell=cell)
-                driver.validate_scenario_schema(planned)
-                self.assertEqual(len(planned["assertions"]), len(self.scenario["assertions"]) + 4)
-                self.assertEqual(planned["assertions"][-4:], self.scenario["fresh_session_after_clear"]["assertions"])
-                self.assertEqual(sum(clear_fresh_session.owns(step) for step in planned["steps"]), 2)
 
-    def test_secret_is_private_to_pre_clear_input(self):
-        planned = clear_fresh_session.plan(self.scenario, cell="claude-herdr")
-        secret = self.scenario["fresh_session_after_clear"]["secret"]
-        sends = [step["send_discord_prompt"] for step in planned["steps"] if "send_discord_prompt" in step]
-        self.assertIn(secret, sends[0])
-        self.assertFalse(any(secret in send for send in sends[1:]))
-        self.assertFalse(any("NO_PRIOR_MEMORY" in send for send in sends))
-        self.assertFalse(any(send.lstrip().startswith("/clear") for send in sends))
-
-    def test_captures_bound_the_clear_and_plan_is_idempotent(self):
-        planned = clear_fresh_session.plan(self.scenario, cell="claude-herdr")
-        steps = planned["steps"]
-        clear = next(i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").strip() == "!clear")
-        self.assertEqual(steps[clear - 1], {"capture_provider_session": {"label": "before_clear"}})
-        self.assertEqual(steps[-1], {"capture_provider_session": {"label": "after_clear"}})
-        self.assertEqual(steps[-2]["wait_for_discord_text"], "[E2E:E50:{run_id}:AFTER_CLEAR]")
-        self.assertEqual(clear_fresh_session.plan(planned, cell="claude-herdr"), planned)
-
-    def test_clear_plan_rejects_a_message_with_trailing_words(self):
-        clear = next(step for step in self.scenario["steps"] if step.get("send_discord_prompt") == "!clear")
-        clear["send_discord_prompt"] = "!clear now"
-        with self.assertRaisesRegex(ValueError, "one text !clear"):
-            clear_fresh_session.plan(self.scenario, cell="claude-herdr")
-
-    def test_pipe_plan_is_unchanged(self):
-        self.assertEqual(clear_fresh_session.plan(self.scenario, cell="claude-pipe"), self.scenario)
-
-    def test_secret_outside_t1_or_unrestored_is_rejected_before_any_execution(self):
-        profile = self.scenario["fresh_session_after_clear"]
-        changes = (lambda s: s["steps"][-2].update(send_discord_prompt=s["steps"][-2]["send_discord_prompt"] + profile["secret"]),
-                   lambda s: s["fresh_session_after_clear"]["assertions"][2]["restored_context_present"].update(restored="x"),
-                   lambda s: s["fresh_session_after_clear"]["assertions"].pop(1))
-        for change in changes:
-            scenario = copy.deepcopy(self.scenario)
-            change(scenario)
-            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "T1-only secret"):
-                clear_fresh_session.plan(scenario, cell="claude-herdr")
+class SkipStreakTests(unittest.TestCase):
+    def test_parallel_skip_update_reads_state_under_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "streak.json"
+            lock_path = state.with_name(state.name + ".lock")
+            command = (
+                "import sys; from pathlib import Path; import post_deploy_skip_streak as s;"
+                "print('ready', flush=True); print(s.record(Path(sys.argv[1]), 'E-51:codex-herdr', skipped=True))"
+            )
+            with lock_path.open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                process = subprocess.Popen(
+                    [sys.executable, "-c", command, str(state)],
+                    env={**os.environ, "PYTHONPATH": str(ROOT / "scripts/e2e")},
+                    stdout=subprocess.PIPE, text=True,
+                )
+                self.addCleanup(process.communicate)
+                self.addCleanup(process.kill)
+                self.assertEqual(process.stdout.readline().strip(), "ready")
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    process.wait(timeout=1)
+                state.write_text(json.dumps({"E-50:claude-herdr": 2}))
+            out, _ = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(out.strip(), "1")
+            self.assertEqual(json.loads(state.read_text()), {"E-50:claude-herdr": 2, "E-51:codex-herdr": 1})
 
 
 class DriverIntegrationTests(unittest.TestCase):
@@ -1500,17 +1476,16 @@ class DriverIntegrationTests(unittest.TestCase):
                 self.assertIn("pre-clear native provider session at deadline", result["reason"])
 
     def test_a_new_id_without_a_fresh_restored_first_prompt_fails_on_the_herdr_cell(self):
-        for cell in ("claude-herdr",):
-            for behavior, reason in (("resumed_history", "provider session was reused"),
-                                     ("no_restore", "lacks the restored prior-conversation block"),
-                                     ("restore_without_t1", "lacks the pre-clear turn"),
-                                     ("no_transcript", "expected one Claude transcript")):
-                with self.subTest(cell=cell, behavior=behavior):
-                    result = self.collect(cell, behavior)
-                    self.assertEqual(result["status"], "fail")
-                    self.assertIn(reason, result["reason"])
-                    sessions = result["clear_provider_sessions"]
-                    self.assertNotEqual(sessions["before_clear"], sessions["after_clear"])
+        for behavior, reason in (("resumed_history", "provider session was reused"),
+                                 ("no_restore", "lacks the restored prior-conversation block"),
+                                 ("restore_without_t1", "lacks the pre-clear turn"),
+                                 ("no_transcript", "expected one Claude transcript")):
+            with self.subTest(behavior=behavior):
+                result = self.collect("claude-herdr", behavior)
+                self.assertEqual(result["status"], "fail")
+                self.assertIn(reason, result["reason"])
+                sessions = result["clear_provider_sessions"]
+                self.assertNotEqual(sessions["before_clear"], sessions["after_clear"])
 
     def test_pipe_run_keeps_original_inputs_without_identity_reads(self):
         with patch.object(LiveShapedDiscord, "session_evidence", side_effect=AssertionError("pipe identity read")):

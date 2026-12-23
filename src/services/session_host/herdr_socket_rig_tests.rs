@@ -87,15 +87,6 @@ impl ProcessOs for LateOs {
     fn exec_path(&self, pid: u32) -> Option<String> {
         self.now().ok()?.exec_path(pid)
     }
-    fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
-        self.now()?.argv(pid)
-    }
-    fn descendants(
-        &self,
-        root: u32,
-    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
-        self.now()?.descendants(root)
-    }
 }
 
 /// Results a test put in place of the default reply, by method.
@@ -153,12 +144,6 @@ struct Seen(FakeOs, bool);
 impl ProcessOs for Seen {
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         Ok(pid != PROVIDER || self.1)
-    }
-    fn descendants(
-        &self,
-        root: u32,
-    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
-        self.0.descendants(root)
     }
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
         self.0.parent(pid)
@@ -861,8 +846,6 @@ impl HerdrRig {
         }
     }
 }
-
-pub const IDLE_CODEX: &str = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
 
 pub struct IdleCodex {
     pub row: HostedExecution,

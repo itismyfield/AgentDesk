@@ -12,7 +12,7 @@
 
 `NativeInputPreparation.tla`의 review는 receipt one/two·FIFO 잔여·Taken/Attached 가입을 유한 추상화한다. source/receipt 유일성의 구체 조건은 Rust fixture와 뮤턴트가 검증하며 모델의 무조건적인 입장 허가로 대체하지 않는다. 기존 pre-key Prepare/AnyKey/NotSent·explicit primary pin 네 cfg도 계속 검사한다.
 
-`statecharts_tlc.py --root <동일 바이트 scratch> --jobs 2`: NativeInputAttribution20 + NativeInputPreparation10 = 30cfg, rc0, 기대 위반 집합 일치, 121.7초. 원시 로그 `/Users/itismyfield/.adk/lane-runs/i8148/logs/b2-tlc.txt`, 원본 바이트 SHA 목록 `b2-tlc-source-sha.json`.
+`statecharts_tlc.py --root <동일 바이트 scratch> --jobs 2`: NativeInputAttribution20 + NativeInputPreparation10 = 30cfg, rc0, 기대 위반 집합 일치, 121.7초. 원시 로그 `/Users/example/.adk/lane-runs/i8148/logs/b2-tlc.txt`, 원본 바이트 SHA 목록 `b2-tlc-source-sha.json`.
 
 NativeInputAttribution의 결과→CAS→row→wake·boot·WARN 추상 전이는 B2 후속 활성화 대상이다. 현재 운영 완료 actor가 이를 소비했다고 주장하지 않는다. no-key 원본은 완료/철회가 아니며 시간은 종결 증거가 아니다.
 
