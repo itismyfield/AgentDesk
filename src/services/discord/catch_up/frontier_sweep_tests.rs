@@ -48,6 +48,7 @@ type EnqueueRecord = (u64, bool, Option<EnqueueRefusalReason>);
 
 struct StrictApi {
     unowned: bool,
+    discovery_http: Option<Arc<serenity::Http>>,
     binding_http: Option<Arc<serenity::Http>>,
     fetch_failure: Option<(bool, String)>,
     before_scan: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
@@ -66,6 +67,7 @@ impl StrictApi {
     fn new(shared: &Arc<SharedData>) -> Self {
         Self {
             unowned: false,
+            discovery_http: None,
             binding_http: None,
             fetch_failure: None,
             before_scan: Mutex::new(None),
@@ -111,6 +113,10 @@ impl StrictApi {
 }
 
 impl CatchUpDiscordApi for StrictApi {
+    fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
+        self.discovery_http.as_ref()
+    }
+
     fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
         Box::pin(async move {
             let before = self.before_scan.lock().unwrap().take();
