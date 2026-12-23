@@ -1,7 +1,6 @@
-const MAX_OPTIONS: usize = 5;
 const ASKED_LIMIT: usize = 1_400;
 
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct AskOption {
     pub label: String,
     #[serde(default)]
@@ -10,16 +9,22 @@ pub struct AskOption {
     pub detail: String,
     #[serde(default)]
     pub recommendation_percent: Option<i16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
 }
+
+pub type OptionRow = AskOption;
 
 fn reads_as_ordinal(name: &str) -> bool {
     let digits = name.strip_suffix('번').unwrap_or(name);
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-pub fn stored_options(asked: &[AskOption]) -> Result<Vec<OptionRow>, &'static str> {
-    if !(2..=MAX_OPTIONS).contains(&asked.len()) {
-        return Err("options_must_be_two_to_five");
+pub fn stored_options(asked: &[AskOption], multiple: bool) -> Result<Vec<OptionRow>, &'static str> {
+    match (multiple, asked.len()) {
+        (false, 2..=5) | (true, 1..=25) => {}
+        (false, _) => return Err("options_must_be_two_to_five"),
+        (true, _) => return Err("options_must_be_one_to_twenty_five"),
     }
     let mut names: Vec<&str> = Vec::new();
     let mut options = Vec::new();
@@ -34,14 +39,15 @@ pub fn stored_options(asked: &[AskOption]) -> Result<Vec<OptionRow>, &'static st
         options.push(OptionRow {
             label: option.label.trim().to_string(),
             key: key.map(str::to_string),
-            detail: option.detail.clone(),
-            recommendation_percent: option.recommendation_percent,
+            recommended: multiple && option.recommended,
+            ..option.clone()
         });
     }
     let percents: Vec<i16> = (options.iter())
         .filter_map(|option| option.recommendation_percent)
         .collect();
-    let whole = percents.len() == options.len()
+    let whole = !multiple
+        && percents.len() == options.len()
         && percents.iter().all(|percent| (0..=100).contains(percent))
         && percents.iter().sum::<i16>() == 100;
     if !percents.is_empty() && !whole {
@@ -54,12 +60,4 @@ pub fn fits(texts: [&str; 4], asked: &[AskOption]) -> bool {
     let options = asked.iter().flat_map(|o| [o.label.as_str(), &o.detail]);
     let units = |text: &str| text.encode_utf16().count();
     options.chain(texts).map(units).sum::<usize>() <= ASKED_LIMIT
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct OptionRow {
-    pub label: String,
-    pub key: Option<String>,
-    pub detail: String,
-    pub recommendation_percent: Option<i16>,
 }
