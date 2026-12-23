@@ -24,7 +24,7 @@ module PrNextestWiring
   BUILD_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}")
   TEST_READY = "!github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
   BUILT_GATE = cache_gate("${{ #{TEST_READY} }}")
-  FAST_CHECKS = %w[fake_e2e lint scripts scripts_contracts scripts_guards dashboard test_non_lib].freeze
+  FAST_CHECKS = ["fake_e2e", "lint", *SCRIPT_JOBS.keys.sort, "dashboard", "test_non_lib"].freeze
   WORKER_READY = ([TEST_READY] + FAST_CHECKS.map do |job|
     "(needs.#{job}.result == 'success' || needs.#{job}.result == 'skipped')"
   end).join(" && ")
@@ -246,7 +246,7 @@ module PrNextestWiring
       "rust_scope" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
         "needs" => %w[changes rust_build] + FAST_CHECKS, "if" => SCOPE_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "d3abd7443e1a56f42927cfd72a712b7cad82ba86c74e0a4984823d620c8606bd", "require_debug_env" => false,
+        "job_timeout_minutes" => 75, "job_sha256" => "38457c17e62fb7cc0fbf7b41ef610c89871367a710b0bcc9fe5368aa48e0168a", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -262,7 +262,7 @@ module PrNextestWiring
       "rust_tests" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
         "needs" => %w[changes rust_build rust_scope] + FAST_CHECKS, "if" => SWEEP_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "c6622cf93535690087eaa7305989706ea671906c142bf5b01d8ea9398d667a55", "require_debug_env" => false,
+        "job_timeout_minutes" => 75, "job_sha256" => "9e0c61439ec62b1196bc6fe799bea352ba03aa284010cbf631ebd83cc29bd988", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],

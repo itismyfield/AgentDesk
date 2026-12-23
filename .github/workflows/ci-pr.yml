@@ -1066,7 +1066,7 @@ jobs:
   # Scope workers use the same archive and isolated PostgreSQL as the sweep.
   rust_scope:
     name: Rust tests (worker ${{ matrix.worker }})
-    needs: [changes, rust_build, fake_e2e, lint, scripts, scripts_contracts, scripts_guards, dashboard, test_non_lib]
+    needs: [changes, rust_build, fake_e2e, lint, scripts, scripts_contracts, scripts_guards, scripts_windows, dashboard, test_non_lib]
     if: >-
       ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
       (needs.fake_e2e.result == 'success' || needs.fake_e2e.result == 'skipped') &&
@@ -1074,6 +1074,7 @@ jobs:
       (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') &&
       (needs.scripts_contracts.result == 'success' || needs.scripts_contracts.result == 'skipped') &&
       (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') &&
+      (needs.scripts_windows.result == 'success' || needs.scripts_windows.result == 'skipped') &&
       (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') &&
       (needs.test_non_lib.result == 'success' || needs.test_non_lib.result == 'skipped') &&
       needs.rust_build.outputs.scope_workers != '[]' }}
@@ -1142,7 +1143,7 @@ jobs:
 
   rust_tests:
     name: Rust tests (worker ${{ matrix.worker }})
-    needs: [changes, rust_build, rust_scope, fake_e2e, lint, scripts, scripts_contracts, scripts_guards, dashboard, test_non_lib]
+    needs: [changes, rust_build, rust_scope, fake_e2e, lint, scripts, scripts_contracts, scripts_guards, scripts_windows, dashboard, test_non_lib]
     if: >-
       ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
       (needs.fake_e2e.result == 'success' || needs.fake_e2e.result == 'skipped') &&
@@ -1150,6 +1151,7 @@ jobs:
       (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') &&
       (needs.scripts_contracts.result == 'success' || needs.scripts_contracts.result == 'skipped') &&
       (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') &&
+      (needs.scripts_windows.result == 'success' || needs.scripts_windows.result == 'skipped') &&
       (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') &&
       (needs.test_non_lib.result == 'success' || needs.test_non_lib.result == 'skipped') &&
       (needs.rust_scope.result == 'success' ||
@@ -1366,7 +1368,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh 3a30087609911308736d5a2ade1f39996cb408ec0aef52719ce4367bbc56ca34
+          pin scripts/check-ci-runner-hardening.sh b5d24233e7994f112bf7036d3353b159e60fea380e7d0e667c6062d1f84062d2
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

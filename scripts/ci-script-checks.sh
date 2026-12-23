@@ -382,8 +382,9 @@ start_check_worker() {
       -c 'source "$1" "$2" "$3" "$4"' script-check-worker "${BASH_SOURCE[0]}" \
       "${check_queue[$1]}" "$dir" "${check_shards[$1]}" \
       </dev/null >"$dir/stdout" 2>"$dir/stderr" 9>&- || rc=$?
-    printf '%s %s\n' "$1" "$rc" >&9
-  ) &
+    printf '%s\n' "$1" >&9
+    exit "$rc"
+  ) 8<&- &
   check_pids[$1]=$!
   set +m
 }
@@ -399,9 +400,9 @@ follow_check_worker() {
   local dir="$script_check_dir/w-$1"
   [ "${#follow_tees[@]}" -eq 0 ] || return 0
   set -m
-  tail -n +1 -f "$dir/stdout" 9>&- | tee "$dir/stdout.shown" 9>&- &
+  tail -n +1 -f "$dir/stdout" 8<&- | tee "$dir/stdout.shown" 8<&- &
   follow_tees+=("$!") follow_tails+=("$(jobs -p %%)")
-  tail -n +1 -f "$dir/stderr" 9>&- | tee "$dir/stderr.shown" >&2 9>&- &
+  tail -n +1 -f "$dir/stderr" 8<&- | tee "$dir/stderr.shown" >&2 8<&- &
   follow_tees+=("$!") follow_tails+=("$(jobs -p %%)")
   set +m
 }
@@ -415,9 +416,7 @@ finish_check_worker() {
   fi
   tail -c "+$(($(wc -c < "$dir/stdout.shown") + 1))" "$dir/stdout"
   tail -c "+$(($(wc -c < "$dir/stderr.shown") + 1))" "$dir/stderr" >&2
-  if [ -s "$dir/summary" ]; then
-    cat "$dir/summary" >> "$GITHUB_STEP_SUMMARY" || true
-  fi
+  [ ! -s "$dir/summary" ] || cat "$dir/summary" >> "$GITHUB_STEP_SUMMARY" || true
   if [ "$rc" -ne 0 ]; then
     [ "$first_rc" -ne 0 ] || first_rc=$rc
     if [ -f "$dir/failed" ] && IFS= read -r failed < "$dir/failed"; then
@@ -441,6 +440,7 @@ run_check_queue() {
   : > "$script_check_dir/per_check"
   mkfifo "$script_check_dir/ended"
   exec 9<>"$script_check_dir/ended"
+  exec 8<"$script_check_dir/ended" 9>&-
   if [ "$total" -gt 1 ] && [ "$jobs" -gt 1 ]; then
     export SCRIPT_CHECK_INNER_JOBS="${SCRIPT_CHECK_INNER_JOBS:-2}"
     ! command -v rustup >/dev/null 2>&1 || rustc --version >/dev/null 2>&1 || true
@@ -454,7 +454,7 @@ run_check_queue() {
       if [ -z "${check_pids[$idx]:-}" ]; then
         if [ -n "$check_stop" ] || [ "$running" -ge "$jobs" ]; then break; fi
         if ! script_check_groups_busy "${check_groups[$idx]}" "$busy"; then
-          start_check_worker "$idx"
+          start_check_worker "$idx" 9>"$script_check_dir/ended"
           running=$((running + 1))
         fi
       fi
@@ -474,15 +474,15 @@ run_check_queue() {
     done
     [ "$head" -lt "$total" ] || break
     [ "$running" -gt 0 ] || continue
-    read -r idx ended_rc <&9
-    wait "${check_pids[$idx]}" || true
+    read -r idx <&8 || idx=$head
+    if wait "${check_pids[$idx]}"; then ended_rc=0; else ended_rc=$?; fi
     check_statuses[$idx]=$ended_rc running=$((running - 1))
     if [ "$ended_rc" -ne 0 ] && [ "$idx" -ne "$head" ]; then
       echo "FAILED while an earlier check still runs:" >&2
       grep -hav -e '^::' -e '^SCRIPT_CHECK_TIME' "$script_check_dir/w-$idx/stdout" "$script_check_dir/w-$idx/stderr" >&2 || true
     fi
   done
-  exec 9>&-
+  exec 8<&-
   trap - INT TERM
 }
 
@@ -490,9 +490,7 @@ run_registered_checks() {
   local check_file first_rc=0 failures="" selected_shard="" selected_skip="" script_check_select_fragment="" check_stop=""
   local serial_group='# serial-group: ([a-z][a-z -]*)'
   local -a check_queue=() check_shards=() check_groups=() check_skips=()
-  if [ -n "$script_check_worker" ]; then
-    check_files=("$script_check_worker")
-  fi
+  [ -z "$script_check_worker" ] || check_files=("$script_check_worker")
   if [ ! -f "${check_files[0]}" ]; then
     echo "ERROR: no checks registered under scripts/ci/checks.d" >&2
     exit 1
