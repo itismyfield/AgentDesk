@@ -1624,6 +1624,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
         check_capped_setup(Some("session_mismatch")).await;
+        check_capped_setup(Some("timer_woken")).await;
         check_capped_setup(Some("agy recorded custody held: private relay detail")).await;
     }
 
