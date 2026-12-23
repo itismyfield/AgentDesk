@@ -251,20 +251,12 @@ async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> Result<bool> {
     let Some(closed) = closed else {
         return Ok(false);
     };
-    let calling = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM stage_runs r
-             JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
-             JOIN LATERAL jsonb_array_elements(v.definition->'stages') s ON s->>'id' = r.stage_id
-             WHERE r.item_uid = $1 AND r.reserved_at <= $2 AND r.executor->>'type' = 'tool'
-               AND s->>'judges' IS NULL AND r.state <> 'settled' AND r.check_after IS NULL
-               AND (r.node_id IS NOT NULL OR r.owner = 'coord'))",
+    let quiet = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM stage_runs WHERE item_uid = $1 AND reserved_at <= $2
+             AND state <> 'settled' AND executor->>'type' = 'tool')",
     );
-    let calling: bool = calling
-        .bind(item.uid)
-        .bind(closed.created_at)
-        .fetch_one(pool)
-        .await?;
-    Ok(!calling)
+    let quiet = quiet.bind(item.uid).bind(closed.created_at);
+    Ok(quiet.fetch_one(pool).await?)
 }
 
 async fn restart(

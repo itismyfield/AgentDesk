@@ -767,7 +767,8 @@ pub async fn consume(
         if early && runs.len() < most as usize {
             return Ok(Vec::new());
         }
-        if !free(&mut *tx, seats, &lead).await? {
+        let limited = lead.resource.iter().all(|name| seats.contains_key(name));
+        if !limited || !free(&mut *tx, seats, &lead).await? {
             return Ok(Vec::new());
         }
         let batch = (most > 1).then(Uuid::new_v4);
