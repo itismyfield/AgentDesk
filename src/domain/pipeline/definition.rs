@@ -180,6 +180,8 @@ pub enum LimitChoice {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineTool"))]
 pub struct Tool {
     pub argv: Vec<String>,
     pub lane: Vec<String>,
@@ -189,10 +191,13 @@ pub struct Tool {
     pub paid: Option<Price>,
     pub batch_max: Option<u32>,
     pub batch_wait_s: u32,
+    pub params: BTreeMap<String, Vec<Value>>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelinePrice"))]
 pub struct Price {
     pub usd: f64,
     pub per: Option<String>,
@@ -660,6 +665,19 @@ impl Check<'_> {
         let batched = tool.batch_max.is_some_and(|most| most > 1);
         let early = batched && self.definition.early(stage).next().is_some();
         self.flag(early, ".needs", NOT_HERE, "a batch waits for whole stages");
+        self.params(".run.with", call, tool);
+    }
+
+    fn params(&mut self, at: &str, call: &ToolCall, tool: &Tool) {
+        for (name, value) in &call.with {
+            match tool.params.get(name) {
+                None => self.flag(true, at, UNKNOWN, name),
+                Some(choices) if !choices.is_empty() && !choices.contains(value) => {
+                    self.flag(true, at, NOT_HERE, name)
+                }
+                _ => (),
+            }
+        }
     }
 
     fn maker(&mut self, stage: &Stage, maker: &Maker) {
@@ -699,6 +717,9 @@ impl Check<'_> {
             self.flag(paid, ".skip_if", NOT_HERE, "a paid tool needs a stage");
             let picks = judged.is_some_and(|judged| judged.drafts() > 1);
             self.flag(picks, ".skip_if", NOT_HERE, "a picking judge always runs");
+            if let Some(tool) = tool {
+                self.params(".skip_if.with", call, tool);
+            }
         }
     }
 

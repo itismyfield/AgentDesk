@@ -6,6 +6,8 @@ use uuid::Uuid;
 use super::requests::{Image, Lifecycle, lifecycle};
 
 #[derive(Clone, Debug, serde::Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionSelection"))]
 pub struct Selection {
     pub ordinal: i16,
     label: Option<String>,
@@ -34,6 +36,8 @@ impl<'r> FromRow<'r, PgRow> for Chosen {
 }
 
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionDiscordPost"))]
 struct DiscordPost {
     publication: String,
     thread_id: Option<String>,
@@ -41,6 +45,8 @@ struct DiscordPost {
 }
 
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionOpinion"))]
 pub struct Opinion {
     event_id: Uuid,
     source: String,
@@ -49,7 +55,19 @@ pub struct Opinion {
     delivery: Option<String>,
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+struct DecisionOption {
+    ordinal: i16,
+    label: String,
+    key: Option<String>,
+    detail: String,
+    recommendation_percent: Option<i16>,
+}
+
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionEntry"))]
 pub struct Entry {
     pub request_id: Uuid,
     #[serde(rename = "ref")]
@@ -62,8 +80,10 @@ pub struct Entry {
     pub lifecycle: Lifecycle,
     selectable: bool,
     not_selectable_reason: Option<String>,
-    options: serde_json::Value,
+    #[sqlx(json)]
+    options: Vec<DecisionOption>,
     #[sqlx(flatten)]
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<Selection>"))]
     pub selection: Chosen,
     delivery: Option<String>,
     delivery_detail: Option<String>,
@@ -76,6 +96,7 @@ pub struct Entry {
     discord: DiscordPost,
     #[sqlx(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     opinions: Option<Vec<Opinion>>,
 }
 
