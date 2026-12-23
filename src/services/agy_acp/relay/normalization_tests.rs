@@ -378,6 +378,168 @@ fn acp_thought_text_survives_without_entering_reply_body() {
     assert_eq!(empty.activity, [(0, Activity::Thought("생각만".into()))]);
 }
 
+fn agent(name: &str) -> Recording {
+    let mut log = Recording::new();
+    let name = format!("@agentclientprotocol/{name}");
+    log.append(&[
+        rpc::request(90, "initialize", json!({})),
+        rpc::response(&json!(90), json!({"agentInfo": {"name": name}})),
+    ]);
+    log
+}
+
+fn said(message: &str, text: &str) -> Value {
+    update(
+        json!({"sessionUpdate": "agent_message_chunk", "messageId": message,
+        "content": {"type": "text", "text": text}}),
+    )
+}
+
+fn payloads(turn: &TurnOutput) -> Vec<String> {
+    let cards = turn.render_activity(true).into_iter();
+    cards.map(|card| card.payload).collect()
+}
+
+#[test]
+fn text_segments_split_on_message_id_and_agy_is_unchanged() {
+    let frames = [
+        prompt(1),
+        said("m1", "one "),
+        said("m1", "more"),
+        said("m2", "two "),
+        update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t", "kind": "execute",
+            "title": "ls", "status": "completed", "rawInput": {"command": "ls"}}),
+        ),
+        said("m2", "three"),
+        done(1),
+    ];
+    for name in ["claude-agent-acp", "codex-acp"] {
+        let mut log = agent(name);
+        let turn = log.append(&frames);
+        assert_eq!(turn.body, "one moretwo three", "{name}");
+        assert_eq!(payloads(turn), ["one more", "two ", "-# ▸ Bash  ls  ✓"]);
+        assert_eq!(turn.last_segment(), "three");
+    }
+    let mut log = Recording::new();
+    let turn = log.append(&frames);
+    assert_eq!(turn.last_segment(), "one moretwo three");
+    assert_eq!(payloads(turn), ["-# ▸ Bash  ls  ✓"]);
+}
+
+#[test]
+fn subagent_text_stays_out_of_the_body() {
+    let child = |mut frame: Value| {
+        frame["params"]["update"]["_meta"] = json!({"claudeCode": {"parentToolUseId": "task"}});
+        frame
+    };
+    let mut log = agent("claude-agent-acp");
+    let turn = log.append(&[
+        prompt(1),
+        said("m1", "mine"),
+        child(said("m9", "not mine")),
+        child(chunk("agent_thought_chunk", "nor this")),
+        child(update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t",
+            "title": "ls", "status": "in_progress"}),
+        )),
+        said("m1", " too"),
+        done(1),
+    ]);
+    assert_eq!(turn.body, "mine too");
+    assert!(turn.tools.is_empty() && payloads(turn).is_empty());
+}
+
+#[test]
+fn codex_cards_and_plan_render() {
+    let call = |id: &str, kind: &str, title: &str, extra: Value| {
+        let mut data = json!({"sessionUpdate": "tool_call", "toolCallId": id, "kind": kind,
+            "title": title, "status": "completed"});
+        data.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        update(data)
+    };
+    let plan = |first: &str, second: &str| {
+        update(json!({"sessionUpdate": "plan", "entries": [
+            {"content": "read the code", "priority": "medium", "status": first},
+            {"content": "fix it", "priority": "medium", "status": second}]}))
+    };
+    let mut log = agent("codex-acp");
+    let turn = log.append(&[
+        prompt(1),
+        plan("in_progress", "pending"),
+        call(
+            "1",
+            "execute",
+            "cargo test",
+            json!({"rawInput": {"command": "cargo test", "cwd": "/w"}}),
+        ),
+        call(
+            "2",
+            "edit",
+            "Edit files",
+            json!({"locations": [{"path": "/w/src/a.rs"}, {"path": "/w/src/b.rs"}]}),
+        ),
+        call(
+            "3",
+            "read",
+            "Read file",
+            json!({"locations": [{"path": "/w/src/a.rs", "line": 10}]}),
+        ),
+        call("4", "search", "Search for 'needle' in src", json!({})),
+        call(
+            "5",
+            "other",
+            "docs: lookup",
+            json!({"rawInput": {"server": "docs", "tool": "lookup", "arguments": {"q": "x"}},
+                "_meta": {"is_mcp_tool_call": true}}),
+        ),
+        plan("completed", "in_progress"),
+        done(1),
+    ]);
+    assert_eq!(
+        payloads(turn),
+        [
+            "-# 할 일 1/2\n-# ✓ read the code\n-# ▸ fix it",
+            "-# ▸ Bash  cargo test  ✓",
+            "-# ▸ Edit  …/src/a.rs 외 1개  ✓",
+            "-# ▸ Read  …/src/a.rs · 10줄부터  ✓",
+            "-# ▸ Grep  \"needle\"  ✓",
+            "-# ▸ MCP  docs · lookup  ✓",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relay_whose_group_survives_the_kill_ends_without_a_seal() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let began = tokio::time::Instant::now();
+    assert!(!super::vanished(|| Ok(true)).await.unwrap());
+    assert!(began.elapsed() >= super::GROUP_EXIT);
+    let mut alive = 3;
+    let gone = super::vanished(|| {
+        alive -= 1;
+        Ok(alive > 0)
+    });
+    assert!(gone.await.unwrap());
+
+    for (gone, seals) in [(false, 0), (true, 1)] {
+        let mut log = Recording::new();
+        let exit = std::process::ExitStatus::from_raw(0);
+        let ended = super::record_exit(&log.relay.state, (exit, gone)).await;
+        assert_eq!(ended.is_ok(), gone);
+        let end = log.prefix.durable_end().unwrap();
+        let mut counts = (0, 0);
+        while let Some(entry) = log.prefix.next_until(end).unwrap() {
+            counts.0 += usize::from(matches!(entry.record, Record::Exit { .. }));
+            counts.1 += usize::from(matches!(entry.record, Record::Seal));
+        }
+        assert_eq!(counts, (1, seals));
+    }
+}
+
 #[test]
 fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     let mut log = Recording::new();
@@ -989,10 +1151,10 @@ async fn exited_relay_without_descendants_does_not_wait_for_group_grace() {
     let (keep_open, eof) = tokio::sync::oneshot::channel();
     tokio::time::pause();
     let start = tokio::time::Instant::now();
-    let status = reap(&mut child, eof, &relay.state, relay.progress)
+    let (status, gone) = reap(&mut child, eof, &relay.state, relay.progress)
         .await
         .unwrap();
-    assert_eq!(status.code(), Some(7));
+    assert_eq!((status.code(), gone), (Some(7), true));
     assert!(start.elapsed() < std::time::Duration::from_millis(200));
     assert_eq!(process_group_probe(pid), ProcessGroupProbe::Gone);
     drop(keep_open);
@@ -1029,6 +1191,47 @@ time.sleep(5)'"#,
         [Record::Inbound { raw, .. }, Record::Exit { code: None, signal: Some(libc::SIGKILL) }, Record::Seal]
             if raw.as_slice() == b"moved\n"
     ));
+}
+
+#[tokio::test]
+async fn range_end_is_measured_after_the_process_group_is_gone() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().join("relay");
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let transcript = tmp.path().join("transcript");
+    let file = transcript.display();
+    let script = format!(
+        "(trap '' TERM HUP; while :; do printf x >> {file}; sleep 0.005; done) &
+while read -r frame; do :; done"
+    );
+    let server = launch_lifecycle_fixture(&dir, &header, &script);
+    let length = || std::fs::metadata(&transcript).map_or(0, |file| file.len());
+    await_within(
+        async {
+            while length() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let end = Prefix::open(&dir, &header).unwrap().durable_end().unwrap();
+            assert!(
+                super::retire_quiet(&dir, header.clone(), end)
+                    .await
+                    .unwrap()
+            );
+            server.await.unwrap().unwrap();
+            let measured = length();
+            let mut prefix = Prefix::open(&dir, &header).unwrap();
+            let end = prefix.durable_end().unwrap();
+            let last = std::iter::from_fn(|| prefix.next_until(end).unwrap()).last();
+            assert!(matches!(last.unwrap().record, Record::Seal));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(length(), measured);
+        },
+        WAIT_CAP,
+    )
+    .await;
 }
 
 #[tokio::test]

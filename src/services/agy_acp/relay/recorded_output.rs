@@ -1,5 +1,6 @@
 use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -12,10 +13,11 @@ pub(in crate::services::agy_acp::relay) type PermissionFrames =
     BTreeMap<u64, (Value, String, Value)>;
 use crate::services::agy_acp::relay::{
     Controller, Direction, Entry, Header, Prefix, Record, invalid,
+    steering::{Steered, steered},
 };
 use crate::services::agy_acp::{
     rpc::{self, Inbound},
-    wire,
+    wire::{self, SessionUpdate},
 };
 use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease, survey};
 
@@ -80,6 +82,30 @@ pub struct RecordedPrompt {
 }
 
 impl RecordedPrompt {
+    pub(super) fn begun(
+        (key, execution_nonce): (TurnKey, Uuid),
+        (conversation, session): (Uuid, String),
+        (start, rpc_id): (u64, u64),
+    ) -> Self {
+        Self {
+            eligible: false,
+            rpc_media: None,
+            followup: false,
+            conversation,
+            start,
+            rpc_id,
+            session,
+            terminal: None,
+            terminal_at: None,
+            output: TurnOutput::default(),
+            steered: BTreeSet::new(),
+            context_lost: false,
+            recovery_pairs: 0,
+            key,
+            execution_nonce,
+        }
+    }
+
     fn media_intent(&self, trajectory: bool) -> Value {
         let mut body = prompt_intent(self.key);
         body["kind"] = json!("inline_media_recovery");
@@ -322,25 +348,18 @@ impl PromptReader {
                         ..Fold::default()
                     };
                     let mut prompt = RecordedPrompt {
-                        eligible: false,
-                        rpc_media: None,
-                        followup: false,
-                        conversation,
-                        start: entry.span.start,
-                        rpc_id,
-                        session,
-                        terminal: None,
-                        terminal_at: None,
-                        output: TurnOutput::default(),
-                        steered: BTreeSet::new(),
                         context_lost: recovery.is_some(),
                         recovery_pairs: recovery.map_or(0, |(_, _, pairs)| pairs),
-                        key,
-                        execution_nonce: header.execution_nonce,
+                        ..RecordedPrompt::begun(
+                            (key, header.execution_nonce),
+                            (conversation, session),
+                            (entry.span.start, rpc_id),
+                        )
                     };
                     reader.prefix.replay_before(entry.span.start, |earlier| {
                         fold.observe(&mut prompt, &earlier)
                     })?;
+                    prompt.output.dialect = fold.session.turn.dialect;
                     reader.recovered |= media;
                     reader.active = Some((prompt, fold));
                 }
@@ -593,7 +612,9 @@ impl Fold {
                     {
                         return Err(invalid("duplicate agy prompt id"));
                     }
-                    if method == "session/prompt" && params["sessionId"] == prompt.session {
+                    if matches!(method.as_str(), "session/prompt" | "_session/steering")
+                        && params["sessionId"] == prompt.session
+                    {
                         let Some((expected_epoch, message)) = self.needs.remove(&action.cause)
                         else {
                             return Err(invalid("ambiguous agy prompt ownership"));
@@ -628,6 +649,7 @@ impl Fold {
                 }
             }
             Record::Inbound { raw, terminal_at } => {
+                let steered_by_reply = self.session.turn.dialect.streams();
                 let inbound = rpc::parse(raw);
                 self.effects |= match &inbound {
                     Some(Inbound::Request { id, method, params }) => {
@@ -649,8 +671,9 @@ impl Fold {
                     outcome,
                 }) = inbound
                     && (response_id == id || self.members.contains_key(&response_id))
-                    && serde_json::from_slice(raw)
-                        .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame))
+                    && (steered_by_reply && response_id != id
+                        || serde_json::from_slice(raw)
+                            .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame)))
                 {
                     prompt.terminal_at = *terminal_at;
                     if response_id == id {
@@ -670,8 +693,11 @@ impl Fold {
                             return Err(invalid("duplicate agy prompt response"));
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
-                        let ok =
-                            outcome.is_ok_and(|reply| wire::parse_stop_reason(&reply).completed());
+                        let ok = if steered_by_reply {
+                            steered(&outcome) == Steered::Joined
+                        } else {
+                            outcome.is_ok_and(|reply| wire::parse_stop_reason(&reply).completed())
+                        };
                         if member.result.replace(ok).is_some() {
                             return Err(invalid("duplicate agy steering response"));
                         }
@@ -711,6 +737,190 @@ impl Steering {
     }
 }
 
+pub(in crate::services::agy_acp::relay) const AUTONOMOUS_STOP: &str = "autonomous_stop";
+const OVER: RecordedTerminal = RecordedTerminal::Stop(StopReason::EndTurn);
+
+pub(crate) struct Segments {
+    prefix: Prefix,
+    destination: NonZeroU64,
+    execution: Uuid,
+    session: SessionOutput<'static>,
+    pub(crate) requests: BTreeSet<u64>,
+    turn_task: bool,
+    stopping: bool,
+    pub(crate) unanswered: PermissionFrames,
+    pub(crate) foreground: Option<(String, u64)>,
+    pub(crate) current: Option<RecordedPrompt>,
+    pub(crate) closed: VecDeque<RecordedPrompt>,
+    pub(crate) ended: bool,
+}
+
+impl Segments {
+    pub(crate) fn open(dir: &Path, header: &Header) -> std::io::Result<Self> {
+        Ok(Self {
+            prefix: Prefix::open(dir, header)?,
+            destination: NonZeroU64::new(header.destination)
+                .ok_or_else(|| invalid("agy relay names no destination"))?,
+            execution: header.execution_nonce,
+            session: SessionOutput::default(),
+            requests: BTreeSet::new(),
+            turn_task: false,
+            stopping: false,
+            unanswered: PermissionFrames::new(),
+            foreground: None,
+            current: None,
+            closed: VecDeque::new(),
+            ended: false,
+        })
+    }
+
+    pub(crate) fn session(&self) -> &str {
+        &self.session.session
+    }
+
+    pub(crate) fn position(&self) -> u64 {
+        self.prefix.position()
+    }
+
+    pub(crate) fn advance(&mut self, relay_gone: bool) -> std::io::Result<()> {
+        let end = self.prefix.durable_end()?;
+        self.swap_output();
+        while let Some(entry) = self.prefix.next_until(end)? {
+            self.fold(&entry)?;
+        }
+        if relay_gone && !self.ended {
+            self.finish(end);
+        }
+        self.swap_output();
+        Ok(())
+    }
+
+    fn swap_output(&mut self) {
+        if let Some(segment) = &mut self.current {
+            std::mem::swap(&mut segment.output, &mut self.session.turn);
+        }
+    }
+
+    fn close(&mut self, end: u64, terminal: RecordedTerminal) {
+        self.swap_output();
+        if let Some(mut segment) = self.current.take() {
+            segment.terminal = Some((end, terminal));
+            self.session.autonomous = false;
+            self.closed.push_back(segment);
+        }
+    }
+
+    fn finish(&mut self, end: u64) {
+        let terminal = if self.stopping {
+            RecordedTerminal::Stop(StopReason::Cancelled)
+        } else {
+            RecordedTerminal::Exited
+        };
+        self.close(end, terminal);
+        self.ended = true;
+    }
+
+    fn start(&mut self, at: u64) {
+        self.session.begin_autonomous();
+        let conversation = Uuid::parse_str(self.session()).unwrap_or_default();
+        let key = TurnKey::autonomous(self.destination, self.execution, at);
+        let mut segment = RecordedPrompt::begun(
+            (key, self.execution),
+            (conversation, self.session().to_owned()),
+            (at, 0),
+        );
+        segment.output.dialect = self.session.turn.dialect;
+        self.current = Some(segment);
+    }
+
+    fn opens(&self, params: &Value) -> bool {
+        if self.current.is_some() || self.foreground.is_none() || !self.requests.is_empty() {
+            return false;
+        }
+        let output = &self.session.turn;
+        !output.dialect.from_subagent(&params["update"])
+            && match wire::session_update(params, self.session()) {
+                Some(SessionUpdate::Text(text, _) | SessionUpdate::Thought(text)) => {
+                    !text.is_empty()
+                }
+                Some(SessionUpdate::Tool(call)) if call["sessionUpdate"] == "tool_call" => {
+                    let id = call["toolCallId"].as_str().unwrap_or_default();
+                    !id.is_empty() && !output.open_tools.contains(id)
+                }
+                _ => false,
+            }
+    }
+
+    fn fold(&mut self, entry: &Entry) -> std::io::Result<()> {
+        let mut over = false;
+        match &entry.record {
+            Record::Intent { body, .. } if body["kind"] == AUTONOMOUS_STOP => self.stopping = true,
+            Record::Accepted { action, .. } if action.direction == Direction::Response => {
+                self.unanswered.remove(&action.cause);
+            }
+            Record::Accepted { action, .. }
+                if action.key.starts_with("foreground-prompt:")
+                    || action.key.starts_with("steering-prompt:") =>
+            {
+                let request = action.rpc_id.as_ref().and_then(Value::as_u64);
+                let request = request.ok_or_else(|| invalid("invalid agy prompt id"))?;
+                self.requests.insert(request);
+                if action.key.starts_with("foreground-prompt:") {
+                    self.close(entry.span.start, OVER);
+                    self.stopping = false;
+                    self.foreground = Some((action.key.clone(), request));
+                    self.adopt(&action.raw, entry.span.start)?;
+                }
+            }
+            Record::Inbound { raw, .. } => match rpc::parse(raw) {
+                Some(Inbound::Request { id, method, params }) => {
+                    self.unanswered
+                        .insert(entry.span.start, (id, method, params));
+                }
+                Some(Inbound::Response { id, .. }) => {
+                    self.requests.remove(&id);
+                }
+                Some(Inbound::Notification { method, params }) if method == "session/update" => {
+                    if self.opens(&params) {
+                        self.start(entry.span.start);
+                    }
+                    let (dialect, update) = (self.session.turn.dialect, &params["update"]);
+                    over = match dialect.turn_task(update) {
+                        Some(open) => {
+                            self.turn_task = open;
+                            !open
+                        }
+                        None => !self.turn_task && dialect.turn_over(update),
+                    };
+                }
+                _ => {}
+            },
+            Record::Seal => self.finish(entry.span.end),
+            _ => {}
+        }
+        self.session.observe_entry(entry, self.current.is_none());
+        if over {
+            self.close(entry.span.end, OVER);
+        }
+        Ok(())
+    }
+
+    fn adopt(&mut self, raw: &[u8], start: u64) -> std::io::Result<()> {
+        let frame: Value = serde_json::from_slice(raw)?;
+        let session = frame["params"]["sessionId"].as_str().unwrap_or_default();
+        if session == self.session() {
+            return Ok(());
+        }
+        let mut output = SessionOutput::new(session.to_owned());
+        self.prefix.replay_before(start, |earlier| {
+            output.observe_entry(&earlier, true);
+            Ok(())
+        })?;
+        self.session = output;
+        Ok(())
+    }
+}
+
 pub(in crate::services::agy_acp::relay) fn timer_key(entry: &Entry) -> Option<(TurnKey, TurnKey)> {
     let Record::Intent { body, .. } = &entry.record else {
         return None;
@@ -719,7 +929,7 @@ pub(in crate::services::agy_acp::relay) fn timer_key(entry: &Entry) -> Option<(T
         return None;
     }
     let parent: TurnKey = serde_json::from_value(body.clone()).ok()?;
-    let id = std::num::NonZeroU64::new(body["next"].as_u64()?)
+    let id = NonZeroU64::new(body["next"].as_u64()?)
         .filter(|v| v.get() >= SYNTHETIC_KEY_BASE && *v != parent.id)?;
     Some((parent, TurnKey { id, ..parent }))
 }
@@ -783,6 +993,6 @@ pub(crate) fn pending_timer(
         })
         .map(|key| TurnLease {
             key,
-            revision: std::num::NonZeroU64::MIN,
+            revision: NonZeroU64::MIN,
         }))
 }

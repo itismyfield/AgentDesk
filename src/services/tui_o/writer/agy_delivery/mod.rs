@@ -1,6 +1,8 @@
 //! Delivery and terminal replay for a verified agy seal. The channel actor must opt in explicitly.
 
 #[cfg(unix)]
+pub mod autonomous;
+#[cfg(unix)]
 pub mod boot_recovery;
 #[cfg(unix)]
 mod live;
@@ -25,7 +27,7 @@ mod recovery;
 pub use recovery::{
     SettledInput, Unfinished, close_for_clear, custody_open, finish_recorded, has_clear_work,
     idle_clear, idle_scan_complete, record_custody_scan, recover_custody, settled_input,
-    unfinished,
+    unfinished, unfinished_all,
 };
 
 use std::future::{Future, poll_fn};
@@ -773,7 +775,35 @@ mod agy_delivery_tests;
 #[cfg(all(test, unix))]
 pub(crate) mod recovery_tests {
     use super::*;
-    pub(crate) use agy_delivery_tests::check_timer_settlement;
+    pub(crate) use agy_delivery_tests::{Delivery, Wire, check_timer_settlement, contents};
+
+    pub(crate) fn share(wire: &Wire) -> Wire {
+        live::LatePort::late_port(wire)
+    }
+
+    pub(crate) fn seal(
+        root: &std::path::Path,
+        prompt: &crate::services::agy_acp::relay::output::RecordedPrompt,
+    ) -> (crate::db::turns::TerminalOutcome, serde_json::Value) {
+        let (key, execution) = prompt.ownership();
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let lease = TurnLease {
+            key,
+            revision: NonZeroU64::MIN,
+        };
+        let source = (execution, &[][..], None);
+        let mut live =
+            LiveReplay::reserve_recorded(root, &gate, epoch, lease, source, None).unwrap();
+        let outcome = live.seal(prompt, None, &[], None).unwrap().outcome();
+        drop(live);
+        let states =
+            crate::services::tui_o::store::agy_delivery::survey(root, key.destination.get());
+        let states = states.unwrap();
+        let state = states.iter().find(|state| state.lease() == lease).unwrap();
+        assert_eq!(state.restore_plan().unwrap().outcome(), outcome);
+        (outcome, serde_json::to_value(state).unwrap())
+    }
 
     pub(crate) async fn check_resume_footer(
         root: &std::path::Path,
@@ -781,7 +811,7 @@ pub(crate) mod recovery_tests {
         prompt: &crate::services::agy_acp::relay::output::RecordedPrompt,
         pairs: usize,
     ) {
-        use agy_delivery_tests::{Delivery, Effects, Wire};
+        use agy_delivery_tests::Effects;
 
         let (key, execution) = prompt.ownership();
         let lease = TurnLease {
@@ -841,7 +871,7 @@ pub(crate) mod recovery_tests {
     ) {
         use crate::services::agy_acp::relay::launch::{RecordedObserver, prompt_recorded};
         use crate::services::agy_acp::relay::output::RecordedPrompt;
-        use agy_delivery_tests::{Delivery, Effects, Wire};
+        use agy_delivery_tests::Effects;
 
         struct Observer<'a> {
             live: LiveReplay<'a>,

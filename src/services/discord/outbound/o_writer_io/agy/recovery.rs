@@ -1,6 +1,11 @@
+use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect, recorded_steering::cancel_recovered};
+use crate::services::claude_command::ClaudeBinary;
 use crate::services::discord::{SharedData, serenity::Http};
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::writer::agy_delivery::boot_recovery;
+use crate::services::tui_o::{
+    ownership,
+    writer::agy_delivery::{autonomous, boot_recovery},
+};
 use std::sync::Arc;
 
 pub fn wake_timer(http: &Arc<Http>, shared: &Arc<SharedData>, channel: u64) {
@@ -24,7 +29,8 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
     use boot_recovery::RecoveryScope;
 
     let provider = &shared.provider;
-    if *provider != ProviderKind::Antigravity
+    CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, resolution)| resolution));
+    if Dialect::named(provider.as_str()).is_none()
         || !shared
             .restart
             .reconcile_done
@@ -44,7 +50,7 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
     let lease = o_writer_io::ChannelLeases::from_shared(shared.clone());
     let projection = o_writer_io::agy::AgyProjection(shared.clone());
     let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
-    boot_recovery::recover_pending(
+    let settled = boot_recovery::recover_pending(
         scope,
         only,
         connect,
@@ -57,6 +63,19 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
         |channel| shared.try_agy_boot_host(channel).map(Some),
     )
     .await;
+    for relay in settled {
+        if autonomous::watched(relay.1.destination, relay.1.execution_nonce) {
+            continue;
+        }
+        let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
+        let Some(port) = connect.await else {
+            return;
+        };
+        let lease = o_writer_io::ChannelLeases::from_shared(shared.clone());
+        let projection = o_writer_io::agy::AgyProjection(shared.clone());
+        let gate = ownership::gate(provider.as_str());
+        autonomous::watch(root.clone(), relay, gate, (port, lease, projection));
+    }
 }
 
 impl SharedData {
@@ -65,10 +84,26 @@ impl SharedData {
         channel: u64,
     ) -> Result<Option<bool>, String> {
         let Some(turn) = observe_turn(self, channel).await? else {
-            return Ok(None);
+            let (Some(pool), Some(root)) = (self.pg_pool.as_ref(), crate::config::runtime_root())
+            else {
+                return Ok(None);
+            };
+            if self.provider == ProviderKind::Antigravity {
+                return Ok(None);
+            }
+            let scope = boot_recovery::RecoveryScope {
+                root: &root,
+                pool,
+                provider: &self.provider,
+                token_hash: &self.token_hash,
+            };
+            return boot_recovery::stop_autonomous(&scope, channel).await;
         };
         if !turn.restarted {
             return Ok(Some(false));
+        }
+        if cancel_recovered(turn.lease.key, turn.execution) {
+            return Ok(Some(true));
         }
         let (Some(pool), Some(node), Some(root)) = (
             self.pg_pool.as_ref(),
