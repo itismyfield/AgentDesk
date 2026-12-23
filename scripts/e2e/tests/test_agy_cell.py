@@ -985,5 +985,21 @@ class AgyRotation(CellFixture):
         self.assertEqual(len(summary.format_lines(summary.consume(None, old, head=HEAD, now=100))), 2)
 
 
+    def test_enqueue_returns_disabled_before_validating_stale_credentials(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "config.json"
+            cfg.write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "enabled": False,
+                    "credentials": {"announce_bot_token": "op://AgentDesk/Test/credential"},
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                instance.enqueue(cfg, "deploy-test", "a" * 40),
+                {"status": "DISABLED"},
+            )
+
 if __name__ == "__main__":
     unittest.main()
