@@ -170,6 +170,10 @@ UnsettledRetry == /\ hosted = "Bound" /\ relay = "open" /\ source = "admitted" /
                   /\ source' = "none" /\ permit' = FALSE
                   /\ deadline' = "retry1"
                   /\ UNCHANGED <<enabled, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop, hosted, resident, setup, relay, contextLost>>
+ReenterUnsent == /\ source = "failed_setup" /\ staged /\ ~crossed /\ ~retired /\ hosted \in {"Retired", "Successor"}
+                 /\ source' = "none" /\ plan' = FALSE /\ staged' = FALSE /\ quiet' = FALSE /\ permit' = FALSE
+                 /\ deadline' = "retry1"
+                 /\ UNCHANGED <<enabled, card, posts, holder, scan, retired, legacy, crossed, controller, permission, stop, hosted, resident, setup, relay, contextLost>>
 RetireMismatchedQuiet == /\ Deferred /\ hosted = "Bound" /\ ReadyForSuccessor /\ resident = "Same" /\ relay = "open" /\ setup = "ready"
                          /\ relay' = "retiring"
                          /\ UNCHANGED <<turn, hosted, resident, setup, deadline, contextLost>>
@@ -192,7 +196,7 @@ TurnStep == LegacyPost \/ Prepare \/ ProviderWrote
         \/ PrepareCard \/ SendCard \/ ConfirmCard \/ UnjustifiedRetry
         \/ ControllerLost \/ Reattach \/ AskPermission \/ ReplyPermission \/ ForcePrompt
         \/ Seal \/ Complete \/ Boot \/ CustodyChecked \/ SixHoursQuiet \/ Retire
-Next == UnsealedCrash \/ UnsettledRetry \/ RetireMismatchedQuiet \/ RetrySetup \/ PreservationNotice \/ DeliverRetry
+Next == UnsealedCrash \/ UnsettledRetry \/ ReenterUnsent \/ RetireMismatchedQuiet \/ RetrySetup \/ PreservationNotice \/ DeliverRetry
         \/ Launch \/ Bind \/ StartupReady \/ ResumeRejected \/ FreshSession \/ StartupFailed \/ Handoff
         \/ SpawnRejected \/ Fail \/ Observe \/ RetirePending \/ BootObservedUnsent \/ BootPendingInherit
         \/ StopPrompt \/ ExactTerminal \/ EofOrExit \/ ExpireCancel \/ ForceRetirement \/ ReapAndSeal
