@@ -27,14 +27,12 @@ pub use self::channel_routing::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use self::restore_cwd::restore_thread_worktree_path_from_db;
-use self::restore_cwd::{
-    correct_session_cwd_to_tmux, persist_session_cwd_to_db, reconcile_recovery_cwd,
-    restore_hosted_cwd, restore_session_cwd_from_db,
-};
 pub use self::restore_cwd::{
     db_cwd_is_reusable_worktree, select_restored_session_path, session_path_is_usable,
 };
-use self::worktree::is_managed_worktree_path;
+use self::restore_cwd::{
+    persist_session_cwd_to_db, restore_hosted_cwd, restore_session_cwd_from_db,
+};
 pub use self::worktree::{
     WorktreeInfo, create_git_worktree, detect_worktree_conflict,
     reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
@@ -223,43 +221,8 @@ pub async fn auto_restore_session_force(
         )
         .await;
         let hosted_reconciled = matches!(&hosted, Ok(Some(_)));
-        match hosted {
-            Ok(Some(path)) => db_cwd = Some(path),
-            Ok(None) => {
-                if let Some(ch) = restore_ch_name.as_ref() {
-                    let tmux_name = provider.build_tmux_session_name(ch);
-                    let timing = Span::current("restore_pane_probe");
-                    let tmux_cwd = crate::services::platform::tmux::pane_current_path(&tmux_name);
-                    timing.finish(if tmux_cwd.is_some() {
-                        "found"
-                    } else {
-                        "unavailable_or_missing"
-                    });
-                    if let Some(path) = reconcile_recovery_cwd(
-                        db_cwd.as_deref(),
-                        tmux_cwd.as_deref(),
-                        tmux_cwd.as_deref().is_some_and(is_managed_worktree_path),
-                        tmux_cwd.as_deref().is_some_and(session_path_is_usable),
-                    ) {
-                        let correction = Span::current("restore_pg_reconcile");
-                        let stored = correct_session_cwd_to_tmux(
-                            shared.pg_pool.as_ref(),
-                            &shared.token_hash,
-                            &provider,
-                            ch,
-                            channel_id.get(),
-                            &path,
-                            deadline,
-                        )
-                        .await;
-                        correction.finish(if stored { "completed" } else { "not_applied" });
-                        if stored {
-                            db_cwd = Some(path);
-                        }
-                    }
-                }
-            }
-            Err(()) => {}
+        if let Ok(Some(path)) = hosted {
+            db_cwd = Some(path);
         }
         let persisted_path = if has_path {
             None
@@ -1040,7 +1003,7 @@ mod worktree_reuse_channel_isolation_tests {
         let live = "/home/u/.adk/release/worktrees/claude-chan-LIVE-113822";
         // Divergent DB cwd, live tmux is managed + usable → adopt live.
         assert_eq!(
-            super::reconcile_recovery_cwd(Some(db), Some(live), true, true).as_deref(),
+            super::restore_cwd::reconcile_recovery_cwd(Some(db), Some(live), true, true).as_deref(),
             Some(live),
             "a divergent live tmux managed/usable cwd must be adopted as authoritative"
         );
@@ -1050,7 +1013,7 @@ mod worktree_reuse_channel_isolation_tests {
     fn reconcile_noop_when_db_matches_tmux() {
         let same = "/home/u/.adk/release/worktrees/claude-chan-SAME";
         assert_eq!(
-            super::reconcile_recovery_cwd(Some(same), Some(same), true, true),
+            super::restore_cwd::reconcile_recovery_cwd(Some(same), Some(same), true, true),
             None,
             "no reconcile when DB cwd already equals the live tmux cwd"
         );
@@ -1062,27 +1025,24 @@ mod worktree_reuse_channel_isolation_tests {
         let transient = "/tmp/some-transient-path";
         // Not managed → refuse even though it differs.
         assert_eq!(
-            super::reconcile_recovery_cwd(Some(db), Some(transient), false, true),
+            super::restore_cwd::reconcile_recovery_cwd(Some(db), Some(transient), false, true),
             None,
             "an unmanaged tmux cwd must never override the DB cwd"
         );
         // Managed but not usable on disk → refuse.
         assert_eq!(
-            super::reconcile_recovery_cwd(Some(db), Some(transient), true, false),
+            super::restore_cwd::reconcile_recovery_cwd(Some(db), Some(transient), true, false),
             None,
             "an unusable tmux cwd must never override the DB cwd"
         );
         // No live tmux pane → refuse.
         assert_eq!(
-            super::reconcile_recovery_cwd(Some(db), None, false, false),
+            super::restore_cwd::reconcile_recovery_cwd(Some(db), None, false, false),
             None,
             "absent live tmux must keep existing behavior"
         );
     }
 
-    // #3216 GAP 2: end-to-end DB correction — after reconcile, the DB row's cwd
-    // is rewritten to the live tmux path and the channel_id is stamped (so a
-    // legacy NULL row both adopts the right cwd and self-heals onto this channel).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn reconcile_corrects_db_cwd_and_stamps_channel() {
         let pg_db = TestPostgresDb::create().await;
@@ -1090,9 +1050,6 @@ mod worktree_reuse_channel_isolation_tests {
 
         let provider = ProviderKind::Claude;
         let token_hash = "tok-3216-reconcile";
-        let channel_name = "reconcile-chan";
-        let tmux_name = provider.build_tmux_session_name(channel_name);
-        let session_key = build_namespaced_session_key(token_hash, &provider, &tmux_name);
         let channel_id: u64 = 999_999_999_999_999_999;
         let phantom = "/home/u/.adk/release/worktrees/claude-reconcile-PHANTOM";
         let live = "/home/u/.adk/release/worktrees/claude-reconcile-LIVE";
@@ -1147,35 +1104,6 @@ mod worktree_reuse_channel_isolation_tests {
             )
             .await,
             None,
-        );
-        seed_session(&pool, &session_key, None, phantom).await;
-
-        super::correct_session_cwd_to_tmux(
-            Some(&pool),
-            token_hash,
-            &provider,
-            channel_name,
-            channel_id,
-            live,
-            None,
-        )
-        .await;
-
-        let (cwd, stamped): (Option<String>, Option<String>) =
-            sqlx::query_as("SELECT cwd, channel_id FROM sessions WHERE session_key = $1")
-                .bind(&session_key)
-                .fetch_one(&pool)
-                .await
-                .expect("fetch reconciled row");
-        assert_eq!(
-            cwd.as_deref(),
-            Some(live),
-            "DB cwd must be corrected to live tmux cwd"
-        );
-        assert_eq!(
-            stamped.as_deref(),
-            Some(channel_id.to_string().as_str()),
-            "the reconciled row must be stamped with this channel_id (self-heal)"
         );
 
         pool.close().await;

@@ -2,7 +2,6 @@ use super::*;
 use crate::config::TestEnvVarGuard;
 use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::provider_teardown::test_support::FakeTmux;
 use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
@@ -10,7 +9,6 @@ use poise::serenity_prelude::{MessageId, UserId};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 fn prepare_execution(
     tmux: &str,
@@ -82,7 +80,6 @@ pub(crate) async fn use_codex_settings_for_reset(shared: &SharedData) {
 }
 
 struct Fixture {
-    _fake: FakeTmux,
     root: tempfile::TempDir,
     _env: [TestEnvVarGuard; 2],
     channel: ChannelId,
@@ -119,16 +116,7 @@ impl Fixture {
             .join("retained.txt");
         fs::create_dir_all(upload.parent().unwrap()).unwrap();
         fs::write(&upload, b"retained upload artifact").unwrap();
-        let fake = FakeTmux::install(&tmux);
-        crate::services::session_backend::insert_process_session(
-            tmux.clone(),
-            crate::services::session_backend::SessionHandle::TestProcess {
-                pid: 6_845_012,
-                alive: Arc::new(AtomicBool::new(true)),
-            },
-        );
         Self {
-            _fake: fake,
             root,
             _env: env,
             channel,
@@ -180,7 +168,6 @@ impl Fixture {
             },
         );
         let token = Arc::new(CancelToken::new());
-        token.bind_unmanaged_session_name(&self.tmux);
         assert!(
             mailbox_try_start_turn(
                 &shared,
@@ -204,7 +191,6 @@ fn binding_context_fixture() -> (tempfile::TempDir, [TestEnvVarGuard; 2]) {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = crate::services::session_backend::remove_process_session(&self.tmux);
         dedupe::reset_state_for_tests();
         dedupe::binding_events::set_test_root(None);
     }

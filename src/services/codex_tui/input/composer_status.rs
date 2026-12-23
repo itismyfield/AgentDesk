@@ -312,33 +312,11 @@ mod tests {
     const IDLE_46: &str =
         include_str!("../../../../tests/fixtures/tui_input/codex-status-sol-46-idle.ansi");
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn canonical_cut_composer_submits_followup_without_kill() {
-        use super::super::super::host_input::spy::{SpyGuard, SpyState};
-        for (width, pane) in [(46, IDLE_46), (113, CUT_IDLE)] {
-            let draft = own_draft(pane);
-            let guard = SpyGuard::install(SpyState {
-                captures: [pane, &draft, pane, pane]
-                    .into_iter()
-                    .map(|capture| Some(capture.to_string()))
-                    .collect(),
-                ..SpyState::default()
-            });
-            let outcome =
-                submit_codex_followup_prompt("cut-composer-fixture", "fixture follow-up", None);
-            assert!(
-                matches!(outcome, CodexFollowupPromptSubmitOutcome::Submitted),
-                "width={width}: {outcome:?}"
-            );
-            let calls = guard.calls();
-            assert_eq!(
-                calls
-                    .iter()
-                    .filter(|call| call.as_str() == "keys:Enter")
-                    .count(),
-                1
-            );
-            assert!(!calls.iter().any(|call| call.starts_with("kill")));
+    #[test]
+    fn canonical_cut_composer_accepts_the_same_herdr_payload() {
+        for pane in [IDLE_46, CUT_IDLE] {
+            assert!(submission_readiness_from_ansi_pane(pane).0);
+            assert!(Composer::parse(&strip_ansi_escape_sequences(&own_draft(pane))).prompt_ready());
         }
     }
 
@@ -353,9 +331,8 @@ mod tests {
         )
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn generalized_codex_footer_submits_followup_for_model_and_effort_variants() {
-        use super::super::super::host_input::spy::{SpyGuard, SpyState};
+    #[test]
+    fn generalized_codex_footer_accepts_model_and_effort_variants() {
         let idle = include_str!("../../../../tests/fixtures/tui_input/codex-0.160.0-idle.ansi");
         for model in [
             "o3 none",
@@ -387,49 +364,7 @@ mod tests {
                 plain.contains(separator),
                 "historical prose lost its separator: {model}"
             );
-            let draft = own_draft(&pane);
-            let guard = SpyGuard::install(SpyState {
-                captures: vec![
-                    Some(pane.clone()),
-                    Some(draft),
-                    Some(pane.clone()),
-                    Some(pane),
-                ]
-                .into(),
-                ..SpyState::default()
-            });
-            let session = "composer-generalized-fixture";
-            assert!(
-                matches!(
-                    submit_codex_followup_prompt(session, "fixture follow-up", None),
-                    CodexFollowupPromptSubmitOutcome::Submitted
-                ),
-                "warm follow-up must submit for {model}"
-            );
-            assert_eq!(
-                guard
-                    .calls()
-                    .iter()
-                    .filter(|c| c.as_str() == "keys:Enter")
-                    .count(),
-                1
-            );
-            assert_eq!(
-                guard
-                    .calls()
-                    .iter()
-                    .filter(|c| c.starts_with("kill"))
-                    .count(),
-                0
-            );
-            assert!(
-                wait_until_codex_tui_input_ready(
-                    session,
-                    PromptReadinessKind::PostTurnHandoff,
-                    None
-                )
-                .is_ok()
-            );
+            assert!(submission_readiness_from_ansi_pane(&pane).0, "{model}");
         }
     }
 }

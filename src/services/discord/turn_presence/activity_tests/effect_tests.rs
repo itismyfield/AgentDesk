@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::discord::mailbox_snapshot;
 use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
+use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
 
@@ -63,9 +64,6 @@ fn codex_event(kind: &str, id: Option<&str>) -> serde_json::Value {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_tail_effects_require_current_complete_closed_evidence() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
     for (index, rows, idle) in [
         (0, vec![prompt("A"), end()], true),
         (1, vec![prompt("A")], false),
@@ -78,10 +76,11 @@ async fn s1_tail_effects_require_current_complete_closed_evidence() {
         (4, vec![], false),
     ] {
         let channel = 69_183_000 + index;
+        let rig = Rig::hosted_for(channel, &ProviderKind::Claude).await;
+        let shared = rig.shared.clone();
         let _limits =
             tail::overrides::Guard::new(channel, 0, if rows.is_empty() { 0 } else { 4096 }, 37, 59);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let path = root.path().join(format!("{channel}.jsonl"));
+        let path = rig.root.path().join(format!("{channel}.jsonl"));
         std::fs::write(&path, "").unwrap();
         if rows.is_empty() {
             write(
@@ -90,14 +89,7 @@ async fn s1_tail_effects_require_current_complete_closed_evidence() {
             );
         }
         write(&path, &rows);
-        let _turn = bind_turn_mode_transcript(
-            &shared,
-            &ProviderKind::Claude,
-            channel,
-            &format!("s1-effect-{channel}"),
-            &path,
-        );
-        let _pane = ReadyPane::mark(&format!("s1-effect-{channel}"));
+        let _turn = rig.bind_transcript(&ProviderKind::Claude, &path).await;
         let _ = settled_reason(&shared, &ProviderKind::Claude, channel).await;
         let read = activity_now(&shared, &ProviderKind::Claude, ChannelId::new(channel)).await;
         gate(&shared, &ProviderKind::Claude, channel, idle).await;
@@ -107,9 +99,6 @@ async fn s1_tail_effects_require_current_complete_closed_evidence() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_codex_boundary_proof_crosses_actual_worker_install_and_resume() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
     let blocked = json!({"type":"response_item","payload":{"type":"unknown_item"}});
     for (index, middle, end_kind) in [
         (0, vec![], "task_complete"),
@@ -121,24 +110,19 @@ async fn s1_codex_boundary_proof_crosses_actual_worker_install_and_resume() {
         ),
     ] {
         let channel = 69_183_100 + index;
+        let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
+        let shared = rig.shared.clone();
         let _limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 19);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let path = root.path().join(format!("{channel}.jsonl"));
+        let path = rig.root.path().join(format!("{channel}.jsonl"));
         write(
             &path,
             &[
-                json!({"type":"session_meta","payload":{"id":"parent","cwd":root.path()}}),
+                json!({"type":"session_meta","payload":{"id":"parent","cwd":rig.root.path()}}),
                 codex_event("task_started", Some("A")),
             ],
         );
         write(&path, &middle);
-        let _turn = bind_turn_mode_transcript(
-            &shared,
-            &ProviderKind::Codex,
-            channel,
-            &format!("s1-codex-{channel}"),
-            &path,
-        );
+        let _turn = rig.bind_transcript(&ProviderKind::Codex, &path).await;
         let reason = settled_reason(&shared, &ProviderKind::Codex, channel).await;
         assert_ne!(reason, "closed");
         // Installation retains A's opener, including one preceding a typed error poll.
@@ -165,9 +149,6 @@ async fn s1_codex_boundary_proof_crosses_actual_worker_install_and_resume() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_anonymous_or_foreign_boundary_cannot_reuse_closed_a_at_effect() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
     for (index, row) in [
         codex_event("task_started", None),
         codex_event("task_complete", None),
@@ -177,24 +158,19 @@ async fn s1_anonymous_or_foreign_boundary_cannot_reuse_closed_a_at_effect() {
     .enumerate()
     {
         let channel = 69_183_200 + index as u64;
+        let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
+        let shared = rig.shared.clone();
         let _limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 35);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let path = root.path().join(format!("{channel}.jsonl"));
+        let path = rig.root.path().join(format!("{channel}.jsonl"));
         write(
             &path,
             &[
-                json!({"type":"session_meta","payload":{"id":"parent","cwd":root.path()}}),
+                json!({"type":"session_meta","payload":{"id":"parent","cwd":rig.root.path()}}),
                 codex_event("task_started", Some("A")),
                 codex_event("task_complete", Some("A")),
             ],
         );
-        let _turn = bind_turn_mode_transcript(
-            &shared,
-            &ProviderKind::Codex,
-            channel,
-            &format!("s1-anon-{channel}"),
-            &path,
-        );
+        let _turn = rig.bind_transcript(&ProviderKind::Codex, &path).await;
         assert_eq!(
             settled_reason(&shared, &ProviderKind::Codex, channel).await,
             "closed"
@@ -212,16 +188,13 @@ async fn s1_anonymous_or_foreign_boundary_cannot_reuse_closed_a_at_effect() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_partial_eof_and_append_after_snapshot_hold_effects() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
     let channel = 69_183_300;
+    let rig = Rig::hosted_for(channel, &ProviderKind::Claude).await;
+    let shared = rig.shared.clone();
     let _limits = tail::overrides::Guard::new(channel, 1, 4096, 7, 31);
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let path = root.path().join("partial.jsonl");
+    let path = rig.root.path().join("partial.jsonl");
     write(&path, &[prompt("A"), end()]);
-    let _turn =
-        bind_turn_mode_transcript(&shared, &ProviderKind::Claude, channel, "s1-partial", &path);
+    let _turn = rig.bind_transcript(&ProviderKind::Claude, &path).await;
     assert_eq!(
         settled_reason(&shared, &ProviderKind::Claude, channel).await,
         "closed"
@@ -251,19 +224,17 @@ async fn s1_partial_eof_and_append_after_snapshot_hold_effects() {
 }
 #[tokio::test(flavor = "current_thread")]
 async fn s1_snapshot_shrink_and_resume_tamper_hold_actual_effects() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
     for (index, tamper, shrink) in [(0, false, false), (1, true, false), (2, false, true)] {
         let channel = 69_183_400 + index;
+        let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
+        let shared = rig.shared.clone();
         let _limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 4096);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let path = root.path().join(format!("{channel}.jsonl"));
+        let path = rig.root.path().join(format!("{channel}.jsonl"));
         let blocked = json!({"type":"response_item","payload":{"type":"unknown_item"}});
         write(
             &path,
             &[
-                json!({"type":"session_meta","payload":{"id":"parent","cwd":root.path()}}),
+                json!({"type":"session_meta","payload":{"id":"parent","cwd":rig.root.path()}}),
                 codex_event("task_started", Some("A")),
                 blocked,
                 codex_event("task_complete", Some("A")),
@@ -273,13 +244,7 @@ async fn s1_snapshot_shrink_and_resume_tamper_hold_actual_effects() {
         if shrink {
             write(&path, &[codex_event("task_started", Some("B"))]);
         }
-        let _turn = bind_turn_mode_transcript(
-            &shared,
-            &ProviderKind::Codex,
-            channel,
-            &format!("s1-race-{channel}"),
-            &path,
-        );
+        let _turn = rig.bind_transcript(&ProviderKind::Codex, &path).await;
         let mutate = path.clone();
         let _hook = tail::handoff::HandoffHook::new(
             channel,
@@ -332,24 +297,16 @@ async fn s1_snapshot_shrink_and_resume_tamper_hold_actual_effects() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_append_after_bootstrap_snapshot_cannot_release_old_closed_fact() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
     for (index, append) in [false, true].into_iter().enumerate() {
         let channel = 69_183_910 + index as u64;
-        let path = root.path().join(format!("{channel}.jsonl"));
+        let rig = Rig::hosted_for(channel, &ProviderKind::Claude).await;
+        let shared = rig.shared.clone();
+        let path = rig.root.path().join(format!("{channel}.jsonl"));
         write(&path, &[prompt("A"), end()]);
         let snapshot = std::fs::metadata(&path).unwrap().len();
         let _limits = tail::overrides::Guard::new(channel, 1, 4096, 7, 4096);
-        let shared = crate::services::discord::make_shared_data_for_tests();
         let trace = super::ReadTrace::new(channel);
-        let _turn = bind_turn_mode_transcript(
-            &shared,
-            &ProviderKind::Claude,
-            channel,
-            &format!("s1-append-{channel}"),
-            &path,
-        );
+        let _turn = rig.bind_transcript(&ProviderKind::Claude, &path).await;
         let changed = path.clone();
         let _hook = tail::handoff::HandoffHook::new(
             channel,
@@ -387,14 +344,12 @@ async fn s1_append_after_bootstrap_snapshot_cannot_release_old_closed_fact() {
 #[tokio::test(flavor = "current_thread")]
 async fn s1_new_binding_source_cannot_reuse_previous_codex_opener() {
     use crate::services::tui_prompt_dedupe::binding_events as p5;
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
     let channel = 69_183_920;
+    let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
+    let shared = rig.shared.clone();
     let _limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 31);
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let old = root.path().join("old.jsonl");
-    let header = json!({"type":"session_meta","payload":{"id":"parent","cwd":root.path()}});
+    let old = rig.root.path().join("old.jsonl");
+    let header = json!({"type":"session_meta","payload":{"id":"parent","cwd":rig.root.path()}});
     write(
         &old,
         &[
@@ -403,20 +358,20 @@ async fn s1_new_binding_source_cannot_reuse_previous_codex_opener() {
             codex_event("task_complete", Some("A")),
         ],
     );
-    let session = "s1-new-source";
-    let _turn = bind_turn_mode_transcript(&shared, &ProviderKind::Codex, channel, session, &old);
+    let session = ProviderKind::Codex.build_tmux_session_name(&format!("s1e-{channel}"));
+    let _turn = rig.bind_transcript(&ProviderKind::Codex, &old).await;
     assert_eq!(
         settled_reason(&shared, &ProviderKind::Codex, channel).await,
         "closed"
     );
-    let next = root.path().join("new.jsonl");
+    let next = rig.root.path().join("new.jsonl");
     let mut header = header;
     header["payload"]["id"] = "replacement".into();
     write(&next, &[header, codex_event("task_complete", Some("A"))]);
     let proposal = p5::Proposal {
         channel_id: channel,
         provider: "codex",
-        tmux_session: session,
+        tmux_session: &session,
         session_id: Some("replacement"),
         path: next.to_str().unwrap(),
         replaced: Some((old.to_str().unwrap(), Some("parent"))),

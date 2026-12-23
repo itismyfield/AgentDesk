@@ -75,12 +75,11 @@ pub use content::{
 #[cfg(test)]
 use content::{recent_delivered_content_matches_at, record_delivered_content_fingerprint_at};
 pub use frontier::{
-    EditFailureTranscriptIdentity, authority_blocks_backward_inflight_write,
-    capture_edit_failure_transcript_identity, committed_floor_for_resend_dedup,
+    authority_blocks_backward_inflight_write, committed_floor_for_resend_dedup,
     current_generation_mtime_ns, delivered_frontier_end_current_generation,
     delivered_frontier_exceeding_current_eof, durable_frontier_generation_current,
-    effective_committed_offset, range_already_committed, range_committed_after_edit_failure,
-    reanchor_current_generation_frontier, resolved_delivered_frontier_end_current_generation,
+    effective_committed_offset, range_already_committed, reanchor_current_generation_frontier,
+    resolved_delivered_frontier_end_current_generation,
 };
 pub(in crate::services::discord::outbound) use frontier::{
     current_generation_durable_frontier_at, current_generation_durable_frontier_end_at,
@@ -649,18 +648,9 @@ pub(in crate::services::discord) fn record_watcher_terminal_delivery(
 }
 
 #[cfg(test)]
-mod relay_state_contract_refs {
-    #[test]
-    fn contract_symbols_exist() {
-        let _ = super::range_committed_after_edit_failure;
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::frontier::{
         current_generation_frontier_exceeding_eof_at, reanchor_current_generation_frontier_at,
-        stable_edit_failure_frontier_at,
     };
     use super::owner_context::{
         commit_ordered_jsonl_range_at, watcher_owner_channel_from_context_at,
@@ -1942,43 +1932,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn seed_edit_failure_transcript(
-        root: &IsolatedRoot,
-        tmux_session_name: &str,
-        generation_mtime_ns: i64,
-        eof: u64,
-    ) -> EditFailureTranscriptIdentity {
-        let output_path = root.path().join(format!("{tmux_session_name}.jsonl"));
-        fs::write(&output_path, vec![b'x'; eof as usize]).expect("seed transcript");
-        EditFailureTranscriptIdentity {
-            output_path,
-            generation_mtime_ns,
-        }
-    }
-
-    #[cfg(unix)]
-    fn stable_edit_failure_committed_at(
-        provider: &ProviderKind,
-        channel: ChannelId,
-        expected: &EditFailureTranscriptIdentity,
-        range_end: u64,
-    ) -> bool {
-        let record_path =
-            delivery_record_path(provider, channel.get()).expect("delivery record path");
-        let frontier = stable_edit_failure_frontier_at(
-            &record_path,
-            expected,
-            || Some(expected.output_path.clone()),
-            || expected.generation_mtime_ns,
-            || {},
-        );
-        range_already_committed(
-            range_end,
-            frontier.map(|frontier| frontier.range.1).unwrap_or(0),
-        )
-    }
-
-    #[cfg(unix)]
     fn shared_with_committed(
         channel: ChannelId,
         in_memory: u64,
@@ -2053,128 +2006,6 @@ mod tests {
             assert!(range_already_committed(durable_end, floor), "{tmux}");
             assert!(!range_already_committed(durable_end + 1, floor), "{tmux}");
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn edit_failure_recheck_suppresses_only_stable_fresh_bounded_commit_4508() {
-        let root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(45_080_001);
-        let tmux = "AgentDesk-claude-4508";
-        let committed_end = 900_u64;
-        let generation = seed_current_generation_frontier(&provider, channel, tmux, committed_end);
-        let expected = seed_edit_failure_transcript(&root, tmux, generation, committed_end);
-
-        assert!(stable_edit_failure_committed_at(
-            &provider,
-            channel,
-            &expected,
-            committed_end,
-        ));
-        assert!(!stable_edit_failure_committed_at(
-            &provider,
-            channel,
-            &expected,
-            committed_end + 1,
-        ));
-
-        fs::write(
-            &expected.output_path,
-            vec![b'x'; (committed_end - 1) as usize],
-        )
-        .expect("truncate transcript");
-        assert!(!stable_edit_failure_committed_at(
-            &provider,
-            channel,
-            &expected,
-            committed_end,
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn edit_failure_recheck_detects_rotate_between_eof_and_frontier_4508() {
-        let root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(45_080_004);
-        let tmux = "AgentDesk-claude-4508-rotate";
-        let committed_end = 900_u64;
-        let old_generation =
-            seed_current_generation_frontier(&provider, channel, tmux, committed_end);
-        let expected = seed_edit_failure_transcript(&root, tmux, old_generation, committed_end);
-        let new_path = root.path().join("replacement.jsonl");
-        fs::write(&new_path, vec![b'n'; committed_end as usize]).expect("seed replacement");
-        let record_path = delivery_record_path(&provider, channel.get()).unwrap();
-        let current_path = std::cell::RefCell::new(expected.output_path.clone());
-        let current_generation = std::cell::Cell::new(old_generation);
-
-        let frontier = stable_edit_failure_frontier_at(
-            &record_path,
-            &expected,
-            || Some(current_path.borrow().clone()),
-            || current_generation.get(),
-            || {
-                current_path.replace(new_path.clone());
-                current_generation.set(old_generation.saturating_add(1));
-                write_record_at(
-                    &record_path,
-                    &DeliveryRecord {
-                        delivery_lease: None,
-                        delivered_frontier: Some(DeliveredCommit {
-                            range: (0, committed_end),
-                            generation_mtime_ns: old_generation.saturating_add(1),
-                            attempts: 1,
-                            panel_msg_id: None,
-                            panel_channel_id: None,
-                        }),
-                        recent_delivered_contents: Vec::new(),
-                        confirmed_deliveries: Vec::new(),
-                    },
-                )
-                .expect("seed unrelated new frontier");
-            },
-        );
-        assert!(
-            frontier.is_none(),
-            "wrapper rotation after EOF sampling must fail open for fallback delivery"
-        );
-    }
-
-    /// Same-name transcript truncate/replace WITHOUT a generation-marker bump:
-    /// the durable frontier still carries the expected generation and stays
-    /// within the pre-truncate EOF, so ONLY the post-read file-identity check
-    /// can detect the race. Mutation-sensitive for the second snapshot
-    /// comparison in `stable_edit_failure_frontier_at`.
-    #[cfg(unix)]
-    #[test]
-    fn edit_failure_recheck_detects_same_generation_truncate_during_snapshot_4508() {
-        let root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(45_080_005);
-        let tmux = "AgentDesk-claude-4508-truncate-race";
-        let committed_end = 900_u64;
-        let generation = seed_current_generation_frontier(&provider, channel, tmux, committed_end);
-        let expected = seed_edit_failure_transcript(&root, tmux, generation, committed_end);
-        let record_path = delivery_record_path(&provider, channel.get()).unwrap();
-
-        let frontier = stable_edit_failure_frontier_at(
-            &record_path,
-            &expected,
-            || Some(expected.output_path.clone()),
-            || expected.generation_mtime_ns,
-            || {
-                fs::write(
-                    &expected.output_path,
-                    vec![b't'; (committed_end - 1) as usize],
-                )
-                .expect("truncate transcript during snapshot");
-            },
-        );
-        assert!(
-            frontier.is_none(),
-            "same-generation transcript truncation during the snapshot must fail open"
-        );
     }
 
     /// One channel whose delivery-channel row is `user`'s episode `"ep-n"`,
@@ -2293,3 +2124,11 @@ mod tests {
         );
     }
 }
+
+#[cfg(unix)]
+pub mod terminal_long_chunks;
+
+#[cfg(unix)]
+pub(in crate::services::discord) use frontier::advance_watcher_confirmed_end_for_generation;
+#[cfg(unix)]
+pub use frontier::{WatcherDeliveryTarget, advance_watcher_confirmed_end};

@@ -13,7 +13,7 @@
 \* A person's input reaches the same recovery after claim (owned_busy.rs:99-339); "Before" for a
 \* person is #8212 (Scope::Missing only).
 EXTENDS Naturals
-CONSTANTS Policy, Host, Provider, Origin, Exec0, Rollout0, Turn0, Inflight0, Foreign, Race,
+CONSTANTS Policy, Provider, Origin, Exec0, Rollout0, Turn0, Inflight0, Foreign, Race,
           InflightRace, Mutant
 
 VARIABLE s
@@ -64,11 +64,6 @@ HerdrRead == IF s.row # "Bound" THEN "Ready"
                     [] s.exec = "busy" -> "Blocked"
                     [] s.exec = "unreadable" -> "Unknown"
                     [] Dead -> IF Mutant = "GoneNoRetire" THEN "Gone" ELSE "Unknown"
-TmuxRead == CASE s.exec = "idle" -> "Ready"
-              [] s.exec = "busy" -> "Blocked"
-              [] s.exec = "unreadable" -> "Unknown"
-              [] Dead -> "Gone"
-
 \* The recovery's verdict on an Unknown Bound read.
 Recovery == IF ~Reached \/ Mutant = "GoneNoRetire" THEN "none"
             ELSE IF OwnerDiffers THEN "refused"
@@ -76,8 +71,7 @@ Recovery == IF ~Reached \/ Mutant = "GoneNoRetire" THEN "none"
             ELSE "reobserve"
 
 \* Judge: a granted (drive) or watched (watch) front reads its execution.
-Verdict == IF Host = "tmux" THEN TmuxRead
-           ELSE IF HerdrRead = "Unknown" /\ Recovery = "begin" THEN "begin"
+Verdict == IF HerdrRead = "Unknown" /\ Recovery = "begin" THEN "begin"
            ELSE IF HerdrRead = "Unknown" /\ Recovery = "refused" THEN "refused"
            ELSE HerdrRead
 
@@ -93,13 +87,11 @@ Drive == /\ s.front = "queued" /\ s.awake
          /\ IF Policy = "Immediate" /\ ReusableBusy
             THEN s' = [s EXCEPT !.awake = FALSE, !.watch = FALSE,
                                   !.front = "delivered", !.outcome = "submitted"]
-            ELSE IF Host = "tmux" /\ s.exec = "busy"
-            THEN s' = [s EXCEPT !.awake = FALSE]
-            ELSE IF Host = "herdr" /\ Origin = "synthetic"
+            ELSE IF Origin = "synthetic"
                     /\ (s.turn = "external" \/ s.inflight = "row")
             \* A non-managed inflight row waits for its row end (owner_input.rs:780-783).
             THEN s' = [s EXCEPT !.awake = FALSE]
-            ELSE s' = CASE Verdict \in {"Ready", "Gone"} /\ (Host = "tmux" \/ Verdict = "Ready") ->
+            ELSE s' = CASE Verdict = "Ready" ->
                              [s EXCEPT !.awake = FALSE, !.front = "claimed"]
                         [] Verdict = "begin" -> Begin(s)
                         [] Verdict = "refused" ->
@@ -128,14 +120,11 @@ Launch == /\ s.front = "claimed"
                   THEN [s EXCEPT !.front = "rejected",
                                  !.outcome = IF Mutant = "rejectAsCompleted"
                                              THEN "completed" ELSE "failed"]
-                  ELSE IF Host = "herdr" /\ s.row = "Retired"
+                  ELSE IF s.row = "Retired"
                   THEN [s EXCEPT !.front = "delivered", !.row = "Bound", !.exec = "idle",
                                  !.cold = TRUE, !.outcome = "completed"]
-                  ELSE IF Host = "tmux" /\ Dead
-                  THEN [s EXCEPT !.front = "delivered", !.exec = "idle", !.cold = TRUE,
-                                 !.outcome = "completed"]
                   \* A follow-up into a dead Bound execution fails its start (retained Failed).
-                  ELSE IF Host = "herdr" /\ s.row = "Bound" /\ Dead
+                  ELSE IF s.row = "Bound" /\ Dead
                   THEN [s EXCEPT !.front = "rejected", !.outcome = "failed"]
                   ELSE [s EXCEPT !.front = "delivered", !.outcome = "completed"]
 
@@ -145,28 +134,28 @@ Woken(t) == IF t.front \in {"queued", "held"}
 \* A native turn ends; turn_presence turns idle and wakes an owned channel (supervisor.rs:691-701).
 NativeEnds == /\ s.exec = "busy"
               /\ LET t == [s EXCEPT !.exec = "idle"]
-                 IN s' = IF Host = "tmux" /\ Mutant # "NoPresenceWake" THEN Woken(t) ELSE t
+                 IN s' = t
 Readable == s.exec = "unreadable" /\ s' = [s EXCEPT !.exec = "idle"]
 InflightRead == s.inflight = "unreadable" /\ s' = [s EXCEPT !.inflight = "none"]
 \* The execution dies on its own, leaving a missing pane or a lone root shell; nothing wakes.
-Die == /\ Host = "herdr" /\ s.exec \in {"idle", "busy", "unreadable"}
+Die == /\ s.exec \in {"idle", "busy", "unreadable"}
        /\ s.front \in {"queued", "held"}
        /\ \E e \in {"missing", "shell"} : s' = [s EXCEPT !.exec = e]
 \* Another start registers its token; it takes the transition lock first (turn_start.rs:151).
-TurnStart == /\ Race /\ Host = "herdr" /\ ~s.turnStarted /\ s.turn = "none" /\ ~s.lease
+TurnStart == /\ Race /\ ~s.turnStarted /\ s.turn = "none" /\ ~s.lease
              /\ s.front \in {"queued", "held", "retiring"}
              /\ s' = [s EXCEPT !.turn = "managed", !.turnStarted = TRUE]
 TurnEnd == s.turn # "none" /\ s' = Woken([s EXCEPT !.turn = "none"])
 \* A watcher creates an inflight row alone (liveness.rs:473-529 reacquire, monitor auto turn) from
 \* a stream it saw before the execution ended; implementation: it takes the transition lease.
-InflightStart == /\ InflightRace /\ Host = "herdr" /\ ~s.inflightStarted /\ s.inflight = "none"
+InflightStart == /\ InflightRace /\ ~s.inflightStarted /\ s.inflight = "none"
                  /\ (~s.lease \/ Mutant = "inflightNoLease")
                  /\ s.front \in {"queued", "held", "retiring"}
                  /\ s' = [s EXCEPT !.inflight = "row", !.inflightStarted = TRUE]
 \* Its row ends (herdr_row_end) and wakes the owner.
 InflightEnd == s.inflight = "row" /\ s' = Woken([s EXCEPT !.inflight = "none"])
 \* Operator or HTTP force terminate: S3b-1 retired_wake wakes the owner. Never fair.
-OperatorRetire == /\ Host = "herdr" /\ s.row = "Bound" /\ Dead /\ s.front # "retiring"
+OperatorRetire == /\ s.row = "Bound" /\ Dead /\ s.front # "retiring"
                   /\ s' = Woken([s EXCEPT !.row = "Retired"])
 Done == s.front \in {"delivered", "rejected"} /\ UNCHANGED vars
 
@@ -183,7 +172,7 @@ NoAutoRetireUnderTurn == ~s.turnRetire
 RetiredStartIsCold == (s.front = "delivered" /\ s.autoRetired) => s.cold
 RejectedIsFailed == s.front = "rejected" => s.outcome = "failed"
 \* A delivery needs a live existing execution or a new cold one.
-DeliveredNeedsExecution == (Host = "herdr" /\ s.front = "delivered") => (s.cold \/ ~Dead)
+DeliveredNeedsExecution == (s.front = "delivered") => (s.cold \/ ~Dead)
 TypeOK == s.front \in {"queued", "held", "retiring", "claimed", "delivered", "rejected"}
 
 BusyDoesNotWaitOrReplace ==

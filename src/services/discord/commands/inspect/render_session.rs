@@ -1,6 +1,6 @@
 use super::formatting::{
-    adk_session_from_event, fenced_report, format_kst, opt_or_none, push_kv, push_line,
-    session_id_from_event, session_status_label, tmux_action_label,
+    adk_session_from_event, backend_action_label, fenced_report, format_kst, opt_or_none, push_kv,
+    push_line, session_id_from_event, session_status_label,
 };
 use super::model::{LatestTurn, LifecycleEventRow};
 
@@ -26,9 +26,14 @@ pub(super) fn render_session_report(
         .map(str::to_string)
         .unwrap_or_else(|| opt_or_none(turn.session_key.as_deref()));
     push_kv(&mut out, "adk session", adk_session);
-    push_kv(&mut out, "backend", "tmux");
+    let backend = event.and_then(|event| event.details_json.get("backend")?.as_str());
+    push_kv(&mut out, "backend", opt_or_none(backend));
     push_kv(&mut out, "last clear reason", "(없음)");
-    push_kv(&mut out, "last tmux action", &tmux_action_label(event));
+    push_kv(
+        &mut out,
+        "last backend action",
+        &backend_action_label(event),
+    );
     if let Some(event) = event {
         push_kv(&mut out, "event at", &format_kst(event.created_at));
         push_kv(&mut out, "event summary", &event.summary);

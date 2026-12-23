@@ -5,7 +5,6 @@ use crate::services::claude_tui::hook_server::{
     observation_ingress::{IngressOutcome, observe_binding_hook},
 };
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
-use crate::services::codex_tui::session::source_observation::SOURCE_MODE_TEST;
 use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe,
@@ -50,23 +49,28 @@ fn adopt_under_symlinked_home(via_alias: bool) -> IngressOutcome {
     let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
         ProviderKind::Codex,
     );
-    SOURCE_MODE_TEST.with(|m| m.set(Some(CodexSourceMode::Verified)));
-    let prepared = prepare_codex_tui_incarnation_with_policy(
+    let prepared = PreparedIncarnation::prepare_pinned(
+        "codex",
         CANARY_TMUX,
-        &TeardownClearance::require_tmux(None, Some(CANARY_CHANNEL), ProviderKind::Codex).unwrap(),
-        &CodexLaunchOptions::new("symlinked home prompt"),
-        &overlay,
+        Some(CANARY_CHANNEL),
         None,
         false,
-    );
-    SOURCE_MODE_TEST.with(|m| m.set(None));
-    let context = prepared.unwrap().context;
+        Some(alias.join("sessions")),
+        (None, Some("verified".into())),
+    )
+    .unwrap();
+    let launchable = CodexHerdrLaunchable::for_tests(cli.to_str().unwrap());
+    let options = CodexLaunchOptions {
+        cwd: Some(root.path().to_str().unwrap().into()),
+        ..CodexLaunchOptions::new("symlinked home prompt")
+    };
+    prepare_codex_herdr_launch(&prepared, &launchable, &options, &overlay, &alias).unwrap();
+    let context = prepared.context;
     assert_eq!(context.source_policy.as_deref(), Some("verified"));
     let marker = session_host::session_temp_path(CANARY_TMUX, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, &context.execution_nonce).unwrap();
     dedupe::register_tmux_channel(CANARY_TMUX, CANARY_CHANNEL);
-    let _fake = crate::services::provider_teardown::test_support::FakeTmux::install(CANARY_TMUX);
     let home = if via_alias {
         alias
     } else {

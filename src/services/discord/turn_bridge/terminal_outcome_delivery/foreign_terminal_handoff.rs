@@ -30,6 +30,18 @@ pub(super) async fn prepare_receipt_disposition(
             ctx, state,
         ))
     };
+    if receipt_disposition != rowless_receipt::TerminalReceiptDisposition::AlreadyDelivered
+        && state.inflight_state.effective_relay_owner_kind()
+            == crate::services::discord::inflight::RelayOwnerKind::Unknown
+    {
+        return (
+            rowless_receipt::TerminalReceiptDisposition::ForeignAnchor,
+            true,
+            TerminalOutcomeDeliveryOutcome::Unresolved {
+                error: "terminal output owner is unconfirmed".into(),
+            },
+        );
+    }
     let mut preserve = false;
     let mut outcome = TerminalOutcomeDeliveryOutcome::Completed;
     if receipt_disposition != rowless_receipt::TerminalReceiptDisposition::Continue

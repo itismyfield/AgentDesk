@@ -3,7 +3,9 @@ use super::agents_turn_deliver::{
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::OWNER_ADOPTS_FOR_TEST as ADOPTS;
-use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
+use crate::services::discord::health::{
+    HealthRegistry, HerdrReadyClaude, InjectPane, register_inject_runtime,
+};
 use crate::services::provider::ProviderKind;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use axum::{
@@ -44,11 +46,16 @@ struct Fixture {
     fail_posts: Arc<AtomicBool>,
     failed_post_started: Arc<Notify>,
     release_failed_post: Arc<Semaphore>,
+    _herdr: Option<HerdrReadyClaude>,
 }
 
 impl Fixture {
     async fn new(channel: u64, legacy: bool) -> Self {
-        Self::with_server_token(channel, legacy, None).await
+        let herdr = (!legacy).then(|| HerdrReadyClaude::new(channel));
+        Self {
+            _herdr: herdr,
+            ..Self::with_server_token(channel, legacy, None).await
+        }
     }
 
     async fn announce(channel: u64, token: &str) -> (crate::config::TestRuntimeRootGuard, Self) {
@@ -224,6 +231,7 @@ impl Fixture {
             fail_posts,
             failed_post_started,
             release_failed_post,
+            _herdr: None,
         }
     }
 
@@ -631,12 +639,12 @@ async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_
 
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_start_echoes_one_input_notice_line_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     for (channel, busy, explicit_null) in [
         (7_811_301, false, false),
         (7_811_302, true, false),
         (7_811_303, false, true),
     ] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let f = Fixture::new(channel, false).await;
         let pane = busy.then(|| InjectPane::new(channel, "external"));
         let mut request = json!({"prompt":ENVELOPE,"source":"imessage"});
@@ -767,7 +775,7 @@ async fn imessage_start_conflict_echoes_nothing_pg() {
 async fn imessage_deliver_unconfirmed_still_echoes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_308, true).await;
-    let pane = InjectPane::new(f.channel, "external");
+    let pane = InjectPane::hosted(f.channel, "external", &f.pool, &f.shared.token_hash).await;
     pane.set("fail_paste", "");
     let (status, body) = f
         .call(
@@ -921,8 +929,8 @@ pub(super) async fn before_legacy_prepare() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     for (obligations, channel) in [(true, 7_811_319), (false, 7_811_320)] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let f = Fixture::new(channel, false).await;
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());

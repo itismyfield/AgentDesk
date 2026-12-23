@@ -5,12 +5,11 @@ use crate::db::session_agent_resolution::{
     parse_thread_channel_name, resolve_session_agent_pg,
 };
 use crate::db::session_status::normalize_incoming_session_status;
-use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError, AppResult};
 use crate::services::session_forwarding::{self, ForwardCallerContext, ForwardResolution};
 use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
-    selected_provider_resume_selector_with_claude_home, selected_provider_session,
+    selected_provider_session,
 };
 use crate::services::{provider::ProviderKind, session_host};
 use axum::{
@@ -23,7 +22,8 @@ use serde_json::json;
 
 mod idle_candidates;
 pub use idle_candidates::{
-    CandidatePage, CandidateReply, IdleCleanupScan, idle_cleanup_candidates, kill_tmux_session_impl,
+    CandidatePage, CandidateReply, IdleCleanupScan, cleanup_idle_session_impl,
+    idle_cleanup_candidates,
 };
 
 pub mod hosted_cleanup;
@@ -36,9 +36,6 @@ mod output;
 #[cfg(all(test, unix))]
 mod resume_fence_api_tests;
 pub use output::session_output;
-
-mod tmux_cleanup;
-use tmux_cleanup::kill_tmux_session_impl as finish_legacy_idle_cleanup;
 
 #[cfg(unix)]
 mod herdr_kill;
@@ -102,11 +99,6 @@ fn error_reply(status: StatusCode, error: impl Serialize) -> Reply {
     (status, Json(json!({"error": error})))
 }
 
-fn malformed_session_key() -> Reply {
-    let error = "invalid session_key format — expected legacy host:tmux or namespaced provider/token/host:tmux";
-    error_reply(StatusCode::BAD_REQUEST, error)
-}
-
 fn found_session<T>(loaded: Result<Option<T>, String>) -> Result<T, Reply> {
     match loaded {
         Ok(Some(found)) => Ok(found),
@@ -133,16 +125,6 @@ async fn resolve_forwarded_session(
         ForwardResolution::Unavailable { status, body } => Err((status, Json(body))),
         resolution => Ok(resolution),
     }
-}
-
-pub async fn current_session_key_pg(
-    pool: &sqlx::PgPool,
-    session_key: &str,
-) -> Result<String, String> {
-    crate::db::dispatched_session_canonical_identity::resolve_session_key_pg(pool, session_key)
-        .await
-        .map(|current| current.unwrap_or_else(|| session_key.to_string()))
-        .map_err(|error| format!("resolve session locator: {error:?}"))
 }
 
 // ── Handlers ──────────────────────────────────────────────────
@@ -237,7 +219,7 @@ pub async fn clear_stale_session_id<R>(
 }
 
 pub use crate::services::cluster::node_registry::force_kill::ForceKillOptions;
-pub use termination::{ForceKillResponse, force_kill_cli};
+pub use termination::{ForceKillResponse, force_kill_cli, stop_agent_process};
 
 fn classify_session_termination_reason(reason: &str) -> &'static str {
     // #2045 Finding 16 (P3): honor an explicit `auto:` / `manual:` prefix
@@ -268,8 +250,6 @@ fn classify_session_termination_reason(reason: &str) -> &'static str {
 
 #[derive(Debug, Deserialize, Default)]
 pub struct SessionOutputQuery {
-    /// Number of trailing tmux pane lines to capture. Default: 80. Clamped to
-    /// the inclusive range [1, 2000] to avoid accidental giant captures.
     pub lines: Option<i32>,
 }
 
@@ -286,38 +266,25 @@ pub async fn force_kill_session<R: crate::services::queue::CancelRegistry + 'sta
 }
 
 #[derive(Deserialize)]
-pub struct KillTmuxOptions {
+pub struct IdleCleanupOptions {
     /// Human-readable reason for the kill (e.g. "idle 15시간 초과").
     #[serde(default)]
     pub reason: Option<String>,
-    /// Policy threshold that selected this idle-cleanup candidate. When present,
-    /// the kill-time live-activity guard treats runtime output newer than the
-    /// DB heartbeat as the true idle anchor and skips the kill only while that
-    /// output is still younger than this threshold.
     #[serde(default)]
     pub minimum_idle_minutes: Option<u64>,
 }
 
-/// POST /api/sessions/{session_key}/kill-tmux
-///
-/// Tmux-only kill: terminates the tmux session but leaves the DB session row
-/// intact (status preserved, `claude_session_id`/`raw_provider_session_id`
-/// untouched, `active_dispatch_id` untouched). Designed for idle cleanup paths
-/// that want the next user turn to be able to resume the provider session via
-/// recap rather than start a fresh conversation.
-///
-/// Caveat vs. force-kill: this does NOT mark any active dispatch failed and does
-/// NOT clear inflight state. It is only safe to call on sessions whose
-/// `active_dispatch_id IS NULL` (i.e. nothing in flight); the idle-kill policy
-/// already enforces that for its `idleSessions` query.
-pub async fn kill_tmux_session<R: session_host::herdr_host::HostedIdlePort>(
+pub async fn cleanup_idle_session<R: session_host::herdr_host::HostedIdlePort>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,
-    Json(body): Json<KillTmuxOptions>,
+    Json(body): Json<IdleCleanupOptions>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let reason = body.reason.as_deref().unwrap_or("kill-tmux API invoked");
-    kill_tmux_session_impl(
+    let reason = body
+        .reason
+        .as_deref()
+        .unwrap_or("manual: idle session cleanup");
+    cleanup_idle_session_impl(
         &state,
         &headers,
         &session_key,
@@ -325,53 +292,6 @@ pub async fn kill_tmux_session<R: session_host::herdr_host::HostedIdlePort>(
         body.minimum_idle_minutes,
     )
     .await
-}
-
-/// Provider-output clock for the idle-kill guard: newest conversation record time plus an open-turn
-/// flag. Spawn markers and touched mtimes (Claude rewrites idle transcripts hourly) do not count.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ProviderOutputEvidence {
-    pub output_unix_nanos: i64,
-    pub turn_open: bool,
-}
-
-pub(crate) fn provider_output_evidence(tmux_session_name: &str) -> ProviderOutputEvidence {
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    let mut evidence = ProviderOutputEvidence::default();
-    let Some(provider) =
-        crate::services::provider::session_source::tmux_session_provider(tmux_session_name)
-    else {
-        return evidence;
-    };
-    let mut sources: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(path) = session_host::resolve_session_temp_path(tmux_session_name, "jsonl") {
-        sources.push(path.into());
-    }
-    if let Some(marker) =
-        crate::services::codex_tui::session::read_codex_tui_rollout_marker(tmux_session_name)
-    {
-        sources.push(marker.rollout_path);
-    }
-    if let Some(binding) =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name)
-        && matches!(
-            binding.runtime_kind,
-            RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui
-        )
-    {
-        sources.push(binding.output_path.into());
-    }
-    for path in sources {
-        if let Some(nanos) =
-            crate::services::tui_turn_state::latest_provider_record_unix_nanos(&provider, &path)
-        {
-            evidence.output_unix_nanos = evidence.output_unix_nanos.max(nanos);
-        }
-        evidence.turn_open |=
-            crate::services::tui_turn_state::observe_provider_jsonl_turn_state(&provider, &path)
-                .is_busy();
-    }
-    evidence
 }
 
 fn now_unix_nanos() -> i64 {
@@ -402,16 +322,9 @@ pub async fn selected_provider_resume_selector_for_provider_recording_observatio
         provider_name,
         ids,
         None,
-        RawProviderTranscriptObservationMode::AdvanceWatermark,
     )
     .await;
     selected
-}
-
-#[derive(Clone, Copy)]
-enum RawProviderTranscriptObservationMode {
-    AdvanceWatermark,
-    GrowthFlagOnly,
 }
 
 async fn record_raw_provider_transcript_len_watermark_if_observed(
@@ -420,7 +333,6 @@ async fn record_raw_provider_transcript_len_watermark_if_observed(
     provider_name: Option<&str>,
     ids: &dispatched_sessions_db::ProviderSessionIds,
     claude_home: Option<&std::path::Path>,
-    mode: RawProviderTranscriptObservationMode,
 ) {
     if !provider_is_claude(provider_name) {
         return;
@@ -442,95 +354,30 @@ async fn record_raw_provider_transcript_len_watermark_if_observed(
     if !activity.exists || activity.len == 0 {
         return;
     }
-    let update_result = match mode {
-        RawProviderTranscriptObservationMode::AdvanceWatermark => {
-            dispatched_sessions_db::update_raw_provider_transcript_len_watermark_pg(
-                pool,
-                session_key,
-                provider_name,
-                raw,
-                activity.len,
-            )
-            .await
-        }
-        RawProviderTranscriptObservationMode::GrowthFlagOnly => {
-            dispatched_sessions_db::mark_raw_provider_transcript_growth_if_observed_pg(
-                pool,
-                session_key,
-                provider_name,
-                raw,
-                activity.len,
-            )
-            .await
-        }
-    };
-    if let Err(error) = update_result {
+    if let Err(error) = dispatched_sessions_db::update_raw_provider_transcript_len_watermark_pg(
+        pool,
+        session_key,
+        provider_name,
+        raw,
+        activity.len,
+    )
+    .await
+    {
         tracing::warn!(
             session_key,
             provider = provider_name.unwrap_or(""),
             raw_provider_session_id = raw,
             observed_len = activity.len,
             error,
-            mode = match mode {
-                RawProviderTranscriptObservationMode::AdvanceWatermark => "advance_watermark",
-                RawProviderTranscriptObservationMode::GrowthFlagOnly => "growth_flag_only",
-            },
             "failed to record raw provider transcript length observation"
         );
     }
 }
 
-fn provider_resume_selector_is_effective(
-    provider_name: Option<&str>,
-    ids: &dispatched_sessions_db::ProviderSessionIds,
-) -> bool {
-    provider_resume_selector_is_effective_with_claude_home(provider_name, ids, None)
-}
-
-fn provider_resume_selector_is_effective_with_claude_home(
-    provider_name: Option<&str>,
-    ids: &dispatched_sessions_db::ProviderSessionIds,
-    claude_home: Option<&std::path::Path>,
-) -> bool {
-    if !provider_is_claude(provider_name) {
-        return selected_provider_session(provider_name, ids, claude_home).is_some();
-    }
-
-    let Some(selector) = selected_provider_resume_selector_with_claude_home(ids, claude_home)
-    else {
-        return false;
-    };
-
-    let Some(cwd) = ids
-        .cwd
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return false;
-    };
-
-    crate::services::claude_tui::transcript_tail::claude_transcript_path(
-        std::path::Path::new(cwd),
-        selector,
-        claude_home,
-    )
-    .is_ok_and(|path| path.exists())
-}
-
 #[cfg(test)]
-mod kill_tmux_resume_tests {
-    use super::tmux_cleanup::{
-        idle_kill_skip_decision, runtime_activity_age_minutes,
-        should_skip_idle_cleanup_for_active_dispatch,
-        should_skip_idle_kill_for_live_runtime_activity,
-    };
-    use super::{
-        provider_output_evidence, provider_resume_selector_is_effective_with_claude_home,
-        selected_provider_resume_selector_with_claude_home,
-    };
+mod provider_resume_tests {
     use crate::db::dispatched_sessions::ProviderSessionIds;
-    use crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos;
+    use crate::services::session_selector_validity::selected_provider_session;
 
     fn ids(
         claude_session_id: Option<&str>,
@@ -555,429 +402,10 @@ mod kill_tmux_resume_tests {
         }
     }
 
-    fn mtime_nanos(path: &std::path::Path) -> i64 {
-        std::fs::metadata(path)
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|duration| i64::try_from(duration.as_nanos()).ok())
-            .unwrap_or(0)
-    }
-
     fn selector_observation_test_lock() -> std::sync::MutexGuard<'static, ()> {
         crate::config::shared_test_env_lock()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-    }
-
-    #[test]
-    fn latest_runtime_activity_uses_codex_tui_rollout_marker_target() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let tmux = format!("AgentDesk-codex-runtime-{}", uuid::Uuid::new_v4());
-        let dir = tempfile::tempdir().expect("tempdir");
-        let rollout = dir.path().join("rollout.jsonl");
-        std::fs::write(&rollout, "{\"type\":\"session_meta\"}\n").expect("write rollout");
-        crate::services::codex_tui::session::write_codex_tui_rollout_marker(
-            &tmux,
-            &rollout,
-            Some("session-runtime-activity"),
-        )
-        .expect("write marker");
-        let marker = std::path::PathBuf::from(crate::services::session_host::session_temp_path(
-            &tmux,
-            crate::services::session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-        ));
-        let old = filetime::FileTime::from_unix_time(1_700_000_000, 0);
-        let new = filetime::FileTime::from_unix_time(1_700_000_600, 0);
-        filetime::set_file_mtime(&marker, old).expect("set marker mtime");
-        filetime::set_file_mtime(&rollout, new).expect("set rollout mtime");
-
-        let latest = latest_runtime_activity_unix_nanos(&tmux);
-
-        assert_eq!(latest, mtime_nanos(&rollout));
-        assert!(latest > mtime_nanos(&marker));
-        let _ = std::fs::remove_file(marker);
-    }
-
-    #[test]
-    fn latest_runtime_activity_uses_claude_tui_bound_transcript() {
-        let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let tmux = format!("AgentDesk-claude-runtime-{}", uuid::Uuid::new_v4());
-        let dir = tempfile::tempdir().expect("tempdir");
-        let transcript = dir.path().join("claude-transcript.jsonl");
-        std::fs::write(&transcript, "{\"type\":\"assistant\"}\n").expect("write transcript");
-        let transcript_time = filetime::FileTime::from_unix_time(1_700_001_000, 0);
-        filetime::set_file_mtime(&transcript, transcript_time).expect("set transcript mtime");
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            &tmux,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: transcript.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(uuid::Uuid::new_v4().to_string()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
-        );
-
-        let latest = latest_runtime_activity_unix_nanos(&tmux);
-
-        assert_eq!(latest, mtime_nanos(&transcript));
-        assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux));
-    }
-
-    #[test]
-    fn runtime_activity_age_minutes_uses_last_output_age() {
-        let minute = 60_000_000_000i64;
-        assert_eq!(
-            runtime_activity_age_minutes(100 * minute, 465 * minute),
-            Some(365)
-        );
-        assert_eq!(runtime_activity_age_minutes(0, 465 * minute), None);
-        assert_eq!(
-            runtime_activity_age_minutes(465 * minute, 465 * minute),
-            Some(0)
-        );
-    }
-
-    #[test]
-    fn idle_kill_guard_uses_runtime_output_age_not_turn_age() {
-        let minute = 60_000_000_000i64;
-        let now = 1_000 * minute;
-        let old_db_last_seen = 10 * minute;
-        let recent_runtime_output = now - 5 * minute;
-        let stale_runtime_output = now - 400 * minute;
-
-        assert!(should_skip_idle_kill_for_live_runtime_activity(
-            old_db_last_seen,
-            recent_runtime_output,
-            now,
-            Some(360),
-        ));
-        assert!(!should_skip_idle_kill_for_live_runtime_activity(
-            old_db_last_seen,
-            stale_runtime_output,
-            now,
-            Some(360),
-        ));
-        assert!(!should_skip_idle_kill_for_live_runtime_activity(
-            recent_runtime_output,
-            recent_runtime_output,
-            now,
-            Some(360),
-        ));
-        assert!(!should_skip_idle_kill_for_live_runtime_activity(
-            old_db_last_seen,
-            0,
-            now,
-            Some(360),
-        ));
-    }
-
-    fn rfc3339_at(unix_nanos: i64) -> String {
-        chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(unix_nanos)
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-    }
-
-    fn millis_floor(unix_nanos: i64) -> i64 {
-        unix_nanos / 1_000_000 * 1_000_000
-    }
-
-    fn claude_record(kind: &str, body: &str, unix_nanos: i64) -> String {
-        format!(
-            "{{\"type\":\"{kind}\",{body},\"timestamp\":\"{}\"}}",
-            rfc3339_at(unix_nanos)
-        )
-    }
-
-    fn bind_claude_tui_transcript(
-        tmux: &str,
-        dir: &std::path::Path,
-        records: &[String],
-    ) -> std::path::PathBuf {
-        let transcript = dir.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
-        std::fs::write(&transcript, records.join("\n") + "\n").expect("write transcript");
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            tmux,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: transcript.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(uuid::Uuid::new_v4().to_string()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
-        );
-        transcript
-    }
-
-    const USER_HI: &str = "\"message\":{\"role\":\"user\",\"content\":\"hi\"}";
-    const ASSISTANT_TEXT: &str =
-        "\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}";
-    const ASSISTANT_TOOL_USE: &str = "\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}";
-    const TURN_DURATION: &str = "\"subtype\":\"turn_duration\",\"durationMs\":1";
-
-    /// Claude's hourly transcript rewrite and a respawn `.generation` marker refresh mtimes
-    /// without a new conversation record; the guard must not read that as activity.
-    #[test]
-    fn idle_kill_guard_ignores_marker_and_transcript_touch_without_provider_records() {
-        let _env_lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let root = tempfile::tempdir().expect("isolated root");
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let minute = 60_000_000_000i64;
-        let now = super::now_unix_nanos();
-        let last_output = now - 15 * 60 * minute;
-        let last_seen = now - 14 * 60 * minute;
-        let tmux = format!("AgentDesk-claude-runtime-{}", uuid::Uuid::new_v4());
-        let dir = tempfile::tempdir().expect("tempdir");
-        let transcript = bind_claude_tui_transcript(
-            &tmux,
-            dir.path(),
-            &[
-                claude_record("user", USER_HI, last_output - minute),
-                claude_record("assistant", ASSISTANT_TEXT, last_output - minute / 2),
-                claude_record("system", TURN_DURATION, last_output),
-                "{\"type\":\"cost-state\",\"totalCostUSD\":1.0}".to_string(),
-            ],
-        );
-        let touched = filetime::FileTime::from_unix_time(now / 1_000_000_000, 0);
-        filetime::set_file_mtime(&transcript, touched).expect("touch transcript");
-        let generation = std::path::PathBuf::from(
-            crate::services::session_host::session_temp_path(&tmux, "generation"),
-        );
-        std::fs::create_dir_all(generation.parent().expect("marker parent")).expect("marker dir");
-        std::fs::write(&generation, "7").expect("write generation marker");
-
-        let evidence = provider_output_evidence(&tmux);
-
-        assert_eq!(evidence.output_unix_nanos, millis_floor(last_output));
-        assert!(!evidence.turn_open);
-        assert_eq!(
-            idle_kill_skip_decision(last_seen, evidence, now, Some(360)),
-            None
-        );
-        // The mtime clock still reads the touch and the marker as activity.
-        assert!(latest_runtime_activity_unix_nanos(&tmux) > last_seen);
-        assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux));
-    }
-
-    /// A recent closed turn behind an old mtime is still protected, and an open turn
-    /// (assistant `tool_use` without its result) is protected past the idle threshold.
-    #[test]
-    fn idle_kill_guard_protects_recent_provider_output_and_open_turn() {
-        let _env_lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let root = tempfile::tempdir().expect("isolated root");
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let minute = 60_000_000_000i64;
-        let now = super::now_unix_nanos();
-        let last_seen = now - 14 * 60 * minute;
-        let stale_mtime = filetime::FileTime::from_unix_time(1_700_000_000, 0);
-        let dir = tempfile::tempdir().expect("tempdir");
-
-        let tmux_recent = format!("AgentDesk-claude-runtime-{}", uuid::Uuid::new_v4());
-        let recent = bind_claude_tui_transcript(
-            &tmux_recent,
-            dir.path(),
-            &[
-                claude_record("user", USER_HI, now - 6 * minute),
-                claude_record("assistant", ASSISTANT_TEXT, now - 5 * minute - minute / 2),
-                claude_record("system", TURN_DURATION, now - 5 * minute),
-            ],
-        );
-        filetime::set_file_mtime(&recent, stale_mtime).expect("stale mtime");
-        let evidence = provider_output_evidence(&tmux_recent);
-        assert_eq!(evidence.output_unix_nanos, millis_floor(now - 5 * minute));
-        assert!(!evidence.turn_open);
-        assert_eq!(
-            idle_kill_skip_decision(last_seen, evidence, now, Some(360)),
-            Some("skip_live_output")
-        );
-
-        let tmux_open = format!("AgentDesk-claude-runtime-{}", uuid::Uuid::new_v4());
-        let open = bind_claude_tui_transcript(
-            &tmux_open,
-            dir.path(),
-            &[
-                claude_record("user", USER_HI, now - 401 * minute),
-                claude_record("assistant", ASSISTANT_TOOL_USE, now - 400 * minute),
-            ],
-        );
-        filetime::set_file_mtime(&open, stale_mtime).expect("stale mtime");
-        let evidence = provider_output_evidence(&tmux_open);
-        assert_eq!(evidence.output_unix_nanos, millis_floor(now - 400 * minute));
-        assert!(evidence.turn_open);
-        assert_eq!(
-            idle_kill_skip_decision(last_seen, evidence, now, Some(360)),
-            Some("skip_open_turn")
-        );
-
-        assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_recent));
-        assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_open));
-    }
-
-    /// A legacy relay carries no record timestamps; a wrapper sentinel appended after an
-    /// old result moves only the mtime, which is not output. A stamped result still is.
-    #[test]
-    fn idle_kill_guard_treats_unstamped_relay_with_meta_sentinel_as_no_output() {
-        let _env_lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let root = tempfile::tempdir().expect("isolated root");
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let minute = 60_000_000_000i64;
-        let now = super::now_unix_nanos();
-        let last_seen = now - 14 * 60 * minute;
-        let tmux = format!("AgentDesk-claude-relay-{}", uuid::Uuid::new_v4());
-        let relay = std::path::PathBuf::from(crate::services::session_host::session_temp_path(
-            &tmux, "jsonl",
-        ));
-        std::fs::create_dir_all(relay.parent().expect("relay parent")).expect("relay dir");
-        std::fs::write(
-            &relay,
-            format!(
-                concat!(
-                    "{{\"type\":\"result\",\"subtype\":\"success\"}}\n",
-                    "{{\"type\":\"ready_for_input\",\"provider\":\"claude\",\"ts\":\"{}\"}}\n",
-                ),
-                chrono::Utc::now().to_rfc3339()
-            ),
-        )
-        .expect("write relay");
-        assert!(mtime_nanos(&relay) > last_seen);
-
-        let evidence = provider_output_evidence(&tmux);
-
-        assert_eq!(evidence.output_unix_nanos, 0);
-        assert!(!evidence.turn_open);
-        assert_eq!(
-            idle_kill_skip_decision(last_seen, evidence, now, Some(360)),
-            None
-        );
-
-        std::fs::write(
-            &relay,
-            claude_record("result", "\"subtype\":\"success\"", now - 5 * minute) + "\n",
-        )
-        .expect("write stamped relay");
-        let evidence = provider_output_evidence(&tmux);
-        assert_eq!(evidence.output_unix_nanos, millis_floor(now - 5 * minute));
-        assert_eq!(
-            idle_kill_skip_decision(last_seen, evidence, now, Some(360)),
-            Some("skip_live_output")
-        );
-    }
-
-    fn codex_event(payload: &str, unix_nanos: i64) -> String {
-        format!(
-            "{{\"timestamp\":\"{}\",\"type\":\"event_msg\",\"payload\":{payload}}}",
-            rfc3339_at(unix_nanos)
-        )
-    }
-
-    /// Codex settings/token records after a completed turn are housekeeping with fresh
-    /// timestamps; the turn observer skips them and so must the output clock.
-    #[test]
-    fn idle_kill_guard_ignores_codex_housekeeping_records() {
-        let _env_lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let root = tempfile::tempdir().expect("isolated root");
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let minute = 60_000_000_000i64;
-        let now = super::now_unix_nanos();
-        let last_output = now - 15 * 60 * minute;
-        let last_seen = now - 14 * 60 * minute;
-        let tmux = format!("AgentDesk-codex-runtime-{}", uuid::Uuid::new_v4());
-        let dir = tempfile::tempdir().expect("tempdir");
-        let rollout = dir.path().join("rollout.jsonl");
-        let records = [
-            format!(
-                "{{\"timestamp\":\"{}\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"s1\"}}}}",
-                rfc3339_at(last_output - 60 * minute)
-            ),
-            codex_event(
-                "{\"type\":\"task_started\",\"turn_id\":\"t1\"}",
-                last_output - minute,
-            ),
-            codex_event(
-                "{\"type\":\"task_complete\",\"turn_id\":\"t1\"}",
-                last_output,
-            ),
-            codex_event("{\"type\":\"thread_settings_applied\"}", now - minute),
-            codex_event("{\"type\":\"token_count\"}", now),
-        ];
-        std::fs::write(&rollout, records.join("\n") + "\n").expect("write rollout");
-        crate::services::codex_tui::session::write_codex_tui_rollout_marker(
-            &tmux,
-            &rollout,
-            Some("session-housekeeping"),
-        )
-        .expect("write marker");
-
-        let evidence = provider_output_evidence(&tmux);
-
-        assert_eq!(evidence.output_unix_nanos, millis_floor(last_output));
-        assert!(!evidence.turn_open);
-        assert_eq!(
-            idle_kill_skip_decision(last_seen, evidence, now, Some(360)),
-            None
-        );
-
-        let recent = codex_event(
-            "{\"type\":\"task_complete\",\"turn_id\":\"t2\"}",
-            now - 5 * minute,
-        );
-        std::fs::write(&rollout, records.join("\n") + "\n" + &recent + "\n").expect("append");
-        let evidence = provider_output_evidence(&tmux);
-        assert_eq!(evidence.output_unix_nanos, millis_floor(now - 5 * minute));
-        assert_eq!(
-            idle_kill_skip_decision(last_seen, evidence, now, Some(360)),
-            Some("skip_live_output")
-        );
-    }
-
-    #[test]
-    fn idle_cleanup_reason_does_not_kill_active_dispatch_tmux() {
-        assert!(should_skip_idle_cleanup_for_active_dispatch(
-            Some("dispatch-123"),
-            "idle 24시간 초과 — 자동 정리",
-        ));
-        assert!(!should_skip_idle_cleanup_for_active_dispatch(
-            Some("dispatch-123"),
-            "operator requested tmux reset",
-        ));
-        assert!(!should_skip_idle_cleanup_for_active_dispatch(
-            None,
-            "idle 24시간 초과 — 자동 정리",
-        ));
     }
 
     #[test]
@@ -1024,7 +452,7 @@ mod kill_tmux_resume_tests {
         );
 
         assert_eq!(
-            selected_provider_resume_selector_with_claude_home(&ids, Some(claude_home.path())),
+            selected_provider_session(Some("claude"), &ids, Some(claude_home.path())),
             Some(cached_session_id.as_str()),
             "recent raw mtime alone is not growth evidence"
         );
@@ -1037,7 +465,7 @@ mod kill_tmux_resume_tests {
         .expect("refresh raw mtime");
 
         assert_eq!(
-            selected_provider_resume_selector_with_claude_home(&ids, Some(claude_home.path())),
+            selected_provider_session(Some("claude"), &ids, Some(claude_home.path())),
             Some(raw_session_id.as_str()),
             "the second raw sample with a larger length is required before flipping"
         );
@@ -1088,7 +516,7 @@ mod kill_tmux_resume_tests {
         );
 
         assert_eq!(
-            selected_provider_resume_selector_with_claude_home(&ids, Some(claude_home.path())),
+            selected_provider_session(Some("claude"), &ids, Some(claude_home.path())),
             Some(raw_session_id.as_str()),
             "a persisted raw length watermark below the current length is durable growth evidence"
         );
@@ -1140,7 +568,7 @@ mod kill_tmux_resume_tests {
         );
 
         assert_eq!(
-            selected_provider_resume_selector_with_claude_home(&ids, Some(claude_home.path())),
+            selected_provider_session(Some("claude"), &ids, Some(claude_home.path())),
             Some(cached_session_id.as_str()),
             "an equal persisted watermark means the raw transcript has not grown"
         );
@@ -1193,73 +621,9 @@ mod kill_tmux_resume_tests {
         ids.raw_provider_transcript_watermark_session_id = Some(stale_watermark_session_id);
 
         assert_eq!(
-            selected_provider_resume_selector_with_claude_home(&ids, Some(claude_home.path())),
+            selected_provider_session(Some("claude"), &ids, Some(claude_home.path())),
             Some(cached_session_id.as_str()),
             "watermark and sticky growth proof belong only to their recorded raw id"
         );
-    }
-
-    #[test]
-    fn claude_resumable_requires_existing_transcript_for_selected_selector() {
-        let _selector_guard = selector_observation_test_lock();
-        let cwd = tempfile::tempdir().expect("cwd tempdir");
-        let claude_home = tempfile::tempdir().expect("claude home tempdir");
-        let session_id = uuid::Uuid::new_v4().to_string();
-        let transcript_path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-            cwd.path(),
-            &session_id,
-            Some(claude_home.path()),
-        )
-        .expect("transcript path");
-
-        std::fs::create_dir_all(transcript_path.parent().expect("transcript parent"))
-            .expect("create transcript parent");
-        std::fs::write(&transcript_path, b"{}\n").expect("write transcript");
-
-        let ids = ids(Some(&session_id), None, Some(cwd.path()), None, false);
-        assert!(provider_resume_selector_is_effective_with_claude_home(
-            Some("claude"),
-            &ids,
-            Some(claude_home.path()),
-        ));
-    }
-
-    #[test]
-    fn claude_resumable_rejects_missing_transcript_or_cwd() {
-        let _selector_guard = selector_observation_test_lock();
-        let cwd = tempfile::tempdir().expect("cwd tempdir");
-        let claude_home = tempfile::tempdir().expect("claude home tempdir");
-        let session_id = uuid::Uuid::new_v4().to_string();
-
-        let missing_transcript = ids(Some(&session_id), None, Some(cwd.path()), None, false);
-        assert!(!provider_resume_selector_is_effective_with_claude_home(
-            Some("claude"),
-            &missing_transcript,
-            Some(claude_home.path()),
-        ));
-
-        let missing_cwd = ids(Some(&session_id), None, None, None, false);
-        assert!(!provider_resume_selector_is_effective_with_claude_home(
-            Some("claude"),
-            &missing_cwd,
-            Some(claude_home.path()),
-        ));
-    }
-
-    #[test]
-    fn non_claude_resumable_uses_existing_selector_presence_contract() {
-        let codex_ids = ids(None, Some("codex-selector"), None, None, false);
-        assert!(provider_resume_selector_is_effective_with_claude_home(
-            Some("codex"),
-            &codex_ids,
-            None,
-        ));
-
-        let no_selector = ids(None, Some("   "), None, None, false);
-        assert!(!provider_resume_selector_is_effective_with_claude_home(
-            Some("codex"),
-            &no_selector,
-            None,
-        ));
     }
 }

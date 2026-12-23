@@ -65,7 +65,7 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
                 channel,
                 decision.injected_class,
             );
-            let returned = tokio::time::timeout(
+            tokio::time::timeout(
                 Duration::from_secs(5),
                 synthetic_start_wiring::post_passive_prompt_notice(
                     &shared,
@@ -77,7 +77,6 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
             )
             .await
             .expect("passive notice path finishes");
-            assert!(returned.is_none());
             api.take().len()
         }
     };
@@ -165,7 +164,7 @@ async fn a_scheduled_fire_is_announced_by_the_hook_path_only_until_the_writer_ta
                 channel,
                 decision.injected_class,
             );
-            let returned = tokio::time::timeout(
+            tokio::time::timeout(
                 Duration::from_secs(5),
                 synthetic_start_wiring::post_passive_prompt_notice(
                     &shared,
@@ -177,7 +176,6 @@ async fn a_scheduled_fire_is_announced_by_the_hook_path_only_until_the_writer_ta
             )
             .await
             .expect("passive notice path finishes");
-            assert!(returned.is_none());
             api.take()
         }
     };

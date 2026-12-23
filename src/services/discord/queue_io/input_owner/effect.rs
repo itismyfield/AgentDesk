@@ -6,7 +6,6 @@ use std::sync::Arc;
 use super::cold::{ColdFailure, NativeOwner, observe};
 use super::refusal::{Attempt, Cause, Failure, NoKey};
 
-use crate::services::claude_tui::busy_inject;
 use crate::services::claude_tui::host_input::busy::BusyWait as Wait;
 use crate::services::claude_tui::owner_input;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, SeedStopAuthority};
@@ -102,8 +101,7 @@ pub(super) async fn run_with_owner(
             None
         };
         let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
-        let readiness_held = proof.cold_pane_held()
-            || matches!(&completion, Completion::ReadinessHeld(_))
+        let readiness_held = matches!(&completion, Completion::ReadinessHeld(_))
             || (pre_key_hold
                 && match &completion {
                     Completion::Refused(_) => true,
@@ -201,31 +199,6 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(value: serde_json::Value) ->
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
-/// Leaves a read of the Claude pane that refused under a screen Enter may not submit on, so its
-/// recovery wakes the drive.
-fn arm_screen(channel: u64, pane: busy_inject::BusyTarget) {
-    super::held_watch::arm(
-        channel,
-        Box::new(move || busy_inject::screen_submits(&pane)),
-    );
-}
-
-/// Leaves `clear`, a read of the refusal's own cause, with the held watch: its first clear look after
-/// the hold wakes the drive once, even when the cause had cleared before, and a lost pane ends it.
-pub(super) fn arm_cause(
-    channel: u64,
-    pane: busy_inject::BusyTarget,
-    clear: impl FnMut() -> bool + Send + 'static,
-) {
-    let probe = crate::services::claude_tui::host_input::busy::cause(pane, clear);
-    super::held_watch::arm(channel, probe);
-}
-
-/// Whether tmux loads a buffer for `pane` again; the probe's buffer is deleted and nothing pasted.
-pub(super) fn loads(pane: busy_inject::BusyTarget) -> impl FnMut() -> bool + Send + 'static {
-    crate::services::claude_tui::host_input::busy::loads(pane)
-}
-
 /// A hold waits at the front for the look that clears it; one no look clears is retained with
 /// its resend ask, or refused for good when its readiness windows ended without evidence.
 fn preparation_detail(
@@ -257,36 +230,6 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold, herdr: bool)
     }
 }
 
-pub fn idle_claude(
-    pane: busy_inject::BusyTarget,
-    session: String,
-    channel: u64,
-    receipt: Arc<crate::services::provider::CancelToken>,
-) -> Leaf {
-    use crate::services::claude_tui::guarded_outcome::SubmissionError;
-    Box::new(move |frame| {
-        crate::services::claude_tui::guarded_outcome::with_receipt_sink(Some(&receipt), || {
-            let sent = crate::services::claude_tui::input::send_warm_followup_owned(
-                &session, &frame, None,
-            );
-            // A stop that took the writer's gate first left no key and nothing to send again.
-            if sent.is_err() && receipt.native_stop.receipt_sink().stopped_before_key() {
-                owner_input::stop_took_gate();
-                return Ok(Completion::WriteUncertain("stopped_before_key".into()));
-            }
-            match sent {
-                Ok(()) => Ok(Completion::Submitted),
-                Err(SubmissionError::Held(hold)) if hold.modal => {
-                    arm_screen(channel, pane.clone());
-                    Ok(Completion::Held(NoKey::new(Cause::Modal, MODAL)))
-                }
-                Err(SubmissionError::Held(hold)) => Ok(held(&hold, false)),
-                Err(error) => Ok(Completion::WriteUncertain(format!("{error:?}"))),
-            }
-        })
-    })
-}
-
 /// The first prompt a driver handed over, mapped as the cold submit ends; a Herdr pane's physical
 /// writer is bound before the owner's first ready, so no fallback key is ever pinned.
 pub fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Leaf {
@@ -304,67 +247,6 @@ pub fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Le
     })
 }
 
-/// The first prompt of a Claude tmux execution the launch just created; `ticket` keeps what the
-/// provider's observer reads next.
-#[cfg(any(test, feature = "test-support"))]
-pub fn cold_claude(
-    session: String,
-    transcript: String,
-    offset: u64,
-    ticket: Arc<std::sync::Mutex<Option<crate::services::claude::first_input::Submitted>>>,
-) -> Leaf {
-    use crate::services::claude::first_input::submit_created;
-    created(
-        Box::new(move |frame| {
-            let submitted = submit_created(&transcript, offset, &session, &frame)?;
-            *ticket.lock().unwrap_or_else(|e| e.into_inner()) = Some(submitted);
-            Ok(())
-        }),
-        None,
-    )
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn cold_claude_fixture(
-    fixture: &crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture,
-    name: &str,
-    channel: u64,
-    frame: &str,
-) -> (serde_json::Value, std::path::PathBuf) {
-    use crate::services::claude_tui::input::submission::tests::{frame_renderer, screen};
-    frame_renderer(
-        fixture,
-        name,
-        frame,
-        &screen(""),
-        &screen(frame),
-        &screen(""),
-    );
-    let target = publish_cold_execution(name, channel);
-    let transcript = fixture.root.path().join(format!("{name}.jsonl"));
-    crate::services::claude_tui::readiness::test_support::pre_source(name, &transcript);
-    (target, transcript)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn publish_cold_execution(name: &str, channel: u64) -> serde_json::Value {
-    use serde_json::json;
-    let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let root = crate::services::session_host::current_tmux_owner_marker();
-    let context = json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),
-        "execution_nonce":nonce,"tmux_session":name,"channel_id":channel,
-        "owner_runtime_root":root,"host":"owner-cold-test","expected_native_session_id":null,
-        "launch_mode":"fresh","provider_root":null});
-    crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
-        serde_json::from_value(context).unwrap(),
-    )
-    .unwrap();
-    let marker = crate::services::session_host::session_temp_path(name, "spawn_nonce");
-    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-    std::fs::write(marker, &nonce).unwrap();
-    json!({"host":"tmux","owner":name,"root":root,"execution_nonce":nonce})
-}
-
 mod claude;
 mod codex;
 #[cfg(test)]
@@ -373,7 +255,7 @@ mod herdr;
 #[cfg(any(test, feature = "test-support"))]
 pub use claude::pause_capture as pause_claude_capture;
 pub use claude::{BusyClaude, ProbeGuard};
-pub use codex::{BusyCodex, BusyCodexHerdr, CodexInput, idle_codex};
+pub use codex::{BusyCodexHerdr, CodexInput};
 
 #[cfg(test)]
 #[path = "effect_tests.rs"]

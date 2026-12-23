@@ -93,7 +93,7 @@ and duplicate notifications cannot release another closing pin or create another
 | `inflight.rs:578` | Policy API `remove_inflight_row_for_policy_op`; public JS `src/engine/ops/exec_ops.rs:323–389` |
 | `inflight/circuit_removal.rs` `delete` | Checked delete with circuit handoff |
 | `inflight/rebind_reap.rs:311` | Abandoned rebind reap |
-| `inflight/rebind_reap.rs:387` | Other-provider abandoned rebind reap |
+| `inflight/rebind_reap.rs` | Other-provider abandoned rebind reap |
 | `inflight/removal.rs` | Existing stale-generation invalidation |
 | `inflight/removal/boot_reaper.rs:218` | Locked boot verdict for stale/provider-mismatch/malformed rows |
 | `inflight/clear_store/mod.rs:79` | Ordinary receipt-protected clear |

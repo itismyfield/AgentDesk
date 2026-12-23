@@ -2,7 +2,7 @@
 
 use super::REASON;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-use crate::services::claude::{fresh_notice, tui_session_launch::ResumePane};
+use crate::services::claude::fresh_notice;
 use crate::services::discord::prompt_builder::{DispatchProfile, load_channel_recent_context};
 use crate::services::discord::router::message_handler::intake_turn::session_preparation as prep;
 use crate::services::provider::ProviderKind::{self, Claude, Codex};
@@ -113,7 +113,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         let hosts =
             || crate::config::session_hosts::force_for_test(Some("node"), &[(PARENT, "node")]);
         let _hosts = herdr.then(hosts);
-        let transcript = write_history(root.path(), id, history);
+        write_history(root.path(), id, history);
         assert_eq!(claude_thread::launch_policy(id).is_some(), child, "{name}");
         crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "t").await;
         let stored = || Some(NATIVE.to_string());
@@ -174,10 +174,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         };
         assert_eq!(recent.await.unwrap().audit_reason, gate, "{name}");
         if fresh {
-            crate::services::discord::terminal_delivery_custody::install_dl_ports_for_tests();
-            let cold = ResumePane::Cold;
-            let refused = claude_thread::reserve_resume(id, TMUX, NATIVE, &transcript, cold);
-            assert!(refused.unwrap_err().contains("has no verified binding"));
+            assert!(claude_thread::cold_resume_unverified(id, NATIVE));
         }
         let notices = fresh_notice::posted_for_tests(NATIVE);
         assert_eq!(
@@ -352,7 +349,6 @@ fn restore_and_expiry_keep_colliding_channels_and_bindings_separate_pg() {
     let host = crate::config::test_env::pin_runtime_host_with_lock(lock);
     let cwd = host.root.path();
     let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", cwd);
-    let _tmux = crate::services::provider_teardown::test_support::FakeTmux::install("-");
     bindings::run_serial_test(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -462,6 +458,7 @@ fn restore_and_expiry_keep_colliding_channels_and_bindings_separate_pg() {
                 &provider,
                 channel,
                 ExpiryTarget {
+                    mode: crate::services::turn_host::ExecutionMode::Interactive,
                     cwd: cwd.to_str().unwrap(),
                     key: Some(&key),
                     logical: Some(&logical),

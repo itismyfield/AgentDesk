@@ -1,41 +1,8 @@
-//! The inflight row as runtime replay, follow-up retries, Codex absence checks and engine
-//! probes reach it, without naming this store.
-
-use super::{InflightTurnIdentity, InflightTurnState};
+use super::InflightTurnState;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
-use crate::services::discord::codex_absence::row::{self, CodexRow, TurnIdentity};
 use crate::services::discord::replay_policy::row::ReplayRow;
 use crate::services::provider::ProviderKind;
-
-/// Installs the read-only Codex row load before any command can reach an absence check.
-pub fn install_codex_absence_reader() {
-    row::install(read_codex_row, crate::services::tui_o::cutover::owns_output);
-}
-
-fn read_codex_row(channel: u64) -> Result<Option<CodexRow>, String> {
-    let row = super::load_inflight_state_read_only_result(&ProviderKind::Codex, channel)?;
-    Ok(row.map(|state| {
-        let InflightTurnIdentity {
-            user_msg_id,
-            started_at,
-            tmux_session_name,
-            turn_start_offset,
-        } = InflightTurnIdentity::from_state(&state);
-        CodexRow {
-            provider: state.provider,
-            channel_id: state.channel_id,
-            request_owner_user_id: state.request_owner_user_id,
-            turn_nonce: state.turn_nonce,
-            identity: TurnIdentity {
-                user_msg_id,
-                started_at,
-                tmux_session_name,
-                turn_start_offset,
-            },
-        }
-    }))
-}
 
 impl ReplayRow for InflightTurnState {
     fn provider(&self) -> &str {

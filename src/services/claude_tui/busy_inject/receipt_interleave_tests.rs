@@ -1,4 +1,7 @@
-use super::frame;
+use super::{frame, transcript_submission};
+use std::{fs, io::Write};
+
+const NONCE: &str = "abcd1234";
 
 #[test]
 fn human_frames_match_transcript_line_breaks() {
@@ -43,4 +46,119 @@ fn human_frames_match_transcript_line_breaks() {
             }
         }
     }
+}
+
+fn real(mut record: serde_json::Value) -> String {
+    record["sessionId"] = "6245-session".into();
+    record["timestamp"] = "2026-10-06T00:00:00.000Z".into();
+    record.to_string()
+}
+
+fn enqueue_record(content: &str) -> String {
+    real(serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": content}))
+        + "\n"
+}
+
+#[test]
+fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let expected = frame("iMessage", "200", "ann", NONCE, "첫 줄\n둘째 줄");
+    let directory = tempfile::tempdir().unwrap();
+    let transcript = directory.path().join("native.jsonl");
+    fs::write(&transcript, "").unwrap();
+    let path = &transcript;
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(enqueue_record(&expected).as_bytes())
+        .unwrap();
+    let offset = fs::metadata(path).unwrap().len();
+    let session = format!("scanner-{}", uuid::Uuid::new_v4());
+    crate::services::tui_input::human_frame::history::register(
+        ("claude", &session, NONCE, "200"),
+        path,
+        offset,
+        &expected,
+    )
+    .unwrap();
+    for record in [
+        serde_json::json!({"type": "assistant", "message": {"content": expected}}),
+        serde_json::json!({"type": "user", "isMeta": true, "message": {"content": expected}}),
+        serde_json::json!({"type": "user", "isSidechain": true, "message": {"content": expected}}),
+        serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": expected}]}}),
+        serde_json::json!({"type": "queue-operation", "operation": "remove", "content": expected}),
+        serde_json::json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "bash", "prompt": expected}}),
+        serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": frame("iMessage", "200", "ann", "ffff0000", "are you there?")}),
+    ] {
+        writeln!(file, "{}", real(record.clone())).unwrap();
+        assert_eq!(
+            transcript_submission(path, offset, NONCE, &expected),
+            None,
+            "this record cannot acknowledge or contaminate a prompt: {record}"
+        );
+    }
+    write!(file, "{}", enqueue_record(&expected).trim_end_matches('\n')).unwrap();
+    assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
+    writeln!(file).unwrap();
+    assert_eq!(
+        transcript_submission(path, offset, NONCE, &expected),
+        Some(true)
+    );
+    assert_eq!(
+        transcript_submission(
+            path,
+            fs::metadata(path).unwrap().len() + 1,
+            NONCE,
+            &expected
+        ),
+        None
+    );
+    let split_offset = fs::metadata(path).unwrap().len();
+    let blocks: Vec<_> = expected
+        .lines()
+        .map(|text| serde_json::json!({"type": "text", "text": text}))
+        .collect();
+    assert!(blocks.len() > 1);
+    writeln!(
+        file,
+        "{}",
+        real(serde_json::json!({"type": "user", "message": {"content": blocks}}))
+    )
+    .unwrap();
+    assert_eq!(
+        transcript_submission(path, split_offset, NONCE, &expected),
+        Some(true),
+        "a complete frame split across text blocks is an exact receipt"
+    );
+    assert_eq!(
+        transcript_submission(&directory.path().join("missing"), 0, NONCE, &expected),
+        None
+    );
+    let old = directory.path().join("old.jsonl");
+    fs::rename(path, &old).unwrap();
+    fs::copy(old, path).unwrap();
+    assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
+}
+
+#[test]
+fn the_current_frame_beside_an_image_is_its_own_mixed_receipt() {
+    use crate::services::tui_input::human_frame::history;
+    use serde_json::json;
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("native.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let session = format!("receipt-image-{}", uuid::Uuid::new_v4());
+    let text = frame("discord", "720205", "ann", "ca720281", "그림과 함께");
+    history::register(("claude", &session, "ca720281", "720205"), &path, 0, &text).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let content = json!([{"type": "text", "text": text},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}]);
+    let record = json!({"type": "user", "message": {"content": content}});
+    writeln!(file, "{record}").unwrap();
+    assert_eq!(
+        transcript_submission(&path, 0, "ca720281", &text),
+        Some(false)
+    );
 }

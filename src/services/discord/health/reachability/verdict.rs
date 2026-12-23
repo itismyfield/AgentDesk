@@ -85,8 +85,6 @@ pub(in crate::services::discord) enum ReachabilityUnknownReason {
     /// Two independently resolved coordinates name different files, or the
     /// file under an established cursor changed identity.
     TranscriptCoordinateDivergence,
-    /// The bounded per-tick read hit its cap; see
-    /// [`super::tail::TAIL_READ_CAP_BYTES`].
     ReadTruncated,
     /// The receipt store could not be read — a malformed ledger is
     /// `Unknown`, never `Unreachable` (4987 §-1.4 counterexample 7).

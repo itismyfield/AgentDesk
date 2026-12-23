@@ -49,15 +49,12 @@ CFG_SHIM_CONSUMERS = (
     "src/services/discord/turn_bridge/mod.rs",
     "src/services/discord/outbound/delivery_record.rs",
     "src/services/discord/router/message_handler.rs",
-    "src/services/discord/router/message_handler/watchdog.rs",
     "src/services/discord/router/intake_dispatch/tests.rs",
     "src/services/discord/runtime_bootstrap/recovery_flush.rs",
     "src/services/discord/turn_finalizer.rs",
-    "src/services/discord/destructive_cancel_gate.rs",
     "src/services/discord/placeholder_live_events/tests.rs",
     "src/services/discord/tui_prompt_relay/tests.rs",
     "src/services/discord/tui_prompt_relay/relay_ownership.rs",
-    "src/services/discord/tui_prompt_relay/synthetic_start/claim.rs",
 )
 UNREACHABLE_RUST_FILES = (
     ("src/services/discord/turn_finalizer/transcript_lines/provider_output_guard_tests.rs",
@@ -732,10 +729,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for selector in (
             "services::session_forwarding",
             "task_notification",
-            "services::discord::tmux::tmux_watcher::discrete_trigger_marker::tests",
             "inflight::terminal_delivery_evidence_loss::tests",
             "services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests",
-            "watcher_terminal_commit_identity_mismatch_skips_without_clobbering_newer_row",
             "identity_guarded_save_rejects_stale_write_against_newer_turn",
         ):
             self.assertIn(selector, selectors)
@@ -1104,7 +1099,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         cross_os_paths = paths_filter_definitions(workflow)["cross_os_rust"]
         owners = {
             "src/services/claude/**": "src/services/claude/tui_session_launch.rs",
-            "src/services/session_host/**": "src/services/session_host/tmux_host.rs",
+            "src/services/session_host/**": "src/services/session_host/herdr_registry.rs",
         }
         self.assertTrue(selects(cross_os_paths, "src/services/session_host.rs"))
         for selector, sample in owners.items():
@@ -1243,9 +1238,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
         setup = [step for step in mutation["steps"] if "uses" in step]
         self.assertEqual(setup[0], {"uses": action_pin(setup, "actions/checkout"), "with": {"persist-credentials": False}})
         self.assertEqual(setup[1]["with"]["toolchain"], "1.94.1")
-        self.assertEqual(mutation["strategy"], {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6]}})
+        self.assertEqual(mutation["strategy"], {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3]}})
         self.assertEqual(mutation["env"]["RELAY_AUTHORITY_MUTATION_SHARD_INDEX"], "${{ matrix.shard }}")
-        self.assertEqual(mutation["env"]["RELAY_AUTHORITY_MUTATION_SHARD_TOTAL"], "7")
+        self.assertEqual(mutation["env"]["RELAY_AUTHORITY_MUTATION_SHARD_TOTAL"], "4")
         self.assertRegex(
             job_block(workflow, "relay_authority_mutations"),
             r"(?m)^      - name: Require relay-authority mutations to be killed\n"

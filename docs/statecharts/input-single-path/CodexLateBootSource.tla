@@ -11,7 +11,7 @@ vars == <<phase, bound, watchers, ready, woken, queue, admitted>>
 Init == /\ phase = "boot" /\ bound = FALSE /\ watchers = 0 /\ ready = FALSE
         /\ woken = FALSE /\ queue = 1 /\ admitted = 0
 
-\* restore_retry.rs:7 restore_tmux_watchers -> restore.rs:17: the boot scan sees no source.
+\* The boot scan sees no source.
 BootScan == /\ phase = "boot" /\ phase' = "unbound"
             /\ UNCHANGED <<bound, watchers, ready, woken, queue, admitted>>
 

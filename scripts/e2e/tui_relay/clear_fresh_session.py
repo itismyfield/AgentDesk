@@ -19,13 +19,13 @@ AFTER_CLEAR_CAPTURE_INTERVAL_S = 0.25
 
 
 LOCAL_COMMAND_TAGS = ("<command-name>", "<command-message>", "<local-command-")
-CELLS = {"E-50": ["claude-tui", "claude-herdr"], "E-51": ["codex-tui", "codex-herdr"]}
+CELLS = {"E-50": ["claude-herdr"], "E-51": ["codex-herdr"]}
 ASSERTION_OPS = ("provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
                  "previous_session_reference")
 
 
 def plan(scenario, *, cell):
-    """Apply the YAML's explicit clear checks only to its named TUI/Herdr cells."""
+    """Apply the YAML's explicit clear checks only to its named cells."""
     profile = scenario.get("fresh_session_after_clear")
     if profile is None or scenario.get("_clear_fresh_session_planned"):
         return scenario

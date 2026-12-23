@@ -48,8 +48,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             notice: None,
             waiting: Waiting::default(),
             clock: (tokio::time::Instant::now(), chrono::Utc::now()),
-            scope_hold: None,
-            boot_previous_nonce: None,
         }
     }
 
