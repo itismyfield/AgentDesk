@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 37
-- Commands including nested subcommands: 66
+- Top-level commands: 38
+- Commands including nested subcommands: 67
 
 ## Global options
 
@@ -38,6 +38,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
 | [`agentdesk discord-sendfile`](#agentdesk-discord-sendfile) | Deprecated: send a file to a Discord channel | deprecated |
 | [`agentdesk discord-sendmessage`](#agentdesk-discord-sendmessage) | Deprecated: send a message to a Discord channel | deprecated |
+| [`agentdesk discord-sendcard`](#agentdesk-discord-sendcard) | Post a card in an opted-in channel |  |
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
 | [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
@@ -227,6 +228,19 @@ Usage: `agentdesk discord-sendmessage [OPTIONS]`
 | `--key <KEY>` | `String` |  | Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds) |
 
 > Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: command), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery.
+
+## `agentdesk discord-sendcard`
+
+Post a card in an opted-in channel
+
+Usage: `agentdesk discord-sendcard [OPTIONS] [CARD]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--channel <CHANNEL>` (required) | `u64` |  |  |
+| `--file <FILE>` | `std::path::PathBuf` |  |  |
+| `--stdin` | flag |  |  |
+| `[CARD]` | `String` |  | Inline card supplied with --json <CARD> |
 
 ## `agentdesk send`
 

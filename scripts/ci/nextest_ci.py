@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
 """Plan, preflight and audit time-weighted cargo-nextest workers for CI.
 
-  archive         one archive per Cargo call (root, then each upper test package); see nextest_archives.py
-  plan            nextest list JSON + archives -> plan.json and one config per worker (LPT by duration)
-  verify-archive  worker preflight: archive digest, checkout SHA, run and config must match the plan
-  audit           per-worker artifacts -> verdict JSON and Markdown summary; any gap is red
-  base-diff       compare a plan with the plan of a fixed comparison base SHA (or, with --baseline-sha, of an
-                  ancestor, adding the base sources' Linux losses); every lost test needs a
-                  matching scripts/ci/test-removal-justifications.txt row; stale rows only warn
-  required-gate, comparison-base, classify-worker   see nextest_required.py
-
-A missing or unreadable artifact fails the audit.
+Plan assigns tests by duration. Verify-archive checks the digest, SHA, run and config.
+Audit fails on missing or unreadable worker artifacts. Base-diff requires a justification
+for each lost test, including Linux source losses when comparing against an ancestor.
+See nextest_archives.py for archive and nextest_required.py for worker and gate commands.
 """
 
 import argparse

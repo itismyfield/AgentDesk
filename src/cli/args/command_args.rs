@@ -234,3 +234,26 @@ pub(crate) struct ActivityArgs {
     #[arg(long = "no-agentdesk")]
     pub(crate) no_agentdesk: bool,
 }
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub(crate) struct CardSource {
+    #[arg(long)]
+    pub(crate) file: Option<std::path::PathBuf>,
+    #[arg(long)]
+    pub(crate) stdin: bool,
+    #[arg(
+        value_name = "CARD",
+        requires = "json",
+        help = "Inline card supplied with --json <CARD>"
+    )]
+    pub(crate) inline: Option<String>,
+}
+
+#[derive(Args)]
+pub(crate) struct DiscordSendcardArgs {
+    #[arg(long)]
+    pub(crate) channel: u64,
+    #[command(flatten)]
+    pub(crate) source: CardSource,
+}

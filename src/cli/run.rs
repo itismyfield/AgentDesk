@@ -69,6 +69,7 @@ fn command_supports_json(command: &Commands) -> bool {
         // JSON emitters (always print structured JSON) + dual-mode commands
         // that honour a `--json` toggle.
         Commands::Send(_)
+        | Commands::DiscordSendcard(_)
         | Commands::SendToAgent(_)
         | Commands::Docs(_)
         | Commands::Guide(_)
@@ -196,6 +197,7 @@ pub(crate) fn execute(
             super::handle_discord_sendmessage(&message, channel, key.as_deref());
             Ok(())
         }
+        Commands::DiscordSendcard(args) => exit_for_cli(send_card(args)),
         Commands::Send(args) => exit_for_cli(send(args)),
         Commands::SendToAgent(args) => {
             let id = super::utils::encode_url_component(&args.to_agent_id);
@@ -523,4 +525,21 @@ mod exit_json_tests {
         assert!(!command_supports_json(&Commands::Deploy));
         assert!(!command_supports_json(&Commands::Init));
     }
+}
+
+fn send_card(args: super::args::DiscordSendcardArgs) -> Result<(), String> {
+    let source = args.source;
+    let input = if let Some(path) = source.file {
+        std::fs::read_to_string(path).map_err(|e| e.to_string())?
+    } else if source.stdin {
+        std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?
+    } else {
+        source.inline.ok_or("card required")?
+    };
+    let card: serde_json::Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
+    super::client::post_full(
+        "/api/discord/card",
+        serde_json::json!({"channel_id":args.channel.to_string(),"card":card}),
+        "discord-sendcard",
+    )
 }
