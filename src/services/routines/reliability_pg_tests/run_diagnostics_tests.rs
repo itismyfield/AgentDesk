@@ -74,6 +74,7 @@ async fn manual_run_history_records_processing_node_pg() {
         State(state.clone()),
         Path(routine.id.clone()),
         Default::default(),
+        None,
     )
     .await
     .unwrap();
@@ -340,6 +341,7 @@ async fn i8117_due_and_manual_store_without_diagnostic_wire_pg() {
                 axum::extract::State(state),
                 axum::extract::Path(routine.id.clone()),
                 Default::default(),
+                None,
             )
             .await
             .unwrap();

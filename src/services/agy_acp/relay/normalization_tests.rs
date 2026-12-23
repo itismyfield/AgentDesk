@@ -728,9 +728,15 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert!(open.responses.is_empty());
     assert_eq!(open.usage.as_ref().unwrap().used, 1);
     assert_eq!(open.model.as_ref().unwrap().name.as_deref(), Some("First"));
+    let steered = rpc::response(
+        &json!(3),
+        json!({"stopReason":"end_turn","usage":{
+        "inputTokens":20,"outputTokens":7,"totalTokens":27,"cachedReadTokens":3,"cachedWriteTokens":2}}),
+    );
     let turn = log.append(&[
         prompt(3),
-        done(3),
+        steered.clone(),
+        steered,
         chunk("agent_message_chunk", "after usage"),
         update(json!({"sessionUpdate":"config_option_update","configOptions":options("two")})),
         update(json!({"sessionUpdate":"usage_update","used":24,"size":100,
@@ -750,6 +756,9 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     ]);
     assert_eq!(turn.body, "after usage");
     assert_eq!(turn.responses.len(), 2);
+    let stats = turn.token_usage().unwrap();
+    assert_eq!((stats.input_tokens, stats.output_tokens), (19, 12));
+    assert_eq!((stats.cache_read_tokens, stats.cache_create_tokens), (3, 2));
     assert_eq!(turn.model.as_ref().unwrap().id, "two");
     let context = turn.usage.as_ref().unwrap();
     assert_eq!((context.used, context.size), (24, 100));
@@ -764,6 +773,7 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert!(next.usage.is_none());
     assert_eq!(next.responses.len(), 1);
     assert!(next.responses[&2].1.is_none());
+    assert_eq!(next.token_usage(), None);
     assert_eq!(next.model.as_ref().unwrap().id, "two");
 }
 

@@ -116,10 +116,10 @@ class LiveShapedDiscord:
             self._post(marker, author=self.provider_bot)
             self._post(f"🆕 새 세션 시작\n\n{marker}", author=self.provider_bot)
         elif marker.endswith(":AFTER_CLEAR]") and self.secret:
-            # The restored context lets the new session recall the secret; that is allowed now.
             self._post(f"{marker}\n{self.secret}", author=self.answer_author)
+            self._post(sessions.first_summary(self.after_clear), author=self.provider_bot)
         else:
-            self._post(marker, author=self.answer_author)
+            self._post(sessions.answer(marker, self.secret, self.after_clear), author=self.answer_author)
         return sent
 
     def write_first_prompt(self, prompt):
@@ -293,7 +293,6 @@ class TurnSmokeFromCollectedEvidence(unittest.TestCase):
         self.assertNotIn("body not delivered", detail)
 
     def test_claude_body_withheld_after_clear_fails_with_zero_deliveries(self):
-        # Claude live record: after !clear only the completion chrome reached Discord.
         result = run_live_shaped("E-50", "claude-tui", after_clear="withhold")
 
         self.assertEqual(result["status"], "fail")
@@ -1426,13 +1425,13 @@ class ScenarioPlanTests(unittest.TestCase):
         path = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml"
         self.scenario = yaml.safe_load(path.read_text())
 
-    def test_each_target_cell_adds_four_explicit_assertions_and_two_captures(self):
+    def test_each_target_cell_adds_six_explicit_assertions_and_two_captures(self):
         for cell in ("claude-tui", "claude-herdr"):
             with self.subTest(cell=cell):
                 planned = clear_fresh_session.plan(self.scenario, cell=cell)
                 driver.validate_scenario_schema(planned)
-                self.assertEqual(len(planned["assertions"]), len(self.scenario["assertions"]) + 4)
-                self.assertEqual(planned["assertions"][-4:], self.scenario["fresh_session_after_clear"]["assertions"])
+                self.assertEqual(len(planned["assertions"]), len(self.scenario["assertions"]) + 6)
+                self.assertEqual(planned["assertions"][-6:], self.scenario["fresh_session_after_clear"]["assertions"])
                 self.assertEqual(sum(clear_fresh_session.owns(step) for step in planned["steps"]), 2)
 
     def test_secret_is_private_to_pre_clear_input(self):
@@ -1449,8 +1448,9 @@ class ScenarioPlanTests(unittest.TestCase):
         steps = planned["steps"]
         clear = next(i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").strip() == "!clear")
         self.assertEqual(steps[clear - 1], {"capture_provider_session": {"label": "before_clear"}})
-        self.assertEqual(steps[-1], {"capture_provider_session": {"label": "after_clear"}})
-        self.assertEqual(steps[-2]["wait_for_discord_text"], "[E2E:E50:{run_id}:AFTER_CLEAR]")
+        self.assertEqual(steps[-1]["wait_for_discord_text"], "[E2E:E50:{run_id}:RECALL]")
+        self.assertEqual(steps[-3], {"capture_provider_session": {"label": "after_clear"}})
+        self.assertEqual(steps[-4]["wait_for_discord_text"], "[E2E:E50:{run_id}:AFTER_CLEAR]")
         self.assertEqual(clear_fresh_session.plan(planned, cell="claude-tui"), planned)
 
     def test_clear_plan_rejects_a_message_with_trailing_words(self):
@@ -1489,7 +1489,7 @@ class DriverIntegrationTests(unittest.TestCase):
                 self.assertEqual(set(result["clear_provider_sessions"]), {"before_clear", "after_clear"})
                 checks = [next(iter(row["spec"])) for row in result["assertions"]
                           if "post_scenario_cell_idle" not in row["spec"]]
-                self.assertEqual(checks[-4:], list(clear_fresh_session.ASSERTION_OPS))
+                self.assertEqual(checks[-6:], list(clear_fresh_session.ASSERTION_OPS))
 
     def test_unchanged_native_id_fails_in_both_driver_paths(self):
         for cell in ("claude-tui", "claude-herdr"):
@@ -1503,13 +1503,13 @@ class DriverIntegrationTests(unittest.TestCase):
             for behavior, reason in (("resumed_history", "provider session was reused"),
                                      ("no_restore", "lacks the restored prior-conversation block"),
                                      ("restore_without_t1", "lacks the pre-clear turn"),
+                                     *sessions.RESTORE_FAILURES,
                                      ("no_transcript", "expected one Claude transcript")):
                 with self.subTest(cell=cell, behavior=behavior):
                     result = self.collect(cell, behavior)
                     self.assertEqual(result["status"], "fail")
                     self.assertIn(reason, result["reason"])
-                    sessions = result["clear_provider_sessions"]
-                    self.assertNotEqual(sessions["before_clear"], sessions["after_clear"])
+                    self.assertEqual(len({s["session_id"] for s in result["clear_provider_sessions"].values()}), 2)
 
     def test_pipe_run_keeps_original_inputs_without_identity_reads(self):
         with patch.dict(CHANNELS, {"claude-pipe": "42"}), \

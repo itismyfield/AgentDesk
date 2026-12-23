@@ -96,20 +96,26 @@ def scan_log(
 
 def _scenario_evidence(
     scenarios_dir: Path, scenario_id: str, run_id: str, cell: str | None = None,
-) -> tuple[list[str], list[dict[str, Any]]]:
+) -> tuple[list[str], list[dict[str, Any]], list[str]]:
     for path in sorted(scenarios_dir.glob("*.yaml")):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and str(data.get("id")) == scenario_id:
             expand = cell_driver.wait_timeout.expand_markers
             markers = [expand(str(marker), run_id).replace("{run_id}", run_id)
                        for marker in data.get("report_marker_counts") or []]
-            specs = cell_driver.clear_fresh_session.plan(data, cell=cell).get("assertions") if cell else []
-            return markers, expand(specs or [], run_id)
-    return [], []
+            planned = cell_driver.clear_fresh_session.plan(data, cell=cell) if cell else {}
+            recall = ([data["fresh_session_after_clear"]["recall_marker"]]
+                      if planned.get("_clear_fresh_session_planned") else [])
+            return markers, expand(planned.get("assertions") or [], run_id), markers + expand(recall, run_id)
+    return [], [], []
 
 
 def expected_markers(scenarios_dir: Path, scenario_id: str, run_id: str) -> list[str]:
     return _scenario_evidence(scenarios_dir, scenario_id, run_id)[0]
+
+
+def planned_prompts(scenarios_dir: Path, scenario_id: str, run_id: str, cell: str) -> list[str]:
+    return _scenario_evidence(scenarios_dir, scenario_id, run_id, cell)[2]
 
 
 def _label(marker: str) -> str:
@@ -758,8 +764,8 @@ def main(argv: list[str] | None = None) -> int:
 
     report = _load_report(Path(args.report))
     run_id = str((report or {}).get("run_id") or "")
-    markers, specs = _scenario_evidence(Path(args.scenarios), args.scenario, run_id,
-                                        args.cell if args.log_attempt else None) if run_id else ([], [])
+    markers, specs, _ = _scenario_evidence(Path(args.scenarios), args.scenario, run_id,
+                                           args.cell if args.log_attempt else None) if run_id else ([], [], [])
     log_counts = None
     launch_options: list[str] = []
     if args.log_excerpt and cell_driver.cell_runtime(args.cell) != "herdr":
