@@ -233,6 +233,11 @@ fn read_run(
     }
     let mut file = BufReader::new(file);
     let opener = run.and_then(|run| read_opener(&mut file, run, end));
+    let mut record_ids: Vec<String> = opener
+        .iter()
+        .filter(|_| run == Some(start))
+        .filter_map(record_id)
+        .collect();
     let mut tools = match (source.provider.as_str(), run) {
         ("codex", _) => WatcherToolState::for_native_codex_run(opener.as_ref()),
         ("claude", Some(_)) => WatcherToolState::for_native_claude_run(
@@ -258,6 +263,7 @@ fn read_run(
         if !line.ends_with('\n') {
             line.push('\n');
         }
+        record_ids.extend(typed_record_id(&line));
         let seen = tools.transcript_events.len();
         process_watcher_lines(&mut line, &mut state, &mut body, &mut tools);
         safe_truncate(&mut body, MAX_PARTIAL_BYTES);
@@ -272,7 +278,7 @@ fn read_run(
     Ok(CompletionPayload {
         body,
         closed_at,
-        record_ids: Vec::new(),
+        record_ids,
         events: tools.transcript_events,
         usage: TurnTokenUsage {
             input_tokens: state.accum_input_tokens,
@@ -282,6 +288,15 @@ fn read_run(
         },
         verified: true,
     })
+}
+
+fn record_id(row: &serde_json::Value) -> Option<String> {
+    row["uuid"].as_str().map(str::to_owned)
+}
+
+fn typed_record_id(line: &str) -> Option<String> {
+    let row = serde_json::from_str(line).ok()?;
+    typed(&classify(&row)?, &row).and_then(|_| record_id(&row))
 }
 
 fn read_opener(
@@ -461,10 +476,9 @@ impl CompletionPayload {
         if end.saturating_sub(earliest) > MAX_PARTIAL_BYTES as u64 {
             return Err("native completion exceeds capture budget".into());
         }
-        Ok(Self {
-            record_ids: evidence.membership_row.iter().cloned().collect(),
-            ..Self::capture_range(source, run, evidence.range)?
-        })
+        let mut payload = Self::capture_range(source, run, evidence.range)?;
+        payload.record_ids.extend(evidence.membership_row.clone());
+        Ok(payload)
     }
 
     fn capture_range(
