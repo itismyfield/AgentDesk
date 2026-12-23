@@ -679,20 +679,25 @@ mod retired_native {
 
     #[tokio::test(start_paused = true)]
     async fn a_replaced_source_stays_open_until_its_ticketless_run_is_saved() {
-        replaced_source(None).await;
+        replaced_source(2000 << 22, None).await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn another_files_synthetic_input_does_not_replay_old_runs() {
-        replaced_source(Some(8_000_000_000_000_814_811)).await;
+        replaced_source(2000 << 22, Some(8_000_000_000_000_814_811)).await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_later_discord_input_does_not_discard_an_unsaved_run() {
-        replaced_source(Some(4000 << 22)).await;
+        replaced_source(2000 << 22, Some(4000 << 22)).await;
     }
 
-    async fn replaced_source(other: Option<u64>) {
+    #[tokio::test(start_paused = true)]
+    async fn a_synthetic_input_does_not_replay_older_runs_of_its_own_file() {
+        replaced_source(8_000_000_000_000_814_811, None).await;
+    }
+
+    async fn replaced_source(first: u64, other: Option<u64>) {
         use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
         let run = |id: &str| {
             let notice = json!({"type":"user", "uuid":id, "turnOrigin":"task_notification",
@@ -703,11 +708,13 @@ mod retired_native {
             bytes.extend(format!("{}\n", close()).into_bytes());
             bytes
         };
-        let mut body = other.map(|_| run("old")).unwrap_or_default();
+        let mut body = run("old");
         let cut = body.len() as u64;
         body.extend(run("new"));
         let whole = [(cut, body.len() as u64)];
         let (h, path, parent, bindings) = started(&body);
+        bindings.events.lock().unwrap()[0].committed_at =
+            chrono::DateTime::from_timestamp_millis(1_420_070_400_500).unwrap();
         let (_, child) = transcript(&path, "next.jsonl", "s2", &row("next", "next reply"));
         bindings.commit(rotate(2, &parent, &child, BindingCause::Clear));
 
@@ -731,7 +738,7 @@ mod retired_native {
             own.candidate = false;
             registration
         };
-        let mut registrations = vec![received(2000 << 22, &parent, cut)];
+        let mut registrations = vec![received(first, &parent, cut)];
         if let Some(primary) = other {
             registrations.push(received(primary, &child, 0));
         }
