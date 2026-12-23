@@ -253,22 +253,15 @@ pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool
 }
 
 impl TuiTurnState {
-    pub(crate) fn claude_classifier_target<'a>(
-        row: &'a Value,
-        session: Option<&str>,
-    ) -> Option<&'a str> {
-        ClaudeRecord::new(row).classifier_target(session)
-    }
-
     pub(crate) fn claude_prompt_id(row: &Value) -> Option<&str> {
         ClaudeRecord::new(row).prompt_id()
     }
 }
 
 fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Option<bool> {
-    let Some(target) = row.classifier_target(None) else {
+    if !row.refusal() {
         return Some(false);
-    };
+    }
     for line in earlier.iter().rev().filter(|line| !line.trim().is_empty()) {
         let Ok(prior) = serde_json::from_str::<Value>(line) else {
             return Some(false);
@@ -277,16 +270,11 @@ fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Opt
         if prior.sidechain {
             continue;
         }
-        if prior.turn_end() {
+        if prior.turn_end() || (row.api_refusal() && prior.refusal()) {
             return Some(false);
         }
         if let Some(prompt) = prior.prompt_id() {
-            return Some(
-                prompt == target
-                    && row
-                        .classifier_target(prior.raw["sessionId"].as_str())
-                        .is_some(),
-            );
+            return Some(row.refuses(prompt, prior.session_id()));
         }
     }
     None
