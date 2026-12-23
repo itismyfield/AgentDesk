@@ -236,16 +236,13 @@ pub(super) async fn acquire_as_preferred_gateway(
     shared: &Arc<SharedData>,
     handback_breaker: &mut GatewayHandbackBreaker,
 ) -> Result<GatewayLeaseAttempt, String> {
-    let diagnostics = &shared.restart.gateway_lease_diagnostics;
     acquire_as_preferred_gateway_with(
         pool,
         token_hash,
         provider,
         shared,
         handback_breaker,
-        async |breaker: &mut GatewayHandbackBreaker| {
-            try_acquire_observing_handback(pool, token_hash, provider, breaker, diagnostics).await
-        },
+        try_acquire_observing_handback,
     )
     .await
 }
@@ -257,7 +254,11 @@ async fn acquire_as_preferred_gateway_with(
     shared: &Arc<SharedData>,
     handback_breaker: &mut GatewayHandbackBreaker,
     mut acquire: impl AsyncFnMut(
+        &sqlx::PgPool,
+        &str,
+        &ProviderKind,
         &mut GatewayHandbackBreaker,
+        &Diagnostics,
     ) -> Result<Option<crate::db::postgres::AdvisoryLockLease>, String>,
 ) -> Result<GatewayLeaseAttempt, String> {
     #[cfg(unix)]
@@ -314,7 +315,7 @@ async fn acquire_as_preferred_gateway_with(
                 return Ok(GatewayLeaseAttempt::Held);
             }
         }
-        let acquired = acquire(handback_breaker).await;
+        let acquired = acquire(pool, token_hash, provider, handback_breaker, diagnostics).await;
         // Let the PG attempt finish. If shutdown arrived during it, drop any grant
         // and the waiter before run_bot gives up this provider's slot.
         #[cfg(unix)]

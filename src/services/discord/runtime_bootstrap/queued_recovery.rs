@@ -153,8 +153,8 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
             .flat_map(held::intervention_sources)
             .collect();
         if owner {
-            use crate::services::turn_orchestrator::queued_head::{
-                compat::SnapshotRead, read_channel_queue,
+            use crate::services::turn_orchestrator::{
+                queued_head::compat::SnapshotRead, read_channel_queue,
             };
             let Ok(Some(SnapshotRead::ReadOnlyV2(v2))) =
                 read_channel_queue(provider, token, channel)

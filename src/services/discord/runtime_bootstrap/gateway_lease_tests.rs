@@ -443,14 +443,17 @@ async fn preferred_wait_recovers_from_acquire_error_after_held_but_never_calls_i
     assert!(held.is_some());
     let mut calls = 0;
     let mut breaker = GatewayHandbackBreaker::for_owner("claude", token);
-    let diagnostics = &shared.restart.gateway_lease_diagnostics;
     let result = acquire_as_preferred_gateway_with(
         &pool,
         token,
         &provider,
         &shared,
         &mut breaker,
-        async |breaker: &mut GatewayHandbackBreaker| {
+        async |pool: &sqlx::PgPool,
+               token: &str,
+               provider: &ProviderKind,
+               breaker: &mut GatewayHandbackBreaker,
+               diagnostics: &Diagnostics| {
             calls += 1;
             if calls == 2 {
                 return Err("transient acquisition failure".into());
@@ -458,7 +461,7 @@ async fn preferred_wait_recovers_from_acquire_error_after_held_but_never_calls_i
             if calls == 3 {
                 held.take().unwrap().unlock().await.unwrap();
             }
-            try_acquire_observing_handback(&pool, token, &provider, breaker, diagnostics).await
+            try_acquire_observing_handback(pool, token, provider, breaker, diagnostics).await
         },
     )
     .await;
@@ -475,7 +478,7 @@ async fn preferred_wait_recovers_from_acquire_error_after_held_but_never_calls_i
         &provider,
         &shared,
         &mut breaker,
-        async |_| Err("unconfirmed ownership".into()),
+        async |_, _, _, _, _| Err("unconfirmed ownership".into()),
     )
     .await;
     assert!(matches!(initial_error, Err(error) if error == "unconfirmed ownership"));
@@ -487,7 +490,7 @@ async fn preferred_wait_recovers_from_acquire_error_after_held_but_never_calls_i
         &provider,
         &shared,
         &mut breaker,
-        async |_| {
+        async |_, _, _, _, _| {
             calls += 1;
             if calls == 1 {
                 return Ok(None);
