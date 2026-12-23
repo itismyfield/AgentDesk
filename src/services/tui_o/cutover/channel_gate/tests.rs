@@ -242,3 +242,91 @@ fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
 
 // A routine process result goes out through Legacy on a child whose store O is retiring, and the
 // retirement goes on as it was.
+
+fn policy_log() -> (tempfile::NamedTempFile, tracing::subscriber::DefaultGuard) {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_max_level(tracing::Level::ERROR)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    (log, tracing::subscriber::set_default(subscriber))
+}
+
+fn pending_thread(channel: u64, parent: u64) -> channel_policy::Candidate {
+    use crate::services::session_host::surface_policy::VerifiedSurface;
+    let thread = serde_json::from_value(serde_json::json!({
+        "id":channel.to_string(), "parent_id":parent.to_string(), "type":11, "name":"fixture"
+    })).unwrap();
+    let checked = VerifiedSurface::from_discord(&thread, RuntimeHandoffKind::ClaudeTui).unwrap();
+    test_override::with_channels(|boot| {
+        let boot = boot.unwrap();
+        assert!(boot.resolve_child_for_test(channel, checked, true));
+        boot.child(channel).unwrap().unwrap().candidate
+    })
+}
+
+fn policy_halted(channel: u64) -> bool {
+    crate::services::tui_o::alarm::health_reasons().contains(&format!("tui_o:halted:{channel}"))
+}
+
+fn identity_errors(log: &tempfile::NamedTempFile, channel: u64) -> usize {
+    std::fs::read_to_string(log.path()).unwrap().lines().filter(|line| {
+        line.contains("tui_o output identity held") && line.contains("reason=IdentityHeld")
+            && line.contains(&format!("channel_id={channel}"))
+    }).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn five_first_thread_claims_resolve_without_a_halt_or_identity_error() {
+    use RuntimeHandoffKind::ClaudeTui;
+    let parent = 9_879_001;
+    let _boot = test_override::force_channels(&[(parent, ClaudeTui)]);
+    let (log, _tracing) = policy_log();
+    for channel in parent+1..=parent+5 {
+        let candidate = pending_thread(channel, parent);
+        let claim = || o_owns_tui_output_for_channel(channel, Some(ClaudeTui));
+        assert_eq!(claim(), Err(IdentityError::ChildHeld));
+        assert!(!policy_halted(channel));
+        assert_eq!(identity_errors(&log, channel), 0);
+        tokio::time::advance(std::time::Duration::from_secs(4)).await;
+        assert!(candidate.confirm_store_for_test());
+        if channel != parent+5 {
+            assert_eq!(claim(), Ok(true));
+        }
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert!(!policy_halted(channel));
+        assert_eq!(identity_errors(&log, channel), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_continuous_child_hold_escalates_at_the_grace_deadline() {
+    use RuntimeHandoffKind::ClaudeTui;
+    use std::time::Duration;
+    let (parent, channel) = (9_879_011, 9_879_012);
+    let _boot = test_override::force_channels(&[(parent, ClaudeTui)]);
+    let (log, _tracing) = policy_log();
+    let candidate = pending_thread(channel, parent);
+    let claim = || o_owns_tui_output_for_channel(channel, Some(ClaudeTui));
+    assert_eq!(claim(), Err(IdentityError::ChildHeld));
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert!(candidate.confirm_store_for_test());
+    assert_eq!(claim(), Ok(true));
+    *candidate.lock() = channel_policy::Adoption::Pending;
+    assert_eq!(claim(), Err(IdentityError::ChildHeld));
+    tokio::time::advance(Duration::from_millis(4999)).await;
+    tokio::task::yield_now().await;
+    assert!(!policy_halted(channel));
+    assert_eq!(identity_errors(&log, channel), 0);
+    assert_eq!(claim(), Err(IdentityError::ChildHeld));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert!(policy_halted(channel));
+    assert_eq!(identity_errors(&log, channel), 1);
+    assert_eq!(claim(), Err(IdentityError::ChildHeld));
+    assert_eq!(identity_errors(&log, channel), 1);
+}
