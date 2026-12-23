@@ -149,6 +149,10 @@ adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
 adk-runtime services::tui_o::writer::tool_images::turns_tests::late_image_call_turn_survives_closed_opener_gc_and_restart | removed | #10161: 제품 호출 0인 tool image 의무·늦은 확인 함수 삭제에 따른 전용 시험
 agentdesk cli::args::tests::provider_cli_status_coexists_with_global_json | removed | i10202-unused-features-delete-mm-2-mm-fx (landing train): test removed by the item, justification row restored at assembly
+agentdesk cli::client::activity_tests::* | removed | #10202: activity CLI와 전용 기간 판독·표 렌더링 삭제
+agentdesk cli::client::connection_hint_tests::monitoring_env_hint_mentions_both_vars_in_priority_order | removed | #10202: monitoring CLI 전용 두 환경변수 연결 안내 삭제
+agentdesk cli::client::health_compare_tests::classify_machine_label_prefers_explicit_labels | removed | #10202: machine-compare CLI 전용 표시 이름 분류 삭제
+agentdesk cli::client::health_compare_tests::render_machine_compare_table_uses_only_registered_rows | removed | #10202: machine-compare CLI 전용 노드 비교 표 삭제
 agentdesk server::routes::agents_turn_deliver::pg_tests::a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
 agentdesk server::routes::agents_turn_deliver::pg_tests::an_external_tui_turn_row_is_busy_for_start_and_deliver_pg | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
 agentdesk server::worker_registry::registry::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제

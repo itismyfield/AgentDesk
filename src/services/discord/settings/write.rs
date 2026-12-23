@@ -516,13 +516,29 @@ mod runtime_settings_tests {
     use super::*;
 
     #[test]
+    fn file_only_credentials_do_not_launch_a_bot_or_resolve_a_token() {
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let path = bot_settings_path().unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let key = discord_token_hash("fixture-bot");
+        fs::write(path, serde_json::json!({
+            (key.clone()): {"token": "fixture-bot", "provider": "codex", "allow_all_users": true}
+        }).to_string()).unwrap();
+        assert!(load_discord_bot_launch_configs().is_empty());
+        assert!(resolve_discord_token_by_hash(&key).is_none());
+        let loaded = load_bot_settings("fixture-bot");
+        assert_eq!(loaded.provider, ProviderKind::Claude);
+        assert!(!loaded.allow_all_users);
+    }
+
+    #[test]
     fn retired_runtime_keys_leave_model_and_effort_settings_in_force() {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let yaml = crate::runtime_layout::config_file_path(root.path());
         fs::create_dir_all(yaml.parent().unwrap()).unwrap();
         fs::write(
             yaml,
-            "server: {port: 8791}\ndiscord:\n  bots:\n    main: {token: managed-bot, provider: codex}\n",
+            "server: {port: 8791}\ndiscord:\n  bots:\n    main: {token: managed-bot, provider: codex, auth: {allowed_tools: [], allowed_channel_ids: [61]}}\n",
         )
         .unwrap();
         let path = bot_settings_path().unwrap();
@@ -545,7 +561,16 @@ mod runtime_settings_tests {
                 crate::utils::discord::discord_token_hash(token),
                 serde_json::json!({
                     "token": token,
-                    "provider": provider.as_str(),
+                    "provider": "antigravity",
+                    "agent": "file-agent",
+                    "allow_all_users": true,
+                    "owner_user_id": 73,
+                    "allowed_user_ids": [74],
+                    "allowed_bot_ids": [75],
+                    "allowed_channel_ids": [76],
+                    "require_mention_channel_ids": [77],
+                    "allowed_tools": ["WebSearch"],
+                    "channel_fast_mode_reset_pending": ["codex:42"],
                     "channel_model_overrides": {"42": "model-a"},
                     "channel_effort_levels": {"42": "high"},
                     "channel_fast_modes": {"codex:42": true},
@@ -559,11 +584,23 @@ mod runtime_settings_tests {
 
             let loaded = load_bot_settings(token);
             assert_eq!(loaded.provider, provider);
+            assert_eq!(loaded.agent, None);
+            assert_eq!(loaded.owner_user_id, None);
+            assert!(loaded.allowed_user_ids.is_empty() && loaded.allowed_bot_ids.is_empty());
+            assert!(!loaded.allow_all_users && loaded.require_mention_channel_ids.is_empty());
+            if token == "managed-bot" {
+                assert_eq!(loaded.allowed_channel_ids, [61]);
+                assert!(loaded.allowed_tools.is_empty());
+            } else {
+                assert!(loaded.allowed_channel_ids.is_empty());
+                assert_eq!(loaded.allowed_tools, DiscordBotSettings::default().allowed_tools);
+            }
             loaded.try_save_bot_settings(token).unwrap();
             for settings in [&loaded, &load_bot_settings(token)] {
                 assert_eq!(settings.channel_model_overrides["42"], "model-a");
                 assert_eq!(settings.channel_effort_levels["42"], "high");
                 assert!(settings.channel_fast_modes["codex:42"]);
+                assert!(settings.channel_fast_mode_reset_pending.contains("codex:42"));
                 assert!(settings.channel_relaunch_pending.contains("42"));
             }
             let managed = token == "managed-bot";

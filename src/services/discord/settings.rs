@@ -57,12 +57,6 @@ pub use validation::{
 };
 pub use write::save_bot_settings;
 
-fn json_u64(value: &serde_json::Value) -> Option<u64> {
-    value
-        .as_u64()
-        .or_else(|| value.as_str().and_then(|raw| raw.parse::<u64>().ok()))
-}
-
 fn find_bot_settings_entry<'a>(
     obj: &'a serde_json::Map<String, serde_json::Value>,
     token: &str,
