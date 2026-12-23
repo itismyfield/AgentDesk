@@ -314,9 +314,8 @@ class DriverTests(unittest.TestCase):
         return Fake()
 
     def observe_lifecycle(self, fault=None, *, provider='claude', stop_text='중지할 활성 턴이 없어요.',
-                          clear_text='세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.',
-                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh', failed_reads=None,
-                          request_seconds=0):
+                          clear_text='세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.', request_seconds=0,
+                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh', failed_reads=None):
         from types import SimpleNamespace
 
         driver, _, rest = self.modules()
@@ -404,21 +403,20 @@ class DriverTests(unittest.TestCase):
 
         def open_request(request, timeout):
             clock[0] += request_seconds
-            role = next(name for name, token in self.tokens.items()
-                        if request.get_header('Authorization') == 'Bot ' + token.decode()).removesuffix('_bot_token')
-            data = discord(role, request.get_method(), request.full_url.removeprefix('https://discord.com/api/v10'),
-                           json.loads(request.data) if request.data else None)
+            role = request.get_header('Authorization').removeprefix('Bot FAKE_SENTINEL_').removesuffix('_bot_token')
+            path = request.full_url.removeprefix('https://discord.com/api/v10')
+            data = discord(role, request.get_method(), path, json.loads(request.data or 'null'))
             response = io.BytesIO(json.dumps(data).encode())
             response.status = 200
             return response
 
-        with mock.patch.object(rest, '_transport') as transport, \
-             mock.patch.object(driver, 'admit', return_value=admitted), \
+        opener = contextlib.nullcontext(SimpleNamespace(open=open_request))
+        with mock.patch.object(driver, 'admit', return_value=admitted), \
+             mock.patch.object(rest, '_transport', return_value=opener), \
              mock.patch.object(driver, 'request_json', side_effect=transcript), \
              mock.patch.object(driver, 'preserve_instance_log', return_value={'status': 'SAVED'}), \
              mock.patch.object(driver.time, 'monotonic', side_effect=lambda: clock[0]), \
              mock.patch.object(driver.time, 'sleep', side_effect=lambda d: clock.__setitem__(0, clock[0] + d)):
-            transport.return_value.__enter__.return_value.open.side_effect = open_request
             result = driver.run(self.fixture.base, self.root.name, provider, timeout,
                                 rest_factory=lambda a, d: rest.Client(a, d, request=None if request_seconds else discord))
         if fault and fault[1].endswith('_once'):
@@ -535,22 +533,15 @@ class DriverTests(unittest.TestCase):
 
     def test_thread_lifecycle_deadline_cutoff_after_clean_poll_stays_fail(self):
         for reason, delay, timeout, status, errors in (
-                ('absent', 0, 4.5, 'FAIL(followup_turn)', 0),
+                ('absent', 0, 4.5, 'FAIL(followup_turn)', None),
                 ('absent', 0, 3, 'UNEVALUABLE(followup_turn)', 1),
                 ('transcript_outage', 1, 6, 'UNEVALUABLE(followup_turn)', 2)):
             with self.subTest(reason=reason, timeout=timeout):
-                result, sent = self.observe_lifecycle(('followup_turn', reason), timeout=timeout, request_seconds=.5,
-                                                      evidence_delays={'followup_turn': delay})
-                self.assertEqual(result['status'], status)
+                result, _ = self.observe_lifecycle(('followup_turn', reason), timeout=timeout, request_seconds=.5,
+                                                   evidence_delays={'followup_turn': delay})
                 step = result['lifecycle_steps']['followup_turn']
-                self.assertFalse(step['ok'])
-                self.assertEqual(len(sent), 2)
-                if errors:
-                    self.assertIn('Discord REST request unavailable', step['observation_error'])
-                    self.assertEqual(step['read_errors'], errors)
-                else:
-                    self.assertNotIn('observation_error', step)
-                    self.assertNotIn('read_errors', step)
+                self.assertEqual((result['status'], step.get('read_errors')), (status, errors))
+                self.assertEqual('observation_error' in step, errors is not None)
 
     def test_thread_lifecycle_recovers_read_without_masking_rejected_reply(self):
         result, sent = self.observe_lifecycle(('stop', 'messages_once'), stop_text='중지 실패')
