@@ -63,7 +63,7 @@ jobs:
       landing_platform_deferred: ${{ steps.landing_platform.outputs.deferred }}
       # True when a Rust-compile change touches a source surface that needs
       # native Windows verification. Most relay-only PRs leave this false, but
-      # the cross-platform inflight lock primitive is an explicit exception.
+      # the cross-platform record lock primitive is an explicit exception.
       # The judge permits unrelated-path skips and rejects unexpected skips.
       cross_os_rust: ${{ (steps.landing_platform.outputs.deferred == 'true' || (steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true')) && 'false' || steps.filter.outputs.cross_os_rust }}
       win32_build_token: ${{ steps.landing_platform.outputs.deferred == 'true' && 'false' || steps.filter.outputs.win32_build_token }}
@@ -226,12 +226,12 @@ jobs:
               - 'docs/relay-state-contract.md'
               - 'scripts/check_contract_symbol_refs.py'
               - 'tests/test_contract_symbol_refs.py'
-              - 'src/services/discord/inflight/store.rs'
-              - 'src/services/discord/turn_bridge/terminal_delivery.rs'
+              - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/mailbox_finish.rs'
-              - 'src/services/discord/session_relay_sink.rs'
-              - 'src/services/discord/formatting.rs'
-              - 'src/services/discord/outbound/delivery_record/frontier.rs'
+              - 'src/services/discord/recovery_known_ids.rs'
+              - 'src/services/discord/receipt_settle.rs'
+              - 'src/services/discord/health/relay_state/lease.rs'
+              - 'src/services/discord/outbound/o_writer_io.rs'
             # rust_compile is a narrower subset of rust_or_policy: only paths
             # whose change can plausibly alter Rust binary output (and therefore
             # require cross-OS verification on macOS/Windows). Pure JS policy,

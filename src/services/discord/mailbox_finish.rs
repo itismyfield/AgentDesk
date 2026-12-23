@@ -418,6 +418,8 @@ mod relay_state_contract_refs {
     #[test]
     fn contract_symbols_exist() {
         let _ = super::mailbox_finish_turn_if_matches_episode_started_before;
+        let _ = super::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion;
+        let _ = super::unwind_unstarted_turn;
         let _ = crate::services::provider::CancelToken::turn_nonce;
         let _ = |snapshot: &crate::services::turn_orchestrator::ChannelMailboxSnapshot| {
             let _ = &snapshot.active_turn_nonce;

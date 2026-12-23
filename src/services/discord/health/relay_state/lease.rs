@@ -68,3 +68,12 @@ mod tests {
         assert!(!cell.is_held());
     }
 }
+
+#[cfg(test)]
+mod relay_state_contract_refs {
+    #[test]
+    fn contract_symbols_exist() {
+        let _ = super::DeliveryLeaseCell::acquire;
+        let _ = super::DeliveryLeaseCell::release;
+    }
+}

@@ -401,3 +401,16 @@ mod tests {
         .await;
     }
 }
+
+#[cfg(test)]
+mod relay_state_contract_refs {
+    #[test]
+    fn contract_symbols_exist() {
+        let _ = super::TurnFinalizer::submit_host_terminated;
+        let _ = super::TurnFinalizer::note_mailbox_released;
+        let _ = super::finalize::settle;
+        let _ = super::episode::claim;
+        let _ = super::episode::publish_released;
+        let _ = super::episode::publish_queue_eligible;
+    }
+}

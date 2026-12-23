@@ -539,3 +539,17 @@ mod tests {
         admission::forget_channel_for_tests(channel);
     }
 }
+
+#[cfg(test)]
+mod relay_state_contract_refs {
+    #[test]
+    fn contract_symbols_exist() {
+        let _ = super::ChannelLeases::from_shared;
+        let _ = crate::services::tui_o::cutover::owns_output;
+        let _ = crate::services::tui_o::cutover::cleanup_reach;
+        let _ = crate::services::tui_o::writer::PostOutcome::Created;
+        let _ = crate::services::tui_o::writer::PostOutcome::Refused;
+        let _ = crate::services::tui_o::writer::PostOutcome::Withheld;
+        let _ = crate::services::tui_o::writer::PostOutcome::Uncertain;
+    }
+}

@@ -88,3 +88,13 @@ pub use crate::services::queue::settle_v2_drops;
 #[cfg(all(test, unix))]
 #[path = "receipt_settle_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod relay_state_contract_refs {
+    #[test]
+    fn contract_symbols_exist() {
+        let _ = super::commit_native_receipt;
+        let _ = super::delivery_origins;
+        let _ = crate::services::discord::outbound::completed_turn_ledger::o_pending::project;
+    }
+}
