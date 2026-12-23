@@ -83,7 +83,7 @@ impl<B: BindingEvents> Sources<B> {
         let derive = &mut replay.costs.derive;
         replay.costs.spool_calls += 1;
         let route = (self.channel, self.provider);
-        let mut visit = |frame, identity_version, ledger: &LedgerState| {
+        let mut visit = |frame, identity_version, ledger: &LedgerState, skipped_suffix: bool| {
             let SpoolFrame::Record(record) = frame else {
                 return;
             };
@@ -120,6 +120,9 @@ impl<B: BindingEvents> Sources<B> {
                     &record,
                     (identity_version, bindings),
                 );
+                if skipped_suffix {
+                    deriver.close_turn(source.0);
+                }
                 if (prior_holes != holes.as_ref().map(Vec::len)
                     || holes
                         .as_ref()
@@ -144,7 +147,9 @@ impl<B: BindingEvents> Sources<B> {
                 &mut visit,
             ),
             None => store
-                .for_each_frame_with_ledger(source.0, &mut visit)
+                .for_each_frame_with_ledger(source.0, |frame, version, ledger| {
+                    visit(frame, version, ledger, false)
+                })
                 .map(|()| false),
         })
         .map_err(halted("spool replay"))?;
