@@ -37,7 +37,10 @@ pub(super) fn read(provider: &ProviderKind, channel: ChannelId) -> Option<u64> {
     read_with_origin(provider, channel).map(|(after, _)| after)
 }
 
-pub(super) fn read_with_origin(provider: &ProviderKind, channel: ChannelId) -> Option<(u64, Origin)> {
+pub(super) fn read_with_origin(
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<(u64, Origin)> {
     read_at(&path(provider, channel)?, provider, channel)
 }
 
@@ -45,7 +48,11 @@ pub(super) fn has_file(provider: &ProviderKind, channel: ChannelId) -> bool {
     path(provider, channel).is_some_and(|path| path.is_file())
 }
 
-fn read_at(path: &std::path::Path, provider: &ProviderKind, channel: ChannelId) -> Option<(u64, Origin)> {
+fn read_at(
+    path: &std::path::Path,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<(u64, Origin)> {
     let progress: Progress = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     (progress.version == 1
         && progress.provider == provider.as_str()

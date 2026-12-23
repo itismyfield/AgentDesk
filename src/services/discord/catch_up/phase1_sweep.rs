@@ -167,8 +167,15 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         &messages,
         MessageEvidence {
             agy_after: match stored {
-                Some((after, scan_progress::Origin::ObservedFrontier | scan_progress::Origin::ExplicitDiscard))
-                    if provider == &ProviderKind::Antigravity && o_threads::agy_parent(channel_id.get()).is_some() => Some(after),
+                Some((
+                    after,
+                    scan_progress::Origin::ObservedFrontier
+                    | scan_progress::Origin::ExplicitDiscard,
+                )) if provider == &ProviderKind::Antigravity
+                    && o_threads::agy_parent(channel_id.get()).is_some() =>
+                {
+                    Some(after)
+                }
                 _ => None,
             },
             known_snapshot: &known_snapshot,
@@ -741,7 +748,9 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                 }
                 if newly_recorded {
                     actionable_too_old_count += 1;
-                    if held { expired += 1; }
+                    if held {
+                        expired += 1;
+                    }
                 }
             }
             frontier.record_skipped(mid, outcome, evidence.known_arms.get(&mid).copied());

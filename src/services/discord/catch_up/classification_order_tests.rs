@@ -389,7 +389,9 @@ impl TestCatchUpApi {
 }
 
 impl CatchUpDiscordApi for TestCatchUpApi {
-    fn discord_http(&self) -> Option<&Arc<serenity::Http>> { self.http.as_ref() }
+    fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
+        self.http.as_ref()
+    }
 
     fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
         Box::pin(async move { Ok(self.current_user_id) })
@@ -413,11 +415,19 @@ impl CatchUpDiscordApi for TestCatchUpApi {
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
         Box::pin(async move {
             if self.http.is_some() {
-                return Ok(self.messages.iter().filter(|msg| msg.channel_id == channel_id && match request.cursor {
-                    Some(CatchUpFetchCursor::Before(id)) => msg.id.get() < id,
-                    Some(CatchUpFetchCursor::After(id)) => msg.id.get() > id,
-                    None => true,
-                }).cloned().collect());
+                return Ok(self
+                    .messages
+                    .iter()
+                    .filter(|msg| {
+                        msg.channel_id == channel_id
+                            && match request.cursor {
+                                Some(CatchUpFetchCursor::Before(id)) => msg.id.get() < id,
+                                Some(CatchUpFetchCursor::After(id)) => msg.id.get() > id,
+                                None => true,
+                            }
+                    })
+                    .cloned()
+                    .collect());
             }
             let call = self.fetch_calls.fetch_add(1, Ordering::Relaxed);
             if let Some(fetches) = &self.scripted_fetches {
@@ -1356,11 +1366,18 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
     });
     let mid = msg.id;
     let old = message_id_with_age(3, Duration::from_secs(3600));
-    let mut fake = TestCatchUpApi::new(vec![msg, discord_message(thread, old, HUMAN_ID, false, "before first scan")]);
+    let mut fake = TestCatchUpApi::new(vec![
+        msg,
+        discord_message(thread, old, HUMAN_ID, false, "before first scan"),
+    ]);
     fake.http = Some(http);
-    run_catch_up_sweep(CatchUpDeps::new(&fake,&shared,&provider)).await;
+    run_catch_up_sweep(CatchUpDeps::new(&fake, &shared, &provider)).await;
     server.abort();
-    assert!(queued_sources(&shared, ChannelId::new(parent)).await.is_empty());
+    assert!(
+        queued_sources(&shared, ChannelId::new(parent))
+            .await
+            .is_empty()
+    );
     assert_eq!(queued_sources(&shared, thread).await, [mid]);
     let mailbox = super::super::mailbox_snapshot(&shared, thread).await;
     assert_eq!(mailbox.intervention_queue[0].pending_uploads.len(), 1);

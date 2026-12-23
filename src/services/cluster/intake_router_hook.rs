@@ -285,7 +285,12 @@ async fn resolve_target(
 
     let blocked = |reason| apply_observe_mode(ctx.mode, IntakeRouterDecision::Blocked { reason });
     let agy_home = ctx.provider == crate::services::provider::ProviderKind::Antigravity.as_str()
-        && ctx.channel_id.parse().ok().and_then(intake_route::agy_parent).is_some();
+        && ctx
+            .channel_id
+            .parse()
+            .ok()
+            .and_then(intake_route::agy_parent)
+            .is_some();
     let owner = if check_owner && !agy_home {
         session_owner::resolve(
             pool,
@@ -387,11 +392,17 @@ async fn resolve_target(
             unreachable!("owner fail-safe outcomes return before the open-route fence")
         }
         SessionOwnerResolution::NoOwner if agy_home => {
-            if let Some(blocked) = check_required_target(pool, ctx, ctx.leader_instance_id, &requirements).await {
+            if let Some(blocked) =
+                check_required_target(pool, ctx, ctx.leader_instance_id, &requirements).await
+            {
                 return Err(blocked);
             }
             Ok((
-                audit::Selection::fixed(policy.agent_id.as_deref(), "agy_acp_home", !requirements.is_empty()),
+                audit::Selection::fixed(
+                    policy.agent_id.as_deref(),
+                    "agy_acp_home",
+                    !requirements.is_empty(),
+                ),
                 Destination::Local(RanLocalReason::AgentDefaultIsLeader),
             ))
         }
