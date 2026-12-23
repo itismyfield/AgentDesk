@@ -785,6 +785,10 @@ async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
     drop((sources, writer, deriver, owed));
 
     let (mut sources, mut writer, mut deriver, mut owed) = reader_engine(&harness, bindings, None);
+    for item in owed.drain(..) {
+        writer.deliver(&item).await;
+    }
+    assert!(harness.port.posts().is_empty());
     append(
         &path,
         &codex_line(
