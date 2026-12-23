@@ -86,34 +86,6 @@ pub fn emit_turn_finished_with_dispatch_kind(
     );
 }
 
-pub fn emit_guard_fired(
-    provider: &str,
-    channel_id: u64,
-    dispatch_id: Option<&str>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-    guard_type: &str,
-) {
-    // #1070: atomic guard-fire counter.
-    metrics::record_guard_fire(channel_id, provider);
-    emit_event(
-        "guard_fired",
-        Some(provider),
-        Some(channel_id),
-        dispatch_id,
-        session_key,
-        turn_id,
-        normalize_string(guard_type).as_deref(),
-        CounterDelta {
-            guard_fires: 1,
-            ..CounterDelta::default()
-        },
-        json!({
-            "guard_type": normalize_string(guard_type),
-        }),
-    );
-}
-
 /// Cluster liveness event (DB reachability, lease self-fence); `component` and `reason` join the payload.
 pub fn record_cluster_event(
     event_type: &str,
@@ -155,40 +127,6 @@ pub fn emit_watcher_replaced(provider: &str, channel_id: u64, source: &str) {
         },
         json!({
             "source": normalize_string(source),
-        }),
-    );
-}
-
-pub fn emit_recovery_fired(
-    provider: &str,
-    channel_id: u64,
-    dispatch_id: Option<&str>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-    agent_id: Option<&str>,
-    reason: &str,
-) {
-    // #3562: thread the turn identity and agent role through so consumers can
-    // back-trace *which* agent/turn triggered the recovery. `turn_id` rides the
-    // dedicated correlation column (enrich_payload_with_correlation also mirrors
-    // it into payload_json for jsonl/dashboard parsers). `observability_events`
-    // has no `agent_id` column, so `agent_id` lives only in payload_json — a
-    // backward-compatible add (older rows simply omit the key).
-    emit_event(
-        "recovery_fired",
-        Some(provider),
-        Some(channel_id),
-        dispatch_id,
-        session_key,
-        turn_id,
-        normalize_string(reason).as_deref(),
-        CounterDelta {
-            recovery_fires: 1,
-            ..CounterDelta::default()
-        },
-        json!({
-            "reason": normalize_string(reason),
-            "agent_id": agent_id.and_then(normalize_string),
         }),
     );
 }
@@ -478,35 +416,6 @@ pub fn record_invariant_check_with_severity(
         }),
     );
     false
-}
-
-pub fn emit_dispatch_result(
-    dispatch_id: &str,
-    kanban_card_id: Option<&str>,
-    dispatch_type: Option<&str>,
-    from_status: Option<&str>,
-    to_status: &str,
-    transition_source: &str,
-    payload: Option<&Value>,
-) {
-    emit_event(
-        "dispatch_result",
-        None,
-        None,
-        Some(dispatch_id),
-        None,
-        None,
-        Some(to_status),
-        CounterDelta::default(),
-        json!({
-            "kanban_card_id": normalize_string(kanban_card_id.unwrap_or_default()),
-            "dispatch_type": normalize_string(dispatch_type.unwrap_or_default()),
-            "from_status": normalize_string(from_status.unwrap_or_default()),
-            "to_status": normalize_string(to_status),
-            "transition_source": normalize_string(transition_source),
-            "payload": payload.cloned().unwrap_or_else(|| json!({})),
-        }),
-    );
 }
 
 /// #1984 (codex C — observation): record a structured event whenever a

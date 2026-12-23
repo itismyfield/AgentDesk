@@ -17,7 +17,7 @@ pub(super) async fn settings(
     Option<String>,
     Option<String>,
     Option<bool>,
-    Option<bool>,
+    Vec<String>,
     Option<u64>,
 ) {
     let channel = ChannelId::new(CHANNEL);
@@ -33,7 +33,7 @@ pub(super) async fn settings(
         model,
         effort,
         commands::channel_fast_mode_setting(shared, channel).await,
-        commands::channel_codex_goals_setting(shared, channel).await,
+        shared.settings.read().await.allowed_tools.clone(),
         Some(limit),
     )
 }
@@ -527,11 +527,8 @@ fn retire_exited(fx: &Fixture) {
     });
 }
 
-fn enable_goals(fx: &Fixture, shared: &SharedData) {
-    fx.rt
-        .block_on(shared.settings.write())
-        .channel_codex_goals
-        .insert(CHANNEL.to_string(), true);
+fn restrict_tools(fx: &Fixture, shared: &SharedData) {
+    fx.rt.block_on(shared.settings.write()).allowed_tools = vec!["Read".into()];
 }
 
 fn expect_fresh(fx: &Fixture, ports: &Ports<'_>, id: &str, path: &Path) -> PathBuf {
@@ -597,12 +594,12 @@ fn refuse_queue_write(fx: &Fixture, shared: &SharedData) {
 }
 
 #[test]
-fn restored_idle_resume_cannot_override_a_goals_change_pg() {
-    let (fx, mut writer) = with_writer("goals");
+fn restored_idle_resume_cannot_override_a_tool_policy_change_pg() {
+    let (fx, mut writer) = with_writer("tool-policy");
     let (_config, _home, _live) = fx.model_selection_env(Some(true));
     let launcher = fx.launcher(None);
     let (id, path) = {
-        let shared = replacement_shared(&fx, "goals");
+        let shared = replacement_shared(&fx, "tool-policy");
         let mut ports = fx.ports(&launcher);
         ports.boot.shared = Some(&shared);
         let (id, path) = original_turn(&fx, &ports);
@@ -612,20 +609,20 @@ fn restored_idle_resume_cannot_override_a_goals_change_pg() {
         };
         let _runtime = fx.rt.enter();
         ports.save_settings_resume(&record, id.clone()).unwrap();
-        enable_goals(&fx, &shared);
+        restrict_tools(&fx, &shared);
         refuse_queue_write(&fx, &shared);
         assert!(replace(&fx, &ports).is_err());
         (id, path)
     };
-    let restored = replacement_shared(&fx, "goals");
+    let restored = replacement_shared(&fx, "tool-policy");
     let mut ports = fx.ports(&launcher);
     ports.boot.shared = Some(&restored);
-    enable_goals(&fx, &restored);
+    restrict_tools(&fx, &restored);
     expect_fresh(&fx, &ports, &id, &path);
 }
 
 #[test]
-fn goals_change_preserves_a_required_continuation_and_leaves_older_resumes_alone_pg() {
+fn tool_policy_change_preserves_a_required_continuation_and_leaves_older_resumes_alone_pg() {
     for required in [true, false] {
         let (fx, mut writer) = with_writer("continuation");
         let (_config, _home, _live) = fx.model_selection_env(Some(true));
@@ -657,7 +654,7 @@ fn goals_change_preserves_a_required_continuation_and_leaves_older_resumes_alone
                 .await
                 .unwrap();
             });
-            enable_goals(&fx, &shared);
+            restrict_tools(&fx, &shared);
             refuse_queue_write(&fx, &shared);
         } else {
             select_model(&fx, &shared, "gpt-6-sol");
@@ -665,7 +662,7 @@ fn goals_change_preserves_a_required_continuation_and_leaves_older_resumes_alone
         let (_, text) = replace_turn(&fx, &ports, None::<fn()>, Some((&id, &path))).unwrap();
         assert_eq!(text, "기억한 값은 답");
         if !required {
-            enable_goals(&fx, &shared);
+            restrict_tools(&fx, &shared);
             refuse_queue_write(&fx, &shared);
             expect_fresh(&fx, &ports, &id, &path);
         }
@@ -777,7 +774,7 @@ fn after_child_close_refusal(revert: bool) {
         fx.rig.show_panes(&["parent-pane"]);
         retire_exited(&fx);
     } else {
-        enable_goals(&fx, &shared);
+        restrict_tools(&fx, &shared);
     }
     let path = expect_fresh(&fx, &ports, &id, &path);
     reuse(&fx, &ports, &path, "child-followup");

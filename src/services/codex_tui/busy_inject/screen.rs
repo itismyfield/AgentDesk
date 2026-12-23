@@ -11,7 +11,6 @@ const QUEUE_HEADERS: &[&str] = &[
 pub struct Screen {
     /// A Codex modal or a screen that hides the composer.
     pub modal: bool,
-    pub queued: bool,
 }
 
 fn queue_row(line: &str) -> bool {
@@ -30,7 +29,6 @@ pub fn read(capture: &str) -> Screen {
     let plain: Vec<_> = capture.lines().map(strip_ansi_escape_sequences).collect();
     Screen {
         modal: Composer::from_rows(plain.iter().map(String::as_str).collect()).display(),
-        queued: plain.iter().any(|row| queue_row(row)),
     }
 }
 

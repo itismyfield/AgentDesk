@@ -83,7 +83,7 @@
 | 25 | `_sqlite_test`/`_pg` 이중 경로 통합 (dispatch_context.rs:1600-1800) | Dispatch |
 | 26 | 환경변수 중앙 registry (`envvars.rs`) — `AGENTDESK_ROOT_DIR`, `AGENTDESK_CONFIG` 등 산개 통합 | Config |
 | 27 | Scripts: `_http-client.sh`(retry/timeout) + `_service-manager.sh`(launchctl wrapper) | Scripts |
-| 28 | `scripts/deploy-release.sh` 하드코딩 제거 (`com.itismyfield.agentdesk`, `$HOME/ObsidianVault/...`) | Scripts |
+| 28 | `scripts/deploy-release.sh` 하드코딩 제거 (`com.example.agentdesk`, `$HOME/example-vault/...`) | Scripts |
 | 29 | OpenAPI: `routes/docs.rs` 5,587줄 OpenAPI spec 전용 파일로 분리 | Server |
 | 30 | turn_bridge `json_has_bool_key` → `serde_json::pointer()` 사용 | Discord |
 
@@ -207,7 +207,7 @@
 | `dashboard/src/components/agent-manager/KanbanTab.tsx` (removed) | 3,882 | Kanban + card + dispatch + timeline + auto-queue panel | `KanbanBoardController` / `CardEditor` / `DispatchTracker` / `TimelineRenderer` | P1 |
 | `scripts/deploy-release.sh` | 1,048 | Build + sign + copy + health-check + cluster + manifest + cleanup | `binary-signer` / `artifact-promoter` / `health-verifier` / `cluster-deployer` | P1 |
 
-**핵심 부채:** 정책 파일 26개에서 `agentdesk.db.query()` 126회 직접 호출 (DB facade 부재), `deploy.sh`/`deploy-release.sh` 중복 로직, 하드코딩 (`com.itismyfield.agentdesk`, `$HOME/ObsidianVault/...`), e2e 테스트가 정책/대시보드 배포 검증 안 함.
+**핵심 부채:** 정책 파일 26개에서 `agentdesk.db.query()` 126회 직접 호출 (DB facade 부재), `deploy.sh`/`deploy-release.sh` 중복 로직, 하드코딩 (`com.example.agentdesk`, `$HOME/example-vault/...`), e2e 테스트가 정책/대시보드 배포 검증 안 함.
 
 ---
 

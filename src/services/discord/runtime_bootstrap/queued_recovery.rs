@@ -33,18 +33,17 @@ fn owner_channels(
 pub(in crate::services::discord) fn register_candidates(
     shared: &SharedData,
     provider: &ProviderKind,
-    checkpoints: Vec<ChannelId>,
+    mut history: std::collections::HashMap<ChannelId, bool>,
 ) {
     use crate::services::turn_orchestrator::boot_queue_channels;
     if shared.restart.channel_recovery.get().is_some() {
         return;
     }
     let (queues, owners) = boot_queue_channels(provider, &shared.token_hash);
-    let mut candidates: Vec<_> = checkpoints
+    let mut candidates: Vec<_> = queues
         .into_iter()
-        .map(|id| (id, RestartWork::History))
+        .map(|id| (id, RestartWork::Queue))
         .collect();
-    candidates.extend(queues.into_iter().map(|id| (id, RestartWork::Queue)));
     #[cfg(unix)]
     let owners = owner_channels(shared, provider, owners);
     candidates.extend(owners.into_iter().map(|id| (id, RestartWork::Owner)));
@@ -58,6 +57,16 @@ pub(in crate::services::discord) fn register_candidates(
         super::super::router::herdr_consent::startup::pending_channels(provider)
             .into_iter()
             .map(|id| (ChannelId::new(id), RestartWork::Consent)),
+    );
+    for (channel, _) in &candidates {
+        if let Some(required) = history.get_mut(channel) {
+            *required = true;
+        }
+    }
+    candidates.extend(
+        history
+            .into_iter()
+            .filter_map(|(channel, required)| required.then_some((channel, RestartWork::History))),
     );
     shared.register_restart_recovery(candidates);
 }
@@ -82,7 +91,7 @@ pub(super) async fn restore_queued_work(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
-    register_candidates(shared, provider, Vec::new());
+    register_candidates(shared, provider, Default::default());
     agy_shadow::observe(http, provider).await;
     let (stale_cards, held) = restore_and_hold(http, shared, provider).await;
     #[cfg(unix)]

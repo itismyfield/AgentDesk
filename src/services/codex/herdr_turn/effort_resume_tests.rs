@@ -167,7 +167,6 @@ async fn an_effort_resume_launch_renders_the_exact_thread_with_the_saved_level()
         model: None,
         effort: Some("ultra"),
         fast_mode: None,
-        goals: None,
         compact_token_limit: None,
         cancel: None,
         bootstrap: false,

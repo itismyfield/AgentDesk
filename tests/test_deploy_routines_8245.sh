@@ -14,7 +14,7 @@ awk '/^[[:space:]]+[.] .*lib\/deploy_routines[.]sh"/ { copy = 1 }
      copy && /^[[:space:]]+ROUTINES_STAGED=/ { found = 1; exit }
      END { if (!found) exit 1 }' "$SCRIPT_DIR/lib/deploy_assets.sh" >"$WORK/stage"
 awk '/^_deploy_to_one_peer\(\)/ { peer = 1 }
-     peer && /^    if \[ -d "\$ADK_REL\/routines" \]; then$/ { copy = 1 }
+     peer && /^    local routines=/ { copy = 1 }
      copy { print }
      copy && /^    fi$/ { exit }' "$SCRIPT_DIR/lib/deploy_peers.sh" >"$WORK/sync"
 [ -s "$WORK/stage" ] && [ -s "$WORK/sync" ] || { echo 'FAIL: missing deploy routines blocks' >&2; exit 1; }

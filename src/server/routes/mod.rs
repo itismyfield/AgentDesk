@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod agent_input_tests;
+mod agent_telemetry;
 pub mod agents;
 mod agents_crud;
 mod agents_input_result;
@@ -35,6 +36,7 @@ mod imessage_input_notice_tests;
 pub mod memory_api;
 pub mod monitoring;
 pub mod onboarding;
+mod projects;
 mod prompt_audit;
 pub mod prompt_manifest_retention;
 pub mod provider_auth_profiles;

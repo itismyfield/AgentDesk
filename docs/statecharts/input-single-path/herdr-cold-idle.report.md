@@ -112,7 +112,7 @@ view는 action을 null로 숨기지 않는다. 같은 표시 안의 proof/receip
 
 ## 원문과 재현
 
-원문 root: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/impl5-model/`. `results.json`은23cfg 실제 결과와110개 Java exit, `raw/<cfg>/`는 각 TLC/fairness 원문이다. `source-hashes.json`과 `summary.json`에 최종 source/문서 hash 및 기존60 보존을 남긴다.
+원문 root: `/Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/impl5-model/`. `results.json`은23cfg 실제 결과와110개 Java exit, `raw/<cfg>/`는 각 TLC/fairness 원문이다. `source-hashes.json`과 `summary.json`에 최종 source/문서 hash 및 기존60 보존을 남긴다.
 
 초기23cfg 실행은NoRelease가 제어 자체를 막는 투영이었고, 실제 pending leak에 맞춰 보완한 뒤 최종23cfg를 재실행했다. 초기 stdout/results-first와 refinement 설명을 보존했다. chart도 final source로 다시 생성했고, 재관측의 증거 불충분/현재성 거절 누락/예약 반환 누락 label만 바꾼 뒤 영향받는 chart를 공식 도구로 재생성했다. 기대 집합을 완화하지 않았고 기존60의 기대 행 수정0이다.
 

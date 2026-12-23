@@ -85,30 +85,6 @@ impl ProcessOs for FakeOs {
         Ok(self.parents.values().any(|parent| *parent == root))
     }
 
-    #[cfg(unix)]
-    fn descendants(
-        &self,
-        root: u32,
-    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
-        if !self.parents.contains_key(&root) {
-            return Err(RestoreUnverified::ProcessUnreadable);
-        }
-        let mut descendants = std::collections::BTreeMap::new();
-        let mut frontier = vec![root];
-        while let Some(parent) = frontier.pop() {
-            for (&pid, &owner) in &self.parents {
-                if owner != parent {
-                    continue;
-                }
-                if pid == root || descendants.insert(pid, parent).is_some() {
-                    return Err(RestoreUnverified::ProcessUnreadable);
-                }
-                frontier.push(pid);
-            }
-        }
-        Ok(descendants)
-    }
-
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
         self.parents
             .get(&pid)

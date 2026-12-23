@@ -462,43 +462,9 @@ fn monitor_handoff_active_tail(started_at_unix: i64) -> String {
     format!("⠋ 계속 처리 중 · 시작 <t:{started_at_unix}:R>")
 }
 
-/// Build the placeholder content shown when a turn hands off to the tmux
-/// watcher (or another async monitor) for completion. Layout uses Discord
-/// markdown rather than a real `CreateEmbed` — Discord's PATCH semantics
-/// preserve existing embeds across `EditMessage::content(...)` updates, so
-/// using a true embed would require coordinated `.embeds(vec![])` clears at
-/// every downstream edit/replace path. Markdown content satisfies the same
-/// information-density goal while keeping watcher edit/replace paths
-/// agnostic. The `<t:UNIX:R>` tag renders as a Discord-native relative
-/// timestamp on the client, so we don't need server-side periodic refresh.
-pub fn build_monitor_handoff_placeholder(
-    status: MonitorHandoffStatus,
-    reason: MonitorHandoffReason,
-    started_at_unix: i64,
-    tool_summary: Option<&str>,
-    command_summary: Option<&str>,
-) -> String {
-    build_monitor_handoff_placeholder_with_context(
-        status,
-        reason,
-        started_at_unix,
-        tool_summary,
-        command_summary,
-        None,
-        None,
-        None,
-        None,
-    )
-}
-
 const MONITOR_HANDOFF_CONTEXT_MAX_BYTES: usize = 200;
 const MONITOR_HANDOFF_REQUEST_MAX_BYTES: usize = 200;
 const MONITOR_HANDOFF_PROGRESS_MAX_BYTES: usize = 200;
-/// Variant of `build_monitor_handoff_placeholder` that surfaces an additional
-/// `context_line` slot — typically the last assistant prose line emitted just
-/// before a long-running tool call (e.g. `⏳ CI 통과 신호 대기`). Issue #1255
-/// requires this to give the user a "why is the agent calling this?" hint
-/// without forcing them to scroll back to the streaming body.
 #[allow(clippy::too_many_arguments)]
 pub fn build_monitor_handoff_placeholder_with_context(
     status: MonitorHandoffStatus,

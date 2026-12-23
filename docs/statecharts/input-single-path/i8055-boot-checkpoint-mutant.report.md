@@ -26,7 +26,7 @@ BootNoSilentLoss, BootNoDuplicate, BootPermanentNeverExecutes, BootPayloadIntact
 
 ## 재현 및 증거
 
-기존 정본 산출물: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8055/sc-out/input-mutant-checkpoint-final`. 이번 문서 생성은 동일한 모델/cfg/view SHA의 완료 검증 결과를 재사용했으며 TLC를 다시 실행하지 않았다. 새 출력 폴더로 재현할 때만 다음을 실행한다.
+기존 정본 산출물: `/Users/example/.adk/release/lane-runs/hl-20260925/i8055/sc-out/input-mutant-checkpoint-final`. 이번 문서 생성은 동일한 모델/cfg/view SHA의 완료 검증 결과를 재사용했으며 TLC를 다시 실행하지 않았다. 새 출력 폴더로 재현할 때만 다음을 실행한다.
 
 ```sh
 unset TMUX TMUX_PANE

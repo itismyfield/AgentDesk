@@ -85,30 +85,9 @@ pub(super) fn build_from_spool(
     build_with_fallback(root, query, None, deadline)
 }
 
-/// Cover the entire retained slice using the single layout selected from its spool.
-pub(in crate::services::discord) fn build_replay(
-    query: Query<'_>,
-    cursor: spool::Cursor,
-    version: u32,
-    deadline: Instant,
-) -> Option<Manifest> {
-    build_for_source(query, cursor, version, deadline, true)
-}
-
 /// Frame and fixed guards are read afresh; receipt readback proves the delivered body.
 pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -> Option<Manifest> {
     build_live_terminal(root, query, deadline, false)
-}
-
-pub(super) fn build_closed_episode(
-    root: &Path,
-    query: Query<'_>,
-    deadline: Instant,
-) -> Option<Manifest> {
-    if query.provider != &ProviderKind::Claude {
-        return None;
-    }
-    build_live_terminal(root, query, deadline, true)
 }
 
 fn build_live_terminal(

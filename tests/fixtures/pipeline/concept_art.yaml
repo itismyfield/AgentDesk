@@ -1,0 +1,50 @@
+pipeline: concept-art
+budget_usd: 2
+roles:
+  planner: [{agent: ch-ad, provider: claude}]
+  critic:  [{agent: ch-ad, provider: claude}]
+  triage:  [{agent: ch-ad, provider: claude}]
+stages:
+  - id: sheet
+    name: 의뢰서 정리
+    run: {agent: planner, brief: "일감을 읽고 꼭 보여야 할 요소, 피할 요소, 화면 비율, 기준 그림의 해시와 생성 지시문을 정리한다."}
+    outputs: {sheet: data}
+    limit: 2
+    timeout_min: 30
+  - id: draw
+    name: 원화 뽑기
+    needs: [sheet]
+    run: {tool: image_generate, with: {aspect: "3:4"}}
+    candidates: 3
+    outputs: {image: file}
+    limit: 3
+    on_limit: [retry, accept, stop]
+    timeout_min: 30
+  - id: inspect
+    name: 도구 검사
+    judges: draw
+    run: {tool: image_inspect, with: {aspect: "3:4"}}
+    pass:
+      - {measure: short_side_px, op: ">=", value: 2048}
+      - {measure: aspect_error, op: "<=", value: 0.01}
+      - {measure: clipped_ratio, op: "<=", value: 0.02}
+      - {measure: max_similarity, op: "<=", value: 0.92}
+    timeout_min: 10
+  - id: evaluate
+    name: 에이전트 평가와 고르기
+    judges: draw
+    needs: [sheet, inspect]
+    run: {agent: critic, brief: "의뢰서와 기준 그림을 나란히 놓고 시안마다 기준별로 판정한 뒤, 모두 통과한 시안 가운데 하나를 고른다. 모두 떨어뜨리면 다음 회차가 고칠 수 있게 어디가 왜 틀렸는지 적는다."}
+    criteria:
+      - {id: brief, text: "의뢰서의 필수 요소가 모두 보이고 피할 요소가 없다"}
+      - {id: style, text: "선·채색·비율이 기준 그림과 같은 계열이다"}
+      - {id: anatomy, text: "손·눈·관절·도구의 형태 오류가 없다"}
+      - {id: readable, text: "게임 화면 크기로 줄여도 실루엣이 구분된다"}
+      - {id: clean, text: "글자·워터마크·다른 작품의 캐릭터가 없다"}
+    timeout_min: 30
+  - id: register
+    name: 에셋 등록
+    needs: [sheet, draw]
+    run: {tool: art_register}
+    outputs: {asset: data}
+    timeout_min: 10

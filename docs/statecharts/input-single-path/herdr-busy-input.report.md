@@ -104,7 +104,7 @@ export JAVA=/opt/homebrew/opt/openjdk/bin/java
   --out /tmp/i8114-fixed-new
 ```
 
-Raw wrapper/TLC logs: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-out-checked/<suffix>/` (`tlc.out`, rule-specific output, generated `report.md`). `run-results.json` records every cfg exit. Preliminary directories `sc-out`/`sc-out-final` are superseded by `sc-out-checked`; an early interrupted exploratory runner was stopped and left no process.
+Raw wrapper/TLC logs: `/Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-out-checked/<suffix>/` (`tlc.out`, rule-specific output, generated `report.md`). `run-results.json` records every cfg exit. Preliminary directories `sc-out`/`sc-out-final` are superseded by `sc-out-checked`; an early interrupted exploratory runner was stopped and left no process.
 
 `docs/statecharts/expected.tsv` (removed) receives exactly 22 new rows for this model; no existing row/rule/threshold changes. New rows were generated from the cfg filename list and observed invariant/property violations, then checked with `scripts/ci/statecharts_tlc.py` using an isolated root containing byte-identical copies of these 22 configs and model. The isolated root keeps this design-only check from running the whole repository model suite. Checker: exit 0, 22/22 cfg matched, 86 actual TLC runs plus 22 applied-fairness prechecks, 161.1 seconds. Result is recorded in the lane's `logs/tlc-ci-check.log`. Wrapper raw TLC output has 32 `.out` files across 22 cfg directories. Model/config/view/jar SHA256 values and selected environment are in `logs/state-model-sha256.json` (Java Homebrew OpenJDK 27.0.1.0.3; PG/cargo not run).
 
@@ -113,11 +113,11 @@ Plain checker command (the isolated root contains the exact new manifest rows an
 
 ```sh
 python3 scripts/ci/statecharts_tlc.py \
-  --root /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/tlc-ci \
+  --root /Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/tlc-ci \
   --jobs 1
 ```
 
-Manifest registration command: `python3 /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/state-model-manifest.py`; it reproduces only this model's 22 new expected rows on stdout from the observed wrapper reports. The repository manifest contains those new rows and preserves every old row byte for byte.
+Manifest registration command: `python3 /Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/state-model-manifest.py`; it reproduces only this model's 22 new expected rows on stdout from the observed wrapper reports. The repository manifest contains those new rows and preserves every old row byte for byte.
 
 
 Chart-label correction: the sent state now reads `본문·Enter 기록, 영수증 대기` (body and Enter written, receipt pending); only `NativeProof` establishes the provider receipt. Before and Cleared were regenerated with the official statechart tool into `logs/sc-out-chart-labels` (expected exits 1 and 0, respectively). The TLA module and all 22 cfg SHA256 values remain identical to the 22-cfg/86-run CI check. `logs/sc-out-chart-labels/hashes-and-runs.json` records the old/new view hashes and unchanged source hashes; the earlier SHA file remains the historical proof record. No all-cfg source recheck was needed for this display-label change.
@@ -161,8 +161,8 @@ Reproduce the final isolated checker with raw capture:
 ```sh
 export TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
-python3 /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl1/run-ci-with-raw.py \
-  --root /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl1/tlc-ci \
+python3 /Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl1/run-ci-with-raw.py \
+  --root /Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl1/tlc-ci \
   --jobs 1
 ```
 

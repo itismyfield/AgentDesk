@@ -34,6 +34,11 @@ impl DiscordMessage {
             components: [json!({"type": 17, "components": components})],
         }
     }
+
+    pub fn accent(mut self, color: u32) -> Self {
+        self.components[0]["accent_color"] = json!(color);
+        self
+    }
 }
 
 #[derive(Debug)]

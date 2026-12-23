@@ -310,12 +310,6 @@ impl ObservabilityCounters {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn record_guard_fire(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .guard_fires
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
     pub fn record_watcher_replacement(&self, channel_id: u64, provider: &str) {
         self.slot(channel_id, provider)
             .watcher_replacements
@@ -546,10 +540,6 @@ pub fn record_attempt(channel_id: u64, provider: &str) {
     global().record_attempt(channel_id, provider);
 }
 
-pub fn record_guard_fire(channel_id: u64, provider: &str) {
-    global().record_guard_fire(channel_id, provider);
-}
-
 pub fn record_watcher_replacement(channel_id: u64, provider: &str) {
     global().record_watcher_replacement(channel_id, provider);
 }
@@ -674,10 +664,6 @@ pub fn record_relay_permanent_loss(
 /// #4794: record a non-cancelling `/resume` critical-section overrun.
 pub fn record_resume_critical_section_overrun(channel_id: u64, provider: &str) {
     global().record_resume_critical_section_overrun(channel_id, provider);
-}
-
-pub fn record_relay_circuit_activate_unknown() {
-    super::emit::emit_relay_root_cause_counter("unknown", 0, "relay_circuit_activate_unknown");
 }
 
 pub fn snapshot() -> Vec<CounterSnapshotRow> {

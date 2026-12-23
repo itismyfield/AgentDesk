@@ -52,7 +52,7 @@ The scoped repository TLC checker ran all five configs in 8.7 seconds with
 TLC 1.7.4 and Java 21. Every expected violation set matched. Raw output is in
 the lane's `logs/leg2/statecharts-final.log`; inputs are in its `statecharts/`
 subdirectory. Use `scripts/ci/statecharts_tlc.py` with
-`TLA2TOOLS=/home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar`.
+`TLA2TOOLS=/home/example/.local/share/tla2tools/tla2tools-1.7.4.jar`.
 The Mermaid chart is a hand-authored projection of checked transitions.
 
 The state space bounds process restart and new binding to one each. File

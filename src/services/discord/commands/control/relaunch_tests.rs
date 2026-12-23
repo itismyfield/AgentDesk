@@ -23,7 +23,7 @@ use crate::services::tmux_common as tc;
 const SESSION: &str = "64860000-0000-4000-8000-000000000001";
 
 #[tokio::test]
-async fn herdr_saved_fast_and_goals_resets_are_consumed_with_one_notice() {
+async fn herdr_saved_fast_and_model_resets_are_consumed_with_one_notice() {
     use super::super::config::update_channel_fast_mode;
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -39,23 +39,9 @@ async fn herdr_saved_fast_and_goals_resets_are_consumed_with_one_notice() {
     update_channel_fast_mode(&shared, token, channel, &provider, true, channel)
         .await
         .unwrap();
-    {
-        let mut settings = shared.settings.write().await;
-        settings
-            .channel_codex_goals
-            .insert(channel.to_string(), true);
-        settings
-            .channel_codex_goals_reset_pending
-            .insert(channel.to_string());
-        settings.try_save_bot_settings(token).unwrap();
-    }
-    shared
-        .overrides
-        .codex_goals_session_reset_pending
-        .insert(channel);
-    sync_session_reset_pending(&shared, channel);
     // The older model writer could leave this marker on the same session.
     shared.overrides.model_session_reset_pending.insert(channel);
+    sync_session_reset_pending(&shared, channel);
 
     for _ in 0..3 {
         reset_provider_session_if_pending(
@@ -77,9 +63,7 @@ async fn herdr_saved_fast_and_goals_resets_are_consumed_with_one_notice() {
     assert!(!shared.overrides.session_reset_pending.contains(&channel));
     let saved = crate::services::discord::settings::load_bot_settings(token);
     assert!(saved.channel_fast_mode_reset_pending.is_empty());
-    assert!(saved.channel_codex_goals_reset_pending.is_empty());
     assert!(saved.channel_fast_modes[&channel.to_string()]);
-    assert!(saved.channel_codex_goals[&channel.to_string()]);
 }
 
 /// A channel whose live tmux pane runs `kind` on `SESSION` under the `work` account, with a legacy
@@ -154,9 +138,14 @@ impl Fixture {
         tc::write_tmux_runtime_kind_marker(&name, kind).unwrap();
         tc::write_tmux_session_auth_profile(&name, "work").unwrap();
         tc::write_claude_session_auth(&name, SESSION, "work").unwrap();
-        Case::Stored(Stored::Legacy)
-            .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
-            .await;
+        crate::services::discord::inflight::seed_session_row_hashed(
+            &pool,
+            &channel_key(&shared, &name),
+            channel.get(),
+            &shared.token_hash,
+            None,
+        )
+        .await;
         let key = super::super::config::fast_mode_reset_pending_key(channel, &provider);
         shared.overrides.fast_mode_session_reset_pending.insert(key);
         let fast = channel.get().to_string();

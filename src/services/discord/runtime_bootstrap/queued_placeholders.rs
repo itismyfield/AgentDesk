@@ -194,8 +194,6 @@ pub(in crate::services::discord) struct LiveQueueObservation {
     pub(in crate::services::discord) unmeasured: std::collections::HashSet<ChannelId>,
 }
 
-/// Like `collect_live_queue_message_ids`, but a closed actor or a dropped reply is reported
-/// as unmeasured rather than read as an empty queue.
 pub(in crate::services::discord) async fn observe_live_queue_message_ids(
     shared: &SharedData,
 ) -> LiveQueueObservation {

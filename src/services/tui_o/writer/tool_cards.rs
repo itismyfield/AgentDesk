@@ -298,12 +298,7 @@ fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> 
 }
 
 #[cfg(unix)]
-pub(crate) fn render_activity_tool(
-    name: &str,
-    input: &str,
-    cwd: Option<&str>,
-    status: char,
-) -> String {
+pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
     let summary = safe_tool_summary(name, input, cwd);
     let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
     let meta = ToolMeta {

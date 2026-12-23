@@ -343,8 +343,9 @@ def cmd_run_worker(ci, args):
                                  "--workspace-remap", args.workspace_remap, "--extract-to", str(extract),
                                  "--extract-overwrite", "--config-file", args.config, "--profile", "ci",
                                  "--no-tests", no_tests]).returncode
-        code = code or result
         report = _take_junit(extract, record, stem)
+        if result and code in (0, 100):
+            code = 1 if result == 100 and not report else result
         if report:
             reports.append(report)
     (record / "exit-code").write_text(f"{code}\n")

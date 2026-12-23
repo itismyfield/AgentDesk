@@ -245,6 +245,15 @@ pub(super) async fn channel_entries<'s>(
                 .turn_started_at
                 .map(|started_at| started_at.timestamp_millis()),
             queue_depth,
+            queue_parked: include_mailbox_details
+                && provider_kind.as_ref().is_some_and(|provider| {
+                    discord::queue_dispatch::only_parked_inputs(
+                        &entry.shared,
+                        provider,
+                        channel,
+                        snapshot,
+                    )
+                }),
             watcher_attached: session.attached,
             watcher_attached_stale: session.watcher_attached_stale,
             watcher_owner_channel_id: session.watcher_owner_channel_id,

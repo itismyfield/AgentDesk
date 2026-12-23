@@ -54,11 +54,6 @@ pub(in crate::services::discord) fn as_pane_liveness(liveness: SessionLiveness) 
     }
 }
 
-/// Only a confirmed tmux death reads dead; a failed probe or another host never does.
-pub(in crate::services::discord) fn not_dead(liveness: SessionLiveness) -> bool {
-    liveness != SessionLiveness::Missing
-}
-
 /// The keyed gate's verdict before a consumer acts on a tmux answer. Each caller decides
 /// whether `RowMissing` may go on: only where a row may never have been written.
 pub(in crate::services::discord) async fn tmux_verdict_gate(

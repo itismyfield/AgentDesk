@@ -140,7 +140,7 @@ draws 25/44, omits 43 same-label steps and hides 16 terminal stutters. InvalidPi
 and NonO 42/72. The renderer's raw report lists their same-label omissions.
 
 Raw evidence directory:
-`/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7807/logs/impl7-model/`.
+`/Users/example/.adk/release/lane-runs/hl-20260925/i7807/logs/impl7-model/`.
 
 - `source/`: exact model/base/config/view snapshot for all seven target checks.
 - `chart-<Config>/`, `.log` and `.rc`: each statechart output, TLC logs, report and exit code.
@@ -151,7 +151,7 @@ Raw evidence directory:
 
 Model source SHA256:
 `02987b885758f9f5d2615d5c0b0ac73502991cd108e4e1d2dcab69ed0e1bae76`.
-TLC 1.7.4 JAR: `/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar`, SHA256
+TLC 1.7.4 JAR: `/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar`, SHA256
 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
 
 Reproduce a target from `docs/statecharts/input-single-path` with a fresh output directory:

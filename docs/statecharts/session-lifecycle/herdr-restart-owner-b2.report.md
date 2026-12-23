@@ -104,7 +104,7 @@ startup은 여전히 BindSource까지 추상화한다. 실제 B1은 물리 submi
 
 ## 증거·재현
 
-로그 root `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2/model/`:
+로그 root `/Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2/model/`:
 
 - before-inputs/와 before-clear-crash.log: canonical0bfe의22전이 RED.
 - inputs-final/: 외부 final TLA/view/기존63cfg/기존 expected 복사본. control-inputs/와 proof-source-final/은 독립 원인별 입력·command·raw log다.
@@ -114,9 +114,9 @@ startup은 여전히 BindSource까지 추상화한다. 실제 B1은 물리 submi
 
 ```sh
 unset TMUX TMUX_PANE
-export TLA2TOOLS=/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar
+export TLA2TOOLS=/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
-python3 scripts/ci/statecharts_tlc.py --root /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2/model/inputs-final --jobs 3
+python3 scripts/ci/statecharts_tlc.py --root /Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2/model/inputs-final --jobs 3
 # Expected exit1: SeedBehind의 추가 진행성 위반 한 행
 ```
 

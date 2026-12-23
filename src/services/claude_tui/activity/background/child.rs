@@ -270,7 +270,7 @@ mod tests {
             assert_eq!(
                 read_rollout(
                     &parent,
-                    "010fc561-79d3-414b-86db-2c86b8acb843",
+                    "00000000-0000-4000-8000-000091090004",
                     "child",
                     DateTime::UNIX_EPOCH,
                     &mut None

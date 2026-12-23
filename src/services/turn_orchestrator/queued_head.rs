@@ -137,8 +137,6 @@ pub(crate) struct QueueEntry {
 
 pub mod compat;
 pub mod v2;
-#[cfg(unix)]
-pub use v2::actor::proves_not_sent;
 pub use v2::actor::v2_queue;
 #[cfg(unix)]
 pub use v2::claude_handoff::Held as HandoffHeld;

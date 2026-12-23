@@ -85,7 +85,7 @@ ClearAny에서는 clear 뒤 late 입력 수락806개 edge가 있으며 별도 �
 
 ## 증거와 재실행
 
-로그 root `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b1/model/`:
+로그 root `/Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b1/model/`:
 
 - checker-claims-final7.log: 최종7cfg 전체 위반집합·실행수. checker-claims-first6.log는 새 B2 진단이 있던 초기 결과이며 최종 PASS가 아니다.
 - render-claims-final7/: wrapper 보고7개/그림4개, results.json.
@@ -96,10 +96,10 @@ ClearAny에서는 clear 뒤 late 입력 수락806개 edge가 있으며 별도 �
 
 ```sh
 unset TMUX TMUX_PANE
-export TLA2TOOLS=/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar
+export TLA2TOOLS=/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
 python3 scripts/ci/statecharts_tlc.py --root /tmp/i8128-owner-b1-check-final7 --jobs 2
-python3 /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b1/model/proof/run_claim_proofs.py
+python3 /Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b1/model/proof/run_claim_proofs.py
 ```
 
 wrapper 재현은 최종 inputs-final/HerdrRestartOwner.tla에 기존 cfg와 view를 주고 새 --out 폴더를 쓴다. graph checker는 `proof/check_claim_witness.py GRAPH --source TLA --out NEW.json`으로 재현한다. 기존 raw 로그를 덮어쓰지 않는다.

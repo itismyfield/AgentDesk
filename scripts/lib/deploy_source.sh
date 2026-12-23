@@ -70,8 +70,19 @@ _sha256_file() {
 }
 
 _prepare_release_source_provenance() {
+    [ -z "${SOURCE_PROVENANCE_PENDING:-}" ] || return 0
+    if [ "${DEPLOY_ALL_NODES:-0}:${DEPLOY_PEER_INVOCATION:-0}" = 1:0 ]; then
+        exec 6</dev/null
+        SOURCE_PROVENANCE_PENDING=1
+        exec 6< <(proof="$(_release_source_provenance_json)" && printf '%s' "$proof")
+    else
+        RELEASE_SOURCE_PROVENANCE="$(_release_source_provenance_json)" || RELEASE_SOURCE_PROVENANCE=""
+    fi
+}
+
+_release_source_provenance_json() {
     local source_id="${STAGED_SOURCE_ID:-}"
-    RELEASE_SOURCE_PROVENANCE="$(python3 -B - "$SCRIPT_DIR" "$REPO" "${source_id%% *}" <<'PY'
+    python3 -B - "$SCRIPT_DIR" "$REPO" "${source_id%% *}" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -82,7 +93,6 @@ from package_release import ci_main_run, source_provenance
 root, source = Path(sys.argv[2]), sys.argv[3]
 print(json.dumps({"repo_head": source, **source_provenance(root, source, ci_main_run(root, source))}))
 PY
-)" || RELEASE_SOURCE_PROVENANCE=""
 }
 
 _write_release_source_manifest() {

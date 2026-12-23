@@ -143,13 +143,14 @@ if grep -q 'relay E-1=round-trip proceeding' "$TMP_ROOT/standby.out"; then
 fi
 
 # --- 6. unreadable standby state is reported as NOT VERIFIED, not a failure -
-POST_DEPLOY_SMOKE_HEALTH_BODY="$(health_body_with '{}')"
-: > "$POST_DEPLOY_SMOKE_EVIDENCE"
-( _post_deploy_smoke_check_relay_round_trip ) > "$TMP_ROOT/unreadable.out" 2>&1 || true
-
-if ! grep -q 'relay E-1 NOT VERIFIED' "$TMP_ROOT/unreadable.out"; then
-    fail_test "an unreadable standby flag must be reported as NOT VERIFIED (coverage gap), distinct from a relay failure"
-fi
+for body in '{}' '{"cluster_standby":true} {"cluster_standby":true}' ' '; do
+    POST_DEPLOY_SMOKE_HEALTH_BODY="$(health_body_with "$body")"
+    : > "$POST_DEPLOY_SMOKE_EVIDENCE"
+    ( _post_deploy_smoke_check_relay_round_trip ) > "$TMP_ROOT/unreadable.out" 2>&1 || true
+    if ! grep -q 'relay E-1 NOT VERIFIED' "$TMP_ROOT/unreadable.out"; then
+        fail_test "standby body '$body' must be reported as NOT VERIFIED (coverage gap), distinct from a relay failure"
+    fi
+done
 
 # --- 7. #5462: E-1 waits for startup recovery through a bounded gate ---------
 # The wedge check refuses to judge a still-recovering runtime; E-1 injected

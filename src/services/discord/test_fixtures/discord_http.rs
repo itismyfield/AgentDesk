@@ -175,6 +175,14 @@ impl MockDiscord {
     }
 }
 
+impl MockDiscord {
+    pub fn every_write(&self) -> Vec<String> {
+        let mut requests = self.requests.lock().unwrap().clone();
+        requests.retain(|request| !request.starts_with("GET "));
+        requests
+    }
+}
+
 impl Drop for MockDiscord {
     fn drop(&mut self) {
         self.server.abort();

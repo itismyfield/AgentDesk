@@ -43,13 +43,13 @@ describe("routine board", () => {
   it("orders active routines by clock time and leaves out paused, detached and manual ones", () => {
     const { rows } = board([
       routineFixture({ id: "late", name: "late", schedule: "0 19 * * *" }),
-      routineFixture({ id: "early", name: "early", schedule: "30 6 * * *", agent_id: "personal-obiseo" }),
+      routineFixture({ id: "early", name: "early", schedule: "30 6 * * *", agent_id: "personal-alpha" }),
       routineFixture({ id: "paused", name: "paused", schedule: "0 8 * * *", status: "paused" }),
       routineFixture({ id: "cut", name: "cut", schedule: "0 8 * * *", status: "detached" }),
       routineFixture({ id: "manual", name: "manual" }),
     ]);
     expect(rows.map((row) => row.id)).toEqual(["early", "late"]);
-    expect(rows[0]).toMatchObject({ agent: "원비서", schedule: "매일 06:30" });
+    expect(rows[0]).toMatchObject({ agent: "alpha", schedule: "매일 06:30" });
     expect(rows.map((row) => row.days.map((bars) => bars[0].label))).toEqual([Array(7).fill("06:30"), Array(7).fill("19:00")]);
   });
 
@@ -111,10 +111,10 @@ describe("routine board", () => {
 
   it("gives each agent its own mark and tells same-purpose routines apart", () => {
     const { rows } = board([
-      routineFixture({ id: "a", name: "queue-stability-alpha", schedule: "0 9 * * *", agent_id: "personal-obiseo" }),
-      routineFixture({ id: "b", name: "queue-stability-beta", schedule: "0 10 * * *", agent_id: "personal-yobiseo" }),
+      routineFixture({ id: "a", name: "queue-stability-alpha", schedule: "0 9 * * *", agent_id: "personal-alpha" }),
+      routineFixture({ id: "b", name: "queue-stability-beta", schedule: "0 10 * * *", agent_id: "personal-beta" }),
     ]);
-    expect(rows.map((row) => row.agent)).toEqual(["원비서", "지비서"]);
+    expect(rows.map((row) => row.agent)).toEqual(["alpha", "beta"]);
     expect(rows[0].mark).not.toBe(rows[1].mark);
     expect(rows.map((row) => row.title.split(" · ")[0])).toEqual(["alpha", "beta"]);
   });

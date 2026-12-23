@@ -1,5 +1,4 @@
-//! Persist before waking the watchdog; never stop/start runtimes from their own bridge.
-use crate::services::agent_recovery::{self, CheckpointPayload, ObserveInput, RecoveryLease};
+use crate::domain::provider_error::is_provider_outage;
 use crate::services::discord::{
     SharedData,
     inflight::{InflightTurnIdentity, InflightTurnState},
@@ -7,88 +6,11 @@ use crate::services::discord::{
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 
-pub(super) async fn on_error(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    lease: Option<&RecoveryLease>,
-    expected: &InflightTurnIdentity,
-    inflight: &InflightTurnState,
-    allow_profile_retry: bool,
-    any_tool_used: bool,
-    partial_response: &str,
-    message: &str,
-    stderr: &str,
-) -> bool {
-    if before_start_recovery_blocked(provider, channel, &shared.token_hash, expected, inflight) {
-        return false;
-    }
-    // A profile retry owns dispatch recovery; do not also request an agent takeover.
-    if allow_profile_retry
-        && try_profile_retry(
-            provider,
-            channel,
-            expected,
-            inflight,
-            any_tool_used,
-            partial_response,
-            message,
-            stderr,
-        )
-    {
-        return true;
-    }
-    let Some(lease) = lease else {
-        return false;
-    };
-    let Some(signal) = agent_recovery::trigger_from_error_message(message)
-        .or_else(|| agent_recovery::trigger_from_error_message(stderr))
-    else {
-        return false;
-    };
-    if !crate::services::discord::inflight::load_inflight_state_read_only(provider, channel.get())
-        .is_some_and(|current| {
-            expected.matches_state(&current)
-                && current.owned_by_turn_nonce(inflight.turn_nonce.as_deref())
-        })
-    {
-        return false;
-    }
-    let workspace = shared
-        .core
-        .lock()
-        .await
-        .sessions
-        .get(&channel)
-        .and_then(|session| session.current_path.clone());
-    let checkpoint = CheckpointPayload::compact(
-        &lease.active_writer_agent_id,
-        inflight.user_text.chars().take(4000).collect::<String>(),
-        partial_response.chars().take(8000).collect::<String>(),
-        "",
-        Vec::new(),
-        "Inspect the inherited workspace and continue the unfinished request.",
-        &inflight.user_text,
-    );
-    match agent_recovery::observe_provider_error(
-        lease,
-        ObserveInput {
-            channel_id: channel.get().to_string(),
-            primary_turn_id: inflight.effective_finalizer_turn_id().to_string(),
-            signal,
-        },
-        checkpoint,
-        workspace,
-    )
-    .await
-    {
-        Ok(true) => agent_recovery::recovery_wakeup(provider).notify_one(),
-        Ok(false) => {}
-        Err(error) => {
-            tracing::warn!(channel_id = channel.get(), error = %error, "provider error recovery not committed; retaining normal error handling")
-        }
-    }
-    false
+pub(super) struct FailedAttempt<'a> {
+    pub(super) any_tool_used: bool,
+    pub(super) partial_response: &'a str,
+    pub(super) message: &'a str,
+    pub(super) stderr: &'a str,
 }
 
 /// Retry only an anchored, unprocessed request. A tool may have committed an
@@ -103,28 +25,25 @@ pub(super) fn profile_retry_eligible(
     request != 0
         && !any_tool_used
         && partial_response.trim().is_empty()
-        && agent_recovery::trigger_from_error_message(message)
-            .or_else(|| agent_recovery::trigger_from_error_message(stderr))
-            .is_some()
+        && (is_provider_outage(message) || is_provider_outage(stderr))
 }
 
-pub(super) fn try_profile_retry(
+pub(super) fn on_error(
+    shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
     expected: &InflightTurnIdentity,
     inflight: &InflightTurnState,
-    any_tool_used: bool,
-    partial_response: &str,
-    message: &str,
-    stderr: &str,
+    failed: FailedAttempt<'_>,
 ) -> bool {
-    if inflight.turn_source != crate::services::discord::inflight::TurnSource::Managed
+    if before_start_recovery_blocked(provider, channel, &shared.token_hash, expected, inflight)
+        || inflight.turn_source != crate::services::discord::inflight::TurnSource::Managed
         || !profile_retry_eligible(
             inflight.user_msg_id,
-            any_tool_used || inflight.any_tool_used,
-            partial_response,
-            message,
-            stderr,
+            failed.any_tool_used || inflight.any_tool_used,
+            failed.partial_response,
+            failed.message,
+            failed.stderr,
         )
         || !crate::services::discord::inflight::load_inflight_state_read_only(
             provider,
@@ -135,13 +54,6 @@ pub(super) fn try_profile_retry(
                 && current.owned_by_turn_nonce(inflight.turn_nonce.as_deref())
         })
     {
-        return false;
-    }
-    // A durable agent takeover pins its account and must keep that authority.
-    if !matches!(
-        agent_recovery::pinned_auth_profile(&channel.get().to_string(), provider, None),
-        Ok(None)
-    ) {
         return false;
     }
     match crate::services::discord::org_schema::advance_auth_profile(
@@ -256,8 +168,18 @@ mod coldstop_recovery_tests {
     use crate::services::provider::CancelToken;
     use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
     use std::sync::atomic::Ordering;
+
+    fn quota_failure() -> FailedAttempt<'static> {
+        FailedAttempt {
+            any_tool_used: false,
+            partial_response: "",
+            message: "quota exhausted",
+            stderr: "",
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
-    async fn coldstop_on_error_blocks_profile_and_takeover_before_any_recovery() {
+    async fn coldstop_on_error_blocks_profile_retry_before_any_recovery() {
         let root = tempfile::tempdir().unwrap();
         let _env = crate::config::set_agentdesk_root_for_test(root.path());
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
@@ -314,22 +236,14 @@ mod coldstop_recovery_tests {
             .unwrap(),
         )
         .unwrap();
-        assert!(
-            !on_error(
-                &shared,
-                &provider,
-                channel,
-                None,
-                &expected,
-                &row,
-                true,
-                false,
-                "",
-                "quota exhausted",
-                ""
-            )
-            .await
-        );
+        assert!(!on_error(
+            &shared,
+            &provider,
+            channel,
+            &expected,
+            &row,
+            quota_failure(),
+        ));
         assert_eq!(
             before,
             serde_json::to_vec(
@@ -456,16 +370,10 @@ mod coldstop_recovery_tests {
                 &shared,
                 &shared.provider,
                 ChannelId::new(channel),
-                None,
                 &identity,
                 &row,
-                true,
-                false,
-                "",
-                "quota exhausted",
-                "",
-            )
-            .await;
+                quota_failure(),
+            );
             assert_eq!(retried, !stop || !enabled, "actual profile transition");
             assert_eq!(
                 select_for_launch(&shared.provider, channel, &candidates, |_| true),
@@ -477,118 +385,5 @@ mod coldstop_recovery_tests {
             );
         }
         HERDR_SETTLEMENT_OVERRIDE.set(true);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn coldstop_real_checkpoint_wakeup_positive_stop_off_and_absent_pg() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        for (stop, enabled, indexed, channel) in [
-            (false, true, true, 920),
-            (true, true, true, 921),
-            (true, false, true, 922),
-            (true, true, false, 923),
-        ] {
-            HERDR_SETTLEMENT_OVERRIDE.set(enabled);
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-            let (actor, mut row) = cold_row(&shared, channel);
-            actor
-                .herdr_interrupt_state()
-                .unwrap()
-                .user_stop
-                .store(stop, Ordering::Release);
-            if !indexed {
-                row.turn_nonce = Some("unindexed".into());
-                crate::services::discord::inflight::save_inflight_state(&row).unwrap();
-            }
-            let config = agent_recovery::RecoveryConfigWire {
-                enabled: Some(true),
-                fallback_agent_id: Some("backup".into()),
-                stall_secs: Some(180),
-                workspace_mode: Some("inherit".into()),
-                triggers: None,
-            };
-            let agents = [
-                agent_recovery::OrgAgentInput {
-                    id: "owner".into(),
-                    provider: Some("claude".into()),
-                    model: None,
-                    workspace: Some("/fixture".into()),
-                    auth_profile: "default".into(),
-                    recovery: Some(config.clone()),
-                },
-                agent_recovery::OrgAgentInput {
-                    id: "backup".into(),
-                    provider: Some("codex".into()),
-                    model: None,
-                    workspace: None,
-                    auth_profile: "default".into(),
-                    recovery: None,
-                },
-            ];
-            let channels = [agent_recovery::OrgChannelInput {
-                channel_id: channel.to_string(),
-                agent: "owner".into(),
-                provider: None,
-                workspace: None,
-                auth_profile: None,
-                recovery: Some(config),
-            }];
-            let catalog = agent_recovery::build_recovery_catalog(&agents, &channels).unwrap();
-            let lease = RecoveryLease {
-                channel_id: channel.to_string(),
-                generation: 0,
-                active_writer_agent_id: "owner".into(),
-            };
-            let notify = agent_recovery::recovery_wakeup(&shared.provider);
-            while tokio::time::timeout(std::time::Duration::from_millis(1), notify.notified())
-                .await
-                .is_ok()
-            {}
-            let identity = InflightTurnIdentity::from_state(&row);
-            agent_recovery::test_store::with_store(
-                pool.clone(),
-                catalog,
-                on_error(
-                    &shared,
-                    &shared.provider,
-                    ChannelId::new(channel),
-                    Some(&lease),
-                    &identity,
-                    &row,
-                    false,
-                    false,
-                    "",
-                    "quota exhausted",
-                    "",
-                ),
-            )
-            .await;
-            let effects = !stop || !enabled || !indexed;
-            let checkpoint =
-                agent_recovery::checkpoint::load_checkpoint_events(&pool, &channel.to_string(), 20)
-                    .await
-                    .unwrap();
-            assert_eq!(!checkpoint.is_empty(), effects, "durable checkpoint");
-            assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_millis(10), notify.notified())
-                    .await
-                    .is_ok(),
-                effects,
-                "consumable wakeup"
-            );
-            assert_eq!(
-                agent_recovery::checkpoint::load_channel_state(&pool, &channel.to_string())
-                    .await
-                    .unwrap()
-                    .is_some(),
-                effects
-            );
-        }
-        HERDR_SETTLEMENT_OVERRIDE.set(true);
-        pool.close().await;
-        db.drop().await;
     }
 }

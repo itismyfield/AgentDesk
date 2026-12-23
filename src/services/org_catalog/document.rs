@@ -1,5 +1,3 @@
-//! Decoding, validation and purpose-specific recovery publication for org reads.
-use super::auth_projection::{configured_auth_profile, provider_primary_profile};
 use crate::domain::memory::MemoryConfigOverride;
 use crate::domain::provider::ProviderKind;
 use crate::services::provider_auth_profile::fallback::{self, FallbackPolicyRuntime};
@@ -43,8 +41,6 @@ pub struct AgentDef {
     pub auth_profile: Option<String>,
     #[serde(default)]
     pub memory: Option<MemoryConfigOverride>,
-    #[serde(default)]
-    pub recovery: Option<crate::services::agent_recovery::RecoveryConfigWire>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,8 +60,6 @@ pub struct ChannelBinding {
     pub auth_profile: Option<String>,
     #[serde(default)]
     pub memory: Option<MemoryConfigOverride>,
-    #[serde(default)]
-    pub recovery: Option<crate::services::agent_recovery::RecoveryConfigWire>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,94 +185,24 @@ pub(in crate::services) fn read_document_at(path: &Path) -> Result<Option<OrgSch
     }
 }
 
-trait RecoveryEffects {
-    fn install(&mut self, publish: impl FnOnce());
-    fn clear(&mut self);
-}
-
-struct LiveRecovery;
-impl RecoveryEffects for LiveRecovery {
-    fn install(&mut self, publish: impl FnOnce()) {
-        publish();
-    }
-    fn clear(&mut self) {
-        crate::services::agent_recovery::clear_catalog();
-    }
-}
-
 pub(in crate::services) fn load_runtime_document_at(path: Option<&Path>) -> Option<OrgSchema> {
-    load_runtime_with(path, &mut LiveRecovery)
-}
-
-fn load_runtime_with(path: Option<&Path>, effects: &mut impl RecoveryEffects) -> Option<OrgSchema> {
-    let loaded = path.map(read_document_at).transpose().map(Option::flatten);
-    match loaded {
-        Ok(Some(schema)) => match install_org_recovery(&schema, effects) {
-            Ok(()) => Some(schema),
-            Err(error) => {
-                tracing::error!(error = %error, "org.yaml recovery policy rejected");
-                effects.clear();
-                None
-            }
-        },
-        Ok(None) => {
-            effects.clear();
-            None
-        }
-        Err(error) => {
-            effects.clear();
-            tracing::error!("{error}");
-            None
-        }
+    let schema = read_document_at(path?).unwrap_or_else(|error| {
+        tracing::error!("{error}");
+        None
+    })?;
+    if let Some(agent) = unknown_channel_agent(&schema) {
+        tracing::error!(agent, "org.yaml channel references an unknown agent");
+        return None;
     }
+    Some(schema)
 }
 
-fn install_org_recovery(
-    schema: &OrgSchema,
-    effects: &mut impl RecoveryEffects,
-) -> Result<(), crate::services::agent_recovery::PolicyError> {
-    let agents: Vec<crate::services::agent_recovery::OrgAgentInput> = schema
-        .agents
-        .iter()
-        .map(|(id, def)| crate::services::agent_recovery::OrgAgentInput {
-            id: id.clone(),
-            provider: def.provider.clone(),
-            model: def.model.clone(),
-            workspace: def.workspace.clone(),
-            auth_profile: configured_auth_profile(None, def.auth_profile.as_deref())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    provider_primary_profile(
-                        schema.provider_auth_primary_profiles.as_ref(),
-                        def.provider.as_deref(),
-                    )
-                }),
-            recovery: def.recovery.clone(),
-        })
-        .collect();
-    let channels: Vec<crate::services::agent_recovery::OrgChannelInput> = schema
-        .channels
-        .as_ref()
-        .and_then(|channels| channels.by_id.as_ref())
-        .map(|by_id| {
-            by_id
-                .iter()
-                .map(
-                    |(channel_id, binding)| crate::services::agent_recovery::OrgChannelInput {
-                        channel_id: channel_id.clone(),
-                        agent: binding.agent.clone(),
-                        provider: binding.provider.clone(),
-                        workspace: binding.workspace.clone(),
-                        auth_profile: binding.auth_profile.clone(),
-                        recovery: binding.recovery.clone(),
-                    },
-                )
-                .collect()
-        })
-        .unwrap_or_default();
-    let catalog = crate::services::agent_recovery::build_recovery_catalog(&agents, &channels)?;
-    effects.install(|| crate::services::agent_recovery::install_catalog(catalog));
-    Ok(())
+fn unknown_channel_agent(schema: &OrgSchema) -> Option<&str> {
+    let channels = schema.channels.as_ref()?.by_id.as_ref()?;
+    channels
+        .values()
+        .map(|binding| binding.agent.as_str())
+        .find(|agent| !schema.agents.contains_key(*agent))
 }
 
 pub(in crate::services) fn fallback_candidates(
@@ -294,43 +218,32 @@ pub(in crate::services) fn fallback_candidates(
 mod tests {
     use super::*;
 
-    #[derive(Default)]
-    struct Trace(Vec<&'static str>);
-    impl RecoveryEffects for Trace {
-        fn install(&mut self, _: impl FnOnce()) {
-            self.0.push("install");
-        }
-        fn clear(&mut self) {
-            self.0.push("clear");
-        }
-    }
-
     #[test]
-    fn runtime_and_auth_reads_preserve_missing_malformed_and_recovery_invalid_effects() {
-        let mut publications = 0;
-        LiveRecovery.install(|| publications += 1);
-        assert_eq!(publications, 1);
+    fn runtime_and_auth_reads_preserve_missing_malformed_and_unknown_agent_results() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("org.yaml");
-        let mut trace = Trace::default();
-        assert!(load_runtime_with(None, &mut trace).is_none());
-        assert_eq!(trace.0, ["clear"]);
-        for (content, auth_result, runtime_present, expected) in [
-            (None, "missing", false, "clear"),
-            (Some("agents: [broken"), "error", false, "clear"),
+        assert!(load_runtime_document_at(None).is_none());
+        for (content, auth_result, runtime_present) in [
+            (None, "missing", false),
+            (Some("agents: [broken"), "error", false),
             (
                 Some("version: 1\nagents: {}\nprovider_auth_primary_profiles: {codex: missing}\n"),
                 "error",
                 false,
-                "clear",
             ),
             (
                 Some(
-                    "version: 1\nagents:\n  coder:\n    display_name: Coder\n    provider: codex\n    recovery: {enabled: true, fallback_agent_id: missing}\nchannels:\n  by_id:\n    '42': {agent: coder}\n",
+                    "version: 1\nagents:\n  coder: {display_name: Coder, provider: codex}\nchannels:\n  by_id:\n    '42': {agent: missing}\n",
                 ),
                 "present",
                 false,
-                "clear",
+            ),
+            (
+                Some(
+                    "version: 1\nagents:\n  coder:\n    display_name: Coder\n    provider: codex\n    recovery: {enabled: true, fallback_agent_id: missing}\nchannels:\n  by_id:\n    '42': {agent: coder, recovery: {enabled: false}}\n",
+                ),
+                "present",
+                true,
             ),
             (
                 Some(
@@ -338,7 +251,6 @@ mod tests {
                 ),
                 "present",
                 true,
-                "install",
             ),
         ] {
             if let Some(content) = content {
@@ -350,10 +262,8 @@ mod tests {
                 "error" => assert!(auth.is_err()),
                 _ => assert!(auth.unwrap().is_some()),
             }
-            trace.0.clear();
-            let runtime = load_runtime_with(Some(&path), &mut trace);
+            let runtime = load_runtime_document_at(Some(&path));
             assert_eq!(runtime.is_some(), runtime_present, "{content:?}");
-            assert_eq!(trace.0, [expected], "{content:?}");
             if let Some(runtime) = runtime {
                 let runtime = crate::services::org_catalog::AuthCatalogSnapshot::from(runtime);
                 let auth = crate::services::org_catalog::read_auth_catalog_at(&path)
@@ -383,9 +293,7 @@ mod tests {
             }
         }
         // A directory produces a read error rather than being treated as a missing file.
-        trace.0.clear();
         assert!(crate::services::org_catalog::read_auth_catalog_at(dir.path()).is_err());
-        assert!(load_runtime_with(Some(dir.path()), &mut trace).is_none());
-        assert_eq!(trace.0, ["clear"]);
+        assert!(load_runtime_document_at(Some(dir.path())).is_none());
     }
 }

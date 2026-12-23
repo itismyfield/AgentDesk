@@ -26,7 +26,7 @@ path. There is no aggregate query API; read the stored events directly.
 
 | Invariant | Rule | Authoritative code | Runtime guard |
 | --- | --- | --- | --- |
-| `recovery_phase_valid` | Recovery phase values are restricted to `pending`, `watcher_reattach`, `inflight_restore`, and `done`; transition helpers must canonicalize persisted values through that enum. | `src/services/discord/recovery_engine.rs` (`RecoveryPhase`, `RecoveryPhase::from_str`) | Existing unit tests cover phase parsing and transition helpers. Recovery fires remain observable through `emit_recovery_fired` (`src/services/observability/emit.rs`), called from `src/services/discord/recovery_engine/restore_inflight.rs`. |
+| `recovery_phase_valid` | Recovery phase values are restricted to `pending`, `watcher_reattach`, `inflight_restore`, and `done`; transition helpers must canonicalize persisted values through that enum. | `src/services/discord/recovery_engine.rs` (`RecoveryPhase`, `RecoveryPhase::from_str`) | Existing unit tests cover phase parsing and transition helpers. |
 | `recovery_mailbox_reregister_idempotent` | Restart recovery may re-register an active mailbox turn from inflight state, but repeated attempts must not create parallel active turns. | `src/services/discord/recovery_engine/runtime.rs` (`reregister_active_turn_from_inflight`, `reregister_active_turn_from_inflight_inner`) | Covered by the mailbox single-token invariant and `reregister_active_turn_from_inflight` tests. |
 
 ## Observability Contract

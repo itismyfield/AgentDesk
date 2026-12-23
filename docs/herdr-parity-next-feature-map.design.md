@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
 <!-- doc-path-refs: removed policies/timeouts.js src/services/auto_queue/runtime.rs -->
 # 사용자 기능 지도의 tmux·Herdr 동작
 

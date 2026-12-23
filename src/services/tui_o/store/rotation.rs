@@ -670,11 +670,6 @@ impl OStore {
         durable::read_json(&self.channel_dir(channel).join(TAKEOVER_END_FILE))
     }
 
-    /// Kept beside the init, so neither a later execution nor a restart loses it.
-    pub fn keep_takeover_end(&self, channel: u64, end: &TakeoverEnd) -> Result<(), StoreError> {
-        durable::replace_json(&self.channel_dir(channel).join(TAKEOVER_END_FILE), end)
-    }
-
     /// The channel's cursors read without opening it, an init source without a file at its delivery
     /// start as opening recovers it; an unreadable cursor is an error, never an absent one.
     pub fn peek_cursors(&self, channel: u64) -> Result<Vec<super::spool::Cursor>, StoreError> {

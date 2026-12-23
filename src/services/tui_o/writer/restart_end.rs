@@ -365,22 +365,6 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    #[cfg(unix)]
-    pub(super) fn install_verified(
-        &mut self,
-        mut ends: Vec<VerifiedEnd>,
-        source: &SourceId,
-    ) -> Option<()> {
-        for end in &mut ends {
-            if !same_source(&end.source, source) {
-                return None;
-            }
-            end.end.source.clone_from(source);
-        }
-        self.ends = ends;
-        Some(())
-    }
-
     pub(super) fn take(&mut self, source: &SourceId, key: &str, through: u64) -> Option<Ended> {
         if self.ends.is_empty() {
             return None;

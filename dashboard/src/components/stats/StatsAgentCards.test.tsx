@@ -16,7 +16,7 @@ const SKILL_ROWS: SkillUsageRow[] = [
 const AGENT_SKILL_ROWS: AgentSkillRow[] = [
   { id: "1", agentId: "adk-cc", agentName: "adk-cc", skillName: "memento", description: "Memory", calls: 20 },
   { id: "2", agentId: "adk-cc", agentName: "adk-cc", skillName: "review", description: "Review", calls: 10 },
-  { id: "3", agentId: "obiseo", agentName: "Obiseo", skillName: "memento", description: "Memory", calls: 10 },
+  { id: "3", agentId: "alpha", agentName: "Alpha", skillName: "memento", description: "Memory", calls: 10 },
 ];
 
 describe("SkillUsageCard", () => {
@@ -42,7 +42,7 @@ describe("SkillUsageCard", () => {
   it("aggregates agent call shares accurately", () => {
     expect(buildAgentSkillCalls(AGENT_SKILL_ROWS)).toEqual([
       { id: "adk-cc", label: "adk-cc", value: 30 },
-      { id: "obiseo", label: "Obiseo", value: 10 },
+      { id: "alpha", label: "Alpha", value: 10 },
     ]);
     expect(buildAgentSkillCalls([{ ...AGENT_SKILL_ROWS[0], calls: 0 }, { ...AGENT_SKILL_ROWS[1], calls: Number.NaN }])).toEqual([]);
   });
@@ -52,7 +52,7 @@ describe("SkillUsageCard", () => {
     expect(row("memento").getAttribute("aria-label")).toBe("memento, 32회, 50%");
     expect(row("review").getAttribute("aria-label")).toBe("review, 18회, 28%");
     expect(row("adk-cc").getAttribute("aria-label")).toBe("adk-cc, 30회, 75%");
-    expect(row("obiseo").getAttribute("aria-label")).toBe("Obiseo, 10회, 25%");
+    expect(row("alpha").getAttribute("aria-label")).toBe("Alpha, 10회, 25%");
 
     expect(container.textContent).not.toContain("Memory context");
     await act(async () => row("memento").click());

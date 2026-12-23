@@ -9,27 +9,11 @@ use crate::services::session_backend::ReadOutputFailure;
 /// Under settlement a Herdr turn's reader ends only on its provider's own terminal record; the
 /// pane's logical name identifies its frames. Settlement is read first, so production reads nothing.
 pub fn herdr_provider_terminal_only(token: Option<&CancelToken>) -> Option<String> {
-    if let Some(logical) = crate::services::tui_o::exact_submission::logical_key() {
-        return Some(logical);
-    }
     use super::cancel_token_claude_interrupt::herdr_stop_settlement_available;
     if !herdr_stop_settlement_available() {
         return None;
     }
     Some(token?.herdr_interrupt_state()?.owner.logical_key.clone())
-}
-
-pub fn fold_read_output_result<T>(
-    read_result: ReadOutputResult,
-    on_ready: impl FnOnce(u64) -> T,
-    on_session_died: impl FnOnce(u64) -> T,
-) -> T {
-    match read_result {
-        ReadOutputResult::Completed { offset } | ReadOutputResult::Cancelled { offset } => {
-            on_ready(offset)
-        }
-        ReadOutputResult::SessionDied { offset } => on_session_died(offset),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

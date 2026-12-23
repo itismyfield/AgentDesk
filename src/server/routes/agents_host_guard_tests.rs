@@ -285,10 +285,14 @@ async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Va
     for (key, status, thread, age) in seed {
         seed_session(&pool, key, status, *thread, *age).await;
     }
-    let (status, _) =
-        crate::services::agents::turn::load_agent_turn_status_pg(&pool, "turn-agent", refuse_host)
-            .await
-            .unwrap_or_else(|_| panic!("turn status"));
+    let (status, _) = crate::services::agents::turn::load_agent_turn_status_pg(
+        &pool,
+        "turn-agent",
+        refuse_host,
+        |_| None,
+    )
+    .await
+    .unwrap_or_else(|_| panic!("turn status"));
     pool.close().await;
     pg_db.drop().await;
     serde_json::json!(status)

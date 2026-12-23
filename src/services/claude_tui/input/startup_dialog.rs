@@ -7,7 +7,7 @@ use crate::services::claude_tui::{
     startup_dialog::{ClaudeStartupDialog, TrustMenu, detect_claude_startup_dialog},
 };
 use crate::services::provider::CancelToken;
-use crate::services::session_host::{HostKey, KeyOutcome, PinnedInput};
+use crate::services::session_host::{KeyOutcome, PinnedInput};
 use crate::services::tui_input::submission_tmux::guarded::PaneIdentity;
 use std::time::Duration;
 
@@ -59,7 +59,7 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
                 && detect_claude_startup_dialog(&tail).as_ref() == Some(dialog))
             .then_some(tail)
         };
-        let send = |key| -> Result<(), String> {
+        let send = |key| -> Result<bool, String> {
             owner_input::ready_payload().map_err(|refusal| format!("{refusal:?}"))?;
             super::check_prompt_cancel(cancel)?;
             if !crate::services::claude_tui::guarded_outcome::first_key() {
@@ -75,34 +75,10 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
                 owner_input::first_key_held("workspace_trust_key_held");
             }
             match outcome {
-                KeyOutcome::Applied => Ok(()),
+                KeyOutcome::Applied => Ok(true),
                 _ => Err("Claude workspace trust key was not confirmed".into()),
             }
         };
-        let changed =
-            || "Claude workspace trust menu or pane changed before confirmation".to_owned();
-        let shown = read().ok_or_else(changed)?;
-        if TrustMenu::read(&shown).as_ref() != Some(menu) {
-            return Err(changed());
-        }
-        let direction = match menu.selection_order() {
-            std::cmp::Ordering::Less => Some(HostKey::Down),
-            std::cmp::Ordering::Greater => Some(HostKey::Up),
-            std::cmp::Ordering::Equal => None,
-        };
-        if let Some(direction) = direction {
-            send(direction)?;
-            std::thread::sleep(settle);
-            let shown = read().ok_or_else(changed)?;
-            let shown = TrustMenu::read(&shown).ok_or_else(changed)?;
-            if &shown == menu {
-                return Ok(false);
-            }
-            if !menu.confirmed_by(&shown) {
-                return Err(changed());
-            }
-        }
-        send(HostKey::Enter)?;
-        Ok(true)
+        host_input::confirm_selection(menu, read, send, settle)
     })
 }

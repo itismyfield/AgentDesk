@@ -349,7 +349,7 @@ done
     }
 
     pub fn assert_refusal_account_quota_outcome() {
-        use crate::services::agent_recovery::detector::has_account_quota_marker;
+        use crate::domain::provider_error::has_account_quota_marker;
         use crate::test_support::wait::{WAIT_CAP, join_within};
 
         let dir = tempfile::tempdir().unwrap();

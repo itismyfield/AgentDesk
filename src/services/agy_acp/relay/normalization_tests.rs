@@ -816,7 +816,6 @@ fn agy_completed_footer_matches_shared_tui_format() {
     assert_eq!(turn.model.as_ref().unwrap().id, "one");
     let context = turn.usage.as_ref().unwrap();
     assert_eq!((context.used, context.size), (2, 3));
-    assert_eq!(turn.completed_footer(Some(2000), started, ended), expected);
     assert_eq!(
         turn.completed_footer_with_quota(Some(2000), started, ended, None),
         expected,
@@ -870,7 +869,10 @@ fn agy_completed_footer_matches_shared_tui_format() {
         (&empty, (None, None, ended), "-# ✅ 완료 (00:00)"),
         (&empty, (Some(2000), None, None), "-# ⏱️ 2초"),
     ] {
-        assert_eq!(snapshot.completed_footer(elapsed_ms, start, end), line);
+        assert_eq!(
+            snapshot.completed_footer_with_quota(elapsed_ms, start, end, None),
+            line
+        );
     }
 }
 
@@ -909,7 +911,7 @@ fn agy_completed_footer_shows_the_effort_the_turn_ran_with() {
             done(2),
         ]);
         assert_eq!(
-            turn.completed_footer(None, None, None),
+            turn.completed_footer_with_quota(None, None, None, None),
             format!("-# ✅ · Gemini Neon{footer}"),
             "{requested} / {current} / {level:?}"
         );

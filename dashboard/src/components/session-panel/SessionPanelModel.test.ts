@@ -22,12 +22,15 @@ describe("SessionPanelModel", () => {
     expect(canReconcileStaleSession(row("old", "idle", 9 * DAY), NOW)).toBe(false);
     expect(canCleanupStaleIdleSession(row("old", "idle", 9 * DAY), NOW)).toBe(true);
     expect(canCleanupStaleIdleSession(row("unkeyed-idle", "idle", 9 * DAY, ""), NOW)).toBe(false);
-    expect(canReconcileStaleSession(row("unkeyed-active", "turn_active", 45 * 60_000, ""), NOW)).toBe(false);
+    expect(canReconcileStaleSession(row("unkeyed-active", "turn_active", 7 * 3_600_000, ""), NOW)).toBe(false);
     expect(canCleanupStaleIdleSession({ ...row("old-dispatched", "idle", 9 * DAY), active_dispatch_id: "d-1" }, NOW)).toBe(false);
     expect(canCleanupStaleIdleSession(row("fresh", "idle", DAY), NOW)).toBe(false);
     expect(isStaleIdleSession(row("reconciled-fresh", "idle", 60_000, KEY, "reconciled stale turn_active"), NOW)).toBe(false);
     expect(canReconcileStaleSession(row("reconciled-fresh", "idle", 60_000, KEY, "reconciled stale turn_active"), NOW)).toBe(false);
-    expect(canReconcileStaleSession(row("stuck-turn", "turn_active", 45 * 60_000), NOW)).toBe(true);
+    expect(canReconcileStaleSession(row("stuck-turn", "turn_active", 7 * 3_600_000), NOW)).toBe(true);
+    const silent = { ...row("silent-turn", "idle", 8 * DAY), status_raw: "turn_active" };
+    expect([canReconcileStaleSession(silent, NOW), canCleanupStaleIdleSession(silent, NOW)]).toEqual([true, false]);
+    expect(sessionSummaryCounts([silent], (k) => k, NOW)).toBe("멈춤 1");
     expect(isStaleIdleSession(row("quiet", "idle", null), NOW)).toBe(false);
     const list = [row("rest-old", "idle", 9 * DAY), row("rest", "idle", DAY), row("rest-new", "idle", 60_000, KEY, "reconciled stale turn_active"), row("bg", "awaiting_bg", DAY), row("turn", "turn_active", 60_000)];
     expect(sessionSummaryCounts(list, (k) => k, NOW)).toBe("작업 중 1 · 백그라운드 대기 1 · 쉬는 중 3");

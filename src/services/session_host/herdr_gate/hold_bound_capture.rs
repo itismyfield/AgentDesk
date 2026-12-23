@@ -1,20 +1,12 @@
 //! Read the foreground list of the stored pane on the same server.
-use std::{path::Path, time::SystemTime};
+use std::path::Path;
 
-use super::{
-    ForegroundProcesses, HerdrTarget, HostedExecution, Reads, ServerWitness, contract, pane_probe,
-    provenance,
-};
+use super::{ForegroundProcesses, HerdrTarget, HostedExecution, Reads, ServerWitness, pane_probe};
 use crate::services::{
     agent_protocol::RuntimeHandoffKind,
-    claude_tui::activity,
-    codex_tui::readiness,
-    platform::tmux::PaneLiveness,
+    claude_tui::activity::{self, Background},
     provider::ProviderKind,
-    tui_prompt_dedupe::{
-        TuiRuntimeBinding, binding_context, binding_events::SourceId,
-        runtime_binding_for_tmux_session,
-    },
+    tui_prompt_dedupe::{binding_context, runtime_binding_for_tmux_session},
     tui_turn_state,
 };
 
@@ -31,32 +23,13 @@ enum_labels!(
         Session => "context_session_mismatch",
         Root => "context_root_mismatch",
         Channel => "context_channel_unverified",
-        InvalidTime => "record_time_invalid",
         BeforeLaunch => "record_before_launch",
         TooRecent => "idle_threshold_not_met",
         ForegroundUnknown => "foreground_unverified",
         ForegroundBusy => "foreground_extra_process",
         RuntimeKind => "provider_binding_mismatch",
-        CaptureWitness => "capture_witness_unverified",
-        Capture => "capture_unavailable",
-        ClaudeForegroundUnknown => "claude_foreground_unknown",
-        ClaudeForegroundBusy => "claude_foreground_busy",
         ClaudeBackgroundUnknown => "claude_background_unknown",
         ClaudeChildPending => "claude_child_pending",
-        ClaudeBusy => "claude_busy",
-        ClaudeModal => "claude_modal",
-        ClaudeAgent => "claude_agent_pending",
-        ClaudeActivity => "claude_activity_indicator",
-        ClaudeSnapshot => "claude_snapshot_stale",
-        CodexModal => "codex_modal",
-        CodexQueued => "codex_queued",
-        CodexUnread => "codex_composer_unread",
-        CodexVeto => "codex_delivery_veto",
-        CodexActiveTurn => "codex_active_turn",
-        CodexAgent => "codex_agent_indicator",
-        CodexBusy => "codex_rollout_busy",
-        CodexUnknown => "codex_rollout_unknown",
-        CodexGone => "codex_gone",
         RecheckWitness => "witness_recheck_failed",
         RecheckNonce => "nonce_recheck_failed",
         RecheckBinding => "binding_recheck_failed",
@@ -71,14 +44,6 @@ use IdleCleanupRefusal::*;
 
 fn require(proven: bool, why: IdleCleanupRefusal) -> Result<(), IdleCleanupRefusal> {
     proven.then_some(()).ok_or(why)
-}
-
-#[derive(PartialEq, Eq)]
-struct ResidentProcess {
-    pid: u32,
-    start: provenance::StartIdentity,
-    exec: String,
-    argv: Vec<String>,
 }
 
 impl HerdrTarget {
@@ -123,130 +88,6 @@ impl HerdrTarget {
             ForegroundProcesses::Unreported if !require_list => Some(true),
             _ => None,
         }
-    }
-
-    fn idle_processes(
-        &self,
-        foreground: ForegroundProcesses,
-        resident_before: Option<SystemTime>,
-        context: &binding_context::BindingContext,
-    ) -> Result<Vec<ResidentProcess>, IdleCleanupRefusal> {
-        use crate::services::{
-            claude_tui::activity::processes::resident_server_command,
-            mcp_config::profile_stdio_commands,
-        };
-
-        let pane = &self.0;
-        let expected = pane.expected.as_ref().ok_or(ForegroundUnknown)?;
-        let root = expected.root.pid;
-        let provider = expected.provider_process.pid;
-        let ForegroundProcesses::Listed(pids) = foreground else {
-            return Err(ForegroundUnknown);
-        };
-        let mut children = pane.os.descendants(root).map_err(|_| ForegroundUnknown)?;
-        if !pids.contains(&provider)
-            || pids
-                .iter()
-                .any(|pid| *pid != root && !children.contains_key(pid))
-            || children.remove(&provider) != Some(root)
-        {
-            return Err(ForegroundUnknown);
-        }
-        if children.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let cutoff = resident_before.ok_or(ForegroundBusy)?;
-        if expected.binding_provider != context.provider
-            || expected.binding_nonce != self.execution_nonce()
-        {
-            return Err(ForegroundUnknown);
-        }
-        let provider_start = pane.os.start(provider).map_err(|_| ForegroundUnknown)?;
-        if pane_probe::start_text(provider_start.identity) != expected.provider_process.start {
-            return Err(ForegroundUnknown);
-        }
-        let profile = std::cell::OnceCell::new();
-        children
-            .into_iter()
-            .map(|(pid, parent)| {
-                let resident = (|| {
-                    if parent != provider || pane.os.parent(pid).ok()? != provider {
-                        return None;
-                    }
-                    let start = pane.os.start(pid).ok()?;
-                    let latest_start = match start.identity {
-                        provenance::StartIdentity::LinuxTicks(_) => {
-                            start.wall_clock.checked_add(pane_probe::START_SLACK)?
-                        }
-                        provenance::StartIdentity::Darwin { .. } => start.wall_clock,
-                    };
-                    if start.wall_clock < provider_start.wall_clock || latest_start >= cutoff {
-                        return None;
-                    }
-                    let exec = pane.os.exec_path(pid)?;
-                    let argv = pane.os.argv(pid).ok()?;
-                    let env = pane.os.environ(pid).ok()?;
-                    let mut bindings = env
-                        .iter()
-                        .filter_map(|entry| entry.strip_prefix("AGENTDESK_BINDING_CONTEXT="));
-                    let binding = Path::new(bindings.next()?);
-                    if bindings.next().is_some()
-                        || binding_context::context_names_execution(
-                            &context.provider,
-                            &expected.binding_nonce,
-                            binding,
-                        )
-                        .ok()
-                        .as_ref()
-                            != Some(context)
-                    {
-                        return None;
-                    }
-                    if !resident_server_command(Path::new(&exec), &argv) {
-                        let (commands, search_path) = profile.get_or_init(|| {
-                            let commands = profile_stdio_commands(
-                                &context.provider,
-                                context.provider_root.as_deref(),
-                            );
-                            let path = pane.os.environ(provider).ok().and_then(|env| {
-                                let mut paths =
-                                    env.iter().filter_map(|entry| entry.strip_prefix("PATH="));
-                                let path = paths.next()?;
-                                paths.next().is_none().then(|| path.to_owned())
-                            });
-                            (commands, path)
-                        });
-                        if !commands.iter().any(|command| {
-                            command.matches(Path::new(&exec), &argv, search_path.as_deref())
-                        }) {
-                            return None;
-                        }
-                    }
-                    if pane.os.start(pid).ok()?.identity != start.identity {
-                        return None;
-                    }
-                    Some(ResidentProcess {
-                        pid,
-                        start: start.identity,
-                        exec,
-                        argv,
-                    })
-                })();
-                if resident.is_none() {
-                    let exec = pane.os.exec_path(pid).unwrap_or_default();
-                    let program = Path::new(&exec).file_name();
-                    tracing::info!(
-                        pid,
-                        parent,
-                        ?program,
-                        "idle cleanup kept by a child process"
-                    );
-                }
-                resident
-            })
-            .collect::<Option<_>>()
-            .ok_or(ForegroundBusy)
     }
 
     pub fn closed_episode_process_idle(&self, record: &HostedExecution) -> bool {
@@ -301,35 +142,32 @@ impl HerdrTarget {
         };
         let latest = || tui_turn_state::latest_provider_record_unix_nanos(&provider, path);
         let last = latest().ok_or(Record)?;
-        let now = chrono::Utc::now();
         let server = || self.0.transport.server_witness();
         let witness = server().map_err(|_| Witness)?;
         require(context.tmux_session == *session, Session)?;
         require(context.owner_runtime_root == owner.runtime_root, Root)?;
         let channel = context.channel_id.map(|id| id.to_string());
         require(channel.as_ref() == Some(&owner.channel_id), Channel)?;
-        require(last > 0, InvalidTime)?;
-        let floor = context.created_at.timestamp_nanos_opt().unwrap_or(i64::MAX);
-        require(last >= floor, BeforeLaunch)?;
-        let age = now
-            .signed_duration_since(chrono::DateTime::from_timestamp_nanos(last))
-            .num_minutes();
+        let launched = context.created_at.timestamp_nanos_opt().unwrap_or(i64::MAX);
+        require(cleanup_after.is_some() || last >= launched, BeforeLaunch)?;
+        let quiet = chrono::Utc::now() - chrono::DateTime::from_timestamp_nanos(last);
         let minutes = i64::try_from(cleanup_after.unwrap_or(0)).unwrap_or(i64::MAX);
-        require(age >= minutes, TooRecent)?;
+        require(quiet.num_minutes() >= minutes, TooRecent)?;
+        let hosted = (&provider, binding.runtime_kind);
+        let claude = hosted == (&ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui);
+        let codex = hosted == (&ProviderKind::Codex, RuntimeHandoffKind::CodexTui);
         match cleanup_after {
             None => {
                 let idle = self.foreground_idle(true).ok_or(ForegroundUnknown)?;
                 require(idle, ForegroundBusy)?;
-                require(
-                    provider == ProviderKind::Claude
-                        && binding.runtime_kind == RuntimeHandoffKind::ClaudeTui,
-                    RuntimeKind,
-                )?;
+                require(claude, RuntimeKind)?;
             }
-            Some(_) => {
-                let source = (path, pin.as_ref());
-                self.cleanup_screen_idle(&provider, &binding, source, &context, &witness, now)?
-            }
+            Some(_) if claude => match activity::observe(session).background {
+                Background::Clear => {}
+                Background::Unknown => return Err(ClaudeBackgroundUnknown),
+                Background::ChildPending => return Err(ClaudeChildPending),
+            },
+            Some(_) => require(codex, RuntimeKind)?,
         }
         require(server().as_ref() == Ok(&witness), RecheckWitness)?;
         require(nonce_matches(), RecheckNonce)?;
@@ -345,200 +183,115 @@ impl HerdrTarget {
             None => Err(RecheckRecordUnavailable),
         }
     }
-
-    fn cleanup_screen_idle(
-        &self,
-        provider: &ProviderKind,
-        binding: &TuiRuntimeBinding,
-        (path, pin): (&Path, Option<&SourceId>),
-        context: &binding_context::BindingContext,
-        witness: &ServerWitness,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), IdleCleanupRefusal> {
-        let recorded = pin
-            .filter(|_| path != Path::new(binding.relay_output_path()))
-            .map(|pin| activity::RecordedBinding { context, pin });
-        let foreground = self.foreground(witness).ok_or(ForegroundUnknown)?;
-        let (claude, resident_before) = match (provider, binding.runtime_kind) {
-            (ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui) => {
-                let snapshot = match &recorded {
-                    Some(recorded) => {
-                        activity::recorded(recorded).ok_or(ClaudeForegroundUnknown)?
-                    }
-                    None => activity::observe(&context.tmux_session),
-                };
-                match snapshot.expiry_foreground() {
-                    activity::Foreground::Idle => {}
-                    activity::Foreground::Unknown => return Err(ClaudeForegroundUnknown),
-                    _ => return Err(ClaudeForegroundBusy),
-                }
-                match snapshot.background {
-                    activity::Background::Clear => {}
-                    activity::Background::Unknown => return Err(ClaudeBackgroundUnknown),
-                    activity::Background::ChildPending => return Err(ClaudeChildPending),
-                }
-                let started = snapshot
-                    .idle_turn_started_at(path, self.execution_nonce())
-                    .ok_or(ClaudeSnapshot)?;
-                (Some(snapshot), Some(SystemTime::from(started)))
-            }
-            (ProviderKind::Codex, RuntimeHandoffKind::CodexTui) => {
-                let pane = readiness::Pane {
-                    liveness: PaneLiveness::Live,
-                    nonce: Some(self.execution_nonce().to_owned()),
-                    floor: Some(context.created_at),
-                    source: path.into(),
-                    children: &|| activity::processes::Descendants::Unknown,
-                };
-                match readiness::decide(pane, now) {
-                    readiness::Verdict::Idle(proof) => {
-                        (None, proof.resident_before().map(SystemTime::from))
-                    }
-                    readiness::Verdict::Busy(_) => return Err(CodexBusy),
-                    readiness::Verdict::Unknown(_) => return Err(CodexUnknown),
-                    readiness::Verdict::Gone => return Err(CodexGone),
-                }
-            }
-            _ => return Err(RuntimeKind),
-        };
-        let processes = self.idle_processes(foreground, resident_before, context)?;
-        let call = self
-            .0
-            .call(contract::capture_ansi_request(self.pane_id(), 0));
-        let (outcome, answered) = self.0.transport.call(&call);
-        require(answered.as_ref() == Ok(witness), CaptureWitness)?;
-        let capture =
-            contract::capture_result(&call, outcome, self.pane_id()).map_err(|_| Capture)?;
-        if claude.is_some() {
-            claude_composer_idle(&capture)?;
-        } else {
-            codex_composer_idle(&capture)?;
-            require(
-                readiness::cleanup_agents_clear(path, context.created_at),
-                CodexAgent,
-            )?;
-        }
-        let foreground = self.foreground(witness).ok_or(ForegroundUnknown)?;
-        let current = self.idle_processes(foreground, resident_before, context)?;
-        require(current == processes, ForegroundBusy)?;
-        require(
-            claude.is_none_or(|snapshot| match &recorded {
-                Some(recorded) => activity::recorded(recorded).as_ref() == Some(&snapshot),
-                None => snapshot.current(),
-            }),
-            ClaudeSnapshot,
-        )
-    }
-}
-
-fn claude_composer_idle(capture: &str) -> Result<(), IdleCleanupRefusal> {
-    use crate::services::tmux_common;
-    let plain = crate::services::tui_input::ansi::strip_ansi_escape_sequences(capture);
-    require(
-        !tmux_common::tmux_capture_indicates_claude_tui_busy(&plain),
-        ClaudeBusy,
-    )?;
-    require(
-        !tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(&plain),
-        ClaudeModal,
-    )?;
-    require(
-        !tmux_common::tmux_capture_indicates_claude_tui_background_agent_pending(&plain),
-        ClaudeAgent,
-    )?;
-    let activity = plain
-        .lines()
-        .rev()
-        .take_while(|line| !line.trim_start().starts_with('❯'))
-        .any(|line| {
-            let lower = line.to_ascii_lowercase();
-            [
-                "esc to interrupt",
-                " shell",
-                " monitor",
-                " local agent",
-                " background task",
-                "↓ to manage",
-            ]
-            .into_iter()
-            .any(|hint| lower.contains(hint))
-        });
-    require(!activity, ClaudeActivity)
-}
-
-fn codex_composer_idle(capture: &str) -> Result<(), IdleCleanupRefusal> {
-    use crate::services::codex_tui::{busy_inject::screen, input};
-    let observed = screen::read(capture);
-    require(!observed.modal, CodexModal)?;
-    require(!observed.queued, CodexQueued)?;
-    let composer = input::boxed_composer_evidence(capture);
-    require(!composer.modal, CodexVeto)?;
-    require(!composer.active, CodexActiveTurn)?;
-    require(composer.ready, CodexUnread)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use chrono::Duration;
 
     use crate::services::session_host::herdr_registry;
     use crate::services::session_host::herdr_socket_rig_tests::{
-        HerdrRequest, HerdrRig, IDLE_CODEX, codex_turn_event,
+        HerdrRig, PROVIDER, codex_turn_event,
     };
 
     #[test]
-    fn rollout_changed_after_the_screen_check_names_activity_apart_from_lost_evidence() {
+    fn an_idle_codex_session_expires_beside_resident_children_and_any_screen() {
         let rig = HerdrRig::start();
         let _registry = rig.registry_on_this_thread();
         let idle = rig.idle_codex();
         let target = herdr_registry::registry().target(&idle.row).unwrap();
-        let ended = std::fs::read_to_string(&idle.rollout).unwrap();
-        let started = codex_turn_event("task_started", idle.ended + Duration::seconds(1));
-        let earlier = codex_turn_event("task_complete", idle.ended - Duration::seconds(5));
-        rig.show_text(IDLE_CODEX);
-        let captured = Arc::new(AtomicBool::new(false));
-        let read = captured.clone();
-        rig.on_reply(move |call| {
-            if matches!(call.request, HerdrRequest::PaneRead { .. }) {
-                read.store(true, Ordering::SeqCst);
-            }
-        });
-        let refused = |rollout: Option<String>| {
-            std::fs::write(&idle.rollout, &ended).unwrap();
-            let (captured, path) = (captured.clone(), idle.rollout.clone());
-            rig.on_witness(move || {
-                if captured.swap(false, Ordering::SeqCst) {
-                    match &rollout {
-                        Some(text) => std::fs::write(&path, text).unwrap(),
-                        None => std::fs::remove_file(&path).unwrap(),
-                    }
-                }
-            });
-            let proven = target.idle_cleanup_proven(&idle.row, 360);
+        rig.provider_seen(&idle.context, true);
+        rig.foreground(&[PROVIDER, 30]);
+        rig.show_text("• Working (1s • esc to interrupt)");
+        assert_eq!(target.foreground_idle(true), Some(false));
+        assert_eq!(target.idle_cleanup_proven(&idle.row, 360), Ok(()));
+    }
+
+    #[test]
+    fn a_relaunched_session_expires_on_the_time_since_its_last_record() {
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let idle = rig.idle_codex();
+        let target = herdr_registry::registry().target(&idle.row).unwrap();
+        let before_launch = codex_turn_event("task_complete", idle.ended - Duration::hours(2));
+        std::fs::write(&idle.rollout, before_launch).unwrap();
+        let reason = |minutes| {
+            let proven = target.idle_cleanup_proven(&idle.row, minutes);
             proven.err().map(|why| why.as_str())
         };
+        assert_eq!(reason(530), None);
+        assert_eq!(reason(550), Some("idle_threshold_not_met"));
+    }
+
+    #[test]
+    fn a_session_in_use_or_changed_during_the_check_is_never_expired() {
+        use crate::services::session_host::session_temp_path;
+        use crate::services::tui_prompt_dedupe::{
+            register_tmux_runtime_binding, runtime_binding_for_tmux_session,
+        };
+
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let idle = rig.idle_codex();
+        let target = herdr_registry::registry().target(&idle.row).unwrap();
+        let session = idle.row.owner.logical_key.clone();
+        let nonce = idle.row.execution_nonce.clone();
+        let marker = session_temp_path(&session, "spawn_nonce");
+        let ended = std::fs::read_to_string(&idle.rollout).unwrap();
+        let binding = runtime_binding_for_tmux_session(&session).unwrap();
+        let refused = |minutes, change: Box<dyn Fn() + Send + Sync>| {
+            std::fs::write(&idle.rollout, &ended).unwrap();
+            std::fs::write(&marker, &nonce).unwrap();
+            register_tmux_runtime_binding(&session, binding.clone());
+            rig.on_witness(change);
+            let proven = target.idle_cleanup_proven(&idle.row, minutes);
+            proven.err().map(|why| why.as_str())
+        };
+        let writes = |path: &std::path::Path, text: String| {
+            let path = path.to_owned();
+            Box::new(move || std::fs::write(&path, &text).unwrap()) as Box<dyn Fn() + Send + Sync>
+        };
+        let started = codex_turn_event("task_started", idle.ended + Duration::seconds(1));
+        let earlier = codex_turn_event("task_complete", idle.ended - Duration::seconds(5));
+        let (removed, moved, other) = (idle.rollout.clone(), session.clone(), {
+            let mut other = binding.clone();
+            other.output_path = idle.root.path().join("other.jsonl").display().to_string();
+            other
+        });
+        let replaced = "0".repeat(32);
         assert_eq!(
             [
-                refused(Some(ended.clone())),
-                refused(Some(format!("{ended}{started}"))),
-                refused(None),
-                refused(Some(earlier)),
+                refused(360, Box::new(|| ())),
+                refused(480, Box::new(|| ())),
+                refused(360, writes(&idle.rollout, format!("{ended}{started}"))),
+                refused(360, writes(&idle.rollout, earlier)),
+                refused(360, Box::new(move || drop(std::fs::remove_file(&removed)))),
+                refused(360, writes(marker.as_ref(), replaced)),
+                refused(
+                    360,
+                    Box::new(move || register_tmux_runtime_binding(&moved, other.clone())),
+                ),
             ],
             [
                 None,
+                Some("idle_threshold_not_met"),
                 Some("record_time_recheck_advanced"),
-                Some("record_time_recheck_unavailable"),
                 Some("record_time_recheck_regressed"),
+                Some("record_time_recheck_unavailable"),
+                Some("nonce_recheck_failed"),
+                Some("binding_recheck_failed"),
             ]
+        );
+        rig.serve_as(&[7, 8]);
+        assert_eq!(
+            refused(360, Box::new(|| ())),
+            Some("witness_recheck_failed")
         );
     }
 
     #[test]
     fn expiration_needs_a_reported_idle_process_list() {
-        use crate::services::session_host::herdr_socket_rig_tests::{PANE, PROVIDER, SHELL};
+        use crate::services::session_host::herdr_socket_rig_tests::{PANE, SHELL};
 
         let rig = HerdrRig::start();
         let _registry = rig.registry_on_this_thread();
@@ -558,5 +311,209 @@ mod tests {
         );
         assert_eq!(target.foreground_idle(true), None);
         assert_eq!(target.hold_bound_foreground_idle(), Some(true));
+    }
+
+    #[test]
+    #[ignore = "reads this machine's live ~/.adk/release and Herdr server; run by hand with --nocapture"]
+    fn live_idle_audit_table() {
+        use std::{path::Path, sync::Arc};
+
+        use super::super::HerdrTarget;
+        use crate::config::session_hosts::approval_store::{
+            ApprovalStore, FileApprovalStore, Loaded,
+        };
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedState,
+            test_support::{location, owner, record},
+        };
+        use crate::services::agent_protocol::RuntimeHandoffKind;
+        use crate::services::claude_tui::activity;
+        use crate::services::provider::ProviderKind;
+        use crate::services::session_host::herdr::{
+            contract::{HerdrTransport, labeled_snapshot},
+            model::{HerdrCall, HerdrEndpoint, HerdrRequest},
+            transport::{HerdrSocketConfig, HerdrSocketTransport},
+            wire::LineJsonFraming,
+        };
+        use crate::services::tui_prompt_dedupe::{
+            Instant, TuiRuntimeBinding, binding_context, binding_events,
+            with_tmux_entries_for_tests,
+        };
+        use crate::services::tui_turn_state::latest_provider_record_unix_nanos;
+
+        let release = dirs::home_dir().unwrap().join(".adk/release");
+        let _root = crate::config::set_agentdesk_root_for_test(&release);
+        let copied = tempfile::tempdir().unwrap();
+        let logs = copied.path().join(binding_events::BINDING_EVENTS_DIR);
+        std::fs::create_dir(&logs).unwrap();
+        let live_logs = release.join(binding_events::BINDING_EVENTS_DIR);
+        match std::fs::read_dir(&live_logs) {
+            Ok(entries) => {
+                for log in entries.flatten().filter(|log| log.path().is_file()) {
+                    if let Err(why) = std::fs::copy(log.path(), logs.join(log.file_name())) {
+                        println!("{} not read: {why}", log.path().display());
+                    }
+                }
+            }
+            Err(why) => println!("{} not read: {why}", live_logs.display()),
+        }
+        binding_events::set_test_root(Some(copied.path()));
+        let approved = FileApprovalStore::runtime().load();
+        let boot = match approved {
+            Loaded::Known(boot, _) => boot,
+            Loaded::Missing => {
+                println!("nothing audited: no approved Herdr endpoint in {release:?}");
+                return;
+            }
+            Loaded::Unavailable(why) => {
+                println!("nothing audited: {why} in {release:?}");
+                return;
+            }
+        };
+        let Some(node) = boot.local_node() else {
+            println!("nothing audited: {release:?} names no local node");
+            return;
+        };
+        let mut config = crate::config::Config::default();
+        config.cluster.instance_id = Some(node.to_owned());
+        crate::config_live_reload::install(config);
+        let herdr = &boot.config().herdr;
+        let minutes = herdr.idle_workspace_minutes.unwrap_or(360);
+
+        let mut verdicts = Vec::new();
+        println!("session | provider | idle_minutes | claude_background | idle_cleanup({minutes})");
+        for (key, configured) in &herdr.endpoints {
+            if configured.execution_node.trim() != node {
+                continue;
+            }
+            let socket: &Path = &configured.socket_path;
+            let endpoint =
+                HerdrEndpoint::new(node, key, socket, &configured.herdr_session).unwrap();
+            let config = HerdrSocketConfig::default();
+            let transport = Arc::new(HerdrSocketTransport::new(
+                &endpoint,
+                config,
+                LineJsonFraming,
+            ));
+            let call = HerdrCall {
+                id: "idle-audit".into(),
+                request: HerdrRequest::SessionSnapshot {},
+            };
+            let snapshot = match labeled_snapshot(&call, transport.call(&call).0) {
+                Ok(snapshot) => snapshot,
+                Err(why) => {
+                    println!("{key} | - | - | - | no snapshot: {why}");
+                    continue;
+                }
+            };
+            let tabs = snapshot.checked_tabs().unwrap_or_else(|why| {
+                println!("{key} | - | - | - | child tabs not listed: {why}");
+                &[]
+            });
+            let marked = |label: &str| label.rsplit_once('#').map(|(_, nonce)| nonce.to_owned());
+            let workspaces = snapshot.workspaces.iter().flatten().map(|workspace| {
+                let token = workspace.launch_token().map(str::to_owned);
+                (&workspace.label, token.or_else(|| marked(&workspace.label)))
+            });
+            let children = tabs.iter().filter_map(|tab| {
+                let nonce = marked(&tab.label)?;
+                Some((&tab.label, Some(nonce)))
+            });
+            let mut listed = std::collections::HashSet::new();
+            for (label, nonce) in workspaces.chain(children) {
+                let launch = nonce.as_deref().and_then(|nonce| {
+                    ["claude", "codex"].into_iter().find_map(|provider| {
+                        let context = binding_context::execution_context(provider, nonce).ok()?;
+                        Some((nonce, context))
+                    })
+                });
+                let Some((nonce, context)) = launch else {
+                    println!("{label} | - | - | - | not a Claude or Codex launch");
+                    continue;
+                };
+                if !listed.insert(nonce.to_owned()) {
+                    continue;
+                }
+                let (session, channel) = (&context.tmux_session, context.channel_id.unwrap_or(0));
+                let provider = ProviderKind::from_str(&context.provider).unwrap();
+                let claude = provider == ProviderKind::Claude;
+                let pin = binding_context::current_transcript_pin(
+                    &context.provider,
+                    session,
+                    channel,
+                    nonce,
+                    |context| {
+                        let fold = binding_events::codex::read_ownership(context).ok()?;
+                        (!fold.conflicted && fold.pending.is_empty())
+                            .then_some(fold.verified?.source)
+                    },
+                )
+                .map(|(_, pin)| pin);
+                if let Some(pin) = &pin {
+                    let binding = TuiRuntimeBinding {
+                        runtime_kind: match claude {
+                            true => RuntimeHandoffKind::ClaudeTui,
+                            false => RuntimeHandoffKind::CodexTui,
+                        },
+                        output_path: pin.path.display().to_string(),
+                        relay_output_path: None,
+                        input_fifo_path: None,
+                        session_id: Some(pin.session_id.clone()),
+                        last_offset: 0,
+                        relay_last_offset: None,
+                    };
+                    with_tmux_entries_for_tests(session, |entry, _| {
+                        *entry = Some((binding, Instant::now()));
+                    });
+                }
+                let quiet = pin
+                    .as_ref()
+                    .and_then(|pin| latest_provider_record_unix_nanos(&provider, &pin.path))
+                    .map_or("unknown".to_owned(), |last| {
+                        let last = chrono::DateTime::from_timestamp_nanos(last);
+                        (chrono::Utc::now() - last).num_minutes().to_string()
+                    });
+                let background = if claude {
+                    let seen = (0..64).map(|_| activity::observe(session).background);
+                    let read = seen
+                        .into_iter()
+                        .find(|background| *background != activity::Background::Unknown);
+                    format!("{:?}", read.unwrap_or(activity::Background::Unknown))
+                } else {
+                    "-".to_owned()
+                };
+                let mut owner = owner(&channel.to_string());
+                owner.provider = context.provider.clone();
+                owner.logical_key = session.clone();
+                owner.owner_node = node.to_owned();
+                owner.runtime_root = context.owner_runtime_root.clone();
+                let mut row = record(&owner, nonce, HostedState::Bound);
+                let mut place = location("read-only-audit");
+                place.execution_node = node.to_owned();
+                place.endpoint_config_key = key.clone();
+                place.socket_addr = socket.display().to_string();
+                place.named_session = configured.herdr_session.clone();
+                row.location = Some(place);
+                let target = HerdrTarget::from_location(
+                    endpoint.clone(),
+                    transport.clone(),
+                    &row,
+                    Ok(Default::default()),
+                )
+                .unwrap();
+                let proven = target.idle_cleanup_proven(&row, minutes);
+                let verdict = proven.err().map_or("OK", |why| why.as_str());
+                println!(
+                    "{session} | {} | {quiet} | {background} | {verdict}",
+                    context.provider
+                );
+                verdicts.push(verdict);
+            }
+        }
+        println!("audited {} sessions", verdicts.len());
+        assert!(
+            verdicts.is_empty() || verdicts.iter().any(|why| *why != "nonce_marker_unverified"),
+            "no live session matched its launch marker; run with the same HOSTNAME as the dcserver"
+        );
     }
 }

@@ -51,7 +51,7 @@ async fn decision_handoff_service_entry_refuses_before_any_backend() {
             None,
             source,
             metadata,
-            None,
+            &crate::services::agents::delegation::DelegationTerms::default(),
             None,
         )
         .await;

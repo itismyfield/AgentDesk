@@ -42,13 +42,6 @@ pub fn demand(shared: &SharedData, channel: u64) {
     }
 }
 
-/// Starts the channel's server if it is absent and waits for the start to settle.
-pub(in crate::services::discord) async fn ensure_server(shared: &SharedData, channel: u64) {
-    if let Some(launch) = local_endpoint(shared, channel) {
-        autostart::ensure(&launch).await;
-    }
-}
-
 pub async fn canonical_row(
     pool: &sqlx::PgPool,
     token_hash: &str,

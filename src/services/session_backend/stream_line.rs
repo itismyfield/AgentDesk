@@ -7,7 +7,9 @@
 //! `terminal_usage` child and resolves through the parent glob below.
 
 use super::*;
-use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
+use crate::services::agent_protocol::claude_record::{
+    ClaudeKind as Kind, ClaudeRecord, OpenPrompts,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamLineState {
@@ -39,7 +41,7 @@ pub struct StreamLineState {
     /// whether it was the interrupt marker; only the Herdr terminal reader ends on them.
     pub turn_ended: bool,
     pub interrupted: bool,
-    claude_prompt: Option<(String, Option<String>)>,
+    claude_prompts: OpenPrompts,
 }
 
 impl StreamLineState {
@@ -95,19 +97,15 @@ fn process_stream_line_with_body_policy(
     }
 
     let row = ClaudeRecord::new(&json);
-    if tui_transcript && let Some(prompt) = row.prompt_id() {
-        state.claude_prompt = Some((prompt.into(), json["sessionId"].as_str().map(str::to_owned)));
-    }
-    let classifier_stopped = state
-        .claude_prompt
-        .as_ref()
-        .is_some_and(|(prompt, session)| {
-            row.classifier_target(session.as_deref()) == Some(prompt.as_str())
-        });
+    let classifier_stopped = tui_transcript
+        && state.claude_prompts.refused(row).is_some()
+        && state.claude_prompts.is_empty();
     if classifier_stopped || row.turn_end() {
         state.turn_ended = true;
         state.interrupted |= classifier_stopped || row.kind == Kind::User;
-        state.claude_prompt = None;
+    }
+    if tui_transcript && row.api_refusal() {
+        return true;
     }
 
     if row.kind == Kind::Assistant {

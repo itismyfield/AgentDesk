@@ -54,12 +54,12 @@ before 11/11 기대 RED. after 종료 cfg **3 GREEN + 8 기대 RED = 11**, 그�
 
 ## 재현과 증거
 
-lane raw logs는 `/home/adk/adk/lane-runs/i8125/logs/`에 보관한다.
+lane raw logs는 `/home/example/adk/lane-runs/i8125/logs/`에 보관한다.
 
 - before: `check-d3-model.py <scratch> before`, `tlc-d3-before.log`, `model-d3-before/expected.tsv` 및 source-manifest.json.
 - after 전체: `check-d3-all-models.py <scratch>`, `tlc-d3-verified-env.log`, `model-d3-verified-env/expected.tsv` 및 `model-d3-byte-compare.json`.
 - 두 스크립트는 cfg header의 EXPECTED_SAFETY/EXPECTED_LIVENESS를 manifest로 변환한 다음 `python3 scripts/ci/statecharts_tlc.py --root <scratch> --jar <tla2tools.jar> --jobs 3`를 호출한다. source hash, scratch hash, actual 선택 cfg 이름을 기록한다.
-- jar: `/home/adk/adk/lane-runs/i8119/logs/s1/statechart/tla2tools.jar`(1.7.4). `statechart_index.py`로 색인을 생성하고 `--check`를 실행한다.
+- jar: `/home/example/adk/lane-runs/i8119/logs/s1/statechart/tla2tools.jar`(1.7.4). `statechart_index.py`로 색인을 생성하고 `--check`를 실행한다.
 - 탐색 중 v1/v2 로그는 기대값/모델 진단 기록이며 최종 PASS 증거가 아니다. 최종 검증은 verified 로그와 source byte 비교만 사용한다.
 
 `.cfg.example`은 CI 자동 등록 파일이 아니다. expected.tsv를 저장소에서 바꾸거나 CI가 이미 선택했다고 주장하지 않는다. Rust 생산 mutant, 실제 HTTP G GREEN, same-GUID DB 재시작 및 O 게시/다음 입력 경합은 다음 구현 레그의 필수 수용이다. 모델 RED가 생산 mutant RED를 대신하지 않는다. 운영 iMessage 실행·운영 상태 변경은 0이다.

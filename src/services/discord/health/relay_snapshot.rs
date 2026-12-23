@@ -25,6 +25,7 @@ pub(super) struct RelayHealthBuildInput {
     pub(super) mailbox_active_user_msg_id: Option<u64>,
     pub(super) mailbox_turn_started_at_ms: Option<i64>,
     pub(super) queue_depth: usize,
+    pub(super) queue_parked: bool,
     pub(super) watcher_attached: bool,
     pub(super) watcher_attached_stale: bool,
     pub(super) watcher_owner_channel_id: Option<u64>,
@@ -79,6 +80,7 @@ pub(super) fn build_relay_health_snapshot(input: RelayHealthBuildInput) -> Relay
             input.mailbox_turn_started_at_ms,
         ),
         queue_depth: input.queue_depth,
+        queue_parked: input.queue_parked,
         pending_discord_callback_msg_id: input.mailbox_active_user_msg_id,
         pending_thread_proof: input.thread_proof.parent_channel_id.is_some()
             || input.thread_proof.thread_channel_id.is_some(),

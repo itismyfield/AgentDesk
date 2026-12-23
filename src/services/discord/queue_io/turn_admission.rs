@@ -55,29 +55,6 @@ pub async fn mailbox_try_start_turn_behind_queue(
     .started
 }
 
-/// Recovery re-mint of a persisted episode: refused by the mailbox actor, in
-/// the same step as the claim, when that episode did not start after the last
-/// exact release.
-pub async fn mailbox_try_start_turn_unless_released(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    cancel_token: Arc<CancelToken>,
-    request_owner: UserId,
-    user_message_id: MessageId,
-) -> TryStartTurnResult {
-    let episode_nonce = cancel_token.turn_nonce().map(str::to_owned);
-    mailbox_try_start_turn_adopting(
-        shared,
-        channel_id,
-        cancel_token,
-        request_owner,
-        user_message_id,
-        ActiveTurnKind::UserOrAgent,
-        episode_nonce,
-    )
-    .await
-}
-
 /// Row -> lease re-adoption: the claim's own step refuses the ROW's episode unless it
 /// started after the last exact release, and records the installed token as started.
 pub async fn mailbox_try_start_turn_adopting(
@@ -118,23 +95,6 @@ async fn mailbox_try_start_turn_ordered(
     user_message_id: MessageId,
     claim: AdmissionClaim,
 ) -> TryStartTurnResult {
-    let _recovery_admission = match crate::services::agent_recovery::admission::admit(
-        &channel_id.get().to_string(),
-        &shared.provider,
-    )
-    .await
-    {
-        Ok(guard) => guard,
-        Err(error) => {
-            tracing::warn!(
-                channel_id = channel_id.get(),
-                provider = shared.provider.as_str(),
-                error,
-                "recovery mailbox admission refused"
-            );
-            return TryStartTurnResult::default();
-        }
-    };
     let persistence = queue_persistence_context(shared, &shared.provider, channel_id);
     let turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
     let logged = match &claim {
@@ -230,14 +190,6 @@ pub async fn mailbox_recovery_kickoff(
     request_owner: UserId,
     user_message_id: Option<MessageId>,
 ) -> RecoveryKickoffResult {
-    let Ok(_admission) = crate::services::agent_recovery::admission::admit(
-        &channel_id.get().to_string(),
-        &shared.provider,
-    )
-    .await
-    else {
-        return RecoveryKickoffResult::Unavailable;
-    };
     let result = shared
         .mailboxes
         .with_current_mailbox(channel_id, |mailbox| async move {

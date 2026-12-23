@@ -144,14 +144,6 @@ pub(crate) fn note_unconfirmed_delivery(provider: &ProviderKind, channel: Channe
     deliveries.insert((provider.as_str().to_string(), channel.get()), now);
 }
 
-/// When `channel`'s latest unconfirmed injection settled in this process.
-pub fn last_unconfirmed_delivery(provider: &ProviderKind, channel: ChannelId) -> Option<Instant> {
-    let deliveries = DELIVERIES.get()?.lock().unwrap_or_else(|e| e.into_inner());
-    deliveries
-        .get(&(provider.as_str().to_string(), channel.get()))
-        .copied()
-}
-
 /// `message`'s live terminal. With no provider (an actor that has not seen its persistence yet)
 /// any provider's terminal counts: Discord ids are unique, so this only blocks more.
 pub fn terminal(

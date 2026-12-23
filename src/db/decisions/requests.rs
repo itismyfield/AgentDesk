@@ -137,6 +137,27 @@ pub async fn create_on_tx(
     Ok(Some(request_id))
 }
 
+pub async fn fill_recommendation(
+    pool: &PgPool,
+    id: Uuid,
+    values: &[i16],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH filled AS (
+            UPDATE decision_options o SET recommendation_percent = p.value
+            FROM unnest($2::smallint[]) WITH ORDINALITY AS p(value, ordinal)
+            WHERE o.request_id = $1 AND o.ordinal = p.ordinal AND o.recommendation_percent IS NULL
+            RETURNING o.request_id)
+         UPDATE decision_publications SET moderated_at = NULL
+         WHERE request_id IN (SELECT request_id FROM filled)",
+    )
+    .bind(id)
+    .bind(values)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
 #[derive(sqlx::FromRow)]
 struct HeldRequest {
     request_id: Uuid,

@@ -76,8 +76,5 @@ pub(super) fn resolve_provider_binary_set(provider: &str) -> Vec<BinaryResolutio
             "test_instance_provider_disabled",
         )];
     }
-    match active_provider_context(provider).and_then(|ctx| registry_resolution(&ctx)) {
-        Some(resolution) => vec![resolution],
-        None => scan_provider_binaries(provider),
-    }
+    scan_provider_binaries(provider)
 }

@@ -104,7 +104,7 @@ use overflow::drain_head_overflow;
 use pending_queue_persistence::load_channel_pending_queue;
 #[cfg(unix)]
 pub use pending_queue_persistence::queued_recovery::channel_has_recovery_work;
-pub use pending_queue_persistence::queued_recovery::{queue_holds_source, v2_held_sources};
+pub use pending_queue_persistence::queued_recovery::v2_held_sources;
 #[cfg(any(test, feature = "test-support"))]
 pub use pending_queue_persistence::save_channel_queue;
 #[cfg(unix)]
@@ -123,8 +123,6 @@ use pending_queue_persistence::{
     cleanup_stale_pending_queue_tmp_files_in_dir, cleanup_stale_pending_queue_tmp_files_under_root,
 };
 use pending_queue_persistence::{log_queue_persistence_rollback, persist_queue};
-#[cfg(test)]
-use queue_cancellation::cancel_soft_intervention_by_message_id;
 pub use queue_cancellation::has_soft_intervention_at;
 use queue_cancellation::{
     cancel_soft_intervention_by_primary_message_id, dequeue_next_soft_intervention,
@@ -143,8 +141,6 @@ pub use queued_head::PreKeyPin;
 pub use queued_head::RetryWaitCause;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use queued_head::assert_original_and_ticket_kept;
-#[cfg(unix)]
-pub use queued_head::proves_not_sent;
 pub use queued_head::{
     DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, RoutineInputSettlement, SeedStatus,
     SeedStopAuthority, TurnBind, Waiting, v2_queue, waiting_origin,
@@ -456,9 +452,19 @@ pub struct EnqueueInterventionResult {
 }
 
 /// A legacy first match or a user's selection, whose primary must name one original.
+#[derive(Clone, Debug)]
 pub enum QueuedCancelTarget {
     FirstMatch(MessageId),
     SingleSelection(MessageId),
+    Origin(String),
+}
+
+tokio::task_local! {
+    pub static FENCED_EXECUTION: MessageId;
+}
+
+pub fn fenced_execution() -> Option<MessageId> {
+    FENCED_EXECUTION.try_with(|id| *id).ok()
 }
 
 impl From<MessageId> for QueuedCancelTarget {
@@ -467,6 +473,7 @@ impl From<MessageId> for QueuedCancelTarget {
     }
 }
 
+#[derive(Default)]
 pub struct CancelQueuedMessageResult {
     pub removed: Option<Intervention>,
     pub queue_exit_events: Vec<QueueExitEvent>,
@@ -721,13 +728,8 @@ impl ChannelMailboxHandle {
         target: impl Into<QueuedCancelTarget>,
         persistence: QueuePersistenceContext,
     ) -> CancelQueuedMessageResult {
-        let (message_id, reject_ambiguous) = match target.into() {
-            QueuedCancelTarget::FirstMatch(id) => (id, false),
-            QueuedCancelTarget::SingleSelection(id) => (id, true),
-        };
         self.request(|reply| ChannelMailboxMsg::CancelQueuedPrimaryMessage {
-            message_id,
-            reject_ambiguous,
+            target: target.into(),
             persistence,
             reply,
         })
@@ -1034,8 +1036,7 @@ enum ChannelMailboxMsg {
         reply: oneshot::Sender<bool>,
     },
     CancelQueuedPrimaryMessage {
-        message_id: MessageId,
-        reject_ambiguous: bool,
+        target: QueuedCancelTarget,
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<CancelQueuedMessageResult>,
     },
@@ -1961,17 +1962,21 @@ fn input_mailbox_step(
             let _ = reply.send(authorized);
         }
         ChannelMailboxMsg::CancelQueuedPrimaryMessage {
-            message_id,
+            target,
             persistence,
             reply,
-            ..
         } => {
             state.last_persistence = Some(persistence.clone());
             let previous_queue = state.intervention_queue.clone();
-            let mut cancel_result = cancel_soft_intervention_by_primary_message_id(
-                &mut state.intervention_queue,
-                message_id,
-            );
+            let mut cancel_result = match target {
+                QueuedCancelTarget::FirstMatch(id) | QueuedCancelTarget::SingleSelection(id) => {
+                    cancel_soft_intervention_by_primary_message_id(
+                        &mut state.intervention_queue,
+                        id,
+                    )
+                }
+                QueuedCancelTarget::Origin(_) => CancelQueuedMessageResult::default(),
+            };
             if cancel_result.removed.is_some() || !cancel_result.queue_exit_events.is_empty() {
                 if let Err(error) = persist_queue_or_restore(
                     &mut state,
@@ -4670,7 +4675,7 @@ mod no_ttl_evict_tests {
 
         // Cancel produces Cancelled, never Overflow.
         let mut queue = vec![intervention_at(9, now)];
-        let result = cancel_soft_intervention_by_message_id(&mut queue, MessageId::new(9));
+        let result = cancel_soft_intervention_by_primary_message_id(&mut queue, MessageId::new(9));
         assert!(result.removed.is_some());
         assert!(
             result

@@ -1,10 +1,10 @@
 //! Dormant input adapter: replay O's parent transcript facts without storing turn state.
 
-use crate::services::agent_protocol::claude_record::LocalCommand;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::restart_end::VerifiedEnd;
+use crate::services::agent_protocol::claude_record::{ClaudeRecord, LocalCommand, OpenPrompts};
 use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
     Fingerprint, SourceCapture, observation::ObservationCapture,
@@ -15,7 +15,6 @@ use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
 };
 use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd};
-use crate::services::tui_turn_state::TuiTurnState;
 
 pub mod native;
 mod queued;
@@ -97,6 +96,7 @@ pub struct InputFacts {
     boundaries: Vec<Boundary>,
     local_command: LocalCommand,
     tracker: TurnTracker,
+    prompts: OpenPrompts,
     state: TurnState,
     halted: Option<String>,
     events: Vec<Ordered>,
@@ -175,6 +175,7 @@ impl InputFacts {
             boundaries: Vec::new(),
             local_command: LocalCommand::default(),
             tracker: TurnTracker::starting_at(offset),
+            prompts: OpenPrompts::default(),
             state: TurnState::Unknown,
             halted: None,
             events: Vec::new(),
@@ -383,6 +384,7 @@ impl InputFacts {
         }
         if prefix && snapshot.is_some() {
             self.tracker = TurnTracker::starting_at(0);
+            self.prompts = OpenPrompts::default();
             self.state = TurnState::Idle;
             self.carried = TurnState::Unknown;
             self.awaiting_boundary = false;
@@ -631,8 +633,11 @@ impl InputFacts {
                 &self.state,
                 &value,
                 &mut self.local_command,
+                &mut self.prompts,
                 record.start == 0,
-            ) {
+            )
+            .0
+            {
                 if self
                     .assistant_only_from
                     .is_some_and(|start| start <= record.start)
@@ -830,42 +835,47 @@ fn scoped_facts(
     state: &TurnState,
     value: &Value,
     command: &mut LocalCommand,
+    prompts: &mut OpenPrompts,
     first: bool,
-) -> Vec<RecordFact> {
-    if binding.provider == ShadowProvider::Claude
-        && command.observe(value, first)
-        && value["sessionId"]
-            .as_str()
-            .is_none_or(|id| id == binding.source.session_id)
-    {
-        if first {
-            return vec![RecordFact::Idle(None)];
-        }
-        if let TurnState::Open {
-            native_turn_id: Some(open),
-        } = state
-            && value["parentUuid"] == open.as_str()
+) -> (Vec<RecordFact>, Option<String>) {
+    if binding.provider == ShadowProvider::Claude {
+        let row = ClaudeRecord::new(value);
+        let local = command.observe(value, first);
+        if row
+            .session_id()
+            .is_some_and(|id| id != binding.source.session_id)
         {
-            return vec![RecordFact::Idle(Some(open.clone()))];
+            return (classify(binding.provider, value), None);
+        }
+        if local {
+            if first {
+                return (vec![RecordFact::Idle(None)], None);
+            }
+            if let TurnState::Open {
+                native_turn_id: Some(open),
+            } = state
+                && value["parentUuid"] == open.as_str()
+            {
+                *prompts = OpenPrompts::default();
+                return (vec![RecordFact::Idle(Some(open.clone()))], None);
+            }
+        }
+        if let Some(target) = prompts.refused(row) {
+            return match prompts.first() {
+                Some(next) => (
+                    vec![RecordFact::TurnStart(Some(next.to_owned()))],
+                    Some(target),
+                ),
+                None => (vec![RecordFact::Idle(Some(target))], None),
+            };
         }
     }
-    if binding.provider == ShadowProvider::Claude
-        && let TurnState::Open {
-            native_turn_id: Some(open),
-        } = state
-        && TuiTurnState::claude_classifier_target(value, Some(&binding.source.session_id))
-            == Some(open.as_str())
-    {
-        return vec![RecordFact::Idle(Some(open.clone()))];
-    }
-    classify(binding.provider, value)
+    (classify(binding.provider, value), None)
 }
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {
     match provider {
-        ShadowProvider::Claude => {
-            value["type"] == "user" || TuiTurnState::claude_classifier_target(value, None).is_some()
-        }
+        ShadowProvider::Claude => value["type"] == "user" || ClaudeRecord::new(value).refusal(),
         ShadowProvider::Codex => {
             value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
         }

@@ -352,6 +352,31 @@ pub async fn edit_channel_message(
     dispatch_channel_edit(http, channel_id, message_id, edit).await
 }
 
+pub async fn channel_message_value(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    message_id: MessageId,
+) -> serenity::Result<serde_json::Value> {
+    use serenity::http::{LightMethod, Request, Route};
+    let route = Route::ChannelMessage {
+        channel_id,
+        message_id,
+    };
+    http.fire(Request::new(route, LightMethod::Get)).await
+}
+
+pub async fn dispatch_channel_card(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    card: &super::a2ui::DiscordMessage,
+) -> serenity::Result<Message> {
+    super::outbound::raw_output::request(
+        channel_id,
+        http.send_message(channel_id, Vec::new(), card),
+    )
+    .await
+}
+
 pub async fn dispatch_channel_edit(
     http: &serenity::Http,
     channel_id: ChannelId,

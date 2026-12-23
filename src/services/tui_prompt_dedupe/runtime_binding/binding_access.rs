@@ -3,7 +3,7 @@
 use super::*;
 use crate::services::session_host::{
     CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, current_tmux_owner_marker,
-    session_temp_path, with_tmux_source_authority,
+    session_temp_path_read_only, with_tmux_source_authority,
 };
 
 pub(super) fn same_runtime_source(
@@ -80,7 +80,8 @@ fn observation_allowed(authority: &TmuxSourceAuthority<'_>, binding: &TuiRuntime
             let Ok(proof) = codex_verified::proof_for_binding(authority, &context, binding) else {
                 return false;
             };
-            let path = session_temp_path(authority.session(), CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
+            let path =
+                session_temp_path_read_only(authority.session(), CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
             std::fs::read(path)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())

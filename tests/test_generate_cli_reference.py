@@ -138,7 +138,6 @@ class RepositoryTests(unittest.TestCase):
             "send-to-agent",
             "health",
             "machine-compare",
-            "provider-cli status",
             "discord thread-create",
         ):
             self.assertIn(required, paths, required)

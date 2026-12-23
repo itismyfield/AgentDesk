@@ -25,7 +25,7 @@ extract_function() {
 }
 
 for fn in _rollback_release_binary _manifest_source_field _migration_floor_may_advance _latest_postgres_migration_path \
-    _rollback_would_brick_on_migration _prepare_release_source_provenance _write_release_source_manifest; do
+    _rollback_would_brick_on_migration _release_source_provenance_json _prepare_release_source_provenance _write_release_source_manifest; do
     body="$(extract_function "$fn")"
     if [ -z "$body" ]; then
         echo "  ✗ $fn is not defined in $DEPLOY_SH" >&2

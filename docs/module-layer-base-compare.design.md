@@ -2,7 +2,7 @@
 
 <!-- doc-path-refs: removed scripts/audit_maintainability/baselines/generated/module_layers.json scripts/audit_maintainability/layer_moves.toml -->
 <!-- doc-path-refs: removed tests/test_giant_deadline_entrypoints.py -->
-<!-- doc-path-refs: external coord-tools/ agentdesk-issue-pipeline/ /home/adk/ -->
+<!-- doc-path-refs: external coord-tools/ agentdesk-issue-pipeline/ /home/example/ -->
 
 설계 기준: `56fad666785bcdb8c28324d019067163db31a257` (2026-11-16 KST).
 이 문서는 설계와 레인 폴더 실험의 결과이며 제품 코드·설정·파일 형식은 바꾸지 않았다.
@@ -330,7 +330,7 @@ module_layers base=56fad66678 head=e6d4ae3e48 errors=0 warnings=12
 | 39 | E `coord-tools/build_bundle.sh:65` | 묶음마다 `--update-reductions` 재생성 commit | 파일이 없으면 건너뛰고 gate 요약을 로그·PR 본문에(B0) |
 | 40 | E `coord-tools/settle_gen_conflicts.sh:17` | 충돌 해결 뒤 기준선 재생성 | 이 파일 처리 제거, modify/delete는 `git rm`(B0) |
 | 41 | E `coord-tools/open_landing_pr.sh:19` | 생성물만 충돌이면 예외 개설 | 예외 경로 소멸. 6.2 다섯째 줄의 run 선택 조건(push·현재 main SHA·같은 attempt의 완료 산출물, 누락·대기는 거부)으로 사후 검사 확인 뒤에만 개설(B0). 시험: 같은 SHA push 빨강+dispatch 초록, 현재 SHA 대기+이전 SHA 초록, 산출물 누락 세 fixture 모두 거부 |
-| 42 | E `/home/adk/adk/bin/review_wait_tests.sh` | 합성 병합에서 이 파일은 main 쪽 채택 | modify/delete에서 `git rm`인지 확인 필요([U1])(B0) |
+| 42 | E `/home/example/adk/bin/review_wait_tests.sh` | 합성 병합에서 이 파일은 main 쪽 채택 | modify/delete에서 `git rm`인지 확인 필요([U1])(B0) |
 | 43 | E `agentdesk-issue-pipeline/SKILL.md:87` | 리뷰 대기 시험의 기준선 처리(:393·:395 착지 예외 목록) | 착지 직후 문구 개정 |
 | 44 | E 레인 브리프 관례(예: `coord-tools/` 아래 착지 준비·수리 브리프의 "`--update-reductions` 증가 0" 증거, "생성물은 생성 명령으로") | 증거 줄을 gate 출력 한 줄로 교체(착지 직후) |
 | 45 | E `agentdesk-issue-pipeline/scripts/batch_conflicts.sh` | 파일 쌍 충돌 계수 | 변경 없음(이 파일 충돌이 사라질 뿐) |
@@ -433,7 +433,7 @@ B2만 착지하면 검사가 파일을 못 찾아 모든 PR이 빨강이 되거�
 
 ## 12. 미확인
 
-- [U1] WSL `/home/adk/adk/bin/review_wait_tests.sh`는 이 레인에서 읽을 수 없었다. 이 파일의 "main 쪽 채택"이
+- [U1] WSL `/home/example/adk/bin/review_wait_tests.sh`는 이 레인에서 읽을 수 없었다. 이 파일의 "main 쪽 채택"이
   modify/delete에서 `git rm`으로 동작하는지 코디네이터가 확인해 B0에 넣는다.
 - [U2] 브랜치 보호 설정(필수 검사 `CI required`, strict 꺼짐)은 SKILL.md 기록(:403)에 따랐고 API로 다시 읽지 않았다.
 - [U3] CI 러너(Python 3.11)의 측정 시간과 3.11/3.14 사이 결과 동일성은 B1 구현 때 CI에서 잰다.

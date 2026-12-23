@@ -29,10 +29,6 @@ fn launch_option_fields(options: &CodexLaunchOptions) -> Vec<(&'static str, Stri
             "fast_mode_enabled",
             optional(options.fast_mode_enabled.map(|value| value.to_string())),
         ),
-        (
-            "goals_enabled",
-            optional(options.goals_enabled.map(|value| value.to_string())),
-        ),
         ("cwd", optional(options.cwd.clone())),
     ];
     fields.extend(
@@ -171,7 +167,7 @@ fn diagnostic_value<'a>(field: &str, values: &'a [String]) -> &'a str {
                 matches!(value, "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
             }
             "compact_token_limit" => value.len() <= 20 && value.parse::<u64>().is_ok(),
-            "readonly_mode" | "fast_mode_enabled" | "goals_enabled" | "direct_tui_hooks" => {
+            "readonly_mode" | "fast_mode_enabled" | "direct_tui_hooks" => {
                 matches!(value, "true" | "false")
             }
             _ => false,

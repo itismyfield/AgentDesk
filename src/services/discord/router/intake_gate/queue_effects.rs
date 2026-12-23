@@ -4,9 +4,7 @@ use super::super::intake_queue_transaction::{
     IntakeQueueCommitEffects, PendingReactionRepair, SoftInterventionSpec,
 };
 use super::*;
-use crate::services::discord::outbound::reaction_control::{
-    ReactionControlReplyReason, ensure_queue_reaction_or_fallback_http, send_reaction_control_reply,
-};
+use crate::services::discord::outbound::reaction_control::ensure_queue_reaction_or_fallback_http;
 
 async fn queued_interventions(
     shared: &SharedData,

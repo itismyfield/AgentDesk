@@ -2,6 +2,40 @@
 use super::v2_types::SnapshotV2;
 use super::*;
 
+#[derive(Default)]
+pub struct V2HeldSources {
+    pub owed: Vec<u64>,
+    pub delivered: Vec<u64>,
+}
+
+impl SnapshotV2 {
+    pub fn held_sources(&self) -> V2HeldSources {
+        let ids = |item: &PendingQueueItem| match item.source_message_ids.as_slice() {
+            [] => vec![item.message_id],
+            ids => ids.to_vec(),
+        };
+        let attempted = self.head_injection.iter().flat_map(|input| input.members());
+        let mut owed: Vec<u64> = self.items.iter().chain(attempted).flat_map(ids).collect();
+        let mut delivered = Vec::new();
+        for entry in &self.retained_inputs {
+            let held = if entry.owed_to_owner() {
+                &mut owed
+            } else {
+                &mut delivered
+            };
+            held.extend(entry.input.members().flat_map(ids));
+        }
+        let settled = self.closed.terminals();
+        let refused = self.closed.refusals().flat_map(|r| &r.members);
+        let settled = (settled.map(|terminal| &terminal.identity))
+            .chain(refused.map(|member| &member.identity))
+            .flat_map(|identity| identity.sources.iter().map(|s| s.message_id));
+        delivered.extend(settled);
+        delivered.retain(|id| !owed.contains(id));
+        V2HeldSources { owed, delivered }
+    }
+}
+
 pub enum SnapshotRead {
     Legacy(Vec<PendingQueueItem>, Option<Box<SnapshotMeta>>),
     ReadOnlyV2(Box<SnapshotV2>),

@@ -66,8 +66,10 @@ fn unavailable_context_reason(authority: &TmuxSourceAuthority<'_>, nonce: &str) 
             _ => {}
         }
     }
-    let marker =
-        session_host::session_temp_path(tmux, session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
+    let marker = session_host::session_temp_path_read_only(
+        tmux,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+    );
     if std::fs::read(marker)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())

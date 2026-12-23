@@ -1,6 +1,5 @@
 use super::{
-    BindingTarget, Handle, HerdrTurn, HerdrTurnPorts, HostedLookup, HostedRecord, HostedState,
-    binding_events_since, execution_context, load,
+    BindingTarget, HerdrTurn, HostedRecord, HostedState, binding_events_since, execution_context,
 };
 
 pub(super) struct Spent {
@@ -59,29 +58,5 @@ pub(super) fn fresh(
                     .as_i64()
                     .is_some_and(|left| left <= 1)
         }
-    }
-}
-
-pub(super) fn watch<'a>(
-    turn: &'a HerdrTurn<'_>,
-    runtime: &'a Handle,
-    ports: &'a dyn HerdrTurnPorts,
-    nonce: &'a str,
-) -> impl FnMut() -> bool + 'a {
-    let record_of = move || match runtime.block_on(load(turn.pool, &turn.owner)) {
-        HostedLookup::Found(found) => match found.record {
-            HostedRecord::Known(record) if record.execution_nonce == nonce => Some(record),
-            _ => None,
-        },
-        _ => None,
-    };
-    let mut execution = None;
-    move || {
-        if execution.is_none() {
-            execution = record_of();
-        }
-        execution
-            .as_ref()
-            .is_some_and(|record| ports.provider_exited(record))
     }
 }

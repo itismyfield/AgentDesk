@@ -157,9 +157,12 @@ fn secretary_channel_replaces_peer_directory() {
                 );
                 let before = format!(
                     "[Secretary Delegation]\n\
-                     Answer simple questions and requests within your own role directly. For work that needs another specialist, choose the best fit using the agents' roles and keywords, even when the user leaves the recipient unspecified. Delegate without asking the user to select or approve the recipient. If there is no clear fit with a handoff mailbox, handle the request directly within your role.\n\
+                     Answer questions, opinions, and design discussions directly in any agent's area, and delegate only when execution is needed, such as code changes, issue registration, or incident repair. For work that needs another specialist, choose the best fit using the agents' roles and keywords, even when the user leaves the recipient unspecified. Delegate without asking the user to select or approve the recipient. If there is no clear fit with a handoff mailbox, handle the request directly within your role.\n\
                      To delegate, call `POST /api/agents/{{id}}/handoff` with the selected agent ID in the path. Send JSON such as `{{\"from_agent_id\": \"<your agent ID>\", \"prompt\": \"<task and necessary context>\", \"channel_kind\": \"cc\", \"delegation\": true}}`.\n\
                      Use the target's configured handoff mailbox (`cc` for Claude or `cdx` for Codex). Include the requested result and relevant constraints in `prompt`. The server handles delegation cards. Report a failed handoff to the user.\n\
+                     The server always posts one result card. Choose who reports the details with `report_by`: `server_card` (default, the card carries them), `secretary` (you are woken once to report them), or `worker_direct` (the worker reports them). Do not repeat details that another reporter owns.\n\
+                     Set `next_check_at` (RFC 3339) when a late result matters; you are woken once if the work has not ended by then. To hand the same work to another worker, stop the earlier delegation first and pass its origin as `supersedes_origin_id`; if the server cannot confirm the stop, do not start a replacement and tell the user.\n\
+                     When a person must act, first try the connected tools and stored credentials. Only if that fails, ask for exactly one action and list the methods already tried. Never reveal secret values, and keep payment and sending approvals with the user.\n\
                      Use `triage` as `from_agent_id`.\n\
                      Available peer agents:\n\
                      - {} (Build Specialist) [id: build-specialist] — best for: build-failures",
@@ -1264,53 +1267,6 @@ fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
     );
 }
 
-#[test]
-fn system_prompt_inspection_preserves_pending_restore_for_the_next_turn() {
-    let root = runtime_with_prompt_templates();
-    let channel = ChannelId::new(7_378_901);
-    let id = channel.get().to_string();
-    let packet = "pending owner restore packet for inspection";
-    crate::services::agent_recovery::stage_restore_packet_for_test(&id, packet);
-    let build = |profiles| {
-        build_system_prompt_with_manifest(
-            "ctx",
-            &[],
-            root.path().to_str().unwrap(),
-            channel,
-            channel,
-            "test-token",
-            None,
-            profiles,
-            None,
-            None,
-            None,
-            false,
-            false,
-            None,
-            None,
-            None,
-        )
-    };
-    let built = build(PromptProfiles::inspection(DispatchProfile::Full));
-    let remaining = crate::services::agent_recovery::take_restore_packet(&id);
-    assert!(built.system_prompt.contains(packet));
-    assert_eq!(
-        remaining.as_deref(),
-        Some(packet),
-        "inspection must not consume the next owner's restore packet"
-    );
-    crate::services::agent_recovery::stage_restore_packet_for_test(&id, packet);
-    assert!(
-        build(PromptProfiles::foreground(DispatchProfile::Full))
-            .system_prompt
-            .contains(packet)
-    );
-    assert!(
-        crate::services::agent_recovery::take_restore_packet(&id).is_none(),
-        "normal turns still consume restore packets"
-    );
-}
-
 fn peer_directory_prompt() -> String {
     build_system_prompt(
         "ctx",
@@ -1347,8 +1303,7 @@ fn peer_directory_shared_keywords_are_not_voice_aliases_or_meeting_keywords() {
         loaded.path,
         loaded.existed,
         true,
-    )
-    .unwrap();
+    );
     assert_eq!(audit.report.status, "ok");
     assert_eq!(audit.report.warnings_count, 0);
 

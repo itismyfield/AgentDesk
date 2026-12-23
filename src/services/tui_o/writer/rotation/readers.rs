@@ -101,6 +101,9 @@ impl<B: BindingEvents> Sources<B> {
         self.rotation = rotation;
         self.checkpoint = checkpoint;
         let logged = self.read_log(writer, 0)?;
+        if atomic {
+            self.restore_reader_projection(logged.as_ref());
+        }
         self.current = Current::of(logged.as_ref(), self.checkpoint);
         self.view_tail = logged
             .as_ref()

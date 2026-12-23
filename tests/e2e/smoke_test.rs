@@ -898,7 +898,7 @@ mod fake_discord {
         for args in [vec![], vec!["dcserver"]] {
             for value in [
                 "https://example.com/api/v10",
-                "http://192.168.0.10:8080",
+                "http://192.0.2.17:8080",
                 "127.0.0.1:8000",
                 "https://localhost:443",
                 "http://secret@127.0.0.1:1234",

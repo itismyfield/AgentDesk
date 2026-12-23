@@ -1,4 +1,5 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio::time::Instant as Deadline;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::{
@@ -37,12 +38,6 @@ enum Use {
     Peek,
 }
 
-#[derive(Default, Clone, Copy)]
-struct Evidence<'a> {
-    session: Option<&'a str>,
-    reserved: bool,
-}
-
 /// The raw claim behind [`claim_then_send`]: a pending adoption is released to Legacy, whose send
 /// stays counted until the answer's guard drops. Callers outside it are pinned in the census.
 #[track_caller]
@@ -50,13 +45,7 @@ pub fn o_owns_tui_output_for_channel_reserving(
     channel_id: u64,
     kind: Option<RuntimeHandoffKind>,
 ) -> Result<BodyClaimed, IdentityError> {
-    decide_from(
-        channel_id,
-        Use::Body,
-        Some(std::panic::Location::caller()),
-        Evidence::default(),
-        || kind,
-    )
+    BodyClaim::new(channel_id, kind).judge(Use::Body)
 }
 
 /// Test builds: the raw claim's answer alone, its send counted as finished at once.
@@ -83,7 +72,7 @@ pub fn peek_o_owns_tui_output_for_channel(
     channel_id: u64,
     kind: Option<RuntimeHandoffKind>,
 ) -> Result<bool, IdentityError> {
-    decide(channel_id, Use::Peek, || kind).map(|peeked| peeked.owned)
+    BodyClaim::new(channel_id, kind).peek()
 }
 
 /// Observe capture eligibility without raising a writer alarm when no body is offered.
@@ -93,14 +82,7 @@ pub fn peek_o_owns_tui_output_for_channel_quiet(
     kind: Option<RuntimeHandoffKind>,
 ) -> Result<bool, IdentityError> {
     super::test_override::with_channels(|snapshot| {
-        decide_with_snapshot(
-            snapshot,
-            channel_id,
-            Use::Peek,
-            None,
-            Evidence::default(),
-            || kind,
-        )
+        BodyClaim::new(channel_id, kind).quiet_peek(snapshot)
     })
     .map(|peeked| peeked.owned)
 }
@@ -191,22 +173,30 @@ impl<'a> BodyClaim<'a> {
         }
     }
 
+    fn quiet_peek(self, snapshot: Option<&BootChannels>) -> Result<BodyClaimed, IdentityError> {
+        let peek = decide_with_snapshot(snapshot, self, Use::Peek, None);
+        if peek.is_ok()
+            && let Some(boot) = snapshot
+        {
+            boot.with_child_alarm(self.channel_id, |wait| *wait = None);
+        }
+        peek
+    }
+
     fn judge(self, usage: Use) -> Result<BodyClaimed, IdentityError> {
-        let channel_id = self.channel_id;
-        let session = match self.kind {
-            KindOf::Known(_) => None,
-            KindOf::Tmux(session) => session,
-        };
-        decide_from(
-            channel_id,
-            usage,
-            Some(self.origin),
-            Evidence {
-                session,
-                reserved: self.reserved,
-            },
-            || self.runtime_kind(),
-        )
+        super::test_override::with_channels(|snapshot| {
+            let result = decide_with_snapshot(snapshot, self, usage, Some(self.origin));
+            let error = result.as_ref().err().copied();
+            let pending = error == Some(IdentityError::ChildHeld);
+            let due =
+                snapshot.is_some_and(|boot| child_alarm_due(boot, self.channel_id, pending, None));
+            if let Some(error) = error
+                && (!pending || due)
+            {
+                error.hold(self.channel_id);
+            }
+            result
+        })
     }
 
     fn claim(self) -> Result<BodyClaimed, IdentityError> {
@@ -413,29 +403,54 @@ fn session_kind(channel: u64, session: Option<&str>) -> Option<RuntimeHandoffKin
     })
 }
 
-fn decide(
-    channel_id: u64,
-    usage: Use,
-    resolve_kind: impl FnOnce() -> Option<RuntimeHandoffKind>,
-) -> Result<BodyClaimed, IdentityError> {
-    decide_from(channel_id, usage, None, Evidence::default(), resolve_kind)
-}
+const CHILD_POLICY_GRACE: Duration = Duration::from_secs(5);
 
-fn decide_from(
-    channel_id: u64,
-    usage: Use,
-    origin: Option<&'static std::panic::Location<'static>>,
-    evidence: Evidence<'_>,
-    resolve_kind: impl FnOnce() -> Option<RuntimeHandoffKind>,
-) -> Result<BodyClaimed, IdentityError> {
-    let evaluate = |snapshot: Option<&BootChannels>| {
-        decide_with_snapshot(snapshot, channel_id, usage, origin, evidence, resolve_kind)
-    };
-    super::test_override::with_channels(evaluate).map_err(|error| error.hold(channel_id))
+fn child_alarm_due(boot: &BootChannels, channel: u64, held: bool, timer: Option<Deadline>) -> bool {
+    let clock = held
+        .then(|| {
+            boot.child_alarm_clock
+                .clone()
+                .or_else(|| tokio::runtime::Handle::try_current().ok())
+        })
+        .flatten();
+    let entered = clock.as_ref().map(|clock| clock.enter());
+    let mut arm = None;
+    let report = boot
+        .with_child_alarm(channel, |wait| {
+            if timer.is_some_and(|at| wait.map(|(due, _)| due) != Some(at)) {
+                return false;
+            }
+            if !held {
+                *wait = None;
+                return false;
+            }
+            let now = Deadline::now();
+            let (due, reported) = wait.get_or_insert_with(|| {
+                let at = now + CHILD_POLICY_GRACE;
+                arm = Some(at);
+                (at, false)
+            });
+            now >= *due && !std::mem::replace(reported, true)
+        })
+        .unwrap_or(false);
+    drop(entered);
+    if let (Some(at), Some(clock)) = (arm, clock) {
+        let boot = boot.clone();
+        clock.spawn(async move {
+            tokio::time::sleep_until(at).await;
+            let claim = BodyClaim::new(channel, boot.kind(channel));
+            let held = decide_with_snapshot(Some(&boot), claim, Use::Peek, None).err()
+                == Some(IdentityError::ChildHeld);
+            if child_alarm_due(&boot, channel, held, Some(at)) {
+                IdentityError::ChildHeld.hold(channel);
+            }
+        });
+    }
+    report
 }
 
 impl IdentityError {
-    pub(crate) fn hold(self, channel_id: u64) -> Self {
+    fn hold(self, channel_id: u64) {
         let alarm = WriterAlarm::Halted {
             detail: self.to_string(),
         };
@@ -443,7 +458,6 @@ impl IdentityError {
         if self != Self::ChildDeliveryHeld {
             tracing::error!(channel_id, reason = ?ClaimReason::IdentityHeld, error = %self, "tui_o output identity held");
         }
-        self
     }
 }
 
@@ -471,12 +485,15 @@ fn legacy(reason: ClaimReason) -> BodyClaimed {
 
 fn decide_with_snapshot(
     snapshot: Option<&BootChannels>,
-    channel_id: u64,
+    claim: BodyClaim<'_>,
     usage: Use,
     origin: Option<&'static std::panic::Location<'static>>,
-    evidence: Evidence<'_>,
-    resolve_kind: impl FnOnce() -> Option<RuntimeHandoffKind>,
 ) -> Result<BodyClaimed, IdentityError> {
+    let channel_id = claim.channel_id;
+    let session = match claim.kind {
+        KindOf::Known(_) => None,
+        KindOf::Tmux(session) => session,
+    };
     let snapshot = snapshot.ok_or(IdentityError::MissingSnapshot)?;
     // A verified empty list is O off: decided before any destination or kind is resolved.
     if snapshot.channels().is_empty() {
@@ -505,12 +522,11 @@ fn decide_with_snapshot(
         }
     };
     let fenced = |candidate: &channel_policy::Candidate, parent: Option<u64>| {
-        let fence = (matches!(usage, Use::Body) && (parent.is_some() || evidence.reserved))
+        let fence = (matches!(usage, Use::Body) && (parent.is_some() || claim.reserved))
             .then(|| candidate.lock_thread_body());
         if fence.is_some()
             && !candidate.peek().owned()
-            && (evidence.reserved
-                || super::claude_thread::resume_fenced(channel_id, evidence.session, parent))
+            && (claim.reserved || super::claude_thread::resume_fenced(channel_id, session, parent))
         {
             return Err(IdentityError::ChildDeliveryHeld);
         }
@@ -525,13 +541,9 @@ fn decide_with_snapshot(
         None => {
             // Membership comes before runtime lookup so unrelated Legacy channels stay independent.
             if !snapshot.channels().contains(&channel_id)
-                && (evidence.reserved
-                    || (evidence.session.is_some()
-                        && super::claude_thread::holds_body(
-                            snapshot,
-                            channel_id,
-                            evidence.session,
-                        )))
+                && (claim.reserved
+                    || (session.is_some()
+                        && super::claude_thread::holds_body(snapshot, channel_id, session)))
             {
                 return Err(IdentityError::ChildDeliveryHeld);
             }
@@ -545,8 +557,7 @@ fn decide_with_snapshot(
     if expected == Some(RuntimeHandoffKind::ClaudeTui)
         && let Some(child) = child.as_ref()
         && !child.candidate.peek().owned()
-        && (evidence.reserved
-            || super::claude_thread::holds_body(snapshot, channel_id, evidence.session))
+        && (claim.reserved || super::claude_thread::holds_body(snapshot, channel_id, session))
     {
         return Err(IdentityError::ChildDeliveryHeld);
     }
@@ -558,7 +569,7 @@ fn decide_with_snapshot(
             reason: ClaimReason::OwnedHeld,
         });
     }
-    let kind = resolve_kind().ok_or(IdentityError::UnknownKind)?;
+    let kind = claim.runtime_kind().ok_or(IdentityError::UnknownKind)?;
     if expected != Some(kind) {
         return Err(IdentityError::KindMismatch {
             expected,

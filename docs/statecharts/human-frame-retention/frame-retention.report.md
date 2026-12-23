@@ -73,7 +73,7 @@ rules. The age-only configuration broke `NoMisjudge`, and the original configura
 | `v2/native.rs:218-270` | `boot_records`: open settlements only |
 | `v2/native.rs:513-560` | evidence / classification views and revisions |
 | [native_supply (묶음 A 기록 L201)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L201) | per-channel revision compared before reusing a channel snapshot |
-| [native_restore (묶음 A 기록 L405)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L405), `orphan_sweep/intake.rs:308` | boot/restore handles (`Registry::at`) |
+| [native_restore (묶음 A 기록 L405)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L405), [orphan_sweep/intake (보고 당시 L308)](https://github.com/itismyfield/AgentDesk/blob/0e60162f822bcd87ea090617775055691e3db371/src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs#L308) | boot/restore handles (`Registry::at`) |
 | `native_input_custody.rs` | boot custody (`boot_records`) |
 | `busy_inject.rs:255`, `human_frame.rs:136,152` | `known()` text judgement |
 | `input_notice_memo.rs:31,43` | memo of the frame ownership answers used by the classifier |

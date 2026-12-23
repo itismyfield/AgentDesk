@@ -9,7 +9,7 @@ pub mod stream_child;
 
 mod output;
 pub use output::{
-    CapturedStream, GroupOutput, GroupStop, capture_group_output, output_within, status_within,
+    CapturedStream, GroupOutput, GroupStop, capture_group_output, output_within,
     wait_with_output_timeout,
 };
 

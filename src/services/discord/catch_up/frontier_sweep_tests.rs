@@ -52,6 +52,8 @@ struct StrictApi {
     fetch_failure: Option<(bool, String)>,
     before_scan: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
     before_recent: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
+    before_fetch: Mutex<Option<(ChannelId, futures::future::BoxFuture<'static, ()>)>>,
+    bindings: Mutex<Vec<ChannelId>>,
     shared: Arc<SharedData>,
     /// Channel history as `(message, first fetch call index that can see it)`.
     channels: HashMap<ChannelId, Vec<(serenity::Message, usize)>>,
@@ -68,6 +70,8 @@ impl StrictApi {
             fetch_failure: None,
             before_scan: Mutex::new(None),
             before_recent: Mutex::new(None),
+            before_fetch: Mutex::new(None),
+            bindings: Mutex::new(Vec::new()),
             shared: Arc::clone(shared),
             channels: HashMap::new(),
             hooks: Mutex::new(HashMap::new()),
@@ -123,6 +127,7 @@ impl CatchUpDiscordApi for StrictApi {
         channel_id: ChannelId,
     ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
         Box::pin(async move {
+            self.bindings.lock().unwrap().push(channel_id);
             if let Some(http) = &self.binding_http {
                 return discord::resolve_runtime_channel_binding_status(http, provider, channel_id)
                     .await;
@@ -141,6 +146,20 @@ impl CatchUpDiscordApi for StrictApi {
         request: CatchUpFetchRequest,
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
         Box::pin(async move {
+            let before = {
+                let mut pending = self.before_fetch.lock().unwrap();
+                if pending
+                    .as_ref()
+                    .is_some_and(|(channel, _)| *channel == channel_id)
+                {
+                    pending.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, before)) = before {
+                before.await;
+            }
             if request.cursor.is_none() {
                 let before_recent = self.before_recent.lock().unwrap().take();
                 if let Some(before_recent) = before_recent {

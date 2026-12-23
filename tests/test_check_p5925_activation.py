@@ -35,7 +35,7 @@ def complete_survey():
         "roots": [
             {
                 "declared": "~/.adk/release",
-                "realpath": "/Users/op/.adk/release",
+                "realpath": "/Users/example/.adk/release",
                 "fs_id": "disk3s5",
                 "accessible": True,
             }
@@ -47,8 +47,8 @@ def complete_survey():
                 "pid": 101,
                 "pgid": 101,
                 "started_at": "2026-10-13T15:00:00+09:00",
-                "executable_realpath": "/Users/op/.adk/release/bin/agentdesk-old",
-                "root_realpath": "/Users/op/.adk/release",
+                "executable_realpath": "/Users/example/.adk/release/bin/agentdesk-old",
+                "root_realpath": "/Users/example/.adk/release",
                 "supervisor_label": "com.agentdesk.release",
                 "alive": False,
                 "restartable": False,
@@ -61,9 +61,9 @@ def complete_survey():
                 "pid": 202,
                 "pgid": 202,
                 "started_at": "2026-10-13T16:00:00+09:00",
-                "executable_realpath": "/Users/op/.adk/release/bin/agentdesk",
+                "executable_realpath": "/Users/example/.adk/release/bin/agentdesk",
                 "executable_sha256": BIN,
-                "root_realpath": "/Users/op/.adk/release",
+                "root_realpath": "/Users/example/.adk/release",
             }
         ],
         "sources": [
@@ -74,7 +74,7 @@ def complete_survey():
                 "policy_evidence": "source_authority",
                 "incarnation": "nonce-1",
                 "session_id": "s1",
-                "raw_path": "/Users/op/.codex/sessions/rollout.jsonl",
+                "raw_path": "/Users/example/.codex/sessions/rollout.jsonl",
                 "raw_file_identity": [1, 2],
                 "recovery_target": True,
                 "native_turn_id": "turn-1",
@@ -117,8 +117,8 @@ class ActivationValidatorTests(unittest.TestCase):
 
     def test_two_declared_roots_resolving_to_one_root_are_refused(self):
         def mutate(s):
-            s["declared_roots"].append("/Users/op/.adk/release")
-            s["roots"].append(dict(s["roots"][0], declared="/Users/op/.adk/release"))
+            s["declared_roots"].append("/Users/example/.adk/release")
+            s["roots"].append(dict(s["roots"][0], declared="/Users/example/.adk/release"))
 
         self.assert_refused(mutate, "resolve to one root")
 

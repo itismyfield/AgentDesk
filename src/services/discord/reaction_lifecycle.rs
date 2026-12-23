@@ -73,10 +73,6 @@ impl ReactionLifecycleError {
         self.status
     }
 
-    pub(in crate::services::discord) fn is_unknown_channel(&self) -> bool {
-        self.status == Some(404) && self.discord_code == Some(10_003)
-    }
-
     pub(in crate::services::discord) fn from_serenity(error: serenity::Error) -> Self {
         let (status, discord_code) = match &error {
             serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => (

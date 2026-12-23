@@ -512,20 +512,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         pub(crate) async fn drain_and_upgrade(&mut self) {
             self.drain().await;
-            let row: Value =
-                serde_json::from_slice(&fs::read(self.inflight_path()).unwrap()).unwrap();
-            assert_eq!(row["restart_mode"], "drain_restart");
-            eprintln!(
-                "upgrade drain_restart thread={} output_path={} hosted_nonce={} native_pin={}",
-                row["thread_id"].is_number(),
-                row["output_path"].is_string(),
-                row["hosted_execution_nonce"].is_string(),
-                row["native_stop_user_pin"].is_object()
-            );
+            assert!(!self.inflight_path().try_exists().unwrap());
             if self.channel == THREAD_ID {
                 let path = self.evidence.join("script.json");
                 let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-                control["pane_env"] = json!("HERDR_PANE_ID");
                 control["agentdesk"] = json!(executable().canonicalize().unwrap());
                 fs::write(path, control.to_string()).unwrap();
             }
@@ -1544,10 +1534,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             );
         }
 
-        pub(crate) fn reactions(&self, event: &Value) -> std::collections::BTreeSet<String> {
+        fn reaction_changes(&self, event: &Value) -> Vec<(bool, String)> {
             let id = event["d"]["id"].as_str().unwrap();
             let prefix = format!("/messages/{id}/reactions/");
-            let mut visible = std::collections::BTreeSet::new();
+            let mut changes = Vec::new();
             let events =
                 fs::read_to_string(self.evidence.join("fake-discord-events.jsonl")).unwrap();
             for row in events
@@ -1568,8 +1558,20 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .0
                     .into_owned();
                 if event["method"] == "PUT" {
-                    visible.insert(emoji);
+                    changes.push((true, emoji));
                 } else if event["method"] == "DELETE" {
+                    changes.push((false, emoji));
+                }
+            }
+            changes
+        }
+
+        pub(crate) fn reactions(&self, event: &Value) -> std::collections::BTreeSet<String> {
+            let mut visible = std::collections::BTreeSet::new();
+            for (added, emoji) in self.reaction_changes(event) {
+                if added {
+                    visible.insert(emoji);
+                } else {
                     visible.remove(&emoji);
                 }
             }
@@ -1729,15 +1731,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 test.attachment_proxy =
                     Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
             }
-            let pane_env = if name == "upgrade-thread" {
-                "TMUX_PANE"
-            } else {
-                "HERDR_PANE_ID"
-            };
             if control["observed_binding"].is_array() {
                 control["binding_channel"] = json!(test.channel);
             }
-            control["pane_env"] = json!(pane_env);
+            control["pane_env"] = json!("HERDR_PANE_ID");
             control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());
             control["agentdesk"] = json!(binary.canonicalize().unwrap());
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
@@ -1797,9 +1794,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 })
             ).await;
             let sent = std::time::Instant::now();
-            t.send("held10184");
-            t.until("active provider", || {
-                t.evidence.join("streaming.json").is_file()
+            let event = t.send("held10184");
+            t.until("active provider and hourglass", || {
+                t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
             })
             .await;
             assert!(!t.inflight_path().try_exists().unwrap());
@@ -1818,6 +1815,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let reply = t.slash("clear", "fixture-active-clear").await;
                 assert!(reply.starts_with(cleared), "{reply}");
             }
+            t.until("cleared original hourglass", || {
+                !t.reactions(&event).contains("⏳")
+            })
+            .await;
             let starts = t.receipts("starts");
             assert_eq!(starts.len(), 1);
             assert!(
@@ -1845,6 +1846,11 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(inputs.len(), 2);
             assert_ne!(inputs[0]["session_id"], inputs[1]["session_id"]);
             assert_eq!(inputs[1]["seq"], 1);
+            assert!(
+                !t.reaction_changes(&event)
+                    .iter()
+                    .any(|(added, emoji)| *added && emoji == "✅")
+            );
             assert_eq!(t.count("old10184"), 0);
             assert_eq!(t.count("fresh10184"), 1);
         }

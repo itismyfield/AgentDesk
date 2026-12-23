@@ -15,7 +15,7 @@ Records: opener `o1`/`o2`, a prompt `p` inside a turn, images `h1`, over-limit i
 `b1`/`b2`, a tool call `c` and its late image result `r`, native idle `i`, another turn's
 named idle `x`, verified physical end `e`.
 
-Turn attribution follows `writer/tool_images/turns.rs`:
+The model follows the [turn tracker before its removal](https://github.com/itismyfield/AgentDesk/blob/76414fff56655c46491e5f78aad8811612b1334e/src/services/tui_o/writer/tool_images/turns.rs#L66-L218).
 
 - Row preparation (`RowPrep`): an unknown tracker restores the durable span holding the row
   before any of the row's facts, then applies a restored Closed boundary (`ClosedOffset`).

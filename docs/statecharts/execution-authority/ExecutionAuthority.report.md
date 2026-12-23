@@ -123,13 +123,13 @@ worker/standby/Unknown/Lost/복수 Gateway cfg의 조건부 AdmissionResumes0은
 
 ## 재현과 증거
 
-레인 증거 루트는 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7731b`다.
+레인 증거 루트는 `/Users/example/.adk/release/lane-runs/hl-20260925/i7731b`다.
 
 ```sh
 python3 <lane>/logs/run-authority-r3.py
 python3 scripts/ci/statecharts_tlc.py \
   --java /opt/homebrew/opt/openjdk/bin/java \
-  --jar /Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar
+  --jar /Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 ```
 
 첫 명령은 scratch TemporaryDirectory에 모델/cfg를 복사하여 safety와 세 liveness를 10cfg×4=40회 실행한다. 원시 결과 `logs/*-r3.log`, 요약 `logs/authority-r3-summary.json`, 모델/cfg/expected SHA256은 `logs/authority-r3-source-hashes.json`이다. source 모델에 PROPERTY를 직접 넣지 않는다. 전체 CI는 `logs/statecharts-ci-r3.log`이며, 진행 중 로그를 PASS로 쓰지 않는다.

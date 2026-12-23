@@ -4,13 +4,7 @@
 //!
 //! Two fail-closed shapes, not one: when the independently resolved side (or both sides) fails to stat, no identity is comparable and the outcome is silent [`RowCoordinateDivergence::Unknown`] (`discovery`'s fail-closed discipline). When the row side fails to stat while the independent side is alive, that is the designed detection, not a retreat — [`RowCoordinateDivergence::RowPathUnresolvableWhileRegistryLive`], mapping to `TranscriptCoordinateDivergence` and firing `reachability_row_coordinate_divergence`. `stat_transcript` answers `None` uniformly for ENOENT, a directory, a broken symlink, and EACCES, so this comparison offers no permission-vs-absence distinction.
 
-use crate::services::discord::idle_relay_drift::{DRIFT_STATE_TTL, DriftState, decide_drift_warn};
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex};
-
-type LogState = ((CoordinateObservation, CoordinateObservation), DriftState);
-static LOGS: LazyLock<Mutex<HashMap<(String, u64), LogState>>> = LazyLock::new(Mutex::default);
 
 use super::discovery::{TranscriptFileId, stat_transcript};
 use super::verdict::ReachabilityUnknownReason;
@@ -77,21 +71,6 @@ enum_labels!(
 );
 
 impl RowCoordinateDivergence {
-    /// Whether this outcome is one of the two 4987 §-1.4 non-GREEN shapes.
-    /// It marks; it does not act — `true` is not permission for redelivery,
-    /// recovery, or any destructive step (4987 §7.1 / I15).
-    pub(in crate::services::discord) const fn is_non_green_signal(self) -> bool {
-        // Spelled out rather than collapsed so a new variant must choose a
-        // side here before it compiles.
-        match self {
-            Self::Diverged | Self::RowPathUnresolvableWhileRegistryLive => true,
-            Self::NoRowCoordinate
-            | Self::NoIndependentCoordinate
-            | Self::SameFile
-            | Self::Unknown => false,
-        }
-    }
-
     /// The [`ReachabilityUnknownReason`] a non-GREEN outcome maps to when the
     /// T4-B6 composition spells it. The two shapes arrive here on different
     /// warrants, and only one of them is named by a test in the design:
@@ -156,56 +135,4 @@ pub(in crate::services::discord) fn divergence(
             }
         }
     }
-}
-
-/// Compare the two sequential stats; only logging is deduplicated by their identities.
-/// Changed pairs warn immediately, repeats summarize every ten minutes, and clearing is logged.
-pub(in crate::services::discord) fn observe_row_coordinate_divergence(
-    provider: &str,
-    channel_id: u64,
-    row_output_path: Option<&str>,
-    registry_output_path: Option<&str>,
-) -> RowCoordinateDivergence {
-    let row = CoordinateObservation::observe(row_output_path);
-    let registry = CoordinateObservation::observe(registry_output_path);
-    let identities = (row, registry);
-    let outcome = divergence(row, registry);
-    let now = tokio::time::Instant::now().into_std();
-    let mut logs = LOGS.lock().unwrap_or_else(|e| e.into_inner());
-    logs.retain(|_, (_, log)| now.saturating_duration_since(log.last_touched_at) < DRIFT_STATE_TTL);
-    let key = (provider.to_owned(), channel_id);
-    if !outcome.is_non_green_signal() {
-        if logs.remove(&key).is_some() {
-            tracing::info!(
-                provider,
-                channel_id,
-                outcome = outcome.as_str(),
-                "reachability_row_coordinate_divergence_cleared"
-            );
-        }
-        return outcome;
-    }
-    let state = logs
-        .entry(key)
-        .or_insert_with(|| (identities, DriftState::new(now)));
-    if state.0 != identities {
-        *state = (identities, DriftState::new(now));
-    }
-    let decision = decide_drift_warn(&mut state.1, now, std::time::Duration::from_secs(600));
-    if decision.emit {
-        tracing::warn!(
-            counter = "reachability_row_coordinate_divergence",
-            provider,
-            channel_id,
-            row_output_path = row_output_path.unwrap_or(""),
-            registry_output_path = registry_output_path.unwrap_or(""),
-            outcome = outcome.as_str(),
-            since_previous_log_secs = decision.since_previous_log_secs,
-            "in-flight row and independently resolved transcript disagree by file identity; \
-             descriptive signal only — no verdict changes here and no redelivery or \
-             destructive action is authorized (4987 S4) (suppressed {} times since previous log)",
-            decision.suppressed_count
-        );
-    }
-    outcome
 }

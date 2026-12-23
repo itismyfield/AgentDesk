@@ -1,5 +1,5 @@
 use super::super::effort_capability::for_model;
-use super::provider_settings::ProviderSettingsExt;
+use super::provider_settings::{ProviderSettingsExt, herdr_claude_tui};
 use super::*;
 use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
 use std::io;
@@ -116,17 +116,6 @@ fn local_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool)
             == ProviderSessionDriver::TuiHosting
 }
 
-fn herdr_claude_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    matches!(provider, ProviderKind::Claude)
-        && herdr
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
-}
-
 /// Whether `channel`'s operation acts on a Herdr execution now.
 pub(in crate::services::discord) async fn herdr_now(
     shared: &SharedData,
@@ -226,7 +215,7 @@ pub(in crate::services::discord) async fn update_channel_effort(
     shared.check_settings_owner(provider, channel).await?;
     let herdr = herdr_now(shared, provider, channel).await;
     let local = local_tui(provider, channel, herdr);
-    let claude_launch = level == "ultra" && herdr_claude_tui(provider, channel, herdr);
+    let claude_launch = herdr_claude_tui(provider, channel, herdr);
     if !local && !claude_launch && !herdr_codex(provider, channel, herdr) {
         return Err(io::Error::other(not_local(provider)));
     }

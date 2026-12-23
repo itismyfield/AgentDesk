@@ -72,20 +72,18 @@ pub(super) use config::cmd_allowall;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
     ModelPickerAction, build_model_picker_components_from_snapshot,
-    build_model_picker_embed_from_snapshot, channel_codex_goals_setting, channel_effort_level,
-    channel_fast_mode_setting, channel_model_and_effort, clear_model_picker_pending,
-    current_working_dir, effective_model_snapshot, model_picker_pending_to_override,
-    parse_model_picker_custom_id, resolve_model_for_turn, turn_launch_settings,
-    update_channel_model_override, would_channel_model_override_change,
+    build_model_picker_embed_from_snapshot, channel_effort_level, channel_fast_mode_setting,
+    channel_model_and_effort, clear_model_picker_pending, current_working_dir,
+    effective_model_snapshot, model_picker_pending_to_override, parse_model_picker_custom_id,
+    resolve_model_for_turn, turn_launch_settings, update_channel_model_override,
+    would_channel_model_override_change,
 };
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
 pub(in crate::services::discord) use control::clear_channel_session_state;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use control::reset_channel_provider_state;
-pub(in crate::services::discord) use control::{
-    ResetStart, reset_managed_process_session, reset_provider_session_if_pending,
-};
+pub(in crate::services::discord) use control::{ResetStart, reset_provider_session_if_pending};
 pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
@@ -104,7 +102,7 @@ pub(super) use session::{cmd_pwd, cmd_resume};
 pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;
 pub(super) use system_prompt::cmd_system_prompt;
-pub(in crate::services::discord) use text_commands::handle_text_command;
+pub(in crate::services::discord) use text_commands::{clear_from_component, handle_text_command};
 pub(super) use tool_call::{cmd_thinking, cmd_tool_call};
 pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
 pub(super) use usage_footer::cmd_usage_footer;

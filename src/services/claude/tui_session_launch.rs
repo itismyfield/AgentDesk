@@ -418,7 +418,7 @@ pub fn prepare_herdr_for_login_test(
         working_dir_path,
         (resolved_session_id, None),
         system_prompt,
-        (model_override, None),
+        (model_override, None, None),
         hook_endpoint,
         auth_env_lines,
     )
@@ -433,7 +433,7 @@ pub(crate) fn prepare_claude_herdr_launch(
     working_dir_path: &std::path::Path,
     (resolved_session_id, transcript): (&str, Option<&crate::services::tui_o::shadow::SourceId>),
     system_prompt: Option<&str>,
-    (model_override, effort): (Option<&str>, Option<&str>),
+    (model_override, effort, fast_mode): (Option<&str>, Option<&str>, Option<bool>),
     hook_endpoint: String,
     auth_env_lines: &str,
 ) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
@@ -478,6 +478,7 @@ pub(crate) fn prepare_claude_herdr_launch(
             transcript.map(|source| (source.dev, source.ino)),
         )?,
         effort,
+        fast_mode,
         ..Default::default()
     };
     let files =
@@ -522,7 +523,7 @@ mod tests {
             root.path(),
             (resolved, None),
             None,
-            (None, None),
+            (None, None, None),
             "http://localhost/unused".into(),
             "",
         );
@@ -826,7 +827,7 @@ fi
             root.path(),
             (id, None),
             Some(system_prompt),
-            (None, Some("ultra")),
+            (None, Some("ultra"), Some(true)),
             "http://127.0.0.1:1".into(),
             &auth,
         )
@@ -860,6 +861,7 @@ fi
         let launch_settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
         assert_eq!(launch_settings["ultracode"], true);
+        assert_eq!(launch_settings["fastMode"], true);
         assert!(launch_settings["env"].get(CODE_MODE).is_none());
         assert!(
             args.windows(2).any(|pair| pair == ["--session-id", id]),
@@ -1157,7 +1159,7 @@ invalid
                     root.path(),
                     (&id, source.as_ref()),
                     Some(PROMPT),
-                    (Some(MODEL), Some(EFFORT)),
+                    (Some(MODEL), Some(EFFORT), None),
                     "http://127.0.0.1:1".into(),
                     &auth,
                 )

@@ -82,13 +82,6 @@ pub struct SharedData {
     pub dispatch: DispatchRoutingState,
     /// Set to true after Discord gateway ready event fires.
     pub bot_connected: std::sync::atomic::AtomicBool,
-    /// #3038 cluster D — session-scoped override / reset-pending state (the
-    /// `model_overrides` map, the fast-mode / Codex-goals enablement sets, the
-    /// per-cause `*_session_reset_pending` sets plus the aggregated
-    /// `session_reset_pending` set, and the staged `model_picker_pending`
-    /// selections). Field declarations and docs live on
-    /// `shared_state::SessionOverrideState`; call sites access the members via
-    /// `shared.overrides.<original field name>`.
     pub overrides: SessionOverrideState,
     /// Per-channel last processed message ID — used for startup catch-up polling.
     pub last_message_ids: dashmap::DashMap<ChannelId, u64>,
@@ -200,10 +193,6 @@ impl SharedData {
             .send(inflight::InflightSignal::RecordedPromptEnded(key));
     }
 
-    pub fn has_runtime_storage(&self) -> bool {
-        self.pg_pool.is_some()
-    }
-
     pub fn mailbox(&self, channel_id: ChannelId) -> ChannelMailboxHandle {
         self.mailboxes.handle(channel_id)
     }
@@ -268,29 +257,6 @@ impl SharedData {
 
     pub fn health_registry(&self) -> Option<Arc<dyn RuntimeHealth>> {
         self.health_registry.upgrade()
-    }
-
-    /// #1031: snapshot every active mailbox for the idle-detector pass.
-    /// Reduces the per-channel snapshot to the minimal fields the detector
-    /// actually consumes — `cancel_token` / `recovery_started_at` /
-    /// `turn_started_at` — so the detector module never imports the private
-    /// mailbox types.
-    pub async fn mailbox_snapshots_for_idle_detector(
-        &self,
-    ) -> Vec<(ChannelId, bool, bool, Option<chrono::DateTime<chrono::Utc>>)> {
-        self.mailboxes
-            .snapshot_all()
-            .await
-            .into_iter()
-            .map(|(channel_id, snapshot)| {
-                (
-                    channel_id,
-                    snapshot.cancel_token.is_some(),
-                    snapshot.recovery_started_at.is_some(),
-                    snapshot.turn_started_at,
-                )
-            })
-            .collect()
     }
 
     /// Fetch the per-channel relay coordination state, creating a fresh one
@@ -492,8 +458,6 @@ pub fn make_shared_data_for_tests_with_ports(
             model_overrides: dashmap::DashMap::new(),
             fast_mode_channels: dashmap::DashSet::new(),
             fast_mode_session_reset_pending: dashmap::DashSet::new(),
-            codex_goals_session_reset_pending: dashmap::DashSet::new(),
-            node_overrides: dashmap::DashMap::new(),
             model_session_reset_pending: dashmap::DashSet::new(),
             session_reset_pending: dashmap::DashSet::new(),
             model_picker_pending: dashmap::DashMap::new(),

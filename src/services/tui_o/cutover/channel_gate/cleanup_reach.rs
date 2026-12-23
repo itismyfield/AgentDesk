@@ -1,5 +1,5 @@
 //! Which deletion policy a common Discord cleanup applies to a channel, apart from body delivery.
-use super::{Evidence, IdentityError, Use, decide_with_snapshot};
+use super::{BodyClaim, IdentityError};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 /// The cleanup policy a channel needs; Legacy keeps today's cleanup and grants no body permission.
@@ -22,14 +22,7 @@ pub fn cleanup_reach(channel: u64, row_kind: Option<RuntimeHandoffKind>) -> Clea
             return CleanupReach::Legacy;
         };
         let kind = row_kind.or_else(|| snapshot.kind(channel));
-        let peeked = decide_with_snapshot(
-            Some(snapshot),
-            channel,
-            Use::Peek,
-            None,
-            Evidence::default(),
-            || kind,
-        );
+        let peeked = BodyClaim::new(channel, kind).quiet_peek(Some(snapshot));
         match peeked {
             Ok(peeked) if peeked.owned => CleanupReach::O,
             Ok(_) | Err(IdentityError::UnselectedTui | IdentityError::MissingSnapshot) => {

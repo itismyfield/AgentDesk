@@ -125,15 +125,13 @@ fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
         "other".into(),
         serde_yaml::from_str("display_name: Other\nauth_profile: a").unwrap(),
     );
-    let (profile, pinned) = configured_launch_profile(
+    let profile = configured_launch_profile(
         Some(&AuthCatalogSnapshot::from(&schema)),
         &ProviderKind::Codex,
         Some(61018514),
         Some("other"),
-    )
-    .unwrap();
+    );
     assert_eq!(profile.as_deref(), Some("a"));
-    assert!(!pinned);
     // Named typos must fail before any fallback can make the launch look successful.
     schema.agents.get_mut("other").unwrap().auth_profile = Some("missing".into());
     assert!(

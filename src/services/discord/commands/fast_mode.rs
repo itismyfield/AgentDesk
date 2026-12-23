@@ -82,11 +82,9 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
         &ctx.data().token,
         channel_id,
         &effective_provider,
-        ctx.data().shared.feature_command_channel_id(
-            &ctx.serenity_context().http,
-            &effective_provider,
-            channel_id,
-        ),
+        ctx.data()
+            .shared
+            .feature_command_channel_id(&ctx.serenity_context().http, channel_id),
     )
     .await;
     ctx.say(notice.unwrap_or_else(|error| format!("설정을 저장하지 못했습니다: {error}")))
@@ -109,6 +107,16 @@ pub(in crate::services::discord) async fn fast_save_notice(
     if matches!(effective_provider, ProviderKind::Claude) && host.is_herdr() {
         // A thread's pane takes the value its settings channel keeps, as its tmux path does.
         let store = herdr_store_channel(channel_id, settings_channel).await;
+        if super::tui_passthrough::herdr_settings::dormant(shared, channel_id).await {
+            let next = !channel_fast_mode_setting(shared, store)
+                .await
+                .unwrap_or(false);
+            let (provider, runtime) = (effective_provider, channel_id);
+            update_channel_fast_mode(shared, token, store, provider, next, runtime).await?;
+            return Ok(format!(
+                "fast mode를 `{next}`로 저장했습니다. 다음 글부터 적용됩니다."
+            ));
+        }
         let fast = super::tui_passthrough::herdr_settings::fast;
         return fast(shared, token, (channel_id, store), None)
             .await

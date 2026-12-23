@@ -160,7 +160,7 @@ pub(super) fn observed_context(
             .transpose()?
             .flatten();
         if recovered.is_none() {
-            let marker = session_host::session_temp_path(
+            let marker = session_host::session_temp_path_read_only(
                 authority.session(),
                 session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
             );
@@ -426,7 +426,7 @@ fn source_read_decision(
     let Ok(proof) = proof_for_binding(authority, &context, binding) else {
         return SourceReadDecision::Unavailable;
     };
-    let path = session_host::session_temp_path(
+    let path = session_host::session_temp_path_read_only(
         authority.session(),
         session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     );

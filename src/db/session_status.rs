@@ -73,6 +73,14 @@ pub fn is_terminal_status(status: &str) -> bool {
     )
 }
 
+pub fn presence_status(raw: Option<&str>, busy: Option<bool>) -> Option<&'static str> {
+    match (busy, raw.unwrap_or(IDLE)) {
+        (Some(true), status) if !is_terminal_status(status) => Some(TURN_ACTIVE),
+        (Some(false), status) if is_active_status(status) => Some(IDLE),
+        _ => None,
+    }
+}
+
 pub(super) fn is_live_status(status: &str) -> bool {
     !is_terminal_status(status)
 }

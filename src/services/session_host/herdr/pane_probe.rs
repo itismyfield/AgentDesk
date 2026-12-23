@@ -78,17 +78,6 @@ pub trait ProcessOs: Send + Sync {
     fn has_children(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
         Err(RestoreUnverified::ProcessUnreadable)
     }
-    #[cfg(unix)]
-    fn descendants(
-        &self,
-        _: u32,
-    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
-        Err(RestoreUnverified::ProcessUnreadable)
-    }
-    #[cfg(unix)]
-    fn argv(&self, _: u32) -> Result<Vec<String>, RestoreUnverified> {
-        Err(RestoreUnverified::ProcessUnreadable)
-    }
     fn exists(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
         Err(RestoreUnverified::ProcessUnreadable)
     }
@@ -199,36 +188,6 @@ impl ProcessOs for HostOs {
         Ok(parents
             .iter()
             .any(|(&child, &parent)| child != pid && parent == pid))
-    }
-    #[cfg(unix)]
-    fn descendants(
-        &self,
-        root: u32,
-    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
-        use std::collections::{BTreeMap, HashMap};
-        let parents = process_parents()?;
-        if !parents.contains_key(&root) {
-            return Err(RestoreUnverified::ProcessUnreadable);
-        }
-        let mut by_parent = HashMap::<u32, Vec<u32>>::new();
-        for (pid, parent) in parents {
-            by_parent.entry(parent).or_default().push(pid);
-        }
-        let mut descendants = BTreeMap::new();
-        let mut pending = vec![root];
-        while let Some(parent) = pending.pop() {
-            for pid in by_parent.remove(&parent).into_iter().flatten() {
-                if pid == root || descendants.insert(pid, parent).is_some() {
-                    return Err(RestoreUnverified::ProcessUnreadable);
-                }
-                pending.push(pid);
-            }
-        }
-        Ok(descendants)
-    }
-    #[cfg(unix)]
-    fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
-        provenance::process_argv(pid)
     }
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         #[cfg(unix)]

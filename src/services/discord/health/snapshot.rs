@@ -290,28 +290,6 @@ impl HealthRegistry {
             .await
     }
 
-    /// Snapshot a channel against a specific runtime.
-    ///
-    /// Multi-bot deployments can register several runtimes under the same
-    /// provider name. Callers that have already resolved the owning
-    /// `SharedData` must not go back through provider-name scanning, because
-    /// persisted inflight state is keyed by provider+channel and can make the
-    /// first registered runtime look like it owns another bot's channel.
-    pub(crate) async fn snapshot_watcher_state_for_shared(
-        &self,
-        provider: &ProviderKind,
-        shared: std::sync::Arc<SharedData>,
-        channel_id: u64,
-    ) -> Option<WatcherStateSnapshot> {
-        watcher_state_snapshot_for_shared(
-            provider.as_str(),
-            shared,
-            ChannelId::new(channel_id),
-            self.started_at_unix(),
-        )
-        .await
-    }
-
     async fn snapshot_watcher_state_filtered(
         &self,
         channel_id: u64,
@@ -410,6 +388,14 @@ async fn watcher_state_snapshot_for_shared(
             .turn_started_at
             .map(|started_at| started_at.timestamp_millis()),
         queue_depth: mailbox_snapshot.queue_depth(),
+        queue_parked: provider_kind.as_ref().is_some_and(|provider| {
+            discord::queue_dispatch::only_parked_inputs(
+                &shared,
+                provider,
+                channel,
+                &mailbox_snapshot,
+            )
+        }),
         watcher_attached: session.attached,
         watcher_attached_stale: session.watcher_attached_stale,
         watcher_owner_channel_id: session.watcher_owner_channel_id,
@@ -663,7 +649,7 @@ async fn build_health_snapshot_inner(
         &mut status,
         &mut degraded_reasons,
     );
-    for reason in super::channel_home_seed::health_reasons(registry).await {
+    for reason in super::boot_hold::health_reasons() {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
     }

@@ -11,11 +11,8 @@ struct LegacyBotSettingsEntry {
     channel_model_overrides: std::collections::HashMap<String, String>,
     channel_fast_modes: std::collections::HashMap<String, bool>,
     channel_fast_mode_reset_pending: std::collections::HashSet<String>,
-    channel_codex_goals: std::collections::HashMap<String, bool>,
-    channel_codex_goals_reset_pending: std::collections::HashSet<String>,
     channel_relaunch_pending: std::collections::HashSet<String>,
     channel_effort_levels: std::collections::HashMap<String, String>,
-    channel_node_overrides: std::collections::HashMap<String, String>,
     owner_user_id: Option<u64>,
     allowed_user_ids: Vec<u64>,
     allow_all_users: Option<bool>,
@@ -98,28 +95,6 @@ fn legacy_bot_settings_entry(
                 .collect()
         })
         .unwrap_or_default();
-    let channel_codex_goals = entry
-        .get("channel_codex_goals")
-        .and_then(|v| v.as_object())
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(channel_id, enabled)| {
-                    enabled
-                        .as_bool()
-                        .map(|enabled| (channel_id.clone(), enabled))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let channel_codex_goals_reset_pending = entry
-        .get("channel_codex_goals_reset_pending")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|channel_id| channel_id.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
     let channel_relaunch_pending = entry
         .get("channel_relaunch_pending")
         .and_then(|v| v.as_array())
@@ -138,21 +113,6 @@ fn legacy_bot_settings_entry(
                 .filter_map(|(id, level)| Some((id, level.as_str()?)));
             levels
                 .map(|(id, level)| (id.clone(), level.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let channel_node_overrides = entry
-        .get("channel_node_overrides")
-        .and_then(|v| v.as_object())
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(channel_id, instance_id)| {
-                    instance_id
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(|value| (channel_id.clone(), value.to_string()))
-                })
                 .collect()
         })
         .unwrap_or_default();
@@ -185,11 +145,8 @@ fn legacy_bot_settings_entry(
         channel_model_overrides,
         channel_fast_modes,
         channel_fast_mode_reset_pending,
-        channel_codex_goals,
-        channel_codex_goals_reset_pending,
         channel_relaunch_pending,
         channel_effort_levels,
-        channel_node_overrides,
         owner_user_id,
         allowed_user_ids,
         allow_all_users,
@@ -310,11 +267,8 @@ fn bot_settings_from_entries(
         channel_model_overrides: legacy.channel_model_overrides,
         channel_fast_modes: legacy.channel_fast_modes,
         channel_fast_mode_reset_pending: legacy.channel_fast_mode_reset_pending,
-        channel_codex_goals: legacy.channel_codex_goals,
-        channel_codex_goals_reset_pending: legacy.channel_codex_goals_reset_pending,
         channel_relaunch_pending: legacy.channel_relaunch_pending,
         channel_effort_levels: legacy.channel_effort_levels,
-        channel_node_overrides: legacy.channel_node_overrides,
         owner_user_id: fallback_legacy_option(
             configured.and_then(|bot| bot.owner_id),
             legacy.owner_user_id,

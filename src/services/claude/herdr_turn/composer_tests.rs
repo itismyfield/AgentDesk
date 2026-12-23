@@ -52,6 +52,78 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedExecution, HerdrTarget)
 }
 
 #[test]
+fn herdr_trust_only_opens_the_original_repository() {
+    use crate::config::TestEnvVarGuard;
+    use crate::services::claude_tui::host_input::HerdrTrust;
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let _home = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", root.path());
+    let _admission = crate::services::herdr_admission::force_for_test(
+        crate::services::herdr_admission::Admission::new(true, Some(root.path().join("no-stop"))),
+    );
+    let repo = root.path().join("main");
+    let other = root.path().join("other");
+    for path in [&repo, &other] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    rig.run_provider(&rig.context(NONCE), false);
+    let logical = "trust-repository";
+    std::fs::write(
+        session_host::session_temp_path(logical, "host_kind"),
+        "herdr",
+    )
+    .unwrap();
+    let (_, target) = bound_target(&rig, logical);
+    let screen = |text: String| {
+        json!({"type":"pane_read","read":{
+            "pane_id":PANE,"source":"recent_unwrapped","text":text,"revision":1,"truncated":false
+        }})
+    };
+    rig.answer(
+        "pane.read",
+        screen("Trust this folder?\n /\n❯ No, exit\n  Unknown\nEnter to confirm".into()),
+    );
+    assert!(HerdrTrust::default().poll(&target, None).is_err());
+    assert!(rig.sends().is_empty());
+    for shown in [&other, &repo] {
+        let prompt = |path: &Path, choices: &str| {
+            screen(format!(
+                "Trust this repository?\n {}\nOpened from /worktrees/topic\nFiles here can run code without asking. Learn more\n{choices}\nenter to confirm · esc to cancel",
+                path.display()
+            ))
+        };
+        rig.answer(
+            "pane.read",
+            prompt(&repo, "❯ No, exit\n  Yes, I trust this repository"),
+        );
+        rig.answer_after_key(
+            "down",
+            "pane.read",
+            prompt(shown, "  No, exit\n❯ Yes, I trust this repository"),
+        );
+        let ready = pane("", "");
+        rig.answer_after_key("enter", "pane.read", screen(ready.clone()));
+        let mut trust = HerdrTrust::default();
+        if shown == &repo {
+            rig.foreground_then(&[], &[PROVIDER]);
+            trust.poll(&target, None).unwrap();
+        }
+        let result = trust.poll(&target, None);
+        let sends = rig.sends();
+        assert!(sends.iter().any(|send| send["keys"] == json!(["down"])));
+        assert_eq!(
+            sends.iter().any(|send| send["keys"] == json!(["enter"])),
+            shown == &repo
+        );
+        assert_eq!(result.is_ok(), shown == &repo, "{result:?}");
+        assert_eq!(target.capture(-80) == Some(ready), shown == &repo);
+    }
+}
+
+#[test]
 fn herdr_claude_entry_holds_modal_then_submits_once_while_busy() {
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::claude_tui::guarded_outcome::SubmissionError;

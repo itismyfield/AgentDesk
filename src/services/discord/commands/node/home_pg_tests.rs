@@ -25,10 +25,6 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
     let other_mac = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
         source_pool.clone(),
     ));
-    other_mac
-        .overrides
-        .node_overrides
-        .insert(serenity::ChannelId::new(733601), "desk-B-local".into());
     assert_eq!(
         channel_node_override(
             other_mac.pg_pool.as_ref().unwrap(),
@@ -59,10 +55,6 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
     let restarted = db.connect_and_migrate().await;
     let old_local =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(restarted.clone()));
-    old_local
-        .overrides
-        .node_overrides
-        .insert(serenity::ChannelId::new(733601), "stale-local".into());
     assert_eq!(
         channel_node_override(
             old_local.pg_pool.as_ref().unwrap(),
@@ -111,10 +103,6 @@ async fn node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_l
     assert_eq!(homes::read(&pool, &id).await.unwrap(), None);
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    shared
-        .overrides
-        .node_overrides
-        .insert(serenity::ChannelId::new(733602), "stale-local".into());
     pool.close().await;
     assert!(
         channel_node_override(

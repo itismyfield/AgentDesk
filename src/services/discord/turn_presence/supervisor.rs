@@ -179,12 +179,25 @@ pub async fn observe_source_busy(
     Some(busy)
 }
 
-/// The turn endpoint's `turn_presence` block, or `None` outside turn mode.
-pub fn status(channel: u64) -> Option<serde_json::Value> {
+pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
+    let channel = channel?.trim().parse().ok()?;
+    let presence = supervised_presence(channel)?;
+    match lock(&presence).activity {
+        Activity::Busy => Some(true),
+        Activity::Idle => Some(false),
+        Activity::Unknown => None,
+    }
+}
+
+fn supervised_presence(channel: u64) -> Option<Arc<Mutex<Presence>>> {
     if !crate::services::tui_o::turn_mode::transcript_turns(channel) {
         return None;
     }
-    let presence = lock(&PRESENCE).get(&channel).cloned()?;
+    lock(&PRESENCE).get(&channel).cloned()
+}
+
+pub fn status(channel: u64) -> Option<serde_json::Value> {
+    let presence = supervised_presence(channel)?;
     Some(lock(&presence).json())
 }
 

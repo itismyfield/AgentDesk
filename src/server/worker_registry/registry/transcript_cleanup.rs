@@ -11,8 +11,8 @@ use uuid::Uuid;
 mod kernel;
 
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
-pub(super) use kernel::MAX_AGE;
 use kernel::TranscriptProtection;
+pub(super) use transcript_evidence::MAX_IDLE;
 
 const EVERY: Duration = Duration::from_secs(24 * 3_600);
 const DB_WAIT: Duration = Duration::from_secs(5);
@@ -95,14 +95,9 @@ async fn protection(
         return (None, None);
     };
     let codex = async {
-        let stored = sqlx::query_scalar::<_, String>(
-            "SELECT DISTINCT hosted_execution->'source_ref'->>'initial_source'
-             FROM sessions WHERE provider = 'codex'
-             AND hosted_execution->'owner'->>'owner_node' = $1
-             AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
+        let stored = crate::db::dispatched_sessions::load_local_codex_retained_sources_pg(
+            pool, local_node, MAX_IDLE,
         )
-        .bind(local_node)
-        .fetch_all(pool)
         .await
         .ok()?;
         local_path_protection(
@@ -308,35 +303,138 @@ mod tests {
 
     #[tokio::test]
     async fn long_disconnected_session_no_longer_protects_its_expired_rollout_pg() {
+        let runtime = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let [closed, recent_closed, open] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let root = home.join(".codex/archived_sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        let [
+            closed,
+            recent_closed,
+            fresh,
+            stale,
+            busy,
+            occupied,
+            hosted,
+            closed_hosted,
+            child,
+        ] = std::array::from_fn(|_| Uuid::new_v4());
+        let archive = |id: Uuid| root.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl.zst"));
+        let now = SystemTime::now();
+        for id in [
+            closed,
+            stale,
+            fresh,
+            busy,
+            occupied,
+            hosted,
+            closed_hosted,
+            child,
+        ] {
+            let meta = serde_json::json!({"type":"session_meta","payload":{
+                "id":id,"parent_thread_id":(id == child).then_some(busy)
+            }});
+            let path = archive(id);
+            std::fs::write(
+                &path,
+                zstd::stream::encode_all(format!("{meta}\n").as_bytes(), 1).unwrap(),
+            )
+            .unwrap();
+            std::fs::File::open(path)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(31 * 86_400))
+                .unwrap();
+        }
         for (key, status, days, id) in [
-            ("retention-closed", "disconnected", 31, closed),
+            ("retention-closed", "disconnected", 8, closed),
             ("retention-recent-closed", "disconnected", 2, recent_closed),
-            ("retention-open", "idle", 60, open),
+            ("retention-fresh", "idle", 6, fresh),
+            ("retention-stale", "idle", 8, stale),
+            ("retention-busy", "turn_active", 60, busy),
+            ("retention-occupied", "idle", 60, occupied),
+            ("retention-hosted", "idle", 60, hosted),
+            ("retention-closed-hosted", "disconnected", 8, closed_hosted),
         ] {
             sqlx::query(
-                "INSERT INTO sessions (session_key, provider, status, last_heartbeat, created_at, raw_provider_session_id)
-                 VALUES ($1, 'codex', $2, NOW() - make_interval(days => $3), NOW() - make_interval(days => 90), $4)",
+                "INSERT INTO sessions (session_key, provider, status, last_heartbeat, created_at,
+                 raw_provider_session_id, hosted_execution, active_dispatch_id)
+                 VALUES ($1, 'codex', $2, NOW() - make_interval(days => $3), NOW() - make_interval(days => 90), $4, $5, $6)",
             )
             .bind(key)
             .bind(status)
             .bind(days)
             .bind(id.to_string())
+            .bind([closed, stale, hosted, closed_hosted].contains(&id).then(|| serde_json::json!({
+                "schema":1,"state":if id == hosted { "pending" } else if id == closed_hosted { "bound" } else { "retired" },
+                "owner":{"owner_node":"unix-fixture"},"source_ref":{"initial_source":archive(id)}
+            })))
+            .bind((id == occupied).then_some("fixture-dispatch"))
             .execute(&pool)
             .await
             .unwrap();
         }
-        let held = super::super::protected_transcript_ids(Arc::new(pool.clone()), DB_WAIT)
+        for (status, turn_start_nonce) in [("turn_active", Some("last-turn")), ("idle", None)] {
+            crate::db::dispatched_sessions::upsert_hook_session_pg(
+                &pool,
+                crate::db::dispatched_sessions::HookSessionUpsert {
+                    session_key: "retention-stale",
+                    instance_id: None,
+                    agent_id: None,
+                    provider: "codex",
+                    status,
+                    session_info: None,
+                    model: None,
+                    tokens: None,
+                    cwd: None,
+                    active_dispatch_id: None,
+                    thread_channel_id: None,
+                    channel_id: None,
+                    claude_session_id: None,
+                    raw_provider_session_id: None,
+                    turn_start_nonce,
+                    dispatched_origin: false,
+                },
+            )
             .await
             .unwrap();
-        assert!(!held.contains(&closed));
-        assert!(held.contains(&recent_closed) && held.contains(&open));
+        }
+        sqlx::query(
+            "UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '8 days'
+             WHERE session_key = 'retention-stale'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let ids = super::super::protected_transcript_ids(Arc::new(pool.clone()), DB_WAIT);
+        let evidence = protection(
+            &pool,
+            runtime.path(),
+            Some("unix-fixture"),
+            ids,
+            crate::services::process::recorded_group_gone,
+        )
+        .await;
+        let held = &evidence.0.as_ref().unwrap().ids;
+        assert!(held.contains(&recent_closed));
+        let report = kernel::cleanup(&home, now, || false, || evidence);
+        assert!(
+            !archive(stale).exists(),
+            "expired idle row still protects its archive"
+        );
+        assert!(
+            !archive(closed).exists(),
+            "expired closed row still protects its archive"
+        );
+        assert_eq!(report.codex_deleted_files, 2);
+        for id in [fresh, busy, occupied, hosted, closed_hosted, child] {
+            assert!(archive(id).exists(), "{id}");
+        }
         let bound = crate::db::dispatched_sessions::load_live_bound_session_ids_pg(&pool)
             .await
             .unwrap();
-        assert!(bound.contains(&closed.to_string()));
+        assert!(bound.contains(&closed.to_string()) && bound.contains(&stale.to_string()));
         pool.close().await;
         db.drop().await;
     }

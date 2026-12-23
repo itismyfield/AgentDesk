@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_o::store::StoreError;
 use crate::services::tui_o::store::codex_provenance::submit_floor::{
     DurableClosedEpisode, NativeFloor, PreparedLaunch, SubmitFloor,
 };
@@ -11,7 +12,6 @@ use crate::services::tui_prompt_dedupe::codex_verified::provenance::{
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::{
     CodexEpisodeSpan, ExecutionProofRef,
 };
-use crate::services::{session_host, tui_o::store::StoreError};
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Clone, Debug)]
@@ -212,48 +212,6 @@ impl Port {
             })
     }
 
-    pub(crate) async fn request_evidence(
-        &self,
-        operation: Operation,
-    ) -> Result<Reply, PersistenceReason> {
-        self.request_inner(operation)
-            .await
-            .map_err(|failure| failure.reason)
-    }
-
-    pub(crate) fn take_read_back(&self, reply: Reply) -> Result<ReadBack, PersistenceReason> {
-        if self.generation != reply.generation || !Arc::ptr_eq(&self.run, &reply.run) {
-            return Err(PersistenceReason::ActorStale);
-        }
-        let read = reply.read_back.ok_or(PersistenceReason::WrongReply)?;
-        if !Arc::ptr_eq(&self.run, &read.run) {
-            return Err(PersistenceReason::ActorStale);
-        }
-        Ok(read)
-    }
-
-    pub(crate) fn take_deny(&self, reply: Reply) -> Result<DenyRecorded, PersistenceReason> {
-        if self.generation != reply.generation || !Arc::ptr_eq(&self.run, &reply.run) {
-            return Err(PersistenceReason::ActorStale);
-        }
-        let deny = reply.deny.ok_or(PersistenceReason::WrongReply)?;
-        if !Arc::ptr_eq(&self.run, &deny.run) {
-            return Err(PersistenceReason::ActorStale);
-        }
-        Ok(deny)
-    }
-
-    pub(crate) fn take_closed(&self, reply: Reply) -> Result<Closed, &'static str> {
-        if self.generation != reply.generation || !Arc::ptr_eq(&self.run, &reply.run) {
-            return Err("stale_actor_reply");
-        }
-        let closed = reply.closed.ok_or("episode_not_closed")?;
-        if !Arc::ptr_eq(&self.run, &closed.run) {
-            return Err("stale_actor_reply");
-        }
-        Ok(closed)
-    }
-
     pub(crate) fn accepts_prepared(&self, prepared: &Prepared) -> bool {
         Arc::ptr_eq(&self.run, &prepared.run)
     }
@@ -391,33 +349,6 @@ impl Receiver {
 }
 
 impl crate::services::tui_o::writer::host::Readiness {
-    /// Actor waits precede source/Live re-entry; the callback only consumes owned evidence.
-    pub(crate) async fn read_back_original<T>(
-        &self,
-        snapshot: &crate::services::tui_prompt_dedupe::codex_verified::VerifiedSourceSnapshot,
-        effect: impl FnOnce(ReadBack) -> T,
-    ) -> Result<T, PersistenceReason> {
-        let channel = snapshot
-            .context()
-            .channel_id
-            .ok_or(PersistenceReason::IdentityMismatch)?;
-        let port = self
-            .submission(channel)
-            .ok_or(PersistenceReason::ActorUnavailable)?;
-        let reply = port
-            .request_evidence(Operation::ReadBack(Box::new(snapshot.execution().clone())))
-            .await?;
-        session_host::with_tmux_source_authority(&snapshot.context().tmux_session, |authority| {
-            snapshot
-                .recheck(authority)
-                .map_err(|_| PersistenceReason::SourceChanged)?;
-            self.with_submission(channel, |current| {
-                Ok(current.take_read_back(reply).map(effect))
-            })
-            .map_err(|_| PersistenceReason::ActorUnavailable)?
-        })
-    }
-
     pub(crate) fn with_verified_prepared<T>(
         &self,
         channel: u64,
@@ -434,47 +365,12 @@ impl crate::services::tui_o::writer::host::Readiness {
         .map_err(|_| PersistenceReason::ActorUnavailable)?
     }
 
-    pub(crate) fn with_deny_reply<T>(
-        &self,
-        channel: u64,
-        reply: Reply,
-        effect: impl FnOnce(DenyRecorded) -> T,
-    ) -> Result<T, PersistenceReason> {
-        self.with_submission(channel, |port| Ok(port.take_deny(reply).map(effect)))
-            .map_err(|_| PersistenceReason::ActorUnavailable)?
-    }
-
     pub(crate) fn prepared_reply(
         &self,
         channel: u64,
         reply: Reply,
     ) -> Result<Prepared, &'static str> {
         self.with_submission(channel, |port| port.take_prepared(reply))
-    }
-
-    /// Rechecks this run under Live through one synchronous source-guarded effect.
-    pub(crate) fn with_current_prepared<T>(
-        &self,
-        channel: u64,
-        prepared: &Prepared,
-        effect: impl FnOnce() -> T,
-    ) -> Result<T, &'static str> {
-        self.with_submission(channel, |port| {
-            if !port.accepts_prepared(prepared) {
-                return Err("stale_actor_reply");
-            }
-            Ok(effect())
-        })
-    }
-
-    /// Consumers must be bounded and synchronous, without re-entering Readiness.
-    pub(crate) fn with_closed_reply<T>(
-        &self,
-        channel: u64,
-        reply: Reply,
-        issue: impl FnOnce(&Closed) -> T,
-    ) -> Result<T, &'static str> {
-        self.with_submission(channel, |port| Ok(issue(&port.take_closed(reply)?)))
     }
 }
 

@@ -60,13 +60,6 @@ pub fn adopt_terminal_result_usage(frame: &Value, state: &mut StreamLineState) {
     }
 }
 
-pub fn extract_turn_analytics_from_output(
-    output_path: &str,
-    start_offset: u64,
-) -> (Option<String>, Option<TurnTokenUsage>) {
-    extract_turn_analytics_from_output_range(output_path, start_offset, None)
-}
-
 pub fn extract_turn_analytics_from_output_range(
     output_path: &str,
     start_offset: u64,

@@ -109,7 +109,7 @@ B2a의 old pane 입력 차단 선형화는 기존 exact 서비스의 transition+
 
 ## 원시 결과·재현
 
-로그 root `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2a/model/`:
+로그 root `/Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2a/model/`:
 
 - checker-all63.log: 최종617 TLC/기대63/63/exit0. cfg별 실제 위반집합과 시간을 보존한다.
 - proof/controls.json 및 각 log, control-inputs/: 독립 원인별 source SHA·cfg·규칙·실제 command. 안전6개RED12, 진행성2개RED13, 정상1개GREEN0.
@@ -119,9 +119,9 @@ B2a의 old pane 입력 차단 선형화는 기존 exact 서비스의 transition+
 
 ```sh
 unset TMUX TMUX_PANE
-export TLA2TOOLS=/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar
+export TLA2TOOLS=/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
-python3 scripts/ci/statecharts_tlc.py --root /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2a/model/inputs-final --jobs 3
+python3 scripts/ci/statecharts_tlc.py --root /Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2a/model/inputs-final --jobs 3
 ```
 
 원인 재현은 control-inputs의 해당 디렉터리에서 controls.json의 cfg/rule command를 새 metadir로 실행한다. wrapper는 inputs-final의TLA/cfg/view에 새 --out 폴더를 사용한다. 새 cfg 등록/expected 수정/시험·감사 예외/임계값 인상0이며, 모델 담당은운영파일·프로세스·Herdr server를 조작하지 않았다. 이 문서 갱신 시점의 B2a Rust/PG PASS는0이고 후속 결과는 부모 lane 보고서를 따른다.

@@ -7,7 +7,7 @@ use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 
 #[path = "session_transcripts/event.rs"]
 mod event;
-pub use event::{FinalMessage, headless_final_message};
+pub use event::{AnswerAbsenceReason, FinalMessage, headless_final_message};
 pub use event::{SessionTranscriptEvent, SessionTranscriptEventKind};
 
 mod channel_clear_boundary;

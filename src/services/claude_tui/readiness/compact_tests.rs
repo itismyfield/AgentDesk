@@ -85,3 +85,26 @@ fn compact_completed_prefix_cannot_hide_a_new_native_turn_or_require_its_submit_
         ["/compact", "Enter", "load", "paste", "Enter"]
     );
 }
+
+#[test]
+fn unknown_rows_do_not_complete_a_compact_or_mask_the_next_turn() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.terminal();
+    let floor = evidence::Stamp::read(&r.path).unwrap();
+    let native = r.ctx.expected_native_session_id.as_deref().unwrap();
+    let read = |idle_only| compact::completion::read(&r.path, &floor, native, idle_only);
+    r.append(json!({"type":"future-bookkeeping-row"}));
+    assert_eq!(read(false), None);
+    compact_records(&r, false);
+    for line in
+        include_str!("../../../../tests/fixtures/claude_closed_bookkeeping_suffix.jsonl").lines()
+    {
+        r.append(serde_json::from_str(line).unwrap());
+    }
+    assert_eq!(read(true), Some(true));
+    r.append(json!({"type":"api-request"}));
+    r.append(json!({"type":"bridge-session"}));
+    assert_eq!(read(true), None);
+    assert_eq!(read(false), Some(true));
+}

@@ -270,7 +270,6 @@ fn scrub_sealed_provider_paths(mut resolution: BinaryResolution) -> BinaryResolu
 /// contain a separator is redacted too) because the seal's invariant — no raw
 /// path survives in the generic seam's output — must hold regardless of which
 /// attempt pattern produced the line (`env_override`, `selected_candidate`,
-/// per-source `candidate`, `registry`, or the probe `skipped_candidate_*` /
 /// `selected_candidate_version` lines).
 fn redact_paths_from_attempt(attempt: &str) -> String {
     attempt
@@ -693,7 +692,7 @@ pub fn apply_runtime_path(command: &mut Command) {
     }
 }
 
-pub fn augment_exec_path(command: &mut Command, binary_path: impl AsRef<Path>) {
+fn augment_exec_path(command: &mut Command, binary_path: impl AsRef<Path>) {
     if let Some(path) = exec_path_for_binary(binary_path.as_ref()) {
         command.env("PATH", path);
     } else {
@@ -1052,92 +1051,6 @@ fn join_paths_lossy(paths: Vec<PathBuf>) -> Option<OsString> {
     std::env::join_paths(paths).ok()
 }
 
-fn registry_resolution(
-    ctx: &crate::services::provider_cli::ProviderExecutionContext,
-) -> Option<BinaryResolution> {
-    let provider = normalize_name(&ctx.provider);
-    let root = crate::config::runtime_root()?;
-    let registry = crate::services::provider_cli::registry::load_registry(&root).ok()??;
-    let channels = registry.providers.get(&provider)?;
-    let agent_channel = ctx
-        .agent_id
-        .as_deref()
-        .and_then(|id| registry.agent_channel(&provider, id));
-    agent_channel
-        .into_iter()
-        .chain(["current"])
-        .find_map(|name| {
-            let channel = match name {
-                "candidate" => &channels.candidate,
-                "default" => &channels.default,
-                "previous" => &channels.previous,
-                _ => &channels.current,
-            };
-            registry_channel_resolution(ctx, &provider, name, channel.as_ref()?)
-        })
-}
-
-fn registry_channel_resolution(
-    ctx: &crate::services::provider_cli::ProviderExecutionContext,
-    requested_binary: &str,
-    channel_name: &str,
-    channel: &crate::services::provider_cli::ProviderCliChannel,
-) -> Option<BinaryResolution> {
-    let cwd = current_dir_fallback();
-    let expanded = expand_user_path(&channel.path).unwrap_or_else(|| PathBuf::from(&channel.path));
-    let resolved_path = resolve_candidate_path(&expanded, &cwd).ok()?;
-    let resolution = finalize_resolution(
-        requested_binary.to_string(),
-        resolved_path,
-        format!("registry:{channel_name}"),
-        vec![format!("registry:{channel_name}=found:{}", channel.path)],
-    );
-    record_context_launch_artifact(ctx, &resolution, channel_name, &channel.version);
-    Some(resolution)
-}
-
-fn record_context_launch_artifact(
-    ctx: &crate::services::provider_cli::ProviderExecutionContext,
-    resolution: &BinaryResolution,
-    channel_name: &str,
-    cli_version: &str,
-) {
-    let Some(session_key) = ctx
-        .session_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-    let Some(root) = crate::config::runtime_root() else {
-        return;
-    };
-    let Some(cli_path) = resolution.resolved_path.clone() else {
-        return;
-    };
-    let canonical_path = resolution
-        .canonical_path
-        .clone()
-        .unwrap_or_else(|| cli_path.clone());
-
-    let artifact = crate::services::provider_cli::LaunchArtifact {
-        provider: resolution.requested_binary.clone(),
-        agent_id: ctx.agent_id.clone(),
-        channel_id: ctx.channel_id.clone(),
-        session_key: Some(session_key.to_string()),
-        channel: channel_name.to_string(),
-        cli_path,
-        canonical_path,
-        cli_version: cli_version.to_string(),
-        process_id: None,
-        tmux_session: ctx.tmux_session.clone(),
-        launched_at: chrono::Utc::now(),
-    };
-
-    let _ = crate::services::provider_cli::registry::save_launch_artifact(&root, &artifact);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1406,7 +1319,6 @@ mod tests {
                 ),
                 format!("current_path=candidate:priority=50:/usr/local/bin/{provider}"),
                 format!("selected_candidate:current_path:priority=50:/usr/local/bin/{provider}"),
-                format!("registry:current=found:/opt/{provider}/bin/{provider}"),
                 format!("selected_candidate_version:/opt/{provider}/bin/{provider}:version=1.2.3"),
                 "current_path=candidates:2".to_string(),
             ],

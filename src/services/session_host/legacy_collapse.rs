@@ -10,11 +10,6 @@ pub(crate) fn probe_failed_to_missing(presence: HostPresence) -> bool {
     presence == HostPresence::Present
 }
 
-/// Only a confirmed dead pane counts as dead; `ProbeError` preserves.
-pub fn dead_only_if_dead_or_absent(liveness: HostLiveness) -> bool {
-    liveness == HostLiveness::DeadOrAbsent
-}
-
 // Three EOF probes span two 100ms waits, filtering one transient clean negative without delaying real death for seconds.
 const DEAD_PANE_CONFIRMATIONS: usize = 3;
 

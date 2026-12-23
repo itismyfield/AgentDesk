@@ -7,6 +7,8 @@ import type { DashboardDispatchedSession } from "../src/api/generated/dashboardR
 import { getDispatchedSessions } from "../src/api/agentActivity";
 import { beginAuthentication, getAuthSnapshot, resolveAuthentication } from "../src/api/authState";
 import { AgentInfoCardContent } from "../src/components/agent-manager/AgentInfoCardContent";
+import { workingSessions } from "../src/components/agent-manager/agentConversationModel";
+import { useAgentSessions } from "../src/components/agent-manager/useAgentDetailData";
 import type { Agent, DispatchedSession } from "../src/types";
 
 // Keep ../src/api, ../src/api/agentActivity, and ../src/api/httpClient 100% REAL so
@@ -106,6 +108,7 @@ function globalSessions(...sessions: DispatchedSession[]) {
       recovery_identifiers: identifiers,
       resolved_thread_channel_id: session.thread_channel_id ?? null,
       session_info_raw: session.session_info,
+      status_raw: session.status_raw ?? session.status,
       sprite_number: null,
     };
   });
@@ -215,13 +218,29 @@ afterEach(() => {
 describe("Real httpClient + useAgentDetailData in-flight GET reconciliation races", () => {
   const ALPHA_URL = "/api/agents/agent-alpha/dispatched-sessions";
   const BETA_URL = "/api/agents/agent-beta/dispatched-sessions";
-  const GLOBAL_URL = "/api/dispatched-sessions?includeMerged=1";
+  const GLOBAL_URL = "/api/dispatched-sessions?view=live";
+
+  it("sees a session working again by itself although its last recorded status is idle", async () => {
+    const net = installControlledFetch();
+    const Working = () => <p>{workingSessions(useAgentSessions("agent-alpha").sessions?.live ?? [], null).map((s) => s.session_key).join()}</p>;
+    act(() => root.render(<Working />));
+    const resumed = makeSession({
+      id: "parent-1", session_key: ALPHA_MAIN_KEY, linked_agent_id: "agent-alpha", status: "turn_active", status_raw: "idle",
+    });
+    const recorded = { ...resumed, status: "idle", last_heartbeat: new Date(NOW - 5_000).toISOString() };
+    await act(async () => {
+      net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [recorded] });
+      net.pendingFor(GLOBAL_URL)[0].resolveJson(globalSessions(resumed));
+    });
+    await flush();
+    expect(container.textContent).toBe(ALPHA_MAIN_KEY);
+  });
 
   it("Scenario 1: R1 -> WS dispatched_session_new -> focus R2 -> stale R1 resolves does NOT wipe out the newer WS thread session", async () => {
     const net = installControlledFetch();
 
     // Simulate an external caller (e.g. global workspace poll) ALSO holding a shared in-flight GET in inflightGets.
-    const externalPollPromise = getDispatchedSessions(true);
+    const externalPollPromise = getDispatchedSessions("live");
     expect(net.countFor(GLOBAL_URL)).toBe(1);
 
     // Mount Agent Detail -> R1 starts (must bypass externalPollPromise via shareInflight: false -> count becomes 2).

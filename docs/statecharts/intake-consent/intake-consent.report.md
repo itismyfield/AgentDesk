@@ -116,7 +116,7 @@ private constructor와 API 조합은 Rust/PG 시험의 책임이다. raw SQL·un
 ## 증거
 
 로그 루트:
-`/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7353/logs/s4-07-3/`.
+`/Users/example/.adk/release/lane-runs/hl-20260925/i7353/logs/s4-07-3/`.
 
 - `model-check.log`: 공식 9 cfg 선택, 실제 broken 집합, PROPERTY 결과, exit 0.
 - `model-evidence.py`, `model-evidence.json`, `model-evidence.log`: 별도 raw TLC

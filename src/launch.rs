@@ -27,9 +27,6 @@ async fn launch_server(state: crate::bootstrap::BootstrapState) -> Result<()> {
                         root, loaded, false, pool,
                     )
                     .await
-                    .map_err(|error| {
-                        format!("Failed to persist config audit after PG migration: {error}")
-                    })?
                     .config;
             }
             crate::services::settings::startup::startup_reseed_with_warmup_pool(pool, &config).await
@@ -37,9 +34,6 @@ async fn launch_server(state: crate::bootstrap::BootstrapState) -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("Failed to init PostgreSQL")?;
-    }
-    if let Some(pool) = pg_pool.as_ref() {
-        crate::services::agent_recovery::hydrate_from_pg(pool).await;
     }
     after_database_ready(&config, pg_pool.as_ref(), || {
         serve(&config, pg_pool.clone())

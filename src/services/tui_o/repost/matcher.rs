@@ -139,15 +139,6 @@ impl Attribution {
             && self.damaged.is_empty()
             && self.unreadable.is_empty()
     }
-
-    /// Distinct ids known to be this piece's messages.
-    pub(crate) fn distinct_ids(&self) -> usize {
-        self.found
-            .keys()
-            .chain(&self.recorded)
-            .collect::<BTreeSet<_>>()
-            .len()
-    }
 }
 
 /// The re-post footer ends with a space and the marker, so a longer marker never matches.

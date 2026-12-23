@@ -58,7 +58,6 @@
   {"file": "src/services/session_host/herdr/pane_probe.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/settings.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/tui_input/human_frame/history/v2.rs", "item": "mod native_tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
-  {"file": "src/services/tui_o/exact_episode.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/tui_o/ownership/execution.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/tui_o/shadow/capture.rs", "item": "mod io_trace", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/tui_o/store/codex_provenance/submit_floor.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},

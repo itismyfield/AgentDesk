@@ -169,5 +169,3 @@ mod tests {
 
 #[cfg(test)]
 mod krx_discord_root_tests;
-#[cfg(all(test, unix))]
-mod krx_discord_root_unix_tests;

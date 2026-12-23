@@ -84,7 +84,7 @@ credential은 stdin만 받는다. 운영 credential을 복사하지 않는다. �
 값은 화면·로그·인자·파일에 남기지 않고 stdin 파이프로만 넘긴다.
 
 ```sh
-agent-op read "op://AgentDesk/Test-Codex/credential" | scripts/dev-instance.sh credential --instance <uuid> --name codex_bot_token
+agent-op read "op://<vault>/<item>/credential" | scripts/dev-instance.sh credential --instance <uuid> --name codex_bot_token
 scripts/dev-instance.sh validate --instance <uuid> --require-credentials
 ```
 

@@ -1015,8 +1015,8 @@ async fn history_response(
             ))
             .into_response();
         }
-        if let Some(threads) = discord_mock::empty_active_threads(&path) {
-            return axum::Json(threads).into_response();
+        if let Some(response) = discord_mock::guild_discovery_response(&path) {
+            return axum::Json(response).into_response();
         }
         if path == format!("/api/v10/channels/{}/messages", state.channel) {
             state.fetched.fetch_add(1, Ordering::SeqCst);

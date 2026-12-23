@@ -145,47 +145,47 @@ main은 Started 후 timeout/provider 오류에도 같은 run에서 새 턴을 �
 3. `GET /api/routines` → `logs/api-routines.json` (200; 7 rows, 6 enabled + 1 paused, default_timeout_secs=1800).
 4. 각 `GET /api/routines/{id}/runs?limit=10` → `logs/runs-{id}.json` (모두 200; 총 61개 row).
 5. `GET /api/docs/integrations/discord` → `logs/api-docs-discord.json` (200). 명시된 read-only proxy `GET /api/discord/channels/{id}/messages`로 thread 실물 확인.
-6. `GET /api/discord/channels/1579258666667000000/messages?limit=30` → `logs/thread-1579258666667000000.json`.
-7. `GET /api/discord/channels/1533980666667000000/messages?limit=50` → `logs/thread-1533980666667000000.json` (실패 run의 진단 본문 관측).
+6. `GET /api/discord/channels/1000000000000000001/messages?limit=30` → `logs/thread-1000000000000000001.json`.
+7. `GET /api/discord/channels/1000000000000000002/messages?limit=50` → `logs/thread-1000000000000000002.json` (실패 run의 진단 본문 관측).
 
-## 루틴 7개 현재와 이전 기본값
+## 루틴 7개 현재와 이전 기본값 (이름·ID·실행 시각은 합성 예시)
 
 모든 row가 `execution_strategy=fresh`, 고정 `discord_thread_id` 있음. `fallback_agent_id=null`; paused 1개만 max_retries=1, 나머지 0. 활성 6개의 최신 run은 모두 `execution_mode=process`, `fresh_context_guaranteed=true`, `completion_evidence=session_transcripts`. **process는 헤드리스 backend 의미이며 Discord 표면 없음이라는 새 headless 의미와 다르다. 현재 실제 표면은 thread이므로, 무중단 migration의 유효 새 mode 기본값은 7개 모두 `thread`, backend는 기존 선택을 유지한다. 정의의 legacy provenance는 남기고 실행 snapshot의 표면을 확정한다.** 채널/단순스크립트로 자동 재분류하면 동작 변경이다.
 
 | 루틴 | id | 현재 상태·일정(KST) | 최신 run(KST) / run id | backend / thread id | 새 mode 기본값 |
 |---|---|---|---|---|---|
-| memento-daily-report | `83c4ce79-cd7a-4cf9-999b-4f90397a8302` | enabled; `0 9 * * *` | 11-12 09:00:22 KST; `186e74e8-990b-4c52-9fb0-764725f18adc` | process; `1630000001730293119` | thread |
-| family-morning-briefing-yohoejang | `c7f218a2-cba5-4a80-a578-da22240b6f37` | enabled; `31 6 * * *` | 11-12 06:31:16 KST; `ed135c22-bac4-4d08-89d0-864714e70a24` | process; `1582277200000000000` | thread |
-| family-morning-briefing-obujang | `5dfe0313-30f4-4cfc-8072-6b45d2f516b5` | enabled; `30 6 * * *` | 11-12 06:30:16 KST; `e4f43597-3513-48b3-8a0c-3e1fe00c33ad` | process; `1579258666667000000` | thread |
-| memento-intake-check-20260925 | `9dd41ab3-23d7-4c47-af3f-176f38225b11` | paused; `57 8 25 9 *` | 09-25 08:57:06 KST; `e38799e7-5006-4287-a137-97ab2fac2898` | 미기록(구형 row); `1576240133334000000` | thread |
-| memento-hygiene | `59883feb-9365-4367-8bee-4d1a1b061efa` | enabled; `0 3 * * *` | 11-12 03:00:01 KST; `debf55f5-de71-46e6-bff0-73f3ce2d6a08` | process; `1533980666667000000` | thread |
-| memento-scope-audit | `d3c422dc-6d42-47a7-99e2-49420cc6bfc4` | enabled; `0 9 * * 0` | 11-08 09:00:04 KST; `9d392ed9-d150-44db-b6af-35256dc3780e` | process; `1660759066667000000` | thread |
-| dependency-update-watcher | `12d15a46-8053-4ac9-94f4-079c9a1549c5` | enabled; `0 10 * * 1` | 11-09 10:00:15 KST; `a9c7e97a-9c03-4563-ba54-d1f0d1e64059` | process; `1651703466667000000` | thread |
+| sample-daily-report | `00000000-0000-4000-8000-000092000001` | enabled; `6 11 * * *` | 08-20 11:06:22 KST; `00000000-0000-4000-8000-000092000002` | process; `1000000000000000003` | thread |
+| sample-morning-blue | `00000000-0000-4000-8000-000092000003` | enabled; `37 8 * * *` | 08-20 08:37:16 KST; `00000000-0000-4000-8000-000092000004` | process; `1000000000000000004` | thread |
+| sample-morning-green | `00000000-0000-4000-8000-000092000005` | enabled; `36 8 * * *` | 08-20 08:36:16 KST; `00000000-0000-4000-8000-000092000006` | process; `1000000000000000001` | thread |
+| sample-intake-check | `00000000-0000-4000-8000-000092000007` | paused; `3 11 25 9 *` | 07-03 11:03:06 KST; `00000000-0000-4000-8000-000092000008` | 미기록(구형 row); `1000000000000000005` | thread |
+| sample-store-sync | `00000000-0000-4000-8000-000092000009` | enabled; `6 5 * * *` | 08-20 05:06:01 KST; `00000000-0000-4000-8000-000092000010` | process; `1000000000000000002` | thread |
+| sample-store-audit | `00000000-0000-4000-8000-000092000011` | enabled; `6 11 * * 0` | 08-16 11:06:04 KST; `00000000-0000-4000-8000-000092000012` | process; `1000000000000000006` | thread |
+| sample-weekly-report | `00000000-0000-4000-8000-000092000013` | enabled; `6 12 * * 1` | 08-17 12:06:15 KST; `00000000-0000-4000-8000-000092000014` | process; `1000000000000000007` | thread |
 
-`memento-intake-check-20260925`는 09-25 08:57 단 1회 succeeded이고 paused 상태다. 구형 run에는 `execution_mode`가 없으므로 process라고 단정할 수 없다(이슈의 “최근 실행 전부 headless” 일반화에 예외). 새 기본값은 thread·fresh, paused·next_due_at 등 원상 보존. `memento-scope-audit`/`dependency-update-watcher`는 과거 run의 thread id와 현재 row가 다르므로 migration 때 현재 row의 id를 보존하고 과거 run id를 덮어쓰지 않는다.
+`sample-intake-check`는 07-03 11:03 단 1회 succeeded이고 paused 상태다. 구형 run에는 `execution_mode`가 없으므로 process라고 단정할 수 없다(이슈의 “최근 실행 전부 headless” 일반화에 예외). 새 기본값은 thread·fresh, paused·next_due_at 등 원상 보존. `sample-store-audit`/`sample-weekly-report`는 과거 run의 thread id와 현재 row가 다르므로 migration 때 현재 row의 id를 보존하고 과거 run id를 덮어쓰지 않는다.
 
-초기 보존 원칙(구체적 착지 순서는 아래 스택 PR/이전 절): (0) additive schema/read compatibility+진단 저장·노출을 먼저 출시, scheduler를 멈추지 않고 각 새 run이 claim 시 모드를 snapshot; (1) enabled 6개와 paused 1개를 자동 보존 매핑(effective thread/fresh, legacy provenance 유지)하되 due·status·lease·thread id 불변; (2) 진단 Discord 억제를 전부 활성화; (3) 낮은 빈도 dependency-update-watcher → memento-scope-audit → memento-daily-report → memento-hygiene → family-morning-briefing-yohoejang → family-morning-briefing-obujang 순으로 기존 다음 정기 실행을 관측. paused intake는 재개/실행하지 않고 API read compatibility로 확인. 관측 순서가 배치별 수동 설정 변경을 뜻하지 않으며 자동 일괄 보존 mapping이 기본이다. headless/channel/script 전환은 새 선택 기능 사용자의 명시적 편집일 때만.
+초기 보존 원칙(구체적 착지 순서는 아래 스택 PR/이전 절): (0) additive schema/read compatibility+진단 저장·노출을 먼저 출시, scheduler를 멈추지 않고 각 새 run이 claim 시 모드를 snapshot; (1) enabled 6개와 paused 1개를 자동 보존 매핑(effective thread/fresh, legacy provenance 유지)하되 due·status·lease·thread id 불변; (2) 진단 Discord 억제를 전부 활성화; (3) 낮은 빈도 sample-weekly-report → sample-store-audit → sample-daily-report → sample-store-sync → sample-morning-blue → sample-morning-green 순으로 기존 다음 정기 실행을 관측. paused intake는 재개/실행하지 않고 API read compatibility로 확인. 관측 순서가 배치별 수동 설정 변경을 뜻하지 않으며 자동 일괄 보존 mapping이 기본이다. headless/channel/script 전환은 새 선택 기능 사용자의 명시적 편집일 때만.
 
-## Discord 실물: 11-12 family-morning-briefing-obujang
+## Discord 실물: 08-20 sample-morning-green
 
-run `e4f43597-3513-48b3-8a0c-3e1fe00c33ad`, 06:30:16 시작→06:34:16 succeeded. thread `1579258666667000000`, turn `discord:1579258666667000000:9100096699003098956`. run API는 `discord_log_status=ok`, `discord_log_error=null`, `discord_message_id=1672833200000000000`. result는 provider=claude, execution_mode=process, fresh_context_guaranteed=true, assistant_message_chars=353, completion_evidence=session_transcripts.
+run `00000000-0000-4000-8000-000092000006`, 08:36:16 시작→08:40:16 succeeded. thread `1000000000000000001`, turn `discord:1000000000000000001:1000000000000000008`. run API는 `discord_log_status=ok`, `discord_log_error=null`, `discord_message_id=1000000000000000009`. result는 provider=claude, execution_mode=process, fresh_context_guaranteed=true, assistant_message_chars=353, completion_evidence=session_transcripts.
 
 | 시각 KST | Discord message id | 실제 종류·크기 | 본문에서 확인한 요소 |
 |---|---|---|---|
-| 11-12 06:30:17.087 | `1666796133334000000` | 루틴 실행 로그 코드블록 1,912자 | 시작·JS 입력·JS action·프롬프트: run id/script ref, observations/inventory/checkpoint, action, [프롬프트] 원문 |
-| 11-12 06:33:59.982 | `1669814666667000000` | 에이전트 relay 364자 | `🆕 새 세션 시작`, 중간 진행 문장들, 말미 `NO_REPLY` |
-| 11-12 06:34:18.187 | `1672833200000000000` | 누적 루틴 실행 로그 코드블록 1,900자 | 앞의 시작·JS 입력·JS action·프롬프트를 다시 포함하고 outcome 추가 |
-| 11-12 06:34:18.634 | `1675851733334000000` | chunk continuation/응답 preview 412자 | `[에이전트 응답] preview:`가 relay 본문의 진행 문장들과 NO_REPLY를 다시 게시 |
+| 08-20 08:36:17.087 | `1000000000000000010` | 루틴 실행 로그 코드블록 1,912자 | 시작·JS 입력·JS action·프롬프트: run id/script ref, observations/inventory/checkpoint, action, [프롬프트] 원문 |
+| 08-20 08:39:59.982 | `1000000000000000011` | 에이전트 relay 364자 | `🆕 새 세션 시작`, 중간 진행 문장들, 말미 `NO_REPLY` |
+| 08-20 08:40:18.187 | `1000000000000000009` | 누적 루틴 실행 로그 코드블록 1,900자 | 앞의 시작·JS 입력·JS action·프롬프트를 다시 포함하고 outcome 추가 |
+| 08-20 08:40:18.634 | `1000000000000000012` | chunk continuation/응답 preview 412자 | `[에이전트 응답] preview:`가 relay 본문의 진행 문장들과 NO_REPLY를 다시 게시 |
 
-첫 진단 메시지의 본문 안 시각은 06:30:23인데 Discord 생성 시각은 06:30:17이다. 메시지 편집으로 누적 로그를 갱신하는 현재 형태이므로 “본문 시각=message 생성 시각”으로 정렬하면 틀린다. 종료 로그도 새 메시지 묶음이며 이전 진단 내용을 재포함한다. 프롬프트는 시작·종료 진단에 한 번씩 총 두 번 게시된다.
+첫 진단 메시지의 본문 안 시각은 08:36:23인데 Discord 생성 시각은 08:36:17이다. 메시지 편집으로 누적 로그를 갱신하는 현재 형태이므로 “본문 시각=message 생성 시각”으로 정렬하면 틀린다. 종료 로그도 새 메시지 묶음이며 이전 진단 내용을 재포함한다. 프롬프트는 시작·종료 진단에 한 번씩 총 두 번 게시된다.
 
 run API의 `discord_log_sections`는 `started` 154자, `js_inputs` 141자, `js_action` 1,401자, `outcome` 565자다. 원문을 설계서에 복사할 필요 없이 이 API에서 각 진단 구간을 볼 수 있다. 새 thread 계약에서는 시작·종료 진단과 preview 재게시 3개는 없어져야 한다. r1 당시에는 relay 말미만 확인하고 native final을 읽지 않았다. r2 하단의 exact turn transcript API 대조로 terminal=NO_REPLY를 확인했으므로 이 run의 relay까지 포함한 4개 모두 억제하는 fixture 전제가 충족됐다. 집계 preview를 native 최종 결과로 추정한 증거는 쓰지 않는다.
 
 ## 실패 원인 진단 실물
 
-`memento-hygiene` run `51bbf441-1d06-4482-a2fa-c1d92bcf8d9b`: 11-06 03:00:24 시작→03:30:53 failed, `error="routine agent turn timed out after 1800 seconds"`, result.status=timeout, execution_mode=process, retry_count=0. API row는 `discord_log_status=ok`; thread message `1654722000000000000`의 진단 코드블록(1,531자)에 timeout 원문이 실제 포함된다. 이 message는 시작 때 생성되어 종료에 편집된 것이므로 Discord 생성 시각은 03:00:24.772다.
+`sample-store-sync` run `00000000-0000-4000-8000-000092000015`: 08-14 05:06:24 시작→05:36:53 failed, `error="routine agent turn timed out after 1800 seconds"`, result.status=timeout, execution_mode=process, retry_count=0. API row는 `discord_log_status=ok`; thread message `1000000000000000013`의 진단 코드블록(1,531자)에 timeout 원문이 실제 포함된다. 이 message는 시작 때 생성되어 종료에 편집된 것이므로 Discord 생성 시각은 05:06:24.772다.
 
-최근 10개씩 총 61 runs에서 56 succeeded·5 failed(전부 timeout). paused 상태인 routine이 있다는 것과 paused 결과 run을 관측했다는 것은 다르다: 이번 샘플에 paused run은 0건. 부모 채널의 failure/일시정지 전용 알림까지 도착했음은 이번 관측으로 입증하지 않았다. 11-06 03:32 이전 parent 채널 30개 read-only 조회도 해당 routine 알림을 찾지 못했으므로 알림을 “실물 확인 완료”라고 쓰면 안 된다. 기존 failure-alert 코드는 별도 코드 근거로 다뤄야 한다.
+최근 10개씩 총 61 runs에서 56 succeeded·5 failed(전부 timeout). paused 상태인 routine이 있다는 것과 paused 결과 run을 관측했다는 것은 다르다: 이번 샘플에 paused run은 0건. 부모 채널의 failure/일시정지 전용 알림까지 도착했음은 이번 관측으로 입증하지 않았다. 08-14 05:38 이전 parent 채널 30개 read-only 조회도 해당 routine 알림을 찾지 못했으므로 알림을 “실물 확인 완료”라고 쓰면 안 된다. 기존 failure-alert 코드는 별도 코드 근거로 다뤄야 한다.
 
 
 r1 당시 운영 설정 파일은 읽지 않았으므로 `headless_fresh_agents` 실제 값은 미확인이다. API에서 확인한 process 실물과 기본 설정값을 혼동하지 않는다. 위의 기존 게시물은 실제 관측이고 아래 신규 방식 예시는 구현 후 만족해야 할 설계 예시다.
@@ -360,13 +360,13 @@ run drawer는 ‘결과’와 ‘진단’ 탭으로 구분한다. 결과에는 
 
 | 방식·상황 | 사용자가 보는 예 | 보이지 않아야 하는 예 | 원인 확인 |
 |---|---|---|---|
-| headless 아침 브리핑 성공 | Discord 메시지 0. 대시보드 ‘성공 · 외부 전달 작업 완료’, 응답 진단/완료 증거 | e4f43597 run의 위 4개 메시지와 thread 생성 0 | run 상세에 prompt/attempt/process 및 실제 외부 전달 주장은 도구/결과 증거와 구분 |
-| thread 동일 e4f43597, final=NO_REPLY | Discord 메시지 0, 이력 ‘성공 · 표시할 결과 없음’ | 진단 1,912/1,900자, 364자 진행+배너, 412자 preview 모두 0 | run 상세에서 기존 started/js_inputs/js_action/outcome 정보 유지 |
+| headless 아침 브리핑 성공 | Discord 메시지 0. 대시보드 ‘성공 · 외부 전달 작업 완료’, 응답 진단/완료 증거 | `00000000-0000-4000-8000-000092000006` run의 위 4개 메시지와 thread 생성 0 | run 상세에 prompt/attempt/process 및 실제 외부 전달 주장은 도구/결과 증거와 구분 |
+| thread 동일 `00000000-0000-4000-8000-000092000006`, final=NO_REPLY | Discord 메시지 0, 이력 ‘성공 · 표시할 결과 없음’ | 진단 1,912/1,900자, 364자 진행+배너, 412자 preview 모두 0 | run 상세에서 기존 started/js_inputs/js_action/outcome 정보 유지 |
 | thread 결과 있는 실행 | 기존 지정 thread에 결과 한 번. legacy C1은 non-NO_REPLY full 보존, explicit C2는 최종 결과 | prompt/response preview 재게시/새 세션 시작0(중간 진행 전체 억제는 C2) | result와 같은 turn의 배달 링크·진단 탭 |
 | channel 사용자 조사 중 작업 감시 | 원래 사람이 Discord에 입력한 것과 동일한 기존 채널 답/표시 | 루틴 전용 진행/출처/공유 라벨·O 편집·별도 thread·원문 재게시0 | 해당 run의 same ticket/frame Joined→native terminal/O 링크. 사용자 입력과의 공유 귀속은 run API/대시보드에만 표시 |
 | channel source 불명/Held | 대시보드 ‘전달 대기 · 현재 입력 대상 확인 중’→회복 시 1회, deadline 시 ‘실패 · 제출 확인 불가’ | key0 거절 중 원문 유실/새 input 복사/채널 session kill 0 | exact target/current-source/NotSent 또는 Unknown·철회 증거. Discord는 주입 뒤 기존 owner 표시만; known-unsubmitted 종결의 임계/paused/stale는 사건표 P 예외 |
 | script `/bin/bash report.sh`, exit2 | 대시보드 ‘실패 · 종료 코드 2’, stdout `검사 3건`, stderr `입력 파일 없음` | Discord 성공/진단 0, provider turn0 | runner/argv/cwd·출력·exit2·시간·잘림·재시작 여부 |
-| 실패 실제 51bbf441 timeout | thread: ‘Memento 정리가 30분 안에 끝나지 않았어요. [실행 보기]’; channel: 기존 입력 표시; headless N3: 실패1/2/3 알림만, 4회차 명령봇 대응 요청; script: 카드만 | 1,531자 진단 코드블록·script/prompt 노출 0 | API error=timed out after 1800 seconds, backend, exact attempt·last evidence |
+| 실패 실제 `00000000-0000-4000-8000-000092000015` timeout | thread: ‘Memento 정리가 30분 안에 끝나지 않았어요. [실행 보기]’; channel: 기존 입력 표시; headless N3: 실패1/2/3 알림만, 4회차 명령봇 대응 요청; script: 카드만 | 1,531자 진단 코드블록·script/prompt 노출 0 | API error=timed out after 1800 seconds, backend, exact attempt·last evidence |
 
 ## 사건×방식 알림 (사용자 결정·P2-E 기본값)
 
@@ -441,7 +441,7 @@ H의 새 독립 책임은 `src/services/routines/discord_log/failure_escalation.
 3. **PR2b H→PR3a→3b→4→5**: H가 N+1 기존 명령봇 대응·불확실 전송 종결을 먼저 준비한다. 현재7은 thread라 새 headless escalation이 켜지지 않는다. headless context isolation/양방향 mailbox 계약·thread transient deferral/no-primary-fallback·Started 재실행 금지·owner exact withdrawal·command group lifecycle을 차례로 착지한다. 새 정책은 각 PR 이후 새 claim부터이며 실행 중 run의 target/시계를 바꾸지 않는다.
 4. **PR6a C2→6b G**: provider별 FinalOnly를 검증한 뒤 explicit mode 선택 UI와 진단/출력 폼을 노출한다. headless·script의 준비된 기능과 channel 미지원 capability 표시는 서버 응답에 따라 자동이며 운영 수동 enable 절차는 없다. 기존7에 C2를 강제하지 않는다.
 5. **PR7 E**: #8114 head/API를 pin한 뒤 Claude/Codex Busy participation·정확한 shared answer 귀속만 기존 owner에 연결한다. 표시는 사람 Discord 입력과 동일하고 루틴 전용 표시/O 편집/별도 게시0이다.
-6. 구현 후 자연 슬롯 관측 우선순위는 dependency-update-watcher→memento-scope-audit→daily-report→hygiene→family-yohoejang→family-obujang이다. 실제 시각을 옮기거나 run-now를 강제하지 않는다. paused intake는 **API 읽기 검증만** 하고 resume/실행0이다. 가족의 업무 iMessage와 Discord 본문0은 별개 증거로 확인한다. 신규 script 등록이 기존 launchd를 자동 삭제/병행 실행하지 않는다.
+6. 구현 후 자연 슬롯 관측 우선순위는 sample-weekly-report→sample-store-audit→daily-report→hygiene→family-team-blue→family-team-green이다. 실제 시각을 옮기거나 run-now를 강제하지 않는다. paused intake는 **API 읽기 검증만** 하고 resume/실행0이다. 가족의 업무 iMessage와 Discord 본문0은 별개 증거로 확인한다. 신규 script 등록이 기존 launchd를 자동 삭제/병행 실행하지 않는다.
 
 ## C1/C2 활성화 전 실물 대조와 후속 PJ 근거
 
@@ -449,12 +449,12 @@ H의 새 독립 책임은 `src/services/routines/discord_log/failure_escalation.
 
 | 루틴 / run id | full chars | terminal result chars / event index | final밖 assistant 내용 | NO_REPLY | 비교 / source API |
 |---|---:|---:|---|---|---|
-| memento-daily-report / `186e74e8-990b-4c52-9fb0-764725f18adc` | 975 | 975 / `9` | 없음(full=final) | 아님 | COMPARABLE / `/api/agents/personal-obiseo/transcripts?limit=100`; transcript `32951` |
-| family-morning-briefing-yohoejang / `ed135c22-bac4-4d08-89d0-864714e70a24` | 239 | 8 / `34` | 4개/223자: 중복 가드·브리프/발송 경로 확인·발송 진행. 별도 완성 보고 없음 | 정확한 terminal=NO_REPLY(8자) | COMPARABLE / `/api/agents/family-counsel/transcripts?limit=100`; transcript `32942` |
-| family-morning-briefing-obujang / `e4f43597-3513-48b3-8a0c-3e1fe00c33ad` | 353 | 8 / `46` | 6개/333자: 중복 가드·브리프/발송 경로·캘린더 수집 오류 확인·발송 진행. 업무 진단은 있으나 완성 브리핑은 아님 | 정확한 terminal=NO_REPLY(8자) | COMPARABLE / `/api/agents/family-counsel/transcripts?limit=100`; transcript `32943` |
-| memento-hygiene / `debf55f5-de71-46e6-bff0-73f3ce2d6a08` | 260 | 260 / `14` | 없음(full=final) | 아님 | COMPARABLE / `/api/agents/project-agentmanager/transcripts?limit=100`; transcript `32935` |
-| memento-scope-audit / `9d392ed9-d150-44db-b6af-35256dc3780e` | 1583 | 1583 / `65` | 없음(full=final) | 아님 | COMPARABLE / `/api/agents/project-agentdesk/transcripts?limit=100`; transcript `32560` |
-| dependency-update-watcher / `a9c7e97a-9c03-4563-ba54-d1f0d1e64059` | 1475 | 1437 / `33` | 1개/36자: 점검 완료 후 iMessage 발송 진행 알림. 상세 결과는 final에 있음 | 아님 | COMPARABLE / `/api/agents/project-agentdesk/transcripts?limit=100`; transcript `32670` |
+| sample-daily-report / `00000000-0000-4000-8000-000092000002` | 975 | 975 / `9` | 없음(full=final) | 아님 | COMPARABLE / `/api/agents/personal-alpha/transcripts?limit=100`; transcript `32951` |
+| sample-morning-blue / `00000000-0000-4000-8000-000092000004` | 239 | 8 / `34` | 4개/223자: 중복 가드·브리프/발송 경로 확인·발송 진행. 별도 완성 보고 없음 | 정확한 terminal=NO_REPLY(8자) | COMPARABLE / `/api/agents/sample-advisor/transcripts?limit=100`; transcript `32942` |
+| sample-morning-green / `00000000-0000-4000-8000-000092000006` | 353 | 8 / `46` | 6개/333자: 중복 가드·브리프/발송 경로·캘린더 수집 오류 확인·발송 진행. 업무 진단은 있으나 완성 브리핑은 아님 | 정확한 terminal=NO_REPLY(8자) | COMPARABLE / `/api/agents/sample-advisor/transcripts?limit=100`; transcript `32943` |
+| sample-store-sync / `00000000-0000-4000-8000-000092000010` | 260 | 260 / `14` | 없음(full=final) | 아님 | COMPARABLE / `/api/agents/project-agentmanager/transcripts?limit=100`; transcript `32935` |
+| sample-store-audit / `00000000-0000-4000-8000-000092000012` | 1583 | 1583 / `65` | 없음(full=final) | 아님 | COMPARABLE / `/api/agents/project-agentdesk/transcripts?limit=100`; transcript `32560` |
+| sample-weekly-report / `00000000-0000-4000-8000-000092000014` | 1475 | 1437 / `33` | 1개/36자: 점검 완료 후 iMessage 발송 진행 알림. 상세 결과는 final에 있음 | 아님 | COMPARABLE / `/api/agents/project-agentdesk/transcripts?limit=100`; transcript `32670` |
 
 
 이번 r2 실제 비교는 **6/6 COMPARABLE, NOT_COMPARABLE0**이다. daily/hygiene/scope full=final, dependency는 final 밖36자의 발송 진행, 가족 둘은 terminal 정확NO_REPLY다. 최신 표본에 final 밖 독립 결과 보고 반례는 없지만 미래 전체 무손실 증거는 아니다. 그래서 **기존7 C1은 항상 보수적 NO_REPLY-only, 그 외 full 유지**를 기본으로 택한다. 명시적 thread FinalOnly는 별도 계약이다. r1의 native final 미확인은 이 새 증거로 보완되며 e4의 본문4개 억제 fixture 전제가 확인됐다. iMessage 실제 외부 도착은 이번 비교로 확인하지 않았다. 원시 `logs/r2-comparison-summary.json`과 `r2-transcripts-*.json`에 exact id/hash/길이를 남겼다.
@@ -465,13 +465,13 @@ H의 새 독립 책임은 `src/services/routines/discord_log/failure_escalation.
 
 | 루틴 | 현재 실제 tick/작업 근거 | 판정 전 자료수집·단순 판단 전환 판정 |
 |---|---|---|
-| memento-daily-report | JS26–37 agent wrapper. shell18–19가 memory_stats/search_traces 수집을 agent에게 지시; shell54는 **NO_REPLY 금지·항상 보고** | 제외. 현재 collector 없고 no-change여도 일일 보고 자체가 의무. “판정없음→skip”을 붙이면 보고 계약을 바꿈 |
-| family-morning-briefing-yohoejang | JS35–44: marker 중복가드, 스크립트 브리프, 관심사 뉴스 검색, **본문 작성·발송** | 제외. 정기 콘텐츠 작성/발송 자체가 일. marker DONE은 기존 deterministic skip으로 처리할 문제이며 확률 판정이 불필요 |
-| family-morning-briefing-obujang | JS35–44: 위와 동일한 작성/발송 흐름 | 제외. 자료를 모은 뒤 yes/no만 남는 업무가 아님 |
-| memento-intake-check-20260925 | JS15–17 cp.done skip,27–39 신규 유입 집계·재발 출처 조사. API paused | 제외. 감사/조사 자체가 일인 일회성 업무. cp.done은 deterministic skip. 실행/재개하지 않음 |
-| memento-hygiene | JS26–37 agent wrapper. shell52–69 consolidation·분류/정리·건강 모니터,82 결과없으면NO_REPLY | 제외. 사전 자료수집이 아니라 정리/감사 자체가 업무. 조사하지 않고 skip하면 일을 누락함 |
-| memento-scope-audit | JS35–59 시간 slice 파편 수집·분류·de-anchor/forget/rescope/보고 | 제외. 명시한 감사 자체가 일인 사례. 단순 통계 판정으로 대체 불가 |
-| dependency-update-watcher | JS31–47 CLI/npm 버전, cargo-outdated/audit 등 결정론적 자료 수집 지시;53 변경없음 한줄결과,56–63 **변경없음·부분실패에도 매실행 iMessage 필수** | **기술적 조건부 후보1개**. 명령 수집을 agent 전 shell collector로 분리하면 변경/취약점 판단만 남길 수 있음. 그러나 지금 그대로 no-change→skip이면 필수 iMessage가 사라짐. 무변경 통지를 collector에서 유지하거나 보고 계약을 명시 변경하기 전 opt-in 금지 |
+| sample-daily-report | JS26–37 agent wrapper. shell18–19가 memory_stats/search_traces 수집을 agent에게 지시; shell54는 **NO_REPLY 금지·항상 보고** | 제외. 현재 collector 없고 no-change여도 일일 보고 자체가 의무. “판정없음→skip”을 붙이면 보고 계약을 바꿈 |
+| sample-morning-blue | JS35–44: marker 중복가드, 스크립트 브리프, 관심사 뉴스 검색, **본문 작성·발송** | 제외. 정기 콘텐츠 작성/발송 자체가 일. marker DONE은 기존 deterministic skip으로 처리할 문제이며 확률 판정이 불필요 |
+| sample-morning-green | JS35–44: 위와 동일한 작성/발송 흐름 | 제외. 자료를 모은 뒤 yes/no만 남는 업무가 아님 |
+| sample-intake-check | JS15–17 cp.done skip,27–39 신규 유입 집계·재발 출처 조사. API paused | 제외. 감사/조사 자체가 일인 일회성 업무. cp.done은 deterministic skip. 실행/재개하지 않음 |
+| sample-store-sync | JS26–37 agent wrapper. shell52–69 consolidation·분류/정리·건강 모니터,82 결과없으면NO_REPLY | 제외. 사전 자료수집이 아니라 정리/감사 자체가 업무. 조사하지 않고 skip하면 일을 누락함 |
+| sample-store-audit | JS35–59 시간 slice 파편 수집·분류·de-anchor/forget/rescope/보고 | 제외. 명시한 감사 자체가 일인 사례. 단순 통계 판정으로 대체 불가 |
+| sample-weekly-report | JS31–47 CLI/npm 버전, cargo-outdated/audit 등 결정론적 자료 수집 지시;53 변경없음 한줄결과,56–63 **변경없음·부분실패에도 매실행 iMessage 필수** | **기술적 조건부 후보1개**. 명령 수집을 agent 전 shell collector로 분리하면 변경/취약점 판단만 남길 수 있음. 그러나 지금 그대로 no-change→skip이면 필수 iMessage가 사라짐. 무변경 통지를 collector에서 유지하거나 보고 계약을 명시 변경하기 전 opt-in 금지 |
 
 
 **현재 계약 그대로 즉시 적용0/7, collector 분리·필수 통지 의무 보존 뒤 검토할 조건부 기술 후보1/7(dependency watcher), 제외6/7**이다. 현재7 JS는 모두 agent prompt를 만들고 실제 collector가 없어 defaultoff를 유지한다. 감사/조사 자체가 일인 memento류와 매일 작성/발송/보고 의무를 no-change→skip으로 바꾸지 않는다. 단순 숫자·DONE 중복 가드는 기존 결정적 skip으로 처리한다. 이 조사에서 collector·Gemini API·운영 루틴 실행은0이다.

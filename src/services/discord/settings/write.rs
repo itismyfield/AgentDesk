@@ -249,20 +249,11 @@ fn save_runtime_bot_settings_checked(
         .cloned()
         .collect();
     sorted_fast_mode_reset_pending.sort();
-    let mut sorted_codex_goals_reset_pending: Vec<_> = settings
-        .channel_codex_goals_reset_pending
-        .iter()
-        .cloned()
-        .collect();
-    sorted_codex_goals_reset_pending.sort();
 
     if yaml_manages_bot {
         if !settings.channel_model_overrides.is_empty()
             || !settings.channel_fast_modes.is_empty()
             || !sorted_fast_mode_reset_pending.is_empty()
-            || !settings.channel_codex_goals.is_empty()
-            || !sorted_codex_goals_reset_pending.is_empty()
-            || !settings.channel_node_overrides.is_empty()
         {
             let mut runtime_entry = serde_json::Map::new();
             if !settings.channel_model_overrides.is_empty() {
@@ -281,24 +272,6 @@ fn save_runtime_bot_settings_checked(
                 runtime_entry.insert(
                     "channel_fast_mode_reset_pending".to_string(),
                     serde_json::json!(sorted_fast_mode_reset_pending),
-                );
-            }
-            if !settings.channel_codex_goals.is_empty() {
-                runtime_entry.insert(
-                    "channel_codex_goals".to_string(),
-                    serde_json::json!(settings.channel_codex_goals),
-                );
-            }
-            if !sorted_codex_goals_reset_pending.is_empty() {
-                runtime_entry.insert(
-                    "channel_codex_goals_reset_pending".to_string(),
-                    serde_json::json!(sorted_codex_goals_reset_pending),
-                );
-            }
-            if !settings.channel_node_overrides.is_empty() {
-                runtime_entry.insert(
-                    "channel_node_overrides".to_string(),
-                    serde_json::json!(settings.channel_node_overrides),
                 );
             }
             obj.insert(key, serde_json::Value::Object(runtime_entry));
@@ -401,30 +374,6 @@ fn save_runtime_bot_settings_checked(
             entry.insert(
                 "channel_fast_mode_reset_pending".to_string(),
                 serde_json::json!(sorted_fast_mode_reset_pending),
-            );
-        }
-        if settings.channel_codex_goals.is_empty() {
-            entry.remove("channel_codex_goals");
-        } else {
-            entry.insert(
-                "channel_codex_goals".to_string(),
-                serde_json::json!(settings.channel_codex_goals),
-            );
-        }
-        if sorted_codex_goals_reset_pending.is_empty() {
-            entry.remove("channel_codex_goals_reset_pending");
-        } else {
-            entry.insert(
-                "channel_codex_goals_reset_pending".to_string(),
-                serde_json::json!(sorted_codex_goals_reset_pending),
-            );
-        }
-        if settings.channel_node_overrides.is_empty() {
-            entry.remove("channel_node_overrides");
-        } else {
-            entry.insert(
-                "channel_node_overrides".to_string(),
-                serde_json::json!(settings.channel_node_overrides),
             );
         }
         obj.insert(key, serde_json::Value::Object(entry));
@@ -559,6 +508,69 @@ impl DiscordBotSettings {
 pub fn save_bot_settings(token: &str, settings: &DiscordBotSettings) {
     if let Err(error) = try_save_bot_settings(token, settings) {
         tracing::warn!(%error, "failed to persist bot settings");
+    }
+}
+
+#[cfg(test)]
+mod runtime_settings_tests {
+    use super::*;
+
+    #[test]
+    fn retired_runtime_keys_leave_model_and_effort_settings_in_force() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let yaml = crate::runtime_layout::config_file_path(root.path());
+        fs::create_dir_all(yaml.parent().unwrap()).unwrap();
+        fs::write(
+            yaml,
+            "server: {port: 8791}\ndiscord:\n  bots:\n    main: {token: managed-bot, provider: codex}\n",
+        )
+        .unwrap();
+        let path = bot_settings_path().unwrap();
+        let entry_of = |token: &str| {
+            let saved: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            saved[crate::utils::discord::discord_token_hash(token)].clone()
+        };
+        let retired = [
+            "channel_codex_goals",
+            "channel_codex_goals_reset_pending",
+            "channel_node_overrides",
+        ];
+        for (token, provider) in [
+            ("managed-bot", ProviderKind::Codex),
+            ("file-only-bot", ProviderKind::Claude),
+        ] {
+            let mut json = serde_json::Map::new();
+            json.insert(
+                crate::utils::discord::discord_token_hash(token),
+                serde_json::json!({
+                    "token": token,
+                    "provider": provider.as_str(),
+                    "channel_model_overrides": {"42": "model-a"},
+                    "channel_effort_levels": {"42": "high"},
+                    "channel_fast_modes": {"codex:42": true},
+                    "channel_relaunch_pending": ["42"],
+                    "channel_codex_goals": {"42": true},
+                    "channel_codex_goals_reset_pending": ["codex:42"],
+                    "channel_node_overrides": {"42": "node-b"},
+                }),
+            );
+            fs::write(&path, serde_json::Value::Object(json).to_string()).unwrap();
+
+            let loaded = load_bot_settings(token);
+            assert_eq!(loaded.provider, provider);
+            loaded.try_save_bot_settings(token).unwrap();
+            for settings in [&loaded, &load_bot_settings(token)] {
+                assert_eq!(settings.channel_model_overrides["42"], "model-a");
+                assert_eq!(settings.channel_effort_levels["42"], "high");
+                assert!(settings.channel_fast_modes["codex:42"]);
+                assert!(settings.channel_relaunch_pending.contains("42"));
+            }
+            let managed = token == "managed-bot";
+            for key in retired {
+                assert_eq!(entry_of(token).get(key).is_none(), managed, "{key}");
+            }
+        }
     }
 }
 

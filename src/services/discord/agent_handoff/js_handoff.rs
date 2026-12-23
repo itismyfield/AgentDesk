@@ -5,6 +5,7 @@ use sqlx::PgPool;
 
 use super::start_agent_handoff_turn;
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
+use crate::services::agents::delegation::DelegationTerms;
 use crate::services::discord::health::HealthRegistry;
 
 impl AgentHandoffPort for HealthRegistry {
@@ -29,7 +30,7 @@ impl AgentHandoffPort for HealthRegistry {
                 None,
                 Some("js:turn.start".to_string()),
                 None,
-                None,
+                &DelegationTerms::default(),
                 None,
             )
             .await

@@ -258,7 +258,7 @@ class SweepReuse(Fixture):
         self.changed = ""
 
     def prepare_sweep(self, workers=12):
-        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1",
+        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": str(self.run["run_attempt"]),
                                           "ADK_CI_PR_WORKERS": str(workers)}):
             self.plan_data = self.plan_ok([f"m::t{i}" for i in range(workers)], workers=12,
                                           mode="all-once", pr_scope=True)
@@ -277,7 +277,7 @@ class SweepReuse(Fixture):
                     zipfile.write(path, path.relative_to(self.dir))
         return data.getvalue()
 
-    def invoke(self, mode, *, bundle=None):
+    def invoke(self, mode, *, bundle=None, rerun_during_verification=False):
         self.output.write_text("")
         data = self.bundle() if bundle is None else bundle
         name = "nextest-reuse-" + self.TREE
@@ -287,7 +287,8 @@ class SweepReuse(Fixture):
         github = {
             f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
             "actions/runs/7": self.run,
-            "actions/runs/7/attempts/1/jobs?per_page=100": {"total_count": len(self.jobs), "jobs": self.jobs},
+            f"actions/runs/7/attempts/{self.run['run_attempt']}/jobs?per_page=100": {
+                "total_count": len(self.jobs), "jobs": self.jobs},
             f"git/commits/{SHA}": {"sha": SHA, "tree": {"sha": self.TREE},
                                   "parents": [{"sha": self.BASE}, {"sha": self.HEAD}]},
             f"git/commits/{self.BASE}": {"sha": self.BASE, "tree": {"sha": self.base_tree}},
@@ -310,6 +311,8 @@ class SweepReuse(Fixture):
         def github_bytes(repo, endpoint):
             self.assertEqual(repo, self.REPO)
             zips = {"actions/artifacts/8/zip": data}
+            if rerun_during_verification and "/attempts/" in endpoint:
+                github["actions/runs/7"] = {**self.run, "run_attempt": self.run["run_attempt"] + 1}
             return zips[endpoint] if endpoint in zips else json.dumps(github[endpoint]).encode()
 
         self.out = io.StringIO()
@@ -323,7 +326,7 @@ class SweepReuse(Fixture):
             self.sweep.main(mode)
         return self.output.read_text()
 
-    def test_pr_reuse_requires_first_attempt_full_evidence_from_the_matching_base(self):
+    def test_pr_reuse_requires_full_evidence_from_the_matching_base(self):
         self.prepare_sweep()
         self.assertEqual(self.invoke("pr"), "mode=full\n", self.out.getvalue())
         self.assertEqual(self.invoke("pr", bundle=self.bundle(pr_number=11)), "mode=sweep\n", self.out.getvalue())
@@ -331,7 +334,7 @@ class SweepReuse(Fixture):
             ("partial script proof", self.bundle(script_checks="partial"), None, None),
             ("non-lib failed", None, self.jobs[3], {"conclusion": "failure"}),
             ("publication skipped", None, self.audit_job["steps"][1], {"conclusion": "skipped"}),
-            ("rerun", None, self.run, {"run_attempt": 2}),
+            ("invalid attempt", None, self.run, {"run_attempt": 0}),
             ("fork", None, self.run, {"head_repository": {"full_name": "fork/repo"}}),
         )
         for label, bundle, target, patch in cases:
@@ -340,6 +343,37 @@ class SweepReuse(Fixture):
                     self.assertEqual(self.invoke("pr", bundle=bundle), "", self.out.getvalue())
         self.base_tree = "4" * 40
         self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+
+    def test_main_reuses_complete_pr_rerun(self):
+        self.run["run_attempt"] = 2
+        self.prepare_sweep()
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+
+    def test_main_rejects_partial_pr_rerun(self):
+        self.run["run_attempt"] = 3
+        self.prepare_sweep()
+        for missing in ("Rust tests (worker 0)", "CI required"):
+            with self.subTest(missing=missing), mock.patch.object(
+                    self, "jobs", [job for job in self.jobs if job["name"] != missing]):
+                self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+                self.assertIn("required sweep jobs did not all succeed", self.out.getvalue())
+        for step in self.audit_job["steps"]:
+            remaining = [item for item in self.audit_job["steps"] if item != step]
+            with self.subTest(missing=step["name"]), mock.patch.dict(self.audit_job, steps=remaining):
+                self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+                self.assertIn("Actions did not report a successful audit and publication receipt", self.out.getvalue())
+        self.run["run_attempt"] = 4
+        self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+        self.assertIn("worker evidence came from another attempt", self.out.getvalue())
+
+    def test_reuse_rejects_a_run_that_was_rerun_during_verification(self):
+        self.run["run_attempt"] = 2
+        self.prepare_sweep()
+        for mode, reused in (("pr", "mode=full\n"), ("main", "matched=true\n")):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(mode, rerun_during_verification=True), "", self.out.getvalue())
+                self.assertIn("source run changed during verification", self.out.getvalue())
+                self.assertEqual(self.invoke(mode), reused, self.out.getvalue())
 
     def test_pr_reuses_a_complete_twenty_worker_sweep(self):
         self.prepare_sweep(workers=20)
@@ -574,27 +608,60 @@ class Plan(Fixture):
             self.assertEqual([o for o in ci["overrides"] if "retries" in o or "flaky-result" in o], [])
             self.assertEqual(cfg["default"]["retries"], 0)
 
-    def test_worker_config_preserves_the_narrow_shared_fixture_group(self):
+    def test_worker_config_preserves_the_two_narrow_serial_groups(self):
         import tomllib
 
         base = tomllib.loads(BASE_CONFIG)
-        group = [o for o in base["profile"]["ci"]["overrides"] if "test-group" in o]
-        self.assertEqual(base["test-groups"]["shared-fixture"]["max-threads"], 1)
-        self.assertEqual([o["test-group"] for o in group], ["shared-fixture"])
-        self.assertNotEqual(group[0]["filter"], "all()")
-        self.assertIn("test(/_pg$/)", group[0]["filter"])
+        groups = [o for o in base["profile"]["ci"]["overrides"] if "test-group" in o]
+        self.assertEqual(base["test-groups"], {"serial-pg": {"max-threads": 1}, "serial-other": {"max-threads": 1}})
+        self.assertEqual([o["test-group"] for o in groups], ["serial-pg", "serial-other"])
+        for override in groups:
+            self.assertNotEqual(override["filter"], "all()")
+            self.assertIn("test(/_pg$/)", override["filter"])
         plan = self.plan_ok(self.NAMES, workers=2)
         for worker in plan["workers"]:
             cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
             self.assertEqual(cfg["test-groups"], base["test-groups"])
-            self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], group)
+            self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], groups)
+
+    def test_base_config_splits_serial_tests_by_pg_and_keeps_parallel_tests_out(self):
+        from nextest_base_config import base_config
+
+        pg = {(BIN, "services::discord::router::a_pg"), (BIN, "services::discord::commands::b_pg"),
+              ("adk-discord", "services::discord::turn_bridge::c_pg"), ("adk-runtime", "services::tmux::d_pg")}
+        other = {(BIN, "services::discord::router::a"), (BIN, "voice::b_pg_shape"),
+                 ("adk-discord", "services::discord::c"), ("adk-runtime", "services::tui_input::d")}
+        parallel = {(BIN, "services::store::e_pg"), ("adk-store", "db::f_pg"),
+                    ("adk-base", "utils::dag::g"), ("adk-runtime", "services::task_completion_v1::h")}
+        _, serial, _ = base_config(BASE_CONFIG, pg | other | parallel)
+        self.assertEqual(list(serial), [pg, other])
+
+    def test_plan_balances_each_serial_group_on_its_own(self):
+        pg = {f"services::discord::router::p{i}_pg": 100 for i in range(2)}
+        other = {f"services::discord::router::o{i}": 60 for i in range(4)}
+        times = pg | other
+        plan = self.plan_ok(list(times), workers=2, timings=[junit([(n, "", s) for n, s in times.items()])])
+        for group, seconds in ((pg, 100), (other, 120)):
+            self.assertEqual([sum(group.get(n, 0) for _, n in w["tests"]) for w in plan["workers"]], [seconds] * 2)
+        expected = round(120 + 2 * nci.PER_TEST_OVERHEAD, 3)
+        self.assertEqual([w["expected_seconds"] for w in plan["workers"]], [expected] * 2)
+
+    def test_lpt_minimizes_the_longest_serial_group_instead_of_their_sum(self):
+        pg = {(BIN, "p0"): 100.0, (BIN, "p1"): 40.0, (BIN, "p2"): 40.0}
+        other = {(BIN, "o0"): 50.0, (BIN, "o1"): 50.0, (BIN, "o2"): 10.0}
+        buckets, loads = nci.lpt(pg | other, 2, serial=(set(pg), set(other)), test_threads=4)
+        self.assertEqual(buckets, [
+            [(BIN, "o1"), (BIN, "p0")],
+            [(BIN, "o0"), (BIN, "o2"), (BIN, "p1"), (BIN, "p2")],
+        ])
+        self.assertEqual(loads, [100.0, 80.0])
 
     def test_unknown_group_filter_warns_and_only_unassigned_tests_default_to_serial(self):
         base = BASE_CONFIG.split("[[profile.ci.overrides]]", 1)[0]
         self.write("future.toml", base +
                    "[test-groups.free]\nmax-threads = 4\n"
                    "[[profile.ci.overrides]]\nfilter = 'test(=long)'\ntest-group = 'free'\n"
-                   "[[profile.ci.overrides]]\nfilter = 'package(=agentdesk)'\ntest-group = 'shared-fixture'\n")
+                   "[[profile.ci.overrides]]\nfilter = 'package(=agentdesk)'\ntest-group = 'serial-other'\n")
         times = {"long": 60, "a": 20, "b": 20, "c": 20}
         report = junit([(n, "", s) for n, s in times.items()])
         plan, err = self.plan(list(times), workers=2, timings=[report], base="future.toml")
@@ -613,7 +680,7 @@ class Plan(Fixture):
             (BIN, "p2"): 30.0,
             (BIN, "p3"): 30.0,
         }
-        buckets, loads = nci.lpt(weights, 2, serial=serial_ids, test_threads=4)
+        buckets, loads = nci.lpt(weights, 2, serial=(serial_ids,), test_threads=4)
         self.assertEqual(buckets, [
             [(BIN, "p2"), (BIN, "s0")],
             [(BIN, "p0"), (BIN, "p1"), (BIN, "p3"), (BIN, "s1")],
@@ -638,7 +705,7 @@ class Plan(Fixture):
 
         for bad in (0, -2, True):
             with self.assertRaisesRegex(nci.PlanError, "test_threads"):
-                nci.lpt(weights, 2, serial=serial_ids, test_threads=bad)
+                nci.lpt(weights, 2, serial=(serial_ids,), test_threads=bad)
 
     def test_lpt_mixed_serial_and_parallel_tie_breaking_is_deterministic(self):
         serial_ids = {(BIN, "s0"), (BIN, "s1")}
@@ -650,8 +717,8 @@ class Plan(Fixture):
             (BIN, "p2"): 20.0,
             (BIN, "p3"): 20.0,
         }
-        forward = nci.lpt(weights, 2, serial=serial_ids, test_threads=4)
-        reverse = nci.lpt(dict(reversed(list(weights.items()))), 2, serial=serial_ids, test_threads=4)
+        forward = nci.lpt(weights, 2, serial=(serial_ids,), test_threads=4)
+        reverse = nci.lpt(dict(reversed(list(weights.items()))), 2, serial=(serial_ids,), test_threads=4)
         self.assertEqual(forward, reverse)
         buckets, loads = forward
         self.assertEqual(buckets, [

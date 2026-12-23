@@ -26,7 +26,7 @@ use super::runtime_store;
 use super::runtime_store::{bot_settings_path, discord_uploads_root};
 
 use crate::domain::memory::ResolvedMemorySettings;
-pub use crate::services::channel_roles::{memory_settings_for_role, resolve_agent_memory_settings};
+pub use crate::services::channel_roles::resolve_agent_memory_settings;
 use crate::utils::discord::discord_token_hash;
 pub(super) use content::render_secretary_delegation;
 pub use content::{

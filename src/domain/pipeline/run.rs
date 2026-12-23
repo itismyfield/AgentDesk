@@ -1,0 +1,270 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::definition::{Candidate, Criterion, DEFAULT_CLASS, OutputKind, ToolCall};
+use crate::domain::decision_options::AskOption;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Work,
+    Skip,
+    Limit,
+    Ask,
+    Triage,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    #[default]
+    Reserved,
+    Consumed,
+    Started,
+    Unknown,
+    Settled,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Passed,
+    Rejected,
+    Failed,
+    Errored,
+    Superseded,
+    Cancelled,
+    NotStarted,
+    NotSkipped,
+    NeedsDecision,
+    Granted,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Owner {
+    #[default]
+    Server,
+    Coord,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemStatus {
+    #[default]
+    Draft,
+    Waiting,
+    Ready,
+    Running,
+    NeedsDecision,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Spec {
+    pub body: String,
+    pub acceptance: Vec<Criterion>,
+    pub input: Value,
+    pub skip: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Artifact {
+    pub kind: OutputKind,
+    pub hash: String,
+    pub value: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Draft {
+    pub name: String,
+    pub outputs: BTreeMap<String, Artifact>,
+    pub preview: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct Ref {
+    pub stage: String,
+    pub key: String,
+    pub output: String,
+    pub hash: String,
+    pub run_id: Uuid,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Ask {
+    pub question: String,
+    pub options: Vec<AskOption>,
+    pub targets: Option<BTreeSet<Uuid>>,
+    pub accepts: BTreeMap<String, (Uuid, String)>,
+    pub caps: BTreeMap<String, f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Input {
+    pub refs: Vec<Ref>,
+    pub element: Option<Value>,
+    pub candidates: Vec<String>,
+    pub ask: Option<Ask>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Executor {
+    Agent(Candidate),
+    Tool(ToolCall),
+    #[default]
+    Decision,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Failure {
+    pub class: String,
+    pub keys: Vec<String>,
+    pub reasons: Vec<String>,
+    pub tests: Vec<String>,
+    pub from: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Verdict {
+    pub scores: BTreeMap<String, usize>,
+    pub passing: Vec<String>,
+    pub choice: Option<String>,
+    pub comment: Option<String>,
+    pub restarts: Vec<(String, String, i32)>,
+    pub report: Value,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Run {
+    pub id: Uuid,
+    pub item_uid: Uuid,
+    pub pipeline_revision_id: Uuid,
+    pub stage_id: String,
+    pub instance_key: String,
+    pub attempt: i32,
+    pub kind: Kind,
+    pub target_run_id: Option<Uuid>,
+    pub owner: Owner,
+    pub input_digest: String,
+    pub input: Input,
+    pub executor: Executor,
+    pub control_epoch: i64,
+    pub state: State,
+    pub node_id: Option<String>,
+    pub evidence: Value,
+    pub handle: Option<Value>,
+    pub resource: Option<String>,
+    pub resource_held: bool,
+    pub batch_id: Option<Uuid>,
+    pub estimate_usd: Option<f64>,
+    pub cost_usd: Option<f64>,
+    pub outcome: Option<Outcome>,
+    pub outputs: Option<Vec<Draft>>,
+    pub picked: Option<String>,
+    pub accepted_by: Option<Uuid>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub verdict: Option<Verdict>,
+    pub failures: Option<Vec<Failure>>,
+    pub check_after: Option<DateTime<Utc>>,
+    pub deadline_at: Option<DateTime<Utc>>,
+    pub reserved_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub settled_at: Option<DateTime<Utc>>,
+}
+
+impl Ask {
+    pub(super) fn new(question: String, options: Vec<AskOption>) -> Self {
+        Self {
+            question,
+            options,
+            ..Self::default()
+        }
+    }
+}
+
+impl Failure {
+    pub(super) fn new(from: Option<Uuid>, reason: &str) -> Self {
+        Self {
+            class: DEFAULT_CLASS.to_owned(),
+            reasons: vec![reason.to_owned()],
+            from,
+            ..Self::default()
+        }
+    }
+}
+
+impl Run {
+    pub fn at(&self, stage: &str, key: &str) -> bool {
+        self.stage_id == stage && self.instance_key == key
+    }
+
+    pub fn beside(&self, other: &Run) -> bool {
+        self.at(&other.stage_id, &other.instance_key)
+    }
+
+    pub fn open(&self) -> bool {
+        self.state != State::Settled
+    }
+
+    pub fn accepted(&self) -> bool {
+        self.accepted_by.is_some() && self.revoked_at.is_none()
+    }
+
+    pub fn ended(&self, outcome: Outcome) -> bool {
+        self.outcome == Some(outcome)
+    }
+
+    pub fn voided(&self) -> bool {
+        use Outcome::{Cancelled, NotStarted, Superseded};
+        matches!(self.outcome, Some(Cancelled | NotStarted | Superseded))
+    }
+
+    pub fn worked(&self) -> bool {
+        self.kind == Kind::Work && !self.voided()
+    }
+
+    pub fn flagged(&self) -> bool {
+        self.open() && !self.evidence["exception"].is_null()
+    }
+
+    pub fn chose(&self, choice: &str) -> bool {
+        let verdict = self.verdict.as_ref();
+        verdict.is_some_and(|verdict| verdict.choice.as_deref() == Some(choice))
+    }
+
+    pub fn agent(&self) -> Option<&Candidate> {
+        match &self.executor {
+            Executor::Agent(by) => Some(by),
+            _ => None,
+        }
+    }
+
+    pub(super) fn products(&self) -> impl Iterator<Item = &BTreeMap<String, Artifact>> {
+        self.outputs.iter().flatten().map(|draft| &draft.outputs)
+    }
+
+    pub(super) fn refs(&self, draft: &Draft) -> impl Iterator<Item = Ref> {
+        draft.outputs.iter().map(|(output, artifact)| Ref {
+            stage: self.stage_id.clone(),
+            key: self.instance_key.clone(),
+            output: output.clone(),
+            hash: artifact.hash.clone(),
+            run_id: self.id,
+        })
+    }
+}

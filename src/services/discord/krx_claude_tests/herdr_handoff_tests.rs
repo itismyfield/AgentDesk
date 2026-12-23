@@ -94,6 +94,7 @@ fn test_instance_claude_herdr_default_profile_refuses_before_launch_subscription
                 system_prompt: None,
                 model: None,
                 effort: None,
+                fast_mode: None,
                 hook_endpoint: Some("http://127.0.0.1:9".into()),
                 cancel: None,
             };

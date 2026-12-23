@@ -16,13 +16,13 @@ Code baseline: `2ddece1ebb2de1f66c4263c4bc29239b36250ec3`. This report records t
 
 The two core configs are GREEN; the no-recheck mutant is intentionally RED; both characterization configs are identically RED for three existing gaps. None of the eight required safety/deadlock rules is unchecked. The state counts above are the statechart tool's completed reachability count after it removes each broken rule and checks the others; `tlc.out` for RED configs is the first counterexample run and therefore has a smaller prefix count.
 
-The official `scripts/ci/statecharts_tlc.py` checker was also run against a scratch root containing the exact model/config bytes and the ten hosted-cleanup expectation rows: **10 selected, 10 expected outcomes matched, 0 errors**, 19.3 seconds. Existing five configs retain their prior results. Raw log: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7353/sc-s4-12/statecharts-ci.log`. Five new expected rows were added; no previous expected rule was removed or changed. The final handoff changes only the view label; the model/config/expectation bytes remain the same as the official checker run, so that checker was not repeated.
+The official `scripts/ci/statecharts_tlc.py` checker was also run against a scratch root containing the exact model/config bytes and the ten hosted-cleanup expectation rows: **10 selected, 10 expected outcomes matched, 0 errors**, 19.3 seconds. Existing five configs retain their prior results. Raw log: `/Users/example/.adk/release/lane-runs/hl-20260925/i7353/sc-s4-12/statecharts-ci.log`. Five new expected rows were added; no previous expected rule was removed or changed. The final handoff changes only the view label; the model/config/expectation bytes remain the same as the official checker run, so that checker was not repeated.
 
 Core configs exceed the 500-state chart budget, so the tool correctly produces no core chart. The mutant chart has 9 states/8 arrows; each characterization chart has 15 states/14 arrows. Reports: [before](thread-gc-before.report.md), [after](thread-gc-after.report.md), [mutant](thread-gc-no-recheck.report.md), [before gaps](thread-gc-before-gaps.report.md), [after gaps](thread-gc-after-gaps.report.md). Mermaid sources: [mutant](thread-gc-no-recheck.chart.mmd), [before gaps](thread-gc-before-gaps.chart.mmd), [after gaps](thread-gc-after-gaps.chart.mmd). The view does not filter actions; the tool emits counterexample paths only above its graph budget.
 
 ## Rules and source correspondence
 
-All coordinates below are historical evidence at the code baseline. A phrase such as “baseline line 138” identifies that historical blob, not the current file. Implementation coordinates are recorded in the lane artifact `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7353/notes-s4-12-impl.md`, checked against implementation head `5703805f15a25ec70bacf283ee4e5e2bb14e9abe`.
+All coordinates below are historical evidence at the code baseline. A phrase such as “baseline line 138” identifies that historical blob, not the current file. Implementation coordinates are recorded in the lane artifact `/Users/example/.adk/release/lane-runs/hl-20260925/i7353/notes-s4-12-impl.md`, checked against implementation head `5703805f15a25ec70bacf283ee4e5e2bb14e9abe`.
 
 | Model action/value or rule | Source evidence and meaning |
 |---|---|
@@ -69,7 +69,7 @@ export JAVA=/opt/homebrew/opt/openjdk/bin/java
  docs/statecharts/hosted-cleanup/HostedCleanup.tla \
  --config docs/statecharts/hosted-cleanup/ThreadGCBefore.cfg \
  --view docs/statecharts/hosted-cleanup/thread-gc.view.mjs \
- --out /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7353/sc-s4-12/reproduce-new
+ --out /Users/example/.adk/release/lane-runs/hl-20260925/i7353/sc-s4-12/reproduce-new
 ```
 
 Use each of the other four config names with a new output directory. Raw logs, TLC outputs and exact commands/timings are under `sc-s4-12/*-handoff`, `runs-handoff.json` and `statecharts-ci.log`.

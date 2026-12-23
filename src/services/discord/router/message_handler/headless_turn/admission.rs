@@ -41,9 +41,6 @@ pub(super) async fn owner_start(
 ) -> Option<Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>> {
     use crate::services::discord::queue_io::input_owner::ingress::Intake;
     use crate::services::discord::queue_io::input_owner::start::HeadlessProvenance;
-    if crate::services::agent_recovery::admission::recovery_start_active() {
-        return None;
-    }
     let turn_id = reservation.turn_id(channel);
     let metadata = metadata.cloned();
     let provenance = HeadlessProvenance {

@@ -144,6 +144,9 @@ async fn recorded_paste_left_unknown(channel: u64, moved: bool) {
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let queue = fixture.queue().await;
     let (h, b) = (queue[0].message_id, queue[1].message_id);
+    let budget = Duration::from_secs(20);
+    let old = backstop::KickoffCompletion::install(fixture.channel);
+    fixture.auto_clear_composer();
     let block = paste_block("b0ac", "@BODY@", "b0ac");
     fixture.pane.set("receipt", &absorbed(&block, OLD_STAMP));
     let (after_effect, resume) = inject_hook::park_queued(fixture.channel.get(), "after_effect");
@@ -155,19 +158,20 @@ async fn recorded_paste_left_unknown(channel: u64, moved: bool) {
     reached(&after_effect).await;
     crate::services::turn_orchestrator::test_support::fail_queue_saves(fixture.channel, 1);
     resume.notify_one();
-    until("the paste is left Unknown", || {
+    old.post_enqueue_snapshots(2, 1, budget).await;
+    drop(old);
+    assert!(
         fixture
             .rows()
             .iter()
-            .any(|row| row.outcome == "unconfirmed")
-    })
-    .await;
+            .any(|row| row.head_message_id == h.get()
+                && row.outcome == "unconfirmed"
+                && row.head_state == "unknown")
+    );
     assert_eq!(fixture.disk()["head_injection"]["phase"], "unknown");
     assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
 
-    fixture.restart(true).await;
     if moved {
-        // Another input's V2 owner moves the paste's V1 registration into passive evidence.
         let other = serde_json::json!({"identity": {"primary": 1, "queued_generation": 1,
                 "sources": [{"message_id": 1, "queued_generation": 1}]},
             "attempt": {"nonce": "0e0e0e0e", "provider": "claude", "source": {"kind": "pre_source"},
@@ -176,13 +180,37 @@ async fn recorded_paste_left_unknown(channel: u64, moved: bool) {
         let history = crate::services::tui_input::human_frame::history::v2::Registry::runtime();
         history.unwrap().prepare("mend-test", &other).unwrap();
     }
-    std::fs::remove_file(fixture.pane.path("pasted")).unwrap();
+    let boot = backstop::KickoffCompletion::install(fixture.channel);
+    let (proof_read, commit) = inject_hook::park_queued(channel, "mend_commit");
+    fixture.restart(true).await;
+    reached(&proof_read).await;
     queue_io::spawn_turn_completion_idle_queue_listener(fixture.shared.clone(), CLAUDE);
-    until("the recorded reconciliation attempt is reported", || {
-        fixture.reconciled_rows() == 1
-    })
-    .await;
-    until("B follows", || fixture.terminal() == [h.get(), b.get()]).await;
+    boot.listener_ready(budget).await;
+    assert!(
+        fixture
+            .rows()
+            .iter()
+            .any(|row| row.head_message_id == h.get()
+                && row.outcome == "blocked"
+                && row.head_state == "unknown")
+    );
+    assert!(fixture.terminal().is_empty());
+    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
+    commit.notify_one();
+    boot.processed(0, budget).await;
+    let rows = fixture.rows();
+    assert_eq!(
+        fixture.terminal(),
+        [h.get(), b.get()],
+        "B follows: {rows:?}"
+    );
+    let delivered: Vec<_> = rows
+        .iter()
+        .filter(|row| row.head_state == "terminal")
+        .map(|row| (row.head_message_id, row.outcome))
+        .collect();
+    assert_eq!(delivered, [(h.get(), "reconciled"), (b.get(), "injected")]);
+    assert!(fixture.queue().await.is_empty());
     assert_eq!(
         fixture.pane.keys(),
         ["paste-buffer", "send-keys", "paste-buffer", "send-keys"]
@@ -194,7 +222,6 @@ async fn recorded_paste_left_unknown(channel: u64, moved: bool) {
             .unwrap()
             .ends_with("distinct tail B")
     );
-    assert_eq!(fixture.reconciled_rows(), 1);
     fixture.assert_still_busy().await;
 }
 

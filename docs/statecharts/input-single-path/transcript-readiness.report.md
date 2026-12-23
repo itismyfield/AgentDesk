@@ -103,9 +103,9 @@ RED rows name expected violated rules; every expected set matched. d1 labels are
 ## Reproduction and evidence
 
 Command:
-python3 scripts/ci/statecharts_tlc.py --root /home/adk/adk/lane-runs/i8080/logs/r2/sc-final --jar /home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar --jobs 2
+python3 scripts/ci/statecharts_tlc.py --root /home/example/adk/lane-runs/i8080/logs/r2/sc-final --jar /home/example/.local/share/tla2tools/tla2tools-1.7.4.jar --jobs 2
 
-Exact final model/cfg input: logs/r2/sc-final under /home/adk/adk/lane-runs/i8080.
+Exact final model/cfg input: logs/r2/sc-final under /home/example/adk/lane-runs/i8080.
 Final checker stdout: logs/r2/tlc-final.log. Freeze hashes: logs/r2/model-freeze-final.sha256.
 Final raw control/counterexamples: logs/r2/tlc-final-raw-*.log; exact commands/exits: raw-final-results.json.
 Focused NoLatchCompact raw run checks ReadyCompactAfterStopIdle alone, so prompt safety cannot mask the compact witness.
@@ -265,7 +265,7 @@ Direct TLC:62 configs/226 calls, GREEN34, expected RED28, unexpected0. The requi
 
 Code base SHA: b63a97c5115bf469c85996242d61732557122427 (the before/None watcher).
 Candidate first_input.rs SHA256: b27be5fb6760f3875ff9703c8abe4b7ed7ee5be861d80086ba9e3b7b8137bbe3.
-Repository checker run: `TLA2TOOLS=/home/adk/.cache/tla2tools/tla2tools.jar python3 scripts/ci/statecharts_tlc.py --base 193a57168f --head HEAD --jobs 2`.
+Repository checker run: `TLA2TOOLS=/home/example/.cache/tla2tools/tla2tools.jar python3 scripts/ci/statecharts_tlc.py --base 193a57168f --head HEAD --jobs 2`.
 81 configs / 274 TLC invocations / 40 GREEN / 41 expected RED / unexpected0.
 The working model inputs were checked; committed-head selection is verified separately before reporting completion.
 

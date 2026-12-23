@@ -222,42 +222,20 @@ pub fn build_system_prompt_with_manifest(
         docs,
     }
     .render();
-    let channel_key = channel_id.get().to_string();
-    let prefix = crate::services::agent_recovery::fallback_prompt_prefix(&channel_key);
-    let packet = if inspection || base.is_none() {
-        crate::services::agent_recovery::peek_restore_packet(&channel_key)
-    } else {
-        crate::services::agent_recovery::take_restore_packet(&channel_key)
-    };
     let mut system_prompt_owned = String::new();
-    let (layer_name, source, private_template) = if let Some(base) = base {
-        system_prompt_owned = base.text;
-        (
-            "base_discord",
-            base.source,
-            base.visibility == PromptContentVisibility::UserDerived,
-        )
-    } else {
-        ("restore_packet", "agent_recovery".to_owned(), false)
-    };
-    for recovery in [prefix, packet].into_iter().flatten() {
-        if !system_prompt_owned.is_empty() {
-            system_prompt_owned.push_str("\n\n");
-        }
-        system_prompt_owned.push_str(&recovery);
-    }
-    if !system_prompt_owned.is_empty() {
+    if let Some(base) = base.filter(|base| !base.text.is_empty()) {
         let mut layer = prompt_manifest_layer(
-            layer_name,
-            &source,
+            "base_discord",
+            &base.source,
             Some(format!("profile={profile_name}")),
             PromptContentVisibility::UserDerived,
-            &system_prompt_owned,
+            &base.text,
         );
-        if private_template {
+        if base.visibility == PromptContentVisibility::UserDerived {
             layer.redacted_preview = Some("[redacted]".to_owned());
         }
         prompt_manifest_layers.push(layer);
+        system_prompt_owned = base.text;
     }
     runtime_guide::append(
         &mut system_prompt_owned,

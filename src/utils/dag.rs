@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DagError {
@@ -88,6 +88,56 @@ pub fn find_cycle(edges: &[Vec<usize>]) -> Option<Vec<usize>> {
     None
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Readiness<'a> {
+    pub ready: Vec<&'a str>,
+    pub unmet: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> Readiness<'a> {
+    pub fn sole_blockers(&self) -> HashMap<&'a str, usize> {
+        let mut counts = HashMap::new();
+        for unmet in self.unmet.values() {
+            if let [only] = unmet.as_slice() {
+                *counts.entry(*only).or_insert(0) += 1;
+            }
+        }
+        counts
+    }
+}
+
+pub fn ready<'a>(
+    nodes: impl Iterator<Item = (&'a str, &'a [String])>,
+    done: impl Fn(&str) -> bool,
+    held: impl Fn(&str) -> bool,
+) -> Readiness<'a> {
+    let mut readiness = Readiness::default();
+    for (id, dependencies) in nodes.filter(|(id, _)| !done(id) && !held(id)) {
+        let unmet: Vec<_> = (dependencies.iter().map(String::as_str))
+            .filter(|dependency| !done(dependency))
+            .collect();
+        if unmet.is_empty() {
+            readiness.ready.push(id);
+        } else {
+            readiness.unmet.insert(id, unmet);
+        }
+    }
+    readiness
+}
+
+pub fn reachable<'a>(start: &'a str, edges: &HashMap<&'a str, Vec<&'a str>>) -> BTreeSet<&'a str> {
+    let mut found = BTreeSet::new();
+    let mut open = vec![start];
+    while let Some(node) = open.pop() {
+        for next in edges.get(node).into_iter().flatten() {
+            if found.insert(*next) {
+                open.push(next);
+            }
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +172,28 @@ mod tests {
             DagError::Cycle(vec!["a".into(), "d".into(), "b".into(), "a".into()])
         );
         assert!(validate_dependencies(&HashMap::new(), std::iter::empty()).is_ok());
+    }
+
+    #[test]
+    fn dag_ready_skips_done_and_held_nodes_and_counts_sole_blockers() {
+        let nodes: [(&str, Vec<String>); 5] = [
+            ("a", vec![]),
+            ("b", vec!["a".into()]),
+            ("c", vec!["b".into()]),
+            ("d", vec!["b".into(), "e".into()]),
+            ("e", vec![]),
+        ];
+        let listed = || nodes.iter().map(|(id, needs)| (*id, needs.as_slice()));
+        let readiness = ready(listed(), |id| id == "a", |id| id == "e");
+        assert_eq!(readiness.ready, ["b"]);
+        assert_eq!(readiness.unmet["d"], ["b", "e"]);
+        assert_eq!(readiness.sole_blockers(), HashMap::from([("b", 1)]));
+    }
+
+    #[test]
+    fn dag_reachable_follows_edges_through_a_cycle_once() {
+        let edges = HashMap::from([("a", vec!["b", "c"]), ("b", vec!["d"]), ("d", vec!["b"])]);
+        assert_eq!(reachable("a", &edges), BTreeSet::from(["b", "c", "d"]));
+        assert!(reachable("c", &edges).is_empty());
     }
 }

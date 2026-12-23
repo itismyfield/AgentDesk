@@ -5,9 +5,9 @@ Census 부분은 #8705 이전 모델의 검증 기록이다. 현역 outbox는 ce
 
 코드 SHA `5c3ed37cddc80036fa8a274419b0219f49926704`. production 변경 0, cargo/PG/소스 스캔 시험 0이다. 이 보고서는 설계 모델의 실행 결과이며 제안 구현의 시험 결과가 아니다.
 
-`sc=not-run(statechart-cli-missing)`은 브리프에서 지정한 statechart 생성/시각화 실행 상태다. WSL에 `~/.claude/skills/statechart/scripts/statechart`와 `/home/adk/skills/statechart`가 없으며 Node는 v18.19.1(README 요구 23.6+)이다. **검증 엔진은 사용 가능해서 repository의 `scripts/ci/statecharts_tlc.py`로 plain TLC 9/9 expected outcomes를 확인했다.** statechart wrapper 실행·생성 Mermaid PASS로 바꿔 쓰지 않는다. view 소스는 Mac 실행용으로 준비했으며 `.chart.mmd`는 생성하지 않았다.
+`sc=not-run(statechart-cli-missing)`은 브리프에서 지정한 statechart 생성/시각화 실행 상태다. WSL에 `~/.claude/skills/statechart/scripts/statechart`와 `/home/example/skills/statechart`가 없으며 Node는 v18.19.1(README 요구 23.6+)이다. **검증 엔진은 사용 가능해서 repository의 `scripts/ci/statecharts_tlc.py`로 plain TLC 9/9 expected outcomes를 확인했다.** statechart wrapper 실행·생성 Mermaid PASS로 바꿔 쓰지 않는다. view 소스는 Mac 실행용으로 준비했으며 `.chart.mmd`는 생성하지 않았다.
 
-모델 작성/실행은 2026-11-12 09:12~09:31 KST에 끝냈다(30분 이내). Java 21.0.13, TLC 1.7.4 jar SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`. 원시 로그는 `/home/adk/adk/lane-runs/i7353/logs/design-s41314-1/`에 있다. 설정 파일·운영 DB·runtime 데이터는 열지 않았다.
+모델 작성/실행은 2026-11-12 09:12~09:31 KST에 끝냈다(30분 이내). Java 21.0.13, TLC 1.7.4 jar SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`. 원시 로그는 `/home/example/adk/lane-runs/i7353/logs/design-s41314-1/`에 있다. 설정 파일·운영 DB·runtime 데이터는 열지 않았다.
 
 ## 기존 모델과 범위
 
@@ -54,7 +54,7 @@ Savepoint begin 오류는 outer 실패로 전파한다([`message_outbox::body_ce
 |EarlyCensus|CensusObservationPointPreserved|동일|expected RED|
 |FreshTask|CensusObservationPointPreserved|동일|expected RED|
 
-검사기는 각 실패 invariant를 제외하고 다시 실행해 전체 broken 집합을 수집한다. 최초 원시 TLC trace만으로 다른 규칙도 실패한다고 추정하지 않았다. P2 보강 뒤 checker rc 0, 9 cfg, 20 TLC safety runs, 12.2초. 개별 원시 TLC는 positive rc 0, negative rc 12다. 보강 뒤 원시 로그는 `/home/adk/adk/lane-runs/i7353/logs/s13-1/`의 `p2-checker.log`, `tlc-*.log`, `tlc-commands.json`이다. 모델의 tx/connection ID 관계 검출 결과이며 실제 Rust/PG 연결 증명은 아니다.
+검사기는 각 실패 invariant를 제외하고 다시 실행해 전체 broken 집합을 수집한다. 최초 원시 TLC trace만으로 다른 규칙도 실패한다고 추정하지 않았다. P2 보강 뒤 checker rc 0, 9 cfg, 20 TLC safety runs, 12.2초. 개별 원시 TLC는 positive rc 0, negative rc 12다. 보강 뒤 원시 로그는 `/home/example/adk/lane-runs/i7353/logs/s13-1/`의 `p2-checker.log`, `tlc-*.log`, `tlc-commands.json`이다. 모델의 tx/connection ID 관계 검출 결과이며 실제 Rust/PG 연결 증명은 아니다.
 
 반례는 **잘못된 이동의 negative control**이며 현재 코드 버그 5건이라는 뜻이 아니다. 각 trace를 코드로 다음처럼 대조했다.
 
@@ -94,7 +94,7 @@ WSL에서 실행한 검증은 이 폴더의 `expected/OutboxTransaction.tsv`를 
 
 ```sh
 unset TMUX TMUX_PANE
-export TLA2TOOLS=/home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar
+export TLA2TOOLS=/home/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 python3 scripts/ci/statecharts_tlc.py --root docs/statecharts/outbox-transaction --jobs 2 --timeout 180
 ```
 
@@ -108,7 +108,7 @@ cd docs/statecharts/outbox-transaction
 ~/.claude/skills/statechart/scripts/statechart OutboxTransaction.tla --config OutboxTransactionService.cfg --view outbox-transaction.view.mjs --out /tmp/sc-outbox-transaction
 ```
 
-상세 설계는 `/home/adk/adk/lane-runs/i7353/design-s41314-1.md`. S13 + S14a~d 5조각, prod 합집합 60파일, 순증 예산 +1340/보정 +476. 실제 구현·테스트·독립 리뷰는 후속 레그다.
+상세 설계는 `/home/example/adk/lane-runs/i7353/design-s41314-1.md`. S13 + S14a~d 5조각, prod 합집합 60파일, 순증 예산 +1340/보정 +476. 실제 구현·테스트·독립 리뷰는 후속 레그다.
 
 ## S13 착수 전 P2 보강
 

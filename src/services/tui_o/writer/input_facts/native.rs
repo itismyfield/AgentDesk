@@ -184,14 +184,13 @@ pub(crate) mod tests;
 
 #[cfg(unix)]
 pub type Projection = projection::Projection;
-#[cfg(unix)]
-pub use projection::closed_episode;
 
 #[cfg(unix)]
 mod projection {
     mod fold;
     mod membership;
     use super::*;
+    use crate::services::agent_protocol::claude_record::OpenPrompts;
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
@@ -225,6 +224,7 @@ mod projection {
         Closed {
             range: (u64, u64),
             aborted: bool,
+            partial_refusal: Option<String>,
         },
     }
     struct Fact {
@@ -244,6 +244,7 @@ mod projection {
         facts: Vec<Fact>,
         local_command: super::super::LocalCommand,
         tracker: TurnTracker,
+        prompts: OpenPrompts,
         awaiting_first_reply: Option<usize>,
         state: super::super::TurnState,
         through: u64,
@@ -252,182 +253,6 @@ mod projection {
         projection: Projection,
         partial: Vec<u8>,
         error: Option<String>,
-    }
-    pub fn closed_episode(
-        path: &std::path::Path,
-        session: &str,
-        file: (u64, u64),
-        offset: u64,
-        end: u64,
-        submitted_at: chrono::DateTime<chrono::Utc>,
-    ) -> Option<(u64, bool)> {
-        use crate::services::tui_o::shadow::{
-            CaptureOutcome, SourceId,
-            capture::{Fingerprint, observation::ObservationCapture},
-        };
-
-        let limit = 64 * 1024 * 1024;
-        if session.is_empty() || offset >= end || end - offset > limit {
-            return None;
-        }
-        let source = SourceId {
-            session_id: session.to_owned(),
-            path: path.to_path_buf(),
-            dev: file.0,
-            ino: file.1,
-        };
-        let before = Fingerprint::path(&source).ok()?;
-        if before.len != end || (before.dev, before.ino) != file {
-            return None;
-        }
-        let mut capture = ObservationCapture::open(source.clone(), offset).ok()?;
-        let mut projection = Projection {
-            binding: SourceBinding {
-                channel_id: 0,
-                provider: ShadowProvider::Claude,
-                source,
-            },
-            rollout: Default::default(),
-            facts: Vec::new(),
-            local_command: Default::default(),
-            tracker: TurnTracker::starting_at(0),
-            awaiting_first_reply: None,
-            state: super::super::TurnState::Idle,
-            through: offset,
-        };
-        let mut queued = super::super::new_queue_tracker();
-        let (mut opened, mut ended, mut closed) = (None, false, false);
-        let (mut summary_seen, mut alternate_end) = (false, false);
-        while projection.through < end {
-            let prior = capture.read_through();
-            let CaptureOutcome::Batch(batch) = capture.poll_until(256 * 1024, end, limit) else {
-                return None;
-            };
-            if capture.read_through() == prior {
-                return None;
-            }
-            for record in batch.records {
-                if record.start != projection.through {
-                    return None;
-                }
-                projection.through = record.end;
-                if record.line.iter().all(u8::is_ascii_whitespace) {
-                    continue;
-                }
-                let value: Value = serde_json::from_slice(&record.line).ok()?;
-                if !terminal::parent_row(&projection.binding, &value).ok()? {
-                    continue;
-                }
-                let duration = value["type"] == "system" && value["subtype"] == "turn_duration";
-                let summary = value["type"] == "system" && value["subtype"] == "stop_hook_summary";
-                let continuation = &value["preventedContinuation"];
-                let reason = &value["stopReason"];
-                let hooks = [&value["hookErrors"], &value["hookAdditionalContext"]];
-                if summary
-                    && ((!continuation.is_null() && continuation.as_bool().is_none())
-                        || (!reason.is_null() && reason.as_str().is_none())
-                        || hooks
-                            .iter()
-                            .any(|entries| !entries.is_null() && !entries.is_array()))
-                {
-                    return None;
-                }
-                let abnormal = value["isApiErrorMessage"] == true
-                    || summary
-                        && (continuation.as_bool() == Some(true)
-                            || reason.as_str().is_some_and(|reason| !reason.is_empty())
-                            || hooks
-                                .iter()
-                                .any(|entries| entries.as_array().is_some_and(|a| !a.is_empty())));
-                let completed_reply = value["type"] == "assistant"
-                    && value["message"]["stop_reason"] == "end_turn"
-                    && !value["message"]["content"]
-                        .as_array()
-                        .is_some_and(|blocks| {
-                            blocks.iter().any(|block| block["type"] == "tool_use")
-                        });
-                let facts = if summary {
-                    Vec::new()
-                } else if completed_reply
-                    && value["message"]["content"]
-                        .as_array()
-                        .is_some_and(Vec::is_empty)
-                {
-                    vec![RecordFact::Assistant]
-                } else {
-                    super::super::scoped_facts(
-                        &projection.binding,
-                        &projection.state,
-                        &value,
-                        &mut projection.local_command,
-                        record.start == 0,
-                    )
-                };
-                if (closed || alternate_end) && (duration || !facts.is_empty())
-                    || abnormal && (closed || opened.is_none())
-                {
-                    return None;
-                }
-                let prompt = facts
-                    .iter()
-                    .any(|fact| matches!(fact, RecordFact::Prompt(true, _)));
-                if value["type"] == "assistant" || prompt {
-                    ended = opened.is_some() && completed_reply;
-                    summary_seen = false;
-                }
-                summary_seen |= summary;
-                alternate_end |= abnormal;
-                let range = (record.start, record.end);
-                projection
-                    .read_value(range, &value, &record.line, facts)
-                    .ok()?;
-                let edges = projection
-                    .facts
-                    .last()
-                    .filter(|fact| fact.range == range)
-                    .map_or(&[][..], |fact| fact.boundaries.as_slice());
-                let new_open = match edges {
-                    [
-                        Edge::Opened {
-                            range,
-                            native_turn_id: Some(id),
-                        },
-                    ] if opened.is_none() && prompt && !id.is_empty() => {
-                        let timestamp =
-                            chrono::DateTime::parse_from_rfc3339(value["timestamp"].as_str()?)
-                                .ok()?;
-                        if timestamp.with_timezone(&chrono::Utc) < submitted_at {
-                            return None;
-                        }
-                        opened = Some(range.0);
-                        true
-                    }
-                    [Edge::Closed { aborted: false, .. }]
-                        if duration && ended && value["durationMs"].as_u64().is_some() =>
-                    {
-                        queued.closed();
-                        closed = true;
-                        false
-                    }
-                    [Edge::Closed { .. }] if !duration => {
-                        queued.closed();
-                        alternate_end = true;
-                        false
-                    }
-                    [] if !duration => false,
-                    _ => return None,
-                };
-                queued.read(ShadowProvider::Claude, &value, !projection.idle(), new_open);
-            }
-        }
-        capture.validate_handoff().ok()?;
-        if queued.owed() != 0
-            || Fingerprint::path(&projection.binding.source).ok()? != before
-            || ended && !closed && !summary_seen && !alternate_end
-        {
-            return None;
-        }
-        Some((opened?, closed))
     }
     impl Projection {
         /// Kept facts and an estimate of their bytes, rows and boundaries included.
@@ -453,6 +278,7 @@ mod projection {
                     facts: Vec::new(),
                     local_command: Default::default(),
                     tracker: TurnTracker::starting_at(0),
+                    prompts: OpenPrompts::default(),
                     awaiting_first_reply: None,
                     state: super::super::TurnState::Unknown,
                     through: 0,
@@ -540,6 +366,7 @@ mod projection {
                 boundaries: vec![Edge::Closed {
                     range: raw.range(),
                     aborted: raw.aborted,
+                    partial_refusal: None,
                 }],
                 receipt: None,
                 notice_absorption: None,
@@ -679,14 +506,15 @@ mod projection {
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
-            let facts = super::super::scoped_facts(
+            let (facts, partial) = super::super::scoped_facts(
                 &self.binding,
                 &self.state,
                 &value,
                 &mut self.local_command,
+                &mut self.prompts,
                 range.0 == 0,
             );
-            self.read_value(range, &value, line, facts)
+            self.read_value(range, &value, line, facts, partial)
         }
         fn read_value(
             &mut self,
@@ -694,6 +522,7 @@ mod projection {
             value: &Value,
             line: &[u8],
             facts: Vec<RecordFact>,
+            partial: Option<String>,
         ) -> Result<(), String> {
             let row = row_key(value);
             let mut boundaries = Vec::new();
@@ -736,6 +565,11 @@ mod projection {
                 };
                 if let Some(next) = next {
                     match &next {
+                        _ if partial.is_some() => boundaries.push(Edge::Closed {
+                            range,
+                            aborted: true,
+                            partial_refusal: partial.clone(),
+                        }),
                         super::super::TurnState::Open { native_turn_id } => {
                             boundaries.push(Edge::Opened {
                                 range,
@@ -746,6 +580,7 @@ mod projection {
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, value),
+                                partial_refusal: None,
                             })
                         }
                         _ => {}

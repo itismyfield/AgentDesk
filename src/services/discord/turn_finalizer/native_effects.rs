@@ -10,12 +10,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::Instrument;
 
+use super::cleanup::schedule_input_reaction;
 use super::native_control::capture_effect_row;
 use super::terminal_handler::native_supply::native_completion::{
     CompletionPayload, classifier_refusal, post_terminal_idle,
 };
 use super::terminal_handler::withdrawal_notice_expired;
-use super::{Arc, ChannelId, SharedData};
+use super::{Arc, ChannelId, SharedData, TurnKey};
 use crate::db::turns::TerminalOutcome;
 use crate::domain::human_input::native_source::Execution;
 use crate::domain::provider::ProviderKind;
@@ -24,6 +25,7 @@ use crate::services::discord::{
     inflight::{self, InflightEpisodePin, InflightTurnState, PersistedHostLocator},
     receipt_settle,
     runtime_store::durable_publish::{FlushStatus, flush_chain_before_publish},
+    safety_refusal_card,
     turn_view_reconciler::TurnViewTarget,
 };
 use crate::services::tui_input::human_frame::history::v2::native::{
@@ -32,8 +34,8 @@ use crate::services::tui_input::human_frame::history::v2::native::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::native_settlement::ChannelStore;
 use crate::services::turn_orchestrator::native_settlement::{
-    Attempt, AttemptId, Command, Disposition, EffectCapture, EffectClaim, EffectConfirmation,
-    EffectReason, EffectStep, OriginalGroup, Outcome,
+    Attempt, AttemptId, Command, Control, Disposition, EffectCapture, EffectClaim,
+    EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -318,11 +320,6 @@ impl crate::services::discord::shared_state::ChannelOwners {
                 cancel: |owner, id, row| {
                     Box::pin(super::native_control::cancel_owned(owner, id, row))
                 },
-                release: |shared, key, row, notice| {
-                    Box::pin(super::native_control::operator_release(
-                        shared, key, row, notice,
-                    ))
-                },
             },
         )
     }
@@ -485,12 +482,29 @@ impl<'a> NativeEffectPorts<'a> {
                 claim.step(),
                 EffectStep::TerminalReceipt | EffectStep::ObserveAck
             );
+            if !ended
+                && can_receive
+                && claim.outcome().disposition == Disposition::Executed
+                && let Some(retire) = safety_refusal_card::reset(channel_id, None)
+            {
+                retire.await;
+            }
             let drain = {
                 let mut state = channel.lock().await;
+                let released = result == EffectConfirmation::LeaseReleased && !claim.superseded();
+                let target = claim.episode().map(|e| (e.user_message_id, e.generation));
                 state
                     .ack_effect(claim, result)
                     .await
                     .map_err(|error| format!("{error:?}"))?;
+                if released
+                    && let Some((message, generation)) = target
+                    && let Some(input) = state.settlement().attempt(id)
+                    && matches!(input.phase.control(), Some(Control::Cancelled { .. }))
+                {
+                    let key = TurnKey::new(ChannelId::new(channel_id), message, generation);
+                    schedule_input_reaction(self.shared, key, false, "native_cancelled_release");
+                }
                 !ended && can_receive && state.has_pending_reactions()
             };
             if drain
@@ -564,7 +578,12 @@ impl<'a> NativeEffectPorts<'a> {
                 return Ok(Confirm::Done);
             }
             Step::CloseRefusal => {
-                self.close_refusal(claim).await?;
+                let notice_key = self.close_refusal(claim).await?;
+                safety_refusal_card::refused(
+                    claim.channel(),
+                    notice_key,
+                    self.shared.serenity_http_or_token_fallback(),
+                );
                 return Ok(Confirm::Done);
             }
             Step::TerminalReceipt | Step::Projection | Step::ReleaseLease => {}
@@ -720,7 +739,7 @@ impl<'a> NativeEffectPorts<'a> {
         .map_err(|error| error.to_string())
     }
 
-    async fn close_refusal(&self, claim: &EffectClaim) -> Result<(), String> {
+    async fn close_refusal<'c>(&self, claim: &'c EffectClaim) -> Result<&'c str, String> {
         let EffectReason::ClassifierRefused { notice_key } = &claim.capture().reason else {
             return Err("native classifier result not verified".into());
         };
@@ -736,7 +755,7 @@ impl<'a> NativeEffectPorts<'a> {
             return Err("native classifier result changed".into());
         }
         let Some(view) = proof.classifier_view else {
-            return Ok(());
+            return Ok(notice_key);
         };
         if proof.evidence.ticket.key.primary() != Some(claim.ticket().input) {
             return Err("native classifier original changed".into());
@@ -755,7 +774,8 @@ impl<'a> NativeEffectPorts<'a> {
         self.shared
             .turn_view_reconciler
             .close_classifier_view(self.shared, target, (pending, queued), view)
-            .await
+            .await?;
+        Ok(notice_key)
     }
 }
 

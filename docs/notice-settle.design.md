@@ -1,7 +1,7 @@
 # Input notice evidence 정착 설계
 
 기준: `79bebdd4eaa29b289bf88412825baa7d70a6ac77` (2026-11-13 12:00 KST main).
-정본 입력: `/home/adk/adk/lane-runs/i8112/issue-and-comments.md` 전체.
+정본 입력: `/home/example/adk/lane-runs/i8112/issue-and-comments.md` 전체.
 상태: 독립 설계 리뷰 CLEAN 후 구현. 리뷰의 네 권고(scope 세대 캐시, retained Discord proof 범위, 메모리 로그, source 경계 fairness)를 구현 계약에 반영했다. 운영 변경·배포는 하지 않는다.
 
 목표는 입력 접수나 실행 권한을 바꾸지 않고, notice 게시 의무가 없다는 증거가 있는

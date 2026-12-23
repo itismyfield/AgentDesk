@@ -14,9 +14,9 @@ A missing or unreadable artifact fails the audit.
 """
 
 import argparse
+import contextlib
 import datetime
 import hashlib
-import heapq
 import json
 import math
 import os
@@ -41,7 +41,6 @@ PLAN_VERSION = 2
 WORKER_VERSION = 1
 VERDICT_VERSION = 1
 POLICY_VERSION = 1
-# Every plan warns this many days before a policy entry expires and fails the plan.
 POLICY_EXPIRY_WARNING_DAYS = 7
 MAX_WORKERS = 32
 # nextest starts one process per test; this per-test cost keeps zero-duration tests spread out.
@@ -55,17 +54,12 @@ POLICY_KEYS = {"scope", "binary-id", "test", "issue", "expires", "reason"}
 FORBIDDEN_ENV = ("NEXTEST_RETRIES", "NEXTEST_TEST_THREADS", "NEXTEST_FLAKY_RESULT")
 RETRY_TAGS = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
 CASE_CHILD_TAGS = ("skipped", "failure", "error", *RETRY_TAGS)
-# policy: only the retry policy entries get one retry. all-once: every test gets one retry and a retry
-# pass is green but listed as FLAKY.
 RETRY_MODES = ("policy", "all-once")
 
 
 def _sha256_file(path):
-    digest = hashlib.sha256()
     with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def _canonical(value):
@@ -172,8 +166,7 @@ def _retry_children(case):
 def case_seconds(case, retry_children=None):
     """(wall seconds of the reported attempt, seconds summed over every attempt); None when unreadable."""
     wall = _seconds(case)
-    children = _retry_children(case) if retry_children is None else retry_children
-    retries = [_seconds(child) for child in children]
+    retries = [_seconds(child) for child in (_retry_children(case) if retry_children is None else retry_children)]
     if wall is None or None in retries:
         return None, None
     return wall, wall + sum(retries)
@@ -196,7 +189,6 @@ def load_timings(paths):
 def _keep_slowest(timings, more):
     for key, seconds in more.items():
         timings[key] = max(seconds, timings.get(key, 0.0))
-    return timings
 
 
 def validated_timings(paths):
@@ -238,35 +230,42 @@ def weights_for(universe, timings):
                      "fallback_seconds": fallback}
 
 
-def lpt(weights, workers, serial=frozenset(), test_threads=4):
-    """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index."""
+def lpt(weights, workers, serial=(), test_threads=4):
+    """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index.
+
+    `serial` holds one ID set per max-threads = 1 group. The groups run side by side on a worker, so each is
+    balanced on its own load, with the worker total as tie-break; the remaining tests then level the totals.
+    """
     if not 1 <= workers <= MAX_WORKERS:
         raise PlanError(f"workers must be between 1 and {MAX_WORKERS}, got {workers}")
     if workers > len(weights):
         raise PlanError(f"{workers} workers but only {len(weights)} tests; every worker needs a test")
     if type(test_threads) is not int or test_threads < 1:
         raise PlanError(f"test_threads must be a positive integer, got {test_threads!r}")
-    heap = [(0.0, 0, i) for i in range(workers)]
     buckets = [[] for _ in range(workers)]
-    serial_loads = [0.0] * workers
-    parallel_loads = [0.0] * workers
-    max_parallel = [0.0] * workers
-    for test_id in sorted(weights, key=lambda t: (t not in serial, -weights[t], t)):
-        load, count, index = heapq.heappop(heap)
-        weight = weights[test_id]
-        buckets[index].append(test_id)
-        if test_id in serial:
-            serial_loads[index] += weight
-        else:
-            parallel_loads[index] += weight
-            if weight > max_parallel[index]:
-                max_parallel[index] = weight
-        heapq.heappush(heap, (load + weight, count + 1, index))
-    loads = [
-        max(serial_loads[i], max_parallel[i], (serial_loads[i] + parallel_loads[i]) / test_threads)
-        for i in range(workers)
-    ]
-    return [sorted(b) for b in buckets], loads
+    totals = [0.0] * workers
+    longest = [0.0] * workers
+
+    def assign(ids, balance_total):
+        loads = [0.0] * workers
+        heaviest = [0.0] * workers
+        for test_id in sorted(ids, key=lambda t: (-weights[t], t)):
+            index = min(range(workers), key=lambda i: (0.0 if balance_total else loads[i], totals[i],
+                                                       len(buckets[i]), i))
+            weight = weights[test_id]
+            buckets[index].append(test_id)
+            loads[index] += weight
+            totals[index] += weight
+            heaviest[index] = max(heaviest[index], weight)
+        for i, seconds in enumerate(heaviest if balance_total else loads):
+            longest[i] = max(longest[i], seconds)
+
+    remaining = set(weights)
+    for group in serial:
+        assign(remaining & group, balance_total=False)
+        remaining -= group
+    assign(remaining, balance_total=True)
+    return [sorted(b) for b in buckets], [max(longest[i], totals[i] / test_threads) for i in range(workers)]
 
 
 def load_policy(path, scope, today, universe, ignored):
@@ -342,8 +341,7 @@ def _replace_ci_line(lines, old, new):
 def worker_config(base, tests, policy, mode="policy"):
     """Checked base config with this worker's exact default-filter and its retries: the policy overrides, or
     one retry with a passing flaky result for every test under all-once."""
-    base_lines, filter_line = base
-    lines = list(base_lines)
+    lines, filter_line = list(base[0]), base[1]
     expr = default_filter(tests)
     lines[filter_line] = f'default-filter = "{expr}"'
     if mode == "all-once":
@@ -355,8 +353,7 @@ def worker_config(base, tests, policy, mode="policy"):
                       f'filter = "{_exact(entry["binary_id"], [entry["test"]])}"',
                       "retries = 1", 'flaky-result = "pass"']
     text = "\n".join(lines) + "\n"
-    parsed = tomllib.loads(text)
-    ci = parsed["profile"]["ci"]
+    ci = tomllib.loads(text)["profile"]["ci"]
     retry_filters = [o["filter"] for o in ci.get("overrides", []) if "retries" in o]
     wanted = [] if mode == "all-once" else [_exact(e["binary_id"], [e["test"]]) for e in policy]
     profile_retry = (1, "pass") if mode == "all-once" else (0, "fail")
@@ -548,7 +545,7 @@ def _reported_cases(path):
         yield (binary_id, case.get("name")), *classify(case, retry_children), *case_seconds(case, retry_children)
 
 
-def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
+def audit_worker(plan, index, wdir, policy_ids, run_attempts=None, base_sha=None):
     """Problems, executed-case details and summary row for one planned worker."""
     problems, planned = [], {tuple(t) for t in plan["workers"][index]["tests"]}
     row = {"index": index, "planned": len(planned), "executed": 0, "exit_code": None, "seconds": 0.0,
@@ -621,10 +618,13 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
         bad("extra", "executed but not planned for this worker", test_id)
     row["seconds"] = round(row["seconds"], 3)
     row["total_attempt_seconds"] = round(row["total_attempt_seconds"], 3)
+    if base_sha and "pr_scope" in plan:
+        import nextest_base_rerun
+        nextest_base_rerun.adjudicate(_SELF, plan["identity"], base_sha, wdir, meta, problems, cases, row)
     return problems, cases, row
 
 
-def audit(plan, results, all_cases=None, run_attempts=None):
+def audit(plan, results, all_cases=None, run_attempts=None, base_sha=None):
     policy = {(e["binary_id"], e["test"]): e for e in plan["retry_policy"]}
     mode = retry_mode(plan)
     problems, rows, retry_pass, totals = [], [], [], {"planned": plan["universe_count"], "executed": 0,
@@ -635,7 +635,7 @@ def audit(plan, results, all_cases=None, run_attempts=None):
         problems.append({"worker": None, "kind": "unplanned-artifact", "detail": f"{name} is not in the plan"})
     for worker in plan["workers"]:
         found, cases, row = audit_worker(plan, worker["index"], results / f"worker-{worker['index']}",
-                                         set(policy), run_attempts)
+                                         set(policy), run_attempts, base_sha)
         problems += found
         if all_cases is not None:
             all_cases.extend(cases)
@@ -645,10 +645,8 @@ def audit(plan, results, all_cases=None, run_attempts=None):
             totals[case["outcome"]] += 1
             if case["outcome"] == "passed" and case["attempts"] == 2 and (mode == "all-once" or case["id"] in policy):
                 entry = policy.get(case["id"], {"issue": None, "expires": None})
-                retry_pass.append({"id": _id_text(case["id"]), "worker": worker["index"],
-                                   "attempts": case["attempts"], "seconds": case["seconds"],
-                                   "total_attempt_seconds": case["total_attempt_seconds"],
-                                   "issue": entry["issue"], "expires": entry["expires"]})
+                retry_pass.append({**{k: case[k] for k in ("worker", "attempts", "seconds", "total_attempt_seconds")},
+                                   "id": _id_text(case["id"]), "issue": entry["issue"], "expires": entry["expires"]})
     totals["retry_pass"] = len(retry_pass)
     if totals["executed"] == 0 and not any(p["kind"] == "zero-tests" for p in problems):
         problems.append({"worker": None, "kind": "zero-tests", "detail": "no testcase executed"})
@@ -667,6 +665,9 @@ def render_summary(verdict, limit=50):
     lines += [f"| {r['index']} | {r['planned']} | {r['executed']} | {r['exit_code']} | {r['seconds']} "
               f"| {r['total_attempt_seconds']} |"
               for r in verdict["workers"]]
+    if any(r.get("base_rerun") for r in verdict["workers"]):
+        import nextest_base_rerun
+        lines += ["", *nextest_base_rerun.summary(verdict["workers"])]
     if verdict["retry_pass"]:
         lines += ["", "### FLAKY: passed only on retry", "", "| test | attempts | seconds | all attempts | issue | expires |",
                   "|---|---|---|---|---|---|"]
@@ -690,7 +691,7 @@ def cmd_audit(args):
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
     cases, run_attempts = [], {}
-    verdict = audit(plan, Path(args.results), cases, run_attempts)
+    verdict = audit(plan, Path(args.results), cases, run_attempts, os.environ.get("BASE_SHA") if args.pr_scope_out else None)
     Path(args.json_out).write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
     if args.pr_scope_out:
         if "pr_scope" not in plan:
@@ -700,7 +701,6 @@ def cmd_audit(args):
     Path(args.summary_out).write_text(summary)
     print(summary)
     if verdict["retry_pass"]:
-        # One workflow warning annotation naming every FLAKY test; %0A is an escaped newline.
         names = "%0A".join(r["id"] for r in verdict["retry_pass"])
         print(f"::warning title=FLAKY tests passed only on retry ({len(verdict['retry_pass'])})::{names}")
     return 0 if verdict["verdict"] == "pass" else 1
@@ -708,7 +708,6 @@ def cmd_audit(args):
 
 def source_losses(path, legacy_binary):
     """Read binary-qualified source losses, presence and verified relocations."""
-    platforms = PLATFORMS
     try:
         doc = json.loads(Path(path).read_text())
         if not isinstance(doc, dict):
@@ -717,28 +716,22 @@ def source_losses(path, legacy_binary):
         if not isinstance(source, dict):
             raise PlanError("binary-qualified source losses must be an object")
         legacy = legacy_binary if source is doc else None
-        removed = {p: _test_ids(source["removed"][p], legacy) for p in platforms}
-        new_ignored = {p: _test_ids(source["runnable_to_ignored"][p], legacy) for p in platforms}
+        removed = {p: _test_ids(source["removed"][p], legacy) for p in PLATFORMS}
+        new_ignored = {p: _test_ids(source["runnable_to_ignored"][p], legacy) for p in PLATFORMS}
         presence = source.get("present_tests")
         present = None
         if presence is not None:
             if source is doc:
                 # Old reports may lack native presence or separately lack Linux presence.
-                try:
-                    present = {p: _test_ids(presence[p], legacy) for p in platforms if p != "linux"}
-                except (KeyError, TypeError, PlanError):
-                    pass
-                if present is not None:
-                    try:
-                        present["linux"] = _test_ids(presence["linux"], legacy)
-                    except (KeyError, TypeError, PlanError):
-                        pass
+                with contextlib.suppress(KeyError, TypeError, PlanError):
+                    present = {p: _test_ids(presence[p], legacy) for p in PLATFORMS if p != "linux"}
+                    present["linux"] = _test_ids(presence["linux"], legacy)
             else:
-                present = {p: _test_ids(presence[p]) for p in platforms}
+                present = {p: _test_ids(presence[p]) for p in PLATFORMS}
         moves = doc.get("relocated", {})
-        if not isinstance(moves, dict) or set(moves) - set(platforms):
+        if not isinstance(moves, dict) or set(moves) - set(PLATFORMS):
             raise PlanError("invalid source relocation platforms")
-        relocated = {p: {} for p in platforms}
+        relocated = {p: {} for p in PLATFORMS}
         for platform, rows in moves.items():
             if not isinstance(rows, list):
                 raise PlanError("expected a list of source relocations")
@@ -855,8 +848,7 @@ def cmd_base_diff(args):
     return 1 if missing else 0
 
 
-# The plan and JUnit readers that nextest_required reuses.
-_SELF = argparse.Namespace(load_plan=load_plan, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
+_SELF = argparse.Namespace(load_plan=load_plan, _reported_cases=_reported_cases, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
                            classify=classify, lpt=lpt, audit_worker=audit_worker, load_universe=load_universe,
                            _sha256_file=_sha256_file)
 

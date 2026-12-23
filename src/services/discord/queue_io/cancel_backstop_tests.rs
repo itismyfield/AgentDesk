@@ -14,6 +14,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::discord::health::{HealthRegistry, schedule_pending_queue_drain_after_cancel};
 use crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture;
 use crate::services::provider::CancelToken;
+use crate::services::turn_orchestrator::QueuedCancelTarget;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
 fn queued(message: MessageId) -> Intervention {
@@ -610,7 +611,7 @@ mod waiting_input_cancel {
         }
 
         async fn cancel(&self, target: Option<u64>) -> WaitingCancelReport {
-            let target = target.map(MessageId::new);
+            let target = target.map(|id| QueuedCancelTarget::SingleSelection(MessageId::new(id)));
             let report = self
                 .registry
                 .cancel_waiting_inputs(self.channel, None, target)

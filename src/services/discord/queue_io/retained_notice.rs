@@ -75,29 +75,6 @@ pub async fn enqueue(
     enqueue_notice(pool, provider, channel, body, reason_code, &key).await
 }
 
-/// The one notice a carried turn closed without proof its input ran owes; keyed by that turn, so
-/// a repeat close of the same row posts nothing more.
-pub async fn carried_unverified_closed(
-    pool: &sqlx::PgPool,
-    provider: &str,
-    channel: u64,
-    (turn, nonce): (u64, Option<&str>),
-) -> Result<i64, String> {
-    let stable =
-        serde_json::to_vec(&(provider, channel, turn, nonce)).map_err(|e| e.to_string())?;
-    let key = format!("carried-unverified:{:x}", Sha256::digest(stable));
-    let body = "⚠️ 앞선 요청의 처리 여부를 확인하지 못했습니다. 답을 받지 못했다면 같은 내용을 다시 보내 주세요.";
-    enqueue_notice(
-        pool,
-        provider,
-        channel,
-        body,
-        "carried.unverified_closed",
-        &key,
-    )
-    .await
-}
-
 /// The one retention notice for this hold, keyed by execution and hold ID.
 pub async fn input_hold(
     pool: &sqlx::PgPool,
@@ -144,51 +121,6 @@ pub fn confirm_native_hold_bound(token_hash: &str, id: uuid::Uuid) -> Result<(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.to_string()),
     }
-}
-
-#[cfg(unix)]
-pub fn hold_bound_excerpt(text: &str) -> String {
-    let excerpt: String = text
-        .trim()
-        .chars()
-        .take(40)
-        .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
-        .collect();
-    let excerpt = excerpt.trim().replace("<@", "<\u{200b}@");
-    if excerpt.is_empty() {
-        "본문 없음".into()
-    } else {
-        excerpt
-    }
-}
-
-#[cfg(unix)]
-pub async fn hold_bound(
-    pool: &sqlx::PgPool,
-    provider: &str,
-    channel: u64,
-    message_id: u64,
-    excerpt: &str,
-    waiting_reason: Option<&str>,
-) -> Result<i64, String> {
-    let (kind, reason_code, body) = match waiting_reason {
-        Some(reason) => (
-            "waiting",
-            "hold_bound.waiting",
-            format!(
-                "⏱️ 이 입력(「{excerpt}」)은 3분 넘게 보류 중입니다(사유: {reason}). 상태가 풀리면 전달합니다."
-            ),
-        ),
-        None => (
-            "released",
-            "hold_bound.released",
-            format!(
-                "⏱️ 이 입력(「{excerpt}」)은 앞 턴 기록이 정리되지 않아 3분 넘게 보류됐습니다. 세션이 입력 대기 상태임을 확인하고 남은 턴 기록을 정리한 뒤 전달합니다."
-            ),
-        ),
-    };
-    let key = format!("hold_bound:{channel}:{message_id}:{kind}");
-    enqueue_notice(pool, provider, channel, &body, reason_code, &key).await
 }
 
 #[cfg(unix)]

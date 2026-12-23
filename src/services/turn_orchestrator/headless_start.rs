@@ -99,8 +99,4 @@ impl HeadlessTurnStartError {
     pub fn original_start_deferred() -> Self {
         Self::Internal(ORIGINAL_START_DEFERRED.into())
     }
-
-    pub(crate) fn is_original_start_deferred(&self) -> bool {
-        matches!(self, Self::Internal(message) if message == ORIGINAL_START_DEFERRED)
-    }
 }

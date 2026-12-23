@@ -71,7 +71,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `session_termination_events`           | 180 days                                    | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
 | PG `api_friction_events`                  | 90 days; repeat-pattern detection now counts events in this 90-day window instead of all time | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
 | PG `memento_feedback_turn_stats`          | 90 days (on `stat_date`, a `YYYY-MM-DD` string); the stats feedback totals now cover this 90-day window instead of all time | `DELETE` | `storage.db_retention` | Weekly   |
-| PG `agent_recovery_checkpoint_events`     | 90 days (on `at`, index 0190); kept: each channel's newest 8 events by `seq` (`DEFAULT_READ_EVENT_LIMIT`, what recovery reloads); the channel state row is never deleted | `DELETE` | `storage.db_retention` | Weekly   |
+| PG `agent_recovery_checkpoint_events`     | 90 days (on `at`, index 0190); kept: each channel's newest 8 events by `seq`; the channel state row is never deleted. Nothing writes either table since #10202 | `DELETE` | `storage.db_retention` | Weekly   |
 | PG `api_friction_issues`                  | 365 days on `COALESCE(last_event_at, updated_at, created_at)`, and only once no `api_friction_events` row of the fingerprint is left (the row is the GitHub-issue dedupe record and is not updated after the issue exists); a friction that returns after that files a new issue | `DELETE` | `storage.db_retention` | Weekly   |
 | PG `turn_lifecycle_events`                | 30 days                                     | `DELETE` (on `created_at`)                                   | `storage.db_retention`            | Weekly   |
 | PG `skill_usage`                          | 90 days                                     | `DELETE` (on `used_at`)                                      | `storage.db_retention`            | Weekly   |
@@ -229,7 +229,7 @@ and link it from the tracking issue.
 ```
 # Storage Retention Observation Report — <YYYY-MM-DD>
 
-- Host: <mac-mini | mac-book | ...>
+- Host: <node-a | node-b | ...>
 - Deploy commit: <sha>
 - Initial cleanup commit: <sha>
 - Report window start: <YYYY-MM-DD HH:MM KST>

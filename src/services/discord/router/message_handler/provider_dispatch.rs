@@ -86,7 +86,6 @@ pub(super) struct StreamingTurn<'a> {
     pub native_fast_mode: Option<bool>,
     /// The channel's requested reasoning effort for the provider launch.
     pub effort: Option<&'a str>,
-    pub codex_goals: Option<bool>,
     pub compact_percent: Option<u64>,
     pub compact_lower_bound_tokens: u64,
     pub compact_token_limit: Option<u64>,
@@ -421,11 +420,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         TurnHost::Tmux | TurnHost::StreamJson => {}
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
         // A Herdr turn never falls back to another driver.
-        TurnHost::Herdr(plan) => {
-            return crate::services::tui_o::exact_submission::dispatch(|| {
-                herdr_turn(&turn, plan, sender)
-            });
-        }
+        TurnHost::Herdr(plan) => return herdr_turn(&turn, plan, sender),
         // `execute` brings a returning session back before any driver runs.
         TurnHost::Return(_) => return Err("herdr return: not returned before the turn".into()),
     }
@@ -526,7 +521,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 model: turn.model,
                 effort: turn.effort,
                 fast_mode_enabled: turn.native_fast_mode,
-                goals_enabled: turn.codex_goals,
                 compact_token_limit: turn.compact_token_limit,
                 force_fresh_provider_session: turn.force_fresh,
             },
@@ -680,7 +674,6 @@ mod herdr {
                 model: turn.model,
                 effort: turn.effort,
                 fast_mode: turn.native_fast_mode,
-                goals: turn.codex_goals,
                 compact_token_limit: turn.compact_token_limit,
                 cancel: Some(Arc::clone(&turn.cancel)),
                 bootstrap: plan.bootstrap,
@@ -719,6 +712,7 @@ mod herdr {
             system_prompt: turn.system_prompt.filter(|prompt| !prompt.is_empty()),
             model: turn.model,
             effort: turn.effort,
+            fast_mode: turn.native_fast_mode,
             hook_endpoint: crate::services::claude_tui::hook_server::current_hook_endpoint(),
             cancel: Some(Arc::clone(&turn.cancel)),
         }

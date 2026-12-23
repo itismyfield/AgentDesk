@@ -3,6 +3,7 @@ pub(crate) mod followup;
 pub(crate) mod images;
 pub(crate) mod ingress;
 pub(crate) mod publication;
+mod recommendation;
 pub(crate) mod requester;
 pub(crate) mod runtime;
 pub(crate) mod worker;
@@ -161,7 +162,10 @@ pub(crate) async fn store(
         recipient: ask.recipient(),
     };
     match requests::create_once(pool, &new).await {
-        Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
+        Ok(Stored::Created(id)) => {
+            recommendation::fill(pool, id, &new).await;
+            Ok((id, true, Publication::default()))
+        }
         Ok(Stored::Same(id, publication)) => Ok((id, false, publication)),
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),

@@ -70,7 +70,7 @@ remote shell:
 - The working directory path on the remote host (operator-supplied per
   profile).
 - Codex CLI arguments (model, reasoning effort, readonly flag,
-  compact-token-limit, fast-mode, goals).
+  compact-token-limit, fast-mode).
 - A short-lived correlation id used only for log stitching.
 
 The following are **never** allowed to cross the boundary:

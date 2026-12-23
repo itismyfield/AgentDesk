@@ -28,7 +28,6 @@ class ReplayEvidencePrivacyTest(unittest.TestCase):
 
     def compile(self, body="", *, test=False):
         module, key = (json.dumps(str(self.paths[name])) for name in ("module", "key"))
-        recovery_key = json.dumps(str(ROOT / "src/services/discord/replay_policy/recovery/issuer_key.rs"))
         root_key = json.dumps(str(ROOT / "src/services/dcserver_singleton/issuer_key.rs"))
         source = f"""
 mod domain {{ #[path = {module}] pub(crate) mod replay_evidence; }}
@@ -36,7 +35,6 @@ mod services {{ pub(crate) mod dcserver_singleton {{
     #[path = {root_key}] pub(crate) mod issuer_key;
 }}
 pub(crate) mod discord {{ pub(crate) mod replay_policy {{
-    pub(crate) mod recovery {{ #[path = {recovery_key}] pub(crate) mod issuer_key; }}
     pub(crate) mod live {{
         #[path = {key}] pub(crate) mod issuer_key;
         pub(crate) fn owned() -> (
@@ -175,11 +173,8 @@ class RecoveryEvidencePrivacyTest(ReplayEvidencePrivacyTest):
         self.paths = {
             "module": ROOT / "src/domain/replay_evidence.rs",
             "recovery": ROOT / "src/domain/replay_evidence/recovery.rs",
-            "snapshot": ROOT / "src/domain/replay_evidence/recovery/snapshot.rs",
             "root": ROOT / "src/domain/replay_evidence/recovery/root.rs",
-            "issuer": ROOT / "src/services/replay_evidence/recovery_issuer.rs",
             "root_issuer": ROOT / "src/services/replay_evidence/root_issuer.rs",
-            "key": ROOT / "src/services/discord/replay_policy/recovery/issuer_key.rs",
             "root_key": ROOT / "src/services/dcserver_singleton/issuer_key.rs",
         }
         for path in self.paths.values():
@@ -201,28 +196,11 @@ mod services {{ pub(crate) mod dcserver_singleton {{
 }}
 pub(crate) mod discord {{ pub(crate) mod replay_policy {{
     pub(crate) mod live {{ #[path = {live_key}] pub(crate) mod issuer_key; }}
-    pub(crate) mod recovery {{
-        #[path = {paths['key']}] pub(crate) mod issuer_key;
-        pub(crate) fn observed(root: crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot)
-            -> crate::domain::replay_evidence::recovery::LocalSnapshot {{
-            use crate::domain::replay_evidence::{{SnapshotIdentity, recovery::snapshot::issuer}};
-            issuer::loaded(issuer_key::LoadedSnapshotKey(()), root,
-                SnapshotIdentity {{ replay_receipt_id: Some(7), provider: "codex", channel_id: 2,
-                    user_msg_id: 3, request_owner_user_id: 4, user_text: " raw ",
-                    source_message_ids: &[3, 3, 1], turn_nonce: Some("turn") }},
-                (1, 1, false, false), "instance".into(), "incarnation")
-        }}
-    }}
 }} }} }}
-use domain::replay_evidence::recovery::{{LocalSnapshot, root::OwnedRuntimeRoot}};
-use services::discord::replay_policy::recovery::issuer_key::LoadedSnapshotKey;
+use domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use services::dcserver_singleton::issuer_key::SingletonRootKey;
 fn positive_control(root: OwnedRuntimeRoot) {{
-    let proof = services::discord::replay_policy::recovery::observed(root.clone());
-    assert!(proof.understood());
-    assert_eq!(proof.state().user_text, " raw ");
-    assert_eq!(proof.instance(), "instance");
-    assert_eq!(proof.incarnation(), "incarnation");
+    let _ = root.covers(std::path::Path::new("/"));
 }}
 #[cfg(unix)]
 fn singleton_positive_control(path: std::path::PathBuf, lock: std::sync::Arc<std::fs::File>) {{
@@ -245,18 +223,11 @@ fn singleton_positive_control(path: std::path::PathBuf, lock: std::sync::Arc<std
     def test_sibling_cannot_construct_replay_proofs_or_the_observer_key(self):
         self.assert_compiles()
         cases = {
-            "snapshot_update": 'fn sibling(proof: LocalSnapshot) { let _ = LocalSnapshot { ..proof }; }',
-            "snapshot_root": 'fn sibling(mut proof: LocalSnapshot, root: OwnedRuntimeRoot) { proof._root = root; }',
-            "snapshot_format": 'fn sibling(mut proof: LocalSnapshot) { proof.format = (1, 1, false, false); }',
-            "snapshot_instance": 'fn sibling(mut proof: LocalSnapshot) { proof.instance = "other".into(); }',
-            "snapshot_incarnation": 'fn sibling(mut proof: LocalSnapshot) { proof.incarnation = "other".into(); }',
             "root": 'fn sibling(path: std::path::PathBuf, lock: std::sync::Arc<std::fs::File>) { let _ = OwnedRuntimeRoot { root: path, _lock: lock }; }',
             "root_path": 'fn sibling(mut root: OwnedRuntimeRoot) { root.root = "/other".into(); }',
             "root_lock": 'fn sibling(mut root: OwnedRuntimeRoot, lock: std::sync::Arc<std::fs::File>) { root._lock = lock; }',
-            "loader_key": 'fn sibling() { let _ = LoadedSnapshotKey(()); }',
             "root_key": 'fn sibling() { let _ = SingletonRootKey(()); }',
             "wrong_root_key": 'fn sibling(path: std::path::PathBuf, lock: std::sync::Arc<std::fs::File>) { let _ = domain::replay_evidence::recovery::root::issuer::owned((), path, lock); }',
-            "wrong_loaded_key": 'fn sibling(root: OwnedRuntimeRoot, proof: &LocalSnapshot) { let _ = domain::replay_evidence::recovery::snapshot::issuer::loaded(false, root, proof.state(), (1, 1, false, false), "node".into(), "owner"); }',
         }
         for name, body in cases.items():
             with self.subTest(name=name):
@@ -267,7 +238,7 @@ fn singleton_positive_control(path: std::path::PathBuf, lock: std::sync::Arc<std
 
     def test_replay_authority_has_no_default_clone_or_copy_escape(self):
         self.assert_compiles()
-        for ty in ("LocalSnapshot", "OwnedRuntimeRoot", "LoadedSnapshotKey", "SingletonRootKey"):
+        for ty in ("OwnedRuntimeRoot", "SingletonRootKey"):
             bodies = {
                 "default": f"fn sibling() {{ let _: {ty} = Default::default(); }}",
                 "copy": f"fn need_copy<T: Copy>() {{}} fn sibling() {{ need_copy::<{ty}>(); }}",
@@ -281,17 +252,15 @@ fn singleton_positive_control(path: std::path::PathBuf, lock: std::sync::Arc<std
 
     def test_authority_api_has_no_extra_factory_or_test_constructor(self):
         expected = {"module": Counter(), "recovery": Counter(),
-                    "snapshot": Counter(state=1, understood=1, instance=1, incarnation=1),
-                    "root": Counter(covers=1), "issuer": Counter(loaded=1),
-                    "root_issuer": Counter(owned=1), "key": Counter(), "root_key": Counter()}
-        keys = {"issuer": "LoadedSnapshotKey", "root_issuer": "SingletonRootKey"}
+                    "root": Counter(covers=1),
+                    "root_issuer": Counter(owned=1), "root_key": Counter()}
+        keys = {"root_issuer": "SingletonRootKey"}
         for name, path in self.paths.items():
             tokens = rust_tokens(path.read_text(), extended=True)
             values = [token.value for token in tokens if token.kind != "string"]
-            self.assert_sealed_layout(values, fields=name in {"snapshot", "root"},
-                                      key={"key": "LoadedSnapshotKey", "root_key": "SingletonRootKey"}.get(name),
-                                      modules={"module": ("live", "recovery"), "recovery": ("root", "snapshot"),
-                                               "snapshot": ("issuer",), "root": ("issuer",)}.get(name, ()))
+            self.assert_sealed_layout(values, fields=name == "root",
+                                      key={"root_key": "SingletonRootKey"}.get(name),
+                                      modules={"module": ("live", "recovery"), "recovery": ("root",), "root": ("issuer",)}.get(name, ()))
             public = Counter()
             for i, value in enumerate(values):
                 if value == "fn":

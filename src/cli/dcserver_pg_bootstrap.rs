@@ -284,7 +284,7 @@ pub(crate) async fn initialize_postgres_for_bootstrap(
             config = crate::services::discord_config_audit::audit_and_reconcile_config_with_pool(
                 root, loaded, false, pool,
             )
-            .await?
+            .await
             .config;
         }
         crate::services::settings::startup::startup_reseed_with_warmup_pool(pool, &config).await

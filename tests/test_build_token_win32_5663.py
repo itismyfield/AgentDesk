@@ -99,7 +99,7 @@ class PortableWin32BuildTokenContractTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("build_token_dispatch_test", HELPER.with_name("build_token.py"))
         dispatcher = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(dispatcher)
-        original = {"PATH": r"C:\Program Files\Rust\bin", "HOME": "C:/Users/테스트",
+        original = {"PATH": r"C:\Program Files\Rust\bin", "HOME": "C:/Users/example",
                     "EMPTY": "", "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IDLE_TIMEOUT": "900"}
         command = ["cargo", "arg with space"]
         backend = mock.Mock(return_value=21)

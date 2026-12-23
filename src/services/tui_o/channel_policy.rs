@@ -34,6 +34,7 @@ pub struct BootChannels {
     channels: BTreeSet<u64>,
     bindings: BTreeSet<u64>,
     children: children::ChildEntries,
+    pub(super) child_alarm_clock: Option<tokio::runtime::Handle>,
     init_scope: Arc<OnceLock<Arc<crate::services::session_host::surface_policy::InitScope>>>,
     selected: BTreeSet<u64>,
     agy: agy::AgySelection,
@@ -324,6 +325,7 @@ impl BootChannels {
             agy,
             bindings: agent_bindings(config).map(|(id, ..)| id).collect(),
             children: children::ChildEntries::default(),
+            child_alarm_clock: tokio::runtime::Handle::try_current().ok(),
             init_scope: Arc::default(),
             tui_bindings: crate::services::provider_hosting::tui_binding_ids(config)
                 .flatten()

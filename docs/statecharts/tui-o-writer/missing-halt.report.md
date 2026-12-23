@@ -22,7 +22,7 @@ The checker matches the full violation set for all ten F1 configurations. `NoUnc
 The [before chart](missing-halt-before.chart.mmd) and [fixed chart](missing-halt.chart.mmd) are concise hand-authored projections of the checked transitions, with labels supplied by `missing-halt.view.mjs`; they are not renderer-generated reachability dumps. The optional statechart renderer is unavailable on this lane. The repository's documented plain TLC checker is used:
 
 ```sh
-TLA2TOOLS=/home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/usr/bin/java \
+TLA2TOOLS=/home/example/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/usr/bin/java \
   python3 scripts/ci/statecharts_tlc.py --root <scoped-model-root>
 ```
 
@@ -78,7 +78,7 @@ A claim stays reserved while the host checks the joined actor's ledger, waits fo
 | Queued and restored input | `src/services/discord/router/intake_dispatch/boot_custody.rs:39` checks the writer route before local start. `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:220` and `:1094` recheck readiness when rearming a held front. |
 | Intake worker claim | `src/services/cluster/intake_worker.rs:305` filters discovery. `:352` and `:422` call `src/services/cluster/intake_worker/o_input.rs:6` at preaccept and final acceptance. The route rechecks SQL claim identity, child policy and fresh admission. |
 | Writer claim | `src/services/discord/runtime_bootstrap/o_writer_host.rs:543`, `:861` and `:884` cover gateway boot, execution-owner boot, and refresh. They reach `src/services/tui_o/writer/host/managed_start.rs:5` and `src/services/tui_o/writer/host.rs:224`. |
-| tmux fresh start | `src/services/tui_prompt_dedupe/runtime_binding/codex_policy/fresh_admission.rs:63` observes exact absence or clear. `src/services/codex/absence_launch.rs:359` and `:373` recheck absence and writer ownership at the existing create boundary. |
+| tmux fresh start | `src/services/tui_prompt_dedupe/runtime_binding/codex_policy/fresh_admission.rs:63` observes exact absence or clear. `src/services/codex/absence_launch.rs` rechecks absence and writer ownership at the existing create boundary. |
 | Herdr fresh start | `src/services/turn_host.rs:304`, `:435`, `:491` and `:574` cover preflight, plan, bootstrap eligibility, and the held-front watch. `src/services/codex/herdr_turn.rs:253` rechecks vacancy and writer ownership at the existing launch fence. |
 | Actor exit | `src/services/tui_o/writer/host.rs:781` joins normal exit, closed readiness, ownership-watch closure, and explicit stop. Abnormal join preserves the claim there. `src/services/tui_o/writer/host/restart.rs:25` consumes the joined stop cause. |
 

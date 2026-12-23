@@ -332,9 +332,6 @@ impl Fixture {
                 "claude": {"id": self.channel.to_string(), "prompt_file": "prompt.md"}
             }}]),
         );
-        let restore =
-            crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests;
-        restore(&self.http, &shared, &ProviderKind::Claude).await;
         let mailbox = shared.mailbox(self.channel);
         let (holder, owner) = (self.holder.clone(), UserId::new(100));
         if busy && mailbox.snapshot().await.cancel_token.is_none() {
@@ -342,6 +339,9 @@ impl Fixture {
                 .restore_active_turn(holder, owner, self.holder_message)
                 .await;
         }
+        let restore =
+            crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests;
+        restore(&self.http, &shared, &ProviderKind::Claude).await;
         self.shared = shared;
     }
 

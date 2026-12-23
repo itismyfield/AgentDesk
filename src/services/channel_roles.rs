@@ -156,14 +156,6 @@ pub fn resolve_agent_memory_settings(
     }
 }
 
-pub fn memory_settings_for_role(role_id: &str) -> ResolvedMemorySettings {
-    let config = crate::config::runtime_config_optional();
-    let agent = config
-        .as_ref()
-        .and_then(|config| config.agents.iter().find(|agent| agent.id == role_id));
-    resolve_agent_memory_settings(agent)
-}
-
 pub fn memory_settings_for_binding(
     memory: Option<&ResolvedMemorySettings>,
 ) -> ResolvedMemorySettings {

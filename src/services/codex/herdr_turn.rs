@@ -80,7 +80,6 @@ pub struct CodexHerdrTurn<'a> {
     /// The channel's saved effort; without one the environment's default applies.
     pub effort: Option<&'a str>,
     pub fast_mode: Option<bool>,
-    pub goals: Option<bool>,
     pub compact_token_limit: Option<u64>,
     pub cancel: Option<Arc<CancelToken>>,
     /// The retired canary's bootstrap launch; its old pane must still be vacant under the fence.
@@ -230,7 +229,6 @@ pub fn launch_options(turn: &CodexHerdrTurn<'_>) -> CodexLaunchOptions {
             turn.effort,
             turn.compact_token_limit,
             turn.fast_mode,
-            turn.goals,
             turn.working_dir,
         )
 }
@@ -752,10 +750,7 @@ fn first_prompt(
 use crate::services::provider::herdr_before_start::codex_observed_input as observed_input;
 /// Records where this token's turn began, under settlement only; a second, different start refuses.
 fn record_turn_start(cancel: Option<&CancelToken>, start: HerdrTurnStart) -> Result<(), String> {
-    let state = cancel.filter(|_| {
-        herdr_stop_settlement_available()
-            || crate::services::tui_o::exact_submission::logical_key().is_some()
-    });
+    let state = cancel.filter(|_| herdr_stop_settlement_available());
     match state.and_then(CancelToken::herdr_interrupt_state) {
         Some(state) if !state.record_turn_start(start) => {
             Err("herdr turn: the token already began another turn".into())

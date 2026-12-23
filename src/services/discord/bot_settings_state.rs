@@ -20,16 +20,10 @@ pub struct DiscordBotSettings {
     pub channel_fast_modes: std::collections::HashMap<String, bool>,
     /// channel_id (string) → pending native fast mode reset on the next turn
     pub channel_fast_mode_reset_pending: std::collections::HashSet<String>,
-    /// channel_id (string) → Codex goals feature enabled
-    pub channel_codex_goals: std::collections::HashMap<String, bool>,
-    /// channel_id (string) → pending Codex goals session reset on the next turn
-    pub channel_codex_goals_reset_pending: std::collections::HashSet<String>,
     /// channel_id (string) → pending same-session relaunch of the channel's local Claude TUI
     pub channel_relaunch_pending: std::collections::HashSet<String>,
     /// channel_id (string) → effort level a local Claude TUI launches with
     pub channel_effort_levels: std::collections::HashMap<String, String>,
-    /// channel_id (string) → selected cluster node instance for intake routing
-    pub channel_node_overrides: std::collections::HashMap<String, String>,
     /// Discord user ID of the registered owner (must be configured explicitly)
     pub owner_user_id: Option<u64>,
     /// Additional authorized user IDs (bot settings `allowed_user_ids`)
@@ -53,11 +47,8 @@ impl Default for DiscordBotSettings {
             channel_model_overrides: std::collections::HashMap::new(),
             channel_fast_modes: std::collections::HashMap::new(),
             channel_fast_mode_reset_pending: std::collections::HashSet::new(),
-            channel_codex_goals: std::collections::HashMap::new(),
-            channel_codex_goals_reset_pending: std::collections::HashSet::new(),
             channel_relaunch_pending: std::collections::HashSet::new(),
             channel_effort_levels: std::collections::HashMap::new(),
-            channel_node_overrides: std::collections::HashMap::new(),
             owner_user_id: None,
             allowed_user_ids: Vec::new(),
             allow_all_users: false,

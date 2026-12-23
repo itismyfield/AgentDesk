@@ -29,7 +29,6 @@ pub(in crate::services::discord) use attachments::TEST_DOWNLOADS;
 mod busy_retry;
 mod control;
 mod foreign_row;
-mod goal_lifecycle;
 mod headless_turn;
 #[cfg(all(test, unix))]
 pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
@@ -76,7 +75,6 @@ mod writer_turn;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use watchdog::incident_attach;
 
-use self::goal_lifecycle::*;
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::provider_dispatch::{
@@ -238,7 +236,7 @@ pub(super) use self::attachments::{
     AttachmentDescriptor, LocalAttachmentPreparationPermit, describe_attachments,
     prepare_admitted_local_attachment, prepare_busy_inject_uploads, prepare_portable_attachments,
 };
-pub(super) use self::control::handle_text_command;
+pub(super) use self::control::{handle_refusal_choice, handle_text_command};
 #[cfg(unix)]
 pub(in crate::services::discord) use self::headless_turn::owner_start_session_key;
 #[allow(unused_imports)]
@@ -259,7 +257,7 @@ pub(super) async fn finish_admitted_local(
     request: IntakeRequest,
     preserve_on_cancel: bool,
     queued: (
-        bool,
+        Option<std::time::Instant>,
         Option<crate::services::turn_orchestrator::QueuedRoute>,
         Option<OwnerTurn>,
     ),

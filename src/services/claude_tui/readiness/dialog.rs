@@ -1,15 +1,12 @@
 //! Existing startup actions stay separate from transcript readiness evidence.
 use super::super::input::{self, PromptReadinessKind};
 use super::super::startup_dialog::{
-    ClaudeStartupDialog, StartupDialogPlan, TrustMenu, detect_claude_startup_dialog,
-    plan_startup_dialog_response,
+    ClaudeStartupDialog, MAX_DISMISSALS, SETTLE, StartupDialogPlan, TrustMenu,
+    detect_claude_startup_dialog, plan_startup_dialog_response,
 };
 use crate::services::provider::CancelToken;
 use crate::services::tui_input::submission_tmux::guarded::PaneIdentity;
-use std::time::{Duration, Instant};
-
-const MAX_DISMISSALS: usize = 5;
-const SETTLE: Duration = Duration::from_millis(500);
+use std::time::Instant;
 
 pub(super) struct DialogWait {
     readiness: PromptReadinessKind,

@@ -163,7 +163,7 @@ describe("routine helpers", () => {
         koT,
       ),
     ).toContain("worktree");
-    expect(describeRoutinePurpose(routineFixture({ id: "kids", name: "kidsnote-daily", agent_id: "personal-obiseo" }), koT)).toBe("kidsnote daily");
+    expect(describeRoutinePurpose(routineFixture({ id: "kids", name: "kidsnote-daily", agent_id: "personal-alpha" }), koT)).toBe("kidsnote daily");
   });
 
   it("keeps paused and detached routines neutral and running ones blue", () => {

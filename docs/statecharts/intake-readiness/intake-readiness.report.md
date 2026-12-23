@@ -94,4 +94,4 @@ export JAVA=/opt/homebrew/opt/openjdk/bin/java
   --out /tmp/intake-readiness-current-new
 ```
 
-Proposed/StaleSnapshot/EarlyTxEnd/Chart 각각도 새 output 폴더로 실행한다. StaleSnapshot/EarlyTxEnd만 exit1이 정상이다. 원시 로그는 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7353/sc-b7/{current-r2,proposed-r2,stale-snapshot-r2,early-tx-end-r2,chart-r2}/` 및 `logs/b7-1/statechart/{runs-r2.json,ci-selected.log}`다. r1 실행 후 label 개선용 재실행에서 기존 output 폴더 재사용이 거부되어 exit2였던 시도는 결과에 포함하지 않고 r2 새 폴더로 모두 다시 확인했다.
+Proposed/StaleSnapshot/EarlyTxEnd/Chart 각각도 새 output 폴더로 실행한다. StaleSnapshot/EarlyTxEnd만 exit1이 정상이다. 원시 로그는 `/Users/example/.adk/release/lane-runs/hl-20260925/i7353/sc-b7/{current-r2,proposed-r2,stale-snapshot-r2,early-tx-end-r2,chart-r2}/` 및 `logs/b7-1/statechart/{runs-r2.json,ci-selected.log}`다. r1 실행 후 label 개선용 재실행에서 기존 output 폴더 재사용이 거부되어 exit2였던 시도는 결과에 포함하지 않고 r2 새 폴더로 모두 다시 확인했다.

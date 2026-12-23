@@ -1,0 +1,154 @@
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from nextest_archives import plan_archives
+from nextest_removal import PlanError
+
+
+RECEIPT = "base-failed-tests.json"
+
+
+def failed_ids(problems, cases, row):
+    if row["exit_code"] == 100 and all(p["kind"] in ("nonzero-exit", "failed", "retry-exhausted") for p in problems):
+        return {case["id"] for case in cases if case["outcome"] == "failed"}
+    return set()
+
+
+def reproduced(report, read_cases, wanted, code):
+    cases = list(read_cases(report))
+    if (len(cases) != len(wanted) or {c[0] for c in cases} != wanted
+            or any(outcome not in ("passed", "failed") or attempts != 1 or total is None
+                   for _, outcome, attempts, _, total in cases)):
+        raise PlanError("base JUnit did not execute exactly the failed IDs once")
+    failures = sorted(list(test) for test, outcome, *_ in cases if outcome == "failed")
+    if type(code) is not int or code != (100 if failures else 0):
+        raise PlanError("base exit code does not match its JUnit")
+    return failures
+
+
+def base_identity(ci, plan_path, rid, sha, head, wanted):
+    base = ci.load_plan(plan_path)
+    identity = base["identity"]
+    if ("pr_scope" in base or identity["sha"] != sha or identity["run_id"] != str(rid)
+            or any(identity[k] != head[k] for k in ("scope", "rust", "nextest", "build"))
+            or not wanted <= {tuple(t) for w in base["workers"] for t in w["tests"]}):
+        raise PlanError("CI Main plan does not match the base run, build or failed IDs")
+    return identity
+
+
+def adjudicate(ci, head, base_sha, wdir, meta, problems, cases, row):
+    wanted = failed_ids(problems, cases, row)
+    path = wdir / RECEIPT
+    if not wanted or not path.exists():
+        return
+    try:
+        proof = json.loads(path.read_text())
+        if (not re.fullmatch("[0-9a-f]{40}", base_sha) or proof["base_sha"] != base_sha
+                or proof["head_worker"] != meta or type(proof["base_run_id"]) is not int or proof["base_run_id"] <= 0):
+            raise PlanError("base replay identity mismatch")
+        base_identity(ci, wdir / "base-plan.json", proof["base_run_id"], base_sha, head, wanted)
+        failed = reproduced(wdir / "base-junit.xml", ci._reported_cases, wanted, proof["exit_code"])
+        if proof["tests"] != failed:
+            raise PlanError("base failure list does not match replay JUnit")
+    except (KeyError, TypeError, OSError, ValueError) as exc:
+        problems.append({"worker": row["index"], "kind": "bad-base-evidence", "detail": str(exc)})
+        return
+    row["base_rerun"] = {"base_sha": base_sha, "base_run_id": proof["base_run_id"], "tests": failed}
+    if len(failed) == len(wanted):
+        problems.clear()
+
+
+def summary(rows):
+    return [f"- Base failure (worker {row['index']}): `{' '.join(test)}` · base `{base['base_sha']}` · CI Main run {base['base_run_id']}"
+            for row in rows if (base := row.get("base_rerun")) for test in base["tests"]]
+
+
+def download(repo, sha, temp):
+    endpoint = f"repos/{repo}/actions/workflows/ci-main.yml/runs?branch=main&head_sha={sha}&per_page=20"
+    for run in json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=30))["workflow_runs"]:
+        rid = run["id"]
+        if (run["event"] not in ("push", "workflow_dispatch") or run["head_branch"] != "main"
+                or run["path"] != ".github/workflows/ci-main.yml" or run["head_sha"] != sha
+                or (run["repository"] or {}).get("full_name") != repo
+                or (run["head_repository"] or {}).get("full_name") != repo or type(rid) is not int or rid <= 0):
+            continue
+        folder = temp / str(rid)
+        if subprocess.run(["gh", "run", "download", str(rid), "--repo", repo, "--name", "nextest-plan",
+                           "--dir", str(folder)], timeout=600).returncode == 0:
+            return rid, folder / "plan/plan.json"
+    raise PlanError(f"no downloadable CI Main nextest-plan for base {sha}")
+
+
+def run(index):
+    import nextest_ci as ci
+    from nextest_base_config import base_config
+
+    work = Path(os.environ["RUNNER_TEMP"]).resolve()
+    record = work / "nextest-result"
+    (record / RECEIPT).unlink(missing_ok=True)
+    plan = ci.load_plan(work / "nextest/plan/plan.json")
+    sha = os.environ["BASE_SHA"]
+    ident = plan["identity"]
+    head, parent = subprocess.check_output(["git", "rev-parse", "HEAD", "HEAD^1"], text=True).splitlines()
+    if ("pr_scope" not in plan or head != ident["sha"] or head != os.environ["GITHUB_SHA"] or parent != sha
+            or ident["run_id"] != os.environ["GITHUB_RUN_ID"] or not re.fullmatch("[0-9a-f]{40}", sha)):
+        raise PlanError("PR plan, merge checkout and event base do not agree")
+    if not 0 <= index < len(plan["workers"]):
+        raise PlanError("unplanned PR worker")
+    policy = {(p["binary_id"], p["test"]) for p in plan["retry_policy"]}
+    problems, cases, row = ci.audit_worker(plan, index, record, policy)
+    wanted = failed_ids(problems, cases, row)
+    meta = json.loads((record / "worker.json").read_text())
+    if not wanted or meta["run_attempt"] != os.environ["GITHUB_RUN_ATTEMPT"]:
+        raise PlanError("head does not have a complete, test-only worker failure")
+    with tempfile.TemporaryDirectory(dir=work) as directory:
+        temp = Path(directory)
+        rid, plan_path = download(os.environ["GITHUB_REPOSITORY"], sha, temp)
+        identity = base_identity(ci, plan_path, rid, sha, ident, wanted)
+        archives = plan_archives(identity)
+        if (archives[0] != {"file": "lib-tests.tar.zst", "sha256": identity["archive_sha256"]}
+                or len({a["file"] for a in archives}) != len(archives)):
+            raise PlanError("unexpected base archive list")
+        for archive in archives:
+            if (not re.fullmatch(r"lib-tests(?:-[\w.-]+)?\.tar\.zst", archive["file"])
+                    or ci._sha256_file(plan_path.parent.parent / archive["file"]) != archive["sha256"]):
+                raise PlanError("base archive digest or name mismatch")
+        src = temp / "src"
+        env = {k: v for k, v in os.environ.items() if k != "GH_TOKEN"}
+        subprocess.run(["git", "worktree", "add", "--detach", str(src), sha], env=env, check=True)
+        try:
+            config, _, _ = base_config((src / ".config/nextest.toml").read_text(), wanted)
+            cfg = temp / "replay.toml"
+            cfg.write_text(ci.worker_config(config, wanted, []))
+            output = temp / "results"
+            code = subprocess.run([sys.executable, str(Path(ci.__file__).resolve()), "run-worker", "--plan", str(plan_path),
+                                   "--config", str(cfg), "--record", str(output), "--extract-to", str(temp / "extract")],
+                                  cwd=src, env={**env, "GITHUB_SHA": sha, "GITHUB_WORKSPACE": str(src)}).returncode
+            failed = reproduced(output / "junit.xml", ci._reported_cases, wanted, code)
+            shutil.copyfile(output / "junit.xml", record / "base-junit.xml")
+            shutil.copyfile(plan_path, record / "base-plan.json")
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", str(src)], env=env, check=True)
+        proof = {"base_sha": sha, "base_run_id": rid, "tests": failed, "exit_code": code,
+                 "head_worker": meta}
+        (record / RECEIPT).write_text(json.dumps(proof, sort_keys=True) + "\n")
+        lines = summary([{"index": index, "base_rerun": proof}])
+        for line in lines:
+            print(line)
+        if lines and os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+                out.write("\n".join(lines) + "\n")
+        return 0 if len(failed) == len(wanted) else 100
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(run(int(sys.argv[1])))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Cannot verify base rerun: {exc}")

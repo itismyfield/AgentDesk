@@ -68,11 +68,9 @@ fn shared_with_configured_placeholder() -> Arc<SharedData> {
         },
         RestoredSessionState {
             model_overrides: &[],
-            node_overrides: &[],
             fast_mode_channels: &[],
             fast_mode_reset_entries: &[],
             fast_mode_reset_channels: &[],
-            codex_goals_reset_channels: &[],
         },
     )
 }

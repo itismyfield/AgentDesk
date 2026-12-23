@@ -56,7 +56,7 @@ view는 null로 숨기는 action이 없다. Wait와 같은 표시 안의 receipt
 
 한 front·한 번의 세션 교체·현재 실행의 고정 channel/nonce를 다룬다. 복수 입력 소유권·중복 owner route·machine 입력 분류·전송 불확실성·부팅/FD/DB 원자성은 기존 입력 모델과 Rust 시험의 계약이다. PublishSource는 정상 hook의 opened-first-record·identity 검증과 append-before-publish를 추상화한다. InspectTranscript는 그 뒤 busy consumer가 다시 읽은 첫 record와 turn-state이며 foreign 조건의 in-place rewrite를 별도로 표현한다. 그 producer를 수정하거나 binding 검사 없이 fallback을 허가하지 않는다. 실제 수정은 관측을 우회한 활성 입력 소비자의 source 선택만 바꾼다.
 
-원시 로그: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/busy-source-model/`. `source/`는 실행 모델·cfg·expected snapshot, `source-manifest.json`은 SHA256, `chart-*-r2/`는 교정한 최종 모델의 공식 chart 원문, `results.json`은 config별 실제 규칙/실행수, `raw/<cfg>/{fairness,runN}.out`는 모든 JVM 원문과 exit다. `unchanged-existing-models.json`의86개가 전부 true다. 새 expectation은 expected.tsv에10행 추가했고 기존 행은 바꾸지 않았다.
+원시 로그: `/Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/busy-source-model/`. `source/`는 실행 모델·cfg·expected snapshot, `source-manifest.json`은 SHA256, `chart-*-r2/`는 교정한 최종 모델의 공식 chart 원문, `results.json`은 config별 실제 규칙/실행수, `raw/<cfg>/{fairness,runN}.out`는 모든 JVM 원문과 exit다. `unchanged-existing-models.json`의86개가 전부 true다. 새 expectation은 expected.tsv에10행 추가했고 기존 행은 바꾸지 않았다.
 
 ```sh
 TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar \

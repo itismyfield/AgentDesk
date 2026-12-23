@@ -31,7 +31,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_schema_order.sh" "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_lock.sh" "${DEPLOY_SH%/*}/lib/deploy_rollback.sh"
+    ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_schema_order.sh" "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_lock.sh" "${DEPLOY_SH%/*}/lib/deploy_rollback.sh" "${DEPLOY_SH%/*}/lib/deploy_source.sh"
 }
 
 # shellcheck source=/dev/null
@@ -47,7 +47,7 @@ for fn in _resolve_deploy_peers _deploy_peer_env_prelude _prepare_peer_binary _d
     _schema_order_guard_before_build \
     _doctor_migration_snapshot _classify_schema_peer_failure \
     _pin_cluster_target_to_built_source _run_schema_peers_first \
-    _prepare_release_migrations _finish_cluster_stage _cleanup_on_exit \
+    _prepare_release_source_provenance _prepare_release_migrations _finish_cluster_stage _cleanup_on_exit \
     _preserve_staged_binary_for_recovery _migration_floor_artifact_path \
     _spawn_detached_helper _handle_cleanup_signal; do
     body="$(extract_function "$fn")"
@@ -150,6 +150,10 @@ ssh() {
             printf '%s\n%s\n' "$TMP_ROOT/peer-root" 8791
             ;;
         *"git merge"*)
+            if [ "${CHECK_STAGE:-0}" = 1 ]; then
+                IFS= read -r -t 3 _ <&8 || return 1
+                printf 'peer-sync\n' >&9
+            fi
             bash -c "$remote"
             ;;
         *scripts/deploy-release.sh*)
@@ -157,6 +161,11 @@ ssh() {
             head="$(git -C "$PEER" rev-parse HEAD)"
             pin="$(grep -oE 'AGENTDESK_DEPLOY_TARGET_SHA=[0-9a-f]+' <<<"$remote" || true)"
             echo "peer-deploy head=$head ${pin}" >>"$FAKE_CALLS"
+            if [ "${CHECK_OVERLAP:-0}" = 1 ]; then
+                echo "═══ Deploy Complete ═══"
+                printf 'peer-started\n' >&8
+                IFS= read -r -t 3 _ <&9 || return 1
+            fi
             for version in $(ls "$PEER/migrations/postgres" | sed -E 's/^0*([0-9]+)_.*/\1/'); do
                 grep -qx "$version" "$FAKE_DB" && continue
                 [ "$PEER_APPLIES" != none ] || break
@@ -175,6 +184,12 @@ _probe_peer_deploy_state() {
 }
 # shellcheck disable=SC2329
 health_json_is_ready() { return 0; }
+_release_source_provenance_json() {
+    printf 'collecting\n' >&8
+    IFS= read -r -t 3 _ <&9 || return 1
+    printf '{"staged":true}'
+}
+campaign_ledger_peer_witness() { CAMPAIGN_LEDGER_PEER_ROWS+="$1"$'\n'; }
 # shellcheck disable=SC2329
 _migration_floor_may_advance() { [ "${FLOOR_ADVANCES:-1}" = 1 ]; }
 # shellcheck disable=SC2329
@@ -234,9 +249,20 @@ run_step() {
     reset_fixtures
     (
         load_scenario "$@"
-        local rc=0 guard_rc=0 finish_rc=skipped
+        local rc=0 guard_rc=0 finish_rc=skipped early_complete=0
         _schema_order_guard_before_build >"$TMP_ROOT/guard.out" 2>&1 || guard_rc=$?
+        if [ "${CHECK_OVERLAP:-0}" = 1 ] || [ "${CHECK_STAGE:-0}" = 1 ]; then
+            mkfifo "$TMP_ROOT/started" "$TMP_ROOT/active"
+            exec 8<>"$TMP_ROOT/started" 9<>"$TMP_ROOT/active"
+        fi
+        if [ "${CHECK_STAGE:-0}" = 1 ]; then _prepare_release_source_provenance; fi
         _release_migration_step >"$TMP_ROOT/step.out" 2>&1 || rc=$?
+        if [ "${CHECK_OVERLAP:-0}" = 1 ]; then
+            IFS= read -r -t 3 _ <&8 && echo activation-overlapped >>"$FAKE_CALLS"
+            printf 'local-active\n' >&9
+        fi
+        rm -f "$TMP_ROOT/started" "$TMP_ROOT/active"
+        grep -q "^═══ Cluster Deploy Complete" "$TMP_ROOT/step.out" && early_complete=1
         if [ "$RUN_FINISH" = 1 ] && [ "$rc" = 0 ]; then
             finish_rc=0
             _finish_cluster_stage >>"$TMP_ROOT/step.out" 2>&1 || finish_rc=$?
@@ -246,6 +272,9 @@ run_step() {
             echo "rc=$rc"
             echo "finish_rc=$finish_rc"
             echo "armed=$MIGRATION_FLOOR_ARMED"
+            echo "early_complete=$early_complete"
+            echo "provenance=${RELEASE_SOURCE_PROVENANCE:-}"
+            echo "peer_row=${CAMPAIGN_LEDGER_PEER_ROWS:-}"
             echo "state=$SCHEMA_PEERS_FIRST_STATE"
             echo "peer_first_failed=$SCHEMA_PEERS_FIRST_FAILED"
         } >"$TMP_ROOT/state"
@@ -308,11 +337,14 @@ state_is "rc=1"
 ! leader_migrated || fail_test "$CURRENT_LABEL: an unprovable artifact advanced the schema"
 
 # --- 2. cluster: the peer deploys before this node migrates ---------------------
-run_step "cluster success" RUN_FINISH=1
+run_step "cluster success" RUN_FINISH=1 CHECK_STAGE=1
+state_is 'provenance={"staged":true}'
 state_is "rc=0"
 state_is "finish_rc=0"
 state_is "armed=1"
 state_is "state=completed"
+state_is "early_complete=0"
+grep -q "^═══ Cluster Deploy Complete" "$TMP_ROOT/step.out" || fail_test "$CURRENT_LABEL: missing final cluster marker"
 peer_line="$(first_line_of peer-deploy)"
 leader_line="$(first_line_of leader-migrate)"
 if [ -z "$peer_line" ] || [ -z "$leader_line" ] || [ "$peer_line" -gt "$leader_line" ]; then
@@ -327,23 +359,35 @@ state_is "rc=0"
 state_is "armed=1"
 state_is "state=completed"
 
-# Nothing advances for the binary built here (H1 embeds and the database holds
-# 1-3), but origin/main has moved on to H2 with 0004: the peer still deploys after
-# this node, and builds H1, so it never applies a migration this node lacks.
 run_step "cluster, schema already current" FLOOR_ADVANCES=0 "DB_INIT=1 2 3" RUN_FINISH=1
 state_is "rc=0"
 state_is "finish_rc=0"
 state_is "state="
-peer_line="$(first_line_of peer-deploy)"
-leader_line="$(first_line_of leader-migrate)"
-if [ -z "$peer_line" ] || [ -z "$leader_line" ] || [ "$peer_line" -lt "$leader_line" ]; then
-    fail_test "$CURRENT_LABEL: without a schema change the peer stays after this node; calls: $(tr '\n' '|' <"$FAKE_CALLS")"
-fi
+leader_migrated || fail_test "$CURRENT_LABEL: leader migration check was skipped"
 case "$(grep '^peer-deploy' "$FAKE_CALLS" | head -1)" in
     *"head=$H1 AGENTDESK_DEPLOY_TARGET_SHA=$H1"*) : ;;
     *) fail_test "$CURRENT_LABEL: the peer must build and be pinned to $H1; calls: $(tr '\n' '|' <"$FAKE_CALLS")" ;;
 esac
 ! db_has 4 || fail_test "$CURRENT_LABEL: the peer applied migration 4, which the leader's binary does not embed"
+
+for outcome in success failure; do
+    run_step "unchanged overlap, peer $outcome" FLOOR_ADVANCES=0 "DB_INIT=1 2 3" CHECK_OVERLAP=1 RUN_FINISH=1 CAMPAIGN_LEDGER_PEER_ROWS="" CAMPAIGN_LEDGER_OLD_BOOT=boot-id "PROBE_MARKER=$outcome"
+    state_is "rc=0"
+    state_is "early_complete=0"
+    ! grep -qx '═══ Deploy Complete ═══' "$TMP_ROOT/step.out" || fail_test "$CURRENT_LABEL: peer stdout impersonated leader completion"
+    grep -Fqx '[peer] ═══ Deploy Complete ═══' "$TMP_ROOT/step.out" || fail_test "$CURRENT_LABEL: missing peer log evidence"
+    if [ "$outcome" = success ]; then
+        state_is "finish_rc=0"
+        state_is "peer_row=peer-stub"
+        grep -q "^═══ Cluster Deploy Complete" "$TMP_ROOT/step.out" || fail_test "$CURRENT_LABEL: missing verified cluster marker"
+    else
+        state_is "finish_rc=1"
+        state_is "peer_row="
+        ! grep -q "^═══ Cluster Deploy Complete" "$TMP_ROOT/step.out" || fail_test "$CURRENT_LABEL: failed peer reported cluster success"
+    fi
+    [ "$(calls_count activation-overlapped)" = 1 ] || fail_test "$CURRENT_LABEL: no peer launch during local activation"
+    [ "$(calls_count peer-deploy)" = 1 ] || fail_test "$CURRENT_LABEL: expected exactly one remote launch"
+done
 
 # An external artifact has no source the peer could build, schema change or not.
 run_step "external artifact, schema current" FLOOR_ADVANCES=0 "DB_INIT=1 2 3" RUN_FINISH=1 \
@@ -444,6 +488,41 @@ term_step() {
     [ ! -e "$ADK_REL/bin/agentdesk.deploy.test" ] || fail_test "$label: the staged path was left behind"
 }
 same_as_staged() { cmp -s "$FAKE_BIN" "$1"; }
+parallel_exit_keeps_lock_until_verdict() (
+    reset_fixtures
+    local dir="$TMP_ROOT/parallel-exit" peer_event="" cleanup_event="" rc=0 premature=0
+    mkdir -p "$dir/lock"
+    mkfifo "$dir/events" "$dir/verdict" "$dir/activation"
+    exec 8<>"$dir/events" 9<>"$dir/verdict" 5<>"$dir/activation"
+    (
+        load_scenario FLOOR_ADVANCES=0 "DB_INIT=1 2 3"
+        DEPLOY_MKDIR_LOCK_DIR="$dir/lock"
+        _probe_peer_deploy_state() {
+            echo peer >&8
+            IFS= read -r -t 8 _ <&9 || return 1
+            echo observed >"$dir/peer.done"
+            printf 'success\tdetail\t%s\trepo\ttrue\thealth\t{}\n' "$H1"
+        }
+        _cleanup_owned_pg_tunnel_preflight() {
+            if [ ! -e "$dir/cleaning" ]; then : >"$dir/cleaning"; echo cleaning >&8; fi
+        }
+        _emit_terminal_deploy_marker() { echo exited >&8; }
+        trap '_handle_cleanup_signal 143' TERM
+        _release_migration_step || exit 1
+        IFS= read -r -t 8 _ <&5
+    ) >"$dir/run.log" 2>&1 &
+    local parent=$!
+    IFS= read -r -t 8 peer_event <&8 || true
+    kill -TERM "$parent" || return 1
+    IFS= read -r -t 8 cleanup_event <&8 || true
+    if IFS= read -r -t 1 _ <&8 || [ ! -d "$dir/lock" ]; then premature=1; fi
+    echo release >&9
+    wait "$parent" || rc=$?
+    [ "$peer_event:$cleanup_event:$premature:$rc" = peer:cleaning:0:143 ] &&
+        [ -f "$dir/peer.done" ] && [ ! -d "$dir/lock" ]
+)
+parallel_exit_keeps_lock_until_verdict || fail_test "TERM released the deployment lock before the parallel peer settled"
+
 
 # Leaving "running" after the peer moved the schema: the floor must already be
 # armed, so the binary that boots on the new schema is installed.

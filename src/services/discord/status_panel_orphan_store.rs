@@ -30,7 +30,9 @@ use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
+use crate::services::discord::a2ui::DiscordMessage;
 use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
 use crate::services::discord::runtime_store;
 use crate::services::discord::runtime_store::channel_store_path::{
@@ -78,31 +80,45 @@ impl SubagentSource {
             }
     }
 
-    fn outcome(self) -> Option<&'static str> {
+    fn outcome(mut self, mut fallback: &'static str) -> Option<&'static str> {
         use super::subagent_events::{Event, read_events};
         let mut offset = self.offset;
+        let mut pending = None;
         loop {
             let batch = match read_events(&self.parent, Some(offset), self.launched) {
                 Ok(batch) => batch,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("알 수 없음"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(fallback),
                 Err(_) => return None,
             };
             for event in batch.events {
+                if matches!(&event, Event::Start {agent, tool, resumed: true, ..}
+                    if agent == &self.agent && tool != &self.tool)
+                {
+                    return Some(fallback);
+                }
                 if let Event::End {
                     tool,
                     agent,
                     notice_uuid,
                     success,
+                    waiting,
                     ..
                 } = event
                     && self.matches_end(tool.as_deref(), agent.as_deref(), notice_uuid.is_some())
                 {
+                    if waiting {
+                        self.resumed = false;
+                        fallback = "알 수 없음";
+                        pending = Some(SUBAGENT_WAITING);
+                        continue;
+                    }
                     return Some(if success { "완료" } else { "실패" });
                 }
             }
             if batch.modified.is_some() || batch.next == batch.start {
                 return (chrono::Utc::now() - self.launched >= chrono::Duration::hours(24))
-                    .then_some("알 수 없음");
+                    .then_some(fallback)
+                    .or(pending);
             }
             offset = batch.next;
         }
@@ -443,7 +459,19 @@ impl super::SharedData {
     }
 }
 
-pub const SUBAGENT_RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 진행 중**";
+pub const SUBAGENT_WAITING: &str = "기다리는 중";
+
+pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> DiscordMessage {
+    let color = match status {
+        "진행 중" => 0x3498DB,
+        "완료" => 0x2ECC71,
+        "실패" => 0xE74C3C,
+        _ => 0x95A5A6,
+    };
+    let text = json!({"type": 10, "content": text});
+    let parts = std::iter::once(text).chain(button).collect();
+    DiscordMessage::container(parts, json!({"parse": []})).accent(color)
+}
 
 async fn bot_id(http: &serenity::Http, shared: &super::SharedData) -> Option<serenity::UserId> {
     match shared.http.cached_serenity_ctx.get() {
@@ -465,44 +493,51 @@ async fn reclaim_subagent_card(
     if id.created_at().unix_timestamp() >= boot {
         return false;
     }
-    let msg = match channel.message(http, id).await {
-        Ok(msg) => msg,
+    let raw = match super::http::channel_message_value(http, channel, id).await {
+        Ok(raw) => raw,
         Err(error) => return super::http::is_unknown_message(&error),
     };
-    if bot_id(http, shared).await != Some(msg.author.id) {
+    let bot = bot_id(http, shared).await.map(|id| id.to_string());
+    if bot.as_deref() != raw["author"]["id"].as_str() {
         return false;
     }
-    if msg.content.lines().next() != Some(SUBAGENT_RUNNING_TITLE) {
+    let parts = &raw["components"][0]["components"];
+    let boxed = parts[0]["content"].as_str();
+    let start = if boxed.is_some() { "\n-# " } else { "**" };
+    let text = boxed.or(raw["content"].as_str()).unwrap_or_default();
+    let label = |status| format!("{start}백그라운드 서브에이전트 · {status}");
+    let mut states = ["진행 중", SUBAGENT_WAITING, "완료", "실패"].into_iter();
+    let Some((status, (header, detail))) =
+        states.find_map(|s| Some((s, text.split_once(&label(s))?)))
+    else {
         return true;
-    }
-    if msg
-        .edited_timestamp
-        .unwrap_or(msg.timestamp)
-        .unix_timestamp()
-        >= boot
-    {
-        return false;
-    }
+    };
+    let terminal = matches!(status, "완료" | "실패");
+    let fallback = if terminal { status } else { "알 수 없음" };
     let target = match source {
-        Some(source) => match tokio::task::spawn_blocking(move || source.outcome()).await {
+        Some(source) => match tokio::task::spawn_blocking(move || source.outcome(fallback)).await {
             Ok(Some(status)) => status,
             _ => return false,
         },
-        None => "알 수 없음",
+        None => fallback,
     };
-    match super::gateway::edit_outbound_message_classified(
-        http.clone(),
-        shared.clone(),
-        channel,
-        id,
-        &msg.content.replacen("진행 중", target, 1),
-    )
-    .await
-    {
-        Ok(()) => true,
-        Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_)) => true,
-        Err(_) => false,
+    let closed = target != SUBAGENT_WAITING;
+    if status == target {
+        return closed;
     }
+    let detail = match target {
+        SUBAGENT_WAITING | "알 수 없음" if terminal && boxed.is_some() => String::new(),
+        "실패" => detail.replacen(" · Done ", " · ", 1),
+        _ => detail.to_owned(),
+    };
+    let text = format!("{header}{}{detail}", label(target));
+    let edit = if boxed.is_some() {
+        let body = subagent_message(&text, target, parts.get(1).cloned());
+        super::http::dispatch_channel_edit(http, channel, id, body).await
+    } else {
+        super::http::edit_channel_message(http, channel, id, &text).await
+    };
+    edit.map_or_else(|error| super::http::is_unknown_message(&error), |_| closed)
 }
 
 /// Track a live status card for restart finalization through the orphan store.

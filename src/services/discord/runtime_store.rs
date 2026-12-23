@@ -121,14 +121,6 @@ pub fn discord_turn_view_reconciler_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_turn_view_reconciler"))
 }
 
-/// #3293 verify r1 (finding 3): durable preservation of the full assistant
-/// response + row metadata for every recovery force-clear. Kept OUT of
-/// `discord_restart_reports/` because that store is flushed-and-deleted on
-/// boot; these files are operator-recovery artifacts and are never GC'd.
-pub fn discord_recovery_force_clear_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_recovery_force_clear"))
-}
-
 pub fn discord_pending_queue_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_pending_queue"))
 }
@@ -177,19 +169,6 @@ pub fn discord_status_panel_singletons_root() -> Option<PathBuf> {
 /// #4888: durable per-input busy-notice binding and aggregate retry budget.
 pub fn discord_busy_followup_retries_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_busy_followup_retries"))
-}
-
-/// #3859: durable abandon-request store. A SYNC failure-path site (turn-task
-/// `InflightCleanupGuard` Drop, heartbeat-gap sweeper) that evicts an inflight
-/// row with a live "🔄 처리 중" placeholder cannot drive the async Discord edit
-/// itself, and deleting the row strands the placeholder forever. Instead it
-/// records `(channel_id, placeholder_msg_id, started_at, current_tool_line)`
-/// here — independent of the inflight lifecycle — and deletes the row
-/// immediately (freeing the channel, like the pre-#3859 path). The placeholder
-/// sweeper drains this store and finalizes each placeholder to its terminal
-/// "중단됨" card BY MESSAGE ID. Mirrors `discord_status_panel_orphans`.
-pub fn discord_abandon_requests_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_abandon_requests"))
 }
 
 /// #1332 round-3 codex review P2: per-channel sidecar root for the

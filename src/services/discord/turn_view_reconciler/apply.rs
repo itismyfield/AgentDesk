@@ -356,27 +356,17 @@ impl TurnViewReconciler {
         let Err(error) = result else {
             return TurnViewDelivery::Delivered;
         };
-        macro_rules! log_failure {
-            ($level:expr) => {
-                tracing::event!(
-                    $level,
-                    channel_id = target.channel_id.get(),
-                    message = target.message_id.get(),
-                    target_kind = ?target.kind,
-                    identity = identity.label,
-                    emoji = %emoji,
-                    add,
-                    source,
-                    error = %error,
-                    "turn view reaction apply failed"
-                )
-            };
-        }
-        if source == orphan_sweep::INTAKE_RETENTION_SOURCE && !add && error.is_unknown_channel() {
-            log_failure!(tracing::Level::INFO);
-        } else {
-            log_failure!(tracing::Level::WARN);
-        }
+        tracing::warn!(
+            channel_id = target.channel_id.get(),
+            message = target.message_id.get(),
+            target_kind = ?target.kind,
+            identity = identity.label,
+            emoji = %emoji,
+            add,
+            source,
+            error = %error,
+            "turn view reaction apply failed"
+        );
         TurnViewDelivery::from_reaction_error_status(error.status())
     }
 }
