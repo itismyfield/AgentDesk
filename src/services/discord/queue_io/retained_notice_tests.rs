@@ -84,8 +84,9 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
             Some((200, json!({"id": CHANNEL, "type": 11, "parent_id": "111", "guild_id": "42", "name": "thread"})))
         } else { None }
     })).await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
     let _rest = crate::services::discord::shared_state::test_rest::install(mock.http.clone());
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await.unwrap(), 1);
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, Some(&shared)).await.unwrap(), 1);
     let posted = posts(&pool, CHANNEL).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(posted[0].contains(OPAQUE), "{posted:?}");
@@ -97,7 +98,8 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
     // The same owed entry proven unsent keeps the resend wording.
     let mut known = retained[0].clone();
     known["disposition"] = json!("known_not_sent");
-    super::enqueue(&pool, "claude", CHANNEL + 1, "opaque", &known)
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    super::enqueue(&pool, "claude", CHANNEL + 1, "opaque", &known, Some((&mock.http, until)))
         .await
         .unwrap();
     let posted = posts(&pool, CHANNEL + 1).await;
@@ -112,7 +114,7 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
         owner.tick(11_000)?;
         Ok(())
     }).await.unwrap();
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await.unwrap(), 1);
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, Some(&shared)).await.unwrap(), 1);
     let posted = posts(&pool, CHANNEL).await;
     assert!(posted[1].contains("원문은 보관하지 않으며") && posted[1].contains("원문: 둘째 요청"));
     assert!(!posted[1].contains("confidential") && !posted[1].contains("숨긴 글"));

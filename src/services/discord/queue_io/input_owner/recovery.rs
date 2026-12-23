@@ -18,6 +18,7 @@ pub async fn recover(
         Some(history),
         pool,
         (provider, channel, now),
+        None,
     )
     .await
 }
@@ -28,6 +29,7 @@ pub async fn recover_owner(
     history: Option<Registry>,
     pool: Option<&sqlx::PgPool>,
     (provider, channel, now): (&str, u64, u64),
+    runtime: Option<&crate::services::discord::SharedData>,
 ) -> Result<usize, String> {
     let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
     handle.v2_ensure(path, namespace).await?;
@@ -59,7 +61,7 @@ pub async fn recover_owner(
     }
     // The drain also settles the receipts a removal committed before the restart still owes.
     match pool {
-        Some(pool) => super::notice::drain(pool, handle, provider, channel).await,
+        Some(pool) => super::notice::drain(pool, handle, provider, channel, runtime).await,
         None => Ok(0),
     }
 }

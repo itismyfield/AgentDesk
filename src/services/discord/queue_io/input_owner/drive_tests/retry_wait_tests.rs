@@ -1074,7 +1074,7 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
         let restarted = ChannelMailboxRegistry::default();
         let mailbox = restarted.handle(id);
         let now = test_clock::now(channel).unwrap();
-        recovery::recover_owner(&mailbox, queue, None, None, ("claude", channel, now))
+        recovery::recover_owner(&mailbox, queue, None, None, ("claude", channel, now), None)
             .await
             .unwrap();
         wake(drive(&mailbox));
