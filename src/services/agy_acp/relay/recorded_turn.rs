@@ -725,7 +725,7 @@ impl Scan {
                     }
                     self.setup.request(&action, epoch, expected)?;
                 }
-                Record::Inbound { raw } => self.setup.inbound(&raw)?,
+                Record::Inbound { raw, .. } => self.setup.inbound(&raw)?,
                 Record::Seal | Record::Exit { .. } => self.ended = true,
                 _ => {}
             }
@@ -1132,7 +1132,7 @@ impl Driver<'_> {
         };
         self.cancelling |= entry.record.cancels(self.session.as_deref());
         match entry.record {
-            Record::Inbound { raw } => {
+            Record::Inbound { raw, .. } => {
                 let inbound = rpc::parse(&raw);
                 if let Some(Inbound::Request { id, method, params }) = &inbound {
                     self.reply(entry.span.start, id, method, params).await?;
@@ -2427,7 +2427,7 @@ for line in sys.stdin:
                 tokio::task::yield_now().await;
             };
             loop {
-                if let Record::Inbound {raw} = next_record().await
+                if let Record::Inbound {raw, ..} = next_record().await
                     && String::from_utf8_lossy(&raw).contains("in_progress") {
                     break;
                 }
@@ -2772,7 +2772,7 @@ for frame in s.makefile("rb"):
             let mut prefix = Prefix::open(source.0,source.1).unwrap();
             'offline: loop {
                 while let Some(entry) = prefix.next_until(end).unwrap() {
-                    if let Record::Inbound {raw} = entry.record
+                    if let Record::Inbound { raw, .. } = entry.record
                         && let Some(Inbound::Response {id,..}) = rpc::parse(&raw)
                         && id == steering {break 'offline;}
                 }
