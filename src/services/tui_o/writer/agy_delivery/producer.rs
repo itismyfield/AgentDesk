@@ -805,19 +805,7 @@ pub async fn footer_quota(
     model: Option<&str>,
     now: DateTime<Utc>,
 ) -> Option<Quota> {
-    if !overlay.is_default() {
-        return None;
-    }
-    default_footer_quota(pool, channel, model, now).await
-}
-
-pub(super) async fn default_footer_quota(
-    pool: &PgPool,
-    channel: u64,
-    model: Option<&str>,
-    now: DateTime<Utc>,
-) -> Option<Quota> {
-    if !usage_footer::enabled(Some(pool), channel).await {
+    if !overlay.is_default() || !usage_footer::enabled(Some(pool), channel).await {
         return None;
     }
     crate::services::turn_summary_line::quota::antigravity::for_prompt(

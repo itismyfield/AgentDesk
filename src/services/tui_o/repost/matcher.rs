@@ -2,13 +2,12 @@
 //! nonce, then an exact payload match nobody else may claim. Anything unclear is never absence.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
 
 use super::evidence::{EvidenceScope, MATCHER_VERSION};
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
 use crate::services::tui_o::repost::identity::marker;
 use crate::services::tui_o::repost::o_piece_delivery::{PieceKey, Receipt, ReceiptMethod};
-use crate::services::tui_o::repost::send::{RepostEnvelope, RepostIds};
+use crate::services::tui_o::repost::send::{REPOST_NOTE, RepostIds};
 
 /// A message as Discord returned it. `nonce` is only what came back, never what was sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,24 +156,9 @@ fn carries(footer: &str, marker: &str) -> bool {
         .is_some_and(|rest| rest.ends_with(' '))
 }
 
-/// The note a re-post footer starts with, read from the envelope that writes it.
-fn repost_note() -> Option<&'static str> {
-    static NOTE: LazyLock<Option<String>> = LazyLock::new(|| {
-        let ids = RepostIds::for_piece("m")?;
-        let message = RepostEnvelope::additional(1, String::new(), ids).message();
-        let body = serde_json::to_value(message).ok()?;
-        let footer = body["embeds"][0]["footer"]["text"].as_str()?;
-        footer.strip_suffix(" m").map(str::to_owned)
-    });
-    NOTE.as_deref()
-}
-
-/// Whether a footer is the re-post note or a cut-off start of it; unknown note: any footer.
 fn noted(footer: &str) -> bool {
     let footer = footer.trim();
-    repost_note().is_none_or(|note| {
-        footer.starts_with(note) || (!footer.is_empty() && note.starts_with(footer))
-    })
+    footer.starts_with(REPOST_NOTE) || (!footer.is_empty() && REPOST_NOTE.starts_with(footer))
 }
 
 /// `Some(true)` when the footer carries a well-formed marker of `channel`, `Some(false)` when it

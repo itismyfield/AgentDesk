@@ -53,9 +53,9 @@ fn discord_body(body: &str) -> String {
             label.push_str("파일");
         }
         if let Some((_, fragment)) = uri.split_once('#')
-            && let Some(line) = fragment.strip_prefix('L')
-            && !line.is_empty()
-            && line.bytes().all(|ch| ch.is_ascii_digit())
+            && let Some(position) = fragment.strip_prefix('L')
+            && let Some(line) = position.split(['-', 'C']).next()
+            && !line.is_empty() && line.bytes().all(|ch| ch.is_ascii_digit())
         {
             label.push(':');
             label.push_str(line);

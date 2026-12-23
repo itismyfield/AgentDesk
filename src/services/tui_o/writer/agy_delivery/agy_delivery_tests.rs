@@ -1595,7 +1595,7 @@ async fn recorded_recovery_waits_for_the_live_controller_and_replies_to_its_pend
 #[tokio::test]
 async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quota_pg() {
     use crate::services::discord::runtime_store::usage_footer;
-    use crate::services::turn_summary_line::{assert_completed_footer, quota::antigravity};
+    use crate::services::turn_summary_line::assert_completed_footer;
     use chrono::{Duration, Local, Utc};
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -1603,12 +1603,28 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
         usage_pool: Some(db.connect_and_migrate().await),
         ..Default::default()
     };
-    for (default_usage_profile, enabled) in [(true, true), (true, false), (false, true)] {
+    let pool = effects.usage_pool.as_ref().unwrap();
+    for (default_usage_profile, enabled, profile, age, expected) in [
+        (true, true, "named", 1, false),
+        (true, true, "default", 1, true),
+        (true, false, "default", 1, false),
+        (false, true, "default", 1, false),
+        (true, true, "default", 16, false),
+        (true, true, "default", -5, false),
+    ] {
         let now = Utc::now();
-        let buckets = [serde_json::json!({"name":"5h Gemini","limit":100,"used":31,
-            "reset":(now + Duration::hours(2)).timestamp()})];
-        antigravity::publish(Some("default"), Some(&buckets), now);
-        usage_footer::update(effects.usage_pool.as_ref(), 7, Some(enabled)).await.unwrap();
+        let reset = (now + Duration::hours(2)).timestamp();
+        let data = serde_json::json!({"buckets":[
+            {"name":"5h Gemini","limit":100,"used":31,"reset":reset},
+            {"name":"7d Gemini","limit":100,"used":42,"reset":reset},
+            {"name":"5h Claude·GPT","limit":100,"used":93,"reset":reset}
+        ]});
+        sqlx::query("INSERT INTO rate_limit_cache(provider, profile_id, data, fetched_at)
+                     VALUES ('antigravity', $1, $2, $3) ON CONFLICT (provider,profile_id)
+                     DO UPDATE SET data=EXCLUDED.data, fetched_at=EXCLUDED.fetched_at")
+            .bind(profile).bind(data.to_string()).bind((now - Duration::minutes(age)).timestamp())
+            .execute(pool).await.unwrap();
+        usage_footer::update(Some(pool), 7, Some(enabled)).await.unwrap();
         let started = now - Duration::minutes(8);
         let source = TranscriptSource {
             session_key: "fixture".into(),
@@ -1628,7 +1644,22 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
         assert_completed_footer(&footer);
         assert!(footer.starts_with("-# ⏱️ 8분"), "{footer}");
         assert!(footer.contains(" · Gemini (high) · 📦 37%"), "{footer}");
-        assert_eq!(footer.contains("\n-# 5h 31%"), default_usage_profile && enabled, "{footer}");
+        assert_eq!(footer.lines().count(), if expected { 2 } else { 1 }, "{footer}");
+        if expected {
+            assert!(footer.contains("\n-# 5h 31% · 7d 42% ("), "{footer}");
+        }
+    }
+    let archived: chrono::DateTime<Utc> = "2024-01-01T15:00:04Z".parse().unwrap();
+    let data = serde_json::json!({"buckets":[{"name":"5h Gemini","limit":100,"used":31,
+        "reset":(archived + Duration::hours(2)).timestamp()}]});
+    for (offset, valid) in [(-60, true), (0, false), (1, false)] {
+        sqlx::query("UPDATE rate_limit_cache SET fetched_at=$1, data=$2
+                     WHERE provider='antigravity' AND profile_id='default'")
+            .bind(archived.timestamp() + offset).bind(data.to_string()).execute(pool).await.unwrap();
+        let quota = crate::services::turn_summary_line::quota::antigravity::for_recorded_prompt(
+            pool, Some("gemini-demo-high"), archived,
+        ).await;
+        assert_eq!(quota.is_some(), valid);
     }
     db.drop().await;
 }
@@ -2061,8 +2092,8 @@ async fn no_reply_only_turn_posts_only_its_footer() {
         (" no_reply\nNO_REPLY\n", None),
         ("NO_REPLY 이유", Some("NO_REPLY 이유")),
         (
-            "[설계](file:///tmp/design.md), [코드](file:///tmp/a(b).rs#L8) · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`",
-            Some("`설계`, `코드:8` · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`"),
+            "[설계](file:///tmp/design.md), [코드](file:///tmp/a(b).rs#L8) · [범위](file:///tmp/r.rs#L9-L12) · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`",
+            Some("`설계`, `코드:8` · `범위:9` · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`"),
         ),
     ] {
         let root = tempfile::tempdir_in("/tmp").unwrap();

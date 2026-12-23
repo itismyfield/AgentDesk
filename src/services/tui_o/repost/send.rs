@@ -7,16 +7,19 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
-use serenity::{CreateEmbed, CreateEmbedFooter, CreateMessage};
+use serenity::CreateMessage;
 use sha2::{Digest, Sha256};
 
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 
 /// Discord rejects a longer nonce.
 const NONCE_LEN: usize = 25;
-/// Discord's embed footer limit, which the note and marker share.
-const FOOTER_MAX_CHARS: usize = 2048;
-const REPOST_NOTE: &str = "재확인 후 추가 전달";
+const MAX_NOTE_CHARS: usize = 2048;
+pub const REPOST_NOTE: &str = "재확인 후 추가 전달";
+
+#[path = "component_marker.rs"]
+mod component_marker;
+pub use component_marker::observed as component_footer;
 
 /// The identifiers every send of one piece carries: the full marker, and a nonce derived from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +32,7 @@ impl RepostIds {
     /// `None` when the marker cannot travel intact; there is no re-post without one.
     pub fn for_piece(marker: &str) -> Option<Self> {
         let footer_chars = REPOST_NOTE.chars().count() + 1 + marker.chars().count();
-        if marker.trim().is_empty() || footer_chars > FOOTER_MAX_CHARS {
+        if marker.trim().is_empty() || footer_chars > MAX_NOTE_CHARS {
             return None;
         }
         let mut nonce = String::from("r");
@@ -94,7 +97,6 @@ impl RepostEnvelope {
         Self::additional(channel, content, ids)
     }
 
-    /// A re-post: the same content and nonce, with the note and marker in an embed footer.
     pub(crate) fn additional(channel: u64, content: String, ids: RepostIds) -> Self {
         Self {
             additional: true,
@@ -110,6 +112,7 @@ impl RepostEnvelope {
         let nonce = serenity::model::channel::Nonce::String(self.ids.nonce.clone());
         let message = CreateMessage::new()
             .content(self.content.clone())
+            .flags(crate::services::discord_http::NO_LINK_PREVIEWS)
             .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions())
             .nonce(nonce)
             .enforce_nonce(true);
@@ -123,11 +126,11 @@ impl RepostEnvelope {
             ),
             None => message,
         };
-        if !self.additional {
-            return message;
+        if self.additional {
+            message.components(component_marker::rows(&self.ids))
+        } else {
+            message
         }
-        let footer = format!("{REPOST_NOTE} {}", self.ids.marker);
-        message.embed(CreateEmbed::new().footer(CreateEmbedFooter::new(footer)))
     }
 
     #[cfg(any(test, feature = "test-support"))]

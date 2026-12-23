@@ -212,13 +212,15 @@ pub async fn recover_custody(
                         })
                         .zip(prompt.terminal_at)
                         .filter(|(started, ended)| started <= ended);
-                    let quota = match (times, projection.usage_pool()) {
-                        (Some((_, ended)), Some(pool)) if source.is_some_and(|s| s.default_usage_profile) => {
-                            super::producer::default_footer_quota(
-                                pool, channel, prompt.output.model.as_ref().map(|model| model.id.as_str()), ended,
-                            ).await
-                        }
-                        _ => None,
+                    let quota = if let (Some((_, ended)), Some(pool)) = (times, projection.usage_pool())
+                        && source.is_some_and(|source| source.default_usage_profile)
+                        && crate::services::discord::runtime_store::usage_footer::enabled(Some(pool), channel).await
+                    {
+                        crate::services::turn_summary_line::quota::antigravity::for_recorded_prompt(
+                            pool, prompt.output.model.as_ref().map(|model| model.id.as_str()), ended,
+                        ).await
+                    } else {
+                        None
                     };
                     let members = projection
                         .steering_members(key, execution)

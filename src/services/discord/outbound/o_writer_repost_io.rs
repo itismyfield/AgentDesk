@@ -151,8 +151,8 @@ struct Posted {
     author: Author,
     #[serde(default)]
     content: String,
-    #[serde(default)]
-    embeds: Vec<Embed>,
+    #[serde(flatten)]
+    evidence: MessageEvidence,
 }
 
 #[derive(serde::Deserialize)]
@@ -173,6 +173,38 @@ struct Footer {
     text: String,
 }
 
+#[derive(serde::Deserialize)]
+struct MessageEvidence {
+    #[serde(default)]
+    embeds: Vec<Embed>,
+    #[serde(default)]
+    components: serde_json::Value,
+    #[serde(default)]
+    nonce: Option<serde_json::Value>,
+}
+
+impl MessageEvidence {
+    fn markers(self, history: bool) -> (usize, Vec<String>, Option<String>) {
+        let nonce = self.nonce.and_then(|nonce| match nonce {
+            serde_json::Value::String(text) => Some(text),
+            serde_json::Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        });
+        if let Some(proof) = crate::services::tui_o::repost::send::component_footer(&self.components, nonce.as_deref()) {
+            return (0, vec![proof], nonce);
+        }
+        let mut count = 0;
+        let mut footers = Vec::new();
+        for embed in self.embeds {
+            if !history || embed.kind.as_deref().is_none_or(|kind| kind == "rich") {
+                count += 1;
+                footers.extend(embed.footer.map(|f| f.text));
+            }
+        }
+        (count, footers, nonce)
+    }
+}
+
 async fn settle(response: reqwest::Response) -> WireOutcome {
     let status = response.status();
     if status.is_success() {
@@ -181,11 +213,7 @@ async fn settle(response: reqwest::Response) -> WireOutcome {
                 id: posted.id.get(),
                 author_id: posted.author.id.get(),
                 content: posted.content,
-                footers: posted
-                    .embeds
-                    .into_iter()
-                    .filter_map(|embed| Some(embed.footer?.text))
-                    .collect(),
+                footers: posted.evidence.markers(false).1,
             }),
             Err(error) => WireOutcome::Uncertain(format!("unreadable success body: {error}")),
         };
@@ -324,36 +352,22 @@ struct Seen {
     author: Author,
     #[serde(default)]
     content: String,
-    #[serde(default)]
-    embeds: Vec<Embed>,
-    #[serde(default)]
-    nonce: Option<serde_json::Value>,
+    #[serde(flatten)]
+    evidence: MessageEvidence,
 }
 
 impl Seen {
     fn observed(self) -> ObservedMessage {
         // A sent embed stays counted even when its footer is gone, so the loss stays visible.
-        let rich: Vec<Embed> = self
-            .embeds
-            .into_iter()
-            .filter(|embed| embed.kind.as_deref().is_none_or(|kind| kind == "rich"))
-            .collect();
+        let (rich_embeds, footers, nonce) = self.evidence.markers(true);
         ObservedMessage {
             id: self.id.get(),
             channel_id: self.channel_id.get(),
             author_id: self.author.id.get(),
             content: self.content,
-            rich_embeds: rich.len(),
-            footers: rich
-                .into_iter()
-                .filter_map(|embed| Some(embed.footer?.text))
-                .collect(),
-            // Discord sends a nonce as a string or a number; an absent one stays absent.
-            nonce: self.nonce.and_then(|nonce| match nonce {
-                serde_json::Value::String(text) => Some(text),
-                serde_json::Value::Number(number) => Some(number.to_string()),
-                _ => None,
-            }),
+            rich_embeds,
+            footers,
+            nonce,
         }
     }
 }
