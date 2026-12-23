@@ -219,6 +219,70 @@ async fn archive_boot_retires_posted_source_after_replaying_a_retired_rendered_q
     }
 }
 
+fn async_message(id: &str, delivery: Option<&str>) -> Vec<u8> {
+    let mut item = serde_json::json!({"type":"AgentMessage", "id":id, "phase":"final_answer",
+        "content":[{"type":"Text", "text":"sent through the async tool"}]});
+    if let Some(delivery) = delivery {
+        item["delivery"] = delivery.into();
+    }
+    [
+        serde_json::json!({"type":"response_item", "payload":{"type":"function_call",
+            "id":"fc_async", "name":"send_message_to_user_async", "call_id":id,
+            "arguments":"{\"message\":\"sent through the async tool\"}"}}),
+        serde_json::json!({"type":"event_msg", "payload":{"type":"item_completed",
+            "turn_id":"t1", "item":item}}),
+        serde_json::json!({"type":"token_usage_record", "payload":{"turn_id":"t1"}}),
+        serde_json::json!({"type":"response_item", "payload":{"type":"function_call_output",
+            "id":"fco_async", "call_id":id, "output":"{\"accepted\":true}"}}),
+    ]
+    .into_iter()
+    .flat_map(codex_line)
+    .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn async_message_without_a_mirror_lets_a_restarted_writer_rest() {
+    for (id, delivery, unsealed) in [
+        ("call_async", Some("async"), false),
+        ("call_async", None, true),
+        ("msg_async", Some("async"), true),
+    ] {
+        let (h, _, _, bindings) = fixture(&async_message(id, delivery));
+        let mut writer = h.writer();
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+        let mut owed = VecDeque::new();
+        sources(bindings.clone(), false, false)
+            .resume(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        assert_eq!(deriver.has_unsealed(), unsealed, "{id} {delivery:?}");
+        drop((writer, deriver, owed));
+
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        let windows = || {
+            let log = std::fs::read_to_string(log.path()).unwrap();
+            let lines = log
+                .lines()
+                .filter(|line| line.contains("writer idle observations"));
+            lines.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let window = (61_000 / POLL_INTERVAL.as_millis()) as u32;
+        let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings);
+        polls(window).await;
+        let booted = windows().len();
+        polls(2 * window).await;
+        halt(stop, task).await;
+        let later = windows().split_off(booted);
+        assert_eq!(!later.is_empty(), unsealed, "{id} {delivery:?}: {later:?}");
+        assert!(h.port.posts().is_empty(), "an old message must not post");
+        assert!(h.alarms.taken().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn restored_retired_sources_wait_for_a_proven_growing_prefix_in_both_reader_policies() {
     let initial = codex_body("before", "already captured");
