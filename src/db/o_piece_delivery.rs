@@ -488,6 +488,28 @@ pub async fn record_receipt(
     Ok(outcome)
 }
 
+pub(super) async fn tick_keys(
+    pool: &PgPool,
+    channel_id: u64,
+) -> Result<Vec<(PieceKey, bool)>, LedgerError> {
+    let sql = format!(
+        "SELECT {KEY_COLUMNS}, (r.channel_id IS NULL OR a.channel_id IS NOT NULL) AS needs_tick \
+         FROM o_piece_delivery d \
+         LEFT JOIN (SELECT DISTINCT {KEY_COLUMNS} FROM o_piece_receipts WHERE channel_id=$1) r \
+            USING ({KEY_COLUMNS}) \
+         LEFT JOIN (SELECT DISTINCT {KEY_COLUMNS} FROM o_piece_attempts WHERE channel_id=$1 AND result IS NULL) a \
+            USING ({KEY_COLUMNS}) \
+         WHERE d.channel_id=$1"
+    );
+    let rows = sqlx::query(AssertSqlSafe(sql))
+        .bind(channel_id.to_string())
+        .fetch_all(pool)
+        .await?;
+    rows.iter()
+        .map(|row| Ok((PieceKey::read(row)?, row.try_get("needs_tick")?)))
+        .collect()
+}
+
 /// Distinct channels with any unreceipted admitted piece or open attempt slot.
 pub async fn active_channels(pool: &PgPool) -> Result<BTreeSet<u64>, LedgerError> {
     let sql = "SELECT DISTINCT d.channel_id \

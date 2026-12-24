@@ -936,6 +936,8 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
         let (status, body) = get(&app, &format!("/agents/{agent}/turn")).await;
         presence.push((status.as_u16(), body["turn_presence"]["activity"].clone()));
         drop(confirmation);
+        drop(app);
+        rig.close().await;
     }
     assert_eq!(
         observed,
