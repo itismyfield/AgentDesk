@@ -78,7 +78,8 @@ fn wait_for_answer(args: AskExternalArgs) -> Result<Outcome, String> {
         let seen = match post_local(&base, &path, &body, read) {
             Ok((200, call)) => {
                 if body["request_id"] != call["request_id"] {
-                    eprintln!("joined open request_id={}", call["request_id"]);
+                    let joined = call["request_id"].as_str().unwrap_or_default();
+                    eprintln!("joined open request_id={joined}");
                 }
                 body = json!({"request_id": call["request_id"]});
                 Ok(call)
