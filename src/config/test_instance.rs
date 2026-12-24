@@ -289,7 +289,6 @@ fn load_instance_declaration(
     let config = if standby {
         if manifest["profile"]["name"] != "agy-acp"
             || manifest["profile"]["features"]["preferred_node"] != "test-home"
-            || manifest["profile"]["features"]["capacity_aware"] != true
             || config["cluster"]["enabled"] != true
             || config["cluster"]["nodes"]
                 .as_object()

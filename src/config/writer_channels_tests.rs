@@ -4,22 +4,32 @@ const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42'
 
 #[test]
 fn agent_channel_binding_preserves_yaml_contract() {
-    use crate::config::AgentChannel;
+    use crate::config::{AgentChannelConfig, AgentChannels};
 
-    let scalar_yaml = "' review '";
-    let scalar: AgentChannel = serde_yaml::from_str(scalar_yaml).unwrap();
+    let targets: AgentChannels =
+        serde_yaml::from_str("qwen: 원창-qw\ncodex: ' 42 '\nclaude: {id: '43'}").unwrap();
+    let saved = serde_yaml::to_string(&targets).unwrap();
     assert_eq!(
-        serde_yaml::to_value(&scalar).unwrap(),
-        serde_yaml::from_str::<serde_yaml::Value>(scalar_yaml).unwrap()
+        serde_yaml::from_str::<AgentChannels>(&saved).unwrap(),
+        targets
     );
-    assert_eq!(scalar.target().as_deref(), Some("review"));
-    assert_eq!(scalar.channel_id(), None);
-    assert_eq!(scalar.aliases(), ["review"]);
-    assert_eq!(scalar.runtime_mode_raw(), None);
+    let named = targets.get("qwen").unwrap();
+    assert_eq!(named.target().as_deref(), Some("원창-qw"));
+    assert_eq!(named.channel_id(), None);
+    assert_eq!(named.aliases(), ["원창-qw"]);
+    assert_eq!(named.runtime_mode_raw(), None);
+    assert!(named.thread_inherit);
+    let numeric = targets.get("codex").unwrap();
+    assert_eq!(numeric.channel_id().as_deref(), Some("42"));
+    assert_eq!(numeric.channel_name(), None);
+    assert_eq!(
+        targets.get("claude").unwrap().channel_id().as_deref(),
+        Some("43")
+    );
 
     let detailed_yaml = "id: ' 42 '\nname: review\naliases: [' review ', ' triage ', ' ']\n\
                          runtime: ' tui '";
-    let detailed: AgentChannel = serde_yaml::from_str(detailed_yaml).unwrap();
+    let detailed: AgentChannelConfig = serde_yaml::from_str(detailed_yaml).unwrap();
     assert_eq!(
         serde_yaml::to_value(&detailed).unwrap(),
         serde_yaml::from_str::<serde_yaml::Value>(detailed_yaml).unwrap()

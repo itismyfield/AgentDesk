@@ -1,6 +1,8 @@
 <!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 # Discord 테스트 채널 E2E 상시 실행 설계
 
+<!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs -->
+
 기준 main: `79bebdd4eaa29b289bf88412825baa7d70a6ac77` (2026-11-13).
 정본 입력은 #8120 본문·댓글의 레인 사본 `issue-and-comments.md`, 11-13 13:5x 브리프와
 14:3x 코디네이터 결정(controlled ingress·수용 자동화·실측 전 off·알림만)이다.

@@ -1,6 +1,6 @@
 //! Resolve policy inheritance without changing the channel used for ownership/delivery.
 use super::*;
-use crate::services::cluster::{agent_execution_node, execution_capacity};
+use crate::services::cluster::agent_execution_node;
 
 const POLICY_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -20,10 +20,9 @@ pub(super) async fn resolve(
         return Ok(id);
     }
     // Preserve legacy unbound-channel behavior when there is no placement policy to inherit.
-    if !execution_capacity::automatic_enabled()
-        && !agent_execution_node::has_channel_policy(pool)
-            .await
-            .map_err(|error| IntakeBlockedReason::postgres("channel policy lookup", error))?
+    if !agent_execution_node::has_channel_policy(pool)
+        .await
+        .map_err(|error| IntakeBlockedReason::postgres("channel policy lookup", error))?
     {
         return Ok(id);
     }

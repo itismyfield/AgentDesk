@@ -5,7 +5,7 @@ use poise::serenity_prelude::ChannelId;
 
 use super::DispatchProfile;
 use super::settings::PeerAgentInfo;
-use crate::config::{AgentChannel, AgentChannelConfig, AgentChannels, AgentDef, Config};
+use crate::config::{AgentChannelConfig, AgentChannels, AgentDef, Config};
 use crate::services::agent_identity::{identity_from_parts, identity_label};
 use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
@@ -92,15 +92,15 @@ pub fn ensure_agent_setup_config(
     AgentSetupConfigMutation::Created
 }
 
-fn agent_channel_for_setup(input: &AgentSetupConfigInput) -> Option<AgentChannel> {
+fn agent_channel_for_setup(input: &AgentSetupConfigInput) -> Option<AgentChannelConfig> {
     ProviderKind::from_str(&input.provider)?;
-    Some(AgentChannel::Detailed(Box::new(AgentChannelConfig {
+    Some(AgentChannelConfig {
         id: Some(input.channel_id.clone()),
         prompt_file: Some(input.prompt_file.clone()),
         workspace: Some(input.workspace.clone()),
         provider: Some(input.provider.clone()),
         ..AgentChannelConfig::default()
-    })))
+    })
 }
 
 fn agent_setup_config_matches(agent: &AgentDef, input: &AgentSetupConfigInput) -> bool {
@@ -157,14 +157,13 @@ pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&s
         return true;
     };
     find_channel_binding(&config, channel_id, channel_name)
-        .map(|(_, _, channel)| match channel {
-            AgentChannel::Detailed(channel) => channel.thread_inherit,
-            AgentChannel::Legacy(_) => true,
-        })
-        .unwrap_or(true)
+        .is_none_or(|(_, _, channel)| channel.thread_inherit)
 }
 
-fn effective_channel_provider(provider_key: &str, channel: &AgentChannel) -> Option<ProviderKind> {
+fn effective_channel_provider(
+    provider_key: &str,
+    channel: &AgentChannelConfig,
+) -> Option<ProviderKind> {
     let raw = channel
         .provider()
         .unwrap_or_else(|| provider_key.to_string());

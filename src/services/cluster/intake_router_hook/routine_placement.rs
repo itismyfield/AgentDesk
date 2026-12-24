@@ -56,7 +56,7 @@ pub(super) async fn resolve_channel(
         attachments: false,
         message: None,
     };
-    Ok(match resolve_target(pool, &ctx, !new_thread, &[]).await {
+    Ok(match resolve_target(pool, &ctx, !new_thread).await {
         Ok((_, Destination::Remote(target, ..)))
             if channel
                 .parse()

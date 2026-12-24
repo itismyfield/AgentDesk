@@ -1,19 +1,19 @@
 //! Config entries that still name a removed provider. They load unchanged but never run.
 
-use super::{AgentChannel, Config};
+use super::{AgentChannelConfig, Config};
 use crate::domain::provider::retired_provider_id;
 
 fn names_retired(raw: Option<&str>) -> bool {
     raw.and_then(retired_provider_id).is_some()
 }
 
-fn named_provider(key: &str, channel: &AgentChannel) -> String {
+fn named_provider(key: &str, channel: &AgentChannelConfig) -> String {
     let provider = channel.provider().unwrap_or_else(|| key.to_owned());
     provider.trim().to_ascii_lowercase()
 }
 
 /// A binding runs as its own `provider`, else as its slot key, when that names a catalog provider.
-pub fn binding_runs(key: &str, channel: &AgentChannel) -> bool {
+pub fn binding_runs(key: &str, channel: &AgentChannelConfig) -> bool {
     let provider = named_provider(key, channel);
     let catalog = crate::domain::provider::provider_catalog();
     catalog
