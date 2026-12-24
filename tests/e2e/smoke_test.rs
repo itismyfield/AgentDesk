@@ -2370,7 +2370,7 @@ mod fake_discord {
             let next = t.send("next8691");
             let mark: Value = serde_json::from_slice(&std::fs::read(mark).unwrap()).unwrap();
             let ended: chrono::DateTime<chrono::Utc> = serde_json::from_value(mark["at"].clone()).unwrap();
-            t.assert_background_followup(&next, "next8691", ended).await;
+            t.assert_background_followup(&first, &next, ended).await;
             t.visible("parent-done8691").await;
             t.visible("next-done8691").await;
             t.upgrade_completed(&first).await;

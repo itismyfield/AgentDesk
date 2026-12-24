@@ -2627,14 +2627,30 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         pub(crate) async fn assert_background_followup(
             &self,
+            parent: &Value,
             event: &Value,
-            marker: &str,
             ended: chrono::DateTime<chrono::Utc>,
         ) {
+            let parent_id = parent["d"]["id"].as_str().unwrap();
+            let parent_sent: chrono::DateTime<chrono::Utc> =
+                serde_json::from_value(parent["d"]["timestamp"].clone()).unwrap();
+            let primary = self
+                .input_receipt(parent["d"]["content"].as_str().unwrap())
+                .expect("missing provider stdin receipt for the background parent");
+            let received: chrono::DateTime<chrono::Utc> =
+                serde_json::from_value(primary["at"].clone()).unwrap();
+            assert_eq!(primary["seq"], 1, "wrong primary input for {parent_id}");
+            assert!(
+                (parent_sent..=ended).contains(&received),
+                "parent {parent_id} sent={parent_sent} received={received} ended={ended}"
+            );
+            let marker = event["d"]["content"].as_str().unwrap();
             let id = event["d"]["id"].as_str().unwrap();
             let sent: chrono::DateTime<chrono::Utc> =
                 serde_json::from_value(event["d"]["timestamp"].clone()).unwrap();
-            eprintln!("{marker} parent_end={ended} message={id} sent={sent}");
+            eprintln!(
+                "{marker} parent={parent_id} received={received} parent_end={ended} message={id} sent={sent}"
+            );
             assert!((0..=2000).contains(&(sent - ended).num_milliseconds()));
             let receipt = poll_within(
                 async || {
