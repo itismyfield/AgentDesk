@@ -282,6 +282,7 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
         .unwrap()
         .write_all(b"\n")
         .unwrap();
+    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
     capture
         .sources
         .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
@@ -753,7 +754,8 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
 
     let path = &f.ticket.source.as_ref().unwrap().transcript;
     let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
-    write!(file, "{answer}\n{{\"type\":").unwrap();
+    write!(file, "{answer}\n{{\"type\":\"").unwrap();
+    file.write_all(&"한".as_bytes()[..2]).unwrap();
     rig.exists(
         crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
         false,
@@ -764,6 +766,7 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
     stop.send_replace(true);
     actor.await.unwrap();
 
+    assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
     let posts = capture.posts.to(channel);
     let notices = notices().await;
     let log = fs::read_to_string(log.path()).unwrap();
