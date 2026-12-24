@@ -63,26 +63,26 @@ the worker read and rejection self-steps; the table retains them.
 
 Paths below use R = `src/services/routines`, H =
 `src/server/routes/desktop_handoff`, S = `src/server`. The coordinates
-refer to this branch's implementation (based on `2cc00ebb61`). Use the
+refer to this branch's implementation (based on `57a43935a5`). Use the
 pushed commit for all paths, not a later main checkout.
 
 | Transition | Implementation anchor |
 |---|---|
-| AskScreen | R/action.rs:95, R/runtime.rs:538 → R/store/screen_wait.rs:64 (lease/owner/generation check, run and routine paused together) |
-| BindScreen | H/mod.rs:152 (creator), :253 (driver already prepared), R/store/screen_wait.rs:136,148 (durable bind), H/store.rs:37 (publish) |
-| ClaimViewer | H/mod.rs:100,302 (peer and first viewer cookie) |
-| CompleteScreen | H/mod.rs:455,469 → R/store/screen_wait.rs:144,166 (linked → ready and transaction notification) |
-| RejectDuplicate | H/store.rs:50,57, H/mod.rs:455 (serialized done), R/store/screen_wait.rs:166 (state CAS) |
-| RejectOldGeneration | R/store/screen_wait.rs:166 (run/generation/ref, pinned agent and owner), H/mod.rs:469 |
+| AskScreen | R/action.rs:95, R/runtime.rs:538 → R/store/screen_wait.rs:62 (lease/owner/generation check, run and routine paused together) |
+| BindScreen | H/mod.rs:151 (creator), :253 (driver already prepared), R/store/screen_wait.rs:223,253 (durable bind), H/store.rs:37 (publish) |
+| ClaimViewer | H/mod.rs:99,302 (peer and first viewer cookie) |
+| CompleteScreen | H/mod.rs:455,467 → R/store/screen_wait.rs:231,253,262 (linked → ready and transaction notification) |
+| RejectDuplicate | H/store.rs:50,57, H/mod.rs:455 (serialized done), R/store/screen_wait.rs:253 (state CAS) |
+| RejectOldGeneration | R/store/screen_wait.rs:253 (run/generation/ref, pinned agent and owner), H/mod.rs:467 |
 | ExpireLink | H/store.rs:37,50,65 (monotonic DB-derived deadline; lose the link, not the wait) |
-| ExpireScreen | S/routine_runtime.rs:63 → R/store/screen_wait.rs:238 (due check after locks, terminal skipped and owner release in one transaction) |
+| ExpireScreen | S/routine_runtime.rs:63 → R/store/screen_wait.rs:174,189 (due check after locks, terminal skipped and owner release in one transaction) |
 | Restart | H/mod.rs:41,45 (new sessions); S/routine_runtime.rs:63,75 (durable upkeep) |
-| RecoverWaiting | S/routine_runtime.rs:383 (DB deadline) → R/store/screen_wait.rs:238 (no automatic new link) |
+| RecoverWaiting | S/routine_runtime.rs:391 (DB deadline) → R/store/screen_wait.rs:174,189 (no automatic new link) |
 | RecoverReady | S/routine_runtime.rs:334,257 → R/store/scheduled_claim.rs:34 (lost notify or restart) |
-| ReRequest | H/mod.rs:152 (waiting but unbound); S/routes/routines/handlers.rs:553 → R/store.rs:333 (new explicit run after expiry) |
-| ResumeClaim | R/store/scheduled_claim.rs:34,117 → R/store/screen_wait.rs:185,214 (same ID, new lease and preserved checkpoint) |
+| ReRequest | H/mod.rs:151 (waiting but unbound); S/routes/routines/handlers.rs:553 → R/store.rs:333 (new explicit run after expiry) |
+| ResumeClaim | R/store/scheduled_claim.rs:34,117 → R/store/screen_wait.rs:121,150 (same ID, new lease and preserved checkpoint) |
 | ResumeTick | R/runtime/claimed.rs:57,95 (completion trigger and script checkpoint) |
-| FinishScreenRun | R/runtime/claimed.rs:214 → R/runtime.rs:458 → R/store/recovery.rs:18 |
+| FinishScreenRun | R/runtime/claimed.rs:214 → R/runtime.rs:458 → R/store/recovery.rs:19 |
 | RecoverInterrupted | S/routine_runtime.rs:75 → R/store.rs:738 (claimed lease; original slot already consumed) |
 
 | Entry point | Route / behavior for a screen wait |

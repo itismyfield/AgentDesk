@@ -89,6 +89,8 @@ violation sets, including secondary violations after the first one is removed.
 
 ## Screen continuation (#9014)
 
+Implementation anchors use commit `57a43935a5`.
+
 The `screen_fixed` script policy adds `screen_wait`, `screen_ready`,
 and `screen_resuming`. The original due claim increments the run ID. An
 AskScreen saves the next screen generation and checkpoint; completion
@@ -109,10 +111,10 @@ between link expiry and routine expiry is checked in RoutineDecisionWait.
 
 | Transition | Implementation anchor |
 |---|---|
-| AskScreen | `src/services/routines/runtime.rs:538` → `store/screen_wait.rs:64` |
-| CompleteScreen | `src/services/routines/store/screen_wait.rs:144,166` |
-| ExpireScreen | `src/server/routine_runtime.rs:63` → `src/services/routines/store/screen_wait.rs:238` |
-| ResumeClaim | `src/services/routines/store/scheduled_claim.rs:51,117` → `store/screen_wait.rs:185` |
+| AskScreen | `src/services/routines/runtime.rs:538` → `store/screen_wait.rs:62` |
+| CompleteScreen | `src/services/routines/store/screen_wait.rs:231,253,262` |
+| ExpireScreen | `src/server/routine_runtime.rs:63` → `src/services/routines/store/screen_wait.rs:174,189` |
+| ResumeClaim | `src/services/routines/store/scheduled_claim.rs:51,117` → `store/screen_wait.rs:121` |
 | ResumeTick | `src/services/routines/runtime/claimed.rs:57–94` |
 | FinishScreenRun | `src/services/routines/runtime/claimed.rs:214` |
 | RecoverScreenInterrupted | `src/server/routine_runtime.rs:75` → `src/services/routines/store.rs:738` |
