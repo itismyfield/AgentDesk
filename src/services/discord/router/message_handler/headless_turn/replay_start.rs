@@ -140,6 +140,7 @@ impl Request<'_> {
 
     pub(super) async fn refusal(
         &self,
+        channel_name: Option<&str>,
         cold_parent_name: Option<&str>,
         mode: ExecutionMode,
     ) -> Option<HerdrRefusal> {
@@ -152,7 +153,7 @@ impl Request<'_> {
                     self.shared,
                     self.channel,
                     self.provider,
-                    self.channel_hint,
+                    channel_name,
                     self.metadata,
                     cold_parent_name,
                 )
