@@ -51,7 +51,6 @@ pub mod episode;
 pub mod finalize;
 mod finalize_context;
 mod guarded_finish_residue;
-pub mod operator_release;
 pub mod reconcile;
 pub mod terminal_handler;
 pub mod transcript_lines;
@@ -232,8 +231,6 @@ pub(in crate::services::discord) fn resolve_channel_only<'a>(
 /// in Phase 4 and are listed here so the matrix is explicit.
 #[derive(Clone, Debug)]
 pub enum TerminalEvent {
-    /// Explicit lease recovery; not evidence that provider output was delivered.
-    OperatorRelease(Box<operator_release::OperatorRelease>),
     /// Normal completion — bridge or watcher relayed (or intentionally
     /// suppressed) terminal output and the turn is done.
     Complete,
@@ -262,7 +259,6 @@ pub enum TerminalEvent {
 impl TerminalEvent {
     pub(in crate::services::discord) fn is_mute_settlement(&self) -> bool {
         match self {
-            Self::OperatorRelease(_) => true,
             #[cfg(unix)]
             Self::HostTerminated => true,
             _ => false,
@@ -272,7 +268,6 @@ impl TerminalEvent {
 
 fn terminal_event_kind_str(event: &TerminalEvent) -> &'static str {
     match event {
-        TerminalEvent::OperatorRelease(_) => "operator_lease_release",
         TerminalEvent::Complete => "complete",
         #[cfg(unix)]
         TerminalEvent::HostTerminated => "host_terminated",
