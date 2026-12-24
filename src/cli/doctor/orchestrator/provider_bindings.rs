@@ -119,29 +119,24 @@ pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSna
         "missing_auth_hints": missing_auth_hints,
     });
 
+    let tmpl = CheckTemplate::new(
+        "provider_bindings",
+        CheckGroup::ProviderRuntime,
+        "Provider Bindings",
+    )
+    .with_subsystem("provider_binding")
+    .with_evidence(evidence)
+    .with_security_exposure(SecurityExposure::OperationalMetadata);
+
     if !has_binding_issues {
-        Check::ok(
-            "provider_bindings",
-            CheckGroup::ProviderRuntime,
-            "Provider Bindings",
-            detail.clone(),
-        )
-        .with_subsystem("provider_binding")
-        .with_expected_actual("provider/agent/channel bindings consistent", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
+        tmpl.ok(detail.clone())
+            .with_expected_actual("provider/agent/channel bindings consistent", detail)
     } else {
-        Check::warn(
-            "provider_bindings",
-            CheckGroup::ProviderRuntime,
-            "Provider Bindings",
+        tmpl.warn(
             detail.clone(),
             "Check agent/provider/channel binding and Discord bot auth hints separately.",
         )
-        .with_subsystem("provider_binding")
         .with_expected_actual("provider/agent/channel bindings consistent", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
         .with_next_steps(vec![
             "agentdesk doctor --json".to_string(),
             format!("tail -n 200 {}", dcserver_log_hint()),
@@ -281,193 +276,145 @@ fn check_provider_cli(
     let connected = provider_connected(snapshot, &provider);
     let log_hint = dcserver_log_hint();
     let binary_name = provider.as_str().to_string();
+    let base = CheckTemplate::new(id, CheckGroup::ProviderRuntime, name);
     match provider.probe_runtime() {
-        Some(probe) => match (
-            probe.resolution.resolved_path.clone(),
-            probe.version.clone(),
-        ) {
-            (Some(path), Some(ver)) => {
-                let health_note = match connected {
-                    Some(true) => "health=connected".to_string(),
-                    Some(false) => "health=disconnected".to_string(),
-                    None => "health=unknown".to_string(),
-                };
-                let source = probe
-                    .resolution
-                    .source
-                    .as_deref()
-                    .unwrap_or("unknown_source");
-                let auth_note = provider_credential_summary(&probe);
-                let detail = format!(
-                    "{ver} — {path} [{source}; {capability_summary}; {health_note}; {auth_note}]"
-                );
+        Some(probe) => {
+            let probed = base
+                .with_evidence(provider_runtime_evidence(&probe))
+                .with_security_exposure(SecurityExposure::CredentialMetadata);
+            match (
+                probe.resolution.resolved_path.clone(),
+                probe.version.clone(),
+            ) {
+                (Some(path), Some(ver)) => {
+                    let health_note = match connected {
+                        Some(true) => "health=connected".to_string(),
+                        Some(false) => "health=disconnected".to_string(),
+                        None => "health=unknown".to_string(),
+                    };
+                    let source = probe
+                        .resolution
+                        .source
+                        .as_deref()
+                        .unwrap_or("unknown_source");
+                    let auth_note = provider_credential_summary(&probe);
+                    let detail = format!(
+                        "{ver} — {path} [{source}; {capability_summary}; {health_note}; {auth_note}]"
+                    );
+                    let tmpl = probed.with_path(path);
 
-                if !configured {
-                    Check::ok(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        format!("{detail} — installed but not referenced by current config/health"),
-                    )
-                    .with_path(path)
-                    .with_expected_actual(
-                        "provider configured only when used",
-                        "binary exists but provider is unused",
-                    )
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                } else if !probe.credential_present {
-                    Check::warn(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        detail,
-                        provider_runtime_guidance(&provider),
-                    )
-                    .with_path(path)
-                    .with_expected_actual(
-                        "provider credential visible to doctor (auth usability unverified)",
-                        "credential not observed by doctor process",
-                    )
-                    .with_next_steps(vec![
-                        provider_auth_check_command(&provider, &binary_name),
-                        format!("which {}", binary_name),
-                        format!("tail -n 200 {}", log_hint),
-                    ])
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                } else if connected == Some(false) {
-                    Check::warn(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        detail,
-                        provider_runtime_guidance(&provider),
-                    )
-                    .with_path(path)
-                    .with_expected_actual("provider connected", "provider disconnected")
-                    .with_next_steps(vec![
-                        format!("which {}", binary_name),
-                        format!("tail -n 200 {}", log_hint),
-                    ])
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                } else {
-                    Check::ok(id, CheckGroup::ProviderRuntime, name, detail)
-                        .with_path(path)
-                        .with_expected_actual("provider binary usable", "provider binary usable")
-                        .with_evidence(provider_runtime_evidence(&probe))
-                        .with_security_exposure(SecurityExposure::CredentialMetadata)
-                }
-            }
-            (Some(path), None) => {
-                let source = probe
-                    .resolution
-                    .source
-                    .as_deref()
-                    .unwrap_or("unknown_source");
-                let probe_failure_kind = probe
-                    .probe_failure_kind
-                    .clone()
-                    .unwrap_or_else(|| "version_probe_failed".to_string());
-                let detail = format!(
-                    "{path} — version probe failed [{source}; {probe_failure_kind}; {capability_summary}; {}]",
-                    provider_credential_summary(&probe)
-                );
-                if configured {
-                    Check::fail(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        detail,
-                        provider_runtime_guidance(&provider),
-                    )
-                    .with_path(path)
-                    .with_expected_actual("provider version probe succeeds", "version probe failed")
-                    .with_next_steps(vec![
-                        format!("which {}", binary_name),
-                        format!("tail -n 200 {}", log_hint),
-                    ])
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                } else {
-                    Check::ok(id, CheckGroup::ProviderRuntime, name, detail)
-                        .with_path(path)
+                    if !configured {
+                        tmpl.ok(format!(
+                            "{detail} — installed but not referenced by current config/health"
+                        ))
                         .with_expected_actual(
+                            "provider configured only when used",
+                            "binary exists but provider is unused",
+                        )
+                    } else if !probe.credential_present {
+                        tmpl.warn(detail, provider_runtime_guidance(&provider))
+                            .with_expected_actual(
+                                "provider credential visible to doctor (auth usability unverified)",
+                                "credential not observed by doctor process",
+                            )
+                            .with_next_steps(vec![
+                                provider_auth_check_command(&provider, &binary_name),
+                                format!("which {}", binary_name),
+                                format!("tail -n 200 {}", log_hint),
+                            ])
+                    } else if connected == Some(false) {
+                        tmpl.warn(detail, provider_runtime_guidance(&provider))
+                            .with_expected_actual("provider connected", "provider disconnected")
+                            .with_next_steps(vec![
+                                format!("which {}", binary_name),
+                                format!("tail -n 200 {}", log_hint),
+                            ])
+                    } else {
+                        tmpl.ok(detail).with_expected_actual(
+                            "provider binary usable",
+                            "provider binary usable",
+                        )
+                    }
+                }
+                (Some(path), None) => {
+                    let source = probe
+                        .resolution
+                        .source
+                        .as_deref()
+                        .unwrap_or("unknown_source");
+                    let probe_failure_kind = probe
+                        .probe_failure_kind
+                        .clone()
+                        .unwrap_or_else(|| "version_probe_failed".to_string());
+                    let detail = format!(
+                        "{path} — version probe failed [{source}; {probe_failure_kind}; {capability_summary}; {}]",
+                        provider_credential_summary(&probe)
+                    );
+                    let tmpl = probed.with_path(path);
+                    if configured {
+                        tmpl.fail(detail, provider_runtime_guidance(&provider))
+                            .with_expected_actual(
+                                "provider version probe succeeds",
+                                "version probe failed",
+                            )
+                            .with_next_steps(vec![
+                                format!("which {}", binary_name),
+                                format!("tail -n 200 {}", log_hint),
+                            ])
+                    } else {
+                        tmpl.ok(detail).with_expected_actual(
                             "provider probe required only when configured",
                             "version probe failed for unused provider",
                         )
-                        .with_evidence(provider_runtime_evidence(&probe))
-                        .with_security_exposure(SecurityExposure::CredentialMetadata)
+                    }
+                }
+                (None, Some(ver)) => probed
+                    .ok(format!(
+                        "{ver} — unknown path [{capability_summary}; {}]",
+                        provider_credential_summary(&probe)
+                    ))
+                    .with_expected_actual("provider path known", "version known but path unknown"),
+                (None, None) => {
+                    let failure_kind = probe
+                        .resolution
+                        .failure_kind
+                        .clone()
+                        .unwrap_or_else(|| "not_found".to_string());
+                    if configured {
+                        probed
+                            .fail(
+                                format!(
+                                    "not found in runtime PATH [{failure_kind}; {capability_summary}; {}]",
+                                    provider_credential_summary(&probe)
+                                ),
+                                provider_runtime_guidance(&provider),
+                            )
+                            .with_expected_actual(
+                                "provider binary exists in runtime PATH",
+                                "provider binary not found in runtime PATH",
+                            )
+                            .with_next_steps(vec![
+                                "echo $PATH".to_string(),
+                                format!("which {}", binary_name),
+                                format!("tail -n 200 {}", log_hint),
+                            ])
+                    } else {
+                        probed
+                            .ok(format!(
+                                "not configured [{capability_summary}; {}]",
+                                provider_credential_summary(&probe)
+                            ))
+                            .with_expected_actual(
+                                "provider configured if needed",
+                                "provider not configured",
+                            )
+                    }
                 }
             }
-            (None, Some(ver)) => Check::ok(
-                id,
-                CheckGroup::ProviderRuntime,
-                name,
-                format!(
-                    "{ver} — unknown path [{capability_summary}; {}]",
-                    provider_credential_summary(&probe)
-                ),
-            )
-            .with_expected_actual("provider path known", "version known but path unknown")
-            .with_evidence(provider_runtime_evidence(&probe))
-            .with_security_exposure(SecurityExposure::CredentialMetadata),
-            (None, None) => {
-                let failure_kind = probe
-                    .resolution
-                    .failure_kind
-                    .clone()
-                    .unwrap_or_else(|| "not_found".to_string());
-                if configured {
-                    Check::fail(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        format!(
-                            "not found in runtime PATH [{failure_kind}; {capability_summary}; {}]",
-                            provider_credential_summary(&probe)
-                        ),
-                        provider_runtime_guidance(&provider),
-                    )
-                    .with_expected_actual(
-                        "provider binary exists in runtime PATH",
-                        "provider binary not found in runtime PATH",
-                    )
-                    .with_next_steps(vec![
-                        "echo $PATH".to_string(),
-                        format!("which {}", binary_name),
-                        format!("tail -n 200 {}", log_hint),
-                    ])
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                } else {
-                    Check::ok(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        format!(
-                            "not configured [{capability_summary}; {}]",
-                            provider_credential_summary(&probe)
-                        ),
-                    )
-                    .with_expected_actual(
-                        "provider configured if needed",
-                        "provider not configured",
-                    )
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                }
-            }
-        },
-        None => Check::fail(
-            id,
-            CheckGroup::ProviderRuntime,
-            name,
-            "unsupported provider",
-            "Unsupported provider.",
-        )
-        .with_expected_actual("supported provider", "unsupported provider"),
+        }
+        None => base
+            .fail("unsupported provider", "Unsupported provider.")
+            .with_expected_actual("supported provider", "unsupported provider"),
     }
 }
 
@@ -532,18 +479,15 @@ fn permission_finding(label: &'static str, path: &Path, _sensitive: bool) -> Per
 pub(super) fn check_claude_cswap_global_conflict() -> Check {
     let catalog = crate::services::provider_auth_profile::queries::provider_auth_catalog();
     let named = crate::services::provider_auth_profile::named_claude_profile_ids(&catalog);
-    if named.is_empty() {
-        return Check::ok(
-            "claude_cswap_global_conflict",
-            CheckGroup::ProviderRuntime,
-            "Claude cswap vs named profiles",
-            "No named Claude auth profiles; cswap remains the default/global switch.",
-        );
-    }
-    Check::warn(
+    let tmpl = CheckTemplate::new(
         "claude_cswap_global_conflict",
         CheckGroup::ProviderRuntime,
         "Claude cswap vs named profiles",
+    );
+    if named.is_empty() {
+        return tmpl.ok("No named Claude auth profiles; cswap remains the default/global switch.");
+    }
+    tmpl.warn(
         format!(
             "Named Claude profiles present ({}). cswap switch stays machine-global for the default home.",
             named.join(", ")
@@ -621,29 +565,23 @@ pub(super) fn check_credential_permissions(cfg: &config::Config) -> Check {
         existing,
         risks.len()
     );
+    let tmpl = CheckTemplate::new(
+        "credential_permissions",
+        CheckGroup::ProviderRuntime,
+        "Credential Permissions",
+    )
+    .with_subsystem("security")
+    .with_evidence(evidence)
+    .with_security_exposure(SecurityExposure::CredentialMetadata);
     if risks.is_empty() {
-        Check::ok(
-            "credential_permissions",
-            CheckGroup::ProviderRuntime,
-            "Credential Permissions",
-            detail.clone(),
-        )
-        .with_subsystem("security")
-        .with_expected_actual("no credential permission risks", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::CredentialMetadata)
+        tmpl.ok(detail.clone())
+            .with_expected_actual("no credential permission risks", detail)
     } else {
-        Check::warn(
-            "credential_permissions",
-            CheckGroup::ProviderRuntime,
-            "Credential Permissions",
+        tmpl.warn(
             format!("{detail}; {}", risks.join("; ")),
             "credential/config 파일 내용은 읽거나 출력하지 않고 권한/owner metadata만 점검했습니다.",
         )
-        .with_subsystem("security")
         .with_expected_actual("credential files owned by current user with private permissions", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::CredentialMetadata)
         .with_next_steps(vec![
             "chmod 700 ~/.adk/release/credential".to_string(),
             "chmod 600 <credential-file>".to_string(),

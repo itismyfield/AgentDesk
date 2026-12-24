@@ -1,5 +1,5 @@
 use super::{
-    Check, CheckGroup,
+    Check, CheckGroup, CheckTemplate,
     fd_usage::{fd_usage_near_limit, fd_usage_percent},
 };
 use crate::cli::dcserver;
@@ -236,17 +236,21 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
         &samples,
     );
 
+    let tmpl = CheckTemplate::new(
+        "file_descriptor_headroom",
+        CheckGroup::Core,
+        "File Descriptor Headroom",
+    )
+    .with_evidence(evidence);
+
     if launchd_limit.is_none() {
-        return Check::warn(
-            "file_descriptor_headroom",
-            CheckGroup::Core,
-            "File Descriptor Headroom",
-            "launchctl maxfiles limit unavailable",
-            "macOS launchd 한도를 읽을 수 없어 dcserver FD 사용량을 한도와 비교하지 못했습니다.",
-        )
-        .with_expected_actual("launchctl limit maxfiles readable", "unavailable")
-        .with_evidence(evidence)
-        .with_next_steps(vec!["launchctl limit maxfiles".to_string()]);
+        return tmpl
+            .warn(
+                "launchctl maxfiles limit unavailable",
+                "macOS launchd 한도를 읽을 수 없어 dcserver FD 사용량을 한도와 비교하지 못했습니다.",
+            )
+            .with_expected_actual("launchctl limit maxfiles readable", "unavailable")
+            .with_next_steps(vec!["launchctl limit maxfiles".to_string()]);
     }
 
     let pressured: Vec<&FdUsageSample> = samples
@@ -259,31 +263,24 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
             .map(|sample| fd_sample_detail(sample))
             .collect::<Vec<_>>()
             .join("; ");
-        return Check::warn(
-            "file_descriptor_headroom",
-            CheckGroup::Core,
-            "File Descriptor Headroom",
-            detail,
-            "If the file descriptor count is close to the soft limit, dcserver may fail to open files or spawn processes with EMFILE (os error 24). Increase SoftResourceLimits:NumberOfFiles in the launchd plist and restart dcserver.",
-        )
-        .with_expected_actual(
-            format!(
-                "all sampled processes below {FD_HEADROOM_WARN_PERCENT}% usage and more than {FD_HEADROOM_WARN_REMAINING} FDs remaining"
-            ),
-            pressured
-                .iter()
-                .map(|sample| fd_sample_detail(sample))
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-        .with_evidence(evidence)
-        .with_next_steps(vec![
-            format!(
-                "/usr/libexec/PlistBuddy -c 'Print :SoftResourceLimits:NumberOfFiles' ~/Library/LaunchAgents/{label}.plist"
-            ),
-            "launchctl limit maxfiles".to_string(),
-            "reload the launchd service after raising the limit".to_string(),
-        ]);
+        return tmpl
+            .warn(
+                detail.clone(),
+                "If the file descriptor count is close to the soft limit, dcserver may fail to open files or spawn processes with EMFILE (os error 24). Increase SoftResourceLimits:NumberOfFiles in the launchd plist and restart dcserver.",
+            )
+            .with_expected_actual(
+                format!(
+                    "all sampled processes below {FD_HEADROOM_WARN_PERCENT}% usage and more than {FD_HEADROOM_WARN_REMAINING} FDs remaining"
+                ),
+                detail,
+            )
+            .with_next_steps(vec![
+                format!(
+                    "/usr/libexec/PlistBuddy -c 'Print :SoftResourceLimits:NumberOfFiles' ~/Library/LaunchAgents/{label}.plist"
+                ),
+                "launchctl limit maxfiles".to_string(),
+                "reload the launchd service after raising the limit".to_string(),
+            ]);
     }
 
     let detail = if samples.is_empty() {
@@ -299,12 +296,6 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
         fd_sample_detail(max_sample)
     };
 
-    Check::ok(
-        "file_descriptor_headroom",
-        CheckGroup::Core,
-        "File Descriptor Headroom",
-        detail,
-    )
-    .with_expected_actual("fd usage below warning threshold", "ok")
-    .with_evidence(evidence)
+    tmpl.ok(detail)
+        .with_expected_actual("fd usage below warning threshold", "ok")
 }
