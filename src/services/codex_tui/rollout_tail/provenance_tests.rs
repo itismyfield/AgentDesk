@@ -50,8 +50,16 @@ impl Fixture {
     }
 
     fn anchor(&self) -> NativeTurnAnchor {
-        scan_anchor(&self.source, self.header_end, self.len())
+        records(&self.source, self.header_end, self.len())
             .unwrap()
+            .iter()
+            .find_map(|record| match fact(record, &self.source).unwrap() {
+                Fact::Opened(Some(native_turn_id)) => Some(NativeTurnAnchor {
+                    native_turn_id,
+                    start: record.start,
+                }),
+                _ => None,
+            })
             .unwrap()
     }
 }

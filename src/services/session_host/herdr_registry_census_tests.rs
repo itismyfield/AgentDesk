@@ -95,17 +95,25 @@ fn registry(panes: &[&str], fault: &'static str) -> (HerdrRegistry, Arc<CensusTr
 fn partial_mismatched_witness_protocol_id_and_duplicate_are_not_complete() {
     for fault in ["partial", "witness", "protocol", "id", "result"] {
         assert!(
-            registry(&["w1-1"], fault).0.read_pane_census(10).is_err(),
+            registry(&["w1-1"], fault)
+                .0
+                .visit_panes(10, |_, _, _| Ok(()))
+                .is_err(),
             "{fault}"
         );
     }
     assert!(
         registry(&["w1-1", "w1-1"], "")
             .0
-            .read_pane_census(10)
+            .visit_panes(10, |_, _, _| Ok(()))
             .is_err()
     );
-    assert!(registry(&["w1-1"], "").0.read_pane_census(0).is_err());
+    assert!(
+        registry(&["w1-1"], "")
+            .0
+            .visit_panes(0, |_, _, _| Ok(()))
+            .is_err()
+    );
 }
 
 #[test]

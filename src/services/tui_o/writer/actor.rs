@@ -250,9 +250,6 @@ mod notice_work;
 pub mod notice_work;
 
 pub(in crate::services::tui_o::writer) mod automatic_age;
-#[cfg(test)]
-#[path = "actor/codex_history.rs"]
-mod codex_history;
 pub mod codex_retention;
 // Test seams for the actor tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -823,7 +820,3 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.persist_notice_evidence()
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "p5a2_actor_tests.rs"]
-pub(crate) mod p5a2_tests;

@@ -1075,18 +1075,6 @@ async fn activation_facts_use_the_configured_home_id_and_local_starts_hold_pg() 
         "the configured id counts its own session before any id is published"
     );
     assert_eq!(host.local_custody(own, Claude), Ok(Custody::Free));
-    let pending = crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();
-    std::fs::create_dir_all(&pending).unwrap();
-    let record = serde_json::json!({"provider": "claude", "channel_id": own,
-        "tmux_session_name": "s", "prompt_text": "p", "anchor_message_id": 1,
-        "lease_relay_owner": "o", "lease_runtime_kind": null, "lease_turn_id": null,
-        "lease_session_key": null, "generation": 0, "created_at_ms": 0, "observed_at_ms": 0});
-    std::fs::write(pending.join("claude_6470011_1.json"), record.to_string()).unwrap();
-    assert_eq!(
-        host.local_custody(own, Claude),
-        Ok(Custody::PendingStart(None)),
-        "a durable pending start holds"
-    );
 
     crate::services::cluster::node_registry::SELF_INSTANCE_ID
         .set("node-other".into())

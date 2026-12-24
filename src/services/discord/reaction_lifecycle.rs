@@ -333,6 +333,7 @@ pub(in crate::services::discord) async fn try_reaction_raw_with_shared_detailed(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
     http: &serenity::Http,
     channel_id: ChannelId,

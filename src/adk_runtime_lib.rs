@@ -181,7 +181,6 @@ pub mod services {
 
         pub mod outbound {
             pub mod image_format;
-            pub mod notification_policy;
         }
     }
 }

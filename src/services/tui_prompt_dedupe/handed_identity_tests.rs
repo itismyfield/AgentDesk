@@ -104,7 +104,6 @@ fn distinct_plain_rows_each_hand_off_the_same_body_inside_the_recent_window() {
         assert_eq!(published[0].source_event_id.as_deref(), Some(row));
         assert_eq!(published[0].native_turn_id.as_deref(), Some(turn));
         assert!(native_turn_is_open("codex", &tmux, turn));
-        adopt_native_turn(&published[0]);
         Instant::advance(Duration::from_secs(1));
     }
     for (row, turn) in [("row-a", "t1"), ("row-b", "t2")] {

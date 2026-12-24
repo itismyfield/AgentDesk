@@ -188,7 +188,7 @@ fn execution_and_prompt_proof_fail_closed_before_publication() {
                 .unwrap();
             }
             "mapping" => {
-                assert!(dedupe::evict_dead_tmux_mirror(
+                assert!(dedupe::clear_tmux_runtime_binding(
                     &f.prepared.context.tmux_session
                 ));
             }

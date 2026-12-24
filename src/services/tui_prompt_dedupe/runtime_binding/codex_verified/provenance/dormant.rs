@@ -8,6 +8,3 @@ pub struct OwedOrigin {
     pub span: CodexEpisodeSpan,
     pub range: Range<u64>,
 }
-
-#[path = "dormant_construction.rs"]
-pub(crate) mod construction;
