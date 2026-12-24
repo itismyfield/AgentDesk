@@ -431,7 +431,16 @@ fn external_herdr_http_start_executes_once_pg() {
 
 #[test]
 fn external_http_start_after_restart_without_cached_session_name_pg() {
-    let fx = Fixture::new("http-restart-unnamed", None);
+    start_after_restart("http-restart-unnamed", &[(1, false), (2, true)], true);
+}
+
+#[test]
+fn external_http_start_after_restart_names_an_unregistered_channel_from_discord_pg() {
+    start_after_restart("http-restart-unregistered", &[(1, false)], false);
+}
+
+fn start_after_restart(label: &str, cases: &[(usize, bool)], registered_name: bool) {
+    let fx = Fixture::new(label, None);
     let launcher = Arc::new(Launcher::default());
     let (_, started) = reconnect::launch(&fx, &launcher);
     let before = fx.rig.sends().len();
@@ -440,11 +449,14 @@ fn external_http_start_after_restart_without_cached_session_name_pg() {
     let intake = Intake::new(&fx, &started);
     let mut config = serde_json::to_value(&*crate::config_live_reload::current().unwrap()).unwrap();
     config["agents"][0]["channels"]["claude"]["workspace"] = json!(fx.cwd.path());
+    if !registered_name {
+        config["agents"][0]["channels"]["claude"]["name"] = Value::Null;
+    }
     crate::config_live_reload::install(serde_json::from_value(config).unwrap());
     answer_input(&fx, &intake, &started);
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
-        for (n, rest_fails) in [(1, false), (2, true)] {
+        for &(n, rest_fails) in cases {
             if rest_fails {
                 intake.mock.fail_channel(CHANNEL);
             }
@@ -458,7 +470,10 @@ fn external_http_start_after_restart_without_cached_session_name_pg() {
             assert_eq!(sends.len(), before + 2 * n);
             assert!(sends[before..].iter().all(|send| send["pane_id"] == PANE));
         }
-        assert!(intake.mock.failed_channel_reads() > 0);
+        assert_eq!(
+            intake.mock.failed_channel_reads() > 0,
+            cases.iter().any(|case| case.1)
+        );
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     });
 }

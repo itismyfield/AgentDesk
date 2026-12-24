@@ -212,9 +212,15 @@ async fn start_reserved_headless_turn_admitted(
             resolved_channel_name_for_session.as_deref(),
         )
     };
+    let planned_name = match early_thread_parent {
+        Some(_) => &channel_name_hint,
+        None => &resolved_channel_name_for_session,
+    };
     let refusal = async || {
         replay_request.host_refusal(
-            replay_request.refusal(cold_parent_name, initial_mode).await,
+            replay_request
+                .refusal(planned_name.as_deref(), cold_parent_name, initial_mode)
+                .await,
             recorded_ready,
             #[cfg(unix)]
             local_channel,
