@@ -10,9 +10,8 @@ use crate::services::session_host::call_failure::{CallFailure, found};
 use crate::services::session_host::event_stream::ReconnectingOscStream;
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
-    HostLiveness, HostMutation, HostPresence, HostRefusal, HostResumeObservation, HostSessionRef,
+    HostLiveness, HostMutation, HostRefusal, HostResumeObservation, HostSessionRef,
     HostStatusObservation, InterruptOutcome, Osc7577ResumeRecord, SubmitAck, TerminateOutcome,
-    TerminateRequest,
 };
 use crate::services::session_host::traits::{HostOscEventStream, InteractiveSessionHost};
 
@@ -45,10 +44,6 @@ fn first_block(view: &Value) -> Option<&str> {
 
 fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
-}
-
-fn pid(value: &Value) -> Option<u32> {
-    value.as_u64().and_then(|pid| u32::try_from(pid).ok())
 }
 
 impl RexHost {
@@ -99,10 +94,7 @@ impl RexHost {
         let process = self
             .process(&handle)
             .map_err(|error| CallFailure::Unknown(format!("{error:?}")))?;
-        Ok(process.map(|process| CreatedSession {
-            handle,
-            root_pid: pid(&process["child"]["pid"]),
-        }))
+        Ok(process.map(|_| CreatedSession { handle }))
     }
 
     fn labelled(&self, label: &str) -> Result<Option<CreatedSession>, CallFailure> {
@@ -206,25 +198,13 @@ impl InteractiveSessionHost for RexHost {
             })
     }
 
-    fn terminate(
-        &self,
-        session: HostSessionRef<'_>,
-        request: &TerminateRequest<'_>,
-    ) -> Result<TerminateOutcome, HostError> {
+    fn terminate(&self, session: HostSessionRef<'_>) -> Result<TerminateOutcome, HostError> {
         let session = Terminal::of(session.name)?.session;
-        tracing::info!(session, reason = request.reason, "rex session.destroy");
+        tracing::info!(session, "rex session.destroy");
         let params = json!({"session_id": session, "undoable": false});
         self.cli
             .api("session.destroy", &params, MUTATION_WAIT)
             .map_or_else(CallFailure::terminate, |_| Ok(TerminateOutcome::Closed))
-    }
-
-    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
-        match self.process(session.name) {
-            Ok(Some(_)) => HostPresence::Present,
-            Ok(None) => HostPresence::Missing,
-            Err(_) => HostPresence::ProbeFailed,
-        }
     }
 
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {
@@ -305,6 +285,6 @@ impl InteractiveSessionHost for RexHost {
 
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
         let process = self.process(session.name)?;
-        Ok(process.and_then(|process| pid(&process["child"]["pid"])))
+        Ok(process.and_then(|process| process["child"]["pid"].as_u64()?.try_into().ok()))
     }
 }

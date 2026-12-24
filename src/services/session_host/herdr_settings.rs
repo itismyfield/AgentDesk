@@ -4,8 +4,7 @@ use serde_json::Value;
 
 use super::herdr_gate::HerdrTarget;
 use super::model::{
-    HostError, HostKind, HostLiveness, HostPresence, HostSessionRef, LiveSetting, SettingApplied,
-    SettingRequest,
+    HostError, HostKind, HostLiveness, HostSessionRef, LiveSetting, SettingApplied, SettingRequest,
 };
 use super::traits::InteractiveSessionHost;
 use crate::services::claude_tui::busy_inject::modal;
@@ -16,13 +15,6 @@ use crate::services::claude_tui::{
 impl InteractiveSessionHost for HerdrTarget {
     fn kind(&self) -> HostKind {
         HostKind::Herdr
-    }
-
-    fn presence(&self, _: HostSessionRef<'_>) -> HostPresence {
-        match self.present() {
-            true => HostPresence::Present,
-            false => HostPresence::ProbeFailed,
-        }
     }
 
     fn liveness(&self, _: HostSessionRef<'_>) -> HostLiveness {

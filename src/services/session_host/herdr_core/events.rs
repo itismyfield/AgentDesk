@@ -78,9 +78,7 @@ impl Connection {
                 status_record(&data["status"], self.turn).map(HostOscEvent::Status7501)
             }
             "finished" => Some(HostOscEvent::Exited {
-                exit_code: data["exit_code"]
-                    .as_i64()
-                    .and_then(|code| i32::try_from(code).ok()),
+                exit_code: data["exit_code"].as_i64(),
             }),
             "removed" => Some(HostOscEvent::Exited { exit_code: None }),
             _ => None,

@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use crate::domain::human_input::native_source::Execution;
 
 const PROOF: &str = "closed_episode_proof";

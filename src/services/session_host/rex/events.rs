@@ -103,9 +103,7 @@ impl Connection {
         match payload["name"].as_str()? {
             "program_status_changed" => root_status(data).map(HostOscEvent::Status7501),
             "child_exited" => Some(HostOscEvent::Exited {
-                exit_code: data["exit_code"]
-                    .as_i64()
-                    .and_then(|code| i32::try_from(code).ok()),
+                exit_code: data["exit_code"].as_i64(),
             }),
             _ => None,
         }

@@ -65,3 +65,13 @@ impl From<bool> for HostLiveness {
         if live { Self::Live } else { Self::DeadOrAbsent }
     }
 }
+
+impl From<HostLiveness> for HostPresence {
+    fn from(seen: HostLiveness) -> Self {
+        match seen {
+            HostLiveness::Live => Self::Present,
+            HostLiveness::DeadOrAbsent => Self::Missing,
+            HostLiveness::ProbeError => Self::ProbeFailed,
+        }
+    }
+}

@@ -237,13 +237,12 @@ fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: Channe
 }
 
 async fn prepare_server(launch: &HerdrLaunchEndpoint) -> Result<(), String> {
+    let host = herdr_endpoints().launch_host();
+    let host = (host.filter(|host| host.serves(launch))).ok_or("launch host unavailable")?;
     if let Ensured::Refused(why) = autostart::ensure(launch).await {
         return Err(format!("server_unavailable: {why}"));
     }
-    herdr_endpoints()
-        .launch_host()
-        .ok_or("launch host unavailable")?
-        .observe_policy(launch)
+    host.observe_policy(launch)
         .await
         .map_err(|why| format!("policy: {why}"))?;
     Ok(())

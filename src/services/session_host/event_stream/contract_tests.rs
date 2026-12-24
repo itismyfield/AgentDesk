@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::super::model::{
     CreateError, CreateSpec, CreatedSession, HostError, HostKey, HostKind, HostLiveness,
     HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation, HostSessionRef,
-    HostStatusObservation, InterruptOutcome, Osc7501State, TerminateOutcome, TerminateRequest,
+    HostStatusObservation, InterruptOutcome, Osc7501State, TerminateOutcome,
 };
 use super::super::registry::session_core_rig_tests::FakeCore;
 use super::super::traits::{HostOscEventStream, InteractiveSessionHost};
@@ -97,11 +97,8 @@ fn contract_create_naming_and_korean_channel() {
     each(|core| {
         let (host, created) = open(core);
         assert!(host.capabilities().create);
-        assert_eq!(created.root_pid, Some(4_000));
-        assert_eq!(
-            host.execution_pid(at(&*host, &created)),
-            Ok(created.root_pid)
-        );
+        let pid = host.execution_pid(at(&*host, &created));
+        assert_eq!(pid, Ok(Some(4_000)));
         let cwd = host.current_working_dir(at(&*host, &created)).unwrap();
         assert_eq!(cwd.as_deref(), Some(Path::new("/work/개발-방")));
         let world = core.world();
@@ -135,11 +132,7 @@ fn contract_create_idempotent_recovery() {
         assert_eq!(recover("op-1").unwrap(), Some(found.clone()));
         assert_eq!(core.world().sessions.len(), 1);
 
-        let end = TerminateRequest {
-            reason: "test",
-            cleanup_record: true,
-        };
-        host.terminate(at(&*host, &found), &end).unwrap();
+        host.terminate(at(&*host, &found)).unwrap();
         assert_eq!(recover("op-1"), Ok(None), "a dead session is not recovered");
         assert_eq!(core.world().sessions.len(), 1);
     });
@@ -300,6 +293,24 @@ fn contract_first_input_15s_timeout_unstarted_not_delivered() {
 }
 
 #[test]
+fn a_first_turn_that_ended_while_events_were_lost_counts_by_its_number() {
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let (host, created) = open(&core);
+    let world = core.shared_world();
+    let lost = std::thread::spawn(move || {
+        while world.lock().unwrap().sessions[0].typed.is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut world = world.lock().unwrap();
+        (world.sessions[0].status, world.sessions[0].turn) = (Some("done"), 1);
+        world.restarts += 1;
+    });
+    let outcome = first_input(&*host, &created, "짧은 질문", waits(200, 5_000));
+    assert_eq!(outcome, FirstSubmitOutcome::Started);
+    lost.join().unwrap();
+}
+
+#[test]
 fn contract_interrupt_and_terminate_liveness() {
     each(|core| {
         let (host, created) = open(core);
@@ -332,13 +343,9 @@ fn contract_interrupt_and_terminate_liveness() {
         core.world().down = false;
         assert_eq!(host.liveness(session), HostLiveness::Live);
 
-        let end = TerminateRequest {
-            reason: "test",
-            cleanup_record: true,
-        };
         let mut stream = host.subscribe_osc_events(session).unwrap();
         assert_eq!(state(next(&mut stream)), Osc7501State::Blocked);
-        assert_eq!(host.terminate(session, &end), Ok(TerminateOutcome::Closed));
+        assert_eq!(host.terminate(session), Ok(TerminateOutcome::Closed));
         let ended = next(&mut stream);
         assert!(
             matches!(ended, Ok(Some(HostOscEvent::Exited { .. }))),
@@ -346,7 +353,7 @@ fn contract_interrupt_and_terminate_liveness() {
         );
         assert_eq!(host.liveness(session), HostLiveness::DeadOrAbsent);
         assert_eq!(host.observe_status(session), HostStatusObservation::Exited);
-        let again = host.terminate(session, &end);
+        let again = host.terminate(session);
         assert_eq!(again, Ok(TerminateOutcome::AlreadyGone));
     });
 }

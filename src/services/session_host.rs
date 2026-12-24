@@ -35,7 +35,6 @@ mod herdr_core;
 pub mod herdr_gate;
 pub mod herdr_host;
 pub mod herdr_registry;
-#[cfg(unix)]
 mod herdr_settings;
 pub mod host_decision;
 #[cfg(unix)]
@@ -136,7 +135,6 @@ pub use model::{
     HostRefusal, HostResumeObservation, HostSessionRef, HostStatusObservation,
     HostedRuntimeLocator, InterruptOutcome, LiveSetting, Osc7501Record, Osc7501State,
     Osc7577ResumeRecord, SettingApplied, SettingRequest, SubmitAck, TerminateOutcome,
-    TerminateRequest,
 };
 pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
 pub use resolve::{HostEvidence, HostWitness, SessionTargetEvidence, resolve_host_kind};

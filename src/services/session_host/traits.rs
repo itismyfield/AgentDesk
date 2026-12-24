@@ -5,7 +5,7 @@ use super::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,
     HostSessionRef, HostStatusObservation, InterruptOutcome, SettingApplied, SettingRequest,
-    SubmitAck, TerminateOutcome, TerminateRequest,
+    SubmitAck, TerminateOutcome,
 };
 
 pub trait HostOscEventStream: Send {
@@ -14,8 +14,11 @@ pub trait HostOscEventStream: Send {
 
 pub trait InteractiveSessionHost: Send + Sync {
     fn kind(&self) -> HostKind;
-    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence;
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;
+
+    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
+        self.liveness(session).into()
+    }
 
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities::default()
@@ -62,11 +65,7 @@ pub trait InteractiveSessionHost: Send + Sync {
         Err(HostError::Unsupported(self.kind(), "interrupt"))
     }
 
-    fn terminate(
-        &self,
-        _session: HostSessionRef<'_>,
-        _request: &TerminateRequest<'_>,
-    ) -> Result<TerminateOutcome, HostError> {
+    fn terminate(&self, _session: HostSessionRef<'_>) -> Result<TerminateOutcome, HostError> {
         Err(HostError::Unsupported(self.kind(), "terminate"))
     }
 

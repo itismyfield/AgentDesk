@@ -10,8 +10,8 @@ use crate::services::session_host::call_failure::{CallFailure, found};
 use crate::services::session_host::event_stream::ReconnectingOscStream;
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
-    HostLiveness, HostMutation, HostPresence, HostSessionRef, HostStatusObservation,
-    InterruptOutcome, Osc7501State, SubmitAck, TerminateOutcome, TerminateRequest,
+    HostLiveness, HostMutation, HostSessionRef, HostStatusObservation, InterruptOutcome,
+    Osc7501State, SubmitAck, TerminateOutcome,
 };
 use crate::services::session_host::traits::{HostOscEventStream, InteractiveSessionHost};
 
@@ -23,12 +23,8 @@ pub struct HerdrCoreHost {
 }
 
 fn created(record: &Value) -> Option<CreatedSession> {
-    Some(CreatedSession {
-        handle: record["address"].as_str()?.to_owned(),
-        root_pid: record["pid"]
-            .as_u64()
-            .and_then(|pid| u32::try_from(pid).ok()),
-    })
+    let handle = record["address"].as_str()?.to_owned();
+    Some(CreatedSession { handle })
 }
 
 impl HerdrCoreHost {
@@ -141,13 +137,9 @@ impl InteractiveSessionHost for HerdrCoreHost {
         })
     }
 
-    fn terminate(
-        &self,
-        session: HostSessionRef<'_>,
-        request: &TerminateRequest<'_>,
-    ) -> Result<TerminateOutcome, HostError> {
+    fn terminate(&self, session: HostSessionRef<'_>) -> Result<TerminateOutcome, HostError> {
         let terminal = session.name;
-        tracing::info!(terminal, reason = request.reason, "hc terminal.kill");
+        tracing::info!(terminal, "hc terminal.kill");
         let params = json!({"terminal": terminal});
         match self
             .socket
@@ -159,20 +151,10 @@ impl InteractiveSessionHost for HerdrCoreHost {
             Ok(_) => {}
             Err(failure) => return failure.terminate(),
         }
-        if request.cleanup_record
-            && let Err(failure) = self.socket.call("terminal.rm", params, READ_WAIT)
-        {
+        if let Err(failure) = self.socket.call("terminal.rm", params, READ_WAIT) {
             tracing::warn!(terminal, ?failure, "hc terminal record remains");
         }
         Ok(TerminateOutcome::Closed)
-    }
-
-    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
-        match self.record(session) {
-            Ok(Some(_)) => HostPresence::Present,
-            Ok(None) => HostPresence::Missing,
-            Err(_) => HostPresence::ProbeFailed,
-        }
     }
 
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {
@@ -232,6 +214,6 @@ impl InteractiveSessionHost for HerdrCoreHost {
 
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
         let record = self.record(session)?;
-        Ok(record.as_ref().and_then(created).and_then(|it| it.root_pid))
+        Ok(record.and_then(|record| record["pid"].as_u64()?.try_into().ok()))
     }
 }

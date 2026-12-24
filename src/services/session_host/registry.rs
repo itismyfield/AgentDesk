@@ -8,7 +8,6 @@ use super::herdr_gate::{admit_recorded, close_recorded};
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, HostStatusObservation, Osc7501State, SubmitAck, TerminateOutcome,
-    TerminateRequest,
 };
 use super::traits::InteractiveSessionHost;
 #[cfg(unix)]
@@ -21,7 +20,9 @@ use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedObservation, HostedRecord, ProcessStamp,
 };
+#[cfg(unix)]
 use crate::services::claude::herdr_stop_restored::Composer;
+#[cfg(unix)]
 use crate::services::herdr_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
 use crate::services::tui_input::writer_lease;
 
@@ -185,11 +186,7 @@ impl CoreExecution {
             }
             HostLiveness::Live => {}
         }
-        let request = TerminateRequest {
-            reason: "execution ended by AgentDesk",
-            cleanup_record: true,
-        };
-        match self.host.terminate(self.session(), &request) {
+        match self.host.terminate(self.session()) {
             Ok(TerminateOutcome::Refused(why)) => {
                 return Err(NotEnded::Refused(format!("{why:?}")));
             }
@@ -224,11 +221,7 @@ impl CoreExecution {
     }
 
     pub fn presence(&self) -> HostPresence {
-        match self.liveness() {
-            HostLiveness::Live => HostPresence::Present,
-            HostLiveness::DeadOrAbsent => HostPresence::Missing,
-            HostLiveness::ProbeError => HostPresence::ProbeFailed,
-        }
+        self.liveness().into()
     }
 
     pub fn at_rest(&self) -> bool {
@@ -243,6 +236,7 @@ impl CoreExecution {
     }
 }
 
+#[cfg(unix)]
 impl Composer for CoreExecution {
     fn capture(&self) -> Option<String> {
         self.host().capture_screen(self.session(), 80).ok()
@@ -253,7 +247,6 @@ impl Composer for CoreExecution {
     }
 }
 
-#[cfg(unix)]
 pub fn execution_host(
     record: &HostedExecution,
 ) -> Option<(Box<dyn InteractiveSessionHost>, String)> {
@@ -304,6 +297,7 @@ pub async fn execution_alive(record: &HostedExecution) -> bool {
     tokio::task::spawn_blocking(read).await.unwrap_or(false)
 }
 
+#[cfg(unix)]
 pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Send>> {
     if let Some(core) = CoreExecution::of(record) {
         return Some(Box::new(move || match core.liveness() {
@@ -326,6 +320,7 @@ pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Se
     }))
 }
 
+#[cfg(unix)]
 pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
     let HostedRecord::Known(record) = &row.record else {
         return Err(RetireRefusal::NoRow("unreadable record"));
@@ -341,6 +336,7 @@ pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
     }))
 }
 
+#[cfg(unix)]
 pub async fn retire(
     pool: &PgPool,
     row: &HostedObservation,

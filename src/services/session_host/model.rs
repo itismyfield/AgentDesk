@@ -136,7 +136,7 @@ pub struct Osc7577ResumeRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOscEvent {
     Status7501(Osc7501Record),
-    Exited { exit_code: Option<i32> },
+    Exited { exit_code: Option<i64> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,7 +219,6 @@ impl<'a> CreateSpec<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedSession {
     pub handle: String,
-    pub root_pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,11 +226,6 @@ pub enum CreateError {
     NotSent(HostRefusal),
     Indeterminate(String),
     Unsupported,
-}
-
-pub struct TerminateRequest<'a> {
-    pub reason: &'a str,
-    pub cleanup_record: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

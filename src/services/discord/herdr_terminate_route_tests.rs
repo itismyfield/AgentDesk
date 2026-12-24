@@ -701,6 +701,8 @@ mod session_core_tests {
 
     #[test]
     fn an_expired_core_session_closes_unless_terminations_are_turned_off_pg() {
+        use crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry;
+        use session_host::autostart::spawn::ensured_on_this_thread as herdr_starts;
         let name = "an_expired_core_session_closes_unless_terminations_are_turned_off_pg";
         on_each_core(name, async |node, core, record| {
             let channel = ChannelId::new(CHANNEL);
@@ -711,6 +713,9 @@ mod session_core_tests {
                 let holds = async move { holds };
                 close_expired_bound(&node.shared, channel, &row, &transition, holds).await
             };
+            let before = herdr_starts();
+            let recovered = recover_expiry(&node.shared, &row, Some(&transition), false).await;
+            assert_eq!((recovered, herdr_starts()), (None, before));
             node._switches.set_terminate(Some(false));
             assert_eq!(close(true).await, Err("expired_herdr_termination_disabled"));
             node._switches.set_terminate(None);

@@ -58,7 +58,7 @@ impl<C: OscRawConnector> ReconnectingOscStream<C> {
         }
     }
 
-    fn exit(&mut self, exit_code: Option<i32>) -> Result<Option<HostOscEvent>, HostError> {
+    fn exit(&mut self, exit_code: Option<i64>) -> Result<Option<HostOscEvent>, HostError> {
         self.exited = true;
         Ok(Some(HostOscEvent::Exited { exit_code }))
     }
@@ -142,14 +142,6 @@ enum Waited {
 }
 
 impl FirstInput<'_> {
-    pub fn await_status(&self) -> bool {
-        let mut stream = self.events();
-        !matches!(
-            self.wait(&mut stream, FIRST_STATUS_WAIT, |_| true, &|| false),
-            Waited::Exited
-        )
-    }
-
     pub fn submit(
         &self,
         send: impl FnOnce() -> Result<SubmitAck, HostError>,
@@ -201,10 +193,11 @@ impl FirstInput<'_> {
         if ack.started == Some(true) || (self.recorded)() {
             return FirstSubmitOutcome::Started;
         }
+        let turn = before.and_then(|before| before.turn).or(ack.turn);
         match self.wait(
             &mut stream,
             waits.start,
-            |now| began(before, now),
+            |now| began(before, turn, now),
             self.recorded,
         ) {
             Waited::Reported(_) | Waited::Cancelled => FirstSubmitOutcome::Started,
@@ -250,7 +243,12 @@ impl FirstInput<'_> {
                     return Waited::Reported(Some(status));
                 }
                 Ok(Some(HostOscEvent::Status7501(_))) | Err(HostError::Timeout) => {}
-                Ok(Some(HostOscEvent::Exited { .. }) | None) => return Waited::Exited,
+                Ok(Some(HostOscEvent::Exited { exit_code })) => {
+                    let session = self.session.name;
+                    tracing::warn!(session, ?exit_code, "session ended during its first input");
+                    return Waited::Exited;
+                }
+                Ok(None) => return Waited::Exited,
                 Err(error) => {
                     tracing::warn!(?error, "OSC events ended during the first input");
                     *stream = None;
@@ -260,12 +258,10 @@ impl FirstInput<'_> {
     }
 }
 
-fn began(before: Option<Osc7501Record>, now: Osc7501Record) -> bool {
+fn began(before: Option<Osc7501Record>, turn: Option<u64>, now: Osc7501Record) -> bool {
     now.state == Osc7501State::Working
-        || before.is_some_and(|before| {
-            matches!((before.turn, now.turn), (Some(old), Some(new)) if new > old)
-                || (now.state != before.state && now.state != Osc7501State::Idle)
-        })
+        || matches!((turn, now.turn), (Some(old), Some(new)) if new > old)
+        || before.is_some_and(|before| now.state != before.state && now.state != Osc7501State::Idle)
 }
 
 #[cfg(test)]
