@@ -168,7 +168,8 @@ class QualityWiringTest(unittest.TestCase):
                 '#!/bin/bash\n'
                 'if [[ "$1" == --version ]]; then echo "cargo-deny 0.22.2"; exit 0; fi\n'
                 'if [[ -n "${RUSTC_WRAPPER:-}" ]]; then echo "missing wrapper: $RUSTC_WRAPPER" >&2; exit 99; fi\n'
-                'printf "%s\\n" "$@" > deny-args\n'
+                'printf "%s\\n" "$*" >> deny-args\n'
+                'if [[ "$*" != *"--manifest-path $REPORTS_ON "* ]]; then exit 0; fi\n'
                 'printf "%s\\n" "$PAYLOAD" >&2\n'
                 'exit "$RC"\n'
             )
@@ -183,6 +184,7 @@ class QualityWiringTest(unittest.TestCase):
                 (None, "warning[unmaintained]", 0),
                 ("Cargo.lock", "error[vulnerability]", 1),
                 ("crates/member/Cargo.toml", "warning[unmaintained]", 0),
+                ("fuzz/Cargo.lock", "error: cannot update the lock file fuzz/Cargo.lock", 1),
                 (".config/rust-advisories.toml", "error: advisory DB update failed", 17),
                 ("scripts/ci-script-checks.sh", "", 0),
                 (".github/workflows/ci-pr.yml", "", 0),
@@ -197,6 +199,10 @@ class QualityWiringTest(unittest.TestCase):
                             file.write("# changed\n")
                         subprocess.run(["git", "add", path], cwd=root, check=True)
                         subprocess.run(git_commit, cwd=root, check=True)
+                    reports_on = "fuzz/Cargo.toml" if path == "fuzz/Cargo.lock" else "Cargo.toml"
+                    scanned = ["Cargo.toml"]
+                    if status == 0 or reports_on != "Cargo.toml":
+                        scanned.append("fuzz/Cargo.toml")
                     argv = root / "deny-args"
                     argv.unlink(missing_ok=True)
                     command = weekly_run if path is None else guards["run"]
@@ -204,15 +210,17 @@ class QualityWiringTest(unittest.TestCase):
                         ["bash", "-e", "-c", command], cwd=root, capture_output=True, text=True,
                         env=dict(env, GITHUB_EVENT_NAME="schedule" if path is None else "pull_request",
                                  RUSTC_WRAPPER=pr["env"]["RUSTC_WRAPPER"] if path is not None else "",
-                                 PAYLOAD=diagnostic or "unexpected scan", RC=str(status)),
+                                 PAYLOAD=diagnostic or "unexpected scan", RC=str(status),
+                                 REPORTS_ON=reports_on),
                         timeout=30,
                     )
                     self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                     if diagnostic:
                         self.assertIn(diagnostic, result.stderr)
                         self.assertEqual(argv.read_text().splitlines(), [
-                            "--config", ".config/rust-advisories.toml", "--workspace",
-                            "--all-features", "--locked", "check", "--warn", "unmaintained", "advisories",
+                            f"--manifest-path {manifest} --config .config/rust-advisories.toml --workspace"
+                            " --all-features --locked check --warn unmaintained advisories"
+                            for manifest in scanned
                         ])
                     else:
                         self.assertFalse(argv.exists())
