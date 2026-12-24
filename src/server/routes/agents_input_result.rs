@@ -3,13 +3,14 @@
 
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
+use super::agents_remote_requests::{RemoteRequest, exchange};
 use super::auth::HumanInputCaller;
 use super::respond::{POOL_UNAVAILABLE, Reply, fail, ok};
 use crate::services::agents::delegation::delegated_channel;
@@ -75,6 +76,18 @@ pub async fn input_result(
             fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
         }
     }
+}
+
+pub async fn remote_request(
+    _caller: HumanInputCaller,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<RemoteRequest>, JsonRejection>,
+) -> Reply {
+    let Ok(Json(body)) = body else {
+        return fail(StatusCode::BAD_REQUEST, "invalid_body");
+    };
+    exchange(state.pg_pool_ref(), &state.config.remote_agents, &id, body).await
 }
 
 /// The Discord-message turn id when the execution is named by one, else null.
