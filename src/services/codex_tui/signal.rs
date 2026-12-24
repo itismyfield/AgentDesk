@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::busy_inject::Veto;
 use super::readiness::permission_asked;
+use super::warm_followup::evidence::skips_approvals;
 use crate::services::session_host::{
     HerdrTarget, HostError, HostSessionRef, InteractiveSessionHost,
 };
@@ -26,9 +27,11 @@ pub fn awaits_answer(target: &HerdrTarget, rollout: &Path) -> Result<bool, HostE
 }
 
 pub fn admit(target: &HerdrTarget, rollout: &Path) -> Result<(), Veto> {
-    match awaits_answer(target, rollout) {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(Veto::Modal),
+    let nonce = target.execution_nonce();
+    match title(target) {
         Err(_) => Err(Veto::PaneUnavailable),
+        Ok(_) if permission_asked(rollout, nonce) => Err(Veto::Modal),
+        Ok(Some(title)) if asks_approval(&title) && !skips_approvals(nonce) => Err(Veto::Modal),
+        Ok(_) => Ok(()),
     }
 }
