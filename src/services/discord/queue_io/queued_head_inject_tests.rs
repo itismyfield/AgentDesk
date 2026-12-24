@@ -1143,7 +1143,10 @@ async fn a_deliver_passes_a_parked_only_backlog_and_leaves_it_queued_pg() {
         let fixture = Fixture::new(6_897_401, "all").await;
         let queued: Vec<MessageId> = fixture.queue().await.iter().map(|i| i.message_id).collect();
         fixture.park(&queued[..1]);
-        let behind_ready = fixture.deliver("waits behind a ready input").await;
+        let behind_ready = queue_io::with_post_enqueue_idle_queue_kick_suppressed(
+            fixture.deliver("waits behind a ready input"),
+        )
+        .await;
         assert_eq!(behind_ready["delivery"], "queued", "{behind_ready}");
         let queued: Vec<MessageId> = fixture.queue().await.iter().map(|i| i.message_id).collect();
         fixture.park(&queued);
