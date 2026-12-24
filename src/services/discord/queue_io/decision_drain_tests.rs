@@ -47,7 +47,7 @@ async fn decision_handoff_service_entry_refuses_before_any_backend() {
             "to-agent",
             "prompt",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(crate::domain::agent_handoff::HandoffMessageKind::Request),
             None,
             source,
             metadata,
