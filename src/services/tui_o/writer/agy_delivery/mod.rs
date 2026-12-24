@@ -17,8 +17,8 @@ pub use live::{LiveReplay, LiveTransport};
 mod producer;
 #[cfg(unix)]
 pub use producer::{
-    ApprovedTurn, Placement, ProduceFailure, can_reattach, footer_quota, prepare_recorded,
-    produce_recorded, recorded_conversation, recorded_resume_selector,
+    ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, footer_quota,
+    prepare_recorded, produce_recorded, recorded_conversation, recorded_resume_selector,
 };
 
 #[cfg(unix)]
