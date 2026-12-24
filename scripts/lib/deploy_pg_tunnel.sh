@@ -393,11 +393,7 @@ _pg_run_sql_probe() {
     if [ "$connect_timeout_seen" = 0 ]; then
         psql_env+=("PGCONNECT_TIMEOUT=5")
     fi
-    if [ -s "$password_file" ]; then
-        psql_env+=("PGPASSFILE=$password_file")
-    else
-        psql_env+=("PGPASSFILE=/dev/null")
-    fi
+    psql_env+=("PGPASSFILE=$password_file" LC_ALL=C)
     max_attempts=$((minimum_wait_secs * 4))
     [ "$max_attempts" -ge 20 ] || max_attempts=20
     while [ "$attempt" -lt "$max_attempts" ]; do
@@ -410,6 +406,12 @@ _pg_run_sql_probe() {
                     else if (line ~ /timeout expired|timed out/) reason = "connection timed out"
                     else if (line ~ /server closed the connection|connection reset/) reason = "connection closed"
                     else if (line ~ /no such file or directory|could not translate host name/) reason = "endpoint unavailable"
+                    else {
+                        reason = $0
+                        gsub(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^ ]*/, "***", reason)
+                        gsub(/"[^"]*"/, "\"***\"", reason)
+                        gsub(/[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd] *= *(\047[^\047]*\047|[^ ]*)/, "password=***", reason)
+                    }
                 } END { print reason ? reason : "unclassified error" }'
             exit "${PIPESTATUS[0]}"
         ); then

@@ -621,9 +621,7 @@ fn check_session_start_wait(
     timed_out: impl FnOnce() -> String,
 ) -> Result<(), String> {
     if let Some(token) = cancel.filter(|token| cancel_requested(Some(token))) {
-        let reason = token
-            .cancel_source_kind()
-            .map_or("unknown", |kind| kind.as_label());
+        let reason = token.cancel_source().unwrap_or_else(|| "unknown".into());
         return Err(format!(
             "herdr turn: cancelled while waiting for Claude SessionStart ({reason})"
         ));
