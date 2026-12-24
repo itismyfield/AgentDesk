@@ -130,7 +130,7 @@ pub(super) async fn handle_text_message(
         let agy_ready = None;
         let inbound = (channel_id, channel_id, _queued_drain);
         let input = (preloaded_uploads, agy_ready);
-        let admitted = host_refusal::admitted_owner_uploads(http, shared, &settings_provider, inbound, owner.as_ref(), input);
+        let admitted = host_refusal::admitted_owner_uploads(http, shared, (&settings_provider, channel_lookup.as_ref()), inbound, owner.as_ref(), input);
         let Some(preloaded_uploads) = admitted.await? else {
             return Ok(IntakeExecution::Executed);
         };

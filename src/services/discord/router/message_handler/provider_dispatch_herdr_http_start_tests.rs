@@ -431,15 +431,28 @@ fn external_herdr_http_start_executes_once_pg() {
 
 #[test]
 fn external_http_start_after_restart_without_cached_session_name_pg() {
-    start_after_restart("http-restart-unnamed", &[(1, false), (2, true)], true);
+    start_after_restart(
+        "http-restart-unnamed",
+        &[(1, false), (2, true)],
+        (true, false),
+    );
 }
 
 #[test]
 fn external_http_start_after_restart_names_an_unregistered_channel_from_discord_pg() {
-    start_after_restart("http-restart-unregistered", &[(1, false)], false);
+    start_after_restart("http-restart-unregistered", &[(1, false)], (false, false));
 }
 
-fn start_after_restart(label: &str, cases: &[(usize, bool)], registered_name: bool) {
+#[test]
+fn ordinary_input_after_restart_names_an_unregistered_channel_from_discord_pg() {
+    start_after_restart("queued-restart-unregistered", &[(1, false)], (false, true));
+}
+
+fn start_after_restart(
+    label: &str,
+    cases: &[(usize, bool)],
+    (registered_name, ordinary): (bool, bool),
+) {
     let fx = Fixture::new(label, None);
     let launcher = Arc::new(Launcher::default());
     let (_, started) = reconnect::launch(&fx, &launcher);
@@ -462,9 +475,22 @@ fn start_after_restart(label: &str, cases: &[(usize, bool)], registered_name: bo
             }
             let channel = ChannelId::new(CHANNEL);
             intake.shared.core.lock().await.sessions.remove(&channel);
-            let origin = format!("restart-unnamed-{n}");
-            let (status, body) = call(&app, "start", &origin).await;
-            assert_eq!(status, StatusCode::OK, "rest_fails={rest_fails}: {body}");
+            if ordinary {
+                let input: PendingQueueItem = serde_json::from_value(json!({
+                    "author_id":7, "message_id":MESSAGE, "channel_id":CHANNEL,
+                    "source_message_ids":[MESSAGE], "queued_generation":1, "text":INPUT
+                }))
+                .unwrap();
+                assert!(matches!(
+                    admit(&intake.mailbox, &input, AdmissionTicket::new()).await,
+                    OwnerAdmission::Accepted(_)
+                ));
+                discord::router::message_handler::wake_drive_for_test(&intake.shared, channel);
+            } else {
+                let origin = format!("restart-unnamed-{n}");
+                let (status, body) = call(&app, "start", &origin).await;
+                assert_eq!(status, StatusCode::OK, "rest_fails={rest_fails}: {body}");
+            }
             completed(&intake, n).await;
             let sends = fx.rig.sends();
             assert_eq!(sends.len(), before + 2 * n);
