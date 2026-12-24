@@ -141,7 +141,7 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
         || end > evidence.range.1
         || !matches!(
             evidence.disposition,
-            Disposition::Cancelled | Disposition::Executed
+            Disposition::Cancelled | Disposition::Executed | Disposition::Failed
         )
     {
         return Ok(None);

@@ -994,7 +994,7 @@ impl AttemptPhase {
                 (Keyed { .. } | Receipted { .. }, CommitOutcome(_))
                     if matches!(outcome.disposition, Withdrawn | Transferred) => {}
                 (Receipted { .. }, CommitOutcome(_))
-                    if matches!(outcome.disposition, Executed | Cancelled)
+                    if matches!(outcome.disposition, Executed | Failed | Cancelled)
                         && outcome.range.is_some() => {}
                 (
                     Barriered {
