@@ -252,7 +252,7 @@ impl WireEvent {
             (None, None, Some(start_text), Some(end_text)) => {
                 let starts_at = parse_time(start_text, timezone)?;
                 let ends_at = parse_time(end_text, end.time_zone.as_deref().or(timezone))?;
-                if starts_at >= ends_at {
+                if starts_at > ends_at {
                     return Err(SyncError::Invalid);
                 }
                 (Some(starts_at), Some(ends_at), None, None)
