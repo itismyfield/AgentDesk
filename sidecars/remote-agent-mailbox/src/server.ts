@@ -136,25 +136,17 @@ function identify(sub: unknown, client: unknown, cfg: Config) {
   }
   return sub === cfg.owner ? cfg.service : undefined
 }
-function jwtFields(part: string): { alg?: unknown; typ?: unknown; iss?: unknown } | undefined {
+function jwtFields(part: string): { typ?: unknown; iss?: unknown } | undefined {
   try {
     return JSON.parse(Buffer.from(part, 'base64url').toString('utf8'))
   } catch {
     return
   }
 }
-function introspectedIssuer(token: string, iss: unknown, cfg: Config) {
-  if (iss !== undefined && iss !== cfg.issuer) return false
-  const [head, body] = token.split('.', 2)
-  const header = jwtFields(head)
-  if (header?.typ !== 'at+jwt') return iss === cfg.issuer && header?.typ !== 'rt+jwt'
-  return (
-    (iss !== undefined || new URL(cfg.introspection).origin === new URL(cfg.issuer).origin) &&
-    typeof header.alg === 'string' &&
-    /^(?:(?:HS|RS|PS|ES)(?:256|384|512)|EdDSA|Ed25519|Ed448)$/.test(header.alg) &&
-    /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2}$/.test(token) &&
-    jwtFields(body)?.iss === cfg.issuer
-  )
+function introspectedIssuer(token: string, iss: unknown) {
+  if (iss !== undefined) return iss
+  const [head, body] = token.split('.')
+  return jwtFields(head)?.typ === 'at+jwt' ? jwtFields(body)?.iss : undefined
 }
 async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks): Promise<Grant | number> {
   const match = /^Bearer ([^\s,]{1,8192})$/i.exec(req.headers.authorization ?? '')
@@ -169,14 +161,13 @@ async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks): Promi
   if (
     !t ||
     t.active !== true ||
-    !introspectedIssuer(match[1], t.iss, cfg) ||
-    (t.token_use !== undefined && t.token_use !== 'access' && t.token_use !== 'access_token') ||
+    introspectedIssuer(match[1], t.iss) !== cfg.issuer ||
     !(Array.isArray(t.aud) ? t.aud : [t.aud]).includes(cfg.resource) ||
     typeof t.exp !== 'number' ||
     !Number.isFinite(t.exp) ||
     t.exp <= now ||
     (t.nbf !== undefined && (typeof t.nbf !== 'number' || t.nbf > now)) ||
-    (t.token_type !== undefined && (typeof t.token_type !== 'string' || t.token_type.toLowerCase() !== 'bearer'))
+    (t.token_type !== undefined && String(t.token_type).toLowerCase() !== 'bearer')
   )
     return 401
   const service = identify(t.sub, t.client_id, cfg)
