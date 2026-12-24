@@ -486,6 +486,10 @@ impl WatcherToolState {
             .is_some_and(|tools| tools.observe_record(record))
     }
 
+    pub(in crate::services::discord) fn native_claude_through(&self) -> Option<DateTime<Utc>> {
+        self.native_run.as_ref()?.claude.as_ref()?.through
+    }
+
     pub(in crate::services::discord) fn attach_native_claude_tools(&mut self, transcript: &Path) {
         if let Some(tools) = self.native_run.as_mut().and_then(|run| run.claude.take()) {
             tools.attach(transcript, &mut self.transcript_events);

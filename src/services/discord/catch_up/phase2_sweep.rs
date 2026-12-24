@@ -422,7 +422,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             author_is_bot: msg.author.bot,
             deferred_human_rejection,
             age_secs,
-            trimmed_text: o_threads::classification_text(&intervention_text, msg),
+            trimmed_text: o_threads::classification_text(msg.content.trim(), msg),
         };
         match classify_catch_up_message_with_utility_resolution(
             &utility_view,

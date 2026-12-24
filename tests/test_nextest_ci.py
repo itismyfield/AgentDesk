@@ -624,6 +624,7 @@ class Plan(Fixture):
         self.assertEqual(base["test-groups"], {name: {"max-threads": 1} for name in names})
         self.assertEqual([o["test-group"] for o in groups], names)
         for override in groups:
+            self.assertEqual(override.get("priority"), 1)
             self.assertNotEqual(override["filter"], "all()")
             self.assertIn("test(/_pg$/)", override["filter"])
         plan = self.plan_ok(self.NAMES, workers=2)

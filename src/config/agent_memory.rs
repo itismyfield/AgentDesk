@@ -29,6 +29,8 @@ pub struct AgentDef {
     pub peer_keywords: Vec<String>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub peer_directory: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub link_previews: bool,
     #[serde(default)]
     pub avatar_emoji: Option<String>,
     /// Cluster intake node-affinity labels (#3667). When set and non-empty,
@@ -141,6 +143,22 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_previews_default_to_off_and_round_trip_enabled() {
+        for (field, expected) in [
+            ("", false),
+            ("link_previews: false", false),
+            ("link_previews: true", true),
+        ] {
+            let agent: AgentDef =
+                serde_yaml::from_str(&format!("id: test\nname: Test\n{field}\n")).unwrap();
+            assert_eq!(agent.link_previews, expected);
+            let yaml = serde_yaml::to_string(&agent).unwrap();
+            assert_eq!(yaml.contains("link_previews:"), expected);
+            assert_eq!(serde_yaml::from_str::<AgentDef>(&yaml).unwrap(), agent);
+        }
+    }
 
     #[test]
     fn memory_group_parsing_and_round_trip_preserve_old_formats() {

@@ -1795,6 +1795,6 @@ new binary runs there. The canonical redeploy regenerates the plist from
   drain-ack on an ambiguous lease result: every incomplete/failed/missing signal
   falls back to the existing drain path (fail-closed).
 - #9307 removed the delivery journal reconciler and its proof writer.
-  The intake sweep calls `settle_dispatched_unknown` for stale dispatched rows.
+  The intake sweep calls `SettlementPhase::settle` for stale dispatched rows.
   The source gate pins the remaining `mark_done` call to
   `src/services/cluster/intake_worker.rs`.

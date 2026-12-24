@@ -88,7 +88,6 @@ const INTAKE_TURN_PORT: crate::services::cluster::intake_worker::IntakeTurnPort<
     SharedData,
     crate::services::cluster::intake_worker::WorkerTurn,
 > = crate::services::cluster::intake_worker::IntakeTurnPort {
-    checkpoint_waits: |_| false,
     execute: execute_intake_turn,
     resolve_runtime: resolve_intake_runtime,
 };

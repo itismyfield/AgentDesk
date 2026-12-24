@@ -19,6 +19,7 @@ use super::send_target::{
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::outbound::shared_outbound_deduper;
 use crate::services::discord::session_notice::ChannelRuntimeHttp;
+use crate::services::discord::session_runtime::timed_channel_read;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::provider::ProviderKind;
 
@@ -30,6 +31,7 @@ pub(super) fn production_manual_outbound_client(
     SerenityManualOutboundClient {
         http,
         untrusted_text: false,
+        preview_parent: None,
     }
 }
 
@@ -92,8 +94,8 @@ pub async fn post_stored_notice(
 ) -> Result<String, (&'static str, String)> {
     super::manual_delivery::post_with_stored_nonce(
         &SerenityManualOutboundClient {
-            http,
             untrusted_text,
+            ..production_manual_outbound_client(http)
         },
         ChannelId::new(channel_id),
         content,
@@ -242,27 +244,20 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         ));
     }
 
-    let channel_id_raw = match resolve_send_target_channel_id_with_backends(pg_pool, target).await {
-        Ok(id) => id,
-        Err(SendTargetResolutionError::BadRequest(message)) => {
-            return Err((
-                "400 Bad Request",
+    let channel_id_raw = resolve_send_target_channel_id_with_backends(pg_pool, target)
+        .await
+        .map_err(|error| {
+            use SendTargetResolutionError::{BadRequest, Internal, NotFound};
+            let (status, message) = match &error {
+                BadRequest(message) => ("400 Bad Request", *message),
+                NotFound(message) => ("404 Not Found", message.as_str()),
+                Internal(message) => ("500 Internal Server Error", message.as_str()),
+            };
+            (
+                status,
                 serde_json::json!({"ok": false, "error": message}).to_string(),
-            ));
-        }
-        Err(SendTargetResolutionError::NotFound(message)) => {
-            return Err((
-                "404 Not Found",
-                serde_json::json!({"ok": false, "error": message}).to_string(),
-            ));
-        }
-        Err(SendTargetResolutionError::Internal(message)) => {
-            return Err((
-                "500 Internal Server Error",
-                serde_json::json!({"ok": false, "error": message}).to_string(),
-            ));
-        }
-    };
+            )
+        })?;
 
     let channel_id = ChannelId::new(channel_id_raw);
 
@@ -287,6 +282,7 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
     // Verify target channel exists in role-map (authorization check).
     // If the target is a thread, resolve its parent channel and check that instead.
     // Pass channel name so byChannelName-style configs can match.
+    let mut preview_parent = None;
     if crate::services::discord::settings::resolve_role_binding(channel_id, None).is_none() {
         let routine_parent_hint = routine_thread_parent_hint(pg_pool, channel_id).await;
         let mut authorized = false;
@@ -307,8 +303,8 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         // `byChannelId` entries; a channel registered with `byChannelName`
         // only was previously blocked even though it is legitimately mapped.
         let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await;
-        if let Ok(http) = http.as_deref() {
-            let channel_info = channel_id.to_channel(http).await;
+        if let Ok(http) = &http {
+            let channel_info = timed_channel_read(http, channel_id, "send_http_target").await;
             if retry_routine_preflight && let Err(error) = &channel_info {
                 target_read_error = Some(match error {
                     serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
@@ -331,62 +327,46 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
                     ));
                 }
                 target_channel_accessible = true;
-                // `Channel::guild` consumes the value, so derive the target
-                // channel name first via `clone()`; the original `channel`
-                // is then consumed by the thread/parent walk below.
-                let target_name = channel.clone().guild().map(|gc| gc.name.clone());
-                // First: byChannelName retry on the *target* channel itself.
-                if crate::services::discord::settings::resolve_role_binding(
+                let guild = channel.guild();
+                authorized = crate::services::discord::settings::resolve_role_binding(
                     channel_id,
-                    target_name.as_deref(),
+                    guild.as_ref().map(|target| target.name.as_str()),
                 )
-                .is_some()
+                .is_some();
+                discord_parent = guild.and_then(|target| target.parent_id);
+                if let (Some(actual), Some(expected)) = (discord_parent, routine_parent_hint)
+                    && actual != expected
                 {
-                    authorized = true;
-                }
-                if let Some(guild_channel) = channel.guild() {
-                    if let Some(parent_id) = guild_channel.parent_id {
-                        discord_parent = Some(parent_id);
-                        if let Some(expected_parent) = routine_parent_hint {
-                            if expected_parent != parent_id {
-                                tracing::warn!(
-                                    target_channel_id = channel_id.get(),
-                                    actual_parent_id = parent_id.get(),
-                                    expected_parent_id = expected_parent.get(),
-                                    "routine thread parent hint did not match Discord parent"
-                                );
-                            }
-                        }
-                        // Resolve parent channel name for byChannelName configs
-                        let parent_name = if let Ok(parent_ch) = parent_id.to_channel(http).await {
-                            parent_ch.guild().map(|pg| pg.name.clone())
-                        } else {
-                            None
-                        };
-                        if crate::services::discord::settings::resolve_role_binding(
-                            parent_id,
-                            parent_name.as_deref(),
-                        )
-                        .is_some()
-                        {
-                            authorized = true;
-                        }
-                    }
+                    tracing::warn!(
+                        target_channel_id = channel_id.get(),
+                        actual_parent_id = actual.get(),
+                        expected_parent_id = expected.get(),
+                        "routine thread parent hint did not match Discord parent"
+                    );
                 }
             }
         }
-        let hint_name = match (discord_parent, routine_parent_hint, http.as_deref().ok()) {
-            (None, Some(parent), Some(http)) if !authorized => parent
-                .to_channel(http)
+        let parent_name = match (
+            discord_parent.or(routine_parent_hint.filter(|_| !authorized)),
+            &http,
+        ) {
+            (Some(parent), Ok(http)) => timed_channel_read(http, parent, "send_http_parent")
                 .await
                 .ok()
-                .and_then(|parent| parent.guild())
-                .map(|parent| parent.name),
+                .and_then(|value| value.guild())
+                .map(|guild| guild.name),
             _ => None,
         };
-        if !authorized
-            && routine_hint_authorizes(discord_parent, routine_parent_hint, hint_name.as_deref())
+        if let Some(parent) = discord_parent {
+            authorized |= crate::services::discord::settings::resolve_role_binding(
+                parent,
+                parent_name.as_deref(),
+            )
+            .is_some();
+        } else if !authorized
+            && routine_hint_authorizes(discord_parent, routine_parent_hint, parent_name.as_deref())
         {
+            preview_parent = routine_parent_hint;
             authorized = true;
         }
         if !authorized
@@ -422,13 +402,11 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         }
     }
 
-    // Utility bot aliases resolve through UtilityBotRole before provider lookup.
-    let http = match resolve_manual_bot_http(registry, bot, channel_id, &options).await {
-        Ok(h) => h,
-        Err(resp) => return Err(resp),
+    let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await?;
+    let outbound_client = SerenityManualOutboundClient {
+        preview_parent,
+        ..production_manual_outbound_client(http)
     };
-
-    let outbound_client = production_manual_outbound_client(http);
     Ok(send_authorized_manual_message(
         &outbound_client,
         shared_outbound_deduper(),
@@ -820,14 +798,7 @@ pub(in crate::services::discord::outbound) mod wire_support {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        (
-            state,
-            SerenityManualOutboundClient {
-                http,
-                untrusted_text: false,
-            },
-            task,
-        )
+        (state, super::production_manual_outbound_client(http), task)
     }
 
     pub async fn deliver_options_on_wire(

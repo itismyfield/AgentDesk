@@ -183,7 +183,8 @@ pub(super) async fn cleanup_headless_streaming_placeholder_after_delivery(
         }
         HeadlessPlaceholderCleanupAction::Edit(cleaned) => {
             if let Err(error) =
-                super::http::edit_channel_message(&http, channel_id, current_msg_id, &cleaned).await
+                super::http::edit_channel_message(&http, channel_id, current_msg_id, &cleaned, true)
+                    .await
             {
                 tracing::warn!(
                     "[turn_bridge] failed to clean stale headless streaming placeholder {} in channel {}: {}",

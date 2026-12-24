@@ -317,7 +317,7 @@ async fn output_origin_real_gateway_rechecks_after_pacing_and_blocks_rollback_pg
     );
     assert!(
         guarded
-            .edit_message(channel, MessageId::new(2001), "answer")
+            .edit_message(channel, MessageId::new(2001), "answer", true)
             .await
             .is_err()
     );
@@ -414,7 +414,7 @@ async fn output_origin_real_gateway_fallback_rollback_and_edit_raw_guards_pg() {
             .is_err()
     );
     guarded
-        .edit_message(channel, MessageId::new(3002), "edited")
+        .edit_message(channel, MessageId::new(3002), "edited", true)
         .await
         .unwrap();
     assert_eq!(
