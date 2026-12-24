@@ -7,19 +7,18 @@ fn s1_tail_setting_is_exact_and_frozen_on_first_read() {
     const NAME: &str = "services::discord::turn_presence::activity::tail::switch_tests::s1_tail_setting_is_exact_and_frozen_on_first_read";
     if let Some(expected) = std::env::var_os("ADK_S1_SWITCH_CHILD") {
         let expected = expected == "1";
-        let (drained, remaining) = super::super::tests::exercise_tail_switch_entry_order(
-            expected,
-            std::env::var_os("ADK_S1_SUPERVISOR_FIRST").is_some(),
-        );
-        assert_eq!(
-            drained,
-            [true, true],
-            "cold/full fixture pools were not drained"
-        );
-        assert_eq!(
-            remaining, 0,
-            "tail switch fixture databases survived cleanup"
-        );
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let pools = super::super::tests::exercise_tail_switch_entry_order(
+                    expected,
+                    std::env::var_os("ADK_S1_SUPERVISOR_FIRST").is_some(),
+                )
+                .await;
+                assert_fixture_cleanup(pools).await;
+            });
         assert_eq!(enabled(), expected);
         // SAFETY: this exact test runs alone in an isolated child process.
         unsafe {
@@ -58,4 +57,31 @@ fn s1_tail_setting_is_exact_and_frozen_on_first_read() {
             String::from_utf8_lossy(&output.stderr),
         );
     }
+}
+
+async fn assert_fixture_cleanup(pools: [sqlx::PgPool; 2]) {
+    let names = pools.map(|pool| {
+        let name = pool.connect_options().get_database().unwrap().to_owned();
+        assert!(pool.is_closed(), "{name} fixture pool was not closed");
+        assert_eq!(pool.size(), 0, "{name} fixture pool was not drained");
+        name
+    });
+    let admin = crate::db::postgres::connect_test_pool(
+        &crate::db::dispatch_test_db::postgres_admin_database_url(),
+        "tail switch fixture cleanup",
+    )
+    .await
+    .unwrap();
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_database WHERE datname::text = ANY($1::text[])",
+    )
+    .bind(names.as_slice())
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+    assert_eq!(
+        remaining, 0,
+        "tail switch fixture databases survived cleanup"
+    );
 }
