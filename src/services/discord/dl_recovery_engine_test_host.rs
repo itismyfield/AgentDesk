@@ -3,12 +3,6 @@
 #[path = "outbound/confirmation/terminal_notice_tests.rs"]
 mod terminal_notice_tests;
 
-#[path = "placeholder_controller/queued_card_gate/tests.rs"]
-mod queued_card_gate_tests;
-
-#[path = "placeholder_controller/queued_card_gate/unanswered_tests.rs"]
-mod queued_card_gate_unanswered_tests;
-
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_reader_tests.rs"]
 mod herdr_reader_tests;

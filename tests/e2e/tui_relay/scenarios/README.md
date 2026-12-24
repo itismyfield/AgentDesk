@@ -17,7 +17,7 @@ predates this inventory. Manual specifications for removed runtimes belong in
 | --- | --- | --- |
 | `live` | A specification requiring live runtime/provider boundaries; all current rows declare `agent_mode: real_live`. An operator must select and run it with the required environment. | The census inventories and excludes these rows; it does not execute their steps. |
 | `fixture` | Deterministic local replay without Discord, tmux, dcserver or provider contact. `E-24` covers task notification parsing. | The census replays it through the production Claude parser. A fixture PASS cannot satisfy live relay acceptance. |
-| `unsupported-known-gap` | An unimplemented boundary with acceptance criteria and a machine-readable `skip_reason` (`E-26`, `E-27`, `E-28`). | Inventoried and excluded, never counted as passing live coverage. |
+| `unsupported-known-gap` | An unimplemented boundary with acceptance criteria and a machine-readable `skip_reason` (`E-27`, `E-28`). | Inventoried and excluded, never counted as passing live coverage. |
 
 `agent_mode` describes provider contact (`none`, `controlled`, `real_live`);
 `coverage_class` describes the evidence class, not a CI schedule. Metadata such
@@ -28,8 +28,8 @@ The `rust_tests` workers run
 `services::discord::tui_prompt_relay::tests::scenario_census_e2e` in the single nextest run, and
 `rust_build` requires it on that run's list
 ([`.github/workflows/ci-pr.yml:898`](../../../../.github/workflows/ci-pr.yml#L898)).
-Its independent pins are `CENSUS_FIXTURE=1`, `CENSUS_LIVE=31`, and
-`CENSUS_UNSUPPORTED=3`
+Its independent pins are `CENSUS_FIXTURE=1`, `CENSUS_LIVE=23`, and
+`CENSUS_UNSUPPORTED=2`
 ([`scenario_census_e2e.rs`](../../../../src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs)).
 Only the `fixture` row is replayed. Python harness unit tests are wired under the
 `TUI relay e2e harness unit tests (#5065/#5997)` guard in
@@ -125,8 +125,7 @@ provision:
    evidence. Discord POSTs go through that server; Discord credentials belong
    to the server, not the Python runner.
 2. A Herdr server and its matching CLI for session inspection on the Herdr cells.
-3. Authenticated real model sessions for the four-cell matrix:
-   `claude-pipe`, `codex-pipe`, `claude-herdr`, `codex-herdr`. Herdr scenarios
+3. Authenticated real model sessions for `claude-herdr` and `codex-herdr`. Both cells
    additionally need their declared backend and isolated-server prerequisites.
 4. Dedicated Claude/Codex E2E channels bound to the tested workers, plus a
    thread channel for `requires_thread_channel` scenarios.

@@ -1,21 +1,7 @@
 use poise::serenity_prelude::{ChannelId, MessageId};
-use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
 
-use crate::services::provider::ProviderKind;
-
-use super::formatting::build_queued_placeholder;
 use super::gateway::TurnGateway;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct PlaceholderKey {
-    pub provider: ProviderKind,
-    pub channel_id: ChannelId,
-    pub message_id: MessageId,
-}
-
-const PLACEHOLDER_ENTRIES_MAX: usize = 4096;
 
 /// PR #5 — bounded retry budget for placeholder edits. Discord routinely
 /// hands back rate-limit (429) and transient gateway (5xx) errors that the
@@ -139,119 +125,17 @@ pub async fn edit_message_with_retry<G: TurnGateway + ?Sized>(
     Err(last_err)
 }
 
-#[derive(Debug, Default)]
-pub struct PlaceholderEntrySlot {
-    last_rendered: Mutex<Option<String>>,
-}
-
-#[derive(Debug, Default)]
-pub struct PlaceholderController {
-    pub entries: dashmap::DashMap<PlaceholderKey, Arc<PlaceholderEntrySlot>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlaceholderControllerOutcome {
-    /// Discord PATCH was issued and committed.
-    Edited,
-    /// Lifecycle transition succeeded but coalesced — no PATCH was issued.
-    /// The caller should treat this as success.
-    Coalesced,
-    /// PATCH attempted but failed; caller decides whether to retry.
-    EditFailed,
-}
-
-impl PlaceholderController {
-    fn entry(&self, key: &PlaceholderKey) -> Arc<PlaceholderEntrySlot> {
-        if let Some(existing) = self.entries.get(key) {
-            return existing.clone();
-        }
-        if self.entries.len() >= PLACEHOLDER_ENTRIES_MAX {
-            self.evict_unrendered_entries();
-        }
-        self.entries
-            .entry(key.clone())
-            .or_insert_with(|| Arc::new(PlaceholderEntrySlot::default()))
-            .clone()
-    }
-
-    fn evict_unrendered_entries(&self) {
-        let mut to_remove: Vec<PlaceholderKey> = Vec::new();
-        for kv in self.entries.iter() {
-            if kv
-                .value()
-                .last_rendered
-                .try_lock()
-                .is_ok_and(|rendered| rendered.is_none())
-            {
-                to_remove.push(kv.key().clone());
-            }
-        }
-        for key in to_remove {
-            self.entries.remove(&key);
-        }
-    }
-
-    pub async fn ensure_queued<G: TurnGateway + ?Sized>(
-        &self,
-        gateway: &G,
-        key: PlaceholderKey,
-        started_at_unix: i64,
-    ) -> PlaceholderControllerOutcome {
-        let entry = self.entry(&key);
-        let mut last_rendered = entry.last_rendered.lock().await;
-        let rendered = build_queued_placeholder(started_at_unix);
-        if last_rendered.as_deref() == Some(rendered.as_str()) {
-            return PlaceholderControllerOutcome::Coalesced;
-        }
-        match edit_message_with_retry(gateway, key.channel_id, key.message_id, &rendered).await {
-            Ok(()) => {
-                *last_rendered = Some(rendered);
-                PlaceholderControllerOutcome::Edited
-            }
-            Err(err) => {
-                tracing::warn!(
-                    key = ?key,
-                    error = %err,
-                    site = "ensure_queued",
-                    "placeholder edit failed",
-                );
-                PlaceholderControllerOutcome::EditFailed
-            }
-        }
-    }
-
-    /// #1332: drop every entry whose `(channel_id, message_id)` matches the
-    /// argument, regardless of provider. Used by the queue-exit feedback path
-    /// where the provider scope was discarded with the queued-placeholder
-    /// mapping; without provider-agnostic detach a cancelled queued
-    /// intervention would leave a stale `Queued` row in the cap-bounded
-    /// `entries` map (`Queued` is excluded from the regular eviction sweep
-    /// because in-flight queued placeholders must survive until dispatch).
-    /// #5035: narrowed from `pub(super)` (all of `crate::services::discord`) to
-    /// this subtree so the queue-exit / dispatch sites must reach it through
-    /// `queued_card_gate`'s teardown helpers. This narrows the callable set; it
-    /// does not make the gate the only caller (see the gate's module docs).
-    pub(in crate::services::discord::placeholder_controller) fn detach_by_message(
-        &self,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) {
-        self.entries
-            .retain(|key, _| !(key.channel_id == channel_id && key.message_id == message_id));
-    }
-}
-
 #[cfg(test)]
 mod edit_retry_tests {
     use super::*;
     use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Programmable gateway: replays a fixed `responses` queue, one per call,
     /// so we can rehearse the retry helper's behaviour against the exact error
     /// strings serenity surfaces (429 with retry_after / 5xx / 4xx).
     struct ScriptedGateway {
-        edit_started: tokio::sync::Notify,
         responses: tokio::sync::Mutex<Vec<Result<(), String>>>,
         calls: AtomicUsize,
     }
@@ -259,7 +143,6 @@ mod edit_retry_tests {
     impl ScriptedGateway {
         fn new(responses: Vec<Result<(), String>>) -> Self {
             Self {
-                edit_started: tokio::sync::Notify::new(),
                 responses: tokio::sync::Mutex::new(responses),
                 calls: AtomicUsize::new(0),
             }
@@ -275,7 +158,6 @@ mod edit_retry_tests {
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
-                self.edit_started.notify_one();
                 let mut queue = self.responses.lock().await;
                 if queue.is_empty() {
                     Err("scripted gateway exhausted".to_string())
@@ -284,32 +166,6 @@ mod edit_retry_tests {
                 }
             })
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn cancelled_edit_releases_incarnation_mutex_without_claiming_wire_result() {
-        let controller = PlaceholderController::default();
-        let gateway = ScriptedGateway::new(vec![Ok(())]);
-        let key = PlaceholderKey {
-            provider: ProviderKind::Codex,
-            channel_id: ChannelId::new(1),
-            message_id: MessageId::new(2),
-        };
-        let pending = gateway.responses.lock().await;
-        tokio::select! {
-            _ = gateway.edit_started.notified() => {}
-            result = controller.ensure_queued(&gateway, key.clone(), 1_700_000_000) => {
-                panic!("edit finished before PATCH response: {result:?}")
-            }
-        }
-        drop(pending);
-        let queued = tokio::time::timeout(
-            Duration::from_secs(1),
-            controller.ensure_queued(&gateway, key, 1_700_000_000),
-        )
-        .await
-        .expect("cancelled edit blocked the next card update");
-        assert_eq!(queued, PlaceholderControllerOutcome::Edited);
     }
 
     /// A synthetic id's edit error ends like a missing message, never as a retry.
@@ -437,8 +293,3 @@ mod edit_retry_tests {
         );
     }
 }
-
-/// #5035: the single enforcement point for destroying a queued placeholder
-/// card. Lives under `placeholder_controller` so `detach_by_message` can be
-/// narrowed to this subtree.
-pub mod queued_card_gate;

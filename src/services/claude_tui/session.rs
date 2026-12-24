@@ -320,29 +320,11 @@ impl ClaudeTuiLaunchConfig {
 pub fn prepare_claude_tui_launch(
     config: &ClaudeTuiLaunchConfig,
 ) -> Result<ClaudeTuiSessionFiles, String> {
-    prepare_claude_tui_launch_with_fast(config, None)
-}
-
-/// [`prepare_claude_tui_launch`] whose settings file also carries the channel's fast mode choice.
-pub fn prepare_claude_tui_launch_with_fast(
-    config: &ClaudeTuiLaunchConfig,
-    fast_mode: Option<bool>,
-) -> Result<ClaudeTuiSessionFiles, String> {
-    prepare_claude_tui_launch_with_settings(config, fast_mode, None)
-}
-
-/// [`prepare_claude_tui_launch_with_fast`] whose launch also takes the channel's effort level.
-pub(crate) fn prepare_claude_tui_launch_with_settings(
-    config: &ClaudeTuiLaunchConfig,
-    fast_mode: Option<bool>,
-    effort: Option<&str>,
-) -> Result<ClaudeTuiSessionFiles, String> {
-    let launch = ClaudeTuiLaunchSettings {
-        fast_mode,
-        effort,
-        ..Default::default()
-    };
-    prepare_claude_tui_launch_with_continuation_owner(config, launch, false)
+    prepare_claude_tui_launch_with_continuation_owner(
+        config,
+        ClaudeTuiLaunchSettings::default(),
+        false,
+    )
 }
 
 /// Only a verified restart whose C owns the first submission may disable native continuation.

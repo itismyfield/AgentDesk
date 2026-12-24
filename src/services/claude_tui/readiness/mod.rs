@@ -16,8 +16,6 @@ pub mod test_support;
 #[path = "readiness_tests.rs"]
 pub mod tests;
 mod watched;
-#[cfg(unix)]
-pub use watched::running_turn;
 pub use watched::{Expiry, Unproven, WINDOW, WaitCause, watched};
 
 use super::hook_server::HookEventKind;

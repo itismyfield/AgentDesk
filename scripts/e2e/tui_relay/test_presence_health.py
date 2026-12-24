@@ -78,8 +78,8 @@ class PresenceHealth(unittest.TestCase):
             body = {**payload(*rows), "mailboxes": [_idle_mailbox(TARGET, "claude")]}
             with self.subTest(rows=rows), patch.object(driver, "_read_api_json", return_value=(200, body)) as read:
                 driver.wait_for_health("http://offline.invalid", timeout_s=1, poll_interval_s=0,
-                                       target_channel=TARGET, cell="claude-pipe")
-                driver.assert_health("http://offline.invalid", {}, channel_id=TARGET, cell="claude-pipe")
+                                       target_channel=TARGET, cell="claude-herdr")
+                driver.assert_health("http://offline.invalid", {}, channel_id=TARGET, cell="claude-herdr")
                 self.assertEqual([call.args[1] for call in read.call_args_list],
                                  ["/api/health/detail", "/api/health/detail"])
 

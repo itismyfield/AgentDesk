@@ -56,8 +56,6 @@ pub(crate) use adk_discord::services::discord::queue_io;
 use adk_discord::services::discord::queue_marker;
 use adk_discord::services::discord::queue_reactions;
 use formatting::text_reply;
-// #5191: catch-up recovery dedup identity set (queue + active + reservation).
-use adk_discord::services::discord::queued_placeholders_store;
 mod reaction_cleanup;
 use adk_discord::services::discord::reaction_lifecycle;
 
@@ -92,8 +90,6 @@ use adk_discord::services::discord::session_status_hook;
 pub(crate) use adk_discord::services::discord::settings;
 pub(super) use adk_runtime::services::discord::session_transition;
 pub(crate) mod shared_memory;
-// #3038 S1/S2: extracted SharedData field clusters (named sub-structs + their
-// dedicated inherent impls). See `shared_state::{QueuedPlaceholderState, SessionOverrideState}`.
 use adk_discord::services::discord::shared_state;
 #[cfg(test)]
 mod stall_recovery {
@@ -199,9 +195,7 @@ pub(crate) use queue_io::input_owner::{
 pub(crate) use router::TurnKind;
 #[cfg(test)]
 pub(crate) use router::execute_intake_turn_core;
-pub(in crate::services::discord) use shared_state::{
-    PlaceholderState, QueuedPlaceholderState, RuntimeHttpCache,
-};
+pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
 // #3038 S2: the cluster-D members were `pub(super)` on `SharedData` (visible up
 // to `crate::services`), so the group type is re-exported with that same scope.
 pub(in crate::services) use shared_state::SessionOverrideState;
@@ -227,7 +221,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::ui::ai_screen::{HistoryItem, HistoryType};
 use adk_session::{build_adk_session_key, derive_adk_session_info};
 use formatting::truncate_str;
-use placeholder_controller::queued_card_gate::{self, QueuedCardDisposition};
 use poise::serenity_prelude as serenity;
 use prompt_builder::build_system_prompt_with_manifest;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
@@ -295,7 +288,7 @@ pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
 
 pub(in crate::services::discord) use recovery_known_ids::{
-    RecoveryKnownIdArm, queued_message_ids, recovery_known_arms_and_ids,
+    RecoveryKnownIdArm, recovery_known_arms_and_ids,
 };
 
 pub(in crate::services::discord) use queue_io::{
@@ -354,13 +347,7 @@ use adk_discord::services::discord::mailbox_stop;
 use mailbox_stop::mailbox_cancel_active_turn;
 
 use adk_discord::services::discord::queue_exit;
-#[cfg(test)]
-use queue_exit::QueueExitVisibleCard;
 use queue_exit::apply_queue_exit_feedback;
-pub(in crate::services::discord) use queue_exit::drain_pending_queue_exit_placeholder_clears;
-pub(in crate::services::discord) use queue_exit::drain_pending_queue_exit_placeholder_clears_with;
-#[cfg(test)]
-use queue_exit::queue_exit_drain_queued_placeholders;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use queue_exit::queue_exit_feedback_emoji;
 

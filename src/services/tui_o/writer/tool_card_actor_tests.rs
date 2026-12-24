@@ -526,6 +526,163 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_finished_tool_leaves_no_debt_when_its_card_post_ended_unresolved() {
+    use crate::services::tui_o::writer::test_support::Reply;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use tokio::time::sleep;
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, bindings) = live_card_fixture(8_800_011);
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("mac-mini"),
+        &[(harness.channel_id, "mac-mini")],
+    );
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let _logged = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish(),
+    );
+    harness.port.unreadable.store(true, Ordering::SeqCst);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+
+    append(&path, &bare_tool("blocked", "Bash"));
+    let (stop, task, _owed, _demand) =
+        super::drain_projection::spawn_owing(harness.writer(), bindings, ShadowProvider::Claude);
+    sleep(Duration::from_secs(60)).await;
+    let key = card_key(&harness, "blocked");
+    let store = harness.channel();
+    let (_, piece) = store.ledger().latest_piece(&key, 0).expect("card attempt");
+    assert!(
+        matches!(piece.outcome, Some(PieceOutcome::Unresolved(_))),
+        "{:?}",
+        piece.outcome
+    );
+
+    append(
+        &path,
+        &native(serde_json::json!({
+            "type": "user", "uuid": "blocked-result",
+            "message": {"content": [{
+                "type": "tool_result", "tool_use_id": "blocked", "is_error": false, "content": "done"
+            }]},
+        })),
+    );
+    crate::services::tui_o::store::wake::wake(harness.channel_id);
+    sleep(Duration::from_secs(70)).await;
+    let settled = std::fs::read_to_string(log.path()).unwrap().len();
+    sleep(Duration::from_secs(130)).await;
+    let observed = std::fs::read_to_string(log.path()).unwrap();
+    let debt = crate::services::tui_o::writer::progress::read(harness.channel_id).map(|p| p.debt);
+    halt(stop, task).await;
+    assert_eq!(debt, Some(0), "{}", &observed[settled..]);
+    assert!(
+        !observed[settled..].contains("\"debt\""),
+        "{}",
+        &observed[settled..]
+    );
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_card_edit_waits_for_an_open_post_and_ends_with_an_unsent_one() {
+    use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    let ends: [fn(u64) -> LedgerEntry; 2] = [
+        |serial| LedgerEntry::NotSent { serial },
+        |serial| LedgerEntry::Unresolved {
+            serial,
+            reason: "HTTP 403 Forbidden".into(),
+        },
+    ];
+    for (channel, end) in (8_800_012..).zip(ends) {
+        let (harness, _path, _bindings) = live_card_fixture(channel);
+        let mut writer = harness.writer();
+        let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude).with_tool_cards(
+            pieces::ToolCardInputs {
+                known: Default::default(),
+                recorded_cards: Default::default(),
+                switch: Arc::new(|| true),
+            },
+        );
+        let line = bare_tool("open", "Bash");
+        deriver.derive(&CapturedRecord {
+            start: 0,
+            end: line.len() as u64,
+            line,
+        });
+        let cards = deriver.cards.as_mut().unwrap();
+        advance(Duration::from_secs(2)).await;
+        let closed = cards.expire(Instant::now());
+        let [Derived::Piece(piece)] = closed.as_slice() else {
+            panic!("{closed:?}");
+        };
+        let rows = cards.closed.pop().expect("closed card");
+        writer.record(CardEntry::Closed { rows }.into()).unwrap();
+        let ledger = writer.store().ledger();
+        let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
+        writer
+            .record(LedgerEntry::Prepared {
+                tool_card_members: piece.tool_card_members.clone(),
+                reply_to: None,
+                notice_origin: None,
+                serial,
+                unit_key: piece.unit_key.clone(),
+                piece_index: 0,
+                payload: piece.payload.clone(),
+                anchor_id,
+                epoch: 1,
+                nonce: None,
+                local_retry: None,
+            })
+            .unwrap();
+        cards.resolve("open", Some(false));
+        advance(Duration::from_secs(2)).await;
+        let key = piece.unit_key.clone();
+        assert_eq!(cards.edits.due(Instant::now()), [key.clone()]);
+        assert!(!writer.edit_card(&key, cards.edits.edit(&key)).await);
+        assert_eq!(cards.projection_debt(), 1);
+
+        writer.record(end(serial)).unwrap();
+        let outcome = writer
+            .store()
+            .ledger()
+            .piece(serial)
+            .unwrap()
+            .outcome
+            .clone();
+        assert!(
+            writer.edit_card(&key, cards.edits.edit(&key)).await,
+            "{outcome:?}"
+        );
+        cards.edits.ack(&key);
+        assert_eq!(cards.projection_debt(), 0);
+        assert!(harness.port.edits.lock().unwrap().is_empty());
+    }
+}
+
 async fn short_turn_posts_and_edits(
     channel: u64,
     result_before_body: bool,

@@ -91,23 +91,6 @@ async fn stop_turn_preserving_queue_with_cancel_event<R: TurnStopPort>(
     .await
 }
 
-pub async fn force_kill_turn<R: TurnStopPort>(
-    health_registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-    reason: &str,
-    termination_reason_code: &'static str,
-) -> TurnLifecycleStopResult {
-    force_kill_turn_with_cancel_event(
-        health_registry,
-        target,
-        None,
-        reason,
-        termination_reason_code,
-        true,
-    )
-    .await
-}
-
 /// The sessions row a force-kill caller read its target from, with its raw provider.
 #[derive(Clone, Copy)]
 pub struct ForceKillRow<'a> {
@@ -116,44 +99,12 @@ pub struct ForceKillRow<'a> {
     pub stored_provider: Option<&'a str>,
 }
 
-/// [`force_kill_turn`] for a caller holding its target's row: with no runtime to key the
-/// session, that row alone decides whether the host guard admits the kill.
-pub async fn force_kill_turn_for_row<R: TurnStopPort>(
-    health_registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-    row: ForceKillRow<'_>,
-    reason: &str,
-    termination_reason_code: &'static str,
-) -> TurnLifecycleStopResult {
-    let code = termination_reason_code;
-    force_kill_turn_with_cancel_event(health_registry, target, Some(row), reason, code, true).await
-}
-
 pub(crate) async fn force_kill_turn_without_cancel_event<R: TurnStopPort>(
     health_registry: Option<&R>,
     target: &TurnLifecycleTarget,
     row: Option<ForceKillRow<'_>>,
     reason: &str,
     termination_reason_code: &'static str,
-) -> TurnLifecycleStopResult {
-    force_kill_turn_with_cancel_event(
-        health_registry,
-        target,
-        row,
-        reason,
-        termination_reason_code,
-        false,
-    )
-    .await
-}
-
-async fn force_kill_turn_with_cancel_event<R: TurnStopPort>(
-    health_registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-    row: Option<ForceKillRow<'_>>,
-    reason: &str,
-    termination_reason_code: &'static str,
-    emit_cancel_observability: bool,
 ) -> TurnLifecycleStopResult {
     let verdict = force_kill_verdict(health_registry, target, row).await;
     let _lock = match (row, verdict.execution.as_ref()) {
@@ -171,7 +122,7 @@ async fn force_kill_turn_with_cancel_event<R: TurnStopPort>(
         verdict,
         reason,
         termination_reason_code,
-        emit_cancel_observability,
+        false,
     )
     .await
 }
@@ -264,7 +215,6 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
     }
 }
 
-/// [`force_kill_turn`] of the target `verdict` judged, run on that verdict.
 pub async fn force_kill_turn_with_verdict<R: TurnStopPort>(
     health_registry: Option<&R>,
     verdict: ForceKillVerdict<<R as TurnStopPort>::Shared>,

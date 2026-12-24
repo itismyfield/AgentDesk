@@ -59,22 +59,6 @@ fn start(source: &Source) -> Option<DateTime<Utc>> {
     ledger().starts.get(&key).map(|(at, _)| *at)
 }
 
-#[cfg(unix)]
-fn running_source(session: &str) -> Option<Source> {
-    let source = Source::current(session, None)?;
-    source.nonce.as_ref()?;
-    let tail = evidence::read(&source.path)?;
-    let busy =
-        crate::services::claude_tui::transcript_tail::observe_transcript_turn_state(&source.path)
-            .is_busy();
-    (busy && tail.native.as_deref() == Some(source.native.as_str())).then_some(source)
-}
-
-#[cfg(unix)]
-pub fn running_turn(session: &str) -> Option<(PathBuf, String)> {
-    running_source(session).map(|source| (source.path, source.native))
-}
-
 /// What a budget that ended without a proof says of its source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expiry {

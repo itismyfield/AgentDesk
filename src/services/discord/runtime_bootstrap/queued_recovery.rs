@@ -84,11 +84,9 @@ pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &P
         );
         return;
     };
-    let stale_cards = restore_queued_work(&http, shared, provider).await;
-    delete_stale_queued_placeholder_cards(&http, shared, &stale_cards).await;
+    restore_queued_work(&http, shared, provider).await;
     complete_active_reconcile(shared).await;
     spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
-    spawns::run_bot_spawn_queue_exit_clear_retry(shared);
 }
 
 #[derive(Default)]
@@ -188,9 +186,8 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
     if scope.is_empty() {
         return;
     }
-    let (stale, held) = restore_and_hold(&http, shared, provider, Some((batch, &scope))).await;
-    delete_stale_queued_placeholder_cards(&http, shared, &stale).await;
-    held::spawn_retries(&http, shared, provider, held, Some(local));
+    let held = restore_and_hold(&http, shared, provider, Some((batch, &scope))).await;
+    held::spawn_retries(shared, provider, held, Some(local));
     for channel in scope {
         shared.finish_restart_work(channel, RestartWork::History);
     }
@@ -200,9 +197,9 @@ pub(super) async fn restore_queued_work(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-) -> Vec<(ChannelId, MessageId, MessageId)> {
+) {
     register_candidates(shared, provider, Default::default());
-    let (stale_cards, held) = restore_and_hold(http, shared, provider, None).await;
+    let held = restore_and_hold(http, shared, provider, None).await;
     for work in [RestartWork::Queue, RestartWork::Dispatch] {
         for channel in shared.remaining_restart_work(work) {
             if !held.iter().any(|restore| restore.channel == channel) {
@@ -210,7 +207,7 @@ pub(super) async fn restore_queued_work(
             }
         }
     }
-    held::spawn_retries(http, shared, provider, held, None);
+    held::spawn_retries(shared, provider, held, None);
     // A V2 queue survives the restart in its owner's file: re-adopted, settled, then driven.
     #[cfg(unix)]
     {
@@ -246,19 +243,14 @@ pub(super) async fn restore_queued_work(
         )
         .await;
     }
-    stale_cards
 }
 
-/// The boot restore: its stale cards, and the channels whose merge failed with the rows they hold.
 async fn restore_and_hold(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     scoped: Option<(RestoreBatch, &HashSet<ChannelId>)>,
-) -> (
-    Vec<(ChannelId, MessageId, MessageId)>,
-    Vec<held::HeldRestore>,
-) {
+) -> Vec<held::HeldRestore> {
     let (batch, scope) = match scoped {
         Some((batch, scope)) => (batch, Some(scope)),
         None => {
@@ -291,7 +283,6 @@ async fn restore_and_hold(
     let command_bot_id_for_restore = super::resolve_command_bot_user_id(shared).await;
     // Channels whose merge could not read or write their queue; that input is not discarded.
     let mut held = std::collections::HashMap::new();
-    let mut stale_cards_to_delete: Vec<(ChannelId, MessageId, MessageId)> = Vec::new();
     // P1-1: Restore dispatch_role_overrides from queue snapshots
     for (thread_channel_id, alt_channel_id) in &restored_overrides {
         if !matches!(
@@ -370,12 +361,9 @@ async fn restore_and_hold(
             let candidates = allowed_items.clone();
             let merge =
                 mailbox_merge_restored_queue_items(shared, provider, channel_id, allowed_items);
-            let already = held.contains_key(&channel_id);
-            let (result, installed) =
-                held::guarded_merge(shared, provider, channel_id, already, merge).await;
+            let result = merge.await;
             if let Some(error) = result.persistence_error {
-                let stale = &mut stale_cards_to_delete;
-                let entry = held::hold(&mut held, stale, channel_id, &error, installed);
+                let entry = held::hold(&mut held, channel_id, &error);
                 entry.queue = Some(candidates);
                 // Merge-persist failed → the actor rolled the in-memory
                 // queue back. The live reconcile-window enqueue survives
@@ -399,8 +387,6 @@ async fn restore_and_hold(
             "  [{ts}] 📋 FLUSH: restored {added} pending queue item(s) from disk (skipped {skipped}: unowned={skipped_unowned}, sender={skipped_sender}, duplicate_or_discarded={skipped_duplicate}, persist_error={skipped_persist_error})"
         );
     }
-    #[cfg(test)]
-    held::pause_after_queue_merges().await;
     if !restored_dispatch_markers.is_empty() {
         let mut added = 0usize;
         let mut skipped_unowned = 0usize;
@@ -436,13 +422,10 @@ async fn restore_and_hold(
                 marker.intervention,
                 alt,
             );
-            let already = held.contains_key(&channel_id);
-            let (result, installed) =
-                held::guarded_merge(shared, provider, channel_id, already, merge).await;
+            let result = merge.await;
             if let Some(error) = result.persistence_error {
                 skipped_persist_error += 1;
-                let stale = &mut stale_cards_to_delete;
-                let entry = held::hold(&mut held, stale, channel_id, &error, installed);
+                let entry = held::hold(&mut held, channel_id, &error);
                 entry.marker = Some(candidate);
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(
@@ -462,49 +445,12 @@ async fn restore_and_hold(
         );
     }
 
-    let mut restored_queued_placeholders =
-        super::queued_placeholders_store::load_queued_placeholders(provider, &shared.token_hash);
-    // A held channel's undecided owners are not judged by the queued-only filter here.
-    restored_queued_placeholders.retain(|(channel_id, _), _| {
-        scope.is_none_or(|s| s.contains(channel_id)) && !held.contains_key(channel_id)
-    });
-    if !restored_queued_placeholders.is_empty() {
-        let observed = super::queued_placeholders::observe_live_queue_message_ids(shared).await;
-        // A channel whose actor never answered has no measured queue to judge its cards against.
-        let (unmeasured, judged): (std::collections::HashMap<_, _>, _) =
-            restored_queued_placeholders
-                .into_iter()
-                .partition(|((channel_id, _), _)| observed.unmeasured.contains(channel_id));
-        let filter_outcome = filter_restored_queued_placeholders(judged, &observed.ids);
-        let live: Vec<_> = filter_outcome.live.into_iter().chain(unmeasured).collect();
-        let live_count = live.len();
-        let uninstalled = super::queued_placeholders::install_restored_queued_placeholders(
-            shared,
-            live,
-            &filter_outcome.channels_with_stale,
-        )
-        .await;
-        let stale_count = filter_outcome.stale_count;
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        if stale_count > 0 {
-            tracing::info!(
-                "  [{ts}] 📋 FLUSH: loaded {live_count} live queued-placeholder candidate(s) from disk; pruned {stale_count} stale mapping(s) with no live queue entry"
-            );
-        } else {
-            tracing::info!(
-                "  [{ts}] 📋 FLUSH: loaded {live_count} live queued-placeholder candidate(s) from disk"
-            );
-        }
-        stale_cards_to_delete.extend(filter_outcome.stale_cards);
-        stale_cards_to_delete.extend(uninstalled);
-    }
-
     // P1-2: Warn about legacy queue files that cannot be restored
     if scope.is_none() {
         warn_legacy_pending_queue_files(provider);
     }
 
-    (stale_cards_to_delete, held.into_values().collect())
+    held.into_values().collect()
 }
 
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
