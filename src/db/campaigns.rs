@@ -732,7 +732,8 @@ pub async fn live_status(
            ON LOWER(c.repo_id) = k.repo_id AND c.github_issue_number = k.issue_number
          LEFT JOIN LATERAL (
              SELECT id, dispatch_type, status FROM task_dispatches
-             WHERE kanban_card_id = c.id ORDER BY created_at DESC, id DESC LIMIT 1
+             WHERE EXISTS (SELECT 1 FROM task_dispatches)
+               AND kanban_card_id = c.id ORDER BY created_at DESC, id DESC LIMIT 1
          ) d ON TRUE
          LEFT JOIN LATERAL (
              SELECT status, last_heartbeat FROM sessions
@@ -743,7 +744,7 @@ pub async fn live_status(
                     ws.status AS session_status, ws.last_heartbeat AS session_seen_at
              FROM task_dispatches wd
              JOIN sessions ws ON ws.active_dispatch_id = wd.id
-             WHERE wd.kanban_card_id = c.id AND wd.status = 'dispatched'
+             WHERE d.id IS NOT NULL AND wd.kanban_card_id = c.id AND wd.status = 'dispatched'
                AND ws.status IN ('turn_active', 'awaiting_bg')
                AND ws.last_heartbeat >= NOW() - ($3::BIGINT * INTERVAL '1 second')
              ORDER BY ws.last_heartbeat DESC, wd.created_at DESC, wd.id DESC, ws.id DESC
@@ -751,7 +752,8 @@ pub async fn live_status(
          ) w ON TRUE
          LEFT JOIN LATERAL (
              SELECT status FROM auto_queue_entries
-             WHERE kanban_card_id = c.id ORDER BY created_at DESC, id DESC LIMIT 1
+             WHERE EXISTS (SELECT 1 FROM auto_queue_entries)
+               AND kanban_card_id = c.id ORDER BY created_at DESC, id DESC LIMIT 1
          ) q ON TRUE",
     )
     .bind(&repos)

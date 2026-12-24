@@ -164,6 +164,16 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let mut message = discord_mock::user_message(940_632_609_000_001, "  original  ");
         message.channel_id = channel;
         message.guild_id = Some(serenity::GuildId::new(96_326_000_999));
+        let mut candidate = message.clone();
+        assert_eq!(mailbox::candidate_message_id(&candidate), Some(message.id.get()));
+        candidate.author.bot = true;
+        assert_eq!(mailbox::candidate_message_id(&candidate), None);
+        candidate.author.bot = false;
+        candidate.message_reference = Some(serenity::MessageReference::from((channel, message.id)));
+        assert_eq!(mailbox::candidate_message_id(&candidate), None);
+        candidate.message_reference = None;
+        candidate.webhook_id = Some(serenity::WebhookId::new(12));
+        assert_eq!(mailbox::candidate_message_id(&candidate), None);
         let id = message.id.get();
         let guild = message.guild_id.unwrap().get();
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

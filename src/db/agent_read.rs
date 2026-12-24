@@ -3,7 +3,7 @@
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
 macro_rules! agent_rows_query {
-    ($clause:literal) => {
+    ($current_task_guard:literal, $clause:literal) => {
         concat!(
             "
         SELECT a.id, a.name, a.name_ko, a.provider, a.avatar_emoji,
@@ -14,7 +14,9 @@ macro_rules! agent_rows_query {
                (SELECT td2.id
                   FROM task_dispatches td2
                   JOIN kanban_cards kc ON kc.latest_dispatch_id = td2.id
-                 WHERE td2.to_agent_id = a.id
+                 WHERE td2.to_agent_id = a.id",
+            $current_task_guard,
+            "
                    AND kc.status = 'in_progress'
                  ORDER BY td2.created_at DESC NULLS LAST, td2.id DESC
                  LIMIT 1) AS current_task,
@@ -43,17 +45,20 @@ macro_rules! agent_rows_query {
 }
 
 pub async fn list_agent_rows(pool: &sqlx::PgPool) -> Result<Vec<sqlx::postgres::PgRow>, String> {
-    sqlx::query(agent_rows_query!("ORDER BY a.id"))
-        .fetch_all(pool)
-        .await
-        .map_err(|error| format!("query agents: {error}"))
+    sqlx::query(agent_rows_query!(
+        " AND EXISTS (SELECT 1 FROM task_dispatches)",
+        "ORDER BY a.id"
+    ))
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("query agents: {error}"))
 }
 
 pub async fn load_agent_row(
     pool: &sqlx::PgPool,
     id: &str,
 ) -> Result<Option<sqlx::postgres::PgRow>, String> {
-    sqlx::query(agent_rows_query!("WHERE a.id = $1"))
+    sqlx::query(agent_rows_query!("", "WHERE a.id = $1"))
         .bind(id)
         .fetch_optional(pool)
         .await

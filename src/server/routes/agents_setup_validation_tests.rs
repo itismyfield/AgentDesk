@@ -447,3 +447,64 @@ async fn agents_read_omits_retired_departments_pg() {
     await_within(pool.close(), WAIT_CAP).await;
     await_within(db.drop(), WAIT_CAP).await;
 }
+
+#[tokio::test]
+async fn agent_list_scans_empty_dispatch_once_and_keeps_current_task_pg() {
+    use crate::db::test_postgres_db::relation_scans;
+    use sqlx::Row;
+
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate_with_max_connections(1).await;
+    sqlx::query("INSERT INTO agents(id,name) VALUES ('one','One'),('two','Two')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO kanban_cards(id,title,status)
+         VALUES ('card-old','Old','in_progress'),('card-new','New','in_progress'),
+                ('card-done','Done','done')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE agents, task_dispatches, kanban_cards, sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let [before] = relation_scans(&pool, ["task_dispatches"]).await;
+    let rows = crate::db::agent_read::list_agent_rows(&pool).await.unwrap();
+    let [after] = relation_scans(&pool, ["task_dispatches"]).await;
+    assert!(after - before <= 1);
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.get::<Option<String>, _>("current_task"), None);
+    }
+
+    for statement in [
+        "INSERT INTO task_dispatches(id,kanban_card_id,to_agent_id,dispatch_type,status,created_at)
+         VALUES ('dispatch-old','card-old','one','implementation','dispatched',NOW()-INTERVAL '1 hour'),
+                ('dispatch-new','card-new','one','implementation','dispatched',NOW()-INTERVAL '1 minute'),
+                ('dispatch-done','card-done','one','implementation','completed',NOW())",
+        "UPDATE kanban_cards SET latest_dispatch_id = REPLACE(id, 'card-', 'dispatch-') WHERE id IN ('card-old','card-new','card-done')",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let rows = crate::db::agent_read::list_agent_rows(&pool).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    let detail = crate::db::agent_read::load_agent_row(&pool, "one")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        detail.get::<Option<String>, _>("current_task").as_deref(),
+        Some("dispatch-new")
+    );
+    assert_eq!(
+        rows[0].get::<Option<String>, _>("current_task"),
+        detail.get::<Option<String>, _>("current_task")
+    );
+    assert_eq!(rows[1].get::<Option<String>, _>("current_task"), None);
+    pool.close().await;
+    fixture.drop().await;
+}

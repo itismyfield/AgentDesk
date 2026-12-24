@@ -330,7 +330,10 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     // Iterate in reverse (oldest first) for chronological queue order
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
         shared.pg_pool.as_ref(),
-        unanswered_slice.iter().map(|m| m.id.get()).collect(),
+        unanswered_slice
+            .iter()
+            .filter_map(adk_runtime::services::remote_agent_mailbox::candidate_message_id)
+            .collect(),
     )
     .await;
     for msg in unanswered_slice.iter().rev() {
