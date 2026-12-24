@@ -270,23 +270,23 @@ fn modal_card(fields: Value, parent: Value) -> Result<Surface, SurfaceError> {
     Surface::publication(&surface.snapshot())
 }
 
+fn select(id: &str, count: usize) -> Value {
+    let options: Vec<_> = (0..count)
+        .map(|n| json!({"label":format!("option {n}"),"value":n.to_string()}))
+        .collect();
+    json!({"id":id,"label":"사유","type":"select","options":options})
+}
+
 #[test]
 fn modal_select_fields_become_card_menus() {
-    let select = |id: &str, count: usize| {
-        let options: Vec<_> = (0..count)
-            .map(|n| json!({"label":format!("option {n}"),"value":n.to_string()}))
-            .collect();
-        json!({"id":id,"label":"사유","type":"select","options":options})
-    };
     let comment = json!({"id":"comment","label":"내용"});
     let kinds = |surface: &Surface| {
         let card = surface.card("t", 0, false).unwrap();
         let mut kinds = Vec::new();
         for part in card.message.components[0]["components"].as_array().unwrap() {
-            for item in part["components"].as_array().into_iter().flatten() {
-                kinds.push(item["type"].as_u64().unwrap());
-            }
-            if let Some(item) = part.get("accessory") {
+            let inner = part["components"].as_array().into_iter().flatten();
+            let text = (part["type"] == 10).then_some(part);
+            for item in text.into_iter().chain(inner).chain(part.get("accessory")) {
                 kinds.push(item["type"].as_u64().unwrap());
             }
         }
@@ -298,7 +298,7 @@ fn modal_select_fields_become_card_menus() {
     for (parent, mixed, only) in [
         (Value::Null, vec![3, 2], vec![3]),
         (row, vec![3, 2, 2], vec![3, 2]),
-        (list, vec![3, 10, 2], vec![3]),
+        (list, vec![10, 3, 10, 2], vec![10, 10, 3]),
     ] {
         let form = modal_card(json!([select("reason", 2), comment]), parent.clone()).unwrap();
         assert_eq!(kinds(&form), mixed);
@@ -316,12 +316,59 @@ fn modal_select_fields_become_card_menus() {
         let (action, _) = menu.activate(0, Some(&["1".to_owned()])).unwrap();
         assert_eq!(action.unwrap()["action"]["context"]["values"], json!(["1"]));
     }
+}
+
+#[test]
+fn modal_select_rejects_invalid_forms() {
+    let comment = json!({"id":"comment","label":"내용"});
+    let six: Vec<_> = (0..6).map(|n| select(&n.to_string(), 2)).collect();
     for fields in [
         json!([select("reason", 0), comment]),
         json!([select("reason", 26), comment]),
         json!([select("comment", 2), comment]),
         json!([select("reason", 2), select("reason", 2)]),
+        json!(six),
     ] {
         assert!(modal_card(fields, Value::Null).is_err());
     }
+    let two = json!([select("a", 2), select("b", 2)]);
+    for (component, flag, fields) in [
+        ("Modal", json!("no"), two),
+        ("Button", json!(false), json!([])),
+    ] {
+        let nodes = json!([{"id":"root","component":"Card","children":["bad","ok"]},
+            {"id":"ok","component":"Text","text":"본문"},
+            {"id":"bad","component":component,"title":"의견","label":"입력",
+                "oneShot":flag,"selections":[],"fields":fields}]);
+        let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
+            "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes}}));
+        assert!(
+            surface.and_then(|s| s.card("t", 0, false)).is_err(),
+            "{component}"
+        );
+    }
+}
+
+#[test]
+fn modal_select_choices_reach_submission() {
+    let mut many = select("many", 3);
+    many["variant"] = json!("multipleSelection");
+    let mut one = select("one", 2);
+    (many["required"], one["required"]) = (json!(false), json!(false));
+    let mut form = modal_card(json!([many, one, {"id":"c","label":"내용"}]), Value::Null).unwrap();
+    for expected in [
+        json!({"many":[],"one":null}),
+        json!({"many":["0","2"],"one":null}),
+    ] {
+        let controls = form.card("t", 0, false).unwrap().controls;
+        assert!(controls.values().any(|control| matches!(control,
+            Control::Modal { selections, ready: true, .. } if json!(selections) == expected)));
+        form.activate(0, Some(&["0".to_owned(), "2".to_owned()]))
+            .unwrap();
+    }
+
+    let mut card = modal_card(json!([select("a", 2), select("b", 2)]), Value::Null).unwrap();
+    card.one_shot = Some(true);
+    let (action, close) = card.activate(0, Some(&["1".to_owned()])).unwrap();
+    assert!(action.is_some() && !close);
 }
