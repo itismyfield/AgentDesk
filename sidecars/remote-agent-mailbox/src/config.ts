@@ -62,7 +62,6 @@ export function config(env: NodeJS.ProcessEnv) {
     state,
     key,
     owner: get('OWNER'),
-    dotClient: get('DOT_CLIENT_ID'),
     service,
     client: get('CLIENT'),
     clientSecret: get('CLIENT_SECRET'),
