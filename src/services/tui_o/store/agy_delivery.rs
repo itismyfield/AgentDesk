@@ -86,6 +86,8 @@ pub(crate) struct Recorded {
     pub usage: Option<crate::domain::token_usage::TurnTokenUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_spans: Vec<crate::services::agy_acp::protocol::RecordedToolSpan>,
 }
 
 pub(crate) struct PlanStamp<'a> {

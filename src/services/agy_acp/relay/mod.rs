@@ -85,7 +85,14 @@ struct State {
 impl State {
     fn append(&mut self, mut record: Record) -> io::Result<Span> {
         let frame = self.prompts.frame(&mut record);
-        let pos = self.log.append(&record)?;
+        let observed_ms = (self.idle.dialect() == super::dialect::Dialect::Agy
+            && matches!(record, Record::Inbound { .. })
+            && frame.as_ref().is_some_and(|frame| {
+                frame["method"] == "session/update"
+                    && frame["params"]["update"]["sessionUpdate"] == "tool_call"
+            }))
+        .then(|| chrono::Utc::now().timestamp_millis());
+        let pos = self.log.append_at(&record, observed_ms)?;
         cancel::observe(&mut self.prompts, &record, frame.as_ref());
         self.idle
             .record(&record, pos.start, std::time::Instant::now());
@@ -694,6 +701,15 @@ pub mod steering_tests {
     ) {
         let mut log = journal::Journal::create(dir, header).unwrap();
         write(&mut |record| log.append(&record).unwrap());
+    }
+
+    pub fn fixture_log_observed(
+        dir: &Path,
+        header: &Header,
+        write: impl FnOnce(&mut dyn FnMut(Record, Option<i64>) -> Span),
+    ) {
+        let mut log = journal::Journal::create(dir, header).unwrap();
+        write(&mut |record, observed_ms| log.append_at(&record, observed_ms).unwrap());
     }
 
     pub fn enable() -> impl Drop {
