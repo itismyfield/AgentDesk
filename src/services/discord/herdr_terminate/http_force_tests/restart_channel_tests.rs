@@ -304,6 +304,15 @@ fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_
         );
         assert!(live() && test_turn::active(&node.shared, channel()).await.is_some());
 
+        let unsaved =
+            "ALTER TABLE kv_meta ADD CONSTRAINT unsaved CHECK (key NOT LIKE '%terminal_move%')";
+        sqlx::query(unsaved).execute(&node.pool).await.unwrap();
+        let told = tokio::time::timeout(WAIT, ask("rex", "900812813")).await;
+        assert!(live() && switching(CHANNEL).is_none(), "{told:?}");
+        assert!(test_turn::active(&node.shared, channel()).await.is_some());
+        let saved = "ALTER TABLE kv_meta DROP CONSTRAINT unsaved";
+        sqlx::query(saved).execute(&node.pool).await.unwrap();
+
         let settle = async {
             while switching(CHANNEL) != Some(HostKind::Rex) {
                 tokio::time::sleep(Duration::from_millis(1)).await;
