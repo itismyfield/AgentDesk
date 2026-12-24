@@ -1,5 +1,3 @@
-//! Effect-free human delivery preparation with execution deferred until admission.
-
 use super::{
     DeliveryLog, DeliveryPorts, HealthRegistry, HumanInputRequest, InjectMode, LivePorts,
     agy_input, authorize_on_shared, deliver_with_ports, inject, resolve_direct_channel_shared,
@@ -119,6 +117,10 @@ impl HealthRegistry {
                         |detail: &str| HumanInputError::RuntimeUnavailable(detail.to_owned());
                     let starts_cold = request.source == crate::db::decisions::SOURCE
                         || request.source == "a2ui_card";
+                    if starts_cold {
+                        crate::services::tui_o::cutover::claimed_child_input(channel)
+                            .map_err(HumanInputError::RuntimeUnavailable)?;
+                    }
                     match thread.host().await.map_err(unavailable)? {
                         ThreadHost::Live => true,
                         ThreadHost::Cold { channel_name } if starts_cold => {

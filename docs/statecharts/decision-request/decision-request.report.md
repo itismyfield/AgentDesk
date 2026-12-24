@@ -247,7 +247,7 @@ producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성
 | ChoiceCommit · ChoiceOne | `decisions/discussion.rs` `select`, `src/db/decisions/discussion.rs` `admit` | 요청 행을 잠그고 event를 INSERT한다. 첫 선택만 남는다 |
 | Opinion · NoDuplicateOpinion · NoClosedAdmission | `decisions/discussion.rs` `record`·`classify`·`admit` | source message ID의 UNIQUE가 재관측을 한 입력으로 묶는다 |
 | Scan · CursorCoversAll | `decisions/discussion.rs` `catch_up`, `src/db/decisions/discussion.rs` `scanned` | 읽은 글을 모두 기록한 뒤에만 cursor를 올린다 |
-| Claim → Observe | `decisions/worker.rs` `deliver` → `health/turn_deliver/decision_target.rs` `deliver_once` | 시작할 수 없는 대상은 예약 전에 돌아가 `not_started`로 남는다 |
+| Claim → Observe | `decisions/worker.rs` `deliver` → `health/turn_deliver/decision_target.rs` `deliver_once` | 시작할 수 없는 대상은 예약 전에 돌아가 `not_started`로 남고, 사유는 worker 경고에 남는다. 유휴 정리로 저장소가 닫힌 스레드는 `health/turn_deliver/prepared.rs` `live_ports`가 권한 확인 뒤 입력 도착을 알려(`claimed_child_input`) 다시 연다 |
 | Reply · ReplyNoLifecycleChange | `decisions/followup.rs` `reply`·`send` | 공용 outbox 행 하나로 게시한다 |
 | Close · NoClosedWrites · NoRunnableAfterClose | `decisions/followup.rs` `close`, `src/db/decisions.rs` `advance` | 닫힌 뒤의 늦은 NotSent는 되돌리지 않고 `closing`으로 끝낸다 |
 | OpinionNotice · OpinionNoticeAtMostOnce | `decisions/followup.rs` `notify_settled`·`unconfirmed`·`confirm` | 응답이 유실된 안내는 footer로 찾고 다시 올리지 않는다 |
