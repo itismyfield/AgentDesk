@@ -155,15 +155,6 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         }
     }
 
-    fn cleanup_idle(
-        &self,
-        request: super::IdleCleanupRequest<'_>,
-    ) -> Result<bool, super::IdleCleanupPreserved> {
-        self.idle_cleanup_support().map_err(|why| (why, None))?;
-        super::with_tmux_source_authority(request.session_name, request.prove_idle)?;
-        Ok(true)
-    }
-
     fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
         self.observe_pane(session).0.presence()
     }
