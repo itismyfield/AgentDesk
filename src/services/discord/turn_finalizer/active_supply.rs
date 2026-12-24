@@ -971,7 +971,7 @@ impl EvidencePort for Port {
     fn save_ticketless(
         &self,
         origin: &NoticeOrigin,
-        mut runs: Vec<(u64, u64)>,
+        mut runs: Vec<crate::domain::human_input::native_source::TranscriptRange>,
         saved: &Arc<tokio::sync::Mutex<u64>>,
     ) -> bool {
         let Some(pool) = self.shared.pg_pool.clone() else {
@@ -980,20 +980,21 @@ impl EvidencePort for Port {
         let Ok(mut through) = saved.clone().try_lock_owned() else {
             return false;
         };
-        runs.retain(|run| run.1 > *through);
+        runs.retain(|run| run.end > *through);
         if runs.is_empty() {
             return true;
         }
         let (shared, channel, origin) = (self.shared.clone(), self.channel, origin.clone());
         tokio::spawn(async move {
             for run in runs {
+                let end = run.end;
                 let saved = persist_ticketless(&shared, &pool, channel, &origin, run).await;
                 if let Err(error) = saved {
                     tracing::warn!(channel_id = channel, %error, "ticketless run transcript pending");
                     tokio::time::sleep(TICKETLESS_RETRY).await;
                     return;
                 }
-                *through = run.1;
+                *through = end;
             }
         });
         false
