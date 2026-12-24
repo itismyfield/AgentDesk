@@ -1191,13 +1191,29 @@ mod native_redesign_red {
         r3_reserve_at(
             shared,
             channel,
-            (channel + 1, FRAME, None),
+            (
+                channel + 1,
+                FRAME,
+                r3_context(channel, channel + 1, FRAME, source),
+            ),
             nonce,
             source,
             primary,
             enqueue,
         )
         .await
+    }
+
+    pub(super) fn r3_context(
+        channel: u64,
+        message: u64,
+        text: &str,
+        source: &R3Source,
+    ) -> Option<serde_json::Value> {
+        let mut turn = b2b_context(channel, message);
+        turn.user_text = text.into();
+        turn.tmux_session_name = source.target["owner"].as_str().map(str::to_owned);
+        Some(turn.stored())
     }
 
     pub(super) async fn r3_reserve_at(
@@ -1226,17 +1242,14 @@ mod native_redesign_red {
         }))
         .unwrap();
         let intent = if primary {
-            let context = context.unwrap_or_else(|| {
-                let mut turn = b2b_context(channel, message);
-                turn.user_text = text.into();
-                turn.tmux_session_name = source.target["owner"].as_str().map(str::to_owned);
-                turn.stored()
-            });
             Intent::Primary(Episode {
                 user_message_id: message,
                 generation: shared.restart.current_generation,
                 turn_nonce: format!("episode-{channel}"),
-                extra: [("execution".to_owned(), context)].into_iter().collect(),
+                extra: context
+                    .into_iter()
+                    .map(|context| ("execution".to_owned(), context))
+                    .collect(),
             })
         } else {
             Intent::Follower
@@ -1351,7 +1364,7 @@ mod native_redesign_red {
             let (id, key) = r3_reserve_at(
                 &shared,
                 channel,
-                (message, text, None),
+                (message, text, r3_context(channel, message, text, &source)),
                 &nonce,
                 &source,
                 primary,

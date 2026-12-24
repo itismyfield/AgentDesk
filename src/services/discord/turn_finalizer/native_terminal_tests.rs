@@ -1183,7 +1183,7 @@ pub(super) async fn effect_fixture_on_transcript(
     target: serde_json::Value,
     context: Option<serde_json::Value>,
 ) -> (Fixture, settlement::AttemptId, EffectOwner) {
-    use super::native_redesign_red::{r3_keyed, r3_reserve_at};
+    use super::native_redesign_red::{r3_context, r3_keyed, r3_reserve_at};
     let transcript = path.with_extension("jsonl");
     let metadata = transcript.metadata().unwrap();
     let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&metadata);
@@ -1199,7 +1199,11 @@ pub(super) async fn effect_fixture_on_transcript(
     let (id, key) = r3_reserve_at(
         shared,
         channel,
-        (message, "한국어 원본 입력", context),
+        (
+            message,
+            "한국어 원본 입력",
+            context.or_else(|| r3_context(channel, message, "한국어 원본 입력", &source)),
+        ),
         &format!("effect-{channel}"),
         &source,
         primary,

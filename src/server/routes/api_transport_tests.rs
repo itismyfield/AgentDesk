@@ -782,6 +782,7 @@ mod telemetry_latency_range {
                     super::app(root.path(), pool.clone(), Some("fixture-token"), "0.0.0.0");
                 for (router, scope, expected) in [
                     (&app, "unsupported", super::StatusCode::BAD_REQUEST),
+                    (&app, "discord_relay", super::StatusCode::BAD_REQUEST),
                     (&protected, "turn", super::StatusCode::UNAUTHORIZED),
                 ] {
                     let path = format!("/api/telemetry/latency-range?scope={scope}&window=24h");

@@ -59,6 +59,27 @@ fn legacy_id_files_load_as_stranded_entries() {
 }
 
 #[test]
+fn retired_kinds_stay_inert_without_blocking_new_subagent_cards() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let store = runtime_store::discord_status_panel_orphans_root().unwrap();
+    let path = channel_file_path_in_root(&store, &ProviderKind::Claude, "tok", 100);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        r#"[{"id":5000,"kind":"pending_bind","turn_identity":null,"pending_bind_drain_cycles":1},
+            {"id":5001,"kind":"native_placeholder"},{"id":5002,"kind":"subagent_card"}]"#,
+    )
+    .unwrap();
+
+    record_subagent_card("tok", 100, 5003, None);
+
+    assert_eq!(subagent_cards("tok"), [(100, 5002), (100, 5003)]);
+    let kept: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(kept[0]["kind"], "pending_bind");
+    assert_eq!(kept[1]["kind"], "native_placeholder");
+}
+
+#[test]
 fn enqueue_skips_zero_ids_and_scopes_by_token() {
     let root = tempfile::tempdir().expect("tempdir");
     let root = root.path();

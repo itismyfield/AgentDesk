@@ -707,12 +707,19 @@ mod tests {
             1
         };
         for index in 0..backlog {
-            let routine = serde_json::json!({
-                "prompt":format!("routine steer {index}"), "source":"wake-watch",
-                "origin_id":format!("acp-routine-{index}"),
-                "metadata":{"routine_id":"fixture","event":"ready"}
+            let (prompt, metadata) = if index == 1 {
+                ("DISPATCH: task", serde_json::json!({"event":"ready"}))
+            } else {
+                (
+                    "routine steer",
+                    serde_json::json!({"routine_id":"fixture","event":"ready"}),
+                )
+            };
+            let waiting = serde_json::json!({
+                "prompt":prompt, "source":"wake-watch",
+                "origin_id":format!("acp-waiting-{index}"), "metadata":metadata
             });
-            let response = send(&routine.to_string()).await.unwrap();
+            let response = send(&waiting.to_string()).await.unwrap();
             let status = response.status();
             let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
             let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

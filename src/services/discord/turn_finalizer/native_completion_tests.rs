@@ -671,7 +671,7 @@ mod work_dispatch {
         let (attempt, reservation) = r3_reserve_at(
             &shared,
             channel,
-            (message, text, Some(input.stored())),
+            (message, text, (variant != 9).then(|| input.stored())),
             "restarted-clear",
             &source,
             true,

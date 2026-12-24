@@ -1004,7 +1004,11 @@ async fn reserve_receipt(
     let (id, key) = super::native_redesign_red::r3_reserve_at(
         shared,
         channel,
-        (message, frame, None),
+        (
+            message,
+            frame,
+            super::native_redesign_red::r3_context(channel, message, frame, source),
+        ),
         &format!("receipt-attempt-{message}"),
         source,
         primary,
