@@ -142,27 +142,13 @@ impl AgyLogin {
             _ => Err(rejected("agy_login.mcp_servers")),
         }
     }
-
-    pub(super) fn overlay(&self) -> crate::services::provider_auth_profile::ProviderAuthOverlay {
-        let provider = crate::services::provider::ProviderKind::Antigravity;
-        crate::services::provider_auth_profile::ProviderAuthOverlay {
-            profile_id: "test-antigravity".into(),
-            home: Some(self.home.clone()),
-            env: self.provider_env(),
-            unset: crate::services::provider_auth_profile::provider_credential_env_keys(&provider)
-                .iter()
-                .map(|key| (*key).into())
-                .collect(),
-            provider,
-        }
-    }
 }
 
 /// Absent is `None`; anything but a private one-line regular file is refused.
 #[cfg(unix)]
 fn read_private_credential(path: &Path) -> Result<Option<String>, String> {
     use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     checked_path(path)?;
     let file = match std::fs::OpenOptions::new()
         .read(true)
@@ -175,11 +161,7 @@ fn read_private_credential(path: &Path) -> Result<Option<String>, String> {
     let metadata = file
         .metadata()
         .map_err(|_| rejected("agy_credential.metadata"))?;
-    if !metadata.is_file()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.nlink() != 1
-    {
+    if !super::private_file(&metadata) {
         return Err(rejected("agy_credential.file"));
     }
     let mut value = String::new();

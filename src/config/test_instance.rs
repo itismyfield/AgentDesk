@@ -108,11 +108,26 @@ fn require_exact_keys(value: &Value, keys: &[&str]) -> bool {
     })
 }
 
+fn json_text<'a>(value: &'a Value, key: &str, check: &'static str) -> Result<&'a str, String> {
+    value[key].as_str().ok_or_else(|| rejected(check))
+}
+
 fn json_path(value: &Value, key: &str, check: &'static str) -> Result<PathBuf, String> {
-    value[key]
-        .as_str()
-        .map(PathBuf::from)
-        .ok_or_else(|| rejected(check))
+    json_text(value, key, check).map(PathBuf::from)
+}
+
+fn lower_hex(value: &str, length: usize) -> bool {
+    let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    value.len() == length && value.bytes().all(digit)
+}
+
+#[cfg(unix)]
+fn private_file(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    metadata.is_file()
+        && metadata.mode() & 0o7777 == 0o600
+        && metadata.uid() == unsafe { libc::geteuid() }
+        && metadata.nlink() == 1
 }
 
 fn checked_path(path: &Path) -> Result<(), String> {
@@ -126,17 +141,11 @@ fn checked_path(path: &Path) -> Result<(), String> {
     {
         return Err(rejected("checked_path.syntax"));
     }
-    let parts: Vec<_> = path.components().collect();
-    if parts.windows(2).any(|pair| {
-        pair[0]
-            .as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(".adk")
-            && pair[1]
-                .as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case("release")
-    }) {
+    let parts: Vec<_> = path.iter().collect();
+    if parts
+        .windows(2)
+        .any(|pair| pair[0].eq_ignore_ascii_case(".adk") && pair[1].eq_ignore_ascii_case("release"))
+    {
         return Err(rejected("checked_path.release"));
     }
     for ancestor in path.ancestors() {
@@ -203,12 +212,10 @@ fn load_instance_declaration(
         "hosts",
         "preferred_node_seed_required",
     ];
+    let logins = ["claude_login", "codex_login", "agy_login"];
     if manifest.as_object().is_none_or(|object| {
-        object.len()
-            != keys.len()
-                + usize::from(object.contains_key("claude_login"))
-                + usize::from(object.contains_key("codex_login"))
-                + usize::from(object.contains_key("agy_login"))
+        let declared = logins.iter().filter(|key| object.contains_key(**key));
+        object.len() != keys.len() + declared.count()
             || keys.iter().any(|key| !object.contains_key(*key))
     }) || manifest["hosts"]
         .as_object()
@@ -216,22 +223,11 @@ fn load_instance_declaration(
     {
         return Err(rejected("declaration.schema"));
     }
-    let id = manifest["instance_id"]
-        .as_str()
-        .ok_or_else(|| rejected("declaration.instance_id"))?;
-    let head = manifest["head"]
-        .as_str()
-        .ok_or_else(|| rejected("declaration.head"))?;
-    let worktree = Path::new(
-        manifest["worktree"]
-            .as_str()
-            .ok_or_else(|| rejected("declaration.worktree"))?,
-    );
+    let id = json_text(&manifest, "instance_id", "declaration.instance_id")?;
+    let head = json_text(&manifest, "head", "declaration.head")?;
+    let worktree = Path::new(json_text(&manifest, "worktree", "declaration.worktree")?);
     checked_path(worktree)?;
-    if head.len() != 40
-        || !head
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    if !lower_hex(head, 40)
         || std::fs::canonicalize(worktree)
             .map_err(|_| rejected("declaration.worktree_canonical"))?
             != worktree
@@ -266,35 +262,9 @@ fn load_instance_declaration(
     for target in [&tmux.socket, &tmux.tmpdir, &herdr.socket, &herdr.home] {
         checked_path(target)?;
     }
-    let mut receipt = serde_json::Map::new();
-    for key in [
-        "schema_version",
-        "status",
-        "live_ready",
-        "instance_id",
-        "root",
-        "worktree",
-        "head",
-        "api",
-        "postgres",
-        "applied_env",
-        "execution_node_id",
-        "preferred_node_seed_required",
-        "hosts",
-    ] {
-        receipt.insert(
-            key.into(),
-            manifest
-                .get(key)
-                .ok_or_else(|| rejected("declaration.receipt_field"))?
-                .clone(),
-        );
-    }
-    for key in ["claude_login", "agy_login", "codex_login"] {
-        if let Some(login) = manifest.get(key) {
-            receipt.insert(key.into(), login.clone());
-        }
-    }
+    let mut receipt = manifest.as_object().cloned().unwrap_or_default();
+    receipt.remove("profile");
+    receipt.remove("config_path");
     for key in ["features", "bots", "channels"] {
         receipt.insert(
             key.into(),
@@ -523,11 +493,7 @@ mod owner {
                 && self.endpoint == instance.herdr
                 && self.pid() > 0
                 && start
-                && self.binary_sha256.len() == 64
-                && self
-                    .binary_sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && lower_hex(&self.binary_sha256, 64)
                 && self.workspaces.iter().all(|pane| {
                     identifier(&pane.workspace_id)
                         && identifier(&pane.pane_id)
@@ -575,13 +541,7 @@ mod owner {
             .split_once('#')
             .map_or((label, None), |(l, n)| (l, Some(n)));
         validate_tmux_target(logical).map_err(|_| rejected("herdr_create.label"))?;
-        if nonce.is_some_and(|nonce| {
-            nonce.len() != 32
-                || !nonce
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }) || !cwd.starts_with(&instance.root)
-        {
+        if nonce.is_some_and(|nonce| !lower_hex(nonce, 32)) || !cwd.starts_with(&instance.root) {
             return Err(rejected("herdr_create.scope"));
         }
         checked_path(cwd)?;
