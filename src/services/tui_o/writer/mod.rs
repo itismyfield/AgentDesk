@@ -36,6 +36,7 @@ pub mod resume;
 pub mod rotation;
 pub(crate) mod suspension;
 mod tool_cards;
+pub use tool_cards::ReplCalls;
 #[cfg(unix)]
 pub(crate) use tool_cards::render_activity_thought;
 #[cfg(unix)]
