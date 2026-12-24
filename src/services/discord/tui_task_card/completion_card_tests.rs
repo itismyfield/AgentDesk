@@ -102,6 +102,6 @@ fn monitor_report_keeps_legacy_renderer_bytes_and_stays_outside_completion_cards
     assert_eq!(
         format_task_notification_card(&note, 2),
         "📋 Task event · updated 2x\n**Monitor event: \"resident daemon\"**\n\n\
-         > Latest: Trigger one.\n> Trigger two.\n\n-# task monitor- · 4 tools · ⏱ 45s"
+         > 최신: Trigger one.\n> Trigger two.\n\n-# task monitor- · 4 tools · ⏱ 45s"
     );
 }
