@@ -206,19 +206,6 @@
         "R-inject-managed"
       ]
     },
-    "R3": {
-      "scenarios": [],
-      "selection": "one_cell_per_occurrence",
-      "host_policy": "yaml_cells_intersect_runtime_capabilities",
-      "measured": {
-        "runs": 0,
-        "elapsed_s": null,
-        "native_turns": null,
-        "tokens": null
-      },
-      "enabled": false,
-      "control_occurrences": []
-    },
     "R4": {
       "scenarios": [
         "E-8",
@@ -260,7 +247,6 @@
       "includes": [
         "R1",
         "R2",
-        "R3",
         "R4",
         "R5"
       ],
