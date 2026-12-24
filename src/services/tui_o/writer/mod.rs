@@ -231,7 +231,6 @@ pub trait DeliveryLease: Send + Sync {
     type Held: Send + 'static;
     /// `None` when another holder has it; the piece waits and is never posted without it.
     fn try_acquire(&self, channel: u64, serial: u64) -> Option<Self::Held>;
-    /// The channel's writer stopped for good; its verified episodes become Unknown, not settled.
     fn writer_unavailable(&self, _channel: u64) {}
 }
 
@@ -389,6 +388,3 @@ pub mod test_support;
 #[cfg(test)]
 #[path = "writer_tests.rs"]
 pub(crate) mod tests;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod source_read_support;

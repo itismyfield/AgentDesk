@@ -207,7 +207,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 return Step::LeaseBusy;
             }
             let step = self
-                .send_piece(&root.piece, None, Some(root.mark), None, None)
+                .send_piece(&root.piece, Some(root.mark), None, None)
                 .await;
             if notice && matches!(step, Step::Withheld | Step::LeaseBusy) {
                 continue;

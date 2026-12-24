@@ -12,12 +12,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     fn card_post_owed(&mut self) -> bool {
         let pending = |work: &Derived| super::super::owed::card_key(work).is_some();
-        self.owed.iter().any(pending)
-            || self
-                .verified
-                .as_ref()
-                .is_some_and(|log| log.work.iter().any(|work| pending(&work.derived)))
-            || self.writer.has_local_tool_card_retry()
+        self.owed.iter().any(pending) || self.writer.has_local_tool_card_retry()
     }
 
     pub(super) fn stage_tool_cards(&mut self, expire: bool) -> bool {
@@ -29,25 +24,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         };
         if expire {
             for derived in cards.expire(Instant::now()) {
-                if let Some(log) = &mut self.verified {
-                    let rows = cards.closed.last().expect("timed card membership");
-                    if let Err(detail) = log.owe_timed_card(derived, rows) {
-                        self.writer.stop(WriterAlarm::LedgerViolation {
-                            detail: detail.into(),
-                        });
-                        return false;
-                    }
-                } else {
-                    self.owed.push_back(derived);
-                }
+                self.owed.push_back(derived);
             }
         }
         let closed = std::mem::take(&mut cards.closed);
         let ready = !closed.is_empty();
         for rows in closed {
-            if let Some(log) = &mut self.verified {
-                log.record_card_members(&rows);
-            }
             if self
                 .writer
                 .record(CardEntry::Closed { rows }.into())

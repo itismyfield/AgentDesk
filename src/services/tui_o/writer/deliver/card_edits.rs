@@ -47,7 +47,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         (content, original): (String, String),
         epoch: Option<u64>,
     ) -> bool {
-        if self.is_stopped() || self.stopping() || !self.delivery_allowed(true) {
+        if self.is_stopped() || self.stopping() {
             return false;
         }
         let Some(_held) = self.lease.try_acquire(self.channel, serial) else {
@@ -131,7 +131,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     pub(in super::super) async fn advance_thoughts(&mut self, thoughts: &mut Thoughts) {
         if thoughts.pending.is_empty()
             && thoughts.edits.as_ref().is_none_or(|(_, rx)| rx.is_empty())
-            || !self.delivery_allowed(true)
         {
             return;
         }

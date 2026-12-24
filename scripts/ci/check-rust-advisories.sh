@@ -9,7 +9,7 @@ case "$*" in
     # The full-history PR checkout is GitHub's merge commit, with the base as
     # its first parent. Include manifests at any depth for future members.
     [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] || exit 0
-    if git diff --quiet HEAD^1 HEAD -- Cargo.lock ':(glob)**/Cargo.toml' \
+    if git diff --quiet HEAD^1 HEAD -- ':(glob)**/Cargo.lock' ':(glob)**/Cargo.toml' \
         .cargo/config .cargo/config.toml rust-toolchain rust-toolchain.toml \
         "$config" scripts/ci/check-rust-advisories.sh .github/workflows/rust-advisories.yml; then
       echo "Rust advisory inputs unchanged"
@@ -42,4 +42,6 @@ if [[ "$(cargo-deny --version 2>/dev/null)" != "cargo-deny $version" ]]; then
 fi
 
 # The PR guards job inherits RUSTC_WRAPPER=sccache without installing sccache.
-RUSTC_WRAPPER="" "$tool" --config "$config" --workspace --all-features --locked check --warn unmaintained advisories
+for manifest in Cargo.toml fuzz/Cargo.toml; do
+  RUSTC_WRAPPER="" "$tool" --manifest-path "$manifest" --config "$config" --workspace --all-features --locked check --warn unmaintained advisories
+done

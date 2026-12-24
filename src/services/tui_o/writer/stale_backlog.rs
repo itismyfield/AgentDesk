@@ -145,17 +145,6 @@ fn contains(spans: &[Range<u64>], range: &Range<u64>) -> bool {
     range.start < range.end && spans.get(at).is_some_and(|span| span.start <= range.start)
 }
 
-fn allowed(
-    provider: ShadowProvider,
-    channel: u64,
-    source: &SourceId,
-    suspension: &Suspension,
-) -> bool {
-    !suspension.contains(source)
-        && (provider != ShadowProvider::Codex
-            || crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(channel, source))
-}
-
 impl BootBacklog {
     pub(super) fn new(
         store: &ChannelStore,
@@ -187,7 +176,7 @@ impl BootBacklog {
                 }
             }
             for source in sources {
-                if !allowed(provider, channel, &source, suspension) {
+                if suspension.contains(&source) {
                     continue;
                 }
                 let cursor = store.cursor(&source);
@@ -245,13 +234,12 @@ impl BootBacklog {
             closed_through: HashMap::new(),
             progress: Default::default(),
         };
-        let channel = store.init().channel;
         let mut answers = HashSet::new();
         for (source, mut scan) in self.scan {
             let Some(cursor) = store.cursor(&source) else {
                 continue;
             };
-            if !allowed(self.provider, channel, &source, &result.suspension) {
+            if result.suspension.contains(&source) {
                 continue;
             }
             let at = cursor.captured_through;

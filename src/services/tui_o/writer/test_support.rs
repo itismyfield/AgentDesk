@@ -37,22 +37,6 @@ pub mod transition;
 pub const BOT: u64 = 42;
 pub const CHANNEL: u64 = 7;
 
-thread_local! {
-    pub static RESTART_POLICY_CALLS: std::cell::Cell<Option<(u64, usize)>> = const {
-        std::cell::Cell::new(None)
-    };
-}
-
-pub(crate) fn restart_policy_call(channel: u64) {
-    RESTART_POLICY_CALLS.with(|calls| {
-        if let Some((selected, count)) = calls.get()
-            && selected == channel
-        {
-            calls.set(Some((selected, count + 1)));
-        }
-    });
-}
-
 #[derive(Clone, Copy)]
 pub enum Reply {
     Created,

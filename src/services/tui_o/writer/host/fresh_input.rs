@@ -21,8 +21,5 @@ pub fn initial_fresh_refusal(channel: u64) -> Option<&'static str> {
     if live.resumed.has_changed().is_err() {
         return Some("actor_closed");
     }
-    if live.submission.is_none() {
-        return Some("writer_sources_unready");
-    }
     None
 }
