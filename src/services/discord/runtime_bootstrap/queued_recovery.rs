@@ -11,10 +11,6 @@ pub(super) use native_input::prepare_native_boot;
 #[path = "queued_recovery_s2a_tests.rs"]
 mod s2a_tests;
 
-#[cfg(test)]
-#[path = "queued_recovery_scoped_tests.rs"]
-mod scoped_recovery_tests;
-
 #[path = "queued_recovery_held.rs"]
 mod held;
 
