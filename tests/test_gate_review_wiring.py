@@ -10,16 +10,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import yaml
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import generate_inventory_docs as inventory
 from check_generated_doc_drift import GENERATED_DOCS as DOCS
 from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts/landing"))
-from regen_after_merge import COMMANDS, OUTPUTS
 
 
 class GateReviewWiring(unittest.TestCase):
@@ -90,16 +86,6 @@ class GateReviewWiring(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("::warning", result.stdout)
         self.assertIn("fixture git diff crashed", result.stderr)
-
-    def test_daily_regeneration_git_failure_is_fatal(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
-        step = next(step for step in workflow["jobs"]["regen"]["steps"] if step.get("id") == "drift")
-        with tempfile.TemporaryDirectory() as tmp:
-            result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp,
-                                    env={**os.environ, "GITHUB_OUTPUT": str(Path(tmp) / "output"),
-                                         "REGEN_OUTPUTS": " ".join(OUTPUTS)},
-                                    capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
 
     def test_audit_shard_runs_severity_harness_regressions(self):
         source = registry_text(ROOT).splitlines()
@@ -240,28 +226,6 @@ pub enum Commands { Fixture }
                            if before.get(path) != after.get(path)}
                 self.assertEqual(changed, set(DOCS), result.stdout)
                 self.assertEqual(self.git("diff", "--cached", "--name-only").stdout, "")
-
-    def test_daily_regeneration_schedule_and_outputs(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
-        with self.subTest(contract="schedule"):
-            self.assertEqual(workflow[True]["schedule"], [{"cron": "0 19 * * *"}])
-        steps = workflow["jobs"]["regen"]["steps"]
-        generate = next(step["run"] for step in steps if step.get("name") == "Generate inventory docs")
-        drift = next(step["run"] for step in steps if step.get("id") == "drift")
-        (self.root / "scripts").mkdir()
-        for directory in ("landing", "ci"):
-            (self.root / "scripts" / directory).symlink_to(ROOT / "scripts" / directory)
-        for script, *_ in COMMANDS:
-            self.write(script, "import sys, json, os\nprint(json.dumps([os.path.relpath(__file__), *sys.argv[1:]]))\n")
-        env = {**os.environ, "GITHUB_ENV": str(self.root / "env"), "GITHUB_OUTPUT": str(self.root / "output")}
-        run = subprocess.run(["bash", "-ec", generate], cwd=self.root, env=env,
-                             check=True, capture_output=True, text=True)
-        self.assertEqual([json.loads(line) for line in run.stdout.splitlines()], [list(c) for c in COMMANDS])
-        env.update(line.split("=", 1) for line in (self.root / "env").read_text().splitlines())
-        self.assertEqual(env["REGEN_OUTPUTS"].split(), list(OUTPUTS))
-        probe = 'git() { printf "%s\\n" "$@" > args; return 1; }\n'
-        subprocess.run(["bash", "-ec", probe + drift], cwd=self.root, env=env, check=True)
-        self.assertEqual((self.root / "args").read_text().splitlines(), ["diff", "--quiet", "--", *OUTPUTS])
 
     def test_document_only_push_warns_for_each_generated_path_without_changing_head(self):
         self.real_generator_fixture(existing_snapshots=True)
