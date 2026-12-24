@@ -3,14 +3,16 @@ use super::error::HandoffError;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use tokio::sync::{Mutex as SessionLock, OwnedMutexGuard, oneshot};
 use tokio::time::Instant;
 
 use crate::services::discord::health::{HumanInputRequest, ThreadTurnRuntime};
 
-const TTL: Duration = Duration::from_secs(600);
+pub(super) enum ResumeTarget {
+    Human(HumanInputRequest, Option<ThreadTurnRuntime>),
+    Routine(crate::services::routines::store::ScreenWaitRef, String),
+}
 
 pub(super) struct Session {
     pub driver: String,
@@ -19,7 +21,7 @@ pub(super) struct Session {
     pub viewer: Option<String>,
     pub capture: Capture,
     pub active_stream: Option<oneshot::Sender<()>>,
-    pub resume: Option<(HumanInputRequest, Option<ThreadTurnRuntime>)>,
+    pub resume: Option<ResumeTarget>,
 }
 
 type Entries = HashMap<String, (Instant, Arc<SessionLock<Session>>)>;
@@ -32,8 +34,7 @@ pub(super) struct Sessions {
 }
 
 impl Sessions {
-    pub fn insert(&self, hash: String, session: Session) {
-        let deadline = Instant::now() + TTL;
+    pub fn insert(&self, hash: String, session: Session, deadline: Instant) {
         self.live()
             .insert(hash, (deadline, Arc::new(SessionLock::new(session))));
         let entries = Arc::downgrade(&self.entries);
