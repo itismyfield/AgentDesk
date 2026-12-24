@@ -1116,6 +1116,21 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
+        let mut owner = fx.pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM routines WHERE id=$1 FOR UPDATE")
+            .bind(&fx.id)
+            .fetch_one(&mut *owner)
+            .await
+            .unwrap();
+        let skipped = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            crate::services::routines::CHECK_NOW.scope(due, fx.store.expire_screen_waits()),
+        )
+        .await
+        .expect("expiry must skip a locked routine")
+        .unwrap();
+        assert_eq!(skipped, 0);
+        owner.rollback().await.unwrap();
         assert_eq!(
             crate::services::routines::CHECK_NOW
                 .scope(due, fx.store.expire_screen_waits())
