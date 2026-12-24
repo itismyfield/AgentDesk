@@ -102,7 +102,7 @@ async fn a_race_lost_input_is_queued_once_without_a_placeholder() {
 
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    for (channel, reachable) in [(9_307_211, false), (9_307_201, true)] {
+    for (channel, reachable) in [(930_700_000_000_211, false), (930_700_000_000_201, true)] {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let recorder = Recorder::start().await;
         let channel = ChannelId::new(channel);
