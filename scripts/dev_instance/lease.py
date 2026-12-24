@@ -1,16 +1,44 @@
-"""One fixed, close-only kernel lease for the instance pool."""
+"""Close-only kernel leases: one fixed file per instance pool and one per test bot set, shared across hosts."""
 
+import errno
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
+import socket
 import stat
+import subprocess
+import sys
 import uuid
 
-from .files import InstanceError, _open_dir, instance_root
+from .files import InstanceError, _open_dir, instance_root, read_regular_text
 
 LEASE_NAME = ".gateway.lease"
 LEASE_ENV = "AGENTDESK_TEST_LEASE"
+HOST_ENV = "AGENTDESK_TEST_LEASE_HOST"
+HOST_FILE = ".lease-host"
+SHARED_POOL = "~/.adk/dev/instances"
+HOLDER_READY_S = 20
+HOLDER = """
+import fcntl, os, select, sys
+pool = os.path.expanduser(sys.argv[1])
+os.makedirs(pool, mode=0o700, exist_ok=True)
+fd = os.open(os.path.join(pool, sys.argv[2]), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    os.write(1, b"BUSY\\n")
+    sys.exit()
+os.write(1, b"HELD\\n")
+while True:
+    if not select.select([0], [], [], 15)[0]:
+        os.write(1, b".")
+    elif not os.read(0, 1):
+        break
+"""
 
 
 class LeaseBusy(InstanceError):
@@ -127,4 +155,81 @@ def acquire(root, instance_id):
         return handle.lock()
     except BaseException:
         handle.close()
+        raise
+
+
+def lease_host(pool, ambient):
+    host = ambient.get(HOST_ENV)
+    if not host:
+        try:
+            host = read_regular_text(Path(pool) / HOST_FILE).strip()
+        except FileNotFoundError:
+            return None
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@-]*", host):
+        raise InstanceError("test bot lease host is invalid")
+    return host
+
+
+class BotLease:
+    def __init__(self, link, holder):
+        self.link, self.holder, self.fd = link, holder, link.fileno()
+
+    def alive(self):
+        try:
+            while self.link.recv(4096):
+                pass
+        except BlockingIOError:
+            return True
+        except OSError:
+            pass
+        return False
+
+    def close(self):
+        self.link.close()
+        try:
+            self.holder.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        self.close()
+
+
+def acquire_bots(pool, bots, ambient):
+    digest = hashlib.sha256(json.dumps(bots, sort_keys=True).encode()).hexdigest()[:16]
+    name, host = f".gateway.{digest}.lease", lease_host(pool, ambient)
+    if host is None:
+        command = [sys.executable, "-I", "-c", HOLDER, str(pool), name]
+    else:
+        command = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlPath=none",
+                   "-o", "ServerAliveInterval=15", host,
+                   shlex.join(["python3", "-I", "-c", HOLDER, SHARED_POOL, name])]
+    link, remote = socket.socketpair()
+    with remote:
+        try:
+            holder = subprocess.Popen(command, stdin=remote, stdout=remote, stderr=subprocess.DEVNULL,
+                                      start_new_session=True)
+        except BaseException:
+            link.close()
+            raise
+    lease = BotLease(link, holder)
+    try:
+        link.settimeout(HOLDER_READY_S)
+        answer = b""
+        while not answer.endswith(b"\n") and len(answer) < 64 and (byte := link.recv(1)):
+            answer += byte
+        if answer == b"BUSY\n":
+            raise LeaseBusy(errno.EWOULDBLOCK)
+        if answer != b"HELD\n":
+            raise InstanceError("test bot lease host is unavailable")
+        link.setblocking(False)
+        return lease
+    except TimeoutError:
+        lease.close()
+        raise InstanceError("test bot lease host did not answer") from None
+    except BaseException:
+        lease.close()
         raise

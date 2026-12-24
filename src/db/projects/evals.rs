@@ -107,7 +107,7 @@ pub async fn create(
             level: input.candidate.level.clone(),
             ..sample.item
         };
-        let item = items::add(&mut tx, &project, item, actor)
+        let item = items::add(&mut tx, &project, item, actor, false)
             .await
             .map_err(at)?;
         let mut open = runs::open(&mut tx, item.uid, true, workspaces).await?;
@@ -273,21 +273,44 @@ struct ProjectEvalOverride {
     stage: String,
     accepted: i64,
     redone: i64,
+    missed: i64,
 }
 
 pub async fn report(pool: &PgPool, project: &str) -> Result<ProjectEvalReportResponse> {
     let evals = events::list(pool, project, Some(EVALUATED), 0).await?;
     let overruled = sqlx::query_as(
-        "SELECT j.stage_id AS stage,
-             COUNT(*) FILTER (WHERE j.outcome = 'failed' AND m.accepted_by IS NOT NULL) AS accepted,
-             COUNT(*) FILTER (WHERE j.outcome = 'passed' AND m.failures @> '[{\"from\": null}]') AS redone
-         FROM project_items i JOIN stage_runs j ON j.item_uid = i.uid
-         JOIN project_pipeline_revisions v ON v.id = j.pipeline_revision_id
-         JOIN LATERAL jsonb_array_elements(v.definition->'stages') s ON s->>'id' = j.stage_id
-         JOIN stage_runs m ON m.item_uid = i.uid AND m.stage_id = s->>'judges'
-             AND j.input->'refs' @> jsonb_build_array(jsonb_build_object('run_id', m.id))
-         WHERE i.project_id = $1 AND i.eval IS NULL AND j.executor->>'type' = 'agent'
-         GROUP BY j.stage_id ORDER BY j.stage_id",
+        "WITH RECURSIVE judged AS (
+             SELECT j.id, j.item_uid, j.stage_id, j.outcome, j.settled_at, j.input, m.id AS made,
+                 m.accepted_by, m.failures, v.definition->'stages' AS stages, s.at
+             FROM project_items i JOIN stage_runs j ON j.item_uid = i.uid
+             JOIN project_pipeline_revisions v ON v.id = j.pipeline_revision_id
+             JOIN LATERAL jsonb_array_elements(v.definition->'stages') WITH ORDINALITY s(stage, at)
+                 ON s.stage->>'id' = j.stage_id
+             JOIN stage_runs m ON m.item_uid = i.uid AND m.stage_id = s.stage->>'judges'
+                 AND j.input->'refs' @> jsonb_build_array(jsonb_build_object('run_id', m.id))
+             WHERE i.project_id = $1 AND i.eval IS NULL AND j.executor->>'type' = 'agent'
+         ), seen AS (
+             SELECT id, input FROM judged WHERE outcome = 'passed'
+             UNION
+             SELECT s.id, r.input FROM seen s, jsonb_array_elements(s.input->'refs') f
+             JOIN stage_runs r ON r.id = (f->>'run_id')::UUID
+         ), redone AS (
+             SELECT DISTINCT ON (m.id) j.stage_id, j.item_uid
+             FROM seen s JOIN judged j ON j.id = s.id
+             JOIN stage_runs m ON s.input->'refs' @> jsonb_build_array(jsonb_build_object('run_id', m.id))
+             WHERE m.item_uid = j.item_uid AND m.failures @> '[{\"from\": null}]'
+             ORDER BY m.id, j.settled_at DESC
+         )
+         SELECT j.stage_id AS stage,
+             COUNT(*) FILTER (WHERE j.outcome = 'failed' AND j.accepted_by IS NOT NULL) AS accepted,
+             (SELECT COUNT(DISTINCT r.item_uid) FROM redone r WHERE r.stage_id = j.stage_id) AS redone,
+             COUNT(DISTINCT j.made) FILTER (WHERE j.outcome = 'passed' AND EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(j.failures) f
+                 JOIN stage_runs b ON b.id = (f->>'from')::UUID AND b.outcome = 'failed'
+                 JOIN jsonb_array_elements(j.stages) WITH ORDINALITY n(stage, at)
+                     ON n.stage->>'id' = b.stage_id AND n.at > j.at
+                 WHERE f->>'class' <> 'conflict')) AS missed
+         FROM judged j GROUP BY j.stage_id ORDER BY j.stage_id",
     )
     .bind(project)
     .fetch_all(pool)

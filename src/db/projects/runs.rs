@@ -16,9 +16,10 @@ use super::{
 use crate::config::WorkspaceConfig;
 use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::{
-    Candidate, Case, Definition, Desk, Executor, ItemStatus, Owner, Plan, Run, Stage, StageView,
-    State, Tool,
+    Candidate, Case, Definition, Desk, Executor, ItemStatus, Outcome, Owner, Plan, Run, Stage,
+    StageView, State, Tool,
 };
+use crate::utils::github_links::pull_request;
 
 const TOKEN: &str = "token";
 pub const TOOL_HASH: &str = "tool_hash";
@@ -60,7 +61,6 @@ pub struct ItemView {
     #[serde(flatten)]
     pub item: Item,
     pub depends_on: Vec<String>,
-    pub board_stage: Option<String>,
     pub stages: Vec<StageView>,
     pub spent_usd: f64,
     pub paid_cap_usd: Option<f64>,
@@ -190,7 +190,6 @@ impl Open {
     pub fn view(self) -> ItemView {
         let board = self.case.board();
         ItemView {
-            board_stage: self.case.board_stage(&board).map(|stage| stage.id.clone()),
             stages: self.case.stages(&board),
             spent_usd: self.case.spent_usd(),
             paid_cap_usd: self.project.paid_cap_usd,
@@ -250,8 +249,19 @@ impl Open {
         plan
     }
 
+    fn place(&mut self) {
+        if matches!(
+            self.item.status,
+            ItemStatus::Running | ItemStatus::NeedsDecision
+        ) && let Some(stage) = self.case.board_stage(&self.case.board())
+        {
+            self.item.board_stage.clone_from(&stage.id);
+        }
+    }
+
     pub(super) async fn save(&mut self, conn: &mut PgConnection, actor: &str) -> Result<()> {
         self.item.cap_usd = self.case.cap_usd;
+        self.place();
         if self.project.paid_cap_usd != self.case.paid_cap_usd {
             self.project.paid_cap_usd = self.case.paid_cap_usd;
             write(conn, &self.project).await?;
@@ -281,6 +291,11 @@ impl Open {
                 "kind": run.kind, "was": was, "state": run.state, "outcome": run.outcome,
             });
             record(conn, at, "run_changed", actor, changed).await?;
+            if was.is_none_or(|(state, _)| state != State::Settled)
+                && let Some((url, number)) = landed(run, self.item.repo.as_deref())
+            {
+                items::land(conn, self.item.uid, (&url, number)).await?;
+            }
         }
         for (kind, note) in self.notes.drain(..) {
             record(conn, self.item.at(), kind, actor, note).await?;
@@ -317,6 +332,12 @@ impl Open {
         }
         Ok(())
     }
+}
+
+fn landed(run: &Run, repo: Option<&str>) -> Option<(String, i64)> {
+    let mut drafts = run.outputs.iter().flatten();
+    let url = drafts.find_map(|draft| draft.outputs.get("pr")?.value.as_ref()?["url"].as_str())?;
+    pull_request(url, repo?).filter(|_| run.ended(Outcome::Passed))
 }
 
 fn row(run: &&Run) -> Value {
@@ -363,6 +384,26 @@ pub async fn views(
     let project = find(conn, project).await?;
     let opened = load(conn, &project, items, workspaces).await?;
     Ok(opened.into_iter().map(Open::view).collect())
+}
+
+pub async fn refresh_board_stages(
+    tx: &mut PgConnection,
+    workspaces: &Workspaces,
+    project: &Project,
+    actor: &str,
+) -> Result<()> {
+    let uids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT uid FROM project_items
+         WHERE project_id = $1 AND status IN ('running', 'needs_decision')",
+    )
+    .bind(&project.id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let items = items::locked(tx, &project.id, &uids).await?;
+    for mut open in load(tx, project, items, workspaces).await? {
+        open.save(tx, actor).await?;
+    }
+    Ok(())
 }
 
 pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> Result<Vec<Open>> {
@@ -512,15 +553,25 @@ pub async fn change<T>(
 ) -> Result<(T, Plan)> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, whole, workspaces).await?;
-    let done = act(&mut open)?;
+    let changed = change_open(&mut tx, &mut open, actor, act).await?;
+    tx.commit().await?;
+    close_down(pool, &open.project.id).await?;
+    Ok(changed)
+}
+
+pub(super) async fn change_open<T>(
+    conn: &mut PgConnection,
+    open: &mut Open,
+    actor: &str,
+    act: impl FnOnce(&mut Open) -> Result<T>,
+) -> Result<(T, Plan)> {
+    let done = act(open)?;
     let stopping = open.project.control == Control::Stopping;
     if stopping || open.item.status == ItemStatus::Cancelled {
         open.case.halt(false);
     }
     let plan = open.replan(NO_SEAT);
-    open.save(&mut tx, actor).await?;
-    tx.commit().await?;
-    close_down(pool, &open.project.id).await?;
+    open.save(conn, actor).await?;
     Ok((done, plan))
 }
 

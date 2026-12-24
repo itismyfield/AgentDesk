@@ -1010,3 +1010,25 @@ async fn an_agent_stores_a_file_and_asks_first_from_the_command_line_pg() {
     assert_eq!(reasons(&lane[0]["runs"][0]), ["둘째"]);
     world.close(server).await;
 }
+
+#[tokio::test]
+async fn project_item_wait_sends_the_agent_and_current_revision_pg() {
+    let world = World::open().await;
+    world.project("code", headless()).await;
+    world.add("code", "fix", "고침").await;
+    let wait = "agentdesk project item wait code fix --agent lab-agent";
+    let (status, shown) = world
+        .cli(&format!("{wait} --reason blocked --text 열쇠"))
+        .await;
+    let held = json!({"reason": "blocked", "text": "열쇠", "decision_request_id": null});
+    assert_eq!((status, &shown["item"]["waiting"]), (200, &held));
+    let actor = "SELECT actor FROM project_events WHERE kind = 'item_waiting'";
+    let actor: String = sqlx::query_scalar(actor)
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    assert_eq!(actor, "lab-agent");
+    let (status, shown) = world.cli(&format!("{wait} --clear")).await;
+    assert_eq!((status, &shown["item"]["waiting"]), (200, &Value::Null));
+    world.site.close().await;
+}
