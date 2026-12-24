@@ -137,7 +137,7 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     store(root.path(), &init(43, Some(42)));
     let validated = BootChannels::validate(&config).unwrap();
     let foreign = seeded_from_store(validated, &config, Some(root.path())).unwrap();
-    assert!(foreign.foreign_stores.contains(&43));
+    assert!(foreign.foreign_stores.contains_key(&43));
     assert!(foreign.resolve_child(45, 42, Some(thread(45, 42)), true));
     let forced = test_override::force_boot(foreign.clone());
     for id in [43, 45] {

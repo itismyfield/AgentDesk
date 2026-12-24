@@ -376,7 +376,10 @@ pub(super) fn seeded_from_store(
         Ok(states)
     };
     let mut seeded = boot.clone().seeded(config, states)?;
-    seeded.foreign_stores.extend(foreign);
+    seeded.store_root = root.map(Path::to_path_buf);
+    seeded
+        .foreign_stores
+        .extend(foreign.into_iter().map(|channel| (channel, Arc::default())));
     if let Some(root) = root {
         seeded.report_agy_conflicts(root);
     }
@@ -384,6 +387,10 @@ pub(super) fn seeded_from_store(
 }
 
 impl BootChannels {
+    pub(super) fn foreign_output_settled(&self, channel: u64) -> Option<bool> {
+        OStore::foreign_output_settled(self.store_root.as_deref()?, channel)
+    }
+
     pub(in crate::services::tui_o) fn with_child_alarm<R>(
         &self,
         channel: u64,

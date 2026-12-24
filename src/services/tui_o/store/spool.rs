@@ -605,6 +605,18 @@ pub(super) fn recover_sources(
     init: &Initialized,
     ledger: &LedgerState,
 ) -> Result<(BTreeMap<String, SourceSpool>, u64), StoreError> {
+    let mut records = 0;
+    let sources = visit_sources(dir, init, |key, cursor, origin, paths| {
+        recover_source(dir, key, cursor, origin, ledger, &mut records, paths)
+    })?;
+    Ok((sources, records))
+}
+
+fn visit_sources<T>(
+    dir: &Path,
+    init: &Initialized,
+    mut visit: impl FnMut(&str, StoredCursor, u64, Vec<(u64, PathBuf)>) -> Result<T, StoreError>,
+) -> Result<BTreeMap<String, T>, StoreError> {
     let mut cursors = BTreeMap::new();
     for source in &init.sources {
         cursors.insert(
@@ -642,13 +654,18 @@ pub(super) fn recover_sources(
         }
         segments.entry(key).or_default().push((start, path));
     }
-    let (mut spools, mut read_records) = (BTreeMap::new(), 0);
-    for (key, (cursor, origin)) in cursors {
-        let paths = segments.remove(&key).unwrap_or_default();
-        let spool = recover_source(dir, &key, cursor, origin, ledger, &mut read_records, paths)?;
-        spools.insert(key, spool);
-    }
-    Ok((spools, read_records))
+    cursors
+        .into_iter()
+        .map(|(key, (cursor, origin))| {
+            let value = visit(
+                &key,
+                cursor,
+                origin,
+                segments.remove(&key).unwrap_or_default(),
+            )?;
+            Ok((key, value))
+        })
+        .collect()
 }
 
 /// Frames a batch contiguously after the spool end. One leading skip is allowed: the torn first
@@ -1279,6 +1296,26 @@ mod tests {
             reason: "fixture settled".into(),
             settled_coord: Some(coord),
         }
+    }
+
+    #[test]
+    fn foreign_store_requires_a_complete_settlement_proof_for_raw_spool() {
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        two_batches(&fixture, &mut channel);
+        let settled = || OStore::foreign_output_settled(fixture.runtime.path(), 7);
+        let source = &fixture.source;
+        assert_ne!(settled(), Some(true));
+        channel.backfill_replay(source, (0, 0, 0), &[0..3]).unwrap();
+        assert_ne!(settled(), Some(true));
+        let mut last = SettledCoord::new(source.clone(), 0..3);
+        channel
+            .certify_settlement(&mut last, (0, 0, 0), &[])
+            .unwrap();
+        channel.append_ledger(exclude(last)).unwrap();
+        assert_eq!(settled(), Some(true));
+        fixture.grow(b"uncaptured\n");
+        assert_ne!(settled(), Some(true));
     }
 
     #[test]

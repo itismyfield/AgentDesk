@@ -221,6 +221,14 @@ impl ImageState {
         self.obligations.contains_key(key) || self.notice_keys().any(|notice| notice == *key)
     }
 
+    pub(super) fn delivery_keys(&self) -> impl Iterator<Item = UnitKey> + '_ {
+        self.obligations
+            .keys()
+            .filter(|key| !self.omitted.contains_key(*key))
+            .cloned()
+            .chain(self.notice_keys())
+    }
+
     fn notice_keys(&self) -> impl Iterator<Item = UnitKey> + '_ {
         self.obligations
             .iter()
