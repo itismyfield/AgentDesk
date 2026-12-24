@@ -842,8 +842,8 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.queue_holds_input = {"222": False, "333": False}
         self.mailbox_overrides = {}
         self.absent_mailboxes = set()
-        self.boot_channels = ["222", "333"]
-        self.boot_endpoints = {"local": {"local": True}}
+        self.boot_channel_endpoints = dict.fromkeys(("222", "333"), "local")
+        self.boot_endpoints = {"local": {"local": True}, "remote": {"local": False}}
         self.persisted_queues = {"claude": {}, "codex": {}}
         self.codex_exhausted = False
         self.presence = {f"/api/agents/{driver.cell_default_agent(cell)}/turn": None
@@ -878,7 +878,8 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
                         writers = fixture.writers_after_e1
                     reconnect = dict.fromkeys(("channels", "published", "withheld", "unknown", "pending"), 0)
                     herdr = {"admission": "open", "restart_required": False, "endpoints": fixture.boot_endpoints,
-                             "configured_channels": fixture.boot_channels, "input_holds": 0, "reconnect": reconnect}
+                             "configured_channels": list(fixture.boot_channel_endpoints), "channel_endpoints": fixture.boot_channel_endpoints,
+                             "input_holds": 0, "reconnect": reconnect}
                     self.reply({"status": "healthy", "degraded_reasons": [], "fully_recovered": True,
                         "herdr": herdr, "providers": [
                         {"name": "claude", "runtime_role": "gateway", "connected": True}],
@@ -948,20 +949,19 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
     def test_cell_reset_with_default_endpoint_runs_e50_and_e51(self):
         agents = self.config.read_text().split("session_hosts:")[0]
         self.config.write_text(agents + "session_hosts: {herdr: {channels: {}, default_endpoint: mac-book-user}}\n")
-        self.boot_endpoints = {"mac-book-user": {"local": True}}
+        self.boot_endpoints = {"mac-mini-user": {"local": False}, "mac-book-user": {"local": True}}
+        self.boot_channel_endpoints = dict.fromkeys(self.boot_channel_endpoints, "mac-book-user")
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.cleared, {"222", "333"})
         self.assertIn("COVERAGE=E-50=pass E-51=pass", result.stdout)
 
     def test_cell_reset_rejects_missing_boot_binding_before_clear(self):
-        for channels, endpoints in ((["333"], {"local": {"local": True}}), (["222"], {"other": {"local": True}})):
-            with self.subTest(channels=channels, endpoints=endpoints):
-                self.calls.clear()
-                self.boot_channels, self.boot_endpoints = channels, endpoints
-                with self.assertRaisesRegex(ValueError, "boot"):
-                    self.reset()
-                self.assertEqual(self.mutations(), [])
+        for binding in ({"333": "local"}, {"222": "unknown"}, {"222": "remote"}):
+            with self.subTest(binding=binding), self.assertRaisesRegex(ValueError, "boot"):
+                self.boot_channel_endpoints = binding
+                self.reset()
+        self.assertEqual(self.mutations(), [])
 
     def test_busy_residue_reset_then_real_preflight_idle_for_both_providers(self):
         for cell, channel in (("claude-herdr", "222"), ("codex-herdr", "333")):

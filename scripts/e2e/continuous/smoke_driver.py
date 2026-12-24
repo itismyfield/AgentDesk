@@ -17,7 +17,7 @@ import sys
 from . import budget, channel_lock, plan, release_host, runner, summary, turn_gate, usage
 from .store import write_json
 from .. import provider_quota
-from ..tui_relay import preflight_evidence
+from ..tui_relay import herdr, preflight_evidence
 
 REPO = Path(__file__).resolve().parents[3]
 SCENARIOS = REPO / "tests/e2e/tui_relay/scenarios"
@@ -125,10 +125,10 @@ def run(args, config, spawn=subprocess.run):
     if seen != "herdr" or seen != planned.get("host"):
         return refuse(f"HOST_MISMATCH: planned={planned.get('host')} observed={seen}")
     harness_cell = f"{provider}-herdr"
-    endpoints = (before.get("herdr") or {}).get("endpoints")
-    if not isinstance(endpoints, dict) or len(endpoints) != 1:
+    endpoint = herdr.local_channel_endpoint(before.get("herdr"), channel)
+    if endpoint is None:
         return refuse("HERDR_ENDPOINT_AMBIGUOUS")
-    host_args = ["--herdr-endpoint", next(iter(endpoints)), "--herdr-status-bin", host["binary"]]
+    host_args = ["--herdr-endpoint", endpoint, "--herdr-status-bin", host["binary"]]
     if (args.profile, args.scenario, args.cell) in RELEASE_HERDR_CELLS:
         host_args += ["--herdr-foreign-degraded-only"]
         for pattern in RELEASE_HERDR_REASONS:

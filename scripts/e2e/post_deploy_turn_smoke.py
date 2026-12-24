@@ -514,9 +514,8 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, endpoint: str
     provider = cell_driver.cell_provider(cell)
     detail = cell_driver._read_health_detail(base_url)
     herdr = detail.get("herdr")
-    endpoints = herdr.get("endpoints") if isinstance(herdr, dict) else None
-    if (not cell_driver.herdr.hosts_channel(detail, channel_id) or not isinstance(endpoints, dict)
-            or not isinstance(endpoints.get(endpoint), dict)):
+    if (not cell_driver.herdr.hosts_channel(detail, channel_id)
+            or cell_driver.herdr.local_channel_endpoint(herdr, channel_id) != endpoint):
         raise ValueError("dedicated cell has no booted Herdr channel or endpoint binding")
     boxes = detail.get("mailboxes")
     if not isinstance(boxes, list):
