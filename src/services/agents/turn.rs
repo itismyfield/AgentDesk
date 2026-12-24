@@ -26,9 +26,6 @@ pub struct InflightTurnSnapshot {
     pub current_tool_line: Option<String>,
     pub prev_tool_status: Option<String>,
     pub full_response: Option<String>,
-    /// #1671: persisted notification kind (`subagent`/`background`/
-    /// `monitor_auto_turn`) for the live turn, surfaced through `agentdesk
-    /// diag` so operators do not have to hit the watcher-state endpoint.
     pub task_notification_kind: Option<String>,
 }
 
@@ -44,7 +41,6 @@ pub struct AgentTurnSession {
     pub effective_active_dispatch_id: Option<String>,
     pub is_working: bool,
     pub turn_nonce: Option<String>,
-    /// Why the session may not be probed or captured by its tmux name, if it may not.
     pub host_unsupported: Option<String>,
     #[cfg(unix)]
     pub herdr_stop: Option<AgentHerdrStop>,
@@ -195,7 +191,6 @@ fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnS
         .cloned()
 }
 
-/// Every row's effective session state, in the rows' recency order.
 fn resolve_agent_turn_sessions(rows: Vec<AgentTurnSessionRow>) -> Vec<AgentTurnSession> {
     let mut resolver = SessionActivityResolver::new();
     rows.into_iter()
@@ -449,10 +444,6 @@ fn tail_chars(text: &str, max_chars: usize) -> String {
 
 pub fn normalize_recent_output(text: &str) -> Option<String> {
     let stripped = strip_ansi(text);
-    // Redact the complete capture before line selection. Header continuation
-    // lines do not repeat `Cookie:`/`Authorization:`, so sanitizing each
-    // physical line independently would expose obs-fold values—especially when
-    // the header begins just before the retained tail window.
     let sanitized = sanitize_sensitive_text(&stripped);
     let lines: Vec<&str> = sanitized.lines().collect();
     let start = lines.len().saturating_sub(TURN_CAPTURE_TAIL_LINES);
@@ -712,8 +703,6 @@ pub fn loop_suspicion(events: &[TurnToolEvent]) -> serde_json::Value {
     }
 }
 
-/// #1671 — parse the inflight `started_at`/`updated_at` localtime encoding
-/// (`YYYY-MM-DD HH:MM:SS`) into a Unix timestamp.
 pub fn parse_local_timestamp_to_unix(value: &str) -> Option<i64> {
     let naive = chrono::NaiveDateTime::parse_from_str(value.trim(), "%Y-%m-%d %H:%M:%S").ok()?;
     chrono::Local

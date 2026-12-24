@@ -60,8 +60,6 @@ fn only_a_carried_origin_names_one() {
     }
 }
 
-/// The contract's bound is 256 bytes on both the start body and the metadata it carries; the
-/// literals pin it independently of the constant.
 #[test]
 fn an_origin_of_256_bytes_is_carried_and_257_is_refused() {
     let edge = "x".repeat(256);
