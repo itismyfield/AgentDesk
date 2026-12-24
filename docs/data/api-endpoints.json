@@ -1727,7 +1727,6 @@
       "response": {
         "sessions": [
           {
-            "active_dispatch_id": "dispatch-1",
             "agent_id": "project-agentdesk",
             "channel_deeplink_url": "discord://discord.com/channels/example-id-19d-08/example-id-19d-06",
             "channel_id": "example-id-19d-06",
@@ -2672,7 +2671,7 @@
   },
   {
     "category": "dispatches",
-    "description": "List dispatched sessions with owner routing and recovery identifiers. Set view=live to include active, waiting, and idle sessions even without a dispatch. This view excludes aborted and disconnected sessions and resolves activity using stored state and heartbeat. It takes precedence over includeMerged=1, which on its own includes terminal session history.",
+    "description": "List sessions with owner routing and recovery identifiers. By default only working sessions are listed. Set view=live to include active, waiting, and idle sessions. This view excludes aborted and disconnected sessions and resolves activity using stored state and heartbeat. It takes precedence over includeMerged=1, which on its own includes terminal session history.",
     "example": {
       "request": {
         "query": {
@@ -2682,9 +2681,7 @@
       "response": {
         "sessions": [
           {
-            "active_dispatch_id": "dispatch-1",
             "recovery_identifiers": {
-              "active_dispatch_id": "dispatch-1",
               "session_key": "mac-mini:AgentDesk-example-channel-03",
               "thread_channel_id": "example-id-19d-13",
               "tmux_session": "AgentDesk-example-channel-03"
@@ -2710,7 +2707,6 @@
       "request": {
         "body": {
           "agent_id": "project-agentdesk",
-          "dispatch_id": "dispatch-1",
           "provider": "codex",
           "session_key": "mac-mini:AgentDesk-example-channel-03",
           "status": "working"

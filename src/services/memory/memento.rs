@@ -552,7 +552,6 @@ mod backend_tests {
                 role_id: "project-agentdesk".to_string(),
                 channel_id: 42,
                 session_id: "provider-session".to_string(),
-                dispatch_id: None,
                 user_text: "u".repeat(2_500),
                 assistant_text: "a".repeat(2_500),
             })

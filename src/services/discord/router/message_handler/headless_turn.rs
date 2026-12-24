@@ -542,7 +542,6 @@ async fn start_reserved_headless_turn_admitted(
         session_was_cleared,
         false,
         dispatch_profile,
-        None,
         codex_fallback || agy_resume.is_some(),
     )
     .await;
@@ -678,7 +677,6 @@ async fn start_reserved_headless_turn_admitted(
         Some(&adk_session_info),
         None,
         Some(&current_path),
-        None,
         adk_thread_channel_id,
         Some(channel_id),
         role_binding
@@ -781,7 +779,6 @@ async fn start_reserved_headless_turn_admitted(
         channel_id,
         &turn_id,
         key,
-        None,
         (
             (&selected_strategy, &cancel_token),
             &turn_host,

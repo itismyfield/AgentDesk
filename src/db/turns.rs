@@ -65,7 +65,6 @@ pub struct PersistTurnOwned {
     pub agent_id: Option<String>,
     pub provider: Option<String>,
     pub session_id: Option<String>,
-    pub dispatch_id: Option<String>,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub duration_ms: Option<i64>,
@@ -96,7 +95,6 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
     let thread_title = normalized_opt(entry.thread_title.as_deref());
     let provider = normalized_opt(entry.provider.as_deref());
     let session_id = normalized_opt(entry.session_id.as_deref());
-    let dispatch_id = normalized_opt(entry.dispatch_id.as_deref());
     let started_at = normalized_opt(entry.started_at.as_deref())
         .map(|value| parse_timestamp(&value))
         .transpose()?
@@ -125,7 +123,6 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
             agent_id,
             provider,
             session_id,
-            dispatch_id,
             started_at,
             finished_at,
             duration_ms,
@@ -134,9 +131,9 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
             cache_read_tokens,
             output_tokens
          ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9,
-            $10, $11,
-            $12, $13, $14, $15, $16
+            $1, $2, $3, $4, $5, $6, $7, $8,
+            $9, $10,
+            $11, $12, $13, $14, $15
          )
          ON CONFLICT(turn_id) DO UPDATE SET
             session_key = COALESCE(EXCLUDED.session_key, turns.session_key),
@@ -146,7 +143,6 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
             agent_id = COALESCE(EXCLUDED.agent_id, turns.agent_id),
             provider = COALESCE(EXCLUDED.provider, turns.provider),
             session_id = COALESCE(EXCLUDED.session_id, turns.session_id),
-            dispatch_id = COALESCE(EXCLUDED.dispatch_id, turns.dispatch_id),
             started_at = COALESCE(EXCLUDED.started_at, turns.started_at),
             finished_at = COALESCE(EXCLUDED.finished_at, turns.finished_at),
             duration_ms = COALESCE(EXCLUDED.duration_ms, turns.duration_ms),
@@ -175,7 +171,6 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
     .bind(agent_id)
     .bind(provider)
     .bind(session_id)
-    .bind(dispatch_id)
     .bind(started_at)
     .bind(finished_at)
     .bind(entry.duration_ms)

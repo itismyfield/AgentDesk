@@ -52,7 +52,6 @@ async fn thread_gc_rechecks_turn_occupancy_and_deadline_after_missing_probe_pg()
         "turn-active",
         "awaiting-user",
         "awaiting-bg",
-        "dispatch",
         "children",
         "open-child",
         "heartbeat",
@@ -88,9 +87,6 @@ async fn thread_gc_rechecks_turn_occupancy_and_deadline_after_missing_probe_pg()
                             }
                             "awaiting-bg" => {
                                 "UPDATE sessions SET status = 'awaiting_bg' WHERE id = $1"
-                            }
-                            "dispatch" => {
-                                "UPDATE sessions SET active_dispatch_id = 'new-turn' WHERE id = $1"
                             }
                             "children" => "UPDATE sessions SET active_children = 1 WHERE id = $1",
                             "heartbeat" => {

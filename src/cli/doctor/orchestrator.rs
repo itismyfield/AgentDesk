@@ -822,8 +822,7 @@ mod profile_filter_tests {
                     "queue_depth": 0,
                     "watcher_attached": false,
                     "tmux_present": false,
-                    "process_present": false,
-                    "active_dispatch_present": false
+                    "process_present": false
                 }]
             })),
             error: None,

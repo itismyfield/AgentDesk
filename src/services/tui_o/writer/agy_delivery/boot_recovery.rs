@@ -147,7 +147,7 @@ pub(super) async fn check_owner(
         "WITH owned AS (SELECT id FROM sessions WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
             AND discord_token_hash=$3 AND instance_id=$4 AND hosted_execution=$5 FOR UPDATE),
          claimed AS (UPDATE sessions s SET status='turn_active',active_turn_nonce=$6,last_heartbeat=NOW()
-            WHERE id=(SELECT id FROM owned) AND $6::text IS NOT NULL AND active_dispatch_id IS NULL
+            WHERE id=(SELECT id FROM owned) AND $6::text IS NOT NULL
               AND (active_turn_nonce IS NULL OR active_turn_nonce=$6) AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
             RETURNING id)
          SELECT EXISTS(SELECT id FROM claimed UNION ALL SELECT id FROM owned WHERE $6::text IS NULL)",
@@ -407,7 +407,7 @@ where
         let conflict = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM sessions
               WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
-                AND (discord_token_hash IS DISTINCT FROM $3 OR active_dispatch_id IS NOT NULL
+                AND (discord_token_hash IS DISTINCT FROM $3
                      OR (instance_id IS NOT NULL AND instance_id IS DISTINCT FROM $4)))",
         )
         .bind(provider.as_str())
@@ -533,19 +533,23 @@ where
     type Row = (
         Option<String>,
         Option<String>,
-        bool,
         Option<String>,
         Option<Value>,
     );
     let channel = turn.lease.key.destination.get();
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT discord_token_hash, instance_id, active_dispatch_id IS NOT NULL, active_turn_nonce::text, hosted_execution
+        "SELECT discord_token_hash, instance_id, active_turn_nonce::text, hosted_execution
            FROM sessions WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
           LIMIT 2 FOR UPDATE NOWAIT",
-    ).bind(scope.provider.as_str()).bind(channel.to_string()).fetch_all(tx).await.map_err(|error| error.to_string())?;
+    )
+    .bind(scope.provider.as_str())
+    .bind(channel.to_string())
+    .fetch_all(tx)
+    .await
+    .map_err(|error| error.to_string())?;
     let orphaned = match rows.as_slice() {
         [] => true,
-        [(token, owner, false, active, raw)]
+        [(token, owner, active, raw)]
             if token.as_deref() == Some(scope.token_hash)
                 && owner.as_deref().is_none_or(|owner| Some(owner) == node) =>
         {
@@ -605,7 +609,7 @@ where
     let sql = "SELECT id, active_turn_nonce, hosted_execution
                 FROM sessions s WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
                   AND discord_token_hash=$3 AND (instance_id IS NULL OR instance_id=$4)
-                  AND active_dispatch_id IS NULL AND active_turn_nonce IS NOT NULL
+                  AND active_turn_nonce IS NOT NULL
                   AND hosted_execution->>'state'='retired'
                   AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
                   AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id<>s.id
@@ -638,16 +642,22 @@ where
     }
     let write = sqlx::query(
         "UPDATE sessions s SET active_turn_nonce=NULL, status='disconnected'
-          WHERE id=$1 AND hosted_execution=$2 AND active_turn_nonce=$3 AND active_dispatch_id IS NULL
+          WHERE id=$1 AND hosted_execution=$2 AND active_turn_nonce=$3
             AND provider=$4 AND identity_kind='discord_channel' AND channel_id=$5
             AND discord_token_hash=$6 AND (instance_id IS NULL OR instance_id=$7)
             AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
             AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id<>s.id
               AND other.provider=s.provider AND other.identity_kind=s.identity_kind
               AND other.channel_id=s.channel_id)",
-    ).bind(row).bind(raw).bind(turn_nonce)
-        .bind(scope.provider.as_str()).bind(channel_key).bind(scope.token_hash).bind(node)
-        .execute(scope.pool);
+    )
+    .bind(row)
+    .bind(raw)
+    .bind(turn_nonce)
+    .bind(scope.provider.as_str())
+    .bind(channel_key)
+    .bind(scope.token_hash)
+    .bind(node)
+    .execute(scope.pool);
     super::guarded(gate, epoch, write, || Ok(()))
         .await
         .map_err(|error| format!("{error:?}"))?
@@ -733,7 +743,7 @@ where
         "SELECT s.hosted_execution FROM sessions s
           WHERE s.provider=$1 AND s.identity_kind='discord_channel' AND s.channel_id=$2
             AND s.discord_token_hash=$3 AND (s.instance_id IS NULL OR s.instance_id=$4)
-            AND s.active_dispatch_id IS NULL AND s.active_turn_nonce IS NULL
+            AND s.active_turn_nonce IS NULL
             AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id <> s.id
               AND other.provider=s.provider AND other.identity_kind=s.identity_kind
               AND other.channel_id=s.channel_id)

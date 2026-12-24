@@ -78,7 +78,7 @@ fn fixture() -> Value {
         "channel_id":42, "has_cancel_token":true, "queue_depth":0,
         "watcher_attached":false,
         "tmux_present":false, "process_present":false,
-        "session_record_present":false, "session_status":null, "session_active_dispatch_id":null}]})
+        "session_record_present":false, "session_status":null}]})
 }
 
 fn snapshot(body: Value) -> HealthSnapshot {
@@ -168,7 +168,6 @@ fn unavailable_cases() -> Vec<(Value, String)> {
         ("queue_depth", json!(-1)),
         ("queue_depth", json!(0.5)),
         ("channel_id", json!(0)),
-        ("session_active_dispatch_id", json!(false)),
     ] {
         let mut body = fixture();
         body["mailboxes"][0][key] = value;
@@ -301,27 +300,10 @@ fn observations_gate_stale_mailbox_posts() {
         replace(&mut body, "degraded_reasons", reasons);
         cases.push((body, 0, "degraded_reasons".into()));
     }
-    for key in [
-        "tmux_present",
-        "process_present",
-        "session_active_dispatch_id",
-    ] {
+    for key in ["tmux_present", "process_present"] {
         let mut body = fixture();
-        body["mailboxes"][0][key] = if key == "session_active_dispatch_id" {
-            json!("dispatch")
-        } else {
-            json!(true)
-        };
+        body["mailboxes"][0][key] = json!(true);
         cases.push((body, 0, "live".into()));
-    }
-    for value in [None, Some(Value::Null), Some(json!(""))] {
-        let mut body = fixture();
-        replace(
-            &mut body["mailboxes"][0],
-            "session_active_dispatch_id",
-            value,
-        );
-        cases.push((body, 1, String::new()));
     }
     let mut queued = fixture();
     queued["mailboxes"][0]["queue_depth"] = json!(3);
@@ -533,10 +515,7 @@ fn repair_responses_preserve_measured_safety_and_gates() {
         RunContext::ManualCli,
     );
     assert_eq!(report.fixes[0].safety_gate, "repair_gate_unavailable");
-    for error in [
-        "HTTP 404: mailbox_not_found",
-        "HTTP 409: active_dispatch_present",
-    ] {
+    for error in ["HTTP 404: mailbox_not_found", "HTTP 409: queue_not_empty"] {
         let options = repair_response_options(RunContext::ManualCli);
         let mut calls = 0;
         let actions =

@@ -105,12 +105,12 @@ mod tests {
         });
         let sessions = json!({
             "sessions": [
-                {"status": "turn_active", "active_dispatch_id": "d1"},
-                {"status": "awaiting_bg", "active_dispatch_id": ""},
+                {"status": "turn_active"},
+                {"status": "awaiting_bg"},
                 {"status": "working"},
-                {"status": "idle", "active_dispatch_id": null},
-                {"active_dispatch_id": 0},
-                {"status": 7, "active_dispatch_id": false},
+                {"status": "idle"},
+                {},
+                {"status": 7},
             ]
         });
         let out = status("http://127.0.0.1:8080", &health, &sessions);

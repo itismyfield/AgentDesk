@@ -15,7 +15,6 @@ pub use self::issues::process_api_friction_patterns;
 pub struct ApiFrictionRecordContext<'a> {
     pub channel_id: u64,
     pub session_key: Option<&'a str>,
-    pub dispatch_id: Option<&'a str>,
     pub provider: &'a str,
 }
 
@@ -47,7 +46,7 @@ pub async fn record_api_friction_reports(
             mark_event_memory_status_pg(pool, event_id, "skipped_backend", Some(reason)).await;
             continue;
         };
-        let request = build_memento_request(&source, report, context.dispatch_id);
+        let request = build_memento_request(&source, report);
         match backend.remember(request).await {
             Ok(token_usage) => {
                 result.token_usage.saturating_add_assign(token_usage);
@@ -246,11 +245,11 @@ async fn store_api_friction_events_pg(
             "INSERT INTO api_friction_events (
                 id, fingerprint, endpoint, friction_type, summary, workaround, suggested_fix,
                 docs_category, keywords_json, payload_json, session_key, channel_id, provider,
-                dispatch_id, repo_id, task_summary, agent_id, memory_backend
+                repo_id, task_summary, agent_id, memory_backend
              ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7,
                 $8, $9, $10, $11, $12, $13,
-                $14, $15, $16, $17, $18
+                $14, $15, $16, $17
              )",
         )
         .bind(&event_id)
@@ -266,7 +265,6 @@ async fn store_api_friction_events_pg(
         .bind(context.session_key)
         .bind(context.channel_id.to_string())
         .bind(context.provider)
-        .bind(context.dispatch_id)
         .bind(DEFAULT_API_FRICTION_REPO)
         .bind(&source.task_summary)
         .bind(&source.agent_id)
@@ -302,7 +300,6 @@ const MAX_MEMORY_CONTENT_CHARS: usize = 900;
 fn build_memento_request(
     source_context: &SourceContext,
     report: &ApiFrictionReport,
-    dispatch_id: Option<&str>,
 ) -> MementoRememberRequest {
     let content = truncate_chars(
         &format!(
@@ -325,7 +322,6 @@ fn build_memento_request(
         topic: "api-friction".to_string(),
         kind: "error".to_string(),
         keywords: report.keywords.clone(),
-        source: dispatch_id.map(|value| format!("dispatch:{value}")),
         workspace: Some("agentdesk".to_string()),
         agent_id: Some("default".to_string()),
         case_id: Some(build_fingerprint(&report.endpoint, &report.friction_type)),

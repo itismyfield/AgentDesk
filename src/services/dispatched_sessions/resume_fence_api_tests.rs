@@ -57,7 +57,7 @@ async fn selector_get_hides_fenced_ids_and_returns_the_new_id_after_release_pg()
         .unwrap();
     assert!(fence::release_pg(&pool, &captured, &new).await.unwrap());
     sqlx::query(
-        "UPDATE sessions SET status = 'turn_active', active_dispatch_id = 'fixture-active',
+        "UPDATE sessions SET status = 'turn_active',
              active_turn_nonce = 'fixture-successor', last_heartbeat = NOW() - INTERVAL '7 hours'
          WHERE session_key = $1",
     )

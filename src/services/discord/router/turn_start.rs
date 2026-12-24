@@ -200,7 +200,6 @@ pub(super) async fn emit_planned_session_strategy(
     channel_id: ChannelId,
     turn_id: &str,
     session_key: Option<&str>,
-    dispatch_id: Option<&str>,
     ((selection, token), host, provider, logical): (
         (
             &PlannedSessionSelection,
@@ -232,7 +231,6 @@ pub(super) async fn emit_planned_session_strategy(
         let pool = pool.clone();
         let turn = turn_id.to_owned();
         let key = session_key.map(str::to_owned);
-        let dispatch = dispatch_id.map(str::to_owned);
         let runtime = tokio::runtime::Handle::current();
         crate::services::provider::session_prompt::on_fresh_launch_with_recovery(
             token,
@@ -251,7 +249,6 @@ pub(super) async fn emit_planned_session_strategy(
                         channel_id,
                         &turn,
                         key.as_deref(),
-                        dispatch.as_deref(),
                         event,
                     )
                     .await;
@@ -273,8 +270,7 @@ pub(super) async fn emit_planned_session_strategy(
     {
         return;
     }
-    emit_session_strategy_lifecycle(pool, channel_id, turn_id, session_key, dispatch_id, event)
-        .await;
+    emit_session_strategy_lifecycle(pool, channel_id, turn_id, session_key, event).await;
 }
 
 async fn emit_session_strategy_lifecycle(
@@ -282,7 +278,6 @@ async fn emit_session_strategy_lifecycle(
     channel_id: ChannelId,
     turn_id: &str,
     session_key: Option<&str>,
-    dispatch_id: Option<&str>,
     event: TurnEvent,
 ) {
     let summary = match &event {
@@ -304,9 +299,6 @@ async fn emit_session_strategy_lifecycle(
     );
     if let Some(session_key) = session_key.map(str::trim).filter(|value| !value.is_empty()) {
         emit = emit.session_key(session_key.to_string());
-    }
-    if let Some(dispatch_id) = dispatch_id.map(str::trim).filter(|value| !value.is_empty()) {
-        emit = emit.dispatch_id(dispatch_id.to_string());
     }
     if let Err(error) = emit_turn_lifecycle(pool, emit).await {
         tracing::warn!(
