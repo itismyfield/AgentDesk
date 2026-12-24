@@ -666,19 +666,40 @@ async fn resumed_card_nonce_keeps_the_payload_that_crossed_the_post_boundary_pg(
 }
 
 #[tokio::test]
-async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
+async fn missing_pool_refuses_task_card_without_post() {
+    let transport = FakeTransport::new();
+    let result = ensure_card(None, &clients(), &transport, &event("missing-pool")).await;
+    assert_eq!(transport.post_calls.load(Ordering::Acquire), 0);
+    assert_eq!(transport.edit_calls.load(Ordering::Acquire), 0);
+    assert!(
+        matches!(result, Err(CardEnsureError::Store(_))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn unavailable_pinned_bot_releases_lease_for_immediate_retry_pg() {
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
+        "agentdesk_task_card_pinned_bot_retry",
+        "task card pinned bot lease release",
+    )
+    .await
+    else {
+        return;
+    };
+    let pool = pg_db.connect_and_migrate().await;
     for (case, posted) in [("posted", true), ("never-posted", false)] {
         let transport = FakeTransport::new();
         let notify_clients = clients();
         let event = event(&format!("pinned-bot-retry-{case}"));
         if posted {
-            ensure_card(None, &notify_clients, &transport, &event)
+            ensure_card(Some(&pool), &notify_clients, &transport, &event)
                 .await
                 .expect("first body card");
         } else {
             let content = event.payload.render(1);
             let claim = store::claim_card(
-                None,
+                Some(&pool),
                 &event.scope,
                 "notify",
                 &content,
@@ -689,9 +710,13 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
             let CardClaim::Owned(claim) = claim else {
                 panic!("an isolated unposted body fixture must own its lease: {claim:?}");
             };
-            store::mark_post_failure(None, &claim, "fixture never crossed the POST boundary")
-                .await
-                .expect("release only the original fixture lease for immediate retry");
+            store::mark_post_failure(
+                Some(&pool),
+                &claim,
+                "fixture never crossed the POST boundary",
+            )
+            .await
+            .expect("release only the original fixture lease for immediate retry");
         }
 
         let provider_only = CardDeliveryClients::new([CardBot::new(
@@ -700,13 +725,13 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
         )]);
         let post_calls = transport.post_calls.load(Ordering::Acquire);
         assert!(
-            ensure_card(None, &provider_only, &transport, &event,)
+            ensure_card(Some(&pool), &provider_only, &transport, &event,)
                 .await
                 .is_err(),
             "{case}: an existing body card must keep its original notify authority"
         );
         assert_eq!(transport.post_calls.load(Ordering::Acquire), post_calls);
-        ensure_card(None, &notify_clients, &transport, &event)
+        ensure_card(Some(&pool), &notify_clients, &transport, &event)
             .await
             .expect("pinned bot can retry without waiting for stale lease expiry");
         assert_eq!(transport.physical_posts.load(Ordering::Acquire), 1);
@@ -720,7 +745,7 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
     let event = event("pinned-body-provider-before-notify-available");
     let content = event.payload.render(1);
     let claim = store::claim_card(
-        None,
+        Some(&pool),
         &event.scope,
         "provider:claude",
         &content,
@@ -731,9 +756,13 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
     let CardClaim::Owned(claim) = claim else {
         panic!("the isolated provider-pinned body must own its first lease: {claim:?}");
     };
-    store::mark_post_failure(None, &claim, "fixture never crossed the POST boundary")
-        .await
-        .expect("release the provider-pinned body before notify becomes available");
+    store::mark_post_failure(
+        Some(&pool),
+        &claim,
+        "fixture never crossed the POST boundary",
+    )
+    .await
+    .expect("release the provider-pinned body before notify becomes available");
     let both = CardDeliveryClients::new([
         CardBot::new("notify", Arc::new(serenity::Http::new("notify-test-token"))),
         CardBot::new(
@@ -741,7 +770,7 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
             Arc::new(serenity::Http::new("provider-test-token")),
         ),
     ]);
-    let created = ensure_card(None, &both, &transport, &event)
+    let created = ensure_card(Some(&pool), &both, &transport, &event)
         .await
         .expect("the available pinned body bot must send without legacy reconciliation");
     assert_eq!(created.bot_key, "provider:claude");
@@ -750,6 +779,8 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
     assert_eq!(transport.post_calls.load(Ordering::Acquire), 1);
     assert_eq!(transport.edit_calls.load(Ordering::Acquire), 0);
     assert_eq!(transport.reconcile_calls.load(Ordering::Acquire), 0);
+    pool.close().await;
+    pg_db.drop().await;
 }
 
 #[tokio::test]
