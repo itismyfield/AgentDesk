@@ -154,6 +154,23 @@ fn act_route_non_loopback_peer_or_browser_origin_refused() {
     });
 }
 
+#[tokio::test]
+async fn a_tokenless_cluster_takes_a_forwarded_adoption_only_from_its_tailnet() {
+    let forwarded = ("x-agentdesk-forwarded-by", "node-a");
+    let node: &[_] = &[JSON, forwarded];
+    let page: &[_] = &[JSON, forwarded, ("origin", "http://node-b:8791")];
+    for (token, peer, headers, status) in [
+        (None, REMOTE, node, 400),
+        (None, "192.168.0.5:1234", node, 401),
+        (None, REMOTE, page, 401),
+        (Some(TOKEN), REMOTE, node, 401),
+    ] {
+        let app = app(token, None, Some(closed_pool().await));
+        let (got, reply) = post_to(&app, ADOPT, peer, headers, &body("k", "n")).await;
+        assert_eq!(got, status, "{token:?} {peer} {headers:?}: {reply}");
+    }
+}
+
 /// Request headers, then the status and `result` the route must answer.
 type Case<'a> = (&'a [(&'a str, &'a str)], u16, Option<&'a str>);
 
