@@ -247,46 +247,53 @@ pub(in crate::services::discord) fn owner_drive(
                 Err(error) => Err(error),
                 Ok(_) => match mailbox.has_active_turn().await {
                     Ok(active) => {
-                        if active {
-                            match busy_target(
-                                shared,
-                                &mailbox,
-                                &provider,
-                                channel,
-                                &front,
-                                kept.as_ref(),
+                        let running = if active {
+                            Some(
+                                busy_target(
+                                    shared,
+                                    &mailbox,
+                                    &provider,
+                                    channel,
+                                    &front,
+                                    kept.as_ref(),
+                                )
+                                .await,
                             )
-                            .await
-                            {
-                                Ok(row) => {
-                                    let mut retried = None;
-                                    let busy = |front| async {
-                                        let (result, again) = owned_busy::handoff(
-                                            (&mailbox, pool.clone()),
-                                            &provider,
-                                            (channel, front),
-                                            runtime.as_ref(),
-                                            (row, origin),
-                                        )
-                                        .await;
-                                        retried = again;
-                                        result
-                                    };
-                                    let result = decision_drain::hand_front(
-                                        pool.as_ref(),
-                                        &mailbox,
-                                        kept.as_ref(),
-                                        front,
-                                        busy,
+                        } else if synthetic {
+                            None
+                        } else {
+                            busy_source::survived_restart(shared, &provider, channel)
+                                .await
+                                .map(Ok)
+                        };
+                        match running {
+                            None => handed(front).await,
+                            Some(Err(error)) => Err(error),
+                            Some(Ok(row)) => {
+                                let mut retried = None;
+                                let busy = |front| async {
+                                    let (result, again) = owned_busy::handoff(
+                                        (&mailbox, pool.clone()),
+                                        &provider,
+                                        (channel, front),
+                                        runtime.as_ref(),
+                                        (row, origin),
                                     )
                                     .await;
-                                    grant = retried.or(grant);
+                                    retried = again;
                                     result
-                                }
-                                Err(error) => Err(error),
+                                };
+                                let result = decision_drain::hand_front(
+                                    pool.as_ref(),
+                                    &mailbox,
+                                    kept.as_ref(),
+                                    front,
+                                    busy,
+                                )
+                                .await;
+                                grant = retried.or(grant);
+                                result
                             }
-                        } else {
-                            handed(front).await
                         }
                     }
                     Err(unreachable) => Err(format!("{unreachable:?}").into()),
