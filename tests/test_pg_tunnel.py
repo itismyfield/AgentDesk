@@ -1190,8 +1190,6 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
         self.assertIn('psql_env+=(-u "$name")', block)
         self.assertIn('psql_env+=("$name=$value")', block)
         self.assertIn('psql_env+=("PGCONNECT_TIMEOUT=5")', block)
-        self.assertIn('psql_env+=("PGPASSFILE=$password_file")', block)
-        self.assertIn('psql_env+=("PGPASSFILE=/dev/null")', block)
         self.assertIn("YAML.safe_load(File.read(config_path), aliases: true)", block)
         self.assertIn("RUBY\n        return $?\n    fi", block)
         self.assertNotIn("YAML.safe_load_file", block)
@@ -1244,6 +1242,8 @@ n=0
 n=$((n + 1))
 echo "$n" > "$COUNT"
 if [ "$n" != 20 ]; then echo "psql: timeout expired" >&2; exit 1; fi
+[ -f "$PGPASSFILE" ] || echo "WARNING: password file \\"$PGPASSFILE\\" is not a plain file" >&2
+[ "${LC_ALL:-}" = C ] || FIRST_LINE="psql: 오류: 서버가 갑자기 연결을 닫았음."
 printf '%s\\n' "$FIRST_LINE" 'password authentication failed: private followup' >&2
 echo "private query output"
 exit "$FINAL_STATUS"
@@ -1264,7 +1264,10 @@ _pg_sql_probe 25432
             for state, first, reason, status in [
                 ("alive", "password authentication failed for private user", "authentication failed", 1),
                 ("dead", "postgresql://user:private@invalid/db: Connection refused", "connection refused", 1),
-                ("unknown", "password=private", "unclassified error", 1),
+                ("unknown", "psql: error: server closed the connection unexpectedly", "connection closed", 1),
+                ("unknown", 'FATAL: role "private" does not exist', 'FATAL: role "***" does not exist', 1),
+                ("unknown", "bad option password=private in postgresql://user:private@invalid/db", "bad option password=*** in ***", 1),
+                ("unknown", "", "unclassified error", 1),
                 ("alive", "warning with private context", "", 0),
             ]:
                 with self.subTest(state=state, status=status):

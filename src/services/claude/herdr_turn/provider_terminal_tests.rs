@@ -16,14 +16,11 @@ fn session_start_cancellation_is_not_a_launch_timeout() {
     let check = |left| check_session_start_wait(Some(&token), left, || "launch timeout".into());
     assert_eq!(check(SESSION_START_WAIT), Ok(()));
     assert_eq!(check(Duration::ZERO), Err("launch timeout".into()));
-    token.publish_cancel("explicit_stop private detail");
+    token.publish_cancel_if_source_absent("/clear");
     for left in [SESSION_START_WAIT, Duration::ZERO] {
         assert_eq!(
             check_session_start_wait(Some(&token), left, || panic!("cancel is not a timeout")),
-            Err(
-                "herdr turn: cancelled while waiting for Claude SessionStart (explicit_stop)"
-                    .into()
-            )
+            Err("herdr turn: cancelled while waiting for Claude SessionStart (/clear)".into())
         );
     }
 }
