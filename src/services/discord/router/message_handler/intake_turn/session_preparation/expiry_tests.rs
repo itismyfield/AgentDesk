@@ -572,7 +572,6 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                 channel_id: Some(&channel_text),
                 agent_id: None,
                 provider: Some(provider.as_str()),
-                dispatch_id: None,
                 user_message: question,
                 assistant_message: "stored answer",
                 events: &[],
@@ -620,7 +619,6 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                     false,
                     false,
                     DispatchProfile::Full,
-                    None,
                     false,
                 )
             };

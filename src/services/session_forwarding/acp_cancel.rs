@@ -56,7 +56,7 @@ async fn locked_target(
            FROM sessions
           WHERE status IN ('disconnected', 'turn_active')
             AND provider = 'antigravity' AND identity_kind = 'discord_channel'
-            AND COALESCE(thread_channel_id, channel_id) = $1 AND active_dispatch_id IS NULL
+            AND COALESCE(thread_channel_id, channel_id) = $1
             AND discord_token_hash IS NOT NULL AND ($2::text IS NULL OR discord_token_hash = $2)
             AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL
           ORDER BY id LIMIT 2 FOR UPDATE",

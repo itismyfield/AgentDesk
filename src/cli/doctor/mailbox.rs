@@ -139,19 +139,11 @@ mod tests {
     /// suppresses on its own, so the CLI does not widen into the shapes the
     /// route's own gates still own.
     #[test]
-    fn live_tmux_process_or_dispatch_still_suppresses_the_busy_mailbox_finding() {
-        for key in [
-            "tmux_present",
-            "process_present",
-            "session_active_dispatch_id",
-        ] {
+    fn live_tmux_or_process_still_suppresses_the_busy_mailbox_finding() {
+        for key in ["tmux_present", "process_present"] {
             let mut snapshot = mailbox_with_provenance(e2_provenance());
             snapshot["queue_depth"] = json!(3);
-            snapshot[key] = if key == "session_active_dispatch_id" {
-                json!("dispatch")
-            } else {
-                json!(true)
-            };
+            snapshot[key] = json!(true);
 
             if let Some(finding) = classify_mailbox_snapshot(&snapshot) {
                 assert!(

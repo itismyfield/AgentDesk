@@ -80,7 +80,3 @@ pub fn presence_status(raw: Option<&str>, busy: Option<bool>) -> Option<&'static
         _ => None,
     }
 }
-
-pub(super) fn is_live_status(status: &str) -> bool {
-    !is_terminal_status(status)
-}

@@ -59,7 +59,6 @@ mod tests {
             model: None,
             tokens: None,
             cwd: None,
-            active_dispatch_id: None,
             thread_channel_id: None,
             channel_id: Some(channel_id),
             claude_session_id: None,

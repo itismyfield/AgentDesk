@@ -159,7 +159,6 @@ pub async fn seed_session_row_hashed(
         model: None,
         tokens: None,
         cwd: None,
-        active_dispatch_id: None,
         thread_channel_id: None,
         channel_id: Some(&channel),
         claude_session_id: None,

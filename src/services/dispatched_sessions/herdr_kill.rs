@@ -22,7 +22,6 @@ pub(super) struct HerdrKill<'a> {
     pub(super) requested_key: &'a str,
     pub(super) provider: Option<&'a ProviderKind>,
     pub(super) channel_id: Option<&'a str>,
-    pub(super) dispatch_id: Option<&'a str>,
     pub(super) pool: &'a PgPool,
 }
 
@@ -53,7 +52,7 @@ pub(super) async fn herdr_force_kill<R: crate::services::queue::CancelRegistry +
     let registry = state.health_registry.as_deref()?;
     #[cfg(any(test, feature = "test-support"))]
     super::herdr_probe_tests::run_before_selection_probe().await;
-    let dispatch = request.dispatch_id.map(str::to_string);
+    let dispatch = hosted.execution.dispatch.clone();
     let input = KillInput {
         state: state.clone(),
         pool: request.pool.clone(),
@@ -128,7 +127,6 @@ async fn herdr_force_kill_effects<R>(
         correlation: TurnCancelCorrelation {
             provider: Some(exclusion.provider().clone()),
             channel_id: Some(exclusion.channel()),
-            dispatch_id: exclusion.dispatch().map(str::to_string),
             session_key: Some(session_key),
             turn_id: turn_id.map(str::to_string),
         },

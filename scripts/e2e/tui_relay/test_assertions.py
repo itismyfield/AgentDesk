@@ -1318,7 +1318,7 @@ class TargetHealthContract(unittest.TestCase):
         mutations = [
             ("agent_turn_status", value) for value in ("active", "residual", "residual_held")
         ] + [(key, True) for key in (
-            "has_cancel_token", "recovery_started", "active_dispatch_present",
+            "has_cancel_token", "recovery_started",
         )] + [("queue_depth", 1), ("queue_holds_input", True), ("active_user_message_id", 7),
               ("relay_stall_state", "tmux_alive_relay_dead")]
         relay_mutations = [("active_turn", "foreground"), ("active_turn", "explicit_background")]

@@ -128,7 +128,6 @@ async fn analytics_rows_and_receipts_share_a_row_in_either_order_pg() {
         agent_id: Some("receipt-agent".into()),
         provider: Some("claude".into()),
         session_id: Some("provider-session".into()),
-        dispatch_id: None,
         started_at: Some("2026-10-27T15:00:00Z".into()),
         finished_at: Some("2026-10-27T15:01:00Z".into()),
         duration_ms: Some(60_000),

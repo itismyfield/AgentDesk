@@ -226,7 +226,6 @@
 
 ## P2: PCD Integration
 
-- `parse_dispatch_id_from_message` — `DISPATCH:uuid` 추출
 - `build_session_key_hostname_tmux` — `hostname:tmux-session` 형식
 - `derive_session_info_max_60_chars` — 60자 제한
 - `post_session_status_graceful_on_failure` — PCD 다운 시 경고만

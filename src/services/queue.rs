@@ -214,11 +214,10 @@ impl QueueService {
 
             let channel_target = self.resolve_cancel_turn_channel_target(channel_id).await?;
 
-            let (session_key, dispatch_id, provider_name, agent_id, requested_provider, match_rank) =
+            let (session_key, provider_name, agent_id, requested_provider, match_rank) =
                 if let Some(session_info) = session_info {
                     (
                         Some(session_info.session_key),
-                        session_info.dispatch_id,
                         session_info.provider_name,
                         session_info.agent_id,
                         session_info.requested_provider,
@@ -226,7 +225,6 @@ impl QueueService {
                     )
                 } else if let Some(channel_target) = channel_target {
                     (
-                        None,
                         None,
                         channel_target.requested_provider.clone(),
                         Some(channel_target.agent_id),
@@ -336,7 +334,6 @@ impl QueueService {
                 crate::services::turn_cancel_finalizer::TurnCancelCorrelation {
                     provider: target.provider.clone(),
                     channel_id: target.channel_id,
-                    dispatch_id: dispatch_id.clone(),
                     session_key: session_key.clone(),
                     turn_id: None,
                 },
@@ -361,7 +358,6 @@ impl QueueService {
                     && let Err(error) = sqlx::query(
                         "UPDATE sessions
                      SET status = 'disconnected',
-                         active_dispatch_id = NULL,
                          claude_session_id = NULL
                      WHERE session_key = $1",
                     )
@@ -427,12 +423,11 @@ impl QueueService {
             let queue_purge_refused_reason = queue_purge.and_then(|c| c.refused_reason);
 
             tracing::info!(
-                "[queue-api] Cancelled turn: channel={}, session={:?}, tmux={}, killed={}, dispatch={:?}, lifecycle={}, agent={:?}, requested_provider={:?}, exact_match={}, queue_preserved={:?}, queued_before={:?}, queued_after={:?}, queue_disk_before={:?}, queue_disk_after={:?}, queue_purged={:?}, mailbox_foreground_free={:?}, queue_dropped_message_ids={:?}",
+                "[queue-api] Cancelled turn: channel={}, session={:?}, tmux={}, killed={}, lifecycle={}, agent={:?}, requested_provider={:?}, exact_match={}, queue_preserved={:?}, queued_before={:?}, queued_after={:?}, queue_disk_before={:?}, queue_disk_after={:?}, queue_purged={:?}, mailbox_foreground_free={:?}, queue_dropped_message_ids={:?}",
                 channel_id,
                 session_key,
                 reported_tmux_session,
                 lifecycle.tmux_killed,
-                dispatch_id,
                 lifecycle.lifecycle_path,
                 agent_id,
                 requested_provider,

@@ -288,7 +288,6 @@ export interface DispatchedSession {
   model: string | null;
   status: DispatchedSessionStatus;
   status_raw?: string | null;
-  active_dispatch_id?: string | null;
   session_info: string | null;
   avatar_emoji: string;
   tokens: number;

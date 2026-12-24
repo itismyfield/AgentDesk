@@ -84,13 +84,12 @@ pub async fn delete_stale_thread_cleanup_row_pg(
 #[derive(sqlx::FromRow)]
 pub struct StaleFixedWorkingSession {
     pub session_key: String,
-    pub active_dispatch_id: Option<String>,
     pub provider: Option<String>,
 }
 
 pub async fn load_stale_fixed_working_sessions_pg(pool: &PgPool) -> Vec<StaleFixedWorkingSession> {
     sqlx::query_as::<_, StaleFixedWorkingSession>(
-        "SELECT session_key, active_dispatch_id, provider FROM sessions \
+        "SELECT session_key, provider FROM sessions \
          WHERE thread_channel_id IS NULL AND hosted_execution IS NULL AND COALESCE(active_children, 0) = 0 \
            AND status IN ('working', 'turn_active') AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
     )
@@ -103,23 +102,17 @@ pub async fn load_stale_fixed_working_sessions_pg(pool: &PgPool) -> Vec<StaleFix
 }
 
 /// First confirm local host ownership, cleared caller occupancy, session death, and that any provider in the key matches the row.
-pub async fn disconnect_stale_fixed_working_session_pg(
-    pool: &PgPool,
-    key: &str,
-    dispatch_id: Option<&str>,
-) -> usize {
+pub async fn disconnect_stale_fixed_working_session_pg(pool: &PgPool, key: &str) -> usize {
     let Ok(result) = sqlx::query(
-        "UPDATE sessions SET status = 'disconnected', active_dispatch_id = NULL \
+        "UPDATE sessions SET status = 'disconnected' \
          WHERE session_key = $1 AND thread_channel_id IS NULL AND hosted_execution IS NULL \
            AND COALESCE(active_children, 0) = 0 AND status IN ('working', 'turn_active') \
-           AND active_dispatch_id IS NOT DISTINCT FROM $2 AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
+           AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
     )
     .bind(key)
-    .bind(dispatch_id)
     .execute(pool)
     .await
-    .inspect_err(|error| tracing::warn!("[dispatched-sessions] gc disconnect {key}: {error}"))
-    else {
+    .inspect_err(|error| tracing::warn!("[dispatched-sessions] gc disconnect {key}: {error}")) else {
         return 0;
     };
     result.rows_affected() as usize

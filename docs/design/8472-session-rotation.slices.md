@@ -55,3 +55,5 @@
 | P2-3 | P6b | KE 동기 실행 문맥에서 실제 mutation과 동일한 임계 구간으로 검증한다. |
 | P2-4 | P5a, P7a, P7b | 조건부 marker 해제, terminal commit 뒤 crash 복원, clear teardown 순서를 함께 수용한다. |
 | P2-5 | P0, P2 | 리뷰 서술과 달리 `src/services/mod.rs`에서 `transcript_rotation` 모듈 전체가 `#[cfg(test)]`다(기준·현 main 동일). 설계 §0 서술이 맞다. 운영 배선은 P2 DoD로 둔다. |
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

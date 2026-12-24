@@ -61,20 +61,14 @@ async fn repair(
     key: &str,
     host: &Value,
     row: &Value,
-    working: bool,
 ) -> Result<Value, String> {
-    let dispatch = row["active_dispatch_id"]
-        .as_str()
-        .filter(|id| !id.is_empty());
     let result = io
         .repair(
             key,
             json!({
                 "session_id": host["session_id"],
-                "active_dispatch_id": dispatch,
                 "active_turn_nonce": row["active_turn_nonce"],
                 "observed": host["state"],
-                "clear_active_dispatch_id": working,
             }),
         )
         .await?;
@@ -102,7 +96,7 @@ pub(crate) async fn maintain_policy_sessions(
             continue;
         }
         let key = key.unwrap_or_default();
-        let result = repair(io, key, &observed, &row, true).await?;
+        let result = repair(io, key, &observed, &row).await?;
         if result["repaired"] != true {
             continue;
         }
@@ -125,7 +119,7 @@ pub(crate) async fn maintain_policy_sessions(
         if observed["state"] == "live" {
             continue;
         }
-        if repair(io, key, &observed, &row, false).await?["repaired"] == true {
+        if repair(io, key, &observed, &row).await?["repaired"] == true {
             io.log(
                 "info",
                 format!("[deadlock] Stale working session → idle (no active turn): {key}"),

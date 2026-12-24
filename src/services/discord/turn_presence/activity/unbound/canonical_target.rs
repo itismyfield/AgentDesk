@@ -15,7 +15,6 @@ struct RowWitness {
     channel_id: Option<String>,
     status: Option<String>,
     active_turn_nonce: Option<String>,
-    active_dispatch_id: Option<String>,
     thread_channel_id: Option<String>,
     hosted_execution: Option<serde_json::Value>,
 }
@@ -36,7 +35,6 @@ impl CanonicalTarget {
                 self.row.status.as_deref(),
                 Some("idle" | "disconnected" | "aborted")
             )
-            && self.row.active_dispatch_id.is_none()
             && (self.row.thread_channel_id.is_none()
                 || self.row.thread_channel_id == self.row.channel_id)
     }
@@ -72,7 +70,7 @@ pub(super) async fn collect(
     }
     let row = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
-                status, active_turn_nonce, active_dispatch_id, thread_channel_id, hosted_execution
+                status, active_turn_nonce, thread_channel_id, hosted_execution
            FROM sessions WHERE id = $1",
     )
     .bind(canonical.0)
@@ -105,9 +103,6 @@ pub(super) async fn collect(
         active_turn_nonce: row
             .try_get("active_turn_nonce")
             .map_err(|_| "canonical row nonce unreadable")?,
-        active_dispatch_id: row
-            .try_get("active_dispatch_id")
-            .map_err(|_| "canonical row dispatch unreadable")?,
         thread_channel_id: row
             .try_get("thread_channel_id")
             .map_err(|_| "canonical row thread unreadable")?,
@@ -131,8 +126,7 @@ pub(super) async fn collect(
     if !matches!(
         row.status.as_deref(),
         Some("idle" | "disconnected" | "aborted")
-    ) || row.active_dispatch_id.is_some()
-    {
+    ) {
         return Err("canonical row may still run".into());
     }
     let exact = resolve_session_row_pg(pool, Some(&key), None, None)

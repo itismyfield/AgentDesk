@@ -122,7 +122,7 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 | 좌표 | 하는 일 |
 |---|---|
 | `busy_inject/rollout.rs:35` `NativeEnd{Open, Ended, NoStart, Unknown}`, `:98` `read_native_end` | 최신 턴의 자기 `task_complete`/`turn_aborted`만 종료로 본다. 이름 없는 종료·끊긴 줄은 `Unknown`(`:389`~`:407`) |
-| `busy_inject/rollout.rs:14` `TurnVerdict`, `:75` `read_turn` | busy 입력이 열린 모델 턴인지 본다(`busy_inject.rs:306`) |
+| `busy_inject/rollout.rs:14` `TurnVerdict`, `:75` `read_turn` | busy 입력이 열린 모델 턴인지 본다(`busy_inject.rs`) |
 | [T3 이전 codex observation](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/router/message_handler/tui_followup/codex_observation.rs#L52) `codex_native_end` | binding이 가리키는 rollout만 읽는다. 다른 rollout은 `Unknown` |
 | `provider_dispatch/owner_input.rs:786` `native_read`, `:823` `codex_read` | owner 시작: `pane_liveness` + `NativeEnd`. `Ended`만 Ready |
 | `codex_stop_delivery.rs:22` `CodexStopTurnIdentity`, `:717` | /stop이 자기 턴인지 rollout로 확인 |
@@ -513,3 +513,5 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 - 부팅 직후에는 묶인 source가 없어 첫 입력(herdr)에 축소된 화면 확인이 남는다. Codex가 부팅 시점 훅을 내는 버전이 확인되면 그 훅으로 바꾼다.
 
 <!-- doc-path-refs: removed herdr_cancel.rs input/herdr_cancel.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs -->

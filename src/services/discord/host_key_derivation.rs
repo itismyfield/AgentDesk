@@ -9,20 +9,6 @@ pub use crate::db::dispatched_sessions::hosted_execution::derive::derive_hosted_
 pub(super) use crate::db::dispatched_sessions::hosted_execution::derive::merge_lookups;
 use crate::services::provider::ProviderKind;
 
-/// The tmux name the one `(provider, hash, channel)` row behind `hashes` records under its own
-/// key, for a caller with no channel name; no row, a failed read or two rows answer instead.
-pub async fn derive_channel_session_name(
-    pool: &PgPool,
-    hashes: &[String],
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Result<String, HostedLookup> {
-    let key = derive_channel_session_key(pool, hashes, provider, channel_id).await?;
-    super::session_identity::tmux_name_from_session_key(&key)
-        .ok_or_else(|| HostedLookup::Unknown(format!("row key {key} names no tmux session")))
-}
-
-/// The key of that one row, answered as [`derive_channel_session_name`] answers.
 pub(super) async fn derive_channel_session_key(
     pool: &PgPool,
     hashes: &[String],
