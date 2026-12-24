@@ -2184,7 +2184,9 @@ mod fake_discord {
             let mark: Value = serde_json::from_slice(&std::fs::read(mark).unwrap()).unwrap();
             let ended: chrono::DateTime<chrono::Utc> = serde_json::from_value(mark["at"].clone()).unwrap();
             let sent: chrono::DateTime<chrono::Utc> = serde_json::from_value(next["d"]["timestamp"].clone()).unwrap();
-            assert!((0..=2000).contains(&(sent - ended).num_milliseconds()));
+            let dispatch_ms = (sent - ended).num_milliseconds();
+            eprintln!("parent8691 parent end to next send {dispatch_ms}ms");
+            assert!((0..=2000).contains(&dispatch_ms), "parent8691 dispatch {dispatch_ms}ms");
             t.visible("parent-done8691").await;
             t.visible("next-done8691").await;
             t.upgrade_completed(&first).await;
