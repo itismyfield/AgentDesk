@@ -9,12 +9,12 @@ from urllib.parse import quote
 
 if __package__:
     from .adapters import decision_unit_cost
-    from .assembler import SHA, PullRequestError, assemble, changes, read_side
+    from .assembler import SHA, PullRequestError, assemble, attach_skill, changes, read_side, skill_path
     from .dataset import PORTABLE_ID, EvalError, external_file_path, load_dataset, write_external_json
     from .run_eval import DATASET_ENV, REPOSITORY, Parser, compare, render
 else:
     from adapters import decision_unit_cost
-    from assembler import SHA, PullRequestError, assemble, changes, read_side
+    from assembler import SHA, PullRequestError, assemble, attach_skill, changes, read_side, skill_path
     from dataset import PORTABLE_ID, EvalError, external_file_path, load_dataset, write_external_json
     from run_eval import DATASET_ENV, REPOSITORY, Parser, compare, render
 
@@ -134,13 +134,15 @@ def evaluate(cases, before, after, cache, default_agent, price):
                 raise EvalError("prompt audit returned a different evaluation agent")
             assembled[agent] = assemble(audit, before, before), assemble(audit, after, before)
         left, right = assembled[agent]
+        if case.skill and skill_path(case.skill) not in before:
+            left, right = (attach_skill(side, case.skill) for side in (left, right))
         baseline.append(left)
         candidate.append(right)
-    generator = ClaudeCliGenerator(model="haiku")
+    generator = ClaudeCliGenerator()
     judge = DecisionApiJudge(local, unit_cost_usd=price)
     try:
         result = compare(cases, baseline, candidate, generator, judge, cache=cache,
-                         model="haiku", confirm_regressions=True)
+                         confirm_regressions=True)
     except DecisionDisabledError:
         return f"{MARKER}\n\nPrompt evaluation skipped (decision_disabled)."
     report = result.report()
