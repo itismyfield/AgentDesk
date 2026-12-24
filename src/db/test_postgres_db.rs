@@ -1,6 +1,23 @@
 use crate::db::postgres::{self, PostgresTestLifecycleGuard};
 use sqlx::PgPool;
 
+pub async fn relation_scans<const N: usize>(pool: &PgPool, tables: [&str; N]) -> [i64; N] {
+    let mut conn = pool.acquire().await.unwrap();
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let mut result = [0; N];
+    for (count, table) in result.iter_mut().zip(tables) {
+        *count = sqlx::query_scalar("SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0) FROM pg_stat_user_tables WHERE schemaname = 'public' AND relname = $1")
+            .bind(table)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    }
+    result
+}
+
 pub struct TestPostgresDb {
     _lock: Option<PostgresTestLifecycleGuard>,
     admin_url: String,
