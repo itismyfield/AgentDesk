@@ -92,6 +92,15 @@ impl Seed {
         }
     }
 
+    pub(super) fn install_failures(&mut self, openers: Vec<u64>) -> bool {
+        let closed = (self.projection.as_mut()).is_ok_and(|p| p.install_failures(openers));
+        if closed {
+            self.invalidate_offer();
+            self.memo = Mutex::default();
+        }
+        closed
+    }
+
     /// The stamp of `registrations`, computed once per registry generation of a channel's
     /// devices; a snapshot without revisions has no generation and is stamped every time.
     pub(super) fn stamp_prepared(
