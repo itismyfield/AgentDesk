@@ -98,6 +98,12 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/channels/{id}/queued-inputs/cancel",
                 post(queued_inputs_api::cancel_queued_inputs),
             )
+            .route("/automations", get(queued_inputs_api::list_automations))
+            .route("/automations/inputs", get(queued_inputs_api::node_inputs))
+            .route(
+                "/automations/control",
+                post(queued_inputs_api::control_automations),
+            )
             .route(
                 "/channels/{id}/clear",
                 post(channel_clear_api::clear_channel),

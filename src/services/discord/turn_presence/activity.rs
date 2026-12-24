@@ -991,10 +991,7 @@ impl Ports for LivePorts {
     ) -> Result<Vec<crate::services::tui_o::store::restart_end::RestartEnd>, String> {
         self.scoped(|| effort_restart::read(self, channel))
     }
-    fn liveness(&self, provider: ShadowProvider, _channel: u64, session: &str) -> SessionLiveness {
-        if matches!(provider, ShadowProvider::Antigravity) {
-            return SessionLiveness::Unknown;
-        }
+    fn liveness(&self, _provider: ShadowProvider, _channel: u64, session: &str) -> SessionLiveness {
         self.scoped(|| {
             crate::services::session_host::operation_policy::historical_execution_liveness(session)
                 .map(SessionLiveness::from)

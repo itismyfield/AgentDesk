@@ -1,5 +1,3 @@
-//! Host-boundary termination warrants. Operator close authority stays distinct from turn stop.
-
 use std::borrow::Cow;
 
 use crate::services::session_host::{HostedRuntimeLocator, InteractiveSessionHost};
@@ -13,7 +11,6 @@ pub use contract::RetireFailure;
 use contract::TerminateProof;
 pub use contract::{CloseAuthority, HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP};
 
-/// The execution-identity owner's comparison for the target, as it returned it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IdentityVerdict {
     Match,
@@ -21,7 +18,6 @@ pub(crate) enum IdentityVerdict {
     Unknown,
 }
 
-/// The delivery/cancel owner's answer for the target's current turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StopVerdict {
     DeliveryFencePermits,
@@ -30,7 +26,6 @@ pub(crate) enum StopVerdict {
 }
 
 impl HostTerminateWarrant<'_> {
-    /// Only an identity `Match` with a permitting stop verdict yields a warrant.
     pub(super) fn issue(
         target: HostedRuntimeLocator,
         identity: IdentityVerdict,
@@ -174,7 +169,6 @@ pub mod herdr_terminate {
         }
     }
 
-    /// Consumes the operator proof; no locator or cancel verdict can replace it.
     pub fn terminate_herdr_once(warrant: OperatorTerminateWarrant<'_>) -> HerdrTerminateResult {
         terminate(HostTerminateWarrant::from_operator(warrant))
     }
@@ -264,8 +258,6 @@ mod tests {
         .expect("match with a committed cancel issues a warrant")
     }
 
-    /// Counts every host call except `kind`, so a refusal that reaches for
-    /// input, interrupt or capture shows up.
     struct SpyHost {
         kind: HostKind,
         calls: AtomicUsize,

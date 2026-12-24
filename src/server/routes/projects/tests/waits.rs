@@ -68,6 +68,34 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
 }
 
 #[tokio::test]
+async fn run_show_names_the_round_of_every_result_taken_below_the_bar_pg() {
+    let world = World::open().await;
+    let server = world.serve(FALLBACK);
+    let approved = |body: &mut Value| {
+        let stages = &mut body["pipeline"]["stages"];
+        stages[0]["limit"] = json!(1);
+        stages[0]["on_limit"] = json!("best");
+        stages[1]["run"]["with"] = json!({});
+        stages[3] = json!({"id": "approve", "name": "승인", "judges": "land", "needs": ["make"],
+            "run": {"decision": {"ask": "확정할까요?", "options": [
+                {"key": "approve", "label": "확정", "result": "pass"},
+                {"key": "rework", "label": "다시", "result": "fail"}]}}});
+    };
+    world.shaped("code", headless(), approved).await;
+    world.add("code", "fix", "제목").await;
+    let question = world.question("code", "fix").await;
+    let context = world.request(&question).await.context;
+    assert!(context.contains("- 구현: 1회차"), "{context}");
+    let id = question["id"].as_str().unwrap();
+    let (_, shown) = world.cli(&format!("agentdesk project run show {id}")).await;
+    assert_eq!(
+        shown["work"]["why"],
+        json!(["구현 1회차: 제목이 빠졌습니다"])
+    );
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
     const SMALL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mMwBAAAMwAyxxqb7AAAAABJRU5ErkJggg==";
     const WHOLE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -1010,6 +1038,34 @@ async fn an_agent_stores_a_file_and_asks_first_from_the_command_line_pg() {
     assert_eq!(steps, [&["make granted"][..], &PASSED].concat());
     let lane = world.called("lane-fix", 1).await;
     assert_eq!(reasons(&lane[0]["runs"][0]), ["둘째"]);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn project_item_redo_sends_one_stage_back_with_its_reason_pg() {
+    let world = World::open().await;
+    let server = world.serve(FALLBACK);
+    world.project("code", headless()).await;
+    world.add("code", "fix", "초안").await;
+    assert_eq!(world.steps("code", "fix").await, PASSED);
+    let redo = "agentdesk project item redo code fix --agent lab-agent --reason 다시";
+    let (status, refused) = world.cli(&format!("{redo} --stage make --key s02")).await;
+    let reason = &refused["context"]["reason"];
+    assert_eq!((status, reason), (422, &json!("nothing_to_redo")));
+    let (status, shown) = world.cli(&format!("{redo} --stage make")).await;
+    assert_eq!(status, 200, "{shown}");
+    let steps = world.steps("code", "fix").await;
+    let again = [&["make rejected"][..], &PASSED[1..], &PASSED].concat();
+    assert_eq!(steps, again);
+    let lane = world.called("lane-fix", 2).await;
+    assert_eq!(reasons(&lane[1]["runs"][0]), ["다시"]);
+    let noted = "SELECT actor, payload FROM project_events WHERE kind = 'item_action'";
+    let noted: (String, Value) = sqlx::query_as(noted)
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    let sent = json!({"action": "redo", "stage": "make", "key": "", "reason": "다시"});
+    assert_eq!(noted, ("lab-agent".to_owned(), sent));
     world.close(server).await;
 }
 

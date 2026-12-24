@@ -289,7 +289,6 @@ async fn emit_session_strategy_lifecycle(
             "selected fresh provider session strategy: {}",
             details.reason
         ),
-        _ => return,
     };
     let mut emit = TurnLifecycleEmit::new(
         turn_id.to_string(),

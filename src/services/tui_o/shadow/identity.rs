@@ -64,8 +64,6 @@ pub fn classify_with_version(
     match provider {
         ShadowProvider::Claude => claude(record, identity_version),
         ShadowProvider::Codex => codex(record, identity_version),
-        // The agy format yields a body only after the committed prefix is verified.
-        ShadowProvider::Antigravity => Vec::new(),
     }
 }
 
