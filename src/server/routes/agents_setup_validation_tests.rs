@@ -282,10 +282,8 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
             }
             _ => unreachable!(),
         };
-        let report = await_within(execute_setup(&apply_state, ctx, plan.records), WAIT_CAP).await;
-        let Json(body) =
-            setup_json_response(StatusCode::INTERNAL_SERVER_ERROR, false, false, report).1;
-        let body = json!(body);
+        let report = await_within(execute_setup(&apply_state, ctx, plan), WAIT_CAP).await;
+        let body = json!(report);
         let records = |indices: &[usize], status, validation: Option<&str>| {
             Value::Array(
                 indices

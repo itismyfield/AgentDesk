@@ -243,7 +243,7 @@ pub fn receipt(
     row: Option<&str>,
     frame: &str,
 ) -> Option<bool> {
-    if let Some(receipt) = v2::scoped_receipt(id, transcript, offset, kind, row, frame) {
+    if let Some(receipt) = v2::scoped_receipt(id, transcript, offset, frame) {
         return receipt;
     }
     let file = file_id(&std::fs::metadata(transcript).ok()?);
@@ -354,7 +354,7 @@ fn observed_at_checked(
     row: Option<&str>,
     on_materialize: impl FnMut(),
 ) -> Result<ObservedAttempt, String> {
-    if let Some(observed) = v2::scoped_observed(provider, session, prompts, row) {
+    if let Some(observed) = v2::scoped_observed(provider, session, prompts) {
         return Ok(observed);
     }
     let hashes: Vec<_> = prompts
@@ -645,10 +645,8 @@ fn pair<'a>(entries: &[&'a Entry], rows: &[Taken], row: &str) -> Option<&'a Entr
     None
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn receipt_row(id: &str, transcript: &Path) -> Option<String> {
-    if let Some(row) = v2::scoped_receipt_row(id, transcript) {
-        return row;
-    }
     // A V2 history's owned entries hold what a non-scoped writer recorded there.
     let store = readable(&path().ok()?).ok()?;
     store

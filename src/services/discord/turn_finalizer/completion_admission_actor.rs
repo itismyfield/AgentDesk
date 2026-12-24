@@ -337,7 +337,7 @@ mod tests {
                 },
             )]);
             let mut ledger = HashMap::new();
-            reconcile(&mut ledger, &mut pending, &shared).await;
+            reconcile(channel_id, &mut ledger, &mut pending, &shared).await;
             assert!(
                 !pending.contains_key(&exact_old),
                 "the orphan pending authority must expire at the shared TTL"
