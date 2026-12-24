@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::exclusion_reason::{ExclusionReason, STALE_BACKLOG, TOOL_CALL_CARD};
-use super::{LedgerState, LocalRetryMark, PieceOutcome, latest_fingerprint};
+use super::{LedgerState, LocalRetryMark, PieceOutcome, PieceRecord, latest_fingerprint};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_o::size_estimate::map_bytes;
 
@@ -195,11 +195,17 @@ impl LedgerState {
 
     pub(crate) fn started_bodies(&self, wanted: impl Fn(&str) -> bool) -> HashSet<UnitKey> {
         self.latest
-            .keys()
-            .filter(|(key, index)| {
-                *index == 0 && key.kind == UnitKind::Body && wanted(&key.native_key)
+            .iter()
+            .filter(|((key, index), serial)| {
+                *index == 0
+                    && key.kind == UnitKind::Body
+                    && (wanted(&key.native_key)
+                        || self
+                            .pieces
+                            .get(*serial)
+                            .is_some_and(PieceRecord::has_thinking_label))
             })
-            .map(|(key, _)| key.clone())
+            .map(|((key, _), _)| key.clone())
             .collect()
     }
 
