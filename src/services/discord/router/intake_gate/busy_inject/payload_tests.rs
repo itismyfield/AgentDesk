@@ -145,6 +145,7 @@ pub(in crate::services::discord::router) async fn steer_bot(
     channel: ChannelId,
     id: u64,
 ) {
+    use crate::services::discord::catch_up::classification_order_tests::injected_catch_up_tests;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let mock = discord_mock::DiscordMockState::new();
     mock.allow_guild_channel(channel.get(), "agy-fixture");
@@ -162,6 +163,7 @@ pub(in crate::services::discord::router) async fn steer_bot(
     for _ in 0..2 {
         assert!(offered(&ctx, &data, &input).await);
     }
+    Box::pin(injected_catch_up_tests::assert_steer_not_recovered(&bot)).await;
     let snapshot = shared.mailbox(channel).snapshot().await;
     assert!(snapshot.intervention_queue.is_empty());
     assert!(mock.written_texts().is_empty());
