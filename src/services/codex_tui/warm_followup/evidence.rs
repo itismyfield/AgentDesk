@@ -1,4 +1,3 @@
-use crate::config::test_instance::environment::default_provider_home;
 use crate::services::codex::CodexLaunchOptions;
 use crate::services::codex_tui::session::{self, LaunchEvidenceFile};
 use sha2::{Digest, Sha256};
@@ -114,17 +113,6 @@ pub(crate) fn write_snapshot(
     Ok(())
 }
 
-fn codex_model_is_installed(model: &str) -> bool {
-    default_provider_home("codex", std::env::var_os("CODEX_HOME"))
-        .and_then(|home| std::fs::read(home.join("models_cache.json")).ok())
-        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-        .and_then(|cache| {
-            let models = cache["models"].as_array()?;
-            Some(models.iter().any(|entry| entry["slug"] == model))
-        })
-        .unwrap_or(false)
-}
-
 fn diagnostic_value<'a>(field: &str, values: &'a [String]) -> &'a str {
     let value = match values {
         [] => return "<none>",
@@ -133,7 +121,7 @@ fn diagnostic_value<'a>(field: &str, values: &'a [String]) -> &'a str {
     };
     let allowed = value == "<none>"
         || match field {
-            "model" => value == "default" || codex_model_is_installed(value),
+            "model" => value == "default" || session::codex_model_is_installed(value),
             "reasoning_effort" => {
                 matches!(value, "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
             }
