@@ -67,3 +67,16 @@ The WSL host has Java and `tla2tools-1.7.4.jar`. The `~/.claude/skills/statechar
 ## Design boundary
 
 The snapshot proof considers one effective V2 arm per source ID. A simultaneously owed copy, a live mailbox arm, or an earlier Open ID can still block a scan. Requeueability is abstracted as an eligible branch from unsent retention. `V2Delivered` includes resolved no-turn obligations, which is why KnownNotSent or opaque unsent originals can stay retained when the cursor passes. Time-dependent paging, terminal-history expiry, and physical clear/delete fences are handled by the caller paths in the table.
+
+## K14: an answered command observed by both scans
+
+`CatchUpCommandReplay` models the scanner handoff, separately from the V2 retention model above. A queued input holds the first frontier; its successor cannot be admitted while the queue is full. Between scans that queued input moves to pending dispatch, the second input may acquire injection evidence, and one queue slot opens. The recent page contains a command, an embed-only reply and a fresh input. The reply may be ours or foreign and may or may not reference the command. Because the reply has no text, it does not terminate the unanswered slice. A separately recorded command remains settled in both modes.
+
+| Action | Entry point and observation |
+|---|---|
+| Step (checkpoint) | `phase1_sweep::scan_channel` supplies ascending messages and retains the first open ID. |
+| Handoff | `run_catch_up_sweep` passes the channel barrier, not a stale ownership snapshot. `recovery::recover_messages` reads the new queue, claims and injection evidence for each phase. |
+| Step (unanswered) | `phase2_sweep::scan_channel` supplies the unanswered slice in reverse iterator order. `ConsumedCommands::evidence` settles the matching own reply before the shared enqueue. |
+| Finish | `Phase2Frontier::durable` bounds the persisted checkpoint; membership is not dispatch. |
+
+Before, the second scan used only a recorded command ID: with a matching own reply, no record and fresh injection evidence, the command occupied the single slot instead of the fresh input. Fixed distinguishes that reply from a foreign or unrelated one. The model covers custody, reply matching, one recoverable slot and the open barrier; it does not simulate a Discord turn or replace the Rust integration test.
