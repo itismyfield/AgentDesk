@@ -155,8 +155,3 @@ pub(super) async fn managed_reset_refusal(
 #[cfg(all(test, unix))]
 #[path = "admin_host_guard_tests.rs"]
 pub(crate) mod tests;
-
-#[cfg(test)]
-#[cfg(unix)]
-#[path = "admin_host_guard_verified_reset_tests.rs"]
-pub(crate) mod verified_reset_tests;

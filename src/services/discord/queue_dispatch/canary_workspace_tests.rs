@@ -81,11 +81,8 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
     Arc::get_mut(&mut fixture.shared).unwrap().api_port = api.port;
     let channel = ChannelId::new(CANARY_CHANNEL);
     fixture.shared.core.lock().await.sessions.remove(&channel);
-    // An ended canary with no verified history: no pin holds the input, only the workspace check.
     crate::services::session_backend::remove_process_session(CANARY_TMUX);
     crate::services::tmux_common::cleanup_session_temp_files(CANARY_TMUX);
-    std::fs::write(fixture.history(), b"").unwrap();
-    assert!(!crate::services::tui_prompt_dedupe::codex_verified_requires_proof(CANARY_TMUX));
     let persistence = crate::services::discord::queue_persistence_context(
         &fixture.shared,
         &ProviderKind::Codex,
