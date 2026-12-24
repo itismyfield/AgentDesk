@@ -206,7 +206,6 @@ async fn claude_replaced_aged_sources_retire_without_retention_alarm() {
 #[tokio::test(start_paused = true)]
 async fn herdr_superseded_codex_sources_retire_after_one_hour_and_clear_degraded() {
     use super::super::retire_tests::reader_tend;
-    use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
     use std::time::{Duration, SystemTime};
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -251,35 +250,30 @@ async fn herdr_superseded_codex_sources_retire_after_one_hour_and_clear_degraded
         let (mut sources, (mut writer, health, counts), _) =
             restarted_as(&harness, bindings, ShadowProvider::Codex, readers);
         let reason = format!("tui_o:reader_retention_stalled:{CHANNEL}");
-        tokio::time::advance(RETIRE_QUIET).await;
-        reader_tend(
-            &mut sources,
-            &mut writer,
-            written + Duration::from_secs(3_599),
-        )
-        .await
-        .unwrap();
-        assert!(active(&health).contains(&reason), "{readers:?}");
-        assert!(
-            ids.iter()
-                .all(|source| !writer.store().cursor(source).unwrap().retired)
-        );
-
-        tokio::time::advance(Duration::from_secs(1)).await;
-        reader_tend(
-            &mut sources,
-            &mut writer,
-            written + Duration::from_secs(3_600),
-        )
-        .await
-        .unwrap();
         let (current, superseded) = ids.split_last().unwrap();
-        assert!(
-            superseded
+        for (silence, retires) in [(3_599, false), (3_600, true)] {
+            for _ in &ids {
+                tokio::time::advance(Duration::from_secs(60)).await;
+                let wall = written + Duration::from_secs(silence);
+                reader_tend(&mut sources, &mut writer, wall).await.unwrap();
+            }
+            let retired: Vec<_> = superseded
                 .iter()
-                .all(|source| writer.store().cursor(source).unwrap().retired)
-        );
-        assert!(!writer.store().cursor(current).unwrap().retired);
+                .map(|source| writer.store().cursor(source).unwrap().retired)
+                .collect();
+            assert_eq!(
+                retired,
+                vec![retires; superseded.len()],
+                "{readers:?}, {silence}s"
+            );
+            assert!(!writer.store().cursor(current).unwrap().retired);
+            let degraded = !retires && readers.is_none();
+            assert_eq!(
+                active(&health).contains(&reason),
+                degraded,
+                "{readers:?}, {silence}s"
+            );
+        }
         assert_eq!(counts.lock().unwrap().last(), Some(&1));
         let remaining = active(&health);
         assert!(remaining.is_empty(), "{readers:?}: {remaining:?}");
