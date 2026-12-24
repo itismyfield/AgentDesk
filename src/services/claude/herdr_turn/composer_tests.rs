@@ -105,6 +105,21 @@ fn a_started_or_live_session_takes_each_message_once_without_reading_the_pane() 
                 "text":PERMISSION_WINDOW,"revision":1,"truncated":false}}),
         );
         let (_, target) = bound_target(&rig, &logical);
+        if live {
+            let state = root.path().join("sessions/7.json");
+            std::fs::create_dir(state.parent().unwrap()).unwrap();
+            let mut waiting = json!({"sessionId":native,"updatedAt":7,"status":"waiting",
+                "waitingFor":"dialog open"});
+            std::fs::write(&state, waiting.to_string()).unwrap();
+            let plan = [TuiInputAction::Enter];
+            assert_eq!(
+                run_followup(&logical, &path, &target, &plan, None),
+                InputRun::Refused(InputRefusal::Unknown)
+            );
+            assert!(rig.sends().is_empty());
+            waiting["waitingFor"] = json!("permission prompt");
+            std::fs::write(&state, waiting.to_string()).unwrap();
+        }
         let attached =
             super::super::Attached::for_test(NONCE.into(), native, path, target, live, false, None);
         let (sender, _receiver) = std::sync::mpsc::channel();

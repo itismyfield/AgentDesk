@@ -486,7 +486,7 @@ fn followup_source(session: &str, path: Option<&Path>) -> Option<Source> {
     {
         return None;
     }
-    Some(source)
+    (!source.dialog_open()).then_some(source)
 }
 
 #[cfg(unix)]
