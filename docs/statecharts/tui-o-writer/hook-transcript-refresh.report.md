@@ -87,7 +87,7 @@ stateDiagram-v2
 | `WriteError` | Existing assistant output path | The error row is posted unchanged. |
 | `Receive` | `src/services/claude_tui/hook_server.rs:384`, `src/services/claude_tui/hook_server/observation_ingress.rs:283`, `src/services/tui_o/writer/physical_end.rs:123`, `src/services/tui_o/writer/physical_end.rs:81`, `src/services/tui_o/writer/physical_end.rs:136` | The pane, execution nonce, session, path, last root row and publish time must match an open turn. A missing row returns 425 for up to ten seconds. |
 | `CloseFailed` for output | `src/services/tui_o/writer/restart_end.rs:388`, `src/services/tui_o/writer/restart_end.rs:360`, `src/services/tui_o/writer/pieces.rs:452` | The turn footer is derived once from the durable end. |
-| `CloseFailed` for native input | `src/services/tui_o/writer/actor/publishing.rs:163`, `src/services/tui_o/writer/rotation/owe.rs:650`, `src/services/tui_o/writer/input_facts/native.rs:662` | The native projection closes after the error row. |
+| `CloseFailed` for native input | `src/services/tui_o/writer/actor/publishing.rs:163`, `src/services/tui_o/writer/rotation/owe.rs:651`, `src/services/tui_o/writer/input_facts/native.rs:662` | The native projection closes after the error row. |
 | `Reopen` | `src/services/tui_o/writer/input_facts/native.rs:445`, `src/services/tui_o/writer/restart_end.rs:388` | A replay applies the same end at the same cutoff. Unit keys do not change. |
 | Korean cause and action | `src/services/turn_summary_line.rs:66` | Limit, model and authentication only. |
 
