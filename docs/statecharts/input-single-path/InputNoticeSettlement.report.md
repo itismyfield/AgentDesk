@@ -48,7 +48,7 @@ An enqueue receipt never counts as a native user receipt. Census completion prec
 | Deliver, origin, obligations OFF | `src/server/routes/agents_turn_deliver.rs:208`; `agents_turn_deliver/origin_admission.rs` | preflight, existing replay, race replay, winner |
 | Deliver, no origin, obligations OFF | `src/server/routes/agents_turn_deliver.rs:227` | accepted request enqueues; per-request identity delegated to tests |
 | Deliver, no origin, obligations ON | `src/server/routes/agents_turn_deliver.rs:148` | existing 400 remains a rejection |
-| Handoff | `src/server/routes/agents.rs` `agent_handoff`, `settle_delegation_route` | same accepted-start abstraction; resolved channel delegated to tests |
+| Handoff | `src/server/routes/agents.rs` `agent_handoff` | same accepted-start abstraction; resolved channel delegated to tests |
 | Scheduled message creation (removed in #8710) | Former scheduled REST and owner-input paths | Metadata supplied the scheduled execution source, outside echo |
 | Discord send | `src/services/discord/outbound/send_api.rs:57` | outbound producer source, outside native input |
 | Send-to-agent | `src/server/routes/domains/ops.rs:43` at the design SHA, `:27` after #8813 | outbound route; no native input source contract |
