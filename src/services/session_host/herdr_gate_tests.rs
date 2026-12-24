@@ -1579,6 +1579,58 @@ fn an_idle_claude_session_expires_on_the_records_claude_really_writes() {
 }
 
 #[test]
+fn idle_cleanup_distinguishes_a_claude_touch_from_a_rewrite() {
+    use crate::services::claude_tui::activity::{self, Background};
+
+    let claude = idle_claude();
+    let target = herdr_registry::registry().target(&claude.row).unwrap();
+    let proof = || {
+        target
+            .idle_cleanup_proven(&claude.row, 360)
+            .map_err(|why| why.as_str())
+    };
+    assert_eq!(activity::observe(IDLE_CLAUDE).background, Background::Clear);
+    let file = std::fs::File::options()
+        .write(true)
+        .open(&claude.path)
+        .unwrap();
+    let later = file.metadata().unwrap().modified().unwrap() + Duration::from_secs(3600);
+    file.set_modified(later).unwrap();
+    assert_eq!(proof(), Ok(()));
+
+    let original = std::fs::read_to_string(&claude.path).unwrap();
+    std::fs::write(&claude.path, original.replace("hello", "world")).unwrap();
+    file.set_modified(later + Duration::from_secs(1)).unwrap();
+    assert_eq!(proof(), Err("claude_background_unknown"));
+}
+
+#[test]
+fn idle_cleanup_resumes_a_claude_transcript_beyond_one_read_budget() {
+    use std::io::Write;
+
+    let claude = idle_claude();
+    let target = herdr_registry::registry().target(&claude.row).unwrap();
+    let initial = std::fs::read(&claude.path).unwrap();
+    let mut file = std::fs::File::create(&claude.path).unwrap();
+    let padding = format!(
+        "{}\n",
+        json!({"type":"attachment","content":"x".repeat(256 * 1024)})
+    );
+    for _ in 0..1024 {
+        file.write_all(padding.as_bytes()).unwrap();
+    }
+    file.write_all(&initial).unwrap();
+    let proof = || {
+        target
+            .idle_cleanup_proven(&claude.row, 360)
+            .map_err(|why| why.as_str())
+    };
+    assert_eq!(proof(), Err("claude_background_unknown"));
+    crate::services::claude_tui::activity::poll_for_tests();
+    assert_eq!(proof(), Ok(()));
+}
+
+#[test]
 fn idle_cleanup_catches_up_a_long_claude_transcript_in_one_proof() {
     use crate::services::claude_tui::activity::{self, Background};
 
