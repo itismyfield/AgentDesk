@@ -16,6 +16,14 @@ pub use settlement::{Settled, Settlement};
 
 pub(crate) type RecordId = (SourceId, u64, u64);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptRange {
+    pub start: u64,
+    pub end: u64,
+    pub run: u64,
+    pub discord: Option<(u64, String, String)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeOrigin {
     pub record: SourceRange,

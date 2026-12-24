@@ -11,6 +11,7 @@ use tokio::time::Instant;
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::anchor_bindings::AnchorBinding;
+use crate::services::tui_o::store::ledger::input_notices::TranscriptRange;
 
 /// A source whose analysis has not advanced for this long stops holding pieces; they post without
 /// a reference from their first delivery attempt.
@@ -30,14 +31,6 @@ pub enum ReplyRef {
     Progress(Option<Coord>),
     Thinking(Option<Coord>, bool),
     Fixed(u64),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TranscriptRange {
-    pub start: u64,
-    pub end: u64,
-    pub run: u64,
-    pub discord: Option<(u64, String, String)>,
 }
 
 /// One native run and the anchors its membership names.

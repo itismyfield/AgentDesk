@@ -105,21 +105,12 @@ pub(super) fn exact_body(value: &Value) -> Option<String> {
 }
 
 #[cfg(unix)]
-pub fn receipt_input(value: &Value, nonce: &str) -> Option<String> {
-    let frame = if value["type"] == "response_item" && value["payload"]["role"] == "user" {
+pub fn receipt_input(value: &Value) -> Option<String> {
+    if value["type"] == "response_item" && value["payload"]["role"] == "user" {
         codex::message_text(&value["payload"]["content"])
     } else {
         receipt_body(value).map(|(_, _, text)| dequeue_key(&text).to_owned())
-    }?;
-    if let Some((header, tail)) = frame
-        .strip_prefix("[User: ")
-        .and_then(|s| s.split_once(']'))
-        && !nonce.is_empty()
-        && crate::services::tui_input::human_frame::untagged(header).1 == nonce
-    {
-        return Some(tail.strip_prefix([' ', '\n']).unwrap_or(tail).to_owned());
     }
-    Some(frame)
 }
 
 pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {

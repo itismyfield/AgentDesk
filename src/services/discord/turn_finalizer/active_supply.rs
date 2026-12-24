@@ -1075,7 +1075,7 @@ impl EvidencePort for Port {
     fn save_ticketless(
         &self,
         origin: &NoticeOrigin,
-        mut runs: Vec<crate::services::tui_o::writer::reply_anchor::TranscriptRange>,
+        mut runs: Vec<crate::services::tui_o::store::ledger::input_notices::TranscriptRange>,
         saved: &Arc<tokio::sync::Mutex<u64>>,
     ) -> bool {
         let Some(pool) = self.shared.pg_pool.clone() else {

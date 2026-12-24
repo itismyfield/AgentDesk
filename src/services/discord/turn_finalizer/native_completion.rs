@@ -324,7 +324,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     pool: &sqlx::PgPool,
     channel: u64,
     origin: &NoticeOrigin,
-    save: crate::services::tui_o::writer::reply_anchor::TranscriptRange,
+    save: crate::services::tui_o::store::ledger::input_notices::TranscriptRange,
 ) -> Result<(), String> {
     let range = (save.start, save.end);
     let id = &origin.record.source;
@@ -350,9 +350,20 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     };
     let body = extract_api_friction_reports(&payload.body).cleaned_response;
     let (turn_id, uuid, input) = if let Some((message, row, nonce)) = save.discord {
-        let input =
-            crate::services::tui_o::writer::input_facts::native::receipt_input(&opener, &nonce)
-                .ok_or("native transcript input unavailable")?;
+        let input = crate::services::tui_o::writer::input_facts::native::receipt_input(&opener)
+            .ok_or("native transcript input unavailable")?;
+        let input = match input
+            .strip_prefix("[User: ")
+            .and_then(|s| s.split_once(']'))
+        {
+            Some((header, tail))
+                if !nonce.is_empty()
+                    && crate::services::tui_input::human_frame::untagged(header).1 == nonce =>
+            {
+                tail.strip_prefix([' ', '\n']).unwrap_or(tail).to_owned()
+            }
+            _ => input,
+        };
         (
             crate::db::turns::discord_turn_id(channel, message),
             row,
