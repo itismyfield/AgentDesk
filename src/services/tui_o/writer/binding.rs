@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use crate::db::dispatched_sessions::hosted_execution::record::HostedExecution;
 use crate::services::session_host::adopted::source_id;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_prompt_dedupe::{binding_events as p5, codex_verified_events_allowed};
+use crate::services::tui_prompt_dedupe::binding_events as p5;
 
 pub fn record_source(record: &HostedExecution) -> Result<SourceId, String> {
     let adoption = record.external().ok_or("adoption record missing")?;
@@ -231,41 +231,32 @@ impl OfferLog {
 pub struct BindingLog;
 
 impl BindingLog {
-    /// Events past `after`, each bind held as `policy` judges it.
-    fn read(
-        channel: u64,
-        after: u64,
-        policy: fn(&[&p5::BindingEvent]) -> Vec<bool>,
-    ) -> Result<Vec<BindingEvent>, String> {
+    fn read(channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
         let Some(history) = p5::binding_judgments(channel).map_err(|e| e.to_string())? else {
             return Ok(Vec::new());
         };
-        let events: Vec<_> = history.since(after).collect();
-        let judged: Vec<_> = events.iter().map(|(event, _)| *event).collect();
-        let allowed = policy(&judged);
-        (events.into_iter().zip(allowed))
-            .map(|((event, reclaims), allowed)| judged_from_p5(event, reclaims, allowed))
+        history
+            .since(after)
+            .map(|(event, reclaims)| judged_from_p5(event, reclaims))
             .collect()
     }
 }
 
 impl BindingEvents for BindingLog {
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        Self::read(channel, after, codex_verified_events_allowed)
+        Self::read(channel, after)
     }
 
     fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
-        Self::read(channel, 0, |events| vec![true; events.len()])
+        Self::read(channel, 0)
     }
 
     #[cfg(unix)]
     fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
         let projection = p5::project_binding_history(channel, |history| {
             let events = || history.iter().flat_map(|history| history.since(0));
-            let codex = events().any(|(event, _)| event.provider == "codex");
             let foreign_channel = events().any(|(event, _)| event.channel_id != channel);
             Ok(BindingProjection {
-                codex,
                 foreign_channel,
                 history,
                 index: Mutex::default(),
@@ -287,41 +278,25 @@ impl BindingEvents for BindingLog {
 #[cfg(unix)]
 struct BindingProjection {
     history: Option<Arc<p5::claude_fold::JudgedHistory>>,
-    codex: bool,
     foreign_channel: bool,
-    index: Mutex<Option<(Vec<bool>, Arc<NativeBindings>)>>,
+    index: Mutex<Option<Arc<NativeBindings>>>,
 }
 
 #[cfg(unix)]
 impl BindingProjection {
     fn index(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
         let rows = || self.history.iter().flat_map(|history| history.since(0));
-        let allowed = if self.codex {
-            let events: Vec<_> = rows().map(|(event, _)| event).collect();
-            codex_verified_events_allowed(&events)
-        } else {
-            Vec::new()
-        };
         let mut cached = self.index.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some((previous, index)) = &*cached
-            && *previous == allowed
-        {
+        if let Some(index) = &*cached {
             return Ok(index.clone());
         }
         let events = rows()
-            .enumerate()
-            .map(|(position, (event, reclaims))| {
-                judged_from_p5(
-                    event,
-                    reclaims,
-                    allowed.get(position).copied().unwrap_or(!self.codex),
-                )
-            })
+            .map(|(event, reclaims)| judged_from_p5(event, reclaims))
             .collect::<Result<_, _>>()?;
         static REVISION: AtomicU64 = AtomicU64::new(0);
         let version = REVISION.fetch_add(1, Ordering::Relaxed);
         let index = Arc::new(NativeBindings::new(channel, events, Some(version)));
-        *cached = Some((allowed, index.clone()));
+        *cached = Some(index.clone());
         Ok(index)
     }
 }
@@ -408,12 +383,7 @@ impl BindingEvents for ChannelBindingLog {
     }
 }
 
-/// `event` as O reads it, where `source_allowed` is its Codex source policy verdict.
-fn judged_from_p5(
-    event: &p5::BindingEvent,
-    reclaims: bool,
-    source_allowed: bool,
-) -> Result<BindingEvent, String> {
+fn judged_from_p5(event: &p5::BindingEvent, reclaims: bool) -> Result<BindingEvent, String> {
     let provider = match event.provider.as_str() {
         "claude" => ShadowProvider::Claude,
         "codex" => ShadowProvider::Codex,
@@ -425,15 +395,6 @@ fn judged_from_p5(
         }
     };
     let record = match &event.new {
-        p5::BindingTarget::Source(_) | p5::BindingTarget::Resolved { .. } if !source_allowed => {
-            BindingRecord::Rejected {
-                detail: "Codex source proof or delivery permission held".into(),
-                closes: match &event.new {
-                    p5::BindingTarget::Resolved { pending_seq, .. } => Some(*pending_seq),
-                    _ => None,
-                },
-            }
-        }
         p5::BindingTarget::Source(source) => {
             bound(event, reclaims, BindingTarget::Source(source.clone()))
         }

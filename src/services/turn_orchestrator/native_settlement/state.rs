@@ -2102,6 +2102,7 @@ impl ChannelStore {
         &'a mut self,
         attempt: &AttemptId,
         proof: &crate::services::claude_tui::owner_input::NotSentProof,
+        requeue: bool,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send + use<'a> {
         let refusal = self
             .native_ticket(attempt)
@@ -2114,7 +2115,11 @@ impl ChannelStore {
                 }
                 Ok(NativeRefusal {
                     attempt: attempt.clone(),
-                    reason: proof.reason().to_owned(),
+                    debt: if requeue {
+                        NoKeyQueueDebt::Interrupted
+                    } else {
+                        NoKeyQueueDebt::Refused(proof.reason().to_owned())
+                    },
                 })
             });
         async move {
