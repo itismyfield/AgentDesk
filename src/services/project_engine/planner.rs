@@ -135,6 +135,7 @@ impl Room {
 
 impl Engine {
     pub async fn tick(&self, config: &Config) -> Result<Option<DateTime<Utc>>> {
+        runs::name_models(&self.pool).await?;
         let opened = runs::live(&self.pool, &config.workspaces).await?;
         let offline = self.offline(config).await?;
         decision::close_ended(&self.pool).await?;

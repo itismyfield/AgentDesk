@@ -1,16 +1,9 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// Stable semantic roles for AgentDesk's utility Discord bots.
-///
-/// The public alias is deliberately defined only in [`Self::alias`]. Renaming a
-/// utility bot therefore keeps role-based call sites intact and makes new roles
-/// compiler-visible through exhaustive matches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UtilityBotRole {
-    /// Sends actionable messages that may start an agent turn.
     Command = 0,
-    /// Sends informational messages that agents must not ingest as turns.
     Notify = 1,
 }
 

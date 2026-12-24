@@ -1,6 +1,5 @@
 use super::{DISCORD_MSG_LIMIT, byte_index_at_discord_message_units, discord_message_units};
 
-/// Render literal text with valid triple blocks and a bounded omission notice.
 pub fn bounded_raw_code_block_notice(header: &str, text: &str) -> String {
     let total_chars = text.chars().count();
     let max_suffix = format!("\n-# … (이하 {total_chars}자)");
@@ -59,7 +58,6 @@ fn literal_pieces(text: &str, cap: usize) -> Vec<(usize, usize, bool)> {
     let (mut cursor, mut plain) = (0, 0);
     let mut pieces = Vec::new();
     while cursor < cap {
-        // Inspect the original run even if the display cap lands within its first two ticks.
         if text[cursor..].starts_with("```") {
             if plain < cursor {
                 pieces.push((plain, cursor, false));
