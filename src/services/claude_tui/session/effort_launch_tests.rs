@@ -159,7 +159,13 @@ fn ultra_persists_and_normal_effort_turns_ultracode_off() {
             (Some("ultra"), Some(true)),
             (Some("high"), Some(false)),
         ] {
-            let files = prepare_claude_tui_launch_with_settings(config, fast, requested).unwrap();
+            let launch = ClaudeTuiLaunchSettings {
+                fast_mode: fast,
+                effort: requested,
+                ..Default::default()
+            };
+            let files =
+                prepare_claude_tui_launch_with_continuation_owner(config, launch, false).unwrap();
             let (settings, script) = read_launch(&files);
             assert_eq!(
                 settings["ultracode"].as_bool(),
@@ -208,16 +214,13 @@ fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Optio
         .unwrap();
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
         config.claude_bin = ClaudeBinary::from_fixture_path(provider.to_str().unwrap());
-        let files = if owner_first_submit {
-            let launch = ClaudeTuiLaunchSettings {
-                effort,
-                ..Default::default()
-            };
-            prepare_claude_tui_launch_with_continuation_owner(config, launch, true)
-        } else {
-            prepare_claude_tui_launch_with_settings(config, None, effort)
-        }
-        .unwrap();
+        let launch = ClaudeTuiLaunchSettings {
+            effort,
+            ..Default::default()
+        };
+        let files =
+            prepare_claude_tui_launch_with_continuation_owner(config, launch, owner_first_submit)
+                .unwrap();
         let output = Command::new("/bin/bash")
             .arg(&files.launch_script_path)
             .env("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "1")

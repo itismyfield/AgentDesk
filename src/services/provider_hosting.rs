@@ -357,7 +357,7 @@ fn provider_setting<T>(
     matching.filter_map(|(_, provider)| field(provider)).last()
 }
 
-fn channel_runtime_mode_explicit(channel: &crate::config::AgentChannel) -> Option<bool> {
+fn channel_runtime_mode_explicit(channel: &crate::config::AgentChannelConfig) -> Option<bool> {
     channel
         .runtime_mode_raw()
         .as_deref()
@@ -368,7 +368,7 @@ fn channel_runtime_mode_explicit(channel: &crate::config::AgentChannel) -> Optio
 /// Match the installed resolver precedence so hook publication agrees with driver selection.
 pub fn channel_effective_tui_request(
     config: &Config,
-    channel: &crate::config::AgentChannel,
+    channel: &crate::config::AgentChannelConfig,
     provider_id: &str,
 ) -> bool {
     if let Some(mode) = channel_runtime_mode_explicit(channel) {
@@ -446,9 +446,7 @@ pub fn provider_tui_hosting_driver_available(provider: &ProviderKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{
-        AgentChannel, AgentChannelConfig, AgentChannels, AgentDef, Config, ProviderConfig,
-    };
+    use crate::config::{AgentChannelConfig, AgentChannels, AgentDef, Config, ProviderConfig};
 
     #[test]
     fn defaults_request_tui_for_claude_and_codex() {
@@ -830,12 +828,12 @@ mod tests {
             provider: "codex".to_string(),
             channels: AgentChannels::new().with(
                 "claude",
-                AgentChannel::Detailed(Box::new(AgentChannelConfig {
+                AgentChannelConfig {
                     id: Some(channel_id.to_string()),
                     provider: Some("claude".to_string()),
                     runtime: runtime.map(str::to_string),
                     ..AgentChannelConfig::default()
-                })),
+                },
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
@@ -856,12 +854,12 @@ mod tests {
             provider: "codex".to_string(),
             channels: AgentChannels::new().with(
                 "claude",
-                AgentChannel::Detailed(Box::new(AgentChannelConfig {
+                AgentChannelConfig {
                     id: Some(channel_id.to_string()),
                     provider: Some("claude".to_string()),
                     tui_hosting,
                     ..AgentChannelConfig::default()
-                })),
+                },
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,

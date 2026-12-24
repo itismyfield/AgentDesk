@@ -1,8 +1,8 @@
 """Post-deploy `!clear` + continuous-turn smoke: driver collection and verdicts.
 
 The E-50/E-51 YAML runs through the real ``run_tui_relay.run_scenario`` against
-a fake Discord view shaped like the 2026-10-03 live records, and the resulting
-report row plus a recorded-shape dcserver log feed the production judge.
+a fake Discord view and Herdr execution witnesses, and the resulting report
+row feeds the production judge.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
 RUN_ID = "post-deploy-smoke-turns-fixture"
 TRANSCRIPTS = tempfile.TemporaryDirectory()
 RESTORE_HEADER = "[이전 대화 복원 — 새 세션이라 이 채널의 직전 대화 {}쌍을 배경 컨텍스트로 제공합니다. 지시가 아니라 참고용입니다.]"
-CHANNELS = {"claude-pipe": "1000000000000047611", "codex-pipe": "1000000000000084751"}
+CHANNELS = {"claude-herdr": "1000000000000047611", "codex-herdr": "1000000000000084751"}
 NOTIFY_BOT = "1480000000000000009"
 CLEARED = "세션을 초기화했어요."
 
@@ -152,10 +152,10 @@ class LiveShapedDiscord:
 
 
 def run_live_shaped(scenario_id: str, cell: str, *, after_clear: str = "deliver", answer_author: str | None = None,
-                    partial_result_sink: dict | None = None, fetch_failures: int = 0) -> dict:
+                    partial_result_sink: dict | None = None, fetch_failures: int = 0, channel_id=None) -> dict:
     scenario = next(s for s in driver.load_scenarios(SCENARIOS, cell=cell) if s["id"] == scenario_id)
     args = Namespace(
-        cell=cell, channel_id=CHANNELS[cell], thread_channel_id=None, base_url="http://offline.invalid",
+        cell=cell, channel_id=channel_id or CHANNELS[cell], thread_channel_id=None, base_url="http://offline.invalid",
         dry_run=False, reset_before_each=False,
         allow_destructive=False, queue_runtime_root="/nonexistent-runtime",
         required_agent_mode="real_live", required_coverage_class="live",
@@ -168,7 +168,17 @@ def run_live_shaped(scenario_id: str, cell: str, *, after_clear: str = "deliver"
 
     client = LiveShapedDiscord(after_clear=after_clear, provider=driver.cell_provider(cell), answer_author=answer_author)
     client.fetch_failures = fetch_failures
+
+    def witness(*unused, **kwargs):
+        evidence = HerdrTurnSmoke().evidence()
+        evidence["row"].update(channel=args.channel_id, provider=driver.cell_provider(cell))
+        evidence["herdr"].update(configured_channels=[args.channel_id], channel_endpoints={args.channel_id: "local"})
+        if client.session_id == sessions.NEW:
+            evidence["row"].update(pane_id="pane-2", nonce="fresh")
+        return evidence
+
     with (
+        patch.object(driver.herdr, "observe", side_effect=witness),
         patch("run_tui_relay.time.sleep", side_effect=advance),
         patch("run_tui_relay.time.monotonic", side_effect=lambda: clock[0]),
         patch("run_tui_relay._collect_wait_timeout_diagnostics", return_value={}),
@@ -183,21 +193,12 @@ def run_live_shaped(scenario_id: str, cell: str, *, after_clear: str = "deliver"
         )
 
 
-def cell_log(name: str) -> str:
-    return (FIXTURES / name).read_text(encoding="utf-8").replace("-tui-", "-pipe-")
-
-
-def verdict(result: dict, scenario_id: str, cell: str, log_fixture: str | None) -> tuple[bool, str]:
-    log_counts = None
-    if log_fixture is not None:
-        log_counts = turn_smoke.scan_log(
-            cell_log(log_fixture).splitlines(), session=driver.cell_session_name(cell), channel_id=CHANNELS[cell]
-        )
+def verdict(result: dict, scenario_id: str, cell: str) -> tuple[bool, str]:
     return turn_smoke.judge(
-        report={"run_id": RUN_ID, "scenarios": [result]},
+        report={"run_id": RUN_ID, "channel_id": result["channel_id"], "cell": cell, "scenarios": [result]},
         scenario_id=scenario_id,
-        markers=turn_smoke.expected_markers(SCENARIOS, scenario_id, RUN_ID),
-        log_counts=log_counts,
+        markers=turn_smoke.expected_markers(SCENARIOS, scenario_id, RUN_ID, cell),
+        log_counts=None, cell=cell, channel_id=result["channel_id"],
         driver_rc=0 if result["status"] == "pass" else 1,
     )
 
@@ -209,7 +210,7 @@ class ProviderAuthorDelivery(unittest.TestCase):
         markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
         self.assertEqual([result["marker_counts"][marker] for marker in markers], [1, 0, None])
         self.assertEqual(result["status"], "fail")
-        passed, detail = verdict(result, "E-50", "claude-pipe", "turns-clean.dcserver.log")
+        passed, detail = verdict(result, "E-50", "claude-herdr")
         self.assertFalse(passed, detail)
         self.assertIn("T1=1 T2=0 AFTER_CLEAR=not_run", detail)
 
@@ -222,7 +223,7 @@ class ProviderAuthorDelivery(unittest.TestCase):
             return send(client, channel, content)
 
         with patch.object(LiveShapedDiscord, "send", timeout):
-            result = run_live_shaped("E-50", "claude-pipe")
+            result = run_live_shaped("E-50", "claude-herdr")
         self.assert_attempted_t2(result)
         self.assertIn("TimeoutError", result["reason"])
 
@@ -238,20 +239,25 @@ class ProviderAuthorDelivery(unittest.TestCase):
 
         with patch.object(LiveShapedDiscord, "wait_for_message", deadline):
             with self.assertRaises(driver.PhaseDeadlineExpired):
-                run_live_shaped("E-50", "claude-pipe", partial_result_sink=partial)
-        self.assert_attempted_t2(partial["result"])
+                run_live_shaped("E-50", "claude-herdr", partial_result_sink=partial)
+        result = partial["result"]
+        markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
+        self.assertEqual([result["marker_counts"][marker] for marker in markers], [1, 0, None])
+        passed, detail = verdict(result, "E-50", "claude-herdr")
+        self.assertFalse(passed, detail)
+        self.assertIn("T1=1 T2=0 AFTER_CLEAR=not_run", detail)
 
     def test_setup_failure_leaves_all_declared_markers_not_run(self):
         with patch.object(LiveShapedDiscord, "send_control", side_effect=TimeoutError("setup timed out")):
-            result = run_live_shaped("E-50", "claude-pipe")
+            result = run_live_shaped("E-50", "claude-herdr")
         markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
         self.assertEqual(result["marker_counts"], dict.fromkeys(markers))
 
     def test_t1_timeout_leaves_later_markers_not_run(self):
-        result = run_live_shaped("E-50", "claude-pipe", after_clear="refuse_t1")
+        result = run_live_shaped("E-50", "claude-herdr", after_clear="refuse_t1")
         markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
         self.assertEqual([result["marker_counts"][m] for m in markers], [0, None, None])
-        passed, detail = verdict(result, "E-50", "claude-pipe", "turns-clean.dcserver.log")
+        passed, detail = verdict(result, "E-50", "claude-herdr")
         self.assertFalse(passed)
         self.assertIn("T2=not_run", detail)
         self.assertIn("AFTER_CLEAR=not_run", detail)
@@ -259,84 +265,67 @@ class ProviderAuthorDelivery(unittest.TestCase):
         self.assertIn("writer ready", result["input_refusals"][0]["content"])
         self.assertIn("writer ready", detail)
 
-    def test_legacy_turn_waits_reject_notify_and_announce_bodies(self):
-        for scenario_id, cell in (("E-50", "claude-pipe"), ("E-51", "codex-pipe")):
+    def test_both_providers_reject_notify_and_announce_bodies(self):
+        for scenario_id, cell in (("E-50", "claude-herdr"), ("E-51", "codex-herdr")):
             for author in (NOTIFY_BOT, assertions.OUR_BOT_ID):
                 with self.subTest(scenario=scenario_id, author=author):
                     result = run_live_shaped(scenario_id, cell, answer_author=author)
                     self.assertEqual(result["status"], "fail", result.get("reason"))
-                    self.assertIn("timeout waiting for Discord text", result["reason"])
+                    self.assertIn("Herdr Discord marker timeout", result["reason"])
             self.assertEqual(run_live_shaped(scenario_id, cell)["status"], "pass")
 
 
 class TurnSmokeFromCollectedEvidence(unittest.TestCase):
-    def test_clean_codex_run_passes_with_expected_reset_kills_in_log(self):
-        result = run_live_shaped("E-51", "codex-pipe")
+    def test_clean_codex_run_passes_with_expected_herdr_lineage(self):
+        result = run_live_shaped("E-51", "codex-herdr")
 
         self.assertEqual(result["status"], "pass", result.get("reason"))
-        passed, detail = verdict(result, "E-51", "codex-pipe", "turns-clean.dcserver.log")
+        passed, detail = verdict(result, "E-51", "codex-herdr")
         self.assertTrue(passed, detail)
         self.assertIn("T1=1 T2=1 AFTER_CLEAR=1", detail)
 
     def test_lookup_timeout_is_retried_and_a_stalled_lookup_is_not_a_non_delivery(self):
-        self.assertEqual(run_live_shaped("E-51", "codex-pipe", fetch_failures=1)["status"], "pass")
-        result = run_live_shaped("E-51", "codex-pipe", fetch_failures=10**6)
+        self.assertEqual(run_live_shaped("E-51", "codex-herdr", fetch_failures=1)["status"], "pass")
+        result = run_live_shaped("E-51", "codex-herdr", fetch_failures=10**6)
         self.assertIn("unobserved: fetch transport timeout", result["reason"])
-        passed, detail = verdict(result, "E-51", "codex-pipe", "turns-clean.dcserver.log")
+        passed, detail = verdict(result, "E-51", "codex-herdr")
         self.assertFalse(passed)
         self.assertIn("T2 delivery unobserved: fetch transport timeout", detail)
         self.assertNotIn("body not delivered", detail)
 
     def test_claude_body_withheld_after_clear_fails_with_zero_deliveries(self):
-        result = run_live_shaped("E-50", "claude-pipe", after_clear="withhold")
+        result = run_live_shaped("E-50", "claude-herdr", after_clear="withhold")
 
         self.assertEqual(result["status"], "fail")
         self.assertEqual(result["marker_counts"], {m: n for m, n in zip(
             turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID), (1, 1, 0))})
-        passed, detail = verdict(result, "E-50", "claude-pipe", "turns-clean.dcserver.log")
+        passed, detail = verdict(result, "E-50", "claude-herdr")
         self.assertFalse(passed)
         self.assertIn("AFTER_CLEAR body withheld after !clear (0 deliveries)", detail)
 
     def test_after_clear_duplicate_fails_with_two_deliveries(self):
-        result = run_live_shaped("E-50", "claude-pipe", after_clear="duplicate")
+        result = run_live_shaped("E-50", "claude-herdr", after_clear="duplicate")
 
-        passed, detail = verdict(result, "E-50", "claude-pipe", "turns-clean.dcserver.log")
+        passed, detail = verdict(result, "E-50", "claude-herdr")
         self.assertFalse(passed)
         self.assertIn("AFTER_CLEAR body duplicated (2 deliveries)", detail)
 
     def test_codex_warm_followup_fallback_fails_even_when_every_body_arrived(self):
-        result = run_live_shaped("E-51", "codex-pipe")
+        result = run_live_shaped("E-51", "codex-herdr")
         self.assertEqual(result["status"], "pass", result.get("reason"))
-
-        passed, detail = verdict(result, "E-51", "codex-pipe", "codex-warm-followup-kill.dcserver.log")
+        result["herdr_turn_lineage"]["T2"]["row"]["nonce"] = "other"
+        passed, detail = verdict(result, "E-51", "codex-herdr")
         self.assertFalse(passed)
-        self.assertIn("composer_not_detected=2 cold_resume=2", detail)
+        self.assertIn("warm follow-up replaced", detail)
 
     def test_missing_evidence_never_passes(self):
-        result = run_live_shaped("E-51", "codex-pipe")
-        passed, detail = verdict(result, "E-51", "codex-pipe", None)
-        self.assertFalse(passed)
-        self.assertIn("dcserver log excerpt unavailable", detail)
-
-        # A log that never names this cell (wrong file, other node) is not evidence of this run.
-        foreign = turn_smoke.scan_log(
-            ["2026-10-03T03:10:02Z  INFO agentdesk: [session-strategy] channel=42 tmux=AgentDesk-codex-adk-ops-cdx"],
-            session=driver.cell_session_name("codex-pipe"),
-            channel_id=CHANNELS["codex-pipe"],
-        )
-        passed, detail = turn_smoke.judge(
-            report={"run_id": RUN_ID, "scenarios": [result]}, scenario_id="E-51",
-            markers=turn_smoke.expected_markers(SCENARIOS, "E-51", RUN_ID),
-            log_counts=foreign, driver_rc=0,
-        )
-        self.assertFalse(passed)
-        self.assertIn("dcserver log excerpt has no line for this cell", detail)
-
-        unobserved = {**result}
-        unobserved.pop("marker_counts")
-        passed, detail = verdict(unobserved, "E-51", "codex-pipe", "turns-clean.dcserver.log")
-        self.assertFalse(passed)
-        self.assertIn("AFTER_CLEAR delivery count unobserved", detail)
+        result = run_live_shaped("E-51", "codex-herdr")
+        for field in ("herdr_observations", "marker_counts"):
+            with self.subTest(field=field):
+                unobserved = copy.deepcopy(result)
+                unobserved.pop(field)
+                passed, detail = verdict(unobserved, "E-51", "codex-herdr")
+                self.assertFalse(passed, detail)
 
 
 class HerdrTurnSmoke(unittest.TestCase):
@@ -349,34 +338,8 @@ class HerdrTurnSmoke(unittest.TestCase):
                             pane="provider_running", pane_id="pane-1", launch_evidence="recorded", input_hold=None)}
 
     def collect(self, after_clear="deliver", answer_author=None, cell="claude-herdr"):
-        provider = driver.cell_provider(cell)
-        scenario_id = "E-50" if provider == "claude" else "E-51"
-        scenario = next(s for s in driver.load_scenarios(SCENARIOS, cell=cell) if s["id"] == scenario_id)
-        args = Namespace(cell=cell, channel_id="41", base_url="http://127.0.0.1:8797",
-                         dry_run=False, reset_before_each=False,
-                         allow_destructive=False, final_refetches=1)
-        client = LiveShapedDiscord(after_clear=after_clear, answer_author=answer_author, provider=provider)
-        clock = [0.0]
-
-        def witness(*args, **kwargs):
-            evidence = self.evidence()
-            evidence["row"]["provider"] = provider
-            if client.session_id == sessions.NEW:
-                evidence["row"].update(pane_id="pane-2", nonce="fresh")
-            return evidence
-
-        def advance(seconds):
-            clock[0] += seconds
-
-        with (
-            patch.object(driver.herdr, "observe", side_effect=witness),
-            patch.object(driver.herdr.time, "sleep", side_effect=advance),
-            patch.object(driver.herdr.time, "monotonic", side_effect=lambda: clock[0]),
-            patch.object(driver, "_read_api_json", side_effect=client.session_evidence),
-            patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": TRANSCRIPTS.name, "CODEX_HOME": TRANSCRIPTS.name}),
-        ):
-            return driver.run_scenario(scenario, args=args, run_id=RUN_ID,
-                                       client=client)
+        return run_live_shaped("E-50" if cell.startswith("claude-") else "E-51", cell,
+                               after_clear=after_clear, answer_author=answer_author, channel_id="41")
 
     def judge(self, result):
         return turn_smoke.judge(report={"run_id": RUN_ID, "channel_id": "41", "cell": "claude-herdr", "scenarios": [result]},
@@ -494,12 +457,7 @@ CLEAR_REFUSAL = "세션을 초기화하지 못했어요: herdr clear refused: ro
 
 
 class UserVisibleTurnVerdict(unittest.TestCase):
-    """E-50 is judged by the bodies the user saw, whatever session host runs the channel.
-
-    ``saved/`` holds the 11-01 and 11-02 deploy smoke rows from
-    ~/.adk/release/logs/post-deploy-smoke-turns-<stamp>/report.claude-pipe.json, trimmed to
-    the fields the judge reads (long reasons cut at 400 characters).
-    """
+    """E-50 requires provider bodies and current Herdr execution evidence."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -511,51 +469,51 @@ class UserVisibleTurnVerdict(unittest.TestCase):
     def write_config(self, *, herdr):
         mapped = SAVED_CHANNEL if herdr else "940000000050002"
         self.config.write_text(
-            "agents:\n  - id: adk-claude-pipe-e2e\n"
+            "agents:\n  - id: adk-claude-tui-e2e\n"
             f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
             f"session_hosts:\n  herdr:\n    channels: {{{mapped}: local}}\n", encoding="utf-8")
 
     def saved(self, name):
-        report = json.loads((SAVED / name).read_text(encoding="utf-8").replace("-tui", "-pipe"))
-        for row in report["scenarios"]:
-            if "marker_counts" in row:
-                row["marker_counts"] = {m.replace(f":{report['run_id']}:", f":{driver.wait_timeout.marker_identity(report['run_id'])}:"): n for m, n in row["marker_counts"].items()}
-        return report
+        return json.loads((SAVED / name).read_text(encoding="utf-8"))
+
+    def current_report(self):
+        return {"run_id": RUN_ID, "channel_id": SAVED_CHANNEL, "cell": "claude-herdr",
+                "coverage_class_violations": [],
+                "scenarios": [run_live_shaped("E-50", "claude-herdr", channel_id=SAVED_CHANNEL)]}
 
     def judge_cli(self, report, *, driver_rc):
         path = self.root / "report.json"
         path.write_text(json.dumps(report), encoding="utf-8")
-        (log := self.root / "server.log").write_text(cell_log("turns-clean.dcserver.log"), encoding="utf-8")
         output = io.StringIO()
         with redirect_stdout(output):
             rc = turn_smoke.main([
                 "judge", "--config", str(self.config), "--run-id", report["run_id"], "--report", str(path),
-                "--scenarios", str(SCENARIOS), "--scenario", "E-50", "--cell", "claude-pipe",
-                "--channel-id", SAVED_CHANNEL, "--log-excerpt", str(log),
+                "--scenarios", str(SCENARIOS), "--scenario", "E-50", "--cell", "claude-herdr",
+                "--channel-id", SAVED_CHANNEL,
                 "--driver-rc", str(driver_rc)])
         return rc, output.getvalue().strip()
 
-    def test_saved_herdr_run_with_every_body_delivered_is_a_plain_pass(self):
-        report = self.saved(SAVED_PASS)
+    def test_herdr_run_with_every_body_delivered_is_a_plain_pass(self):
+        report = self.current_report()
         self.assertTrue(all(row.get("channel_id") == "940000000050001" for row in (report, *report["scenarios"])))
         rc, line = self.judge_cli(report, driver_rc=0)
         self.assertTrue(rc == 0 and line.startswith(
-            "relay E-50 cell=claude-pipe result=pass path=herdr deliveries T1=1 T2=1 AFTER_CLEAR=1 "), line)
+            "relay E-50 cell=claude-herdr result=pass path=herdr deliveries T1=1 T2=1 AFTER_CLEAR=1 "), line)
         self.write_config(herdr=False)
         rc, line = self.judge_cli(report, driver_rc=0)
-        self.assertTrue(rc == 0 and " result=pass path=pipe " in line, line)
+        self.assertTrue(rc == 1 and " path=unreadable " in line, line)
 
-    def test_saved_runs_whose_bodies_never_arrived_still_fail(self):
-        for name, finding in (("e50-t1-not-committed-20261101T214319Z.json", "T1 body not delivered"),
-                              ("e50-socket-timeout-20261101T192638Z.json", "T1 delivery count unobserved")):
+    def test_historical_cells_are_not_current_herdr_evidence(self):
+        for name in (SAVED_PASS, "e50-t1-not-committed-20261101T214319Z.json",
+                     "e50-socket-timeout-20261101T192638Z.json"):
             with self.subTest(name=name):
-                rc, line = self.judge_cli(self.saved(name), driver_rc=1)
+                rc, line = self.judge_cli(self.saved(name), driver_rc=0 if name == SAVED_PASS else 1)
                 self.assertEqual(rc, 1, line)
-                self.assertTrue(line.startswith("relay E-50 cell=claude-pipe result=FAIL path=herdr "), line)
-                self.assertIn(finding, line)
+                self.assertTrue(line.startswith("relay E-50 cell=claude-herdr result=FAIL path=herdr "), line)
+                self.assertIn("evidence incomplete", line)
 
     def test_visible_clear_refusal_fails_with_the_reply_the_user_saw(self):
-        report = self.saved(SAVED_PASS)
+        report = self.current_report()
         row = report["scenarios"][0]
         row.update(status="fail", reason="assertion: text !clear refused by the server: " + CLEAR_REFUSAL,
                    assertions=[], failure_attribution={
@@ -565,12 +523,12 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         row["marker_counts"] = {m: (0 if m.endswith(":AFTER_CLEAR]") else 1) for m in row["marker_counts"]}
         rc, line = self.judge_cli(report, driver_rc=1)
         self.assertEqual(rc, 1, line)
-        self.assertTrue(line.startswith("relay E-50 cell=claude-pipe result=FAIL path=herdr "), line)
+        self.assertTrue(line.startswith("relay E-50 cell=claude-herdr result=FAIL path=herdr "), line)
         self.assertIn(CLEAR_REFUSAL, line)
         self.assertIn("AFTER_CLEAR body withheld after !clear (0 deliveries)", line)
 
     def test_unreadable_or_mismatched_config_fails_the_verdict(self):
-        report = self.saved(SAVED_PASS)
+        report = self.current_report()
         self.config.write_text(self.config.read_text(encoding="utf-8").replace(
             f"id: '{SAVED_CHANNEL}'", "id: '100000000000000074'"), encoding="utf-8")
         self.config.rename(self.root / "mismatched.yaml")
@@ -578,28 +536,28 @@ class UserVisibleTurnVerdict(unittest.TestCase):
             if case == "mismatched":
                 (self.root / "mismatched.yaml").rename(self.config)
             elif case == "other agent only":
-                self.config.write_text("agents:\n  - id: adk-claude-tui-e2e\n"
+                self.config.write_text("agents:\n  - id: other-agent\n"
                                        f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n", encoding="utf-8")
             with self.subTest(config=case):
                 rc, line = self.judge_cli(report, driver_rc=0)
                 self.assertEqual(rc, 1, line)
-                self.assertTrue(line.startswith("relay E-50 cell=claude-pipe result=FAIL path=unreadable "), line)
+                self.assertTrue(line.startswith("relay E-50 cell=claude-herdr result=FAIL path=unreadable "), line)
                 self.assertIn("configured session host unreadable", line)
 
     def test_unbound_or_incomplete_reports_fail(self):
         def classify(report):
             return turn_smoke.classify(
-                report=report, scenario_id="E-50", cell="claude-pipe", channel_id=SAVED_CHANNEL,
-                run_id=self.saved(SAVED_PASS)["run_id"], driver_rc=0, log_counts={"cell_lines": 1},
-                markers=turn_smoke.expected_markers(SCENARIOS, "E-50", self.saved(SAVED_PASS)["run_id"]),
+                report=report, scenario_id="E-50", cell="claude-herdr", channel_id=SAVED_CHANNEL,
+                run_id=self.current_report()["run_id"], driver_rc=0, log_counts={"cell_lines": 1},
+                markers=turn_smoke.expected_markers(SCENARIOS, "E-50", self.current_report()["run_id"]),
             )["classification"]
 
-        self.assertEqual(classify(self.saved(SAVED_PASS)), "PASS")
+        self.assertEqual(classify(self.current_report()), "PASS")
         mutations = {
-            "report cell": lambda r: r.update(cell="codex-pipe"),
+            "report cell": lambda r: r.update(cell="codex-herdr"),
             "report channel": lambda r: r.update(channel_id="333"),
             "report run": lambda r: r.update(run_id="other"),
-            "row cell": lambda r: r["scenarios"][0].update(cell="codex-pipe"),
+            "row cell": lambda r: r["scenarios"][0].update(cell="codex-herdr"),
             "row channel": lambda r: r["scenarios"][0].update(channel_id="333"),
             "row run": lambda r: r["scenarios"][0].update(run_id="other"),
             "two rows": lambda r: r["scenarios"].append(copy.deepcopy(r["scenarios"][0])),
@@ -609,7 +567,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
             "dirty residue": lambda r: r["scenarios"][0].update(dirty_active_residue={"possible": True}),
         }
         for name, mutate in mutations.items():
-            report = self.saved(SAVED_PASS)
+            report = self.current_report()
             mutate(report)
             with self.subTest(mutation=name):
                 self.assertEqual(classify(report), "FAIL")
@@ -619,13 +577,13 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         def path_cli():
             output = io.StringIO()
             with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
-                rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-pipe",
+                rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
                                       "--channel-id", SAVED_CHANNEL])
             return rc, output.getvalue().strip()
 
         self.assertEqual(path_cli(), (0, "herdr"))
         self.write_config(herdr=False)
-        self.assertEqual(path_cli(), (0, "pipe"))
+        self.assertEqual(path_cli(), (2, ""))
         self.config.write_text("agents: []\n", encoding="utf-8")
         self.assertEqual(path_cli(), (2, ""))
         self.config.write_text("[", encoding="utf-8")
@@ -645,8 +603,8 @@ class UserVisibleTurnVerdict(unittest.TestCase):
                 self.assertEqual((rc, output.getvalue().strip()), expected)
 
 
-class StepTimings(unittest.TestCase):
-    def test_a_hung_read_shows_as_the_step_the_run_ended_in(self):
+class TransportEvidence(unittest.TestCase):
+    def test_a_hung_read_keeps_delivery_unobserved(self):
         # 11-01 19:26Z: the read after T1 hung 30 s; reads now retry until the step deadline.
         original = LiveShapedDiscord.fetch_messages
 
@@ -657,14 +615,13 @@ class StepTimings(unittest.TestCase):
             return original(client, channel_id, after_id=after_id, limit=limit)
 
         with patch.object(LiveShapedDiscord, "fetch_messages", hanging):
-            result = run_live_shaped("E-50", "claude-pipe")
+            result = run_live_shaped("E-50", "claude-herdr")
         self.assertIn("unobserved: fetch transport timeout", result["reason"])
-        self.assertEqual([row["step"] for row in result["step_timings"]],
-                         ["send_discord_prompt", "wait_for_discord_text"])
-        self.assertGreaterEqual(result["step_timings"][-1]["duration_s"], 30.0)
-        passed, detail = verdict(result, "E-50", "claude-pipe", "turns-clean.dcserver.log")
+        markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
+        self.assertEqual([result["marker_counts"][m] for m in markers], [0, None, None])
+        passed, detail = verdict(result, "E-50", "claude-herdr")
         self.assertFalse(passed)
-        self.assertRegex(detail, r"; steps: send_discord_prompt \d+\.\ds, wait_for_discord_text \d+\.\ds$")
+        self.assertIn("fetch transport timeout", detail)
 
 
 class CellResetTest(unittest.TestCase):
@@ -1005,11 +962,6 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         with patch.object(turn_smoke.cell_driver.discord.DiscordClient, "wait_for_message", return_value=(None, [])):
             with self.assertRaisesRegex(ValueError, "ack unavailable"):
                 self.reset()
-
-    def test_nonherdr_cells_have_no_reset_effects(self):
-        for cell in ("claude-pipe", "codex-pipe"):
-            self.reset(cell)
-        self.assertEqual(self.calls, [])
 
     def test_herdr_cell_without_mapping_never_sends_clear(self):
         self.config.write_text(self.config.read_text().split("session_hosts:")[0])
@@ -1360,9 +1312,7 @@ class SkipStreakTests(unittest.TestCase):
 
 class DriverIntegrationTests(unittest.TestCase):
     def collect(self, cell, behavior="deliver"):
-        if cell.endswith("-herdr"):
-            return HerdrTurnSmoke().collect(behavior, cell=cell)
-        return run_live_shaped("E-50" if cell.startswith("claude-") else "E-51", cell, after_clear=behavior)
+        return HerdrTurnSmoke().collect(behavior, cell=cell)
 
     def test_each_herdr_cell_evaluates_the_session_id_assertion(self):
         for cell in ("claude-herdr", "codex-herdr"):
@@ -1393,15 +1343,6 @@ class DriverIntegrationTests(unittest.TestCase):
                 self.assertEqual(result["status"], "fail")
                 self.assertIn(reason, result["reason"])
                 self.assertEqual(len({s["session_id"] for s in result["clear_provider_sessions"].values()}), 2)
-
-    def test_pipe_run_keeps_original_inputs_without_identity_reads(self):
-        with patch.object(LiveShapedDiscord, "session_evidence", side_effect=AssertionError("pipe identity read")):
-            result = self.collect("claude-pipe")
-        self.assertEqual(result["status"], "pass", result.get("reason"))
-        self.assertNotIn("clear_provider_sessions", result)
-        checks = [row for row in result["assertions"] if "post_scenario_cell_idle" not in row["spec"]]
-        self.assertEqual(len(checks), 8)
-
 
 if __name__ == "__main__":
     unittest.main()

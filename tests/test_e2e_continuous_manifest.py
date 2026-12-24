@@ -10,6 +10,7 @@ from unittest import mock
 
 import yaml
 
+from scripts.e2e.continuous.plan import rotation, step_occurrences
 from scripts.e2e.generate_continuous_catalog import build_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -133,6 +134,11 @@ class ContinuousManifestTests(unittest.TestCase):
             shutil.copyfile(path, target / path.name)
         self.plan = consistent_plan(MANIFEST, self.root)
 
+    def test_rotation_never_schedules_an_empty_cell_bundle(self):
+        for step in rotation(self.plan):
+            with self.subTest(step=step):
+                self.assertTrue(step_occurrences(self.plan, *step))
+
     def test_manifest_matches_live_yaml_inventory(self):
         validate(self.plan, self.root)
 
@@ -251,7 +257,7 @@ class ContinuousManifestTests(unittest.TestCase):
             validate(plan, self.root)
         plan = copy.deepcopy(self.plan)
         plan['bundles']['P']['occurrences'][0].update(
-            scenario='E-24', provider='claude', host='pipe', cell='claude-pipe')
+            scenario='E-24', provider='claude', host='herdr', cell='claude-herdr')
         with self.assertRaises(ValueError):
             validate(plan, self.root)
 

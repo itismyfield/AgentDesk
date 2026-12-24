@@ -742,7 +742,6 @@ mod tests {
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write(root, self.KICKOFF, "fn drain() { gate(card); }\n")
-            write(root, ratchet.CONTROLLER_PATH, "")
             self._write_baseline_cli(root, "a" * 40)
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(ratchet.main(["--check"], repo_root=root), 0)
@@ -759,38 +758,6 @@ mod tests {
             f"discord_message_delete: UNLISTED call site in {self.KICKOFF} (1x)",
             stderr.getvalue(),
         )
-
-    def test_controller_detach_by_message_fails_whatever_the_baseline(self) -> None:
-        controller = ratchet.CONTROLLER_PATH
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            write(
-                root,
-                controller,
-                "pub fn detach_by_message(&self) {}\n// .detach_by_message( is gated\n",
-            )
-            self._write_baseline_cli(root, "a" * 40)
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(ratchet.main(["--check"], repo_root=root), 0)
-            write(root, controller, "fn teardown(c: &C) { c.detach_by_message(channel, card); }\n")
-            self._write_baseline_cli(root, "b" * 40)
-            stderr = io.StringIO()
-            with redirect_stderr(stderr):
-                result = ratchet.main(["--check"], repo_root=root)
-        self.assertEqual(result, 1)
-        self.assertIn(f"{controller} calls .detach_by_message( 1x", stderr.getvalue())
-
-
-    def test_missing_controller_file_fails_the_check(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            write(root, "src/services/discord/placeholder_controller/mod.rs", "c.detach_by_message(a, b);\n")
-            self._write_baseline_cli(root, "a" * 40)
-            stderr = io.StringIO()
-            with redirect_stderr(stderr):
-                result = ratchet.main(["--check"], repo_root=root)
-        self.assertEqual(result, 1)
-        self.assertIn(f"{ratchet.CONTROLLER_PATH} is missing", stderr.getvalue())
 
 
 class ManagedTmuxKillTests(unittest.TestCase):
@@ -848,7 +815,6 @@ class ManagedTmuxKillTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rel = "src/services/probe.rs"
-            write(root, ratchet.CONTROLLER_PATH, "")
             write(root, rel, "fn clean() {}\n")
             git = mock.Mock(stdout="a" * 40 + "\n")
             with mock.patch.object(ratchet.subprocess, "run", return_value=git):
@@ -895,9 +861,6 @@ class TmuxBoundaryTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(ratchet.main(["--write-baseline"], repo_root=root), 0)
 
-    def tree(self, root: Path) -> None:
-        write(root, ratchet.CONTROLLER_PATH, "")
-
     def test_tmux_census_reports_production_observations_at_source_coordinates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -938,7 +901,6 @@ class TmuxBoundaryTests(unittest.TestCase):
         for category, body in self.CASES.items():
             with self.subTest(category=category), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                self.tree(root)
                 rel = "src/services/probe.rs"
                 write(root, rel, body)
                 self.repin(root)
@@ -958,7 +920,7 @@ class TmuxBoundaryTests(unittest.TestCase):
     def test_review_has_session_fixture_fails_the_actual_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.tree(root)
+            write(root, "src/lib.rs", "")
             self.repin(root)
             write(root, "src/new_probe.rs", 'fn inspect() { crate::services::platform::tmux::has_session("AgentDesk-probe"); }')
             rc, stderr = self.check(root)
@@ -974,7 +936,7 @@ class TmuxBoundaryTests(unittest.TestCase):
         for body in bodies:
             with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                self.tree(root)
+                write(root, "src/lib.rs", "")
                 self.repin(root)
                 self.assertEqual(self.check(root), (0, ""))
                 write(root, "src/reintroduced_stop.rs", body)
@@ -1017,7 +979,6 @@ class TmuxBoundaryTests(unittest.TestCase):
     def test_scoped_refresh_preserves_every_other_baseline_category(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.tree(root)
             write(root, "src/services/probe.rs", "cancel.store(true, Ordering::Release);")
             self.repin(root)
             path = root / ratchet.BASELINE_PATH

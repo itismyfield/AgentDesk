@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/stream_json_cli/codec.rs src/services/stream_json_cli/dialects/agy.rs src/services/stream_json_cli/runner.rs -->
 <!-- doc-path-refs: removed kanban.rs src/server/routes/kanban.rs -->
 # #8339 antigravity 채널을 중계 + `agy acp`로 옮기는 설계
 <!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/host_recovery_guard.rs src/services/discord/inflight/model.rs -->
@@ -130,7 +131,7 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 | 인증 iMessage | 적용 | 실행 중에도 원본·작성자·목적지가 맞으면 합류를 제안한다. Held는 미확인, Queue는 대기 경로다. `src/services/discord/health/turn_deliver/prepared.rs:191`, `src/services/discord/health/turn_deliver/prepared.rs:206` |
 | catch-up·큐 복원·재시작 | 원 입력 유지 | 기존 영수증·합류 기록과 원장을 확인한다. 사람 플래그 유무로 실행기를 바꾸지 않는다. `src/services/discord/health/headless_turn.rs:289`, `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:146` |
 | `DISPATCH:` | 적용 | #7651부터 ACP로 실행한다. 독립 작업이라 실행 중인 턴에 합류하지 않고 대기열에서 자기 차례를 기다린다. `src/services/agy_acp/plan.rs:51` |
-| 온보딩 독립 호출 | 제외 | provider_exec의 단발 실행이다. `src/services/onboarding/provider.rs:163`, `src/services/provider_exec.rs:89` |
+| 온보딩 독립 호출 | 제외 | provider_exec의 단발 실행이다. `src/services/onboarding/provider.rs:163`, `src/services/provider_exec.rs`의 `execute_simple_blocking_inner` |
 | E2E 독립 호출 | 제외 | 시험 준비·독립 검사에 한한다. 채널로 보낸 시험 대화는 위의 발신자 행을 따른다. `scripts/e2e/agy_cell/scenario.py:159`, `scripts/e2e/agy_cell/E-65.yaml:5` |
 
 ### 4.3 환경·실패 경로 검증 시나리오
@@ -142,7 +143,7 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 | endpoint·writer 부재 | 채널 실행을 보류하거나 거부한다. `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:86` | endpoint 없는 채널의 입력이 시작 전에 거부되는지 확인한다. |
 | CLI 링크 | 해석된 실행 경로가 없으면 준비에 실패한다. `src/services/agy_acp/mod.rs:111` | 유효한 링크와 끊긴 링크에서 시작 결과를 비교한다. |
 | 프로세스 수명 | 살아 있는 중계는 재부착하고 종료가 확인되면 남은 기록을 정산한다. `src/services/agy_acp/relay/recorded_turn.rs:586` | 서버만 재시작한 경우와 중계까지 종료된 경우에 원본별 전송·게시 횟수를 확인한다. |
-| 대상 밖 턴 | 독립 호출은 채널 ACP 합류를 시도하지 않는다. `src/services/provider_exec.rs:89` | 같은 provider의 채널 대화와 온보딩·시험 독립 호출을 구분한다. |
+| 대상 밖 턴 | 독립 호출은 채널 ACP 합류를 시도하지 않는다. `src/services/provider_exec.rs`의 `execute_simple_blocking_inner` | 같은 provider의 채널 대화와 온보딩·시험 독립 호출을 구분한다. |
 
 ## 5. 상태 차트 규칙(r2c-2 §7)
 
@@ -298,7 +299,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 4 | `…/provider_dispatch/stream_json_turn.rs:51-122` | Discord·iMessage 원본 자격 | 보강(사람 작성 플래그) |
 | 5 | `…/provider_dispatch/stream_json_turn.rs:181-194,196-211` | 스풀 예약, `-p` 실행 | **분기**(`acp_selected` → `agy_acp::run_turn`) |
 | 6 | `…/provider_dispatch.rs:305-317,531-533` | iMessage 턴 경로 고정, StreamJsonCli 분기 | 유지 |
-| 7 | `src/services/stream_json_cli/dialects/agy.rs:18-122`, `runner.rs:59-240`, `codec.rs:115-360` | `-p` argv, spawn, 취소, 코덱 | 유지(지금 경로) |
+| 7 | `src/services/stream_json_cli/dialects/agy.rs`, `src/services/stream_json_cli/runner.rs`, `src/services/stream_json_cli/codec.rs` (삭제됨, #8339) | `-p` argv, spawn, 취소, 코덱 | 삭제했다. ACP 요청 경계는 `src/services/agy_acp/request.rs`가 맡는다 |
 | 8 | `src/services/stream_json_cli/runner/agy_recording.rs` (삭제됨, #8339), `src/services/tui_o/store/agy_spool.rs`의 `AgySpool` | 스풀 기록 규약 | 삭제했다. ACP 출력은 `agy-delivery` journal에 쓰고, `agy_spool.rs`에는 `ImessageSource`와 `AgyTarget`만 남는다 |
 | 9 | `src/services/tui_o/store/agy_spool/replay.rs` (삭제됨, #8339), `src/services/tui_o/writer/host/agy_host.rs` (삭제됨, #8339), `src/services/tui_o/writer/agy_delivery/mod.rs:87,98`, `src/services/discord/outbound/o_writer_io/agy.rs:20-93`, `src/services/tui_o/channel_policy/agy.rs:40-66` | 스풀 재생, writer, 전달 | 스풀 재생은 삭제했다. writer와 전달은 유지 |
 | 10 | `src/services/discord/runtime_bootstrap/queued_recovery/agy_shadow.rs` (삭제됨, #8339), `…/runtime_bootstrap/o_writer_host.rs:549` | 부팅 shadow, writer host | 부팅 shadow는 삭제했다. writer host는 유지 |
@@ -312,7 +313,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 18 | `src/services/discord/commands/model_picker.rs` (`cmd_model`), `src/services/discord/model_catalog.rs` (`model_hint`) | 모델 | **보강**(세션 `configOptions`) |
 | 19 | `src/services/discord/turn_bridge/stream_loop/content_arms.rs:339-357`, `…/turn_bridge/response_delivery.rs:116-127`, `src/services/discord/inflight/store.rs:497`, `…/turn_bridge/stream_tick/runtime.rs:222` | #8160 | 유지(9절) |
 | 20 | `src/db/turns.rs:246-285`(`consumed_origin_ids`) | 한 턴이 여러 원본을 소비한 영수증 | 유지. steering 입력의 원본을 여기 더한다 |
-| 21 | `src/services/routines/agent_executor/launch.rs:6-72`, `src/services/provider_exec.rs:102-121`, `src/config/test_instance/agy_cell.rs:42-124`, `scripts/e2e/agy_cell/E-65.yaml` | 루틴, 단순 실행, E2E 셀 | 유지(12절) |
+| 21 | `src/services/routines/agent_executor/launch.rs:6-72`, `src/services/provider_exec.rs`의 `execute_simple_blocking_inner`, `src/config/test_instance/agy_cell.rs:42-124`, `scripts/e2e/agy_cell/E-65.yaml` | 루틴, 단순 실행, E2E 셀 | 유지(12절) |
 | 22 | `src/services/discord/turn_stop/interrupt_policy.rs`(삭제됨), `src/services/provider/registry.rs` (`resolve_kind_runtime_path`), `src/services/provider_auth_profile.rs:212,308` | 옛 프로세스 중단 경로, 바이너리, 인증 overlay | 옛 경로는 삭제됐다. 바이너리 해석과 ACP 자식의 인증 overlay는 유지한다 |
 
 ### 4. 입구 변환 경계
@@ -333,7 +334,7 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 | `usage_update` | `StatusUpdate`(알려진 필드) | 없음 | [U2] |
 | `session/request_permission` | 없음 | 없음 | 정책으로 답한다(10절) |
 | `fs/*`·`terminal/*` 요청 | 없음 | 없음 | capability를 false로 알리고, 요청이 오면 -32601로 답한다 |
-| 턴의 **마지막** 열린 prompt 응답 `end_turn` | `Done{누적 글}` | `done` | 누적 글이 비면 실패다(`codec.rs:429`와 같은 규칙) |
+| 턴의 **마지막** 열린 prompt 응답 `end_turn` | `Done{누적 글}` | `done` | 누적 글이 비면 실패다(삭제된 `-p` 코덱과 같은 규칙) |
 | steering된 앞 prompt의 `end_turn` | 없음(턴 계속) | 없음 | 6.2절 |
 | 턴 토큰이 취소된 턴의 종료(`cancelled` 응답, 강제 종료, 취소 기한 포함) | 없음(추가 terminal 메시지 0) | `fail(Cancelled)` | `-p` runner와 같다: 취소를 보면 메시지 없이 끝나고(`runner.rs:172-176,240-241`) 스풀만 `Cancelled`로 닫는다(`runner.rs:80-82`). 취소 표시와 정산은 turn_bridge의 기존 취소 경로가 맡는다(`stream_loop.rs:222-225`) |
 | 토큰 취소 없이 agy가 스스로 낸 `cancelled` | `Error` | `fail(Cancelled)` | 그대로 |
@@ -608,8 +609,8 @@ T3 기준 의미는 다음과 같다(`adapter.ts:566-571`). agy는 실행 중 �
 > **[상태]** 대체됨 → 4.2절. 루틴·봇이 보낸 채널 대화도 ACP다. 독립 호출만 제외한다.
 
 - 파이프라인 리뷰는 더 이상 agy를 쓰지 않는다. 프로필 질문 루틴은 Gemini API 키 모드로 옮겼다. consumer 로그인으로 도는 자동 agy는 없다(코디 델타 11-23).
-- 코드 경로(루틴 `agent_executor/launch.rs`, `provider_exec.rs:102`, dispatch, 봇 입력, 위임 작업 입력)는 바꾸지 않는다. ACP 자격이 없으므로 지금 경로를 지나간다.
-- 남은 시스템 입력이 antigravity 채널로 들어오면 그 채널의 인증으로 `-p`가 돈다(위임 handoff, dispatch, 봇 입력). 이것을 consumer 로그인에서 막을지는 후속 **F1**로 둔다. F1 후보는 두 가지다. 하나는 antigravity 대상 시스템 입력을 거절하고 안내하는 것, 다른 하나는 API 키 프로필로 돌리는 것이다.
+- 코드 경로(루틴 `agent_executor/launch.rs`, `provider_exec.rs`, dispatch, 봇 입력, 위임 작업 입력)에는 ACP 자격이 없다. `-p` 실행기를 지웠으므로 단발 실행은 오류를 돌려주고, ACP에 등록하지 않은 채널의 턴은 등록 안내와 함께 거절한다.
+- 시스템 입력(위임 handoff, dispatch, 봇 입력)도 ACP에 등록하지 않은 antigravity 채널에서는 거절한다. 등록된 채널의 시스템 입력을 consumer 로그인에서 막을지는 후속 **F1**로 둔다. F1 후보는 두 가지다. 하나는 antigravity 대상 시스템 입력을 거절하고 안내하는 것, 다른 하나는 API 키 프로필로 돌리는 것이다.
 - #8297의 헤드리스 셀(O3~O5)은 보류 중이다. agy E2E는 ACP 경로를 기준으로 다시 정한다. ① 시험 instance에서 가짜 ACP 에이전트(스크립트 stdio)로 짧은 답, 긴 답, steering, `!stop`, 재시작 뒤 이어 말하기를 시험한다. ② 실제 agy 확인은 사람이 시험 채널에서 한다. 봇 입력으로 실제 agy를 모는 셀은 만들지 않는다.
 
 ### 13. 공식 SDK와 직접 구현

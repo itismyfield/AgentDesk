@@ -1,5 +1,7 @@
 # 사용자 결과를 확인하는 시험 기반 통합 설계
 
+<!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs -->
+
 설계 기준: `4e0db0cccd59169a09f25fe162d8cc1b2755e96e` (2026-11-12).
 개정: **r2: 리뷰 CLEAN P2 11 이관·새 방향 단일 호스트 flock 임대·root credential**.
 설계 리뷰는 CLEAN으로 종료됐다. 아래 P2 계약은 각 구현 조각의 RED·수용 시험으로 이관하며 설계 재리뷰 라운드를 열지 않는다.

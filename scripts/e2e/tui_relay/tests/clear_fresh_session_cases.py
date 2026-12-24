@@ -174,7 +174,7 @@ class AfterClearCaptureTests(unittest.TestCase):
         self.assertEqual([s["capture_provider_session"]["label"] for s in planned["steps"]
                           if clear_fresh_session.owns(s)], ["before_clear", "after_clear"])
         self.assertEqual([next(iter(s)) for s in planned["assertions"][-5:]], ops)
-        self.assertEqual(clear_fresh_session.plan(scenario, cell="codex-pipe"), scenario)
+        self.assertEqual(clear_fresh_session.plan(scenario, cell="claude-herdr"), scenario)
 
     def test_codex_first_prompt_reads_rollout_user_input(self):
         path = self.transcript_root("CODEX_HOME") / "sessions/2026/12/18" / f"rollout-test-{NEW}.jsonl"
@@ -261,8 +261,8 @@ class ScenarioPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "one text !clear"):
             clear_fresh_session.plan(self.scenario, cell="claude-herdr")
 
-    def test_pipe_plan_is_unchanged(self):
-        self.assertEqual(clear_fresh_session.plan(self.scenario, cell="claude-pipe"), self.scenario)
+    def test_codex_herdr_plan_is_unchanged(self):
+        self.assertEqual(clear_fresh_session.plan(self.scenario, cell="codex-herdr"), self.scenario)
 
     def test_secret_outside_t1_or_unrestored_is_rejected_before_any_execution(self):
         profile = self.scenario["fresh_session_after_clear"]

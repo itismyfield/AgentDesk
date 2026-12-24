@@ -68,7 +68,6 @@ rules. The age-only configuration broke `NoMisjudge`, and the original configura
 | `history.rs:131,140` | V1 readers over a V2 file (`unscoped_store`, `append_store`) — match by path and file id |
 | `history.rs:169` | `keyless::update`: non-scoped V1 writer (blocking transaction, prunes) |
 | `history.rs:330-356` | `known()`: class-hash match over every kept frame (`compat::known_v2`) |
-| `v2/reader.rs` `screen_frames`, `screen.rs:63` | screen frames: live and queue-retained entries only |
 | `v2.rs:259-357` | `locked()`: blocking writer transaction; prune hook and confirmed-stamp record |
 | [native_control (묶음 A 기록 L427–470)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/tui_input/human_frame/history/v2/native_control.rs#L427-L470) | non-blocking control transactions (no prune); confirmed-stamp skip of directory flush |
 | `v2/native.rs:218-270` | `boot_records`: open settlements only |

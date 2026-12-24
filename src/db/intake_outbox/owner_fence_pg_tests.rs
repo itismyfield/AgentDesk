@@ -494,16 +494,9 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
 }
 
 #[tokio::test]
-async fn owner_fence_capacity_and_replay_projection_pg() {
+async fn owner_fence_replay_projection_pg() {
     let pg = TestPostgresDb::create().await;
     let pool = pg.connect_and_migrate().await;
-    sqlx::query(
-        "INSERT INTO worker_nodes (instance_id, capabilities)
-        VALUES ('fence-worker', '{\"execution_capacity\":{\"version\":1,\"slots\":1}}')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
     let normal = seed(&pool, "normal-done", "spawned", true).await;
     sqlx::query(
         "UPDATE intake_outbox SET replay_disposition='started_unclassified',
@@ -516,9 +509,7 @@ async fn owner_fence_capacity_and_replay_projection_pg() {
     .await
     .unwrap();
     let before = snapshot(&pool, normal).await;
-    assert_eq!(occupancy(&pool).await, 1);
     assert!(mark_done(&pool, normal, "token").await.unwrap());
-    assert_eq!(occupancy(&pool).await, 0);
     let after = snapshot(&pool, normal).await;
     for column in [
         "replay_episode_nonce",
@@ -529,45 +520,17 @@ async fn owner_fence_capacity_and_replay_projection_pg() {
         assert_eq!(after[column], before[column]);
     }
     for (channel, state, action) in [
-        ("capacity-done", "spawned", 3),
-        ("capacity-rearm", "claimed", 7),
+        ("fenced-done", "spawned", 3),
+        ("fenced-rearm", "claimed", 7),
     ] {
         let id = seed(&pool, channel, state, true).await;
         move_owner(&pool, channel, "successor").await;
         let before = snapshot(&pool, id).await;
         assert!(!write(&pool, id, action).await.unwrap());
         assert_eq!(snapshot(&pool, id).await, before);
-        assert_eq!(occupancy(&pool).await, 1);
-        let error = sqlx::query(
-            "INSERT INTO intake_outbox
-            (target_instance_id, forwarded_by_instance_id, channel_id, user_msg_id,
-             request_owner_id, user_text, turn_kind, agent_id, provider)
-            VALUES ('fence-worker', 'leader', 'other-channel', 'other-message', '100', 'hello',
-                    'standard', 'fence-agent', 'claude')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap_err();
-        assert_eq!(
-            error.as_database_error().unwrap().constraint(),
-            Some("node_execution_capacity_available")
-        );
-        sqlx::query("UPDATE intake_outbox SET status='unknown' WHERE id=$1")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
     }
     pool.close().await;
     pg.drop().await;
-}
-
-#[cfg(test)]
-async fn occupancy(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM node_execution_occupancy('fence-worker')")
-        .fetch_one(pool)
-        .await
-        .unwrap()
 }
 
 #[tokio::test]

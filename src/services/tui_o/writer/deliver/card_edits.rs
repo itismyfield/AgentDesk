@@ -12,13 +12,17 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         key: &crate::services::tui_o::shadow::UnitKey,
         edit: &super::super::tool_cards::edits::Edit,
     ) -> bool {
-        if matches!(
-            self.store.ledger().excluded(key),
-            Some(STALE_BACKLOG | OUTPUT_EXPIRED)
-        ) {
+        let ledger = self.store.ledger();
+        let post_abandoned = ledger.latest_piece(key, 0).is_some_and(|(_, piece)| {
+            matches!(
+                piece.outcome,
+                Some(PieceOutcome::Unresolved(_) | PieceOutcome::NotSent)
+            )
+        });
+        if post_abandoned || matches!(ledger.excluded(key), Some(STALE_BACKLOG | OUTPUT_EXPIRED)) {
             return true;
         }
-        let Some(target) = self.store.ledger().tool_card_message(key) else {
+        let Some(target) = ledger.tool_card_message(key) else {
             return false;
         };
         if !self.edit_posted(target, edit.contents(), None).await {

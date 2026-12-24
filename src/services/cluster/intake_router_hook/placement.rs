@@ -2,9 +2,7 @@ use super::*;
 use crate::services::cluster::intake_routing::{
     IntakeRouteTarget, LocalRouteReason, candidates_from_worker_nodes_json, pick_intake_target,
 };
-use crate::services::cluster::{
-    attachment_transfer, execution_capacity, intake_routing, readiness,
-};
+use crate::services::cluster::{attachment_transfer, intake_routing, readiness};
 
 fn preferred_label_dependency_fallback(detail: String) -> IntakeRouterDecision {
     IntakeRouterDecision::RanLocal {
@@ -17,9 +15,7 @@ pub(super) async fn route_by_preference(
     ctx: &Placement<'_>,
     requirements: &ExecutionRequirements,
     preferred_node: Option<&str>,
-    excluded: &[String],
 ) -> Resolution {
-    let capacity_aware = preferred_node.is_some() || execution_capacity::automatic_enabled();
     let (agent_id, _agent_provider, preferred_labels) = match ctx.agent(pool).await {
         Ok(Some((agent_id, provider, labels))) => (agent_id, provider, labels),
         Ok(None) => {
@@ -46,7 +42,7 @@ pub(super) async fn route_by_preference(
         }
     };
 
-    if preferred_labels.is_empty() && requirements.is_empty() && !capacity_aware {
+    if preferred_labels.is_empty() && requirements.is_empty() && preferred_node.is_none() {
         return Err(apply_observe_mode(
             ctx.mode,
             IntakeRouterDecision::RanLocal {
@@ -57,11 +53,11 @@ pub(super) async fn route_by_preference(
 
     let auth_profile = readiness::expected_auth_profile(ctx.provider, ctx.channel_id, &agent_id);
     let mut waiting_for_first_evidence = false;
-    let mut candidates = match ctx.nodes(pool).await {
+    let candidates = match ctx.nodes(pool).await {
         Ok(mut nodes) => {
-            if capacity_aware {
-                execution_capacity::rank(&mut nodes, preferred_node);
-            }
+            nodes.retain(|node| {
+                preferred_node.is_none() || node["instance_id"].as_str() == preferred_node
+            });
             nodes.retain(|node| {
                 if !crate::services::cluster::node_registry::node_supports_intake_request(
                     node,
@@ -89,7 +85,7 @@ pub(super) async fn route_by_preference(
             candidates_from_worker_nodes_json(&nodes)
         }
         Err(error) => {
-            if !requirements.is_empty() || capacity_aware {
+            if !requirements.is_empty() || preferred_node.is_some() {
                 return Err(required_block(error));
             }
             return Err(apply_observe_mode(
@@ -99,15 +95,9 @@ pub(super) async fn route_by_preference(
         }
     };
 
-    candidates.retain(|c| !excluded.contains(&c.instance_id));
     let (selection, evidence) = if let Some(primary) = preferred_node {
-        intake_routing::pick_preferred_node_target(
-            &candidates,
-            primary,
-            &preferred_labels,
-            ctx.leader_instance_id,
-        )
-    } else if requirements.is_empty() && !capacity_aware {
+        intake_routing::pick_preferred_node_target(&candidates, primary, ctx.leader_instance_id)
+    } else if requirements.is_empty() {
         pick_intake_target(&candidates, &preferred_labels, ctx.leader_instance_id)
     } else {
         intake_routing::pick_required_intake_target(
@@ -121,12 +111,11 @@ pub(super) async fn route_by_preference(
         evidence,
         &preferred_labels,
         !requirements.is_empty(),
-        capacity_aware,
     );
     let target = match selection {
         IntakeRouteTarget::Worker { instance_id } => instance_id,
         IntakeRouteTarget::Local { reason } => {
-            if (!requirements.is_empty() || capacity_aware)
+            if (!requirements.is_empty() || preferred_node.is_some())
                 && reason == LocalRouteReason::NoEligibleWorker
             {
                 if waiting_for_first_evidence {
@@ -134,7 +123,10 @@ pub(super) async fn route_by_preference(
                         reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead),
                     });
                 }
-                return Err(required_block("no ready runner has capacity and satisfies the execution requirements; retry when capacity is available".into()));
+                return Err(required_block(
+                    "no ready runner satisfies the execution requirements; retry when one is ready"
+                        .into(),
+                ));
             }
             let reason = match reason {
                 LocalRouteReason::NoEligibleWorker => RanLocalReason::NoEligibleWorker,
@@ -159,7 +151,7 @@ pub(super) async fn route_by_preference(
         ));
     }
 
-    let labels = if requirements.is_empty() && !capacity_aware {
+    let labels = if requirements.is_empty() && preferred_node.is_none() {
         preferred_labels
     } else {
         vec![]

@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/stream_json_cli/codec.rs src/services/stream_json_cli/dialects/agy.rs src/services/stream_json_cli/mod.rs src/services/stream_json_cli/request.rs src/services/stream_json_cli/runner.rs -->
 # #8274 Antigravity 채널의 tui_o 출력 설계
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/store.rs src/services/discord/turn_bridge/completion_postlude.rs src/services/discord/turn_bridge/finalize_epilogue.rs -->

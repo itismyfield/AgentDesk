@@ -35,25 +35,6 @@ pub(in super::super) fn known(path: &Path, hashes: &[String]) -> Option<bool> {
     .flatten()
 }
 
-pub(in super::super) fn screen_frames(path: &Path) -> Option<Vec<(String, String)>> {
-    view(path, |state| {
-        let state = state?;
-        let retained = (state.passive.iter())
-            .filter(|p| p.state == "retained")
-            .filter_map(|p| p.entry.as_ref());
-        let entries = state.live.iter().map(|b| &b.entry).chain(retained);
-        Some(
-            entries
-                .filter(|e| e.provider == "claude" && e.events.is_empty())
-                .filter(|e| !e.screen_prefix.is_empty())
-                .map(|e| (e.session.clone(), e.screen_prefix.clone()))
-                .collect(),
-        )
-    })
-    .ok()
-    .flatten()
-}
-
 pub(in super::super) fn unscoped_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
     owned_store(path, false, |_| true, || {})
 }

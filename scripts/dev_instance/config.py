@@ -402,7 +402,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     herdr_channels = channels if recorded_acp or herdr_claude else channels[1:] if herdr_codex else []
     database_name = "adktest_" + instance_id.replace("-", "")
     api_url = f"http://127.0.0.1:{api_port}"
-    capacity = features["capacity_aware"]
     herdr = declared_hosts(root, instance_id)["herdr"]
     agents = []
     bots = {}
@@ -463,17 +462,15 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "pool_max": 4, "foreground_reserve": 1,
         },
         "cluster": {
-            "enabled": capacity,
+            "enabled": True,
             "instance_id": instance_id + "-standby" if standby else instance_id,
             "role": "hub", "runtime_profile": "full",
-            "execution_slots": 1 if capacity else None,
             "api_base_url": api_url,
             "gateway_preferred_instance_id": instance_id,
             "nodes": {}, "labels": [],
             "intake_routing": {
-                "enabled": capacity,
+                "enabled": True,
                 "mode": features["env"]["ADK_INTAKE_ROUTING_MODE"],
-                "capacity_aware": capacity,
                 "owner_authority_channel_ids": channels,
                 "input_fallback_enabled": False,
                 "input_fallback_pilot_channel_ids": [],

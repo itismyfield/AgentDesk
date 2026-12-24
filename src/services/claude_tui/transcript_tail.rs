@@ -115,121 +115,6 @@ pub fn claude_project_dir_candidates_for_cwd(
     Ok(project_dirs)
 }
 
-/// #2843: find the newest top-level Claude transcript (`<uuid>.jsonl`) under the
-/// Claude project directory for `cwd` that was modified at/after
-/// `modified_since`. The direct-TUI idle relay uses this to converge on the
-/// SAME transcript a Discord-originated turn writes, even when the stored
-/// runtime binding points at a stale/older transcript path (e.g. after a
-/// redeploy rotated the Claude session_id, or when the binding never learned
-/// the active transcript). Mirrors the codex-side `latest_rollout_for_cwd_since`.
-///
-/// `modified_since` discriminates against transcripts that predate this tmux
-/// session (pass the session's launch-script mtime): a transcript older than the
-/// session launch belongs to a prior session and must not be adopted. Pass
-/// `UNIX_EPOCH` to disable the filter. NOTE: this does not fully disambiguate
-/// two *concurrently active* Claude TUI sessions sharing one cwd — that needs a
-/// per-session transcript identity tracked at handoff, which the binding does
-/// not yet carry (session_id is registered as None by the Discord turn).
-/// Returns `None` when no project directory or no qualifying transcript exists.
-/// Headless SDK transcripts, and files whose entrypoint cannot be read, are never candidates.
-pub fn latest_claude_transcript_for_cwd(
-    cwd: &Path,
-    modified_since: std::time::SystemTime,
-    claude_home: Option<&Path>,
-    exclude: &std::collections::HashSet<PathBuf>,
-) -> Option<PathBuf> {
-    claude_transcript_files_for_cwd_since(cwd, modified_since, claude_home, exclude)
-        .into_iter()
-        .find(|path| claude_transcript_may_be_tui(path))
-}
-
-/// #3212 (codex P1): like [`latest_claude_transcript_for_cwd`] but returns ALL
-/// qualifying `<uuid>.jsonl` transcripts under the cwd's Claude project dir(s),
-/// newest mtime first, instead of only the single newest. The follow-up
-/// readiness resolver needs the full candidate set so it can apply an
-/// *ambiguity guard*: when more than one same-cwd transcript qualifies (two
-/// concurrent same-cwd sessions) and there is no stronger per-session identity,
-/// picking the newest mtime is exactly the false-ready / false-busy bug — the
-/// caller refuses to guess. A single candidate is unambiguous and safe to adopt.
-///
-/// `modified_since` floors the result to transcripts at/after this session's
-/// launch (pass `UNIX_EPOCH` to disable); `exclude` drops transcripts already
-/// claimed by OTHER live sessions' bindings. Headless SDK and undetermined transcripts are dropped.
-pub fn claude_transcripts_for_cwd_since(
-    cwd: &Path,
-    modified_since: std::time::SystemTime,
-    claude_home: Option<&Path>,
-    exclude: &std::collections::HashSet<PathBuf>,
-) -> Vec<PathBuf> {
-    let mut found =
-        claude_transcript_files_for_cwd_since(cwd, modified_since, claude_home, exclude);
-    found.retain(|path| claude_transcript_may_be_tui(path));
-    found
-}
-
-/// Every qualifying `<uuid>.jsonl`, newest first, before the headless SDK filter.
-fn claude_transcript_files_for_cwd_since(
-    cwd: &Path,
-    modified_since: std::time::SystemTime,
-    claude_home: Option<&Path>,
-    exclude: &std::collections::HashSet<PathBuf>,
-) -> Vec<PathBuf> {
-    let Ok(project_dirs) = claude_project_dir_candidates_for_cwd(cwd, claude_home) else {
-        return Vec::new();
-    };
-    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    for project_dir in project_dirs {
-        let Ok(entries) = std::fs::read_dir(&project_dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if crate::config::test_instance::environment::validate_claude_project_path(&path)
-                .is_err()
-            {
-                continue;
-            }
-            // #2843 multi-session fix: skip transcripts already claimed by a
-            // *different* live session's binding. Without this, concurrent
-            // Claude TUI sessions sharing one cwd all collapse onto the single
-            // project-newest transcript, thrashing bindings and losing relay
-            // output. Caller passes the other sessions' bound paths.
-            if exclude.contains(&path) {
-                continue;
-            }
-            // Top-level `<uuid>.jsonl` only — Claude writes one transcript per
-            // session id at the project-dir root.
-            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let is_uuid_stem = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .is_some_and(|stem| uuid::Uuid::parse_str(stem).is_ok());
-            if !is_uuid_stem {
-                continue;
-            }
-            let Some(modified) = entry.metadata().and_then(|meta| meta.modified()).ok() else {
-                continue;
-            };
-            if modified < modified_since {
-                continue;
-            }
-            // Canonical project-dir candidates can overlap (canonicalized vs
-            // raw cwd encode to the same dir); de-dup identical paths so a
-            // single physical transcript never inflates the candidate count and
-            // trips the ambiguity guard.
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-            found.push((modified, path));
-        }
-    }
-    found.sort_by(|(a, _), (b, _)| b.cmp(a));
-    found.into_iter().map(|(_, path)| path).collect()
-}
-
 /// Prefix bytes read to find a transcript's recorded entrypoint; SDK prompts can precede it.
 const CLAUDE_ENTRYPOINT_PROBE_BYTES: u64 = 1024 * 1024;
 
@@ -400,14 +285,6 @@ pub fn find_last_complete_line<T>(
     Ok(None)
 }
 
-/// A TUI candidate records an interactive entrypoint or none yet; SDK and undetermined files are not.
-fn claude_transcript_may_be_tui(path: &Path) -> bool {
-    matches!(
-        claude_transcript_entrypoint(path),
-        ClaudeTranscriptEntrypoint::Interactive | ClaudeTranscriptEntrypoint::NotYetRecorded
-    )
-}
-
 pub fn claude_transcript_line_timestamp(value: &serde_json::Value) -> Option<DateTime<Utc>> {
     let raw = value.get("timestamp")?.as_str()?;
     DateTime::parse_from_rfc3339(raw)
@@ -532,71 +409,6 @@ mod tests {
         let error = claude_transcript_path(dir.path(), "not-a-uuid", None).unwrap_err();
 
         assert_eq!(error, "invalid Claude session_id UUID");
-    }
-
-    #[test]
-    fn latest_claude_transcript_for_cwd_picks_newest_uuid_jsonl() {
-        let cwd = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let project = claude_project_dir_for_cwd(cwd.path(), Some(home.path())).unwrap();
-        std::fs::create_dir_all(&project).unwrap();
-        let older = project.join("11111111-1111-4111-8111-111111111111.jsonl");
-        let newer = project.join("22222222-2222-4222-8222-222222222222.jsonl");
-        let sdk = project.join("33333333-3333-4333-8333-333333333333.jsonl");
-        let beyond = project.join("44444444-4444-4444-8444-444444444444.jsonl");
-        let unreadable = project.join("55555555-5555-4555-8555-555555555555.jsonl");
-        std::fs::write(
-            &older,
-            "{\"type\":\"mode\"}\n{\"type\":\"user\",\"entrypoint\":\"cli\"}\n",
-        )
-        .unwrap();
-        std::fs::write(&newer, "{\"type\":\"file-history-snapshot\"}\n").unwrap();
-        for (path, size) in [
-            (&sdk, 600 * 1024),
-            (&beyond, CLAUDE_ENTRYPOINT_PROBE_BYTES as usize),
-        ] {
-            let prompt = "x".repeat(size);
-            std::fs::write(
-                path,
-                format!(
-                    "{{\"type\":\"queue-operation\",\"content\":\"{prompt}\"}}\n\
-                     {{\"type\":\"user\",\"entrypoint\":\"sdk-cli\"}}\n"
-                ),
-            )
-            .unwrap();
-        }
-        std::fs::create_dir(unreadable).unwrap();
-        std::fs::write(project.join("not-a-uuid.jsonl"), b"x").unwrap();
-        std::fs::write(older.with_extension("txt"), b"x").unwrap();
-
-        use std::time::{Duration, SystemTime};
-        let epoch = SystemTime::UNIX_EPOCH;
-        let base = epoch + Duration::from_secs(1_700_000_000);
-        for (offset, path) in [(0, &older), (60, &newer), (120, &sdk), (180, &beyond)] {
-            std::fs::File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(base + Duration::from_secs(offset))
-                .unwrap();
-        }
-        let no_exclude = std::collections::HashSet::new();
-        let exclude_newer = [newer.clone()].into_iter().collect();
-        assert_eq!(
-            claude_transcripts_for_cwd_since(cwd.path(), epoch, Some(home.path()), &no_exclude),
-            [newer.clone(), older.clone()]
-        );
-        for (since, exclude, expected) in [
-            (epoch, &no_exclude, Some(newer.clone())),
-            (base + Duration::from_secs(30), &no_exclude, Some(newer)),
-            (base + Duration::from_secs(120), &no_exclude, None),
-            (epoch, &exclude_newer, Some(older)),
-        ] {
-            assert_eq!(
-                latest_claude_transcript_for_cwd(cwd.path(), since, Some(home.path()), exclude),
-                expected
-            );
-        }
     }
 
     #[test]

@@ -140,8 +140,6 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use adk_runtime::services::session_identity_metadata;
     pub(crate) use adk_runtime::services::settings;
-    #[cfg(any(test, feature = "test-support"))]
-    pub use adk_runtime::services::stream_json_cli;
     pub(crate) use adk_runtime::services::terminal_status_formatting;
     pub(crate) use adk_runtime::services::termination_audit;
     pub(crate) use adk_runtime::services::tmux_common;
@@ -247,10 +245,6 @@ pub mod services {
         pub mod queue_marker;
         pub mod queue_overflow_dlq;
         pub mod queue_reactions;
-        #[cfg(test)]
-        #[path = "mod_tests/queued_placeholder_cluster_characterization_tests.rs"]
-        pub mod queued_placeholder_cluster_characterization_tests;
-        pub mod queued_placeholders_store;
         pub mod reaction_lifecycle;
 
         pub mod receipt_settle;
@@ -351,9 +345,6 @@ pub mod services {
         use mailbox_ops::maybe_schedule_catch_up_retry_after_queue_drain;
         pub(in crate::services::discord) use mailbox_probe::mailbox_has_blocking_active_turn;
 
-        use placeholder_controller::queued_card_gate::{
-            self, QueuedCardDisposition, QueuedCardTeardown,
-        };
         use poise::serenity_prelude as serenity;
         pub(crate) use prompt_builder::DispatchProfile;
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
@@ -364,10 +355,7 @@ pub mod services {
             automatic_progression as automatic_queue_progression,
             mailbox_abandon_unclaimed_dispatch_after_success, mailbox_restore_dequeued_head,
         };
-        use queue_exit::QueueExitPendingPlaceholderDeleter;
-        use queue_exit::QueueExitVisibleCard;
         use queue_exit::apply_queue_exit_feedback;
-        use queue_exit::queue_exit_card_body;
         #[cfg(any(test, feature = "test-support"))]
         pub use queue_exit::queue_exit_feedback_emoji;
         pub(crate) use queue_io::decision_drain;
@@ -396,10 +384,8 @@ pub mod services {
         pub(crate) use shared_data::SharedData;
         pub(in crate::services) use shared_state::DispatchRoutingState;
         pub(in crate::services) use shared_state::RestartLifecycle;
+        pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
         pub(in crate::services) use shared_state::SessionOverrideState;
-        pub(in crate::services::discord) use shared_state::{
-            PlaceholderState, QueuedPlaceholderState, RuntimeHttpCache,
-        };
         use std::collections::HashMap;
         #[cfg(any(test, feature = "test-support"))]
         use std::fs;
