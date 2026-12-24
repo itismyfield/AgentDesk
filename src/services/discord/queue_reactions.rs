@@ -1,5 +1,3 @@
-pub mod queue_status_presentation;
-
 pub const QUEUE_STANDALONE_PENDING_REACTION: char = '📬';
 pub const QUEUE_MERGED_PENDING_REACTION: char = '📬';
 pub const QUEUE_RECONCILE_PENDING_REACTION: char = '🔄';

@@ -48,7 +48,6 @@ pub(super) async fn refresh_bound_busy_notice(
     provider: &ProviderKind,
     channel_id: ChannelId,
     user_msg_id: MessageId,
-    queued_placeholder_handoff: Option<MessageId>,
 ) {
     let Some(binding) = crate::services::discord::busy_followup_retry_store::load(
         provider,
@@ -59,7 +58,7 @@ pub(super) async fn refresh_bound_busy_notice(
         return;
     };
     let existing = MessageId::new(binding.notice_message_id);
-    if !apply_bound_notice_edit_result(
+    apply_bound_notice_edit_result(
         provider,
         channel_id,
         user_msg_id,
@@ -71,39 +70,7 @@ pub(super) async fn refresh_bound_busy_notice(
             existing,
         )
         .await,
-    ) {
-        return;
-    }
-
-    // The dispatch hand-off already consumed this message's queued-placeholder
-    // mapping, so a distinct queued card would otherwise remain ownerless.
-    // #5035 (A7): "ownerless" holds only for the consumed id — the same card can
-    // still represent other waiting entries, so the gate decides. `user_msg_id`
-    // is the busy-retry input id, NOT the dispatch head, so the departing hint is
-    // left empty (harmless: the hint never changes a verdict).
-    if let Some(stale_queued) = queued_placeholder_handoff.filter(|queued| *queued != existing) {
-        let stale_disposition =
-            match queued_card_gate::release_or_rekey(shared, channel_id, stale_queued, &[]).await {
-                QueuedCardDisposition::Released(teardown) => {
-                    match queued_card_gate::teardown_delete(http, shared, teardown).await {
-                        Ok(()) => "deleted".to_string(),
-                        Err(_) => "delete_failed".to_string(),
-                    }
-                }
-                QueuedCardDisposition::Preserved { owner } => {
-                    format!("preserved_for_{}", owner.get())
-                }
-                QueuedCardDisposition::Unmeasured => "unmeasured".to_string(),
-            };
-        tracing::info!(
-            channel_id = channel_id.get(),
-            user_msg_id = user_msg_id.get(),
-            notice_message_id = existing.get(),
-            stale_queued = stale_queued.get(),
-            stale_disposition = stale_disposition,
-            "busy follow-up retry reused its bound notice card; routed the queued card through the #5035 gate"
-        );
-    }
+    );
 }
 
 #[cfg(test)]
