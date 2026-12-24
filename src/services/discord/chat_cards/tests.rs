@@ -434,8 +434,9 @@ async fn expired_pending_card_stops_recovery_pg() {
 #[tokio::test]
 async fn a2ui_chart_png_multipart_publication() {
     let f = fixture().await;
-    let mut charts = vec![json!({"id":"root","component":"Card","children":["bar","line"]})];
-    for kind in ["bar", "line"] {
+    let kinds = ["bar", "stackedBar", "line", "scatter"];
+    let mut charts = vec![json!({"id":"root","component":"Card","children":kinds})];
+    for kind in kinds {
         charts.push(
             json!({"id":kind,"component":"Chart","kind":kind,"title":"주간 요청","unit":"ms",
             "labels":["MON","TUE","WED","THU","FRI","SAT","SUN"],
@@ -461,7 +462,7 @@ async fn a2ui_chart_png_multipart_publication() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
     std::fs::create_dir_all(&dir).unwrap();
     let mut remaining = wire.as_slice();
-    for (i, kind) in ["bar", "line"].iter().enumerate() {
+    for (i, kind) in kinds.iter().enumerate() {
         assert!(body.contains(&format!("name=\"files[{i}]\"")));
         assert!(body.contains(&format!("filename=\"chart-{i}.png\"")));
         assert!(body.contains(&format!("attachment://chart-{i}.png")));
@@ -483,8 +484,35 @@ async fn a2ui_chart_png_multipart_publication() {
         .unwrap();
         remaining = &png[end..];
     }
-    assert_eq!(body.matches("image/png").count(), 2);
-    assert_eq!(body.matches("\"type\":12").count(), 2);
+    assert_eq!(body.matches("image/png").count(), kinds.len());
+    assert_eq!(body.matches("\"type\":12").count(), kinds.len());
+    let limits = "Chart needs 1–6 equal series of 1–512 points and a 320x200 to 1200x800 canvas";
+    for (index, field, value, detail) in [
+        (0, "accentColor", json!("red"), "invalid accent color"),
+        (1, "series", json!([]), limits),
+        (1, "x", json!([1]), limits),
+        (1, "width", json!(1201), limits),
+        (
+            1,
+            "kind",
+            json!("pie"),
+            "invalid Chart kind, dimensions or series",
+        ),
+    ] {
+        let mut card = card.clone();
+        card["createSurface"]["components"][index][field] = value;
+        let error = publish(
+            &f.pool,
+            &f.http,
+            (42.into(), 41.into()),
+            ("relay", "claude"),
+            &card,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PostError::Invalid(reason) if reason.to_string() == detail));
+    }
+    assert_eq!(f.mock.lock().unwrap().sent.len(), 1);
     f.finish().await;
 }
 
