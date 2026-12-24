@@ -31,8 +31,6 @@ impl From<String> for RelayFailure {
     }
 }
 
-/// Whether a queued request is resent unchanged after `error`: a 425 always, and a Claude
-/// SessionStart's or SessionState's failed transport or 502/503/504 after a backoff, being transition evidence.
 pub(super) fn retries(provider: &str, event: &str, error: &RelayFailure) -> bool {
     let transport = match error {
         RelayFailure::Status(425) => return true,
