@@ -313,7 +313,7 @@ fn spawn_heartbeat_loop(
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval.tick().await;
-        let mut last_pressure_log = Instant::now() - crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
+        let mut last_pressure_log: Option<Instant> = None;
         loop {
             interval.tick().await;
             leader_lease.on_heartbeat(&pool, &instance_id).await;
@@ -347,9 +347,9 @@ fn spawn_heartbeat_loop(
             if leadership.epoch().is_some() {
                 let throttle = crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
                 if crate::db::postgres::background_should_yield(&pool) {
-                    if last_pressure_log.elapsed() >= throttle {
+                    if last_pressure_log.is_none_or(|at| at.elapsed() >= throttle) {
                         tracing::debug!("[cluster] stale GC yielding under pool pressure");
-                        last_pressure_log = Instant::now();
+                        last_pressure_log = Some(Instant::now());
                     }
                 } else {
                     match run_leader_intake_retry_maintenance_once(

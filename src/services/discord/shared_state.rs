@@ -324,6 +324,7 @@ pub struct RestartLifecycle {
     pub gateway_handback_health: GatewayHandbackHealth,
 }
 
+pub const GATEWAY_HANDBACK_REASON_FRESH: std::time::Duration = std::time::Duration::from_secs(120);
 pub type GatewayHandbackHealth = Arc<std::sync::RwLock<Option<(std::time::Instant, String)>>>;
 
 /// #5485 — read-only view of the process-global shutdown flag for workers
@@ -460,7 +461,7 @@ impl RestartLifecycle {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(120))
+            .filter(|(hidden_at, _)| std::time::Instant::now() < *hidden_at)
             .map(|(_, reason)| reason.clone())
     }
 
