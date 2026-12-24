@@ -1550,6 +1550,191 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     );
 }
 
+fn hourglass_and_stop(shared: &SharedData, channel: u64, message: u64) -> [Option<bool>; 2] {
+    let ops = shared.turn_view_reconciler.ops();
+    ['⏳', '🛑'].map(|emoji| {
+        ops.iter()
+            .filter(|op| {
+                op.target.channel_id.get() == channel
+                    && op.target.message_id.get() == message
+                    && op.emoji == emoji
+            })
+            .next_back()
+            .map(|op| op.add)
+    })
+}
+
+pub(super) async fn note_accepted(shared: &SharedData, channel: u64, message: u64) {
+    let target =
+        crate::services::discord::turn_view_reconciler::TurnViewTarget::intake_user_message(
+            ChannelId::new(channel),
+            poise::serenity_prelude::MessageId::new(message),
+        );
+    assert!(
+        shared
+            .turn_view_reconciler
+            .note_early_for_tests(shared, target)
+            .await
+    );
+}
+
+pub(super) async fn shows_stopped(shared: &SharedData, channel: u64, message: u64) {
+    poll_within(
+        async || {
+            let marks = hourglass_and_stop(shared, channel, message);
+            (marks == [Some(false), Some(true)])
+                .then_some(())
+                .ok_or_else(|| format!("message {message} hourglass and stop marks: {marks:?}"))
+        },
+        WAIT_CAP,
+        "an interrupted input swaps its hourglass for the stop mark",
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
+    use super::native_redesign_red::r3_reserve_merged;
+    use crate::services::discord::turn_stop::codex_stop_delivery::{HerdrStop, herdr_command_stop};
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut shared = r3_boot(&root, &authority, &pool, 1);
+    let http = Arc::new(poise::serenity_prelude::Http::new(""));
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(http.clone());
+
+    for (channel, restarted) in [(940_000_000_007_651, false), (940_000_000_007_661, true)] {
+        let originals = [channel + 1, channel + 2];
+        let path = root.join(format!("runtime/stopped-{channel}.json"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let transcript = path.with_extension("jsonl");
+        let mut rows = File::create(&transcript).unwrap();
+        let (dev, ino) =
+            crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
+        let source = crate::domain::human_input::native_source::Source {
+            target: receipt_target(&shared, &root, channel).await,
+            provider: "claude".into(),
+            session_id: "native".into(),
+            transcript,
+            file: [dev, ino],
+            offset: 0,
+            binding_watermark: None,
+        };
+        let context = Some(b2b_context(channel, originals[0]).stored());
+        let (id, key) = r3_reserve_merged(
+            &shared,
+            channel,
+            (&originals, FRAME, context),
+            &format!("stopped-{channel}"),
+            &source,
+            true,
+            true,
+        )
+        .await;
+        let owners = shared.restart.native_channel_owners.get().unwrap();
+        owners
+            .bind_source_for_tests(channel, &id, source, 1)
+            .await
+            .unwrap();
+        r3_keyed(&shared, channel, &id, &key).await;
+        let owner = owners.channel(channel).await.unwrap();
+        let ticket = owner.lock().await.native_ticket(&id).unwrap();
+        drop(owner);
+        let f = Fixture {
+            history: crate::services::tui_input::human_frame::history::v2::Registry::at(path),
+            ticket,
+            input: Value::Null,
+        };
+        for message in originals {
+            note_accepted(&shared, channel, message).await;
+        }
+        let (turn, token) = b2b_active(&f, &shared).await;
+        writeln!(rows, "{}", user("own", FRAME)).unwrap();
+        writeln!(rows, "{}", answer("partial", "a partial answer")).unwrap();
+        let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}")), true);
+        native_poll(&mut capture, &shared).await;
+
+        let refused = herdr_command_stop(
+            &shared,
+            &ProviderKind::Claude,
+            turn.channel_id,
+            &token,
+            "!stop",
+        )
+        .await;
+        assert!(matches!(refused, HerdrStop::Refused(_)), "{refused:?}");
+        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+        for message in originals {
+            assert_eq!(
+                hourglass_and_stop(&shared, channel, message),
+                [Some(true), None],
+                "an unconfirmed stop keeps the hourglass"
+            );
+        }
+
+        if restarted {
+            drop(capture);
+            drop(token);
+            drop(shared);
+            shared = r3_boot(&root, &authority, &pool, 2);
+            shared
+                .turn_view_reconciler
+                .record_test_reactions(http.clone());
+            capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}-2")), true);
+        }
+        let interrupt = user("interrupt", "[Request interrupted by user]");
+        writeln!(rows, "{interrupt}").unwrap();
+        native_poll(&mut capture, &shared).await;
+        for message in originals {
+            shows_stopped(&shared, channel, message).await;
+        }
+        let owner = active_owner(&shared, channel).await;
+        retired(&owner, &id, ResultKind::Cancelled).await;
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_interrupted_codex_turn_marks_its_original_stopped_pg() {
+    use crate::services::discord::turn_view_reconciler::TurnViewDelivery;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_007_671;
+    let (shared, f, id, owner) = codex_primary(&pool, &root, channel).await;
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    note_accepted(&shared, channel, channel + 1).await;
+    let (_turn, _actor) = b2b_active(&f, &shared).await;
+    codex_rollout(&f);
+    let transcript = &f.ticket.source.as_ref().unwrap().transcript;
+    let complete = std::fs::read_to_string(transcript).unwrap();
+    std::fs::write(
+        transcript,
+        complete.replace(r#""type":"task_complete""#, r#""type":"turn_aborted""#),
+    )
+    .unwrap();
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    shared
+        .turn_view_reconciler
+        .queue_test_deliveries(vec![TurnViewDelivery::Delivered, TurnViewDelivery::Failed]);
+    native_poll(&mut capture, &shared).await;
+    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    shows_stopped(&shared, channel, channel + 1).await;
+    retired(&owner, &id, ResultKind::Cancelled).await;
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn codex_native_completion_saves_the_answer_and_session_pg() {
     use crate::services::discord::turn_finalizer::native_effects::{

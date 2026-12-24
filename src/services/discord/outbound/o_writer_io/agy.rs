@@ -416,10 +416,11 @@ pub mod projection {
                     return Err("agy completion transcript was not stored".into());
                 }
             }
+            let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
             let messages = std::iter::once(id)
                 .chain(steered.iter().copied())
                 .filter(|id| {
-                    outcome == crate::db::turns::TerminalOutcome::Completed
+                    (stopped || outcome == crate::db::turns::TerminalOutcome::Completed)
                         && discord::reaction_lifecycle::is_real_discord_message_id_value(*id)
                 })
                 .collect();
@@ -429,6 +430,7 @@ pub mod projection {
                 execution: execution.to_string(),
                 evidence: format!("{}:{fingerprint:?}", lease.key.nonce),
                 messages,
+                stopped,
             };
             let owners = (self.0.restart.native_channel_owners.get())
                 .ok_or("native delivery owner missing")?;
@@ -446,7 +448,8 @@ pub mod projection {
             )
             .await
             .map_err(|error| error.to_string())?;
-            owner.receipt_committed(&self.0, delivery).await
+            owner.receipt_committed(&self.0, delivery).await?;
+            Ok(())
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
@@ -646,8 +649,9 @@ mod tests {
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::db::turns::{TerminalOutcome, discord_turn_id};
         use crate::services::discord::shared_state::ChannelOwners;
-        use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
+        use crate::services::tui_o::writer::agy_delivery::{Effect, TranscriptSource};
         use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+        use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
 
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let db = TestPostgresDb::create().await;
@@ -666,8 +670,37 @@ mod tests {
                 .set(ChannelOwners::new(active).unwrap())
                 .is_ok()
         );
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("fixture-token")));
         let projection = AgyProjection(shared);
         let channel = ChannelId::new(8_339);
+        let stopped = 940_000_000_007_651;
+        let steered = stopped + 1;
+        let steered_members = [steered];
+        let token = Arc::new(CancelToken::new());
+        let view = &projection.0.turn_view_reconciler;
+        let last_mark = |message: u64, emoji: char| {
+            view.ops()
+                .iter()
+                .rev()
+                .find(|op| op.target.message_id.get() == message && op.emoji == emoji)
+                .map(|op| op.add)
+        };
+        let shows_stopped = async |message: u64| {
+            poll_within(
+                async || {
+                    let marks = ['⏳', '🛑', '➕'].map(|emoji| last_mark(message, emoji));
+                    (marks[..2] == [Some(false), Some(true)] && marks[2] != Some(true))
+                        .then_some(())
+                        .ok_or_else(|| format!("message {message} marks: {marks:?}"))
+                },
+                WAIT_CAP,
+                "a cancelled agy input shows only the stop mark",
+            )
+            .await
+            .unwrap();
+        };
         let source = TranscriptSource {
             session_key: "acp-projection".into(),
             logical_channel: channel.get(),
@@ -684,7 +717,7 @@ mod tests {
         let partial = Some("partial answer");
         for (id, outcome, body, saved) in [
             (101, TerminalOutcome::Completed, whole, whole),
-            (102, TerminalOutcome::Cancelled, partial, partial),
+            (stopped, TerminalOutcome::Cancelled, partial, partial),
             (103, TerminalOutcome::Failed, partial, partial),
             (104, TerminalOutcome::Completed, None, None),
             (105, TerminalOutcome::Completed, Some("  \n"), None),
@@ -695,12 +728,36 @@ mod tests {
                 key: TurnKey {
                     destination: channel.into(),
                     id: MessageId::new(id).into(),
-                    nonce: uuid::Uuid::new_v4(),
+                    nonce: if id == stopped {
+                        token.turn_nonce().unwrap().parse().unwrap()
+                    } else {
+                        uuid::Uuid::new_v4()
+                    },
                 },
                 revision: NonZeroU64::MIN,
             };
             let execution = uuid::Uuid::new_v4();
             let turn = discord_turn_id(channel.get(), id);
+            let joined = if id == stopped {
+                &steered_members[..]
+            } else {
+                &[]
+            };
+            if id == stopped {
+                use discord::turn_view_reconciler::TurnViewTarget;
+                for message in [stopped, steered] {
+                    let message = MessageId::new(message);
+                    let target = TurnViewTarget::intake_user_message(channel, message);
+                    assert!(view.note_early_for_tests(&projection.0, target).await);
+                }
+                let user = UserId::new(7);
+                let message = MessageId::new(id);
+                let turn = token.clone();
+                assert!(
+                    discord::mailbox_try_start_turn(&projection.0, channel, turn, user, message)
+                        .await
+                );
+            }
             for _ in 0..2 {
                 projection
                     .confirm_delivery(
@@ -708,7 +765,7 @@ mod tests {
                         (execution, &[], Some(&source)),
                         outcome,
                         body,
-                        (&[], [0; 32]),
+                        (joined, [0; 32]),
                         (None, Default::default()),
                     )
                     .await
@@ -749,6 +806,12 @@ mod tests {
                     _ => Ok(text),
                 };
                 assert_eq!(answer.map(|answer| answer.text), expected);
+            }
+            if id == stopped {
+                shows_stopped(stopped).await;
+                projection.apply(lease, Effect::ReleaseLease).await.unwrap();
+                shows_stopped(stopped).await;
+                shows_stopped(steered).await;
             }
         }
         pool.close().await;

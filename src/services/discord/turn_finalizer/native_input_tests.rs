@@ -1225,6 +1225,20 @@ mod native_redesign_red {
         primary: bool,
         enqueue: bool,
     ) -> (R3Attempt, R3Key) {
+        let input = (&[message][..], text, context);
+        r3_reserve_merged(shared, channel, input, nonce, source, primary, enqueue).await
+    }
+
+    pub(super) async fn r3_reserve_merged(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        (originals, text, context): (&[u64], &str, Option<serde_json::Value>),
+        nonce: &str,
+        source: &R3Source,
+        primary: bool,
+        enqueue: bool,
+    ) -> (R3Attempt, R3Key) {
+        let message = originals[0];
         use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
         use crate::services::turn_orchestrator::{
             PendingQueueItem, queued_head::v2_types::PreparedPayload,
@@ -1232,7 +1246,7 @@ mod native_redesign_red {
         use sha2::{Digest, Sha256};
         let item: PendingQueueItem = serde_json::from_value(json!({
             "author_id": 7, "message_id": message, "channel_id": channel,
-            "text": text, "queued_generation": 1
+            "source_message_ids": originals, "text": text, "queued_generation": 1
         }))
         .unwrap();
         let attempt = serde_json::from_value(json!({
