@@ -27,7 +27,6 @@ module PrNextestWiring
   SCOPE_GATE = cache_gate("${{ #{TEST_READY} && needs.rust_build.outputs.scope_workers != '[]' }}", CACHE_MISS)
   SWEEP_GATE = cache_gate("${{ #{TEST_READY} }}", CACHE_MISS)
   EVIDENCE_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}", CACHE_MISS)
-  NON_LIB_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}", CACHE_MISS)
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   PR_NEXTEST_SETUP_SHA = "d61475e111ce794e56b3ec47af47ea8d37c02dd127f982780ff5a0ccf6684a7f"
@@ -142,7 +141,7 @@ module PrNextestWiring
     errors << "CI PR must run fake E2E on Rust changes" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "test" => "ce69aeff37cf57ec9384d06b9a6f4d50eb59654c1404c94debd01a3f71a87e52",
+      "test" => "3453b4d57e59cfccd0d7a8adff343d306dded7475a184da11b5c471a0670b46b",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
@@ -158,7 +157,7 @@ module PrNextestWiring
       mode = "${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'READ_WRITE' || 'READ_ONLY' }}"
       errors << "only main may write remote sccache" unless workflow.dig("env", "SCCACHE_GHA_RW_MODE") == mode
     end
-    [[main, %w[scripts test_non_lib]], [pr, %w[scripts test_non_lib]], [fake, %w[test]]].each do |workflow, ids|
+    [[main, %w[scripts]], [pr, %w[scripts]], [fake, %w[test]]].each do |workflow, ids|
       ids.each do |id|
         job = workflow.fetch("jobs", {}).fetch(id, {})
         steps = Array(job["steps"])
